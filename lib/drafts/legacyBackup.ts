@@ -31,7 +31,11 @@ export function parseLegacyBackup(value: unknown): LegacyBackup | null {
   const v = value as Record<string, unknown>
   if (typeof v.title !== 'string' || typeof v.savedAt !== 'number') return null
   const content = v.content as JSONContent | undefined
-  if (!content || typeof content !== 'object' || typeof content.type !== 'string')
+  if (
+    !content ||
+    typeof content !== 'object' ||
+    typeof content.type !== 'string'
+  )
     return null
   const optionalString = (key: string) =>
     v[key] === undefined || typeof v[key] === 'string'

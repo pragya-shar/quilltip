@@ -76,8 +76,7 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
           ? stored.syncedRev
           : Math.max(stored.syncedRev, next.syncedRev),
   }
-  if (out.syncedRev !== null && out.syncedRev > out.rev)
-    out.syncedRev = out.rev
+  if (out.syncedRev !== null && out.syncedRev > out.rev) out.syncedRev = out.rev
   if (stored.original && !next.original) out.original = stored.original
   if (
     next.createFingerprint === undefined &&
@@ -93,9 +92,7 @@ function decide(
   storedRaw: unknown,
   record: DraftRecord,
   expectedRev: number | null
-):
-  | { put: DraftRecord; keepDamaged?: unknown }
-  | { conflict: DraftRecord } {
+): { put: DraftRecord; keepDamaged?: unknown } | { conflict: DraftRecord } {
   if (storedRaw === undefined || storedRaw === null) return { put: record }
   const stored = parseRecord(storedRaw)
   if (!stored) return { put: record, keepDamaged: storedRaw }
@@ -183,9 +180,7 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
   const all = async (): Promise<DraftRecord[]> => {
     const { store } = tx('readonly')
     const values = await request(store.getAll())
-    return values
-      .map(parseRecord)
-      .filter((r): r is DraftRecord => r !== null)
+    return values.map(parseRecord).filter((r): r is DraftRecord => r !== null)
   }
   return {
     kind: 'indexeddb',
@@ -419,9 +414,10 @@ function defaultIndexedDb(): IDBFactory | null {
  * alone. Then moves a newer emergency copy (left by a page that closed
  * before IndexedDB finished) into IndexedDB.
  */
-export async function openDeviceStore(env: StoreEnv = {}): Promise<DeviceStore> {
-  const storage =
-    env.storage === undefined ? safeLocalStorage() : env.storage
+export async function openDeviceStore(
+  env: StoreEnv = {}
+): Promise<DeviceStore> {
+  const storage = env.storage === undefined ? safeLocalStorage() : env.storage
   const factory =
     env.indexedDB === undefined ? defaultIndexedDb() : env.indexedDB
   if (!factory) return emergencyStore(storage)

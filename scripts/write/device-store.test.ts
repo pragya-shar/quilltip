@@ -82,7 +82,11 @@ describe('the device store', () => {
     const { store } = await freshStore()
     const r = record()
     await store.write(r, null)
-    await store.update(r.localId, (s) => ({ ...s, serverId: 'a00009', syncedRev: 1 }))
+    await store.update(r.localId, (s) => ({
+      ...s,
+      serverId: 'a00009',
+      syncedRev: 1,
+    }))
     // A tab that has not heard of the id writes its next change.
     const result = await store.write({ ...r, rev: 2 }, 1)
     expect(result.ok && result.record.serverId).toBe('a00009')
@@ -115,7 +119,9 @@ describe('the device store', () => {
         req.onsuccess = () => resolve(req.result)
       }
     })
-    expect(keys.some((k) => String(k).startsWith(`${r.localId}#damaged-`))).toBe(true)
+    expect(
+      keys.some((k) => String(k).startsWith(`${r.localId}#damaged-`))
+    ).toBe(true)
   })
 
   it('reports a quota error instead of throwing', async () => {
@@ -123,7 +129,10 @@ describe('the device store', () => {
     const put = vi
       .spyOn(IDBObjectStore.prototype, 'put')
       .mockImplementation(() => {
-        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+        throw new DOMException(
+          'The quota has been exceeded.',
+          'QuotaExceededError'
+        )
       })
     const result = await store.write(record(), null)
     expect(result).toMatchObject({ ok: false, reason: 'failed' })
@@ -144,10 +153,20 @@ describe('the device store', () => {
     const a = record({ rev: 2 })
     const b = record()
     await store.write(a, null)
-    expect(await store.commit({ put: [b], remove: [{ localId: a.localId, ifRev: 1 }] })).toBe(false)
+    expect(
+      await store.commit({
+        put: [b],
+        remove: [{ localId: a.localId, ifRev: 1 }],
+      })
+    ).toBe(false)
     expect(await store.get(b.localId)).toBeNull()
     expect(await store.get(a.localId)).not.toBeNull()
-    expect(await store.commit({ put: [b], remove: [{ localId: a.localId, ifRev: 2 }] })).toBe(true)
+    expect(
+      await store.commit({
+        put: [b],
+        remove: [{ localId: a.localId, ifRev: 2 }],
+      })
+    ).toBe(true)
     expect(await store.get(a.localId)).toBeNull()
     expect(await store.get(b.localId)).not.toBeNull()
   })
@@ -193,7 +212,10 @@ describe('without IndexedDB', () => {
         throw new DOMException('The operation is insecure.', 'SecurityError')
       },
     } as unknown as IDBFactory
-    const store = await openDeviceStore({ indexedDB: throwing, storage: new MemoryStorage() })
+    const store = await openDeviceStore({
+      indexedDB: throwing,
+      storage: new MemoryStorage(),
+    })
     expect(store.kind).toBe('emergency')
   })
 })
@@ -272,7 +294,15 @@ describe('the earlier editor backup', () => {
 
   it('removes an empty or unreadable backup', async () => {
     const { store, storage } = await freshStore()
-    storage!.setItem(LEGACY_BACKUP_KEY, backup({ title: 'Untitled', content: doc(''), writerNotes: undefined, tags: undefined }))
+    storage!.setItem(
+      LEGACY_BACKUP_KEY,
+      backup({
+        title: 'Untitled',
+        content: doc(''),
+        writerNotes: undefined,
+        tags: undefined,
+      })
+    )
     expect(await migrateLegacyBackup(store, storage, 'u1')).toBeNull()
     expect(storage!.getItem(LEGACY_BACKUP_KEY)).toBeNull()
     storage!.setItem(LEGACY_BACKUP_KEY, '{not json')
@@ -308,21 +338,38 @@ describe('the earlier editor backup', () => {
     // Same fields, account saved after: nothing unsaved.
     expect(backupHoldsUnsavedWords(b, { ...same, updatedAt: 900 })).toBe(false)
     // Any field differs: unsaved words.
-    expect(backupHoldsUnsavedWords(b, { ...same, updatedAt: 900, tags: [] })).toBe(true)
     expect(
-      backupHoldsUnsavedWords(b, { ...same, updatedAt: 900, content: doc('Other') })
+      backupHoldsUnsavedWords(b, { ...same, updatedAt: 900, tags: [] })
+    ).toBe(true)
+    expect(
+      backupHoldsUnsavedWords(b, {
+        ...same,
+        updatedAt: 900,
+        content: doc('Other'),
+      })
     ).toBe(true)
     // Title spacing and tag order do not count.
     expect(
-      backupHoldsUnsavedWords({ ...b, title: ' Kettle ' }, { ...same, updatedAt: 900 })
+      backupHoldsUnsavedWords(
+        { ...b, title: ' Kettle ' },
+        { ...same, updatedAt: 900 }
+      )
     ).toBe(false)
   })
 
   it('treats a placeholder title with an empty body as nothing to keep', () => {
-    const empty = parseLegacyBackup({ title: 'Untitled', content: doc(''), savedAt: 1 })!
+    const empty = parseLegacyBackup({
+      title: 'Untitled',
+      content: doc(''),
+      savedAt: 1,
+    })!
     expect(hasMeaningfulBackupContent(empty)).toBe(false)
-    expect(hasMeaningfulBackupContent({ ...empty, writerNotes: 'x' })).toBe(true)
-    expect(hasMeaningfulBackupContent({ ...empty, content: doc('', 'a') })).toBe(true)
+    expect(hasMeaningfulBackupContent({ ...empty, writerNotes: 'x' })).toBe(
+      true
+    )
+    expect(
+      hasMeaningfulBackupContent({ ...empty, content: doc('', 'a') })
+    ).toBe(true)
   })
 })
 
@@ -340,7 +387,9 @@ describe('removal', () => {
     expect(removable(synced, 'u1', null)).toBe(false)
     // Holds something only this device has.
     expect(removable({ ...synced, original: doc('x') }, 'u1', open)).toBe(false)
-    expect(removable({ ...synced, shareLine: { text: 'x' } }, 'u1', open)).toBe(false)
+    expect(removable({ ...synced, shareLine: { text: 'x' } }, 'u1', open)).toBe(
+      false
+    )
   })
 
   it('prunes only removable records', async () => {
@@ -360,7 +409,8 @@ describe('removal', () => {
     const synced = record({ rev: 3, syncedRev: 3 })
     const otherUser = record({ ownerId: 'u2', rev: 1, syncedRev: 1 })
     const signedOut = record({ ownerId: null, rev: 1, syncedRev: null })
-    for (const r of [unsynced, synced, otherUser, signedOut]) await store.write(r, null)
+    for (const r of [unsynced, synced, otherUser, signedOut])
+      await store.write(r, null)
     writeEmergency(synced, storage)
     expect(await clearSyncedRecords(store, storage)).toBe(2)
     const left = (await store.list()).map((r) => r.localId).sort()

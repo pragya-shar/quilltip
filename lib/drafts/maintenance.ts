@@ -4,11 +4,7 @@
  * open, it belongs to the signed-in writer, and it holds nothing that lives
  * only here (an original the editor could not open, a chosen share line).
  */
-import {
-  clearEmergency,
-  readEmergency,
-  type DeviceStore,
-} from './deviceStore'
+import { clearEmergency, readEmergency, type DeviceStore } from './deviceStore'
 import { hasUnsyncedWords, type DraftRecord } from './record'
 
 const LOCK_PREFIX = 'quilltip-draft:'

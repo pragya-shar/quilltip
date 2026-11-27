@@ -57,7 +57,8 @@ export const LEGACY_BACKUP_KEY = 'quilltip_draft_backup'
 
 export const EMPTY_DOC: JSONContent = { type: 'doc', content: [] }
 
-const LOCAL_ID = /^l-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const LOCAL_ID =
+  /^l-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SERVER_LOCAL_ID = /^s-[a-z0-9]{1,64}$/
 const SERVER_ID = /^[a-z0-9]{1,64}$/
 
@@ -152,10 +153,7 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (v.original !== undefined && !isObject(v.original)) return null
   const kept = parseKept(v.kept)
   if (kept === false) return null
-  if (
-    v.createFingerprint !== undefined &&
-    !isStringOrNull(v.createFingerprint)
-  )
+  if (v.createFingerprint !== undefined && !isStringOrNull(v.createFingerprint))
     return null
   const record: DraftRecord = {
     localId: v.localId,

@@ -19,13 +19,12 @@
 import type { JSONContent } from '@tiptap/core'
 import {
   DocumentTooLarge,
+  READING_DERIVED_ATTRS,
+  deploymentSources,
   sanitizeReadingDoc,
+  type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
-import {
-  clearEmergency,
-  writeEmergency,
-  type DeviceStore,
-} from './deviceStore'
+import { clearEmergency, writeEmergency, type DeviceStore } from './deviceStore'
 import { documentSignature } from './documentText'
 import { LEGACY_BASE, backupHoldsUnsavedWords } from './legacyBackup'
 import { checkLimits, type LimitName } from './limits'
@@ -174,6 +173,8 @@ export type SessionOptions = {
   /** The account, while signed in. */
   account: AccountPort | null
   storage?: Storage | null
+  /** Where article images may come from (this deployment's storage). */
+  sources?: ReadingSources
   timers?: Timers
   now?: () => number
   deviceDelayMs?: number
@@ -201,18 +202,45 @@ function forkTitle(title: string): string {
 
 /** The document as the editor holds it, or null when it cannot be opened
  * at all (past the reading limits). */
-export function editorVersion(doc: JSONContent): JSONContent | null {
+export function editorVersion(
+  doc: JSONContent,
+  sources: ReadingSources = deploymentSources()
+): JSONContent | null {
   try {
-    return sanitizeReadingDoc(doc)
+    return withoutDerivedAttrs(sanitizeReadingDoc(doc, sources))
   } catch (error) {
     if (error instanceof DocumentTooLarge) return null
     throw error
   }
 }
 
+/** Removes what the reading renderer sets itself (lazy image loading),
+ * which is never part of what the writer made. */
+export function withoutDerivedAttrs(doc: JSONContent): JSONContent {
+  const strip = (node: JSONContent): JSONContent => {
+    const derived =
+      READING_DERIVED_ATTRS[node.type as keyof typeof READING_DERIVED_ATTRS]
+    let out = node
+    if (derived && node.attrs && derived.some((a) => a in node.attrs!)) {
+      const attrs = { ...node.attrs }
+      for (const name of derived) delete attrs[name]
+      out = { ...node }
+      if (Object.keys(attrs).length) out.attrs = attrs
+      else delete out.attrs
+    }
+    if (Array.isArray(node.content))
+      out = { ...out, content: node.content.map(strip) }
+    return out
+  }
+  return strip(doc)
+}
+
 /** Whether opening `stored` in the editor would lose words or media. */
-export function wouldLoseContent(stored: JSONContent): boolean {
-  const version = editorVersion(stored)
+export function wouldLoseContent(
+  stored: JSONContent,
+  sources: ReadingSources = deploymentSources()
+): boolean {
+  const version = editorVersion(stored, sources)
   return (
     version === null || documentSignature(version) !== documentSignature(stored)
   )
@@ -236,6 +264,7 @@ type Pending = {
 export class DraftSession {
   private readonly store: DeviceStore
   private readonly storage: Storage | null
+  private readonly sources: ReadingSources
   private readonly timers: Timers
   private readonly now: () => number
   private readonly deviceDelayMs: number
@@ -288,6 +317,7 @@ export class DraftSession {
   ) {
     this.store = options.store
     this.storage = options.storage ?? null
+    this.sources = options.sources ?? deploymentSources()
     this.timers = options.timers ?? realTimers
     this.now = options.now ?? Date.now
     this.deviceDelayMs = options.deviceDelayMs ?? 300
@@ -301,7 +331,11 @@ export class DraftSession {
     this.editorDoc = record.doc
     this.storedRev = stored ? record.rev : null
     this.safeRev = stored ? record.rev : 0
-    this.safeSnapshot = { rev: this.safeRev, title: record.title, doc: record.doc }
+    this.safeSnapshot = {
+      rev: this.safeRev,
+      title: record.title,
+      doc: record.doc,
+    }
     this.loading = loading
     if (record.baseFingerprint && record.baseFingerprint !== LEGACY_BASE)
       this.known.add(record.baseFingerprint)
@@ -359,9 +393,7 @@ export class DraftSession {
   /** Whether the draft belongs to someone other than who is signed in
    * (or to an account while no one is): it is not shown. */
   get foreign(): boolean {
-    return (
-      this.record.ownerId !== null && this.record.ownerId !== this.userId
-    )
+    return this.record.ownerId !== null && this.record.ownerId !== this.userId
   }
 
   get status(): DraftStatus {
@@ -502,8 +534,7 @@ export class DraftSession {
       savedAt: this.now(),
     }
     if (snapshot.rev === 0 && !snapshot.serverId) return
-    if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev)
-      return
+    if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
     const result = await this.store.write(snapshot, this.storedRev)
     if (result.ok) {
       this.storedRev = result.record.rev
@@ -578,7 +609,8 @@ export class DraftSession {
 
   private scheduleRetry() {
     if (this.retryTimer !== null) return
-    const ms = RETRY_MS[Math.min(this.retryIndex, RETRY_MS.length - 1)]
+    const ms =
+      RETRY_MS[Math.min(this.retryIndex, RETRY_MS.length - 1)] ?? 30_000
     this.retryIndex++
     this.retryTimer = this.timers.setTimeout(() => {
       this.retryTimer = null
@@ -635,7 +667,11 @@ export class DraftSession {
       const deviceDown =
         this.deviceFailedAt !== null && this.safeRev < this.record.rev
       const snap = deviceDown
-        ? { rev: this.record.rev, title: this.record.title, doc: this.record.doc }
+        ? {
+            rev: this.record.rev,
+            title: this.record.title,
+            doc: this.record.doc,
+          }
         : this.safeSnapshot
       const synced = this.record.syncedRev ?? -1
       if (!this.pending && synced >= snap.rev) return
@@ -648,7 +684,11 @@ export class DraftSession {
           await this.confirmed(snap.rev, fp, null, this.record.serverId)
           continue
         }
-        const limits = checkLimits(accountTitle(snap.title), snap.doc)
+        const limits = checkLimits(
+          accountTitle(snap.title),
+          snap.doc,
+          this.sources
+        )
         if (limits.over) {
           this.limitOver = limits.over
           this.onChange()
@@ -856,8 +896,7 @@ export class DraftSession {
   /** Words this editor has that the account has not confirmed. */
   private get dirty(): boolean {
     return (
-      this.pending !== null ||
-      (this.record.syncedRev ?? -1) < this.record.rev
+      this.pending !== null || (this.record.syncedRev ?? -1) < this.record.rev
     )
   }
 
@@ -876,7 +915,8 @@ export class DraftSession {
     if (row.published) {
       this.locked = true
       this.record.title = editorTitle(row.title)
-      this.editorDoc = editorVersion(row.content ?? EMPTY_DOC) ?? EMPTY_DOC
+      this.editorDoc =
+        editorVersion(row.content ?? EMPTY_DOC, this.sources) ?? EMPTY_DOC
       return
     }
     const fpRow = fingerprint(row.title, row.content)
@@ -961,7 +1001,7 @@ export class DraftSession {
 
   /** Rule for opening: hold a document the editor would cut short. */
   private checkOpening(stored: JSONContent) {
-    const version = editorVersion(stored)
+    const version = editorVersion(stored, this.sources)
     if (
       version === null ||
       documentSignature(version) !== documentSignature(stored)
@@ -981,7 +1021,9 @@ export class DraftSession {
    * words, and this device's copy of them goes (it is this text). Other
    * reasons keep whatever is stored.
    */
-  private async fork(reason: 'account-changed' | 'device-changed' | 'account-gone') {
+  private async fork(
+    reason: 'account-changed' | 'device-changed' | 'account-gone'
+  ) {
     const old = this.record
     const copy: DraftRecord = {
       localId: newLocalId(),
@@ -1003,7 +1045,8 @@ export class DraftSession {
         ? [{ localId: old.localId, ifRev: this.storedRev }]
         : []
     let stored = await this.store.commit({ put: [copy], remove: drop })
-    if (!stored && drop.length) stored = await this.store.commit({ put: [copy] })
+    if (!stored && drop.length)
+      stored = await this.store.commit({ put: [copy] })
     this.pending = null
     this.known.clear()
     this.accountTrouble = null
@@ -1027,7 +1070,11 @@ export class DraftSession {
    * offline may keep this waiting until it lands). Until then another tab
    * must not send this draft. */
   async settled(): Promise<void> {
-    for (let round = 0; round < 100 && (this.pushing || this.pending); round++) {
+    for (
+      let round = 0;
+      round < 100 && (this.pushing || this.pending);
+      round++
+    ) {
       if (this.pushing) await this.pushing
       else if (this.pending) await this.pending.promise.catch(() => {})
       await Promise.resolve()

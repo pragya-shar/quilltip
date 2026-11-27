@@ -37,7 +37,10 @@ export class MemoryStorage implements Storage {
   }
   setItem(key: string, value: string) {
     if (this.refuse)
-      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+      throw new DOMException(
+        'The quota has been exceeded.',
+        'QuotaExceededError'
+      )
     this.map.set(key, String(value))
   }
 }

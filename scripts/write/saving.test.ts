@@ -122,6 +122,26 @@ describe('the order of the layers', () => {
     expect(session.status.kind).toBe('saved')
   })
 
+  it('asks the account only after a slow device write has finished', async () => {
+    const s = await setup()
+    const write = s.store.write.bind(s.store)
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    s.store.write = async (record, expected) => {
+      await gate
+      return write(record, expected)
+    }
+    const session = await newDraft(s)
+    session.change({ title: 'Kettle', doc: doc('slow disk') })
+    await tick(2_000)
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    open()
+    await tick(0)
+    await tick(2_000)
+    expect(s.events).toEqual(['device:slow disk', 'account:slow disk'])
+  })
+
   it('writes the emergency copy at once when the page hides', async () => {
     const s = await setup()
     const session = await newDraft(s)
@@ -166,8 +186,8 @@ describe('one draft per account row', () => {
     expect(s.account.creates).toBe(1)
     expect(s.account.rows.size).toBe(1)
     const [row] = [...s.account.rows.values()]
-    expect(documentWords(row.content)).toBe('first second')
-    expect(session.serverId).toBe(row.id)
+    expect(documentWords(row!.content)).toBe('first second')
+    expect(session.serverId).toBe(row!.id)
     expect(session.status.kind).toBe('saved')
   })
 
@@ -223,7 +243,10 @@ describe('the account fails', () => {
     const session = await newDraft(s)
     session.change({ title: 'Offline', doc: doc('kept here') })
     await tick(2_000)
-    expect(session.status).toMatchObject({ kind: 'device-only', reason: 'failed' })
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'failed',
+    })
     expect(statusWords(session.status)).toBe(
       'Saved on this device. Not yet saved to your account.'
     )
@@ -248,7 +271,9 @@ describe('no silent overwrite', () => {
       title: 'River (this device)',
     })
     expect(documentWords(s.account.row(id)!.content)).toBe('other device text')
-    const texts = [...s.account.rows.values()].map((r) => documentWords(r.content))
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
     expect(texts.sort()).toEqual(['other device text', 'this device text'])
     expect(session.serverId).not.toBe(id)
   })
@@ -275,25 +300,34 @@ describe('no silent overwrite', () => {
     await tick(2_000)
     await tick(2_000)
     expect(session.notice?.kind).toBe('kept-both')
-    const texts = [...s.account.rows.values()].map((r) => documentWords(r.content))
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
     expect(texts.sort()).toEqual(['elsewhere', 'here'])
   })
 
   it('two tabs typing in one draft on one device: both texts are kept', async () => {
     const s = await setup()
     const { id, session: a } = await accountDraft(s, doc('start'))
-    const b = await DraftSession.open(s.options(), { kind: 'account', serverId: id })
+    const b = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
     await b.applyAccountRow(s.account.row(id))
     a.change({ doc: doc('tab a') })
     await tick(300)
     b.change({ doc: doc('tab b') })
     await tick(300)
     expect(b.notice?.kind).toBe('kept-both')
-    const onDevice = (await s.store.list()).map((r) => documentWords(r.doc)).sort()
+    const onDevice = (await s.store.list())
+      .map((r) => documentWords(r.doc))
+      .sort()
     expect(onDevice).toEqual(['tab a', 'tab b'])
     await tick(2_000)
     await a.applyAccountRow(s.account.row(id))
-    const texts = [...s.account.rows.values()].map((r) => documentWords(r.content))
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
     expect(texts.sort()).toEqual(['tab a', 'tab b'])
   })
 
@@ -306,7 +340,10 @@ describe('no silent overwrite', () => {
     await session.close()
     await session.settled()
     s.account.mode = 'ok'
-    const reopened = await DraftSession.open(s.options(), { kind: 'account', serverId: id })
+    const reopened = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
     expect(documentWords(reopened.editorDoc)).toBe('base and more')
     await reopened.applyAccountRow(s.account.row(id))
     await tick(0)
@@ -326,12 +363,17 @@ describe('no silent overwrite', () => {
     await session.settled()
     s.account.mode = 'ok'
     s.account.editElsewhere(id, 'River', doc('account words'))
-    const reopened = await DraftSession.open(s.options(), { kind: 'account', serverId: id })
+    const reopened = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
     await reopened.applyAccountRow(s.account.row(id))
     await tick(0)
     await settle()
     expect(reopened.notice?.kind).toBe('kept-both')
-    const texts = [...s.account.rows.values()].map((r) => documentWords(r.content))
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
     expect(texts.sort()).toEqual(['account words', 'device words'])
   })
 })
@@ -349,7 +391,7 @@ describe('what a save sends', () => {
     session.change({ doc: doc('text changed') })
     await tick(2_000)
     expect(s.account.calls).toHaveLength(1)
-    expect(s.account.calls[0].kept).toEqual(kept)
+    expect(s.account.calls[0]!.kept).toEqual(kept)
     expect(s.account.row(id)!.kept).toEqual(kept)
   })
 
@@ -360,7 +402,9 @@ describe('what a save sends', () => {
     await tick(2_000)
     expect(s.account.calls).toHaveLength(0)
     expect(session.status.kind).toBe('saved')
-    expect((await s.store.get(session.localId))?.shareLine).toEqual({ text: 'text' })
+    expect((await s.store.get(session.localId))?.shareLine).toEqual({
+      text: 'text',
+    })
   })
 
   it('keeps a draft past the limits on the device and says why', async () => {
@@ -441,7 +485,10 @@ describe('opening never drops words', () => {
     const s = await setup()
     const { id, session } = await accountDraft(s, withFootnote)
     expect(session.held).toBe(true)
-    expect(session.status).toMatchObject({ kind: 'device-only', reason: 'held' })
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'held',
+    })
     session.change({ doc: doc('typed while held') })
     await tick(2_000)
     expect(s.account.calls).toHaveLength(0)
@@ -463,7 +510,11 @@ describe('opening never drops words', () => {
 describe('the device refuses', () => {
   it('falls back to the emergency copy when IndexedDB refuses a write', async () => {
     const s = await setup()
-    s.store.write = async () => ({ ok: false, reason: 'failed', error: new Error('quota') })
+    s.store.write = async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
+    })
     const session = await newDraft(s, { account: null, userId: null })
     session.change({ title: 'Q', doc: doc('in the slot') })
     await tick(300)
@@ -474,7 +525,11 @@ describe('the device refuses', () => {
 
   it('says Not saved when both refuse, and guards leaving until the account has the words', async () => {
     const s = await setup()
-    s.store.write = async () => ({ ok: false, reason: 'failed', error: new Error('quota') })
+    s.store.write = async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
+    })
     s.storage.refuse = true
     s.account.mode = 'fail'
     const session = await newDraft(s)

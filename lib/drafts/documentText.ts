@@ -1,4 +1,5 @@
 import type { JSONContent } from '@tiptap/core'
+import { youtubeId } from '@/lib/tiptap/sanitizeReadingDoc'
 
 /**
  * What a writer would miss if it went: the words of a document, in order,
@@ -51,31 +52,25 @@ const KNOWN_LEAVES = new Set([
   'codeBlock',
 ])
 
-/** An address as a browser reads it, so spelling differences do not count. */
+/** An image by where it lives (origin and path), so spelling differences
+ * and query strings do not count. */
 function address(value: unknown): string {
   if (typeof value !== 'string') return ''
   const raw = value.trim()
   try {
-    return raw.startsWith('/') ? raw : new URL(raw).href
+    const url = new URL(raw, 'https://site.invalid')
+    return url.origin === 'https://site.invalid'
+      ? url.pathname
+      : url.origin + url.pathname
   } catch {
     return raw
   }
 }
 
-/** A YouTube video by its id, whichever address form names it. */
+/** A video by its id, whichever address form names it. */
 function videoId(value: unknown): string {
-  const raw = address(value)
-  try {
-    const url = new URL(raw)
-    const id =
-      url.hostname.endsWith('youtu.be')
-        ? url.pathname.slice(1)
-        : (url.searchParams.get('v') ??
-          url.pathname.match(/\/(?:embed|shorts|live|v)\/([^/?#]+)/)?.[1])
-    return id ? `yt:${id}` : raw
-  } catch {
-    return raw
-  }
+  const id = youtubeId(value)
+  return id ? `yt:${id}` : `raw:${String(value ?? '')}`
 }
 
 /** Spacing never counts as a lost word. */
