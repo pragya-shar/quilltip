@@ -46,6 +46,14 @@ export function ResetPassword() {
   useEffect(() => {
     const fragment = new URLSearchParams(location.hash.slice(1))
     const fromLink = (fragment.get('code') ?? '').replace(/\D/g, '').slice(0, 8)
+    // The code leaves the address as soon as it is read, so it is not kept
+    // in history, a bookmark or a shared link. It goes only to the reset call.
+    if (location.hash)
+      history.replaceState(
+        history.state,
+        '',
+        location.pathname + location.search
+      )
     setPrefill({ email: recallResetEmail(), code: fromLink })
     if (fromLink) setStep('verify')
   }, [])

@@ -296,12 +296,25 @@ test.describe('resetting a password', () => {
   test('a link from the email opens on the code, filled in', async ({
     page,
   }) => {
+    const seen: string[] = []
+    page.on('request', (request) => seen.push(request.url()))
+    page.on('console', (message) => seen.push(message.text()))
     await page.goto('/signin/reset#code=12345678')
     await expect(page.getByLabel('Code from the email')).toHaveValue('12345678')
     await expect(page.getByLabel('New password')).toHaveAttribute(
       'autocomplete',
       'new-password'
     )
+    // Read once, then gone from the address; never in a request or the log.
+    await expect.poll(() => new URL(page.url()).hash).toBe('')
+    expect(new URL(page.url()).pathname).toBe('/signin/reset')
+    // A reload has no code to read: it opens on asking for one.
+    await page.reload()
+    await expect(
+      page.getByRole('button', { name: 'Send a code' })
+    ).toBeVisible()
+    await expect(page.getByLabel('Code from the email')).toHaveCount(0)
+    expect(seen.filter((text) => text.includes('12345678'))).toEqual([])
   })
 
   test('a wrong code says so, on the code field', async ({ page }) => {

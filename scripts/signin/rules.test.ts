@@ -16,6 +16,8 @@ import {
   sameSitePath,
 } from '@/lib/auth/returnPath'
 import { CONFIRM_MS, authPhase } from '@/lib/auth/session'
+import { makeRedirector } from '@/lib/routing/redirects'
+import { redirects as signinRedirects } from '@/lib/routing/redirects/signin'
 import { beginSigningOut, endSigningOut } from '@/lib/auth/signOutGuard'
 
 // sessionStorage for the node environment.
@@ -226,6 +228,39 @@ describe('right after a sign-in, not-yet-answered is not signed out', () => {
     ).toBe('signed-in')
     expect(authPhase({ isLoading: true, isAuthenticated: false }, null)).toBe(
       'loading'
+    )
+  })
+})
+
+describe('older sign-in links', () => {
+  const to = (path: string) =>
+    makeRedirector(signinRedirects)(new URL(path, 'https://q.test'))?.href
+
+  it('keep only a validated return path, as returnTo', () => {
+    expect(to('/login?next=%2Fshelf&utm=x&code=1')).toBe(
+      'https://q.test/signin?returnTo=%2Fshelf'
+    )
+    expect(to('/login?redirect=%2Fread%2Fa&returnTo=%2F%2Fevil.test')).toBe(
+      'https://q.test/signin?returnTo=%2Fread%2Fa'
+    )
+    expect(to('/login?next=https%3A%2F%2Fevil.test&x=1')).toBe(
+      'https://q.test/signin'
+    )
+    expect(to('/login?next=javascript:alert(1)')).toBe('https://q.test/signin')
+  })
+
+  it('open creating an account from /register', () => {
+    expect(to('/register?next=%2Fwrite&ref=y')).toBe(
+      'https://q.test/signin?mode=create&returnTo=%2Fwrite'
+    )
+  })
+
+  it('carry nothing from the query to reset password', () => {
+    expect(to('/reset-password?code=12345678&email=a%40b.c')).toBe(
+      'https://q.test/signin/reset'
+    )
+    expect(to('/forgot-password?email=a%40b.c')).toBe(
+      'https://q.test/signin/reset'
     )
   })
 })
