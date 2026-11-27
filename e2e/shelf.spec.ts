@@ -1,0 +1,303 @@
+import { expect, test, type Page } from '@playwright/test'
+
+// The Shelf (`/shelf`) on its fixture server: the real components, rendered
+// on the server and hydrated in the real shell. The account (auth, tips,
+// kept lines) is a fake; reading places are the browser's real storage, in
+// the article view's format.
+
+const PLACE_KEY = 'quilltip:reading-position:v2'
+const PLACE = {
+  articleId: 'placefixture0001',
+  href: '/priya/notes-on-a-borrowed-kitchen',
+  title: 'Notes on a borrowed kitchen',
+  sentence: 'She said a recipe was a rumour about a dish.',
+  percent: 0.46,
+  updatedAt: Date.now() - 24 * 60 * 60 * 1000,
+  finished: false,
+}
+
+const noScript = (name: string) => name.endsWith('-no-script')
+
+/** Browser storage as a reader left it, before any page script. */
+async function seed(page: Page, places: unknown) {
+  await page.addInitScript(
+    ({ key, value }) => {
+      if (sessionStorage.getItem('seeded')) return
+      sessionStorage.setItem('seeded', '1')
+      localStorage.setItem(key, value)
+    },
+    {
+      key: PLACE_KEY,
+      value: typeof places === 'string' ? places : JSON.stringify(places),
+    }
+  )
+}
+
+async function watchShifts(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __shift: number }
+    w.__shift = 0
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries() as unknown as {
+          value: number
+          hadRecentInput: boolean
+        }[])
+          if (!entry.hadRecentInput) w.__shift += entry.value
+      }).observe({ type: 'layout-shift', buffered: true })
+    } catch {
+      // WebKit reports no layout shifts.
+    }
+  })
+}
+
+const shift = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __shift: number }).__shift)
+const reading = (page: Page) => page.getByRole('region', { name: 'Reading' })
+const tips = (page: Page) => page.getByRole('region', { name: 'Your tips' })
+const kept = (page: Page) =>
+  page.getByRole('region', { name: 'Lines you kept' })
+
+test.describe('with no script', () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!noScript(info.project.name), 'Runs with JavaScript off')
+  })
+
+  test('a real page that says what needs a script', async ({ page }) => {
+    await page.goto('/shelf')
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Shelf' })
+    ).toBeVisible()
+    await expect(page.getByText(/showing it needs JavaScript/)).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Find something to read' })
+    ).toHaveAttribute('href', '/')
+    await expect(page.locator('.qt-shelf__loading')).toHaveCount(0)
+  })
+})
+
+test.describe('with script', () => {
+  test.beforeEach(({}, info) => {
+    test.skip(noScript(info.project.name), 'Runs with JavaScript on')
+  })
+
+  test('a first visit: the shelf fills itself, and it is saved in this browser', async ({
+    page,
+  }) => {
+    await page.goto('/shelf')
+    await expect(page.getByText('Your shelf fills itself.')).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Find something to read' })
+    ).toHaveAttribute('href', '/')
+    await expect(
+      page.getByText('Your shelf is saved in this browser.')
+    ).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Sign in' }).first()
+    ).toBeVisible()
+    await expect(page.getByText(/needs JavaScript/)).toBeHidden()
+  })
+
+  test('signed out: Reading shows this browser’s places; the other sections say how they fill', async ({
+    page,
+  }) => {
+    await seed(page, [PLACE])
+    await page.goto('/shelf')
+    const row = reading(page).getByRole('link', {
+      name: /Notes on a borrowed kitchen/,
+    })
+    await expect(row).toHaveAttribute('href', PLACE.href)
+    await expect(row).toContainText(`“${PLACE.sentence}”`)
+    await expect(row).toContainText('46% read')
+    await expect(row).toContainText('left yesterday')
+    await expect(tips(page)).toContainText(
+      'Lines you tip land here, each with its receipt.'
+    )
+    await expect(kept(page)).toContainText(
+      'Keeping a line asks you to sign in.'
+    )
+    await expect(
+      page.getByText('Your shelf is saved in this browser.')
+    ).toBeVisible()
+  })
+
+  test('a reading row comes off the shelf, and Undo puts it back', async ({
+    page,
+  }) => {
+    await seed(page, [PLACE])
+    await page.goto('/shelf')
+    await reading(page)
+      .getByRole('button', {
+        name: 'Remove Notes on a borrowed kitchen from your Shelf',
+      })
+      .click()
+    await expect(
+      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
+    ).toHaveCount(0)
+    expect(
+      await page.evaluate((key) => localStorage.getItem(key), PLACE_KEY)
+    ).toBe('[]')
+    await page.getByRole('button', { name: 'Undo' }).click()
+    await expect(
+      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
+    ).toBeVisible()
+  })
+
+  test('a malformed or hostile store never breaks the page; text stays text', async ({
+    page,
+  }) => {
+    const markup = '<img src=x onerror="window.__ran=1">Kitchen'
+    await seed(page, [
+      { ...PLACE, title: markup, sentence: markup },
+      { ...PLACE, articleId: 'offsite00000001', href: '//evil.test/x' },
+      { ...PLACE, articleId: 'offsite00000002', href: 'https://evil.test/x' },
+      'not an entry',
+      null,
+    ])
+    await page.goto('/shelf')
+    const rows = reading(page).getByRole('listitem')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText(markup)
+    expect(await page.locator('.qt-shelf img').count()).toBe(0)
+    expect(
+      await page.evaluate(() => (window as { __ran?: number }).__ran)
+    ).toBeUndefined()
+
+    // Corrupt JSON: the shelf is simply empty.
+    await page.evaluate(
+      (key) => localStorage.setItem(key, '{not json'),
+      PLACE_KEY
+    )
+    await page.reload()
+    await expect(page.getByText('Your shelf fills itself.')).toBeVisible()
+  })
+
+  test('signed in: your tips open their receipt; amounts are the money layer’s text', async ({
+    page,
+  }) => {
+    await page.goto('/shelf?auth=signed-in')
+    const first = tips(page).getByRole('button', {
+      name: /She wrote down every coin/,
+    })
+    await expect(first).toContainText('$3.00')
+    await expect(first).toContainText('to Tomás Reyes')
+    const whole = tips(page).getByRole('button', {
+      name: /The whole article: Against the infinite scroll/,
+    })
+    await expect(whole).toContainText('This tip could not complete.')
+    await first.click()
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toBeVisible()
+    await expect(receipt.locator('[data-receipt-item]')).toHaveAttribute(
+      'data-receipt-item',
+      'tipfixture0001'
+    )
+  })
+
+  test('signed in: kept lines open at their line, come off with Undo', async ({
+    page,
+  }) => {
+    await page.goto('/shelf?auth=signed-in')
+    const line = kept(page).getByRole('link', {
+      name: /He kept it so the dark/,
+    })
+    await expect(line).toHaveAttribute(
+      'href',
+      '/noor/ras-al-hadd?highlight=keptfixture0001'
+    )
+    // A line whose article is gone stays, without a link.
+    await expect(kept(page)).toContainText('An article that is gone')
+    await kept(page)
+      .getByRole('button', { name: 'Remove this line from your Shelf' })
+      .first()
+      .click()
+    await expect(line).toHaveCount(0)
+    await page.getByRole('button', { name: 'Undo' }).click()
+    await expect(
+      kept(page).getByRole('link', { name: /He kept it so the dark/ })
+    ).toBeVisible()
+  })
+
+  test('honest states: tips not connected yet, empty, or not loading', async ({
+    page,
+  }) => {
+    await seed(page, [PLACE])
+    await page.goto('/shelf?auth=signed-in&tips=not-connected&kept=empty')
+    await expect(tips(page)).toContainText(
+      'Your tips are listed in your balance for now.'
+    )
+    await expect(
+      tips(page).getByRole('button', { name: 'Open your balance' })
+    ).toBeVisible()
+    await expect(kept(page)).toContainText(
+      'Lines you keep while reading land here.'
+    )
+
+    await page.goto('/shelf?auth=signed-in&tips=unavailable&kept=unavailable')
+    await expect(tips(page)).toContainText('Your tips did not load.')
+    await expect(kept(page)).toContainText('Your kept lines did not load.')
+
+    // Nothing anywhere: the whole shelf is empty, and nothing says it is
+    // kept only in this browser.
+    await page.evaluate((key) => localStorage.removeItem(key), PLACE_KEY)
+    await page.goto('/shelf?auth=signed-in&tips=empty&kept=empty')
+    await expect(page.getByText('Your shelf fills itself.')).toBeVisible()
+    await expect(
+      page.getByText('Your shelf is saved in this browser.')
+    ).toHaveCount(0)
+  })
+
+  test('the sections appear at once, after the account answers: nothing moves', async ({
+    page,
+  }) => {
+    await seed(page, [PLACE])
+    await watchShifts(page)
+    await page.goto('/shelf?auth=signed-in&delay=600')
+    const h1 = page.getByRole('heading', { level: 1, name: 'Shelf' })
+    const before = (await h1.boundingBox())!.y
+    await expect(page.locator('.qt-shelf__loading')).toBeVisible()
+    await expect(reading(page)).toBeVisible()
+    await expect(tips(page)).toBeVisible()
+    await expect(kept(page)).toBeVisible()
+    expect((await h1.boundingBox())!.y).toBe(before)
+    expect(await shift(page)).toBeLessThanOrEqual(0.05)
+  })
+
+  test('landmarks: one main, no banner, one navigation named Main', async ({
+    page,
+  }) => {
+    await page.goto('/shelf')
+    await expect(page.getByRole('main')).toHaveCount(1)
+    await expect(page.getByRole('banner')).toHaveCount(0)
+    await expect(page.getByRole('navigation')).toHaveCount(1)
+    await expect(
+      page.getByRole('navigation', { name: 'Main' }).getByRole('link', {
+        name: 'Shelf',
+      })
+    ).toHaveAttribute('aria-current', 'page')
+  })
+
+  for (const width of [360, 375, 390]) {
+    test(`no horizontal page scroll at ${width} with worst-case text`, async ({
+      page,
+    }) => {
+      await seed(page, [
+        {
+          ...PLACE,
+          title: `${PLACE.title} `.repeat(6),
+          sentence: 'Averyveryverylongunbreakablesentencewithnospaces'.repeat(
+            3
+          ),
+        },
+      ])
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/shelf?auth=signed-in&long=1')
+      await expect(kept(page)).toBeVisible()
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth
+        )
+      ).toBeLessThanOrEqual(0)
+    })
+  }
+})

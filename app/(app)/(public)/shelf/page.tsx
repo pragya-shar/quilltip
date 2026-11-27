@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
-import { EmptyState } from '@/system/components/EmptyState'
-import { Heading } from '@/system/components/Heading'
-import { ShelfIcon } from '@/system/icons'
+import '@/components/shelf/shelf.css'
+import { ShelfFrame } from '@/components/shelf/ShelfFrame'
+import { ShelfLive } from '@/components/shelf/ShelfLive'
 
 export const metadata: Metadata = {
   title: 'Shelf',
@@ -9,19 +9,15 @@ export const metadata: Metadata = {
 }
 
 /**
- * The Shelf place: reading, lines you tipped, lines you kept. A placeholder
- * until the Shelf surface replaces this page (and deletes /library).
+ * The Shelf place: what you are reading (at your sentence), your tips and
+ * the lines you kept. Reading places live in this browser and the rest on
+ * the account, so the sections are drawn in the browser; the server page
+ * says so to a reader with no script.
  */
 export default function ShelfPage() {
   return (
-    <div className="qt-page qt-placeholder">
-      <Heading level={1} variant="title">
-        Shelf
-      </Heading>
-      <EmptyState
-        icon={ShelfIcon}
-        title="What you read, tip and keep shows up here."
-      />
-    </div>
+    <ShelfFrame>
+      <ShelfLive />
+    </ShelfFrame>
   )
 }

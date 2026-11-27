@@ -1,0 +1,120 @@
+/* The Shelf (`/shelf`): Reading, Your tips, Lines you kept. Tokens only. */
+@layer surfaces {
+  .qt-shelf {
+    padding-block-end: var(--qt-space-10);
+  }
+  .qt-shelf > .qt-heading {
+    margin: 0 0 var(--qt-space-6);
+    padding-inline: var(--qt-space-1);
+  }
+  .qt-shelf__noscript {
+    margin: 0 var(--qt-space-1) var(--qt-space-3);
+    color: var(--qt-ink-2);
+  }
+  .qt-shelf__loading,
+  .qt-shelf__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-6);
+  }
+  .qt-shelf__section > .qt-heading {
+    margin: 0 var(--qt-space-1) var(--qt-space-2);
+    color: var(--qt-ink-2);
+  }
+  .qt-shelf__empty {
+    margin: 0;
+    padding: var(--qt-space-3) var(--qt-space-1);
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui);
+  }
+  .qt-shelf__empty p {
+    margin: 0 0 var(--qt-space-2);
+  }
+  .qt-shelf__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .qt-shelf__item {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--qt-space-2);
+    border-block-end: 1px solid var(--qt-line);
+  }
+  .qt-shelf__link {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+    min-width: 0;
+    padding: var(--qt-space-4) var(--qt-space-1);
+    border: 0;
+    border-radius: var(--qt-radius-tag);
+    background: none;
+    color: var(--qt-ink);
+    font: inherit;
+    text-align: start;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color var(--qt-dur-quick) var(--qt-ease-out);
+  }
+  .qt-shelf__link:active {
+    background: var(--qt-press);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .qt-shelf__link:hover {
+      background: var(--qt-hover);
+    }
+  }
+  .qt-shelf__link:focus-visible {
+    outline-offset: -2px;
+  }
+  .qt-shelf__remove {
+    flex-shrink: 0;
+    margin-block-start: var(--qt-space-3);
+  }
+  .qt-shelf__title {
+    font-family: var(--qt-font-read);
+    font-size: 1.25rem;
+    line-height: var(--qt-lh-title);
+    font-weight: var(--qt-weight-title);
+    overflow-wrap: anywhere;
+  }
+  .qt-shelf__quote,
+  .qt-shelf__line {
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-ui-l);
+    line-height: var(--qt-lh-read);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .qt-shelf__line {
+    color: var(--qt-ink);
+    font-size: var(--qt-text-line);
+  }
+  .qt-shelf__whole {
+    font-size: var(--qt-text-ui-l);
+  }
+  .qt-shelf__progress {
+    display: block;
+    block-size: 3px;
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-line);
+    overflow: hidden;
+  }
+  .qt-shelf__progress > span {
+    display: block;
+    block-size: 100%;
+    background: var(--qt-marker-ink);
+  }
+  .qt-shelf__meta {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-3);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .qt-shelf__note {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+}
