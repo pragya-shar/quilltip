@@ -1,0 +1,231 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import { AUTH_MESSAGES, authFailure } from '@/lib/auth/authErrors'
+import {
+  INTENT_KEY,
+  INTENT_TTL_MS,
+  amountWithin,
+  clearIntent,
+  parseIntent,
+  readIntent,
+  saveIntent,
+  takeIntent,
+} from '@/lib/auth/intent'
+import {
+  RETURN_PATH_MAX,
+  returnPathFrom,
+  sameSitePath,
+} from '@/lib/auth/returnPath'
+import { CONFIRM_MS, authPhase } from '@/lib/auth/session'
+import { beginSigningOut, endSigningOut } from '@/lib/auth/signOutGuard'
+
+// sessionStorage for the node environment.
+class MemoryStorage {
+  private map = new Map<string, string>()
+  getItem(key: string) {
+    return this.map.get(key) ?? null
+  }
+  setItem(key: string, value: string) {
+    this.map.set(key, value)
+  }
+  removeItem(key: string) {
+    this.map.delete(key)
+  }
+}
+const store = new MemoryStorage()
+;(globalThis as unknown as { window: unknown }).window = {
+  sessionStorage: store,
+}
+
+const tip = {
+  kind: 'tip',
+  path: '/theo/leave-it-overnight',
+  articleId: 'j57a8b9c0d1e2f3',
+  passage: { text: 'Leave it overnight.', start: 120, end: 139 },
+  amount: { cents: 100, display: '$1.00' },
+  writer: 'Theo Marsh',
+}
+
+describe('return paths are same-site paths only', () => {
+  it.each([
+    '/',
+    '/theo/leave-it-overnight',
+    '/pocket?tab=x#y',
+    '/search?q=a%20b',
+  ])('keeps %s', (path) => {
+    expect(sameSitePath(path)).toBe(path)
+  })
+
+  it.each([
+    '//evil.example',
+    '/\\evil.example',
+    '\\\\evil.example',
+    'https://evil.example',
+    'javascript:alert(1)',
+    'JavaScript:alert(1)',
+    'evil.example',
+    '/%2F%2Fevil.example',
+    '/%5Cevil.example',
+    '%2F%2Fevil.example',
+    '/%252F%252Fevil.example',
+    '/x\u0000y',
+    '/x\ny',
+    '/%0d%0aSet-Cookie:x',
+    `/${'a'.repeat(RETURN_PATH_MAX)}`,
+    '',
+    '   ',
+  ])('refuses %j', (path) => {
+    expect(sameSitePath(path, '/fallback')).toBe('/fallback')
+  })
+
+  it('refuses what is not a string', () => {
+    expect(sameSitePath(undefined)).toBe('/')
+    expect(sameSitePath({ toString: () => '/x' })).toBe('/')
+  })
+
+  it('reads returnTo, then next, then redirect, skipping unsafe ones', () => {
+    const params = (o: Record<string, string>) => ({
+      get: (k: string) => o[k] ?? null,
+    })
+    expect(returnPathFrom(params({ returnTo: '/a', next: '/b' }))).toBe('/a')
+    expect(returnPathFrom(params({ returnTo: '//x', next: '/b' }))).toBe('/b')
+    expect(returnPathFrom(params({ redirect: 'https://x' }))).toBe('/')
+  })
+})
+
+describe('an intent is validated, bounded and expires', () => {
+  beforeEach(() => {
+    clearIntent()
+    endSigningOut()
+  })
+
+  it('keeps a valid intent and gives it back once, for its own page', () => {
+    expect(saveIntent(tip, 1_000)).toBe(true)
+    expect(takeIntent('tip', '/elsewhere', 2_000)).toBeNull()
+    expect(takeIntent('keep', tip.path, 2_000)).toBeNull()
+    expect(takeIntent('tip', tip.path, 2_000)).toEqual(tip)
+    expect(readIntent(2_000)).toBeNull()
+  })
+
+  it('expires', () => {
+    saveIntent(tip, 0)
+    expect(readIntent(INTENT_TTL_MS)).toEqual(tip)
+    expect(readIntent(INTENT_TTL_MS + 1)).toBeNull()
+    // And an expired one is cleared.
+    expect(store.getItem(INTENT_KEY)).toBeNull()
+  })
+
+  it('refuses unsafe paths, odd ids, amounts out of range and oversized text', () => {
+    for (const bad of [
+      { ...tip, path: '//evil.example' },
+      { ...tip, path: 'https://evil.example/x' },
+      { ...tip, articleId: '../x' },
+      { ...tip, amount: { cents: 0, display: '$0.00' } },
+      { ...tip, amount: { cents: 1.5, display: '$0.015' } },
+      { ...tip, amount: { cents: 5_001, display: '$50.01' } },
+      { ...tip, passage: { text: 'x'.repeat(601), start: 0, end: 1 } },
+      { ...tip, passage: { text: 'x', start: 5, end: 5 } },
+      { ...tip, kind: 'send' },
+      null,
+      'tip',
+    ])
+      expect(saveIntent(bad), JSON.stringify(bad).slice(0, 60)).toBe(false)
+  })
+
+  it('drops a stored value that was tampered with', () => {
+    store.setItem(
+      INTENT_KEY,
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        intent: { ...tip, path: '//evil.example' },
+      })
+    )
+    expect(readIntent()).toBeNull()
+    store.setItem(INTENT_KEY, 'not json')
+    expect(readIntent()).toBeNull()
+    store.setItem(INTENT_KEY, 'x'.repeat(5_000))
+    expect(readIntent()).toBeNull()
+  })
+
+  it('writes nothing while the person is signing out', () => {
+    beginSigningOut()
+    expect(saveIntent(tip)).toBe(false)
+    endSigningOut()
+    expect(saveIntent(tip)).toBe(true)
+  })
+
+  it('keeps the kinds it knows, and only their fields', () => {
+    expect(
+      parseIntent({ kind: 'publish', path: '/write/abc', draftId: 'abc', x: 1 })
+    ).toEqual({ kind: 'publish', path: '/write/abc', draftId: 'abc' })
+    expect(
+      parseIntent({
+        kind: 'keep',
+        path: '/a/b',
+        articleId: 'a1',
+        passage: null,
+      })
+    ).toBeNull()
+  })
+})
+
+describe("an intent's amount is a ceiling, never raised", () => {
+  it('takes the largest choice at or below it', () => {
+    expect(amountWithin(100, [10, 25, 50, 100, 500])).toBe(100)
+    expect(amountWithin(75, [10, 25, 50, 100])).toBe(50)
+    expect(amountWithin(5, [10, 25])).toBeNull()
+  })
+})
+
+describe('errors are plain and specific', () => {
+  it('tells a network failure from a wrong password', () => {
+    expect(authFailure(new TypeError('Failed to fetch'), 'sign-in')).toEqual({
+      field: null,
+      message: AUTH_MESSAGES.network,
+    })
+    expect(authFailure(new Error('x'), 'sign-in', false).message).toBe(
+      AUTH_MESSAGES.network
+    )
+    expect(authFailure(new Error('InvalidSecret'), 'sign-in')).toEqual({
+      field: 'password',
+      message: AUTH_MESSAGES.wrongPassword,
+    })
+    // A missing account reads the same as a wrong password.
+    expect(authFailure(new Error('InvalidAccountId'), 'sign-in')).toEqual(
+      authFailure(new Error('InvalidSecret'), 'sign-in')
+    )
+  })
+
+  it('says an email is in use, or a password is too weak, on sign-up', () => {
+    expect(
+      authFailure(new Error('Account test@x.com already exists'), 'create')
+    ).toEqual({ field: 'email', message: AUTH_MESSAGES.emailInUse })
+    expect(authFailure({ data: 'INVALID_PASSWORD' }, 'create')).toEqual({
+      field: 'password',
+      message: AUTH_MESSAGES.weakPassword,
+    })
+  })
+
+  it('never shows raw server text', () => {
+    const raw =
+      '[CONVEX A(auth:signIn)] [Request ID: 1] Server Error\n  at handler'
+    expect(authFailure(new Error(raw), 'sign-in').message).toBe(
+      AUTH_MESSAGES.generic
+    )
+  })
+})
+
+describe('right after a sign-in, not-yet-answered is not signed out', () => {
+  const out = { isLoading: false, isAuthenticated: false }
+  it('reads confirming for a while, then signed out', () => {
+    expect(authPhase(out, 1_000, 1_000 + CONFIRM_MS - 1)).toBe('confirming')
+    expect(authPhase(out, 1_000, 1_000 + CONFIRM_MS)).toBe('signed-out')
+    expect(authPhase(out, null, 0)).toBe('signed-out')
+    expect(
+      authPhase({ isLoading: false, isAuthenticated: true }, 1_000, 1_001)
+    ).toBe('signed-in')
+    expect(authPhase({ isLoading: true, isAuthenticated: false }, null)).toBe(
+      'loading'
+    )
+  })
+})

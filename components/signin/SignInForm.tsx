@@ -1,0 +1,231 @@
+'use client'
+
+import './signin.css'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Button } from '@/system/components/Button'
+import { Notice } from '@/system/components/Notice'
+import { TextField } from '@/system/components/TextField'
+import { TextLink } from '@/system/components/TextLink'
+import { focusDestination } from '@/system/inputModality'
+import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
+import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
+import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
+import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_REGEX,
+} from '@/lib/validations/password-rules'
+
+type FieldErrors = { email?: string; password?: string }
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+function check(mode: AuthMode, email: string, password: string): FieldErrors {
+  const errors: FieldErrors = {}
+  if (!email.trim()) errors.email = 'Enter your email.'
+  else if (!EMAIL.test(email.trim()))
+    errors.email = 'Enter an email like name@example.com.'
+  if (!password) errors.password = 'Enter your password.'
+  else if (
+    mode === 'create' &&
+    (password.length < PASSWORD_MIN_LENGTH || !PASSWORD_REGEX.test(password))
+  )
+    errors.password = AUTH_MESSAGES.weakPassword
+  return errors
+}
+
+/**
+ * Sign in, or create an account, with an email and a password: the form the
+ * sign-in sheet and the /signin page share. A real form with labelled
+ * fields, so password managers fill it. An error says what is wrong, once,
+ * with focus on the field it is about. After a sign-in succeeds the form
+ * waits until the backend confirms it, then calls `onSignedIn`. It never
+ * acts on what the person was doing; that stays theirs to press again.
+ */
+export function SignInForm({
+  initialMode = 'sign-in',
+  onSignedIn,
+}: {
+  initialMode?: AuthMode
+  onSignedIn: () => void
+}) {
+  const [mode, setMode] = useState<AuthMode>(initialMode)
+  const [errors, setErrors] = useState<FieldErrors>({})
+  const [formError, setFormError] = useState<string | null>(null)
+  const [showPassword, setShowPassword] = useState(false)
+  const [waiting, setWaiting] = useState(false)
+  const { submit, pending } = usePasswordAuth()
+  const phase = useAuthPhase()
+  const email = useRef<HTMLInputElement>(null)
+  const password = useRef<HTMLInputElement>(null)
+  const notice = useRef<HTMLDivElement>(null)
+  const status = useRef<HTMLParagraphElement>(null)
+  const done = useRef(onSignedIn)
+  useEffect(() => {
+    done.current = onSignedIn
+  })
+
+  // Signed in and confirmed by the backend: hand back to the caller.
+  useEffect(() => {
+    if (waiting && phase === 'signed-in') {
+      setWaiting(false)
+      done.current()
+    }
+  }, [waiting, phase])
+  // Not confirmed in time: say so, and let them try again.
+  useEffect(() => {
+    if (!waiting) return
+    const id = window.setTimeout(() => {
+      signInSession.settle()
+      setWaiting(false)
+      setFormError(
+        'Signing in is taking longer than usual. Check your connection and try again.'
+      )
+    }, CONFIRM_MS)
+    return () => window.clearTimeout(id)
+  }, [waiting])
+  useEffect(() => {
+    if (formError) focusDestination(notice.current)
+  }, [formError])
+  useEffect(() => {
+    if (waiting) focusDestination(status.current)
+  }, [waiting])
+
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (pending || waiting) return
+    const values = {
+      email: email.current?.value ?? '',
+      password: password.current?.value ?? '',
+    }
+    const found = check(mode, values.email, values.password)
+    setErrors(found)
+    setFormError(null)
+    if (found.email || found.password) {
+      ;(found.email ? email : password).current?.focus()
+      return
+    }
+    const result = await submit(mode, values)
+    if (!result) return
+    if (result.ok) {
+      setWaiting(true)
+      return
+    }
+    const { field, message } = result.failure
+    if (field) {
+      setErrors({ [field]: message })
+      ;(field === 'email' ? email : password).current?.focus()
+    } else setFormError(message)
+  }
+
+  const switchMode = () => {
+    setMode((current) => (current === 'sign-in' ? 'create' : 'sign-in'))
+    setErrors({})
+    setFormError(null)
+  }
+
+  return (
+    <div className="qt-signin">
+      {formError ? (
+        <div ref={notice} tabIndex={-1} className="qt-signin__notice">
+          <Notice tone="failure">{formError}</Notice>
+        </div>
+      ) : null}
+      {waiting ? (
+        <p
+          className="qt-signin__status"
+          ref={status}
+          tabIndex={-1}
+          role="status"
+        >
+          {mode === 'create'
+            ? 'Account created. Signing you in…'
+            : 'Signing you in…'}
+        </p>
+      ) : null}
+      {/* method="post" keeps an email and password out of the address if
+          the form is sent before the page's script has loaded. */}
+      <form
+        className="qt-signin__form"
+        method="post"
+        noValidate
+        onSubmit={onSubmit}
+        aria-busy={pending || waiting || undefined}
+        hidden={waiting}
+      >
+        <TextField
+          ref={email}
+          label="Email"
+          name="email"
+          type="email"
+          inputMode="email"
+          autoComplete="email"
+          autoCapitalize="none"
+          spellCheck={false}
+          error={errors.email}
+          onChange={() =>
+            errors.email && setErrors((e) => ({ ...e, email: undefined }))
+          }
+        />
+        <TextField
+          ref={password}
+          label="Password"
+          name="password"
+          type={showPassword ? 'text' : 'password'}
+          autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
+          hint={
+            mode === 'create'
+              ? 'At least 8 characters, with an uppercase letter, a lowercase letter and a number.'
+              : undefined
+          }
+          error={errors.password}
+          onChange={() =>
+            errors.password && setErrors((e) => ({ ...e, password: undefined }))
+          }
+        />
+        <div className="qt-signin__row">
+          <button
+            type="button"
+            className="qt-signin__text-button"
+            aria-pressed={showPassword}
+            onClick={() => setShowPassword((on) => !on)}
+          >
+            {showPassword ? 'Hide password' : 'Show password'}
+          </button>
+          {mode === 'sign-in' ? (
+            <TextLink href="/forgot-password" variant="standalone">
+              Forgot password?
+            </TextLink>
+          ) : null}
+        </div>
+        <Button
+          type="submit"
+          variant="primary"
+          size="l"
+          block
+          loading={pending}
+        >
+          {mode === 'create' ? 'Create account' : 'Sign in'}
+        </Button>
+      </form>
+      {waiting ? null : (
+        <>
+          <p className="qt-signin__switch">
+            {mode === 'sign-in' ? 'New to Quilltip?' : 'Have an account?'}{' '}
+            <button
+              type="button"
+              className="qt-signin__text-button"
+              onClick={switchMode}
+            >
+              {mode === 'sign-in' ? 'Create an account' : 'Sign in'}
+            </button>
+          </p>
+          <p className="qt-signin__terms">
+            By continuing you agree to the{' '}
+            <TextLink href="/terms">Terms</TextLink>.
+          </p>
+        </>
+      )}
+    </div>
+  )
+}

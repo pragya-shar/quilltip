@@ -1,0 +1,283 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import {
+  auditControlContrast,
+  auditTextContrast,
+  horizontalOverflow,
+} from './helpers/systemAudit'
+
+// Sign in on the application shell (e2e/fixtures/signin, Convex Auth
+// replaced by a fixture with one account, reader@example.com /
+// Correct1horse): the sheet keeps what the reader was doing and gives it
+// back with nothing sent; errors are plain and land on their field; the
+// /signin page returns only to a path on this site.
+
+test.skip(
+  !process.env.SIGNIN_FIXTURES,
+  'Needs the sign-in fixture server (bun run test:e2e:fixtures --suite signin)'
+)
+
+const EMAIL = 'reader@example.com'
+const PASSWORD = 'Correct1horse'
+const hasTouch = () => Boolean(test.info().project.use.hasTouch)
+
+async function press(target: Locator) {
+  if (hasTouch()) await target.tap()
+  else await target.click()
+}
+
+const tipButton = (page: Page) => page.locator('[data-fixture="tip-button"]')
+const sheet = (page: Page, name: string | RegExp = /./) =>
+  page.getByRole('dialog', { name })
+
+const activeId = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null
+    return {
+      id: el?.id ?? '',
+      name: el?.getAttribute('name') ?? '',
+      fixture: el?.getAttribute('data-fixture') ?? '',
+      text: el?.textContent?.trim() ?? '',
+    }
+  })
+
+async function openFromTip(page: Page, path = '/article') {
+  await page.goto(path)
+  await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-out')
+  await tipButton(page).focus()
+  await press(tipButton(page))
+  const dialog = sheet(page, /^Tip this line/)
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+async function fill(dialog: Locator, email: string, password: string) {
+  await dialog.getByLabel('Email').fill(email)
+  await dialog.getByLabel('Password', { exact: true }).fill(password)
+}
+
+test.describe('a kept intent comes back, and nothing is sent', () => {
+  test('sign in from a tip: back on the line with the tip ready, sent only on a new press', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page)
+    await expect(dialog).toHaveAccessibleName('Tip this line $1.00')
+    await expect(dialog).toContainText(
+      'She wrote down every coin she ever gave away.'
+    )
+    await expect(dialog).toContainText(
+      'Nothing is sent until you tap Tip again.'
+    )
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    // Signed in, then confirmed by the backend, then the sheet closes.
+    await expect(dialog).toBeHidden()
+    expect(new URL(page.url()).pathname).toBe('/article')
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+    await expect(page.locator('[data-line-chosen]')).toHaveCount(1)
+    await expect(tipButton(page)).toHaveText('Tip this line $1.00')
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+    await expect
+      .poll(async () => (await activeId(page)).fixture)
+      .toBe('tip-button')
+    // A tip needs its own press.
+    await press(tipButton(page))
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '1')
+  })
+
+  test('the intent’s amount is a ceiling: never raised', async ({ page }) => {
+    const dialog = await openFromTip(page, '/article?ceiling=75')
+    await expect(dialog).toHaveAccessibleName('Tip this line $0.75')
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(dialog).toBeHidden()
+    await expect(tipButton(page)).toHaveText('Tip this line $0.50')
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+  })
+
+  test('creating an account sends nothing and asks for nothing else', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page)
+    await press(dialog.getByRole('button', { name: 'Create an account' }))
+    await expect(
+      dialog.getByLabel('Password', { exact: true })
+    ).toHaveAttribute('autocomplete', 'new-password')
+    await expect(dialog.getByRole('textbox')).toHaveCount(2)
+    await fill(dialog, 'new.reader@example.com', 'Fresh1password')
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await expect(dialog).toBeHidden()
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+  })
+
+  test('while the backend has not answered the new token, it is not signed out', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page, '/article?slow-confirm')
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(dialog.getByText('Signing you in…')).toBeVisible()
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'confirming')
+    await expect(dialog).toBeHidden()
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+  })
+
+  test('signing out clears a kept intent', async ({ page }) => {
+    const stored = () =>
+      page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+    const dialog = await openFromTip(page)
+    // Kept as soon as the sheet's form is there.
+    await expect(dialog.getByLabel('Email')).toBeVisible()
+    await expect.poll(stored).not.toBeNull()
+    await page.keyboard.press('Escape')
+    // Signed in elsewhere: the tip's page never took its intent back.
+    await page.goto('/signin?returnTo=%2Fsignin')
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(page.getByText('You are signed in.')).toBeVisible()
+    expect(await stored()).not.toBeNull()
+    await press(page.locator('[data-fixture="sign-out"]'))
+    await expect.poll(stored).toBeNull()
+  })
+})
+
+test.describe('errors are plain, specific and land on their field', () => {
+  test('a wrong password says so, on the password field', async ({ page }) => {
+    const dialog = await openFromTip(page)
+    await fill(dialog, EMAIL, 'Wrong1password')
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    const field = dialog.getByLabel('Password', { exact: true })
+    await expect(field).toHaveAttribute('aria-invalid', 'true')
+    await expect(dialog).toContainText(
+      'That email and password do not match. Try again, or reset your password.'
+    )
+    await expect.poll(async () => (await activeId(page)).name).toBe('password')
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+  })
+
+  test('an email already in use says so, on the email field', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page)
+    await press(dialog.getByRole('button', { name: 'Create an account' }))
+    await fill(dialog, EMAIL, 'Another1password')
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await expect(dialog).toContainText(
+      'An account with this email already exists. Sign in with it instead.'
+    )
+    await expect.poll(async () => (await activeId(page)).name).toBe('email')
+  })
+
+  test('no connection says so, and focus goes to the message', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page, '/article?offline')
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(dialog).toContainText(
+      'We could not reach Quilltip. Check your connection and try again.'
+    )
+    await expect
+      .poll(async () => (await activeId(page)).text)
+      .toContain('We could not reach Quilltip')
+  })
+
+  test('an empty form points at the first field to fix', async ({ page }) => {
+    const dialog = await openFromTip(page)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(dialog).toContainText('Enter your email.')
+    await expect.poll(async () => (await activeId(page)).name).toBe('email')
+  })
+
+  test('password managers can fill it', async ({ page }) => {
+    const dialog = await openFromTip(page)
+    const form = dialog.locator('form')
+    await expect(form).toHaveCount(1)
+    const email = form.getByLabel('Email')
+    const password = form.getByLabel('Password', { exact: true })
+    await expect(email).toHaveAttribute('autocomplete', 'email')
+    await expect(email).toHaveAttribute('type', 'email')
+    await expect(password).toHaveAttribute('autocomplete', 'current-password')
+    await expect(password).toHaveAttribute('type', 'password')
+    for (const input of [email, password])
+      expect(
+        Number.parseFloat(
+          await input.evaluate((el) => getComputedStyle(el).fontSize)
+        )
+      ).toBeGreaterThanOrEqual(16)
+  })
+
+  test('the Terms line is one sentence with a link, and no checkbox', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page)
+    await expect(dialog.getByRole('checkbox')).toHaveCount(0)
+    const terms = dialog.locator('.qt-signin__terms')
+    await expect(terms).toHaveText('By continuing you agree to the Terms.')
+    await expect(terms.getByRole('link', { name: 'Terms' })).toHaveAttribute(
+      'href',
+      '/terms'
+    )
+  })
+})
+
+test.describe('the /signin page', () => {
+  test('signs in and goes back to the path it came from', async ({ page }) => {
+    await page.goto('/signin?returnTo=%2Farticle')
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL(/\/article$/)
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+  })
+
+  for (const returnTo of [
+    '//evil.example',
+    'https://evil.example',
+    '/%2F%2Fevil.example',
+    '/%5Cevil.example',
+  ])
+    test(`never returns to ${returnTo}`, async ({ page }) => {
+      await page.goto(`/signin?returnTo=${encodeURIComponent(returnTo)}`)
+      await page.getByLabel('Email').fill(EMAIL)
+      await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+      await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+      await page.waitForURL((url) => url.pathname === '/')
+      expect(new URL(page.url()).host).toBe('127.0.0.1:4250')
+    })
+})
+
+test.describe('fit and contrast', () => {
+  for (const scheme of ['light', 'dark'] as const)
+    test(`the sheet meets contrast (${scheme})`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme })
+      const dialog = await openFromTip(page)
+      await page.waitForFunction(() =>
+        document
+          .getAnimations()
+          .every(
+            (a) =>
+              a.playState !== 'running' ||
+              a.effect?.getComputedTiming().iterations === Infinity
+          )
+      )
+      await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+      await expect(dialog).toContainText('Enter your email.')
+      expect(await auditTextContrast(page)).toEqual([])
+      expect(await auditControlContrast(page)).toEqual([])
+    })
+
+  test('no horizontal scroll at 360', async ({ page }) => {
+    test.skip(!hasTouch(), 'phone width')
+    await page.setViewportSize({ width: 360, height: 760 })
+    await openFromTip(page)
+    const overflow = await horizontalOverflow(page)
+    expect(
+      overflow.scrollWidth,
+      String(overflow.offenders)
+    ).toBeLessThanOrEqual(overflow.width)
+  })
+})

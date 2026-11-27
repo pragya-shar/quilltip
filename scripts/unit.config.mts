@@ -37,6 +37,8 @@ export default defineConfig({
       'scripts/rebuild/*.test.ts',
       // The balance: its activity lists and their words.
       'scripts/pocket/*.test.ts',
+      // Sign in: return paths, kept intents, errors and the session.
+      'scripts/signin/*.test.ts',
       // Production-build checks, one file per package.
       'scripts/app-checks/*.test.ts',
     ],
