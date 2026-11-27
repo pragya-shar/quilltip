@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
-import Link from 'next/link'
-import { ResourcePageLayout } from '@/components/layout/ResourcePageLayout'
+import '@/components/resources/resources.css'
+import { ResourceAnchor } from '@/components/resources/ResourceAnchor'
+import { ResourcePage } from '@/components/resources/ResourcePage'
 import {
   supportIntro,
   supportResourceLinks,
@@ -8,32 +9,38 @@ import {
 } from '@/lib/copy/support-page'
 
 export const metadata: Metadata = {
-  title: 'Help & Support | Quilltip',
+  title: 'Help & Support',
   description:
     'Get help using Quilltip on Stellar testnet. Wallet setup, practice tipping, and support channels.',
+  alternates: { canonical: '/support' },
 }
 
+/** Help & Support: the same text as before, on the reading typography. */
 export default function SupportPage() {
   return (
-    <ResourcePageLayout
+    <ResourcePage
       title="Help & Support"
-      description={supportIntro}
+      intro={supportIntro}
       navigationTitle="Quick links"
       links={supportResourceLinks}
     >
       {supportSections.map((section) => (
-        <section key={section.id} id={section.id}>
-          <h2>{section.title}</h2>
+        <section
+          key={section.id}
+          id={section.id}
+          aria-labelledby={`${section.id}-title`}
+        >
+          <h2 id={`${section.id}-title`}>{section.title}</h2>
           {section.paragraphs.map((paragraph, index) => (
             <p key={`${section.id}-${index}`}>{paragraph}</p>
           ))}
           {section.link ? (
-            <Link className="resource-action" href={section.link.href}>
-              {section.link.label}
-            </Link>
+            <p>
+              <ResourceAnchor link={section.link} />
+            </p>
           ) : null}
         </section>
       ))}
-    </ResourcePageLayout>
+    </ResourcePage>
   )
 }
