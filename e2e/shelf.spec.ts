@@ -90,7 +90,7 @@ test.describe('with script', () => {
       page.getByRole('link', { name: 'Find something to read' })
     ).toHaveAttribute('href', '/')
     await expect(
-      page.getByText('Your shelf is saved in this browser.')
+      page.getByText('Your reading places are saved in this browser.')
     ).toBeVisible()
     await expect(
       page.getByRole('link', { name: 'Sign in' }).first()
@@ -117,7 +117,7 @@ test.describe('with script', () => {
       'Keeping a line asks you to sign in.'
     )
     await expect(
-      page.getByText('Your shelf is saved in this browser.')
+      page.getByText('Your reading places are saved in this browser.')
     ).toBeVisible()
   })
 
@@ -205,8 +205,9 @@ test.describe('with script', () => {
       'href',
       '/noor/ras-al-hadd?highlight=keptfixture0001'
     )
-    // A line whose article is gone stays, without a link.
-    await expect(kept(page)).toContainText('An article that is gone')
+    await expect(line).toContainText(
+      /noor\b.*The last keeper of the Ras al-Hadd light/
+    )
     await kept(page)
       .getByRole('button', { name: 'Remove this line from your Shelf' })
       .first()
@@ -216,6 +217,21 @@ test.describe('with script', () => {
     await expect(
       kept(page).getByRole('link', { name: /He kept it so the dark/ })
     ).toBeVisible()
+  })
+
+  test('kept lines come a page at a time; Show more adds the next', async ({
+    page,
+  }) => {
+    await page.goto('/shelf?auth=signed-in&kept=more')
+    await expect(kept(page).getByRole('listitem')).toHaveCount(2)
+    await kept(page)
+      .getByRole('button', { name: 'Show more kept lines' })
+      .click()
+    await expect(kept(page).getByRole('listitem')).toHaveCount(3)
+    await expect(kept(page)).toContainText('An older line, on the second page.')
+    await expect(
+      kept(page).getByRole('button', { name: 'Show more kept lines' })
+    ).toHaveCount(0)
   })
 
   test('honest states: tips not connected yet, empty, or not loading', async ({
@@ -243,7 +259,7 @@ test.describe('with script', () => {
     await page.goto('/shelf?auth=signed-in&tips=empty&kept=empty')
     await expect(page.getByText('Your shelf fills itself.')).toBeVisible()
     await expect(
-      page.getByText('Your shelf is saved in this browser.')
+      page.getByText('Your reading places are saved in this browser.')
     ).toHaveCount(0)
   })
 

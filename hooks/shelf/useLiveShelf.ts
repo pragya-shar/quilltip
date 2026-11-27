@@ -1,26 +1,11 @@
 'use client'
 
-import { useConvexAuth, useMutation, useQuery } from 'convex/react'
+import { useConvexAuth, useMutation, usePaginatedQuery } from 'convex/react'
 import { useMemo } from 'react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { ShelfSource } from '@/components/shelf/source'
-import type {
-  KeptLine,
-  KeptView,
-  ShelfTipsView,
-} from '@/components/shelf/types'
-
-/** The path of an article at one of its lines, built from stored parts. */
-function lineHref(
-  article: { slug: string; authorUsername: string } | null,
-  highlightId: string
-): string | null {
-  if (!article?.slug || !article.authorUsername) return null
-  return `/${encodeURIComponent(article.authorUsername)}/${encodeURIComponent(
-    article.slug
-  )}?highlight=${encodeURIComponent(highlightId)}`
-}
+import type { KeptView, ShelfTipsView } from '@/components/shelf/types'
 
 function useAuth() {
   const { isLoading, isAuthenticated } = useConvexAuth()
@@ -36,25 +21,34 @@ function useTips(): ShelfTipsView {
   return { status: 'not-connected' }
 }
 
-/** Lines kept on the account: the reader's own highlights, newest first. */
+/** A page of kept lines at a time (`shelf.keptLines`, at most 50 a page). */
+const KEPT_PAGE = 20
+
+/** Lines kept on the account, newest first, a page at a time. */
 function useKept(signedIn: boolean): KeptView {
-  const rows = useQuery(
-    api.highlights.getUserHighlights,
-    signedIn ? {} : 'skip'
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.shelf.keptLines,
+    signedIn ? {} : 'skip',
+    { initialNumItems: KEPT_PAGE }
   )
   return useMemo((): KeptView => {
-    if (!signedIn) return { status: 'ready', items: [] }
-    if (rows === undefined) return { status: 'loading' }
-    const items: KeptLine[] = rows.map((row) => ({
-      id: row._id,
-      text: row.text,
-      href: lineHref(row.article, row._id),
-      articleTitle: row.article?.title ?? null,
-      writer: row.article?.authorUsername ?? null,
-      at: row.createdAt,
-    }))
-    return { status: 'ready', items }
-  }, [rows, signedIn])
+    if (!signedIn)
+      return {
+        status: 'ready',
+        items: [],
+        canLoadMore: false,
+        loadingMore: false,
+        loadMore: () => {},
+      }
+    if (status === 'LoadingFirstPage') return { status: 'loading' }
+    return {
+      status: 'ready',
+      items: results,
+      canLoadMore: status === 'CanLoadMore',
+      loadingMore: status === 'LoadingMore',
+      loadMore: () => loadMore(KEPT_PAGE),
+    }
+  }, [results, status, loadMore, signedIn])
 }
 
 function useRemoveKept() {
@@ -73,7 +67,7 @@ function useRemoveKept() {
   )
 }
 
-/** The live Shelf: Convex auth and highlights; the money layer later. */
+/** The live Shelf: Convex auth and kept lines; the money layer later. */
 export const liveShelf: ShelfSource = {
   useAuth,
   useTips,

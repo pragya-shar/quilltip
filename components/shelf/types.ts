@@ -40,18 +40,26 @@ export type ShelfTipsView =
       receiptProps: (id: string) => unknown
     }
 
-/** A line the reader kept (a private highlight on their account). */
+/** A line the reader kept (`shelf.keptLines`: a highlight on their
+ * account, in an article that is still published). */
 export type KeptLine = {
   id: string
   text: string
-  /** The article at that line, or null when the article is gone. */
-  href: string | null
-  articleTitle: string | null
-  writer: string | null
+  /** The article at that line. */
+  href: string
+  articleTitle: string
+  writer: string
   at: number
 }
 
 export type KeptView =
   | { status: 'loading' }
   | { status: 'unavailable' }
-  | { status: 'ready'; items: KeptLine[] }
+  | {
+      status: 'ready'
+      items: KeptLine[]
+      /** Another page exists; `loadMore` asks for it. */
+      canLoadMore: boolean
+      loadingMore: boolean
+      loadMore(): void
+    }

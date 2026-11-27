@@ -13,7 +13,13 @@ import {
   type ShelfSource,
 } from '../../../components/shelf/source'
 import type { KeptLine, KeptView } from '../../../components/shelf/types'
-import { fixtureKept, keptStatus, tipsView, type ShelfState } from './state'
+import {
+  KEPT_SECOND_PAGE,
+  fixtureKept,
+  keptStatus,
+  tipsView,
+  type ShelfState,
+} from './state'
 
 /**
  * The Shelf in the real application shell, rendered on the server and
@@ -24,6 +30,7 @@ export function FixtureApp({ state }: { state: ShelfState }) {
   const source = useMemo((): ShelfSource => {
     // Kept lines the page can remove and restore, as the account would.
     let kept = state.kept === 'empty' ? [] : fixtureKept(state)
+    let morePages = state.kept === 'more'
     const removed = new Map<string, KeptLine>()
     const listeners = new Set<() => void>()
     const emit = () => listeners.forEach((l) => l())
@@ -55,9 +62,18 @@ export function FixtureApp({ state }: { state: ShelfState }) {
           () => kept,
           () => kept
         )
-        if (!signedIn) return { status: 'ready', items: [] }
+        const page = {
+          canLoadMore: signedIn && morePages,
+          loadingMore: false,
+          loadMore: () => {
+            morePages = false
+            kept = [...kept, KEPT_SECOND_PAGE]
+            emit()
+          },
+        }
+        if (!signedIn) return { status: 'ready', items: [], ...page }
         const status = keptStatus(state)
-        return status === 'ready' ? { status, items } : { status }
+        return status === 'ready' ? { status, items, ...page } : { status }
       },
       useRemoveKept: () => ({
         remove: async (id) => {

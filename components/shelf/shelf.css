@@ -117,4 +117,8 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
   }
+  .qt-shelf__more {
+    margin: var(--qt-space-3) 0 0;
+    text-align: center;
+  }
 }

@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
 import { Notice } from '@/system/components/Notice'
@@ -10,8 +11,9 @@ import type { KeptLine, KeptView } from './types'
 import { dayLabel } from './when'
 
 /**
- * Lines you kept: lines kept on the account, newest first. Each opens its
- * article at that line; each can be taken off the Shelf (with Undo).
+ * Lines you kept: lines kept on the account, newest first, a page at a
+ * time. Each opens its article at that line; each can be taken off the
+ * Shelf (with Undo).
  */
 export function KeptSection({
   view,
@@ -44,28 +46,22 @@ export function KeptSection({
       ) : (
         <ul className="qt-shelf__list">
           {view.items.map((line) => {
-            const body = (
-              <>
-                <span className="qt-shelf__line">
-                  <PassageMark state="kept">{line.text}</PassageMark>
-                </span>
-                <span className="qt-shelf__meta">
-                  {line.writer ?? 'An article that is gone'}
-                  <span aria-hidden="true"> · </span>
-                  <span className="qt-visually-hidden">, </span>
-                  {dayLabel(line.at, now)}
-                </span>
-              </>
-            )
             return (
               <li key={line.id} className="qt-shelf__item">
-                {line.href ? (
-                  <Link href={line.href} className="qt-shelf__link">
-                    {body}
-                  </Link>
-                ) : (
-                  <div className="qt-shelf__link">{body}</div>
-                )}
+                <Link href={line.href} className="qt-shelf__link">
+                  <span className="qt-shelf__line">
+                    <PassageMark state="kept">{line.text}</PassageMark>
+                  </span>
+                  <span className="qt-shelf__meta">
+                    {line.writer}
+                    <span aria-hidden="true"> · </span>
+                    <span className="qt-visually-hidden">, </span>
+                    {line.articleTitle}
+                    <span aria-hidden="true"> · </span>
+                    <span className="qt-visually-hidden">, </span>
+                    {dayLabel(line.at, now)}
+                  </span>
+                </Link>
                 <IconButton
                   icon={CloseIcon}
                   label="Remove this line from your Shelf"
@@ -77,6 +73,17 @@ export function KeptSection({
           })}
         </ul>
       )}
+      {view.status === 'ready' && view.canLoadMore ? (
+        <p className="qt-shelf__more">
+          <Button
+            variant="quiet"
+            loading={view.loadingMore}
+            onClick={() => view.loadMore()}
+          >
+            Show more kept lines
+          </Button>
+        </p>
+      ) : null}
     </section>
   )
 }

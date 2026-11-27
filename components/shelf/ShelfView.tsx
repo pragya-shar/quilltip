@@ -111,7 +111,7 @@ export function ShelfView() {
 
   const signedOutNote = signedIn ? null : (
     <Notice
-      title="Your shelf is saved in this browser."
+      title="Your reading places are saved in this browser."
       action={
         <Button
           href="/login"
@@ -124,7 +124,7 @@ export function ShelfView() {
         </Button>
       }
     >
-      Sign in to keep it on every device.
+      Sign in to keep lines and see your tips.
     </Notice>
   )
 
@@ -134,7 +134,7 @@ export function ShelfView() {
         <EmptyState
           icon={ShelfIcon}
           title="Your shelf fills itself."
-          body="Anything you start reading waits here at your sentence. Lines you keep and tip land here too. No account needed."
+          body="Anything you start reading waits here at your sentence, with no account needed. Lines you keep and tip land here too."
           action={
             <Button href="/" variant="secondary">
               Find something to read

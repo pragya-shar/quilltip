@@ -9,14 +9,15 @@ import type {
  * One fixture page, from its query string:
  * - `auth`: signed-out (default), signed-in, loading (never answers);
  * - `tips`: ready (default), empty, not-connected, unavailable;
- * - `kept`: ready (default), empty, unavailable;
+ * - `kept`: ready (default), more (a second page after "Show more"),
+ *   empty, unavailable;
  * - `long`: worst-case text in every row;
  * - `delay`: ms before the account answers (300).
  */
 export type ShelfState = {
   auth: 'signed-out' | 'signed-in' | 'loading'
   tips: 'ready' | 'empty' | 'not-connected' | 'unavailable'
-  kept: 'ready' | 'empty' | 'unavailable'
+  kept: 'ready' | 'more' | 'empty' | 'unavailable'
   long: boolean
   delay: number
 }
@@ -30,7 +31,7 @@ export function shelfState(search: string): ShelfState {
   return {
     auth: pick('auth', ['signed-in', 'loading'], 'signed-out'),
     tips: pick('tips', ['empty', 'not-connected', 'unavailable'], 'ready'),
-    kept: pick('kept', ['empty', 'unavailable'], 'ready'),
+    kept: pick('kept', ['more', 'empty', 'unavailable'], 'ready'),
     long: q.get('long') === '1',
     delay: Number(q.get('delay') ?? 300) || 0,
   }
@@ -90,15 +91,26 @@ export function fixtureKept(state: ShelfState): KeptLine[] {
     },
     {
       id: 'keptfixture0002',
-      text: 'A line from an article that is gone.',
-      href: null,
-      articleTitle: null,
-      writer: null,
+      text: 'A feed never ends, which is exactly why nothing in it is ever finished.',
+      href: '/jun/against-the-infinite-scroll?highlight=keptfixture0002',
+      articleTitle: 'Against the infinite scroll',
+      writer: 'Jun Park',
       at: NOW - 9 * 24 * 60 * 60 * 1000,
     },
   ]
 }
 
+/** The second page for `kept=more`. */
+export const KEPT_SECOND_PAGE = {
+  id: 'keptfixture0003',
+  text: 'An older line, on the second page.',
+  href: '/ama/noon?highlight=keptfixture0003',
+  articleTitle: 'A city that sleeps at noon',
+  writer: 'Ama Mensah',
+  at: NOW - 20 * 24 * 60 * 60 * 1000,
+}
+
 export function keptStatus(state: ShelfState): KeptView['status'] {
+  // Ready for every case but unavailable; `more` pages through two.
   return state.kept === 'unavailable' ? 'unavailable' : 'ready'
 }
