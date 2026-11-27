@@ -10,11 +10,7 @@ import { focusDestination } from '@/system/inputModality'
 import { showToast } from '@/system/toast'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
-import {
-  mergeKeptLines,
-  mergeNotice,
-  type KeepsMergeOutcome,
-} from '@/lib/auth/afterSignIn'
+import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
 import {
@@ -23,9 +19,6 @@ import {
 } from '@/lib/validations/password-rules'
 
 type FieldErrors = { email?: string; password?: string }
-
-/** The longest the kept-lines merge may hold the person after sign-in. */
-const MERGE_WAIT_MS = 5_000
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -74,19 +67,15 @@ export function SignInForm({
     done.current = onSignedIn
   })
 
-  // Signed in and confirmed by the backend: the lines kept in this browser
-  // move into the account (never waiting more than MERGE_WAIT_MS), the
-  // person is told if any did, and the caller takes over.
+  // Signed in and confirmed by the backend: the after-sign-in steps run
+  // (each bounded in time, none able to hold the person), anything they say
+  // is shown, and the caller takes over.
   useEffect(() => {
     if (!waiting || phase !== 'signed-in') return
     let live = true
-    const timeout = new Promise<KeepsMergeOutcome>((resolve) =>
-      window.setTimeout(() => resolve({ status: 'failed' }), MERGE_WAIT_MS)
-    )
-    void Promise.race([mergeKeptLines(), timeout]).then((outcome) => {
+    void runAfterSignIn().then((notices) => {
       if (!live) return
-      const notice = mergeNotice(outcome)
-      if (notice) showToast({ title: notice, tone: 'done' })
+      for (const title of notices) showToast({ title, tone: 'done' })
       setWaiting(false)
       done.current()
     })

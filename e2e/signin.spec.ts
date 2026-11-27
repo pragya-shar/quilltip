@@ -84,21 +84,17 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     await expect(tipButton(page)).toHaveAttribute('data-sends', '1')
   })
 
-  test('lines kept in this browser move into the account, and the reader is told', async ({
+  test('steps after sign-in may speak, but never hold the reader or act', async ({
     page,
   }) => {
-    const dialog = await openFromTip(page, '/article?kept=3')
+    const dialog = await openFromTip(page, '/article?after=notice,slow,fail')
     await fill(dialog, EMAIL, PASSWORD)
     await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
-    await expect(dialog).toBeHidden()
+    // The slow step is left behind at its bound; the failing one is skipped.
+    await expect(dialog).toBeHidden({ timeout: 3_000 })
     await expect(
-      page.getByText(
-        'Your shelf came with you · 3 lines you kept in this browser are now on your account.'
-      )
+      page.getByText('Two drafts on this device are waiting in Write.')
     ).toBeVisible()
-    expect(
-      await page.evaluate(() => localStorage.getItem('quilltip:kept-lines:v1'))
-    ).toBeNull()
     await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
   })
 
