@@ -2,8 +2,9 @@ import { sameSitePath } from './returnPath'
 import { isSigningOut } from './signOutGuard'
 
 /**
- * What a person was doing when they were asked to sign in, kept across the
- * sign-in so the page can show it again. Keeping it never acts on it:
+ * What a person was doing when they were asked to sign in (a tip, a kept
+ * line, a publish, a follow), kept across the sign-in so the page can show
+ * it again. Keeping it never acts on it:
  * after sign-in the surface shows the intent ready, and a tip still needs
  * its own press. An intent's amount is a ceiling: a resumed tip may be
  * smaller, never larger. Account creation never sends money.
@@ -40,6 +41,13 @@ export type SignInIntent =
       kind: 'publish'
       path: string
       draftId: string
+    }
+  | {
+      kind: 'follow'
+      path: string
+      writerId: string
+      /** The writer's name, for the sheet's title. */
+      writer: string
     }
 
 export const INTENT_KEY = 'quilltip:sign-in-intent'
@@ -122,6 +130,14 @@ export function parseIntent(value: unknown): SignInIntent | null {
     case 'publish':
       if (!id(value.draftId)) return null
       return { kind: 'publish', path: at, draftId: value.draftId }
+    case 'follow':
+      if (!id(value.writerId) || !shortString(value.writer, 120)) return null
+      return {
+        kind: 'follow',
+        path: at,
+        writerId: value.writerId,
+        writer: value.writer,
+      }
     default:
       return null
   }

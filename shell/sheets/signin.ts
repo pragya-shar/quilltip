@@ -30,6 +30,10 @@ function title(props: Props): string {
       return 'Keep this line'
     case 'publish':
       return 'Publish on Quilltip'
+    case 'follow':
+      return typeof intent.writer === 'string' && intent.writer.length <= 60
+        ? `Follow ${intent.writer}`
+        : 'Follow this writer'
     default:
       return 'Sign in to Quilltip'
   }

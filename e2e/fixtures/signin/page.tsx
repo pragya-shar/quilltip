@@ -12,6 +12,7 @@ import {
 import { SignInPage } from '../../../components/signin/SignInPage'
 import { returnPathFrom, sameSitePath } from '../../../lib/auth/returnPath'
 import { useConvexAuth } from './fakeAuth'
+import './keptLines'
 import { SignOutButton } from './SignOutButton'
 import { TipStandIn } from './TipStandIn'
 

@@ -84,6 +84,24 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     await expect(tipButton(page)).toHaveAttribute('data-sends', '1')
   })
 
+  test('lines kept in this browser move into the account, and the reader is told', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page, '/article?kept=3')
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(dialog).toBeHidden()
+    await expect(
+      page.getByText(
+        'Your shelf came with you · 3 lines you kept in this browser are now on your account.'
+      )
+    ).toBeVisible()
+    expect(
+      await page.evaluate(() => localStorage.getItem('quilltip:kept-lines:v1'))
+    ).toBeNull()
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+  })
+
   test('the intent’s amount is a ceiling: never raised', async ({ page }) => {
     const dialog = await openFromTip(page, '/article?ceiling=75')
     await expect(dialog).toHaveAccessibleName('Tip this line $0.75')

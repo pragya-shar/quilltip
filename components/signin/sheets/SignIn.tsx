@@ -17,6 +17,8 @@ function lead(intent: SignInIntent | null): string | null {
       return 'Sign in to keep this line on every device.'
     case 'publish':
       return 'Sign in to publish. Your draft stays where it is.'
+    case 'follow':
+      return 'Sign in to follow. You can stop following at any time.'
     default:
       return null
   }
