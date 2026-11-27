@@ -1,0 +1,228 @@
+import type { JSONContent } from '@tiptap/core'
+
+/**
+ * A draft as this device keeps it. The device copy is the writer's safety
+ * net: every change reaches it within a moment of typing, before the
+ * account is asked to save it, and it is removed only once the account
+ * holds the same revision.
+ */
+export type DraftRecord = {
+  /** This device's id for the draft: `l-<uuid>`, or `s-<articleId>` for a
+   * draft first opened from the account. Never changes. */
+  localId: string
+  /** The article id once the account has the draft. */
+  serverId: string | null
+  /** The account the words belong to; null for a draft written signed out. */
+  ownerId: string | null
+  title: string
+  doc: JSONContent
+  /** Rises with every change written here. */
+  rev: number
+  /** The account's `updatedAt` this draft's changes started from. */
+  baseUpdatedAt: number | null
+  /** Fingerprint of the account's title and body this draft started from. */
+  baseFingerprint: string | null
+  /** The sentence chosen in Read it, kept by its text. */
+  shareLine: { text: string } | null
+  /** When this device last wrote the record (ms). */
+  savedAt: number
+  /** The `rev` the account last confirmed. */
+  syncedRev: number | null
+  /** The document as stored, when opening it here would have dropped part
+   * of it; kept on this device and never sent. */
+  original?: JSONContent
+  /** Fields this editor does not change, sent back exactly as the account
+   * had them so a save never clears them. */
+  kept?: KeptFields
+  /** Fingerprint of a create sent to the account whose answer never
+   * arrived; used to find that draft instead of creating a second one. */
+  createFingerprint?: string | null
+}
+
+export type KeptFields = {
+  excerpt?: string
+  tags?: string[]
+  coverImage?: string
+  writerNotes?: string
+}
+
+export const DRAFTS_DB = 'quilltip-drafts'
+export const DRAFTS_STORE = 'drafts'
+export const DRAFTS_DB_VERSION = 1
+/** The open draft, written synchronously when the page hides: an
+ * IndexedDB transaction started then may not finish on iOS. */
+export const EMERGENCY_KEY = 'quilltip:draft-emergency:v1'
+/** The single backup slot of the editor this one replaced. */
+export const LEGACY_BACKUP_KEY = 'quilltip_draft_backup'
+
+export const EMPTY_DOC: JSONContent = { type: 'doc', content: [] }
+
+const LOCAL_ID = /^l-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const SERVER_LOCAL_ID = /^s-[a-z0-9]{1,64}$/
+const SERVER_ID = /^[a-z0-9]{1,64}$/
+
+/** A fresh id for a draft that exists only here. */
+export function newLocalId(): string {
+  return `l-${crypto.randomUUID()}`
+}
+
+export function isLocalId(value: string): boolean {
+  return LOCAL_ID.test(value)
+}
+
+/** An article id as the account writes them (lower-case letters, digits). */
+export function isServerId(value: string): boolean {
+  return SERVER_ID.test(value)
+}
+
+/** The local id of a draft first seen from the account: one per article,
+ * so two tabs opening it share one record. */
+export function localIdForServer(serverId: string): string {
+  return `s-${serverId}`
+}
+
+export function isRecordId(value: string): boolean {
+  return LOCAL_ID.test(value) || SERVER_LOCAL_ID.test(value)
+}
+
+/** Whether the account lacks a change this record holds. */
+export function hasUnsyncedWords(record: DraftRecord): boolean {
+  return record.syncedRev === null || record.syncedRev < record.rev
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isNumberOrNull = (value: unknown) =>
+  value === null || (typeof value === 'number' && Number.isFinite(value))
+const isStringOrNull = (value: unknown) =>
+  value === null || typeof value === 'string'
+
+function parseKept(value: unknown): KeptFields | undefined | false {
+  if (value === undefined) return undefined
+  if (!isObject(value)) return false
+  const kept: KeptFields = {}
+  if (value.excerpt !== undefined) {
+    if (typeof value.excerpt !== 'string') return false
+    kept.excerpt = value.excerpt
+  }
+  if (value.coverImage !== undefined) {
+    if (typeof value.coverImage !== 'string') return false
+    kept.coverImage = value.coverImage
+  }
+  if (value.writerNotes !== undefined) {
+    if (typeof value.writerNotes !== 'string') return false
+    kept.writerNotes = value.writerNotes
+  }
+  if (value.tags !== undefined) {
+    if (
+      !Array.isArray(value.tags) ||
+      !value.tags.every((t) => typeof t === 'string')
+    )
+      return false
+    kept.tags = value.tags as string[]
+  }
+  return kept
+}
+
+/**
+ * A stored value read back as a record, or null when it is not one (a
+ * damaged or foreign value). Never throws.
+ */
+export function parseRecord(value: unknown): DraftRecord | null {
+  if (!isObject(value)) return null
+  const v = value
+  if (typeof v.localId !== 'string' || !isRecordId(v.localId)) return null
+  if (!isStringOrNull(v.serverId) || !isStringOrNull(v.ownerId)) return null
+  if (typeof v.serverId === 'string' && !isServerId(v.serverId)) return null
+  if (typeof v.title !== 'string') return null
+  if (!isObject(v.doc) || v.doc.type !== 'doc') return null
+  if (typeof v.rev !== 'number' || !Number.isInteger(v.rev) || v.rev < 0)
+    return null
+  if (!isNumberOrNull(v.baseUpdatedAt) || !isNumberOrNull(v.syncedRev))
+    return null
+  if (v.baseFingerprint !== undefined && !isStringOrNull(v.baseFingerprint))
+    return null
+  if (typeof v.savedAt !== 'number') return null
+  let shareLine: DraftRecord['shareLine'] = null
+  if (v.shareLine !== null && v.shareLine !== undefined) {
+    if (!isObject(v.shareLine) || typeof v.shareLine.text !== 'string')
+      return null
+    shareLine = { text: v.shareLine.text }
+  }
+  if (v.original !== undefined && !isObject(v.original)) return null
+  const kept = parseKept(v.kept)
+  if (kept === false) return null
+  if (
+    v.createFingerprint !== undefined &&
+    !isStringOrNull(v.createFingerprint)
+  )
+    return null
+  const record: DraftRecord = {
+    localId: v.localId,
+    serverId: v.serverId as string | null,
+    ownerId: v.ownerId as string | null,
+    title: v.title,
+    doc: v.doc as JSONContent,
+    rev: v.rev,
+    baseUpdatedAt: v.baseUpdatedAt as number | null,
+    baseFingerprint: (v.baseFingerprint as string | null | undefined) ?? null,
+    shareLine,
+    savedAt: v.savedAt,
+    syncedRev: v.syncedRev as number | null,
+  }
+  if (v.original !== undefined) record.original = v.original as JSONContent
+  if (kept) record.kept = kept
+  if (typeof v.createFingerprint === 'string')
+    record.createFingerprint = v.createFingerprint
+  return record
+}
+
+/** JSON with object keys in a fixed order, so equal values print equally. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (isObject(value)) {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+    return `{${keys
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value ?? null)
+}
+
+/** The title the account stores for what the writer typed. */
+export function accountTitle(title: string): string {
+  return title.trim() ? title : 'Untitled'
+}
+
+/** The title the editor shows for what the account stores. */
+export function editorTitle(stored: string): string {
+  return stored.trim().toLowerCase() === 'untitled' ? '' : stored
+}
+
+/** 53-bit hash of a string (cyrb53), as 14 hex digits. */
+function hash(text: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507)
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507)
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  const n = 4294967296 * (2097151 & h2) + (h1 >>> 0)
+  return n.toString(16).padStart(14, '0')
+}
+
+/**
+ * Identifies a title and body as the account stores them: two drafts with
+ * the same fingerprint hold the same words. Used to tell this editor's own
+ * saves from a change made somewhere else.
+ */
+export function fingerprint(title: string, doc: JSONContent | null): string {
+  return hash(canonicalJson({ title: accountTitle(title), doc: doc ?? null }))
+}
