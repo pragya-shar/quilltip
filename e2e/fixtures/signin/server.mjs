@@ -110,7 +110,7 @@ Bun.serve({
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       })
     }
-    if (['/', '/article', '/signin'].includes(url.pathname))
+    if (['/', '/article', '/signin', '/signin/reset'].includes(url.pathname))
       return new Response(html('Quilltip sign-in fixture'), {
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       })

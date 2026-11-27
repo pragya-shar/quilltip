@@ -13,7 +13,6 @@ import { SURFACE_FIRST_LOAD } from './routes'
 /** The routes whose first load is budgeted, as Next.js names them. */
 export const FIRST_LOAD_ROUTES = [
   '/',
-  '/login',
   '/articles',
   '/[username]/[slug]',
   // The rebuilt routes, one file per package (scripts/perf/routes).
@@ -29,7 +28,6 @@ export type FirstLoadRoute = (typeof FIRST_LOAD_ROUTES)[number]
  */
 export const FIRST_LOAD_BUDGET_KB: Record<FirstLoadRoute, number> = {
   '/': 211, // measured 208.9
-  '/login': 202, // measured 199.4
   '/articles': 216, // measured 214.0
   '/[username]/[slug]': 219, // measured 216.9
   ...Object.fromEntries(

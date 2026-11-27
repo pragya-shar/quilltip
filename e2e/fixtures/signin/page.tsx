@@ -9,6 +9,7 @@ import {
   BalanceSourceContext,
   type BalanceReading,
 } from '../../../shell/balance'
+import { ResetPassword } from '../../../components/signin/ResetPassword'
 import { SignInPage } from '../../../components/signin/SignInPage'
 import { returnPathFrom, sameSitePath } from '../../../lib/auth/returnPath'
 import { useConvexAuth } from './fakeAuth'
@@ -48,6 +49,14 @@ const pages: Record<string, () => React.ReactNode> = {
     </div>
   ),
 }
+pages['/signin/reset'] = () => (
+  <div className="qt-page qt-signin-page">
+    <h1 className="qt-heading" data-variant="title">
+      Choose a new password
+    </h1>
+    <ResetPassword />
+  </div>
+)
 const Page = pages[location.pathname] ?? pages['/article']!
 
 createRoot(document.getElementById('root')!).render(

@@ -264,6 +264,60 @@ test.describe('the /signin page', () => {
     })
 })
 
+test.describe('resetting a password', () => {
+  test('asks for a code, then a new password, then sign in with it', async ({
+    page,
+  }) => {
+    await page.goto('/signin')
+    await page.getByLabel('Email', { exact: true }).fill(EMAIL)
+    // The email typed there fills the reset page.
+    await press(page.getByRole('link', { name: 'Forgot password?' }))
+    await page.waitForURL(/\/signin\/reset$/)
+    await expect(page.getByLabel('Email', { exact: true })).toHaveValue(EMAIL)
+    await press(page.getByRole('button', { name: 'Send a code' }))
+    await expect
+      .poll(async () => (await activeId(page)).text)
+      .toBe('Check your email')
+    await press(page.getByRole('button', { name: 'Enter your code' }))
+    await page.getByLabel('Code from the email').fill('12345678')
+    await page.getByLabel('New password').fill('Brand1newpass')
+    await press(page.getByRole('button', { name: 'Change password' }))
+    await expect(
+      page.getByText('Your password is changed. Sign in with it.')
+    ).toBeVisible()
+    await press(page.locator('#content').getByRole('link', { name: 'Sign in' }))
+    await page.waitForURL(/\/signin$/)
+    await page.getByLabel('Email', { exact: true }).fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill('Brand1newpass')
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL((url) => url.pathname === '/')
+  })
+
+  test('a link from the email opens on the code, filled in', async ({
+    page,
+  }) => {
+    await page.goto('/signin/reset#code=12345678')
+    await expect(page.getByLabel('Code from the email')).toHaveValue('12345678')
+    await expect(page.getByLabel('New password')).toHaveAttribute(
+      'autocomplete',
+      'new-password'
+    )
+  })
+
+  test('a wrong code says so, on the code field', async ({ page }) => {
+    await page.goto('/signin/reset#code=87654321')
+    await page.getByLabel('Email', { exact: true }).fill(EMAIL)
+    await page.getByLabel('New password').fill('Brand1newpass')
+    await press(page.getByRole('button', { name: 'Change password' }))
+    await expect(page.getByLabel('Code from the email')).toHaveAttribute(
+      'aria-invalid',
+      'true'
+    )
+    await expect(page.getByText(/That code didn’t work/)).toBeVisible()
+    await expect.poll(async () => (await activeId(page)).name).toBe('code')
+  })
+})
+
 test.describe('fit and contrast', () => {
   for (const scheme of ['light', 'dark'] as const)
     test(`the sheet meets contrast (${scheme})`, async ({ page }) => {

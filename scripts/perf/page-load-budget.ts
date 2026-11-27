@@ -53,12 +53,6 @@ const ROUTES: readonly PageLoadRoute[] = [
     budget: { htmlKb: 42, cssKb: 41, fontKb: 172 },
   },
   {
-    name: 'login',
-    path: '/login',
-    // Measured: HTML 30 KB, stylesheets 29 KB, fonts 39 KB.
-    budget: { htmlKb: 34, cssKb: 31, fontKb: 42 },
-  },
-  {
     name: 'articles',
     path: '/articles',
     // Measured: HTML 44 KB, stylesheets 29 KB, fonts 79 KB.

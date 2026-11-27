@@ -12,6 +12,7 @@ import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
 import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
+import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
 import {
   PASSWORD_MIN_LENGTH,
@@ -204,9 +205,17 @@ export function SignInForm({
             {showPassword ? 'Hide password' : 'Show password'}
           </button>
           {mode === 'sign-in' ? (
-            <TextLink href="/forgot-password" variant="standalone">
-              Forgot password?
-            </TextLink>
+            // The email typed here fills the reset page (kept in this tab,
+            // never in an address).
+            <span
+              onClickCapture={() =>
+                rememberResetEmail(email.current?.value ?? '')
+              }
+            >
+              <TextLink href="/signin/reset" variant="standalone">
+                Forgot password?
+              </TextLink>
+            </span>
           ) : null}
         </div>
         <Button
