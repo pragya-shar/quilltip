@@ -225,7 +225,10 @@ export const ev = {
 }
 
 export async function ingest(t: T, ...events: RawRpcEvent[]) {
-  return t.mutation(internal.chain.indexer.ingestBackfill, { events })
+  return t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
+    events,
+  })
 }
 
 export async function setLedger(t: T, latestLedger: number) {

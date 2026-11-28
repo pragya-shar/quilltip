@@ -485,6 +485,64 @@ fn u32_of(v: &soroban_sdk::xdr::ScVal) -> u32 {
     }
 }
 
+/// The names of the Tab events of the last invocation, in emission order.
+fn event_names(f: &Fixture) -> std::vec::Vec<std::string::String> {
+    use soroban_sdk::xdr::{ContractEventBody, ScVal};
+    f.tab_events()
+        .into_iter()
+        .map(|e| {
+            let ContractEventBody::V0(body) = e.body;
+            match body.topics.first() {
+                Some(ScVal::Symbol(s)) => std::string::String::from_utf8(s.0.to_vec()).unwrap(),
+                other => panic!("first topic is not a symbol: {other:?}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn g7_a_grant_publishes_its_key_before_the_grant_event() {
+    // The index marks a key from `session_granted`, so `key_registered`
+    // must come first in the same transaction (the chain tests ingest this
+    // order: tab-gift-order "a grant transaction in the contract's order").
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    grant(&f, &funder, &reader, GIFT, &signing_key("order"), GIFT);
+    assert_eq!(
+        event_names(&f),
+        ["deposited", "key_registered", "session_granted"]
+    );
+    try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        0,
+        new_key(&f, &signing_key("order2"), DAY),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(event_names(&f), ["key_registered", "session_granted"]);
+    try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        GIFT,
+        new_key(&f, &signing_key("order3"), DAY),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        event_names(&f),
+        ["deposited", "key_registered", "session_granted"]
+    );
+    try_gift(&f, &funder, &reader, GIFT).unwrap().unwrap();
+    assert_eq!(
+        event_names(&f),
+        ["deposited", "grant_key_raised", "gift_granted"]
+    );
+}
+
 #[test]
 fn g7_grant_events_carry_the_gift_after_and_the_key() {
     // The index sets the gift from `gift_after` as an absolute value.

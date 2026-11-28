@@ -612,6 +612,7 @@ describe('paging and the cursor', () => {
       tippedEvent(START + 2, { clientRef: 'a'.repeat(32) }),
     ]
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         {
           ...tippedEvent(START + 3, { clientRef: 'b'.repeat(32) }),
@@ -683,6 +684,7 @@ describe('reconciliation from events', () => {
     ]
     await poll(t)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         tippedEvent(START + 1, {
           clientRef: '1'.repeat(32),
@@ -1121,6 +1123,7 @@ describe('configuration, guard and ops status', () => {
     const unknown = coreEventJson('treasury_set')
     setTopic(unknown, 0, { symbol: 'future_event' })
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [coreRpcEvent(unknown, { ledger: START + 1 })],
     })
     expect((await events(t))[0]!.handled).toBe('pending')

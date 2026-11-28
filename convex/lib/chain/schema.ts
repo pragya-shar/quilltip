@@ -265,6 +265,13 @@ export const tabTables = {
     reconcileRequired: v.optional(
       v.object({ eventId: v.string(), ledger: v.number(), since: v.number() })
     ),
+    /**
+     * Set when events of this reader were handled out of chain order (an
+     * operator backfill, a re-dispatch, a grant event without its key): the
+     * mirror is exact only in chain order, so the account accepts no tab tip
+     * until a reconciliation against the contract clears it.
+     */
+    orderFence: v.optional(v.object({ since: v.number(), reason: v.string() })),
     /** RPC id of the newest event that set `status`. */
     statusEventId: v.optional(v.string()),
     /**

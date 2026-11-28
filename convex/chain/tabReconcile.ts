@@ -483,7 +483,11 @@ export const reconcile = internalMutation({
     const excess = big(account.confirmedBalance) - chainBalance
     // An absolute balance that could not be applied (`reconcileRequired`)
     // explains any difference: the contract's balance replaces it.
-    const required = account.reconcileRequired !== undefined
+    // An unapplied balance, or events handled out of chain order: the
+    // contract's balance replaces the stored one, whatever the difference.
+    const required =
+      account.reconcileRequired !== undefined ||
+      account.orderFence !== undefined
     if (!required && (excess < ZERO || excess > marked)) {
       return refuse(
         'BALANCE_MISMATCH',
@@ -598,6 +602,7 @@ export const reconcile = internalMutation({
         (s) => s.eventId > synthetic
       ),
       reconcileRequired: undefined,
+      orderFence: undefined,
       ...(chainGift !== undefined
         ? {
             // Granted debits after L are not in the contract's figure at L.

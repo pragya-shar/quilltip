@@ -192,6 +192,7 @@ async function indexEvents() {
     pagination: { limit: 1000 },
   })
   const result = await t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
     events: page.events,
   })
   expect(result.byResult.error ?? 0).toBe(0)

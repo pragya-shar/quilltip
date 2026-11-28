@@ -602,3 +602,110 @@ describe('the dollar limits for a granted key', () => {
     )
   })
 })
+
+describe('events out of chain order fence the account', () => {
+  const backfill = (t: T, ...events: ReturnType<typeof ev.deposited>[]) =>
+    t.mutation(internal.chain.indexer.ingestBackfill, { events })
+
+  async function reconcileFromChain(t: T, gift: bigint) {
+    const ledger = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    const a = await account(t)
+    return t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: a.confirmedBalance,
+        gift: gift.toString(),
+        granted: [],
+        paid: [],
+      },
+      apply: true,
+    })
+  }
+
+  it('an operator backfill fences every reader it touches until a reconciliation', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    // A grant, handed over by the backfill path.
+    await backfill(
+      t,
+      ev.deposited(READER, GIFT, GIFT),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, GIFT),
+      sessionGranted(0, GIFT, GIFT)
+    )
+    expect((await account(t)).orderFence).toMatchObject({ reason: 'backfill' })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+    expect(await reconcileFromChain(t, GIFT)).toMatchObject({
+      status: 'applied',
+    })
+    expect((await account(t)).orderFence).toBeUndefined()
+    await tip(t, s, { cents: 100, keyId: 0 })
+  })
+
+  it('a grant event handled before its key is fenced, never left as an orphan that over-accepts', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    // A new key's SessionGranted handled before its KeyRegistered.
+    const register = ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT)
+    const mark = sessionGranted(1, BigInt(0), GIFT)
+    await ingest(t, mark)
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'grant_without_key',
+    })
+    await ingest(t, register)
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+
+  it("a grant transaction in the contract's order (deposited, key_registered, session_granted) marks its key with no fence", async () => {
+    // The order is the one `g7_a_grant_publishes_its_key_before_the_grant_event`
+    // pins in the contract's tests.
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT * BigInt(2)),
+      ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT * BigInt(2)),
+      sessionGranted(1, GIFT, GIFT * BigInt(2))
+    )
+    const a = await account(t)
+    expect(a.orderFence).toBeUndefined()
+    expect(a.gift).toBe((GIFT * BigInt(2)).toString())
+    const orphans = await t.run(async (ctx) =>
+      (await ctx.db.query('chainEvents').collect()).filter(
+        (e) => e.handled === 'orphan'
+      )
+    )
+    expect(orphans).toHaveLength(0)
+    await tip(t, s, { cents: 100, keyId: 1 })
+  })
+
+  it('a re-dispatch of a stored Tab event fences its reader', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    // A Tab event left pending (no handler then), dispatched later.
+    await t.run(async (ctx) => {
+      const e = (await ctx.db.query('chainEvents').first())!
+      await ctx.db.patch(e._id, { handled: 'pending' })
+    })
+    await t.mutation(internal.chain.indexer.redispatch, {})
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'redispatch',
+    })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+})

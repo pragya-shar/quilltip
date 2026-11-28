@@ -634,8 +634,13 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
     await giftFromEvent(ctx, account, event, giftAfter)
   )
   const key = await tabKey(ctx, account._id, keyId)
-  // `KeyRegistered` comes first in the same transaction, so the row exists.
-  if (!key) return 'orphan'
+  // `KeyRegistered` comes first in the same transaction, so in chain order
+  // the row exists. Without it the key cannot be marked: fence the account
+  // until a reconciliation reads the mark from the contract.
+  if (!key) {
+    await fence(ctx, account, 'grant_without_key', event.now)
+    return 'orphan'
+  }
   if (!key.granted) {
     await ctx.db.patch(key._id, { granted: true, updatedAt: event.now })
     await applyPendingGiftDebits(ctx, account._id, keyId, event.now)
@@ -774,4 +779,49 @@ export const TAB_EVENT_HANDLERS: Readonly<Record<string, ChainEventHandler>> = {
   'tab:session_granted': sessionGranted,
   'tab:gift_granted': giftGranted,
   'tab:grant_key_raised': grantKeyRaised,
+}
+
+async function fence(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  reason: string,
+  now: number
+): Promise<void> {
+  if (account.orderFence) return
+  console.error(
+    JSON.stringify({
+      code: 'CHAIN_TAB_ORDER_FENCE',
+      tabAccountId: String(account._id),
+      reason,
+    })
+  )
+  await ctx.db.patch(account._id, {
+    orderFence: { since: now, reason },
+    updatedAt: now,
+  })
+}
+
+/**
+ * Fences the tab account a stored Tab event belongs to: its reader is the
+ * second topic of a grant event (the funder is the first) and the first of
+ * every other Tab event. Used where events reach the handlers out of chain
+ * order (a backfill, a re-dispatch). A writer's account is fenced for a
+ * `claimed`, which is harmless.
+ */
+export async function fenceEventAccount(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  reason: string,
+  now: number
+): Promise<void> {
+  const grant = doc.type === 'session_granted' || doc.type === 'gift_granted'
+  const raw = doc.topics[grant ? 2 : 1]
+  if (
+    typeof raw !== 'string' ||
+    (!StrKey.isValidEd25519PublicKey(raw) && !StrKey.isValidContract(raw))
+  ) {
+    return
+  }
+  const account = await tabAccountForReader(ctx, raw, doc.chainEpoch)
+  if (account) await fence(ctx, account, reason, now)
 }

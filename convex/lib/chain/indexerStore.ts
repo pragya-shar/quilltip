@@ -20,7 +20,7 @@ import {
 import type { RawRpcEvent } from './rpc'
 import { CORE_EVENT_HANDLERS } from './coreEventHandlers'
 import { NFT_EVENT_HANDLERS } from './nftEventHandlers'
-import { TAB_EVENT_HANDLERS } from './tabEventHandlers'
+import { TAB_EVENT_HANDLERS, fenceEventAccount } from './tabEventHandlers'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
 
 /** About one hour of ledgers. Beyond this lag the cursor is `LAGGING`. */
@@ -153,6 +153,11 @@ export async function ingestEvents(
     network: 'TESTNET' | 'MAINNET'
     chainEpoch: string
     now: number
+    /**
+     * Fence every Tab account the events touch (`orderFence`): set where
+     * events may reach the handlers out of chain order.
+     */
+    fence?: string
   }
 ): Promise<IngestResult> {
   const budget = newDebitBudget()
@@ -242,6 +247,9 @@ export async function ingestEvents(
     result.stored++
     const doc = (await ctx.db.get(id))!
     const handled = await dispatch(ctx, doc, role, args.now, budget)
+    if (args.fence && role === 'tab') {
+      await fenceEventAccount(ctx, doc, args.fence, args.now)
+    }
     result.byResult[handled] = (result.byResult[handled] ?? 0) + 1
     if (handled !== 'pending')
       await ctx.db.patch(id, { handled: handledFor(handled) })
@@ -264,6 +272,10 @@ export async function redispatchPending(
     const role = roleOf(doc.contractId, args.roles)
     if (!role) continue
     const handled = await dispatch(ctx, doc, role, args.now, budget)
+    // Handled later than the events after it: out of chain order.
+    if (role === 'tab') {
+      await fenceEventAccount(ctx, doc, 'redispatch', args.now)
+    }
     if (handled !== 'pending') {
       await ctx.db.patch(doc._id, { handled: handledFor(handled) })
       resolved++

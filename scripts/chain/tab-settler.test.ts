@@ -858,6 +858,7 @@ describe('settlement', () => {
     // The indexer applies the same events: balance debited once, nothing else moves.
     const before = await voucher(t, a.voucherId)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: fake.rpcEvents(),
     })
     const after = await run(t, async (ctx) => ctx.db.get(a.accountId))
@@ -1009,6 +1010,7 @@ describe('settlement', () => {
     // A deposit returns it to the queue, and the rest settles.
     fake.balance.set(short.reader, XLM)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         {
           type: 'contract',
@@ -1205,6 +1207,7 @@ describe('key windows and starvation', () => {
     const t = convexTest(schema, modules)
     const p = await seedPair(t)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         {
           type: 'contract',

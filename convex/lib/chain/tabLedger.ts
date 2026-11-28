@@ -450,7 +450,7 @@ export async function checkTabTip(
       'This tab is closing and accepts no new tips.'
     )
   }
-  if (account.reconcileRequired) {
+  if (account.reconcileRequired || account.orderFence) {
     tabError(
       'TAB_RECONCILE_PENDING',
       'The tab balance is being checked against Stellar. Tip from your wallet for now.'

@@ -37,6 +37,7 @@ import {
   stopCursor,
   type ContractRoles,
 } from '../lib/chain/indexerStore'
+import { chunksByTransaction } from '../lib/chain/chunks'
 import { readView } from './config'
 
 export const INDEXER_LEASE_TTL_MS = 90_000
@@ -46,40 +47,7 @@ export const INDEXER_PAGE_LIMIT = 1000
 export const INDEXER_MAX_PAGES = 10
 /** Events per ingest mutation; a page is split into chunks of this size. */
 export const INDEXER_CHUNK_SIZE = 250
-
-/**
- * Splits a page into chunks of about `size` events, never splitting one
- * transaction: a chunk ends only where the next event has another
- * `txHash`. A grant's `Deposited` and its gift event then reach the ledger
- * in one mutation, so no read sees the balance without its gift.
- *
- * A chunk can run past `size` by at most one transaction's events less one.
- * The network bounds those per transaction (its per-transaction event size
- * limit), and our largest, a settlement of `MAX_SETTLE_BATCH` (32) vouchers,
- * publishes well under 100. An event with no `txHash` is a boundary on both
- * sides, so it never joins the rest of a page into one chunk.
- */
-export function chunksByTransaction<E extends { txHash?: string }>(
-  events: E[],
-  size: number = INDEXER_CHUNK_SIZE
-): E[][] {
-  const chunks: E[][] = []
-  let chunk: E[] = []
-  for (const [i, event] of events.entries()) {
-    chunk.push(event)
-    const next = events[i + 1]
-    const sameTransaction =
-      next !== undefined &&
-      Boolean(event.txHash) &&
-      next.txHash === event.txHash
-    if (chunk.length >= size && !sameTransaction) {
-      chunks.push(chunk)
-      chunk = []
-    }
-  }
-  if (chunk.length > 0) chunks.push(chunk)
-  return chunks
-}
+export { chunksByTransaction }
 
 const rawEventValidator = v.object({
   type: v.string(),
@@ -436,7 +404,10 @@ export const pollEvents = internalAction({
         const cursorLedger = page.cursor ? ledgerOfCursor(page.cursor) : null
         const finalPage =
           !full && cursorLedger !== null && cursorLedger >= page.latestLedger
-        const chunks: RawRpcEvent[][] = chunksByTransaction(events)
+        const chunks: RawRpcEvent[][] = chunksByTransaction(
+          events,
+          INDEXER_CHUNK_SIZE
+        )
         if (chunks.length === 0) chunks.push([])
         for (const [index, chunk] of chunks.entries()) {
           const last = index === chunks.length - 1
@@ -574,8 +545,18 @@ export const replayFrom = internalMutation({
  * the indexer fell behind retention. Same storage and handlers as a run; the
  * cursor is not moved.
  */
+/**
+ * Operator backfill (`scripts/chain/backfill-events.ts`). Its events may
+ * reach the handlers out of chain order, and the tab mirror is exact only in
+ * chain order, so every Tab account it touches is fenced (`orderFence`)
+ * until a reconciliation. `inChainOrder` is for callers that hand whole
+ * transactions in chain order (tests).
+ */
 export const ingestBackfill = internalMutation({
-  args: { events: v.array(rawEventValidator) },
+  args: {
+    events: v.array(rawEventValidator),
+    inChainOrder: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     return ingestEvents(ctx, {
@@ -584,6 +565,7 @@ export const ingestBackfill = internalMutation({
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       now: Date.now(),
+      ...(args.inChainOrder ? {} : { fence: 'backfill' }),
     })
   },
 })
