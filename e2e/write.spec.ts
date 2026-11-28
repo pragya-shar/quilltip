@@ -1053,6 +1053,33 @@ test.describe('the editor', () => {
     await expect(line).toHaveCount(0)
   })
 
+  test('signed out, Upload on a picture that was not added says to sign in, and the line stays', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Pictures')
+    await typeInBody(page, 'Start.')
+    await pasteData(page, {
+      'text/html':
+        '<p>Before.</p><img src="https://example.com/cat.jpg" alt="A cat"><p>After.</p>',
+      'text/plain': 'Before. After.',
+    })
+    const line = body(page).getByRole('note')
+    await expect(line).toContainText(
+      'This image was not added. Upload it from your device.'
+    )
+    let chose = false
+    page.on('filechooser', () => {
+      chose = true
+    })
+    await line.getByRole('button', { name: 'Upload' }).click()
+    await expect(
+      page.getByText('Sign in to add pictures to a draft.')
+    ).toBeVisible()
+    await expect(line).toHaveCount(1)
+    expect(chose).toBe(false)
+  })
+
   test('a pasted web address becomes a link; over selected words it links them', async ({
     page,
   }) => {

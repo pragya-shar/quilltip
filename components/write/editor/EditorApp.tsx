@@ -235,9 +235,14 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   })
   // Upload where a pasted picture was not added: the line goes, the caret
   // goes to its place, and the picture chosen is put there.
+  // Signed out, the line stays and says what adding a picture needs.
   const onUploadPicture = useCallback((pos: number, id: string) => {
     const current = editorRef.current
     if (!current) return
+    if (!picture.current.signedIn) {
+      picture.current.upload.refuse(SIGN_IN_FOR_PICTURES)
+      return
+    }
     current.view.dispatch(
       clearMissingPicture(
         current.state.tr.setSelection(
@@ -494,7 +499,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         onChange={(event) => {
           const file = event.target.files?.[0]
           event.target.value = ''
-          if (file) void upload.upload(file)
+          if (file) onImageFile(file)
         }}
       />
       <LinkSheet
