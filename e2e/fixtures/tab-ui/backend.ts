@@ -318,7 +318,14 @@ export function tipRow(
   }
 }
 
-export type FixtureWaitingTip = WaitingTabTip & { creationTime: number }
+export type FixtureWaitingTip = WaitingTabTip & {
+  creationTime: number
+  /**
+   * From a pair that will not settle: the read counts it in its page and its
+   * `next`, but lists no row for it (#740).
+   */
+  inactive?: boolean
+}
 
 const TITLES = [
   'The quiet economics of attention',
@@ -351,9 +358,12 @@ export function waitingTip(
   }
 }
 
-/** The writer's pending net: the sum of the waiting shares. */
+/** The writer's pending net: the sum of the waiting shares that can settle. */
 export function waitingNet(tips: readonly FixtureWaitingTip[]): string {
-  return tips.reduce((sum, t) => sum + BigInt(t.share), BigInt(0)).toString()
+  return tips
+    .filter((t) => !t.inactive)
+    .reduce((sum, t) => sum + BigInt(t.share), BigInt(0))
+    .toString()
 }
 
 export class FixtureError extends Error {

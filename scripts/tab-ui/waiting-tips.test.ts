@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WaitingTabTips } from '../../components/tab/WaitingTabTips'
+import { MAX_EMPTY_PAGES } from '../../components/tab/WaitingTabTipsList'
 import { COLLECT } from '../../lib/copy/tab'
 import type {
   TabServices,
@@ -24,7 +25,7 @@ vi.mock('@/components/payments/payments.css', () => ({}))
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
-type Tip = WaitingTabTip & { creationTime: number }
+type Tip = WaitingTabTip & { creationTime: number; inactive?: boolean }
 const T0 = Date.UTC(2026, 10, 28, 12, 0, 0)
 
 function tip(i: number, o: Partial<Tip> = {}): Tip {
@@ -64,7 +65,9 @@ function backend(initial: Tip[], pendingNet = '1') {
     const rows = below.slice(0, limit)
     const last = rows[rows.length - 1]
     return {
-      tips: rows.map(({ creationTime: _, ...t }) => t),
+      tips: rows
+        .filter((t) => !t.inactive)
+        .map(({ creationTime: _c, inactive: _i, ...t }) => t),
       next:
         below.length > limit && last
           ? { acceptedAt: last.acceptedAt, creationTime: last.creationTime }
@@ -259,6 +262,58 @@ describe('the writer’s waiting tab tips (#740)', () => {
     // Closed with nothing waiting: the toggle goes.
     click(toggle())
     expect(toggle()).toBeNull()
+  })
+
+  it('fetches on past pages with no rows (pairs that will not settle) and never shows the empty state for them', async () => {
+    const b = backend([
+      ...Array.from({ length: 40 }, (_, i) => tip(i, { inactive: true })),
+      tip(40),
+      tip(41),
+      tip(42),
+    ])
+    show(b)
+    const seenEmpty: boolean[] = []
+    const watch = new MutationObserver(() =>
+      seenEmpty.push(!!container.textContent?.includes(COLLECT.waitingEmpty))
+    )
+    watch.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    click(toggle())
+    await settle()
+    watch.disconnect()
+    expect(rowIds()).toEqual(['r40', 'r41', 'r42'])
+    expect(seenEmpty).not.toContain(true)
+    expect(b.world.reads.at(-1)).toBe('20,20,20')
+    expect(button(COLLECT.more)).toBeUndefined()
+    expect(status()).toBe('')
+  })
+
+  it(`stops after ${MAX_EMPTY_PAGES} empty pages in a row and lets Show more go on`, async () => {
+    const empties = (MAX_EMPTY_PAGES + 2) * 20
+    const b = backend([
+      ...Array.from({ length: empties }, (_, i) => tip(i, { inactive: true })),
+      tip(empties),
+      tip(empties + 1),
+    ])
+    show(b)
+    click(toggle())
+    await settle()
+    // The first page and MAX_EMPTY_PAGES more, all empty: no rows, no empty
+    // state, and Show more to go on.
+    expect(b.world.reads.at(-1)?.split(',')).toHaveLength(MAX_EMPTY_PAGES + 1)
+    expect(rowIds()).toEqual([])
+    expect(container.textContent).not.toContain(COLLECT.waitingEmpty)
+    const more = button(COLLECT.more)!
+    expect(more.getAttribute('aria-disabled')).toBeNull()
+    act(() => more.focus())
+    click(more)
+    await settle()
+    expect(rowIds()).toEqual([`r${empties}`, `r${empties + 1}`])
+    expect(b.world.reads.at(-1)?.split(',')).toHaveLength(MAX_EMPTY_PAGES + 3)
+    expect(status()).toBe(COLLECT.shown(2))
   })
 
   it('when the writer left Show more for the page, the list emptying does not take focus back', async () => {

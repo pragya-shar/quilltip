@@ -23,6 +23,21 @@ import { WaitingTabTipRow } from './WaitingTabTipRow'
 const PAGE = 20
 /** The read's page size cap (`MAX_WAITING_TIP_LIMIT`). */
 const MAX_PAGE = 50
+/**
+ * Pages with no rows (every tip in them from a pair that will not settle)
+ * fetched on by themselves before "Show more" asks again. Each reads at most
+ * 2 x 21 receipts and 20 pairs: at most 310 documents in a row.
+ */
+export const MAX_EMPTY_PAGES = 5
+
+const sameCursor = (
+  a: WaitingTabTipCursor | null | undefined,
+  b: WaitingTabTipCursor | null | undefined
+) =>
+  !!a &&
+  !!b &&
+  a.acceptedAt === b.acceptedAt &&
+  a.creationTime === b.creationTime
 
 type PageResult = WaitingTabTipsPage | null | undefined | Error
 
@@ -61,7 +76,7 @@ export function WaitingTabTipsList({
   last.current = pages
 
   const failed = pages.some((p) => p instanceof Error)
-  const loading = pages[0] === undefined
+  const allLoaded = pages.every((p) => p !== undefined)
   const rows: WaitingTabTip[] = []
   const seen = new Set<string>()
   for (const page of pages) {
@@ -74,10 +89,25 @@ export function WaitingTabTipsList({
     }
   }
   const lastPage = pages[pages.length - 1]
-  const next =
-    lastPage && !(lastPage instanceof Error) && pages.every((p) => p)
-      ? lastPage.next
-      : null
+  const lastRead =
+    allLoaded && lastPage && !(lastPage instanceof Error) ? lastPage : null
+  const next = lastRead?.next ?? null
+  // A page with no rows but a `next` does not end the list: fetch on, up to
+  // MAX_EMPTY_PAGES in a row, then let "Show more" ask again.
+  const autoRun = useRef(0)
+  if (lastRead && lastRead.tips.length > 0) autoRun.current = 0
+  const fetchOn =
+    !failed &&
+    !!next &&
+    lastRead?.tips.length === 0 &&
+    autoRun.current < MAX_EMPTY_PAGES
+  const lastStart = starts[starts.length - 1]
+  useEffect(() => {
+    if (!fetchOn || !next || sameCursor(lastStart, next)) return
+    autoRun.current += 1
+    setStarts((s) => [...s, next])
+  }, [fetchOn, next, lastStart])
+  const searching = !allLoaded || fetchOn
 
   const page1 = pages[0]
   useEffect(() => {
@@ -93,21 +123,26 @@ export function WaitingTabTipsList({
   const moreRef = useRef<HTMLButtonElement>(null)
   const endRef = useRef<HTMLParagraphElement>(null)
   const emptyId = `${id}-empty`
-  const empty = !loading && !failed && rows.length === 0
-  const endNote = starts.length > 1 && !next && rows.length > 0
+  // Nothing waits only when every page is read and none follows.
+  const empty = !failed && allLoaded && rows.length === 0 && !next
+  const endNote = starts.length > 1 && allLoaded && !next && rows.length > 0
+  // "Show more" stays (inactive) while its search runs, so focus stays on it.
+  const showMoreButton =
+    rows.length > 0 ? !!next || searching : !!next && !searching
 
   const showMore = () => {
-    if (!next) return
+    if (!next || searching) return
     if (starts.length === 1) firstRow.current = rows[0]?.receiptId ?? null
+    autoRun.current = 0
     sayShown.current = true
     setStarts((s) => [...s, next])
   }
   useEffect(() => {
-    if (sayShown.current && pages.every((p) => p !== undefined)) {
+    if (sayShown.current && allLoaded && !fetchOn) {
       sayShown.current = false
       setStatus(COLLECT.shown(rows.length))
     }
-  }, [pages, rows.length])
+  }, [allLoaded, fetchOn, rows.length])
 
   // Focus inside the list or on the toggle, so a removed element can hand
   // it on instead of dropping it on the page.
@@ -150,7 +185,7 @@ export function WaitingTabTipsList({
     toggleRef,
     empty,
     emptyId,
-    loading,
+    searching,
     failed,
     rows.length,
     pendingNet,
@@ -187,15 +222,9 @@ export function WaitingTabTipsList({
       }}
     >
       <p className="tab-subtle">{COLLECT.waitingListNote}</p>
-      {loading ? (
-        <TabSkeleton lines={2} />
-      ) : failed ? (
+      {failed ? (
         <p className="tab-subtle">{COLLECT.waitingError}</p>
-      ) : empty ? (
-        <p id={emptyId} className="tab-subtle">
-          {COLLECT.waitingEmpty}
-        </p>
-      ) : (
+      ) : rows.length > 0 ? (
         <ul ref={listRef} className="tab-list tab-waiting-list">
           {rows.map((tip) => (
             <li key={tip.receiptId} data-receipt={tip.receiptId}>
@@ -203,13 +232,20 @@ export function WaitingTabTipsList({
             </li>
           ))}
         </ul>
-      )}
-      {next && !empty ? (
+      ) : searching ? (
+        <TabSkeleton lines={2} />
+      ) : empty ? (
+        <p id={emptyId} className="tab-subtle">
+          {COLLECT.waitingEmpty}
+        </p>
+      ) : null}
+      {showMoreButton && !failed ? (
         <div className="tab-actions">
           <button
             ref={moreRef}
             type="button"
             className="tab-secondary"
+            aria-disabled={searching || undefined}
             onClick={showMore}
           >
             {COLLECT.more}

@@ -155,7 +155,10 @@ export function createFixtureServices(params: {
         const page = below.slice(0, limit)
         const last = page[page.length - 1]
         return {
-          tips: page.map(({ creationTime: _, ...tip }) => tip),
+          // A pair that will not settle takes its place but lists no row.
+          tips: page
+            .filter((t) => !t.inactive)
+            .map(({ creationTime: _c, inactive: _i, ...tip }) => tip),
           next:
             below.length > limit && last
               ? { acceptedAt: last.acceptedAt, creationTime: last.creationTime }

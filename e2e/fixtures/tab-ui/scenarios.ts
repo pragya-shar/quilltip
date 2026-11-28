@@ -135,7 +135,7 @@ function writer(
  * the pending net is their sum, the shortfall line their short part.
  */
 function waiting(s: FixtureState, tips: FixtureWaitingTip[]) {
-  const short = tips.filter((t) => t.state === 'short')
+  const short = tips.filter((t) => t.state === 'short' && !t.inactive)
   writer(s, {
     pendingNet: waitingNet(tips),
     shortfallPairs: short.length > 0 ? 1 : 0,
@@ -1246,6 +1246,19 @@ const S: Scenario[] = [
     view: 'collect',
     device: 'none',
     seed: (s) => waiting(s, longWaiting()),
+  },
+  {
+    id: 'collect-waiting-gaps',
+    title: 'Collect: tips waiting after two pages of tips that will not settle',
+    view: 'collect',
+    device: 'none',
+    seed: (s) =>
+      waiting(
+        s,
+        Array.from({ length: 45 }, (_, i) =>
+          waitingTip(i, i < 40 ? { inactive: true } : {})
+        )
+      ),
   },
   {
     id: 'collect-waiting-none',

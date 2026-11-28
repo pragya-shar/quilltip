@@ -316,6 +316,39 @@ for (const width of [375, 1440]) {
   })
 }
 
+for (const width of [375, 1440]) {
+  test(`pages of tips that will not settle do not end the list: it fetches on and shows the tips after them, never the empty state (#740, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await open(page, 'collect-waiting-gaps', width)
+    await page.evaluate((text) => {
+      const w = window as unknown as { sawEmpty: boolean }
+      w.sawEmpty = false
+      new MutationObserver(() => {
+        if (document.querySelector('.tab-ui')?.textContent?.includes(text))
+          w.sawEmpty = true
+      }).observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      })
+    }, COLLECT.waitingEmpty)
+    await toggle(page).click()
+    await expect(rows(page)).toHaveCount(5)
+    expect(await ids(page)).toEqual(
+      [40, 41, 42, 43, 44].map((i) => `waiting-${i}`)
+    )
+    await expect(more(page)).toHaveCount(0)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { sawEmpty: boolean }).sawEmpty
+      )
+    ).toBe(false)
+    expect(await axe(page)).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
 test('nothing waiting: no list toggle, and the total is 0 (#740)', async ({
   page,
 }) => {
