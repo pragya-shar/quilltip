@@ -59,7 +59,11 @@ test('a sheet closed by Back, then a link: that page’s back comes back here', 
   await expect(page).toHaveURL(/\/system$/)
   // A link drops the sheet's forward entry and adds the next page, so the
   // history has the same length as with the sheet open.
-  await page.getByRole('link', { name: 'the sample reading page' }).click()
+  // By the keyboard: a sheet's close holds pointer presses for a moment
+  // (system/pressGuard.ts), and a key press always goes through.
+  const link = page.getByRole('link', { name: 'the sample reading page' })
+  await link.focus()
+  await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/\/system\/reading$/)
   // Its back goes back through history, to this page, not to its fallback.
   await page.getByRole('link', { name: 'Back to reading' }).click()
