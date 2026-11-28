@@ -433,14 +433,19 @@ for (const width of [375, 1440]) {
  * product's own limit (`KEY_STEP_LIMIT_MS`), not a fixture's, so reaching it
  * means the step did not finish, not that a runner was slow.
  *
- * CI's Linux WebKit sometimes never finishes this step (#658), so two
- * outcomes pass: quick tips are on with the one key the step made, or the
- * step reached the limit and nothing was sent. Two outcomes are acceptable
- * here only because every other state still fails the test: still pending
- * after the limit and a margin, any other failure, a second key, a prepare
- * without a key, a page error. The limit outcome prints one fixed line,
- * `KEY-STEP-LIMIT-REACHED engine=<name>`, and the report, so a CI log read
- * counts it.
+ * CI's Linux WebKit sometimes never finishes this step (#658), so in WebKit
+ * two outcomes pass: quick tips are on with the one key the step made, or
+ * the step reached the limit and nothing was sent. Two outcomes are
+ * acceptable there only because every other state still fails the test:
+ * still pending after the limit and a margin, any other failure, a second
+ * key, a prepare without a key, a page error. The limit outcome prints one
+ * fixed line, `KEY-STEP-LIMIT-REACHED engine=<name>`, and the report, so a
+ * CI log read counts it.
+ *
+ * Chromium and Firefox have never stalled this step, so there the limit
+ * fails the test: a regression that stops the real key step cannot pass as
+ * a stall. In WebKit such a regression also fails the other WebKit tests
+ * that make real keys (device setup and the quick tip flows).
  */
 for (const width of [375, 1440]) {
   test(`the real key step: quick tips are on with one key, or the limit is reached with nothing sent and reported (#700, ${width} px)`, async ({
@@ -464,12 +469,17 @@ for (const width of [375, 1440]) {
     const log = await keyStepLog(page)
     expect(log.generateCalls).toBe(1)
     if (await failed.isVisible()) {
+      const report = await keyStepReport(page)
+      // The limit is an accepted outcome in WebKit only (see above).
+      expect(
+        engine,
+        `the real key step reached the limit in ${engine}:\n${report}`
+      ).toBe('webkit')
       // Only the key step's own limit is an accepted failure.
       await expect(
         failed.getByRole('heading', { name: KEY_TIMED_OUT.title, level: 3 })
       ).toBeVisible()
       expect((await backendKeys(page)).calls).toEqual([])
-      const report = await keyStepReport(page)
       console.log(`KEY-STEP-LIMIT-REACHED engine=${engine}\n${report}`)
       test.info().annotations.push({
         type: 'key-step-limit',
