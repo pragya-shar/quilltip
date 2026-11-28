@@ -408,19 +408,24 @@ export function TipBar({
     : (firstPaint.offer?.short ?? NO_AMOUNT)
   const shownState:
     | TipController['state']
-    | { phase: 'other'; words: string; amount: Money; busy: boolean } = taken
-    ? { phase: 'other', words: label, amount: shownAmount, busy: false }
-    : early.missed && state.phase === 'idle'
-      ? {
-          phase: 'other',
-          words: MISSED_WORDS,
-          amount: shownAmount,
-          busy: false,
-        }
-      : !live && !firstPaint.known
-        ? // No amount known yet: the words alone.
-          { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-        : state
+    | { phase: 'other'; words: string; amount: Money; busy: boolean } =
+    // Taken: the control as it was, amount button included, so nothing
+    // moves under the finger; the pressed look and aria-busy say it.
+    taken && (live || firstPaint.known)
+      ? state
+      : taken
+        ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
+        : early.missed && state.phase === 'idle'
+          ? {
+              phase: 'other',
+              words: MISSED_WORDS,
+              amount: shownAmount,
+              busy: false,
+            }
+          : !live && !firstPaint.known
+            ? // No amount known yet: the words alone.
+              { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
+            : state
   let held: React.ReactNode
   if (tip.unavailable === 'own-article') {
     // In the bar's place, so the bar keeps its size.

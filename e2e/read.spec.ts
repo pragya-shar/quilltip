@@ -1927,7 +1927,23 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   expect(where).toBe(true)
   await settled(page)
   const low = await page.evaluate(() => window.scrollY)
-  await tapLine(page, 'rarely remembers')
+  // Tapped where it is now (no scrolling it to the middle first).
+  const point = await page.evaluate(() => {
+    const body = document.getElementById('read-body')!
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf('rarely remembers')
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at + 3)
+      range.setEnd(node, at + 4)
+      const r = range.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    }
+    throw new Error('not found')
+  })
+  if (touch(page)) await page.touchscreen.tap(point.x, point.y)
+  else await page.mouse.click(point.x, point.y)
   await expect(page.locator('.qt-read__line-actions')).toBeVisible()
   await settled(page)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(low)

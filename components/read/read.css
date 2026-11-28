@@ -47,9 +47,12 @@
     text-decoration: none;
     overflow-wrap: anywhere;
   }
-  .qt-read__writer:hover {
-    text-decoration: underline;
-    text-underline-offset: 0.18em;
+  /* Only where there is a real hover: a tap must not leave it on. */
+  @media (hover: hover) and (pointer: fine) {
+    .qt-read__writer:hover {
+      text-decoration: underline;
+      text-underline-offset: 0.18em;
+    }
   }
   .qt-read__meta {
     color: var(--qt-ink-3);
@@ -365,6 +368,7 @@
    * is sent or dropped. */
   .qt-read__control[data-taken] .qt-tip__button {
     transform: scale(0.96);
+    box-shadow: inset 0 0 0 2px var(--qt-marker);
     cursor: progress;
   }
   /* Inside the control's box a line takes no padding of its own, so it is
