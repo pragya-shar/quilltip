@@ -2,9 +2,9 @@
 
 import type { Editor } from '@tiptap/core'
 import { useEditorState } from '@tiptap/react'
+import { IconButton } from '@/system/components/IconButton'
 import { Menu, type MenuItem } from '@/system/components/Menu'
-import { TextStyleIcon } from '../writeIcons'
-import { ToolButton } from './ToolButton'
+import { TextStyleIcon } from '@/system/icons'
 
 /**
  * Text style: with text selected, Bold, Italic and (on a link) Remove link,
@@ -34,15 +34,11 @@ export function TextStyleMenu({
 
   if (disabled || !editor)
     return (
-      <ToolButton
+      <IconButton
         icon={TextStyleIcon}
-        label={
-          disabled
-            ? 'Text style. This draft cannot be edited here.'
-            : 'Text style'
-        }
-        disabled
-        onClick={() => {}}
+        label="Text style"
+        className="qt-write__tool"
+        unavailable={disabled ? 'This draft cannot be edited here.' : true}
       />
     )
 

@@ -5,9 +5,8 @@ import { useRouter } from 'next/navigation'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
-import { IconButton } from '@/system/components/IconButton'
 import { Notice } from '@/system/components/Notice'
-import { CloseIcon, EditIcon, ReadItIcon } from '@/system/icons'
+import { EditIcon, ReadItIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 import { firstPage } from '@/shell/firstPage'
 import { openSignIn } from '@/shell/signIn'
@@ -153,9 +152,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     if (takePublishIntent(session.localId)) void openPublish()
   }, [session, auth.loading, auth.userId, openPublish])
 
-  const closeButton = (
-    <IconButton icon={CloseIcon} label="Close" onClick={() => void close()} />
-  )
+  // The shell's Close stores the draft first, then goes back or to the desk.
+  const storeAndLeave = useCallback(() => draft.close(), [draft])
 
   // The account's copy is followed from the start: an article id with no
   // copy on this device opens only once it arrives.
@@ -174,7 +172,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     return (
       <>
         {rowWatch}
-        <EditorFrame close={closeButton}>
+        <EditorFrame onClose={storeAndLeave}>
           {session?.rowTrouble ? (
             <div className="qt-write__column">
               <Notice tone="info" title="Your draft could not be read.">
@@ -189,7 +187,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const status = session.status
   if (draft.hidden || status.kind === 'gone')
     return (
-      <EditorFrame close={closeButton}>
+      <EditorFrame onClose={storeAndLeave}>
         <div className="qt-write__column">
           <Notice
             tone="info"
@@ -235,7 +233,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
 
   return (
     <EditorFrame
-      close={closeButton}
+      onClose={storeAndLeave}
       status={<EditorStatus status={status} />}
       actions={actions}
     >

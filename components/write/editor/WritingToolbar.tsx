@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { Editor, JSONContent } from '@tiptap/core'
-import { LinkIcon } from '@/system/icons'
+import { IconButton } from '@/system/components/IconButton'
+import { AddImageIcon, LinkIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
 import { wordCount } from '@/lib/drafts/documentText'
 import {
@@ -12,9 +13,7 @@ import {
 } from '@/lib/drafts/limits'
 import { estimateArticleReadingMinutes } from '@/lib/reading-time'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
-import { ImageIcon } from '../writeIcons'
 import { TextStyleMenu } from './TextStyleMenu'
-import { ToolButton } from './ToolButton'
 
 const LIMIT_WORDS: Record<LimitName, string> = {
   size: 'of the size an article can be',
@@ -100,18 +99,18 @@ export function WritingToolbar({
         style={lift ? { transform: `translateY(${-lift}px)` } : undefined}
       >
         <TextStyleMenu editor={editor} disabled={!editable} />
-        <ToolButton
-          icon={ImageIcon}
-          label={
-            imageBlocked ? `Add an image. ${imageBlocked}` : 'Add an image'
-          }
-          disabled={!editable || !!imageBlocked}
+        <IconButton
+          icon={AddImageIcon}
+          label="Add an image"
+          className="qt-write__tool"
+          unavailable={imageBlocked ?? !editable}
           onClick={onImage}
         />
-        <ToolButton
+        <IconButton
           icon={LinkIcon}
           label="Add a link"
-          disabled={!editable}
+          className="qt-write__tool"
+          unavailable={!editable}
           onClick={onLink}
         />
         <button

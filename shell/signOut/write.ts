@@ -18,4 +18,11 @@ export const cleanups: readonly SignOutCleanup[] = [
 ]
 
 /** What the write package warns of before sign-out. Owned by that package. */
-export const warnings: readonly SignOutWarning[] = []
+export const warnings: readonly SignOutWarning[] = [
+  {
+    // Words saved on this device and not yet in the account: they stay
+    // here, for this writer, and the sentence says so.
+    name: 'words saved only on this device',
+    check: () => import('@/lib/drafts/signOut').then((m) => m.signOutWarning()),
+  },
+]

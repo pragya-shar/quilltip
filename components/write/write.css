@@ -613,3 +613,16 @@
     text-align: start;
   }
 }
+
+@layer surfaces {
+  /* The shell's header holds the editor's bar: the save status takes the
+   * room between Close and the actions. */
+  .qt-write__top .qt-pushed__header {
+    margin-block-end: 0;
+  }
+  .qt-write__top .qt-pushed__actions {
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+  }
+}

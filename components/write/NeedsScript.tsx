@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import { AppLink } from '@/system/components/AppLink'
 
 /**
  * What a visitor without scripts sees on Write: it is not public reading,
@@ -9,7 +9,7 @@ export function NeedsScript() {
     <noscript>
       <p className="qt-write__no-script">
         Write needs JavaScript. Turn it on to write and keep your drafts.{' '}
-        <Link href="/">Read on Quilltip</Link> works without it.
+        <AppLink href="/">Read on Quilltip</AppLink> works without it.
       </p>
     </noscript>
   )

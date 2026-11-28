@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import { AppLink } from '@/system/components/AppLink'
 import { Menu } from '@/system/components/Menu'
 import type { DeskDraft } from '@/lib/drafts/desk'
 import { editedAgo, wordsLabel } from '@/lib/drafts/when'
@@ -16,7 +16,7 @@ export function DeskDraftRow({
   const title = draft.title.trim() || 'Untitled'
   return (
     <div className="qt-write-desk__row">
-      <Link href={draft.href} className="qt-write-desk__row-link">
+      <AppLink href={draft.href} className="qt-write-desk__row-link">
         <span className="qt-write-desk__row-title">{title}</span>
         <span className="qt-write-desk__meta">
           {draft.onDevice ? (
@@ -24,7 +24,7 @@ export function DeskDraftRow({
           ) : null}
           {wordsLabel(draft.words)} · {editedAgo(draft.editedAt)}
         </span>
-      </Link>
+      </AppLink>
       <Menu
         label={`More for ${title}`}
         className="qt-write-desk__menu"
