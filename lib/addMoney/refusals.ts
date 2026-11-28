@@ -19,6 +19,8 @@ const REFUSAL_WORDS: Record<string, string> = {
   // The server's price is older than a tip's, by its own clock.
   TAB_PRICE_UNAVAILABLE:
     'Dollar amounts are not available right now. Try again in a few minutes.',
+  // The readiness gate: Quilltip's own settlement is not ready.
+  TAB_NOT_READY: 'Adding money is not available right now.',
   TAB_CONFIG_INVALID: 'Adding money is not available right now.',
   CHAIN_CONFIG_INVALID: 'Adding money is not available right now.',
   CHAIN_CONFIG_MISSING: 'Adding money is not available right now.',

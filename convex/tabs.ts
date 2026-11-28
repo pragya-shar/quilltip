@@ -41,6 +41,7 @@ import {
   tabTipLimitsView,
   voidEpochPairs,
 } from './lib/chain/tabLedger'
+import { requireTabReady } from './lib/chain/tabReadiness'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 const receiptValidator = v.object({
@@ -266,6 +267,7 @@ export const prepareOpen = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const c = await readerContext(ctx, now)
+    await requireTabReady(ctx)
     await requireFreshPrice(ctx, now)
     checkAmount(args.amount, true)
     checkKeyParams(c, args)
@@ -285,6 +287,7 @@ export const prepareDeposit = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const c = await readerContext(ctx, now)
+    await requireTabReady(ctx)
     await requireFreshPrice(ctx, now)
     checkAmount(args.amount, false)
     if (!c.account)
