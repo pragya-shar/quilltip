@@ -185,9 +185,36 @@ describe('a full page that ends inside a grant transaction', () => {
       maxPages: 1,
     })
     expect(r2).toMatchObject({ stored: 3 })
+    // The sort by id keeps a transaction's events in the RPC's order.
+    const raiseRows = (
+      await t.run((ctx) => ctx.db.query('chainEvents').collect())
+    ).filter((e) => e.txHash === hash)
+    expect(
+      [...raiseRows]
+        .sort((a, b) => (a.eventId < b.eventId ? -1 : 1))
+        .map((e) => e.type)
+    ).toEqual(['deposited', 'grant_key_raised', 'gift_granted'])
     const after = await pots(t)
     expect(after.gift).toBe((GIFT * BigInt(2)).toString())
     expect(after.potOwn).toBe(XLM)
     expect(after.potGift).toBe(GIFT * BigInt(2))
+  })
+
+  it('a full page ending in events with no transaction hash holds nothing back', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const events = [
+      at(ev.keyRegistered(READER, 1), LEDGER + 1, 0, 'ab'.repeat(32)),
+      at(ev.keyRegistered(READER, 2), LEDGER + 2, 0, ''),
+      at(ev.keyRegistered(READER, 3), LEDGER + 3, 0, ''),
+    ]
+    fakeChain(events)
+    const r = await t.action(internal.chain.indexer.pollEvents, {
+      pageLimit: 3,
+      maxPages: 1,
+    })
+    expect(r).toMatchObject({ stored: 3 })
+    const cursor = await t.run((ctx) => ctx.db.query('chainCursor').first())
+    expect(cursor!.cursor).toBe(events[2]!.id)
   })
 })
