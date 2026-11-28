@@ -65,7 +65,7 @@ function setup(
     }),
     openAccount: vi.fn(async () => {
       calls.push('openAccount')
-      return { address: 'CABC' }
+      return { account: 'a' }
     }),
     deviceKey: vi.fn(async () => ({ publicKey: 'dev', extractable: false })),
     grantGift: vi.fn(async (): Promise<GiftResult> => {
@@ -227,7 +227,7 @@ describe('the system sheet', () => {
 
 describe('one prompt: the gift', () => {
   it('closes the sheet at once; the bar takes the tip, then gets it ready to send', async () => {
-    const account = later<{ address: string }>()
+    const account = later<{ account: string }>()
     const s = await opened(setup({ openAccount: vi.fn(() => account.promise) }))
     s.flow.create()
     await tick()
@@ -241,11 +241,10 @@ describe('one prompt: the gift', () => {
       passage: intent.passage,
       detail: words.opening,
     })
-    account.resolve({ address: 'CABC' })
+    account.resolve({ account: 'a' })
     await tick()
     await tick()
     expect(s.services.grantGift).toHaveBeenCalledWith({
-      address: 'CABC',
       devicePublicKey: 'dev',
     })
     expect(firstTip.get()).toMatchObject({
@@ -322,7 +321,7 @@ describe('one prompt: the gift', () => {
     const openAccount = vi
       .fn()
       .mockRejectedValueOnce(new NewcomerError('network'))
-      .mockResolvedValueOnce({ address: 'CABC' })
+      .mockResolvedValueOnce({ account: 'a' })
     const s = await opened(setup({ openAccount }))
     s.flow.create()
     await tick()
@@ -606,7 +605,7 @@ describe('what the independent read found', () => {
   })
 
   it('"Not now" on the two-step screen before the account opens still comes back', async () => {
-    const account = later<{ address: string }>()
+    const account = later<{ account: string }>()
     const s = await opened(
       setup({ openAccount: vi.fn(() => account.promise) }, 'two-step')
     )

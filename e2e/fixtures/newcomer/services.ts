@@ -22,7 +22,8 @@ import { session } from './session'
 //   ?gift=       run-out, had-today, paused, network, network-once,
 //                pending-once (sent, confirmed on the second ask)
 //   ?deposit=    fail-once (the two-step submit)
-//   ?key=        fail-once, pending-once, run-out, had-today, paused (the
+//   ?key=        fail-once, pending-once, run-out, had-today, phones-today,
+//                paused (the
 //                practice money's key, no prompt); ?keyMs= its wait
 //   ?openMs= ?giftMs= ?depositMs=   waits, in ms
 
@@ -40,10 +41,11 @@ let depositFailures = params.get('deposit') === 'fail-once' ? 1 : 0
 let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
 let keyFailures = params.get('key') === 'fail-once' ? 1 : 0
 let keyPending = params.get('key') === 'pending-once' ? 1 : 0
-/** ?key=run-out|had-today|paused: every ask for the key is refused so. */
-const keyRefusal = (['run-out', 'had-today', 'paused'] as const).find(
-  (r) => r === params.get('key')
-)
+/** ?key=run-out|had-today|phones-today|paused: every ask for the key is
+ * refused so. */
+const keyRefusal = (
+  ['run-out', 'had-today', 'phones-today', 'paused'] as const
+).find((r) => r === params.get('key'))
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
 
@@ -122,7 +124,7 @@ export const fixtureServices: NewcomerServices = {
       throw new NewcomerError('network')
     }
     session.signIn()
-    return { address: 'CFIXTUREREADER' }
+    return { account: 'fixture-reader' }
   },
 
   async deviceKey() {

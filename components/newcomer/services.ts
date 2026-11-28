@@ -40,18 +40,20 @@ export type Prepared = {
 /** Opaque to the sheet: what `openAccount` needs. */
 export type CreatedPasskey = { readonly passkey: unknown }
 
-export type OpenedAccount = {
-  /** The account's Stellar address (C…). */
-  address: string
-}
+/** Opaque to the sheet: the signed-in passkey account. No address: it
+ * may change until the account is deployed, and the grant finds the
+ * account on the server. */
+export type OpenedAccount = { readonly account: unknown }
 
 export type DeviceKey = { publicKey: string; extractable: boolean }
 
 /** Why the gift was refused. 'elsewhere': this account's practice money
- * is already on another browser (its key is not this one's). */
+ * is already on another browser (its key is not this one's).
+ * 'phones-today': practice money already went to two new phones today. */
 export type GiftRefusal =
   | 'run-out'
   | 'had-today'
+  | 'phones-today'
   | 'network'
   | 'paused'
   | 'elsewhere'
@@ -102,21 +104,15 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** Called inside the tap, at once: the system prompt is its first await. */
   createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
   /** Signs the new account in (the payments store binds to its session)
-   * and asks the sponsor to deploy its account. Safe to call again with
-   * the same passkey after a failure. */
+   * and asks the sponsor to deploy its account, without waiting for the
+   * deploy. Safe to call again with the same passkey after a failure. */
   openAccount(passkey: CreatedPasskey): Promise<OpenedAccount>
   /** This browser's key, from the store the money layer signs with. */
-  deviceKey(address: string): Promise<DeviceKey>
+  deviceKey(): Promise<DeviceKey>
   /** 'grant': the practice money, with this key registered for it. */
-  grantGift(input: {
-    address: string
-    devicePublicKey: string
-  }): Promise<GiftResult>
+  grantGift(input: { devicePublicKey: string }): Promise<GiftResult>
   /** 'two-step': the practice money sent and the deposit prepared. */
-  prepareDeposit(input: {
-    address: string
-    devicePublicKey: string
-  }): Promise<PreparedDeposit>
+  prepareDeposit(input: { devicePublicKey: string }): Promise<PreparedDeposit>
   /** 'two-step': the second prompt, called inside its tap, at once.
    * Rejects with 'cancelled' when the reader closes the system sheet. */
   approveDeposit(prepared: PreparedDeposit): Promise<SignedDeposit>

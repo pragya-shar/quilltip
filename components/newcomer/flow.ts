@@ -231,9 +231,9 @@ export function createFlow(deps: Deps) {
   }
   /** This browser's key; a failure here is the browser's, not the
    * network's (some private windows keep nothing). */
-  const keyOrRefuse = async (address: string) => {
+  const keyOrRefuse = async () => {
     try {
-      return await services.deviceKey(address)
+      return await services.deviceKey()
     } catch {
       throw new NewcomerError('failed', 'device')
     }
@@ -246,12 +246,11 @@ export function createFlow(deps: Deps) {
   /** After the passkey (one prompt): the account, then the gift. */
   const runGrant = async (id: number) => {
     try {
-      const opened = await openTheAccount()
+      await openTheAccount()
       if (id !== runId) return
-      const key = await keyOrRefuse(opened.address)
+      const key = await keyOrRefuse()
       if (id !== runId) return
       let gift = await services.grantGift({
-        address: opened.address,
         devicePublicKey: key.publicKey,
       })
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
@@ -262,7 +261,6 @@ export function createFlow(deps: Deps) {
         await new Promise<void>((resolve) => after(PENDING_RETRY_MS, resolve))
         if (id !== runId) return
         gift = await services.grantGift({
-          address: opened.address,
           devicePublicKey: key.publicKey,
         })
       }
@@ -301,12 +299,11 @@ export function createFlow(deps: Deps) {
       if (view.name === 'have' && !view.ready) set({ ...view, slow: true })
     })
     try {
-      const opened = await openTheAccount()
+      await openTheAccount()
       if (id !== runId) return
-      const key = await keyOrRefuse(opened.address)
+      const key = await keyOrRefuse()
       if (id !== runId) return
       deposit ??= await services.prepareDeposit({
-        address: opened.address,
         devicePublicKey: key.publicKey,
       })
       if (id !== runId) return

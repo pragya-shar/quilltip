@@ -30,7 +30,13 @@ export type FirstTipProps =
   | null
   | undefined
 
-const HERE_REFUSALS = ['run-out', 'had-today', 'paused', 'elsewhere'] as const
+const HERE_REFUSALS = [
+  'run-out',
+  'had-today',
+  'phones-today',
+  'paused',
+  'elsewhere',
+] as const
 type HereRefusal = (typeof HERE_REFUSALS)[number]
 const hereRefusal = (value: unknown): HereRefusal | null =>
   HERE_REFUSALS.find((r) => r === value) ?? null
@@ -290,7 +296,9 @@ export default function FirstTipBody({
           </div>
         )
       const network = view.reason === 'network'
-      const tomorrow = view.reason === 'run-out' || view.reason === 'had-today'
+      const phones = view.reason === 'phones-today'
+      const tomorrow =
+        view.reason === 'run-out' || view.reason === 'had-today' || phones
       return (
         <div className="qt-newcomer" data-view="refused">
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
@@ -298,7 +306,9 @@ export default function FirstTipBody({
           </h3>
           <p className="qt-newcomer__notice">
             {words.refused[view.reason]}
-            {tomorrow ? <> {words.comesTomorrow}</> : null}
+            {tomorrow ? (
+              <> {phones ? words.worksTomorrow : words.comesTomorrow}</>
+            ) : null}
           </p>
           <div className="qt-newcomer__actions">
             {network ? (

@@ -1063,6 +1063,26 @@ test.describe('a reader on another phone', () => {
     expect(await prompts(page)).toEqual([])
   })
 
+  test('refused at the press (a third new phone today): its own sentence, and tomorrow', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?scenario=new-phone&key=phones-today&keyMs=300')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      'Practice money works on two new phones a day, and this is the third today, so the tip was not sent. It works on this phone tomorrow.'
+    )
+    await expect(
+      sheet(page).getByRole('button', { name: 'Add money' })
+    ).toBeVisible()
+    await expect(
+      sheet(page).getByRole('button', { name: 'Come back tomorrow' })
+    ).toBeVisible()
+    expect(await prompts(page)).toEqual([])
+  })
+
   test("refused at the press (today's practice money is out): the first tip's refusal, with its way on", async ({
     page,
     context,

@@ -98,6 +98,8 @@ export const words = {
     'had-today':
       "This account already had today's practice money, so the tip was not sent.",
     network: 'Stellar testnet did not answer, so the tip was not sent.',
+    'phones-today':
+      'Practice money works on two new phones a day, and this is the third today, so the tip was not sent.',
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
       'This browser cannot keep a key for tips, which some private windows do, so the tip was not sent.',
@@ -105,6 +107,7 @@ export const words = {
       "This account's practice money is ready on another phone, so the tip was not sent.",
   } satisfies Record<Refusal, string>,
   comesTomorrow: 'Practice money comes again tomorrow.',
+  worksTomorrow: 'It works on this phone tomorrow.',
   addMoney: 'Add money',
   comeBackTomorrow: 'Come back tomorrow',
   comeBackLater: 'Come back later',
