@@ -1188,6 +1188,21 @@ test.describe('the editor', () => {
     await control('/__fail?name=upload&on=0')
   })
 
+  test('Read it on a draft with no words yet: Write’s own sentence, never the reader’s not-available state', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Only a title')
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await expect(
+      page.getByText('Nothing to read yet. Write something first.')
+    ).toBeVisible()
+    await expect(
+      page.getByRole('document', { name: 'Your article as a reader sees it' })
+    ).toHaveCount(0)
+    await expect(page.getByText(/not available/i)).toHaveCount(0)
+  })
+
   test('Read it: tap a sentence, the dashed line, kept after reload', async ({
     page,
   }) => {
