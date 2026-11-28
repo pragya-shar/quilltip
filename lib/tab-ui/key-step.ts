@@ -26,9 +26,9 @@ import { pendingLocalKey } from './key-plan'
 
 /**
  * 10 s. In 400 fresh WebKit contexts on a loaded Mac the whole step took
- * under 1 s every time. Its slowest part, the add of the record that holds
- * the CryptoKey, took at most 579 ms (#658). The limit leaves about 10 times
- * that for slower devices.
+ * under 1 s every time. Its slowest part, the write of the record that
+ * holds the CryptoKey, took at most 644 ms under load 19 to 41 (#658): the
+ * limit is about 15 times that. No phone was measured.
  */
 export const KEY_STEP_LIMIT_MS = 10_000
 
