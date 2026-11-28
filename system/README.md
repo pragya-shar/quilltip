@@ -12,7 +12,8 @@ open `/system`). A sample public reading page is at `/system/reading`.
 
 Three places and a balance. The bar (phone) and the rail (desktop, from
 1024 px) hold **Today** (`/`), **Shelf** (`/shelf`), **Write** (`/write`) and
-the **balance**, labelled with the live amount or "Sign in". The balance is
+the **balance**, labelled with the live amount or, signed out, a dark
+"Sign in" pill of the same width. The balance is
 not a place: it opens the **Pocket** over whatever the person is doing, as a
 sheet on a phone and a right panel on a desktop (`/pocket` for links and
 for no script). Articles (`/{username}/{slug}`), a shared line
@@ -304,7 +305,10 @@ once:
   no `banner` landmark: the shell has no site header, by design (the bar or
   the rail carries the places).
 - **Phone, a place (Today, Shelf, Write):** a `navigation` named "Main" (the
-  bar) with links Today, Shelf, Write and the balance item.
+  bar) with links Today, Shelf, Write and the balance item. A 110 px paper
+  fade sits behind the bar, solid up to its top edge. With large text, when
+  the four items no longer fit, Today, Shelf and Write show their icons
+  only and keep their names; nothing leaves the screen at 200%.
 - **Phone, a pushed screen (an article, a writer's page, search):** no
   navigation landmark (the bar is hidden). The way home is the back link at
   the top of `main`, named "Back to …" (`PushedHeader`, a plain link to
@@ -432,8 +436,10 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
   other readers' tips are soft or faint; a chosen line is an ink underline,
   never a fill. Danger means failure
   only, never a negative amount. Money in uses `tone="in"`.
-- "Testnet. Practice money only." appears once per screen that shows money
-  or where money enters: `TestnetNote`.
+- One testnet line, one phrase: "Quilltip runs on Stellar testnet. Tips are
+  practice money." `TestnetNote` carries it and nothing else. It sits in
+  three places only: the foot of Today, the foot of Balance, and as fine
+  print in the one sheet where money first comes in.
 - Counts say what they count: "132 tips", never "readers" unless the figure
   is a count of distinct readers.
 - A failed tip says "You were not charged." Pending says "On its way".

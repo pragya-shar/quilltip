@@ -32,7 +32,7 @@ import { useSheets } from './useSheets'
  *   script found a session token (`data-session` on <html>), "Balance", a
  *   link to /pocket, so a signed-in person never sees "Sign in" flash, and a
  *   press before the scripts run opens their balance, not the sign-in page;
- * - signed out: "Sign in";
+ * - signed out: "Sign in", a dark pill with no icon;
  * - signed in: the amount ("≈ $18.40" when it is a conversion), or
  *   "Balance" while it loads or when payments cannot answer.
  * A screen reader hears "Balance, about 18 dollars 40. Open balance".
@@ -110,7 +110,6 @@ export function BalanceItem({ className }: { className: string }) {
           if (signedOut && openSignIn()) event.preventDefault()
         }}
       >
-        <Icon icon={BalanceIcon} size={24} />
         <span className="qt-nav__label qt-balance-slot">Sign in</span>
       </a>
       <a
