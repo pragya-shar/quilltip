@@ -21,8 +21,13 @@ describe('the outcome of each failure code', () => {
       []
     )
     // And no TAB_ row the payment layer no longer has.
+    // Codes the device makes itself, in the server's form.
+    const madeOnDevice = ['TAB_RETRY_EXHAUSTED']
     const stale = Object.keys(TIP_OUTCOMES).filter(
-      (code) => code.startsWith('TAB_') && !TAB_REFUSAL_CODES.includes(code)
+      (code) =>
+        code.startsWith('TAB_') &&
+        !TAB_REFUSAL_CODES.includes(code) &&
+        !madeOnDevice.includes(code)
     )
     expect(stale).toEqual([])
   })
@@ -56,6 +61,10 @@ describe('the outcome of each failure code', () => {
 
   it.each([
     ['UNREACHABLE', 'the prepare was not reached, so nothing was signed'],
+    [
+      'TAB_RETRY_EXHAUSTED',
+      'two fresh prepares asked for; any earlier submit was refused',
+    ],
     ['UNAUTHENTICATED', 'the session refused the submit'],
     ['NOT_SENT', 'the send threw before the submit was called'],
     [
