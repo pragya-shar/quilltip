@@ -336,11 +336,16 @@ export const READING_NODE_ALIASES: Readonly<Record<string, ReadingNodeName>> = {
 
 /**
  * Attributes the reading renderer sets itself, never from the author:
- * the anchors of `readAnchors.ts` and the lazy loading of later images.
+ * the anchors of `readAnchors.ts`, the lead-in paragraph's mark (rendered
+ * `dir="auto"`) and the lazy loading of later images.
  */
 export const READING_DERIVED_ATTRS: Readonly<
   Partial<Record<ReadingNodeName, readonly string[]>>
-> = { paragraph: ['anchor'], heading: ['anchor'], resizableImage: ['loading'] }
+> = {
+  paragraph: ['anchor', 'lead'],
+  heading: ['anchor'],
+  resizableImage: ['loading'],
+}
 
 export type ReadingMarkName =
   | 'bold'

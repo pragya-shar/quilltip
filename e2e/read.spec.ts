@@ -873,8 +873,9 @@ test('a long web address never widens the page, and an Arabic paragraph runs rig
     )
   ).toBeLessThanOrEqual(0)
 
-  // A later paragraph (the first carries the lead-in) and the title: the
-  // full stop at the left end, the text against the right edge.
+  // The title, the first paragraph (under the lead-in's styled first
+  // line) and a later one: the full stop at the left end, the text against
+  // the right edge.
   const sides = await page.evaluate(() => {
     const words = 'كتبت هذه الملاحظات في الصيف.'
     const side = (node: HTMLElement) => {
@@ -895,6 +896,7 @@ test('a long web address never widens the page, and an Arabic paragraph runs rig
     }
     return {
       title: side(document.querySelector('h1')!),
+      lead: side(document.getElementById('s-0-0')!),
       paragraph: side(document.getElementById('s-2-0')!),
     }
   })

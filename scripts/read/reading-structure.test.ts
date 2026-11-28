@@ -40,7 +40,9 @@ describe('children per parent', () => {
         content: [p(text('One')), text('Two')],
       },
     ])
-    expect(html).toBe('<p id="s-0-0">a<br>b</p><h2 id="h-two">Two</h2>')
+    expect(html).toBe(
+      '<p id="s-0-0" dir="auto">a<br>b</p><h2 id="h-two">Two</h2>'
+    )
   })
 
   it('keeps code blocks to plain text', () => {
@@ -95,7 +97,7 @@ describe('children per parent', () => {
       { type: 'doc', content: [p(text('nested doc'))] },
       p(text('kept')),
     ])
-    expect(html).toBe('<p id="s-0-0">kept</p>')
+    expect(html).toBe('<p id="s-0-0" dir="auto">kept</p>')
   })
 
   it('reads ordered list starts only as whole numbers', () => {
@@ -137,7 +139,7 @@ describe('malformed documents', () => {
     ]
     for (const mark of marks) {
       expect(render([p(text('a', mark))]), JSON.stringify(mark)).toEqual({
-        html: '<p id="s-0-0">a</p>',
+        html: '<p id="s-0-0" dir="auto">a</p>',
         headings: [],
       })
       expect(
@@ -163,7 +165,7 @@ describe('malformed documents', () => {
       ),
     ])
     expect(html).toBe(
-      '<p id="s-0-0"><a target="_blank" rel="noopener noreferrer nofollow ugc" href="https://a.example/"><strong><em>a</em></strong></a><code>c</code></p>'.replace(
+      '<p id="s-0-0" dir="auto"><a target="_blank" rel="noopener noreferrer nofollow ugc" href="https://a.example/"><strong><em>a</em></strong></a><code>c</code></p>'.replace(
         ' target="_blank"',
         ''
       )
@@ -199,7 +201,7 @@ describe('malformed documents', () => {
     ])
     expect(html).toBe(
       // Empty paragraphs carry no anchor.
-      '<p></p><p></p><p id="s-0-0">ok</p><h2 id="h-h">h</h2>'
+      '<p dir="auto"></p><p></p><p id="s-0-0">ok</p><h2 id="h-h">h</h2>'
     )
   })
 
@@ -215,7 +217,9 @@ describe('malformed documents', () => {
       [{ type: 'heading', attrs: { level: 2 } }],
     ])
       expect(render(content), JSON.stringify(content)).toEqual(UNAVAILABLE)
-    expect(render([p(text('A line.'))]).html).toBe('<p id="s-0-0">A line.</p>')
+    expect(render([p(text('A line.'))]).html).toBe(
+      '<p id="s-0-0" dir="auto">A line.</p>'
+    )
     quiet.mockRestore()
   })
 

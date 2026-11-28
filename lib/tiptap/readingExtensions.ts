@@ -91,7 +91,8 @@ const ReadingVideo = Node.create({
 
 /**
  * The reading anchor of a body paragraph (`s-{p}-0`) or a heading
- * (`h-…`), set only by the reading renderer and rendered as the `id`.
+ * (`h-…`), set only by the reading renderer and rendered as the `id`; and
+ * the lead-in paragraph's mark, rendered as `dir="auto"`.
  */
 const ReadingAnchor = Extension.create({
   name: 'readingAnchor',
@@ -107,6 +108,18 @@ const ReadingAnchor = Extension.create({
               typeof attributes.anchor === 'string'
                 ? { id: attributes.anchor }
                 : {},
+          },
+        },
+      },
+      {
+        // The lead-in paragraph takes its direction from its own text.
+        types: ['paragraph'],
+        attributes: {
+          lead: {
+            default: null,
+            parseHTML: () => null,
+            renderHTML: (attributes) =>
+              attributes.lead === true ? { dir: 'auto' } : {},
           },
         },
       },
