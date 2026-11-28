@@ -21,6 +21,8 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { deliveryEmail, emailKey } from '../../convex/lib/email'
+import { UNKEYED_SCAN_CAP } from '../../convex/auth'
+import { Scrypt } from 'lucia'
 
 // Each sign-up and sign-in hashes a password (scrypt): more than the
 // default 5 s on a shared runner.
@@ -301,7 +303,7 @@ describe('accounts stored before lookup keys', () => {
           await t.mutation(internal.auth.applyEmailKey, {
             accountId: upper.accountId,
           })
-        ).toBe('keyed')
+        ).toBe('shared')
       // Each with its exact address and its own password.
       expect(userOfAnswer(await signIn(t, 'twice@example.test')), phase).toBe(
         userOfAnswer(lower)
@@ -356,5 +358,303 @@ describe('accounts stored before lookup keys', () => {
       expect(fn.isInternal).toBe(true)
       expect(fn.isPublic).toBeFalsy()
     }
+  })
+})
+
+describe('the moment between an account and its key', () => {
+  test('a new account has its key once sign-up returns', async () => {
+    const t = newTest()
+    await signUp(t, 'New.Reader@Example.test')
+    expect((await stored(t))[0]!.key).toBe('new.reader@example.test')
+  })
+
+  test('between creation and key, sign-in and reset find the account, and the hold refuses other spellings', async () => {
+    const t = newTest()
+    // The state between the library's insert and `endSignUp`: the account
+    // without its key, and the sign-up's hold still taken.
+    const made = await storedBeforeKeys(t, 'Gap.Reader@Example.test')
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: 'sign-up-claim:gap.reader@example.test',
+        windowStart: Date.now(),
+        count: 1,
+      })
+    )
+    expect(userOfAnswer(await signIn(t, 'gap.reader@example.test'))).toBe(
+      made.userId
+    )
+    await askReset(t, 'GAP.READER@example.test')
+    expect(sent.map((m) => m.to)).toEqual([['Gap.Reader@Example.test']])
+    expect(
+      await code(signUp(t, 'gap.reader@EXAMPLE.test', OTHER_PASSWORD))
+    ).toBe('EMAIL_IN_USE')
+    expect(await stored(t)).toHaveLength(1)
+  })
+})
+
+describe('two sign-ups at once for two spellings of one address', () => {
+  for (const [first, second] of [
+    ['Race@Example.test', 'race@example.test'],
+    ['race@example.test', 'Race@Example.test'],
+  ] as const)
+    test(`one account when ${first} and ${second} sign up together`, async () => {
+      const t = newTest()
+      const answers = await Promise.all([
+        code(signUp(t, first, PASSWORD)),
+        code(signUp(t, second, OTHER_PASSWORD)),
+      ])
+      expect(answers.filter((a) => a === null)).toHaveLength(1)
+      expect(answers.filter((a) => a === 'EMAIL_IN_USE')).toHaveLength(1)
+      const accounts = await stored(t)
+      expect(accounts).toHaveLength(1)
+      expect(accounts[0]!.key).toBe('race@example.test')
+    })
+})
+
+describe('no new signal: every kind of address gets the base answer and work', () => {
+  // exact: the stored address; by key: another spelling of one account;
+  // group: a spelling shared by two accounts; none: no account.
+  const KINDS = {
+    exact: 'exact@example.test',
+    byKey: 'bykey@example.test',
+    group: 'TWICE@EXAMPLE.TEST',
+    none: 'nobody@example.test',
+  } as const
+  async function world() {
+    const t = newTest()
+    await signUp(t, 'exact@example.test')
+    await signUp(t, 'ByKey@Example.test')
+    await signUp(t, 'twice@example.test')
+    const upper = await storedBeforeKeys(t, 'other@example.test')
+    await t.run((ctx) =>
+      ctx.db.patch(upper.accountId, { providerAccountId: 'Twice@Example.test' })
+    )
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('rateLimits').collect())
+        await ctx.db.delete(row._id)
+    })
+    sent = []
+    return t
+  }
+
+  test('sign-in with a wrong password: one code for all four; a hash only where the base checks a stored one', async () => {
+    const t = await world()
+    const verify = vi.spyOn(Scrypt.prototype, 'verify')
+    const seen: Record<string, [string | null, number]> = {}
+    for (const [kind, email] of Object.entries(KINDS)) {
+      verify.mockClear()
+      seen[kind] = [
+        await code(signIn(t, email, 'not the passphrase')),
+        verify.mock.calls.length,
+      ]
+    }
+    verify.mockRestore()
+    expect(seen).toEqual({
+      exact: ['INVALID_CREDENTIALS', 1],
+      byKey: ['INVALID_CREDENTIALS', 1],
+      group: ['INVALID_CREDENTIALS', 0],
+      none: ['INVALID_CREDENTIALS', 0],
+    })
+  })
+
+  test('sign-up: an address that names any account is in use, with one hash, like a new account', async () => {
+    const t = await world()
+    const hash = vi.spyOn(Scrypt.prototype, 'hash')
+    const seen: Record<string, [string | null, number]> = {}
+    for (const [kind, email] of Object.entries(KINDS)) {
+      hash.mockClear()
+      seen[kind] = [
+        await code(signUp(t, email, OTHER_PASSWORD)),
+        hash.mock.calls.length,
+      ]
+    }
+    hash.mockRestore()
+    expect(seen).toEqual({
+      exact: ['EMAIL_IN_USE', 1],
+      byKey: ['EMAIL_IN_USE', 1],
+      group: ['EMAIL_IN_USE', 1],
+      none: [null, 1],
+    })
+  })
+
+  test('reset: the same answer for all four; mail only to the one account named, at its own address', async () => {
+    const t = await world()
+    const seen: Record<string, [unknown, string[][]]> = {}
+    for (const [kind, email] of Object.entries(KINDS)) {
+      sent = []
+      seen[kind] = [await askReset(t, email), sent.map((m) => m.to)]
+    }
+    expect(seen).toEqual({
+      exact: [{ tokens: null }, [['exact@example.test']]],
+      byKey: [{ tokens: null }, [['ByKey@Example.test']]],
+      group: [{ tokens: null }, []],
+      none: [{ tokens: null }, []],
+    })
+  })
+})
+
+describe("the key on the auth library's table", () => {
+  const keyed = (t: T, key: string) =>
+    t.run(async (ctx) =>
+      (
+        await ctx.db
+          .query('authAccounts')
+          .withIndex('providerAndEmailKey', (q) =>
+            q.eq('provider', 'password').eq('emailKey', key)
+          )
+          .collect()
+      ).map((a) => a.providerAccountId)
+    )
+
+  test('sign-in, a session refresh, a reset and a password change leave the key in place', async () => {
+    const t = newTest()
+    const made = await signUp(t, 'Kept.Key@Example.test')
+    const check = async () => {
+      expect(await keyed(t, 'kept.key@example.test')).toEqual([
+        'Kept.Key@Example.test',
+      ])
+    }
+    await signIn(t, 'kept.key@example.test')
+    await check()
+    await t.action(api.auth.signIn, {
+      refreshToken: made.tokens!.refreshToken,
+    })
+    await check()
+    await askReset(t, 'Kept.Key@Example.test')
+    await check()
+    await auth(t, {
+      email: 'KEPT.KEY@example.test',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+      flow: 'reset-verification',
+    })
+    await check()
+    expect(
+      userOfAnswer(await signIn(t, 'kept.key@example.test', NEW_PASSWORD))
+    ).toBe(userOfAnswer(made))
+    await check()
+  })
+})
+
+describe('the step', () => {
+  test('running it twice changes nothing the second time', async () => {
+    const t = newTest()
+    await storedBeforeKeys(t, 'One@Example.test')
+    await storedBeforeKeys(t, 'Two@Example.test')
+    const plan = await t.query(internal.auth.planEmailKeys, {})
+    expect(plan.key).toHaveLength(2)
+    for (const step of plan.key)
+      expect(
+        await t.mutation(internal.auth.applyEmailKey, {
+          accountId: step.accountId,
+        })
+      ).toBe('keyed')
+    const after = await stored(t)
+    for (const step of plan.key)
+      expect(
+        await t.mutation(internal.auth.applyEmailKey, {
+          accountId: step.accountId,
+        })
+      ).toBe('left')
+    expect(await stored(t)).toEqual(after)
+    expect((await t.query(internal.auth.planEmailKeys, {})).key).toEqual([])
+  })
+
+  test('a key another account already has leaves both untouched and is reported', async () => {
+    const t = newTest()
+    await signUp(t, 'shared@example.test')
+    const old = await storedBeforeKeys(t, 'other@example.test')
+    await t.run((ctx) =>
+      ctx.db.patch(old.accountId, { providerAccountId: 'Shared@Example.test' })
+    )
+    const before = await stored(t)
+    expect(
+      await t.mutation(internal.auth.applyEmailKey, {
+        accountId: old.accountId,
+      })
+    ).toBe('shared')
+    expect(await stored(t)).toEqual(before)
+    const plan = await t.query(internal.auth.planEmailKeys, {})
+    expect(plan.key).toEqual([])
+    expect(plan.decide.map((d) => d.key)).toEqual(['shared@example.test'])
+  })
+
+  test('a sign-in racing the step enters the right account', async () => {
+    const t = newTest()
+    const old = await storedBeforeKeys(t, 'Racing.Step@Example.test')
+    const [answer, step] = await Promise.all([
+      signIn(t, 'racing.step@example.test'),
+      t.mutation(internal.auth.applyEmailKey, { accountId: old.accountId }),
+    ])
+    expect(step).toBe('keyed')
+    expect(userOfAnswer(answer)).toBe(old.userId)
+    expect(userOfAnswer(await signIn(t, 'RACING.STEP@example.test'))).toBe(
+      old.userId
+    )
+  })
+})
+
+describe('the scan of accounts not yet keyed is capped', () => {
+  test(`beyond ${UNKEYED_SCAN_CAP} unkeyed accounts: no guess, the base answers, and an alert`, async () => {
+    const t = newTest()
+    const made = await signUp(t, 'Exact.Reader@Example.test')
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('authAccounts').collect())
+        await ctx.db.patch(row._id, { emailKey: undefined })
+      for (let i = 0; i < UNKEYED_SCAN_CAP; i++) {
+        const userId = await ctx.db.insert('users', {
+          email: `filler${i}@example.test`,
+          username: `filler_${i}`,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        await ctx.db.insert('authAccounts', {
+          userId,
+          provider: 'password',
+          providerAccountId: `filler${i}@example.test`,
+        })
+      }
+    })
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The exact address still opens its account: no scan is needed.
+    expect(userOfAnswer(await signIn(t, 'Exact.Reader@Example.test'))).toBe(
+      userOfAnswer(made)
+    )
+    expect(alert).not.toHaveBeenCalled()
+    // Another spelling cannot be resolved without reading past the cap.
+    expect(await code(signIn(t, 'exact.reader@example.test'))).toBe(
+      'INVALID_CREDENTIALS'
+    )
+    await askReset(t, 'exact.reader@example.test')
+    expect(sent).toEqual([])
+    expect(
+      await code(signUp(t, 'exact.reader@example.test', OTHER_PASSWORD))
+    ).toBe('ACCOUNT_LOOKUP_UNAVAILABLE')
+    expect(alert).toHaveBeenCalled()
+    for (const call of alert.mock.calls)
+      expect(JSON.stringify(call)).not.toMatch(/exact\.reader/i)
+    alert.mockRestore()
+    expect(
+      (await stored(t)).filter((a) => /exact\.reader/i.test(a.id))
+    ).toHaveLength(1)
+  }, 120_000)
+})
+
+describe('one key for the count and the lookup', () => {
+  test('refusals are counted under the lookup key; a non-ASCII letter keeps its case in both', async () => {
+    const t = newTest()
+    await signUp(t, 'ÉLAN@Example.test')
+    for (const spelling of ['Élan@example.test', 'ÉLAN@EXAMPLE.TEST'])
+      expect(await code(signUp(t, spelling, OTHER_PASSWORD))).toBe(
+        'EMAIL_IN_USE'
+      )
+    // Lower-case "é" is another address for both the lookup and the count.
+    expect(await code(signUp(t, 'élan@example.test', OTHER_PASSWORD))).toBe(
+      null
+    )
+    const counts = await t.run(async (ctx) =>
+      (await ctx.db.query('rateLimits').collect()).map((r) => [r.key, r.count])
+    )
+    expect(counts).toEqual([['sign-up:Élan@example.test', 2]])
   })
 })
