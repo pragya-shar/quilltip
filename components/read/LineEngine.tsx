@@ -103,14 +103,24 @@ function keepInView(span: PaintedSpan) {
     window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
 }
 
-/** How long a line follows the bar's size after it is chosen. */
-const FOLLOW_BAR_MS = 1000
 let stopFollowing: (() => void) | null = null
+
+/** Keys that scroll the page: the reader taking the page over. */
+const SCROLL_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  ' ',
+])
 
 /**
  * After the bar has drawn the rows a choice adds: two frames later, and
- * again whenever the bar's height changes in the next moment, since on a
- * busy page its rows can arrive after those two frames.
+ * again on every change of the bar's height (on a busy page its rows can
+ * arrive later than those two frames), until the reader scrolls, another
+ * line is placed, or the line is let go.
  */
 function keepInViewSoon(span: PaintedSpan) {
   stopFollowing?.()
@@ -125,12 +135,22 @@ function keepInViewSoon(span: PaintedSpan) {
     keepInView(span)
   })
   watch.observe(dock)
-  const timer = setTimeout(() => stop(), FOLLOW_BAR_MS)
+  const moves = new AbortController()
   const stop = () => {
     watch.disconnect()
-    clearTimeout(timer)
+    moves.abort()
     if (stopFollowing === stop) stopFollowing = null
   }
+  const passive = { passive: true, signal: moves.signal }
+  window.addEventListener('wheel', stop, passive)
+  window.addEventListener('touchmove', stop, passive)
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (SCROLL_KEYS.has(event.key)) stop()
+    },
+    { signal: moves.signal }
+  )
   stopFollowing = stop
 }
 
@@ -195,6 +215,11 @@ export function LineEngine({
     onChoose,
     enabled: !locked,
   })
+  // A line let go is no longer kept above the bar.
+  useEffect(() => {
+    if (!passage) stopFollowing?.()
+  }, [passage])
+  useEffect(() => () => stopFollowing?.(), [])
   useImperativeHandle(api, () => ({ clear, keepInView: keepInViewSoon }), [
     clear,
   ])
