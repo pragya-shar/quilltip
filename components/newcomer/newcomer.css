@@ -2,6 +2,8 @@
  * A newcomer's first tip: the sheet. One decision, with the chosen line as
  * the hero. Tokens only; state in data-* attributes.
  */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-newcomer {
     display: flex;
