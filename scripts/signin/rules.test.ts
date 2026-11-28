@@ -332,9 +332,6 @@ describe('errors are plain and specific', () => {
     expect(authFailure(coded('INVALID_CREDENTIALS'), 'sign-in').message).toBe(
       AUTH_MESSAGES.wrongPassword
     )
-    expect(authFailure(coded('SIGN_UP_RATE_LIMITED'), 'create').message).toBe(
-      AUTH_MESSAGES.tooManyCreate
-    )
     // The library's own words are not read.
     expect(authFailure(new Error('InvalidSecret'), 'sign-in').message).toBe(
       AUTH_MESSAGES.generic

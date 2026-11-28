@@ -22,43 +22,63 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 // replaces the text of a plain error with a generic one, so the forms read
 // codes (lib/auth/authErrors.ts), never error text.
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
-export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
 export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS'
 
-// Sign-up attempts per email, counted whether or not the email has an
-// account, so the count tells nothing about which emails have one. There is
-// no count across all emails: it would let one caller stop every sign-up.
-// Convex functions do not see the caller's address, so nothing here limits
-// one caller across many emails.
-export const SIGN_UP_PER_EMAIL_LIMIT = 5
-export const SIGN_UP_PER_EMAIL_WINDOW_MS = 60 * 60 * 1000
+// Sign-up answers EMAIL_IN_USE for an email that has a password account,
+// whatever the password; the sheet's create form then signs in. Those
+// answers are counted per email (case and spaces folded): within the count,
+// each costs one password hash, as creating an account does, so both take
+// the same time; past it, the answer comes without the hash. An answer for
+// a new account is never counted, so no one can keep a free address from
+// signing up.
+export const SIGN_UP_IN_USE_PER_EMAIL = 5
+export const SIGN_UP_IN_USE_WINDOW_MS = 60 * 60 * 1000
+
+async function countInUse(ctx: MutationCtx, email: string): Promise<boolean> {
+  const key = normalizeEmail(email) ?? 'invalid'
+  const counted = await consumeFixedWindow(
+    ctx,
+    `sign-up:${key}`,
+    SIGN_UP_IN_USE_PER_EMAIL,
+    SIGN_UP_IN_USE_WINDOW_MS
+  )
+  return counted.ok
+}
 
 /**
- * Before a sign-up: counts the attempt, then says whether a password
- * account exists for this email (the account id Convex Auth uses: the
- * email as given). Sign-up for such an email is refused before the
- * password is read; signing in to that account goes through sign-in.
+ * Before a sign-up: whether a password account exists for this email (the
+ * account id Convex Auth uses: the email exactly as given). For one that
+ * does, the answer is counted, and `in-use` says the hash is within the
+ * count.
  */
 export const beginSignUp = internalMutation({
   args: { email: v.string() },
-  returns: v.union(v.literal('new'), v.literal('in-use'), v.literal('limited')),
+  returns: v.union(
+    v.literal('new'),
+    v.literal('in-use'),
+    v.literal('in-use-uncounted')
+  ),
   handler: async (ctx, { email }) => {
-    const key = normalizeEmail(email) ?? 'invalid'
-    const perEmail = await consumeFixedWindow(
-      ctx,
-      `sign-up:${key}`,
-      SIGN_UP_PER_EMAIL_LIMIT,
-      SIGN_UP_PER_EMAIL_WINDOW_MS
-    )
-    if (!perEmail.ok) return 'limited'
     const account = await ctx.db
       .query('authAccounts')
       .withIndex('providerAndAccountId', (q) =>
         q.eq('provider', 'password').eq('providerAccountId', email)
       )
       .unique()
-    return account ? 'in-use' : 'new'
+    if (!account) return 'new'
+    return (await countInUse(ctx, email)) ? 'in-use' : 'in-use-uncounted'
+  },
+})
+
+/** An account made for this email between the check and the creation:
+ * counted as an in-use answer. */
+export const noteSignUpInUse = internalMutation({
+  args: { email: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { email }) => {
+    await countInUse(ctx, email)
+    return null
   },
 })
 
@@ -129,7 +149,7 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
           }
           if (params.flow === 'signUp') {
             // The rule first: a password that breaks it gets the same answer
-            // for every email and does not spend the count.
+            // for every email.
             const secret = params.password
             if (typeof secret !== 'string' || !passwordMeetsRule(secret))
               throw new ConvexError('INVALID_PASSWORD')
@@ -137,15 +157,28 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             const state = await ctx.runMutation(internal.auth.beginSignUp, {
               email,
             })
-            if (state === 'limited') throw new ConvexError(SIGN_UP_RATE_LIMITED)
-            if (state === 'in-use') {
-              // Sign-up only ever makes new accounts: refused before any
-              // password is compared with the account's. One hash, as a new
-              // account costs, so the answer takes the same time.
-              await passwordOptions.crypto?.hashSecret(secret)
+            if (state !== 'new') {
+              // An email in use: EMAIL_IN_USE, whatever the password. Within
+              // the count, after one hash, as a new account costs.
+              if (state === 'in-use')
+                await passwordOptions.crypto?.hashSecret(secret)
               throw new ConvexError(EMAIL_IN_USE)
             }
-            return baseAuthorize(params, ctx)
+            try {
+              return await baseAuthorize(params, ctx)
+            } catch (error) {
+              if (error instanceof ConvexError) throw error
+              // The library's own "already exists": an account was made for
+              // this email after the check. Counted and coded the same way.
+              if (
+                error instanceof Error &&
+                /already exists/.test(error.message)
+              ) {
+                await ctx.runMutation(internal.auth.noteSignUpInUse, { email })
+                throw new ConvexError(EMAIL_IN_USE)
+              }
+              throw error
+            }
           }
           if (params.flow === 'signIn') {
             try {

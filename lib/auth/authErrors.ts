@@ -31,8 +31,6 @@ export const AUTH_MESSAGES = {
     'You already have an account with this email. Enter its password to sign in.',
   tooMany:
     'Too many tries, so you are not signed in and nothing was sent. Try again in an hour, or reset your password.',
-  tooManyCreate:
-    'Too many tries with this email, so no account was made and nothing was sent. Try again in an hour.',
   generic:
     'That did not work, so you are not signed in and nothing was sent. Try again in a moment.',
   genericCreate:
@@ -81,8 +79,6 @@ export function authFailure(
       }
     if (code === 'INVALID_PASSWORD')
       return { field: 'password', message: AUTH_MESSAGES.weakPassword }
-    if (code === 'SIGN_UP_RATE_LIMITED')
-      return { field: null, message: AUTH_MESSAGES.tooManyCreate }
     return { field: null, message: AUTH_MESSAGES.genericCreate }
   }
   // Signing in: one code for an unknown email and a wrong password.
