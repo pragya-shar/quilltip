@@ -72,6 +72,13 @@ export function FixtureApp({ state }: { state: ShelfState }) {
           },
         }
         if (!signedIn) return { status: 'ready', items: [], ...page }
+        // As a live query that fails: it throws while rendering, until a
+        // test sets `window.__shelfKeptFails` to false (the account is back).
+        if (
+          state.kept === 'throw' &&
+          (window as { __shelfKeptFails?: boolean }).__shelfKeptFails !== false
+        )
+          throw new Error('Kept lines failed')
         const status = keptStatus(state)
         return status === 'ready' ? { status, items, ...page } : { status }
       },

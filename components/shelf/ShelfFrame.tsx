@@ -14,11 +14,9 @@ export function ShelfFrame({ children }: { children: ReactNode }) {
       </Heading>
       <noscript>
         <p className="qt-shelf__noscript">
-          Your shelf is kept in this browser and on your account, and showing it
-          needs JavaScript. Articles still open and read without it.
-        </p>
-        <p className="qt-shelf__noscript">
-          <TextLink href="/">Find something to read</TextLink>
+          Your shelf lives in this browser and on your account, and needs
+          JavaScript to show. Reading does not.{' '}
+          <TextLink href="/">Go to Today</TextLink>
         </p>
       </noscript>
       {children}

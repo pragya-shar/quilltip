@@ -10,14 +10,15 @@ import type {
  * - `auth`: signed-out (default), signed-in, loading (never answers);
  * - `tips`: ready (default), empty, not-connected, unavailable;
  * - `kept`: ready (default), more (a second page after "Show more"),
- *   empty, unavailable;
+ *   empty, unavailable, throw (the account's query throws while rendering,
+ *   until the page sets `window.__shelfKeptFails = false`);
  * - `long`: worst-case text in every row;
  * - `delay`: ms before the account answers (300).
  */
 export type ShelfState = {
   auth: 'signed-out' | 'signed-in' | 'loading'
   tips: 'ready' | 'empty' | 'not-connected' | 'unavailable'
-  kept: 'ready' | 'more' | 'empty' | 'unavailable'
+  kept: 'ready' | 'more' | 'empty' | 'unavailable' | 'throw'
   long: boolean
   delay: number
 }
@@ -31,7 +32,7 @@ export function shelfState(search: string): ShelfState {
   return {
     auth: pick('auth', ['signed-in', 'loading'], 'signed-out'),
     tips: pick('tips', ['empty', 'not-connected', 'unavailable'], 'ready'),
-    kept: pick('kept', ['more', 'empty', 'unavailable'], 'ready'),
+    kept: pick('kept', ['more', 'empty', 'unavailable', 'throw'], 'ready'),
     long: q.get('long') === '1',
     delay: Number(q.get('delay') ?? 300) || 0,
   }

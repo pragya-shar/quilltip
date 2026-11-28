@@ -3,8 +3,8 @@
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
-import { Notice } from '@/system/components/Notice'
 import { PassageMark } from '@/system/components/PassageMark'
+import { Skeleton } from '@/system/components/Skeleton'
 import { sheetStack } from '@/shell/sheetStack'
 import type { ShelfTipsView } from './types'
 import { dayLabel } from './when'
@@ -14,7 +14,8 @@ const RECEIPT_SHEET = 'pocket-receipt'
 
 /**
  * Your tips: lines and articles the reader tipped, newest first. Each opens
- * its receipt, the Pocket's sheet, over the Shelf. Amounts are the money
+ * its receipt, the Pocket's sheet, over the Shelf. Skeleton rows while the
+ * account answers; a failure is said once, above the Shelf's sections. Amounts are the money
  * layer's text, shown by MoneyFigure.
  */
 export function TipsSection({
@@ -42,11 +43,12 @@ export function TipsSection({
             Open your balance
           </Button>
         </div>
-      ) : view.status === 'unavailable' ? (
-        <Notice tone="failure" title="Your tips did not load.">
-          Your tips are safe. Try again in a moment.
-        </Notice>
-      ) : view.status === 'loading' ? null : view.items.length === 0 ? (
+      ) : view.status === 'unavailable' ? null : view.status === 'loading' ? (
+        <div className="qt-shelf__loading" aria-busy="true">
+          <Skeleton shape="block" height="5rem" />
+          <Skeleton shape="block" height="5rem" />
+        </div>
+      ) : view.items.length === 0 ? (
         <p className="qt-shelf__empty">
           Lines you tip land here, each with its receipt.
         </p>

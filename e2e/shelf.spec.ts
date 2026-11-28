@@ -68,9 +68,11 @@ test.describe('with no script', () => {
     await expect(
       page.getByRole('heading', { level: 1, name: 'Shelf' })
     ).toBeVisible()
-    await expect(page.getByText(/showing it needs JavaScript/)).toBeVisible()
     await expect(
-      page.getByRole('link', { name: 'Find something to read' })
+      page.getByText(/needs JavaScript to show\. Reading does not\./)
+    ).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Go to Today' })
     ).toHaveAttribute('href', '/')
     await expect(page.locator('.qt-shelf__loading')).toHaveCount(0)
   })
@@ -249,9 +251,24 @@ test.describe('with script', () => {
       'Lines you keep while reading land here.'
     )
 
+    // Not loaded: said once, with Try again; this browser's rows stay.
     await page.goto('/shelf?auth=signed-in&tips=unavailable&kept=unavailable')
-    await expect(tips(page)).toContainText('Your tips did not load.')
-    await expect(kept(page)).toContainText('Your kept lines did not load.')
+    await expect(page.getByText('Your shelf did not load.')).toBeVisible()
+    await expect(
+      page.getByText('What is saved in this browser shows below.')
+    ).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+    await expect(
+      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
+    ).toBeVisible()
+    await expect(tips(page)).toHaveCount(0)
+    await expect(kept(page)).toHaveCount(0)
+
+    // One section did not load: the other still shows.
+    await page.goto('/shelf?auth=signed-in&tips=ready&kept=unavailable')
+    await expect(page.getByText('Your shelf did not load.')).toBeVisible()
+    await expect(tips(page).getByRole('listitem').first()).toBeVisible()
+    await expect(kept(page)).toHaveCount(0)
 
     // Nothing anywhere: the whole shelf is empty, and nothing says it is
     // kept only in this browser.
@@ -263,20 +280,62 @@ test.describe('with script', () => {
     ).toHaveCount(0)
   })
 
-  test('the sections appear at once, after the account answers: nothing moves', async ({
+  test('this browser’s rows show at once; the account’s rows hold skeletons, and nothing moves', async ({
     page,
   }) => {
     await seed(page, [PLACE])
     await watchShifts(page)
-    await page.goto('/shelf?auth=signed-in&delay=600')
+    await page.goto('/shelf?auth=signed-in&delay=800')
     const h1 = page.getByRole('heading', { level: 1, name: 'Shelf' })
-    const before = (await h1.boundingBox())!.y
-    await expect(page.locator('.qt-shelf__loading')).toBeVisible()
-    await expect(reading(page)).toBeVisible()
-    await expect(tips(page)).toBeVisible()
-    await expect(kept(page)).toBeVisible()
-    expect((await h1.boundingBox())!.y).toBe(before)
+    const row = reading(page).getByRole('link', {
+      name: /Notes on a borrowed kitchen/,
+    })
+    // Before the account answers: Reading is there, the account's
+    // sections are skeletons under their headings.
+    await expect(row).toBeVisible()
+    await expect(tips(page)).toHaveAttribute('aria-busy', 'true')
+    await expect(kept(page)).toHaveAttribute('aria-busy', 'true')
+    await expect(reading(page).locator('.qt-skeleton')).toHaveCount(0)
+    const before = {
+      h1: (await h1.boundingBox())!.y,
+      row: (await row.boundingBox())!.y,
+    }
+    // Then the rows arrive below, and nothing above them moves.
+    await expect(tips(page).getByRole('listitem').first()).toBeVisible()
+    await expect(kept(page).getByRole('listitem').first()).toBeVisible()
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
+    expect((await h1.boundingBox())!.y).toBe(before.h1)
+    expect((await row.boundingBox())!.y).toBe(before.row)
     expect(await shift(page)).toBeLessThanOrEqual(0.05)
+  })
+
+  test('the account failing never hides this browser’s rows, and Try again asks again', async ({
+    page,
+  }) => {
+    await seed(page, [PLACE])
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.goto('/shelf?auth=signed-in&kept=throw')
+    await expect(page.getByText('Your shelf did not load.')).toBeVisible()
+    await expect(
+      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
+    ).toBeVisible()
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Shelf' })
+    ).toBeVisible()
+
+    // The account is back: Try again asks again and the rows arrive.
+    await page.evaluate(() => {
+      ;(window as { __shelfKeptFails?: boolean }).__shelfKeptFails = false
+    })
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByText('Your shelf did not load.')).toHaveCount(0)
+    await expect(kept(page).getByRole('listitem').first()).toBeVisible()
+    await expect(
+      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
+    ).toBeVisible()
+    // The failure stayed inside the Shelf.
+    expect(errors).toEqual([])
   })
 
   test('landmarks: one main, no banner, one navigation named Main', async ({

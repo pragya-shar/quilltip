@@ -4,8 +4,8 @@ import Link from 'next/link'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
-import { Notice } from '@/system/components/Notice'
 import { PassageMark } from '@/system/components/PassageMark'
+import { Skeleton } from '@/system/components/Skeleton'
 import { CloseIcon } from '@/system/icons'
 import type { KeptLine, KeptView } from './types'
 import { dayLabel } from './when'
@@ -13,7 +13,8 @@ import { dayLabel } from './when'
 /**
  * Lines you kept: lines kept on the account, newest first, a page at a
  * time. Each opens its article at that line; each can be taken off the
- * Shelf (with Undo).
+ * Shelf (with Undo). Skeleton rows while the account answers; a failure
+ * is said once, above the Shelf's sections.
  */
 export function KeptSection({
   view,
@@ -35,11 +36,11 @@ export function KeptSection({
         <p className="qt-shelf__empty">
           Keeping a line asks you to sign in. Lines you keep land here.
         </p>
-      ) : view.status === 'unavailable' ? (
-        <Notice tone="failure" title="Your kept lines did not load.">
-          They are safe. Try again in a moment.
-        </Notice>
-      ) : view.status === 'loading' ? null : view.items.length === 0 ? (
+      ) : view.status === 'unavailable' ? null : view.status === 'loading' ? (
+        <div className="qt-shelf__loading" aria-busy="true">
+          <Skeleton shape="block" height="5rem" />
+        </div>
+      ) : view.items.length === 0 ? (
         <p className="qt-shelf__empty">
           Lines you keep while reading land here.
         </p>
