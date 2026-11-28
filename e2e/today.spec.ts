@@ -262,6 +262,18 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
     /^[\u0600-\u06FF]/
   )
   for (const block of rightToLeft) expect(block.gap).toBeLessThanOrEqual(1)
+  // The case the article view shares: at 390, an Arabic first paragraph
+  // under the lead-in ends flush with the right edge (at most 1 px off).
+  await page.setViewportSize({ width: 390, height: 844 })
+  const leadGap = await page.evaluate(() => {
+    const first = document.querySelector('.qt-prose[data-lead-in] > p')!
+    const range = document.createRange()
+    range.selectNodeContents(first)
+    return Math.abs(
+      first.getBoundingClientRect().right - range.getBoundingClientRect().right
+    )
+  })
+  expect(leadGap).toBeLessThanOrEqual(1)
   // A 200-character title is read whole on the article; the list shows
   // three lines of it.
   const titleLines = await page
