@@ -10,8 +10,8 @@
  * reconciles the account against the contract:
  *
  * 1. `snapshot` records the account and its pairs.
- * 2. `run` reads the contract's `account(reader)` balance and
- *    `paid(reader, key_id, writer)` for each pair, all at one ledger L.
+ * 2. `run` reads the contract's `account(reader)` balance, its `gift(reader)`
+ *    and `paid(reader, key_id, writer)` for each pair, all at one ledger L.
  * 3. `reconcile` checks that nothing changed since the snapshot, that the
  *    indexer has applied every event up to L, and that the balance gap is
  *    explained by the missing paid ranges. It then applies the contract's
@@ -158,6 +158,8 @@ export const snapshot = internalQuery({
 export type ChainRead = {
   ledger: number
   balance: string
+  /** The unspent gift (`gift(reader)`), part of `balance`. */
+  gift: string
   paid: Array<Pair & { paid: string }>
 }
 
@@ -186,8 +188,8 @@ async function viewAt(
 }
 
 /**
- * Step 2: the reader's balance and each pair's `paid`, read from the Tab
- * contract at one ledger. Reads that span ledgers are repeated; a reader
+ * Step 2: the reader's balance, gift and each pair's `paid`, read from the
+ * Tab contract at one ledger. Reads that span ledgers are repeated; a reader
  * without an account on chain (after a withdrawal) has balance 0.
  */
 export async function readTabChainState(
@@ -207,9 +209,12 @@ export async function readTabChainState(
       'account',
       [readerArg]
     )
+    const gift = await viewAt(rpc, chain.passphrase, tabContractId, 'gift', [
+      readerArg,
+    ])
     const paid: ChainRead['paid'] = []
     let ledger = account.ledger
-    let sameLedger = true
+    let sameLedger = gift.ledger === ledger
     for (const p of pairs) {
       const read = await viewAt(rpc, chain.passphrase, tabContractId, 'paid', [
         readerArg,
@@ -220,11 +225,13 @@ export async function readTabChainState(
       ledger = Math.max(ledger, read.ledger)
       paid.push({ ...p, paid: BigInt(read.value as bigint).toString() })
     }
+    ledger = Math.max(ledger, gift.ledger)
     if (!sameLedger) continue
     const value = account.value as { balance?: bigint } | null | undefined
     return {
       ledger,
       balance: BigInt(value?.balance ?? 0).toString(),
+      gift: BigInt((gift.value as bigint | null | undefined) ?? 0).toString(),
       paid,
     }
   }
@@ -295,6 +302,8 @@ export const reconcile = internalMutation({
     chain: v.object({
       ledger: v.number(),
       balance: v.string(),
+      /** The contract's gift at the same ledger; unset leaves the gift. */
+      gift: v.optional(v.string()),
       paid: v.array(
         v.object({ keyId: v.number(), writer: v.string(), paid: v.string() })
       ),
@@ -363,7 +372,10 @@ export const reconcile = internalMutation({
       account.settledSinceBalance.some((s) => s.eventId > synthetic) ||
       laterDebit !== null ||
       (account.reconcileRequired !== undefined &&
-        account.reconcileRequired.eventId > synthetic)
+        account.reconcileRequired.eventId > synthetic) ||
+      (args.chain.gift !== undefined &&
+        account.giftEventId !== undefined &&
+        account.giftEventId > synthetic)
     ) {
       return refuse(
         'STALE_READ',
@@ -446,7 +458,15 @@ export const reconcile = internalMutation({
       marked: p.marked.toString(),
     }))
     const before = figuresOf(account)
-    if (marked === ZERO && !required) {
+    // The contract's gift replaces the mirror's (it drifts only if a gift
+    // event or a granted settlement was lost).
+    const chainGift = args.chain.gift
+    const giftChanged =
+      chainGift !== undefined && chainGift !== (account.gift ?? '0')
+    if (chainGift !== undefined && big(chainGift) > chainBalance) {
+      throw new Error('tabReconcile: the contract gift is above its balance')
+    }
+    if (marked === ZERO && !required && !giftChanged) {
       return {
         status: 'nothing_to_do',
         ledger: L,
@@ -502,6 +522,9 @@ export const reconcile = internalMutation({
         (s) => s.eventId > synthetic
       ),
       reconcileRequired: undefined,
+      ...(chainGift !== undefined
+        ? { gift: chainGift, giftEventId: synthetic }
+        : {}),
       updatedAt: now,
     })
     await pruneBalanceDebits(ctx, account._id, synthetic)

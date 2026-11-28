@@ -703,11 +703,13 @@ impl QuillTipTab {
     }
 
     /// The unspent gift in a reader's balance: tippable, never withdrawn.
+    /// Never above the balance (see `storage::gift_within`).
     pub fn gift(e: &Env, reader: Address) -> i128 {
-        storage::gift(e, &reader)
+        let balance = storage::account(e, &reader).map_or(0, |a| a.balance);
+        storage::gift(e, &reader).min(balance).max(0)
     }
 
-    /// Whether a key was registered by `grant_session` (it spends gift only).
+    /// Whether a key was registered by a grantor (it spends gift only).
     pub fn is_granted_key(e: &Env, reader: Address, key_id: u32) -> bool {
         storage::is_granted(e, &reader, key_id)
     }

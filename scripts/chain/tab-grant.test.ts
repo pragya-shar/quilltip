@@ -10,8 +10,9 @@ import { convexTest } from 'convex-test'
 import { describe, expect, it } from 'vitest'
 import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import {
+  LEDGER,
   READER,
   as,
   VALID_UNTIL,
@@ -167,6 +168,38 @@ describe('the gift in the ledger', () => {
     expect((await account(t)).gift).toBe((GIFT * BigInt(2) - paid).toString())
     await ingest(t, stale)
     expect((await account(t)).gift).toBe((GIFT * BigInt(2) - paid).toString())
+  })
+
+  it('a reconciliation sets the gift from the contract, and an older gift event does not undo it', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // A granted settlement whose event was lost: the contract's gift is 4.
+    const lost = GIFT - XLM
+    const stale = giftGranted(GIFT, GIFT)
+    const ledger = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: GIFT.toString(),
+        gift: lost.toString(),
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(r.status).toBe('applied')
+    expect((await account(t)).gift).toBe(lost.toString())
+    await ingest(t, stale)
+    expect((await account(t)).gift).toBe(lost.toString())
   })
 
   it('a second SessionGranted (a new key for the gift, amount 0) marks its key and counts the gift once', async () => {

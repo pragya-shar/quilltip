@@ -1,6 +1,7 @@
 /**
  * The reconciliation's chain read (#573): the Tab contract's
- * `account(reader)` and `paid(reader, key_id, writer)`, all at one ledger.
+ * `account(reader)`, `gift(reader)` and `paid(reader, key_id, writer)`, all
+ * at one ledger.
  */
 import { describe, expect, it } from 'vitest'
 import { nativeToScVal, xdr } from '@stellar/stellar-sdk'
@@ -55,6 +56,7 @@ function fakeRpc(answers: Answer[]) {
 }
 
 const chain = { passphrase: PASSPHRASE }
+const GIFT = BigInt(300_000)
 const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' })
 const pairs = [
   { keyId: 0, writer: WRITER },
@@ -65,38 +67,43 @@ describe('reconciliation chain read (#573)', () => {
   it('reads the balance and every pair at one ledger', async () => {
     const { rpc, calls } = fakeRpc([
       { ledger: 900, value: accountValue(BigInt(5_000_000)) },
+      { ledger: 900, value: i128(GIFT) },
       { ledger: 900, value: i128(BigInt(1_000_000)) },
       { ledger: 900, value: i128(BigInt(600_000)) },
     ])
     expect(await readTabChainState(rpc, chain, TAB, READER, pairs)).toEqual({
       ledger: 900,
       balance: '5000000',
+      gift: '300000',
       paid: [
         { keyId: 0, writer: WRITER, paid: '1000000' },
         { keyId: 2, writer: OTHER, paid: '600000' },
       ],
     })
-    expect(calls).toHaveLength(3)
+    expect(calls).toHaveLength(4)
   })
 
   it('reads again when the ledger moved between calls', async () => {
     const { rpc, calls } = fakeRpc([
       { ledger: 900, value: accountValue(BigInt(5_000_000)) },
+      { ledger: 900, value: i128(GIFT) },
       { ledger: 901, value: i128(BigInt(1_000_000)) },
       { ledger: 901, value: i128(BigInt(600_000)) },
       { ledger: 902, value: accountValue(BigInt(4_000_000)) },
+      { ledger: 902, value: i128(GIFT) },
       { ledger: 902, value: i128(BigInt(2_000_000)) },
       { ledger: 902, value: i128(BigInt(600_000)) },
     ])
     expect(await readTabChainState(rpc, chain, TAB, READER, pairs)).toEqual({
       ledger: 902,
       balance: '4000000',
+      gift: '300000',
       paid: [
         { keyId: 0, writer: WRITER, paid: '2000000' },
         { keyId: 2, writer: OTHER, paid: '600000' },
       ],
     })
-    expect(calls).toHaveLength(6)
+    expect(calls).toHaveLength(8)
   })
 
   it('gives up when every read spans ledgers', async () => {
@@ -104,6 +111,7 @@ describe('reconciliation chain read (#573)', () => {
     for (let i = 0; i < 3; i++) {
       answers.push(
         { ledger: 900 + 2 * i, value: accountValue(BigInt(1)) },
+        { ledger: 900 + 2 * i, value: i128(GIFT) },
         { ledger: 901 + 2 * i, value: i128(BigInt(0)) }
       )
     }
@@ -116,6 +124,7 @@ describe('reconciliation chain read (#573)', () => {
   it('a reader without an account on chain has balance 0', async () => {
     const { rpc } = fakeRpc([
       { ledger: 900, value: xdr.ScVal.scvVoid() },
+      { ledger: 900, value: i128(GIFT) },
       { ledger: 900, value: i128(BigInt(1_000_000)) },
     ])
     expect(
