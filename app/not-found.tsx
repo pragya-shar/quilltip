@@ -4,7 +4,8 @@ import { FailurePageShell } from '@/components/error/FailurePageShell'
 import { NotFoundScreen } from '@/components/error/NotFoundScreen'
 import { PAGE_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
 
-// Its own title, not the site default (#731); never indexed.
+// Its own title, not the site default (#731), and noindex: the host that
+// serves the prerendered 404 adds no robots tag of its own.
 export const metadata: Metadata = {
   title: PAGE_NOT_FOUND_TITLE,
   robots: { index: false },
