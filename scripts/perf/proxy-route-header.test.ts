@@ -38,17 +38,24 @@ const load = (path: string, headers: Record<string, string> = {}) =>
     })
   )
 
-test.each([
-  '/articles',
-  '/login',
-  '/fixture-writer',
-  '/dashboard/feedback',
-  '/',
-])('a full load of %s passes on no route header', async (path) => {
-  const { names, route } = passed(await load(path))
-  // The proxy did pass the request's headers on, just not this one.
-  expect(names).toContain('accept')
-  expect(names).not.toContain(ARTICLE_ROUTE_HEADER)
+test.each(['/login', '/fixture-writer', '/dashboard/feedback', '/'])(
+  'a full load of %s passes on no route header',
+  async (path) => {
+    const { names, route } = passed(await load(path))
+    // The proxy did pass the request's headers on, just not this one.
+    expect(names).toContain('accept')
+    expect(names).not.toContain(ARTICLE_ROUTE_HEADER)
+    expect(route).toBeNull()
+  }
+)
+
+test('a redirected path passes on no route header', async () => {
+  // The old article list is a permanent redirect to the home page.
+  const response = await load('/articles')
+  expect(response.status).toBe(308)
+  expect(new URL(response.headers.get('location')!).pathname).toBe('/')
+  const { route } = passed(response)
+  expect(response.headers.get('x-middleware-override-headers')).toBeNull()
   expect(route).toBeNull()
 })
 
