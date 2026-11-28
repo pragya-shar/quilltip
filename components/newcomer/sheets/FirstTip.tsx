@@ -92,11 +92,14 @@ export default function FirstTipBody({
   // account): nothing is left to do here. The sheet closes, and the line
   // stays chosen for this tab's own next press.
   const auth = useBalanceReading().auth
+  // Only a sheet opened by a signed-out press waits for one; a sheet
+  // opened for a signed-in reader's refusal is already that reader's.
   const waiting =
-    view.name === 'start' ||
-    view.name === 'other-tab' ||
-    view.name === 'preparing' ||
-    view.name === 'no-gift'
+    !refusedHere &&
+    (view.name === 'start' ||
+      view.name === 'other-tab' ||
+      view.name === 'preparing' ||
+      view.name === 'no-gift')
   useEffect(() => {
     if (auth === 'signed-in' && waiting) close()
   }, [auth, waiting, close])
