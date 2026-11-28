@@ -82,11 +82,20 @@ const outputs = new Map(
 const entry = result.outputs.find((o) => o.kind === 'entry-point')
 const jsName = path.basename(entry.path)
 // Every stylesheet the build emits: with modules loaded on demand, the
-// page's own styles are not the only CSS output, nor always the first.
+// page's own styles are not the only CSS output. The page's own sheet goes
+// first, whatever order the build lists them in: it states the cascade
+// layer order, and a split sheet linked before it would declare its own
+// layer first and lose to the base reset (a chip then had no padding).
+const ownSheet = jsName.replace(/\.js$/, '.css')
 const stylesheets = [...outputs.keys()]
   .filter((n) => n.endsWith('.css'))
+  .sort((a, b) =>
+    a === ownSheet ? -1 : b === ownSheet ? 1 : a.localeCompare(b)
+  )
   .map((n) => `<link rel="stylesheet" href="/${n}">`)
   .join('')
+if (!stylesheets.startsWith(`<link rel="stylesheet" href="/${ownSheet}">`))
+  throw new Error(`The page's own stylesheet ${ownSheet} is not in the build`)
 
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip write fixture</title>${stylesheets}</head><body><div id="root"></div><script type="module" src="/${jsName}"></script></body></html>`
 
