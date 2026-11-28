@@ -510,14 +510,19 @@ test.describe('when it stops', () => {
     await open(page, '?mode=none')
     await pressTip(page)
     await expect(sheet(page)).toContainText(
-      'Practice money is not available right now. You can create an account with email, and add money from a Stellar wallet.'
+      'Practice money is not available right now, so this tip needs a Stellar wallet.'
     )
     await expect(
       sheet(page).getByRole('button', { name: /Create a passkey/ })
     ).toHaveCount(0)
+    // The wallet first, then email, then an existing account.
     await expect(
-      sheet(page).getByRole('button', { name: 'Use a Stellar wallet instead' })
-    ).toBeVisible()
+      sheet(page).locator('.qt-newcomer__actions').getByRole('button')
+    ).toHaveText([
+      'Use a Stellar wallet',
+      'Create an account with email',
+      'I have an account',
+    ])
     await sheet(page)
       .getByRole('button', { name: 'Create an account with email' })
       .tap()

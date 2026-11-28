@@ -340,8 +340,9 @@ export default function FirstTipBody({
     }
 
     case 'no-gift':
-      // No first tip with a passkey now: no passkey is asked for; the
-      // other ways in remain.
+      // No first tip with a passkey now, known before the press: no
+      // passkey is asked for. A wallet is this tip's way; email and an
+      // existing account remain.
       return (
         <div className="qt-newcomer" data-view="no-gift">
           {to}
@@ -351,8 +352,11 @@ export default function FirstTipBody({
             {words.noGiftRest}
           </p>
           <div className="qt-newcomer__actions">
+            <Button variant="primary" size="l" block onClick={toWallet}>
+              {words.useWallet}
+            </Button>
             <Button
-              variant="primary"
+              variant="quiet"
               size="l"
               block
               onClick={() => toSignIn('create')}
@@ -362,7 +366,6 @@ export default function FirstTipBody({
             {haveAccount}
           </div>
           {fine}
-          {wallet}
         </div>
       )
 

@@ -53,9 +53,9 @@ export const words = {
   createWithEmail: 'Create an account with email',
 
   // No practice money before the press.
-  noGiftLead: 'Practice money is not available right now.',
-  noGiftRest:
-    ' You can create an account with email, and add money from a Stellar wallet.',
+  noGiftLead: 'Practice money is not available right now,',
+  noGiftRest: ' so this tip needs a Stellar wallet.',
+  useWallet: 'Use a Stellar wallet',
 
   // On the bar while the account opens (the tip is taken, not sent).
   sending: (tip: string) => `Sending ${tip}`,
