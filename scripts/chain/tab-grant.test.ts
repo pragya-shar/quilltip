@@ -10,8 +10,10 @@ import { convexTest } from 'convex-test'
 import { describe, expect, it } from 'vitest'
 import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
+import { api } from '../../convex/_generated/api'
 import {
   READER,
+  as,
   VALID_UNTIL,
   XLM,
   account,
@@ -343,6 +345,33 @@ describe('acceptance with a granted key', () => {
       ev.tabSettled({ keyId: 0, cumulative: paid, paidAfter: paid, gross: paid })
     )
     expect((await account(t)).gift).toBe((GIFT - paid).toString())
+  })
+
+  it('shows the two pots and the granted key in the balance session', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    const own = BigInt(3) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    await tip(t, s, { cents: 100, keyId: 0 })
+    await tip(t, s, { cents: 200, keyId: 1 })
+    const view = await as(t, s.readerId).query(api.balance.session, {})
+    expect(view!.tokens[0]).toMatchObject({
+      gift: GIFT.toString(),
+      pots: {
+        gift: { available: (GIFT - XLM).toString(), availableCents: 400 },
+        own: { available: XLM.toString(), availableCents: 100 },
+      },
+    })
+    expect(
+      view!.devices.map((d: { keyId: number; granted: boolean }) => [
+        d.keyId,
+        d.granted,
+      ])
+    ).toEqual([
+      [0, true],
+      [1, false],
+    ])
   })
 
   it('keeps a prepared tip valid until submit', async () => {
