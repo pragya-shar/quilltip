@@ -1,0 +1,179 @@
+/* global Bun */
+// Run explicitly with Bun. Write suite fixture server (port 4300); it never
+// ships as an app route. It bundles the desk and the editor inside the real
+// application shell, with next/link, next/navigation and convex/react
+// replaced by stand-ins, and plays the account (backend.mjs) behind
+// /api/call. The run and user come from cookies (`qt_run`, `qt_user`).
+//
+// Controls (per run, `?run=` or the cookie):
+//   /__delay?name=articles:saveDraft&ms=5000   delay one function ('*': all)
+//   /__fail?name=articles:saveDraft&on=1       fail one function ('*': all mutations)
+//   /__state                                  the run's drafts and calls
+//   /__seed (POST JSON article)               add an article to the run
+//   /__permanent?on=1                         permanent storage on
+//   /__reset                                  a fresh run
+import path from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { call, newId, reset, stateOf } from './backend.mjs'
+
+const PORT = Number(process.env.WRITE_FIXTURE_PORT ?? 4300)
+const ORIGIN = `http://127.0.0.1:${PORT}`
+const here = import.meta.dirname
+const root = path.resolve(here, '../../..')
+const system = path.join(root, 'e2e/fixtures/system')
+
+const result = await Bun.build({
+  entrypoints: [path.join(here, 'page.tsx')],
+  target: 'browser',
+  splitting: true,
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    'process.env.NEXT_PUBLIC_CONVEX_URL': JSON.stringify(ORIGIN),
+    'process.env.NEXT_PUBLIC_WRITE_SAVE_TIMEOUT_MS': '"3000"',
+    'process.env': '{}',
+  },
+  plugins: [
+    {
+      name: 'write-collaborators',
+      setup(build) {
+        build.onResolve({ filter: /^\/fonts\// }, (args) => ({
+          path: args.path,
+          external: true,
+        }))
+        build.onResolve({ filter: /^next\/navigation$/ }, () => ({
+          path: path.join(system, 'navigation.ts'),
+        }))
+        build.onResolve({ filter: /^next\/link$/ }, () => ({
+          path: path.join(system, 'link.tsx'),
+        }))
+        build.onResolve({ filter: /^convex\/react$/ }, () => ({
+          path: path.join(here, 'convex-react.ts'),
+        }))
+      },
+    },
+  ],
+})
+if (!result.success) throw new AggregateError(result.logs)
+const outputs = new Map(
+  await Promise.all(
+    result.outputs.map(async (o) => [path.basename(o.path), await o.text()])
+  )
+)
+const entry = result.outputs.find((o) => o.kind === 'entry-point')
+const jsName = path.basename(entry.path)
+const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
+
+const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip write fixture</title><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script type="module" src="/${jsName}"></script></body></html>`
+
+const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 533"><rect width="800" height="533" fill="#d9cfbf"/><rect x="120" y="90" width="560" height="360" fill="#f4efe6"/></svg>`
+
+const json = (value, status = 200) =>
+  new Response(JSON.stringify(value), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+
+function cookies(request) {
+  const out = {}
+  for (const part of (request.headers.get('cookie') ?? '').split(/;\s*/)) {
+    const at = part.indexOf('=')
+    if (at > 0) out[part.slice(0, at)] = decodeURIComponent(part.slice(at + 1))
+  }
+  return out
+}
+
+Bun.serve({
+  hostname: '127.0.0.1',
+  port: PORT,
+  idleTimeout: 0,
+  async fetch(request) {
+    const url = new URL(request.url)
+    const jar = cookies(request)
+    const run = url.searchParams.get('run') ?? jar.qt_run ?? 'default'
+    const user = jar.qt_user || null
+    const s = stateOf(run)
+
+    if (url.pathname === '/api/call' && request.method === 'POST') {
+      const { kind, name, args } = await request.json()
+      const answer = await call(kind, run, user, name, args, ORIGIN)
+      return json(answer.body, answer.status)
+    }
+    if (url.pathname === '/__upload' && request.method === 'POST') {
+      const bytes = await request.arrayBuffer()
+      const storageId = newId('s')
+      s.uploads.set(storageId, {
+        bytes,
+        type: request.headers.get('content-type') ?? 'image/png',
+      })
+      return json({ storageId })
+    }
+    if (url.pathname.startsWith('/api/storage/')) {
+      const found = s.uploads.get(url.pathname.split('/').pop())
+      return found
+        ? new Response(found.bytes, { headers: { 'Content-Type': found.type } })
+        : new Response(PICTURE, {
+            headers: { 'Content-Type': 'image/svg+xml' },
+          })
+    }
+    if (url.pathname === '/__delay') {
+      s.delays.set(
+        url.searchParams.get('name') ?? '*',
+        Number(url.searchParams.get('ms') ?? 0)
+      )
+      return json({ ok: true })
+    }
+    if (url.pathname === '/__fail') {
+      s.fails.set(
+        url.searchParams.get('name') ?? '*',
+        url.searchParams.get('on') === '1'
+      )
+      return json({ ok: true })
+    }
+    if (url.pathname === '/__permanent') {
+      s.permanentStorage = url.searchParams.get('on') === '1'
+      return json({ ok: true })
+    }
+    if (url.pathname === '/__state')
+      return json({
+        articles: [...s.articles.values()],
+        calls: s.calls,
+        users: [...s.users.values()],
+      })
+    if (url.pathname === '/__seed' && request.method === 'POST') {
+      const article = await request.json()
+      const id = article._id ?? newId()
+      s.articles.set(id, {
+        _id: id,
+        tags: [],
+        published: false,
+        updatedAt: Date.now(),
+        ...article,
+      })
+      return json({ id })
+    }
+    if (url.pathname === '/__reset') {
+      reset(run)
+      return json({ ok: true })
+    }
+    if (url.pathname.startsWith('/fonts/'))
+      return new Response(
+        await readFile(
+          path.join(root, 'system/fonts', path.basename(url.pathname))
+        ),
+        { headers: { 'Content-Type': 'font/woff2' } }
+      )
+    const output = outputs.get(url.pathname.slice(1))
+    if (output)
+      return new Response(output, {
+        headers: {
+          'Content-Type': url.pathname.endsWith('.css')
+            ? 'text/css'
+            : 'text/javascript',
+        },
+      })
+    return new Response(page, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    })
+  },
+})
+console.log(`Write fixtures: ${ORIGIN}/write`)

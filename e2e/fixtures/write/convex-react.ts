@@ -1,0 +1,170 @@
+// convex/react for the write suite: every call goes to the fixture server
+// (e2e/fixtures/write/backend.mjs), which plays the account. Queries are
+// live: they are read again every 600 ms and after each mutation, so the
+// editor sees a change made on another "device" (another browser context
+// on the same run). The run and the signed-in user come from cookies the
+// spec sets (`qt_run`, `qt_user`); the fixture's sign-in sheet sets
+// `qt_user` and tells the page.
+import { useEffect, useSyncExternalStore } from 'react'
+import { ConvexError } from 'convex/values'
+import { getFunctionName, type FunctionReference } from 'convex/server'
+
+function cookie(name: string): string | null {
+  const found = document.cookie
+    .split('; ')
+    .find((part) => part.startsWith(`${name}=`))
+  return found ? decodeURIComponent(found.slice(name.length + 1)) : null
+}
+
+// ---- Who is signed in ----------------------------------------------------
+
+const authListeners = new Set<() => void>()
+export function fixtureUser(): string | null {
+  return cookie('qt_user')
+}
+export function signInAs(user: string | null) {
+  document.cookie = user
+    ? `qt_user=${user}; path=/`
+    : 'qt_user=; path=/; max-age=0'
+  authListeners.forEach((listener) => listener())
+  refetchAll()
+}
+;(window as unknown as { __fixtureSignIn: typeof signInAs }).__fixtureSignIn =
+  signInAs
+
+export function useConvexAuth() {
+  const user = useSyncExternalStore((listener) => {
+    authListeners.add(listener)
+    return () => authListeners.delete(listener)
+  }, fixtureUser)
+  return { isLoading: false, isAuthenticated: !!user }
+}
+
+// ---- Calls -----------------------------------------------------------------
+
+async function call(kind: string, name: string, args: unknown) {
+  const response = await fetch('/api/call', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ kind, name, args }),
+  })
+  const body = (await response.json()) as {
+    value?: unknown
+    error?: string
+    data?: unknown
+  }
+  if (response.ok) return body.value
+  if (response.status === 400 && body.data)
+    throw new ConvexError(body.data as string)
+  throw new Error(body.error ?? 'Fixture call failed')
+}
+
+// ---- Live queries ----------------------------------------------------------
+
+type Entry = {
+  name: string
+  args: unknown
+  value: unknown
+  error: unknown
+  loaded: boolean
+  listeners: Set<() => void>
+  version: number
+}
+const cache = new Map<string, Entry>()
+
+async function load(entry: Entry) {
+  try {
+    const value = await call('query', entry.name, entry.args)
+    const changed =
+      !entry.loaded ||
+      entry.error ||
+      JSON.stringify(value) !== JSON.stringify(entry.value)
+    entry.value = value
+    entry.error = null
+    entry.loaded = true
+    if (changed) {
+      entry.version++
+      entry.listeners.forEach((listener) => listener())
+    }
+  } catch (error) {
+    // Offline: keep the last answer, as the real client does.
+    if (error instanceof TypeError) return
+    entry.error = error
+    entry.loaded = true
+    entry.version++
+    entry.listeners.forEach((listener) => listener())
+  }
+}
+
+function refetchAll() {
+  for (const entry of cache.values()) if (entry.listeners.size) void load(entry)
+}
+setInterval(refetchAll, 600)
+
+function entryFor(name: string, args: unknown): Entry {
+  const key = `${name}:${JSON.stringify(args)}`
+  let entry = cache.get(key)
+  if (!entry) {
+    entry = {
+      name,
+      args,
+      value: undefined,
+      error: null,
+      loaded: false,
+      listeners: new Set(),
+      version: 0,
+    }
+    cache.set(key, entry)
+  }
+  return entry
+}
+
+const NONE = { listeners: new Set<() => void>(), version: 0 }
+
+export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
+  const skip = args === 'skip'
+  const entry = skip ? null : entryFor(getFunctionName(ref), args ?? {})
+  useSyncExternalStore(
+    (listener) => {
+      const target = entry ?? NONE
+      target.listeners.add(listener)
+      return () => target.listeners.delete(listener)
+    },
+    () => (entry ?? NONE).version
+  )
+  useEffect(() => {
+    if (entry && !entry.loaded) void load(entry)
+  }, [entry])
+  if (!entry || !entry.loaded) return undefined
+  if (entry.error) throw entry.error
+  return entry.value
+}
+
+export function useMutation(ref: FunctionReference<'mutation'>) {
+  const name = getFunctionName(ref)
+  return async (args: unknown) => {
+    try {
+      return await call('mutation', name, args)
+    } finally {
+      refetchAll()
+    }
+  }
+}
+
+const client = {
+  query: (ref: FunctionReference<'query'>, args: unknown) =>
+    call('query', getFunctionName(ref), args ?? {}),
+  mutation: async (ref: FunctionReference<'mutation'>, args: unknown) => {
+    try {
+      return await call('mutation', getFunctionName(ref), args ?? {})
+    } finally {
+      refetchAll()
+    }
+  },
+  action: (ref: FunctionReference<'action'>, args: unknown) =>
+    call('action', getFunctionName(ref), args ?? {}),
+}
+
+export function useConvex() {
+  return client
+}

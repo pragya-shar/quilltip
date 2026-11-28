@@ -1,0 +1,69 @@
+import { createRoot } from 'react-dom/client'
+import '../../../system/system.css'
+import '../../../shell/shell.css'
+import '../system/fixture.css'
+import '../../../components/write/write.css'
+import { ToastRegion } from '../../../system/components/ToastRegion'
+import { AppShell } from '../../../shell/AppShell'
+import { SheetHost } from '../../../shell/SheetHost'
+import { PushedScreen } from '../../../shell/PushedScreen'
+import { BalanceSourceContext } from '../../../shell/balance'
+import { WriteDesk } from '../../../components/write/WriteDesk'
+import { EditorScreen } from '../../../components/write/EditorScreen'
+import { NeedsScript } from '../../../components/write/NeedsScript'
+import { isLocalId, isServerId } from '../../../lib/drafts/record'
+import type { DraftAddress } from '../../../hooks/write/useDraft'
+import { useConvexAuth } from './convex-react'
+import { FixtureArticle } from './FixtureArticle'
+
+// Write inside the real application shell, against the fixture account
+// (backend.mjs). The pages route by address, as the app does: /write is
+// the desk, /write/<id> the editor, /<user>/<slug> a published article.
+
+function useFixtureBalance() {
+  const { isAuthenticated } = useConvexAuth()
+  return {
+    auth: isAuthenticated ? ('signed-in' as const) : ('signed-out' as const),
+    available: null,
+    status: 'unavailable' as const,
+  }
+}
+
+function addressOf(id: string): DraftAddress | null {
+  if (id === 'new') return { kind: 'new' }
+  if (isLocalId(id)) return { kind: 'local', localId: id }
+  if (isServerId(id)) return { kind: 'account', serverId: id }
+  return null
+}
+
+function route() {
+  const parts = location.pathname.split('/').filter(Boolean)
+  if (parts[0] === 'write' && parts.length === 1) return <WriteDesk />
+  if (parts[0] === 'write' && parts.length === 2) {
+    const address = addressOf(decodeURIComponent(parts[1]!))
+    if (!address) return <p>This page is not here.</p>
+    return (
+      <PushedScreen>
+        <NeedsScript />
+        <EditorScreen address={address} />
+      </PushedScreen>
+    )
+  }
+  if (parts.length === 2) return <FixtureArticle path={location.pathname} />
+  return <p>This page is not here.</p>
+}
+
+createRoot(document.getElementById('root')!).render(
+  <BalanceSourceContext.Provider value={useFixtureBalance}>
+    <AppShell
+      beside={
+        <>
+          <SheetHost />
+          <ToastRegion />
+        </>
+      }
+    >
+      {route()}
+    </AppShell>
+  </BalanceSourceContext.Provider>
+)

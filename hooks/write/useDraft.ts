@@ -21,6 +21,7 @@ import {
   type AccountRow,
   type OpenTarget,
 } from '@/lib/drafts/session'
+import { CONVEX_MUTATION_TIMEOUT_MS } from '@/lib/convexMutationWithTimeout'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { makeAccountPort } from './accountPort'
 
@@ -51,6 +52,17 @@ export type DraftHandle = {
   accountRow: (row: AccountRow | null) => void
   /** The editor must show another version of the text. */
   onReplace: (handler: (doc: JSONContent, title: string) => void) => void
+}
+
+/**
+ * How long a save may take before the status says the account does not
+ * have it yet (the save itself is kept and awaited). The browser suite
+ * shortens it with `NEXT_PUBLIC_WRITE_SAVE_TIMEOUT_MS`; otherwise 30 s,
+ * the app's limit for any mutation.
+ */
+function saveTimeoutMs(): number {
+  const set = Number(process.env.NEXT_PUBLIC_WRITE_SAVE_TIMEOUT_MS)
+  return Number.isFinite(set) && set > 0 ? set : CONVEX_MUTATION_TIMEOUT_MS
 }
 
 function openTarget(address: DraftAddress, newId: string): OpenTarget {
@@ -94,6 +106,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
           account: auth.userId ? account : null,
           storage: safeLocalStorage(),
           sources: deploymentSources(),
+          timeoutMs: saveTimeoutMs(),
           onChange: bump,
           onReplace: (doc, title) => replaceRef.current(doc, title),
         },
