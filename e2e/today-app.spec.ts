@@ -108,7 +108,11 @@ test.describe('with script', () => {
     await page.goto(TODAY.path, { waitUntil: 'load' })
     // Links prefetch when they enter the viewport and when the browser is
     // idle: bring every link into view, then give it time.
-    for (const link of await page.locator('main a[href^="/"]').all())
+    // The opening's Read more of a shorter cut is not shown at this size.
+    for (const link of await page
+      .locator('main a[href^="/"]')
+      .filter({ visible: true })
+      .all())
       await link.scrollIntoViewIfNeeded()
     await page.waitForTimeout(1500)
     const legacy = prefetched.filter(

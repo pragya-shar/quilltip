@@ -19,7 +19,7 @@ const PUBLISHED = new Intl.DateTimeFormat('en', {
  * shows. Only <html> changes, so the page hydrates as rendered.
  */
 const FIT_SCRIPT =
-  "try{var r=document.documentElement,o=document.getElementById('today-title').closest('article'),m=parseFloat(getComputedStyle(o).scrollMarginBottom)||0,b=function(){var e=o.querySelectorAll('.qt-today__onward'),y=0;for(var i=0;i<e.length;i++){var x=e[i].getBoundingClientRect();if(x.height)y=x.bottom+scrollY}return y};if(m)for(var k=0;k<3&&b()>innerHeight-m;)r.setAttribute('data-today-fit',String(++k))}catch(e){}"
+  "try{var d=document,o=d.currentScript.parentNode,m=parseFloat(getComputedStyle(o).scrollMarginBottom),k=0,b=function(){var y=0;o.querySelectorAll('.qt-today__onward').forEach(function(e){var x=e.getBoundingClientRect();if(x.height)y=x.bottom});return y+scrollY};while(m&&k<3&&b()>innerHeight-m)d.documentElement.setAttribute('data-today-fit',++k)}catch(e){}"
 
 /** The levels a part of the opening shows at: "0 1" shows at levels 0 and 1. */
 const fits = (levels: number[]) => levels.join(' ')

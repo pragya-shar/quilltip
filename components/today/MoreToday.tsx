@@ -17,10 +17,16 @@ export function MoreToday({ items }: { items: TodayMoreItem[] }) {
       <ul className="qt-today__list">
         {items.map((item) => (
           <li key={item.articleId} className="qt-today__item">
+            {/* Stored text takes its direction from itself: a clamped box
+                in WebKit follows dir, not unicode-bidi alone. */}
             <Heading level={3} variant="title" className="qt-today__item-title">
-              {item.title}
+              <span className="qt-today__clamp" dir="auto">
+                {item.title}
+              </span>
             </Heading>
-            <p className="qt-today__item-first">{item.first}</p>
+            <p className="qt-today__item-first" dir="auto">
+              {item.first}
+            </p>
             <p className="qt-today__item-meta">
               <Avatar name={item.author.name} size={24} decorative />
               <span className="qt-today__item-by">

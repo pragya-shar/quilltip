@@ -249,7 +249,7 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
     const arabic = /[\u0600-\u06FF]/
     const blocks = [
       ...document.querySelectorAll(
-        '.qt-today__prose > p, .qt-today__item-title, .qt-today__item-first'
+        '.qt-today__prose > p, .qt-today__clamp, .qt-today__item-first'
       ),
     ].filter((node) => arabic.test(node.textContent ?? ''))
     return blocks.map((node) => {
@@ -281,7 +281,7 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
   // A 200-character title is read whole on the article; the list shows
   // three lines of it.
   const titleLines = await page
-    .locator('.qt-today__item-title')
+    .locator('.qt-today__clamp')
     .evaluateAll((nodes) =>
       nodes.map(
         (node) =>
