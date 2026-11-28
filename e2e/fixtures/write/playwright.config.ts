@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test'
 
-// Write (port 4300). Serve it first:
+// Write (port 4300, or WRITE_FIXTURE_PORT). Serve it first:
 //   bun e2e/fixtures/write/server.mjs
 // Phone (390, touch), tablet (768) and desktop (1440), in Chromium and
 // WebKit. Each test has its own run on the fixture account (a cookie), so
@@ -17,7 +17,10 @@ export default defineConfig({
   workers: 2,
   reporter: 'list',
   timeout: 60_000,
-  use: { baseURL: 'http://127.0.0.1:4300', trace: 'on-first-retry' },
+  use: {
+    baseURL: `http://127.0.0.1:${process.env.WRITE_FIXTURE_PORT ?? 4300}`,
+    trace: 'on-first-retry',
+  },
   projects: [
     {
       name: 'chromium-390',

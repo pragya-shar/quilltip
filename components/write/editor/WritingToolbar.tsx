@@ -129,8 +129,10 @@ export function WritingToolbar({
             </span>
           ) : words > 0 ? (
             <>
-              {words.toLocaleString('en-GB')} {words === 1 ? 'word' : 'words'} ·{' '}
-              {minutes} min
+              <span>
+                {words.toLocaleString('en-GB')} {words === 1 ? 'word' : 'words'}
+              </span>{' '}
+              <span className="qt-write__minutes">· {minutes} min</span>
             </>
           ) : null}
         </span>

@@ -16,7 +16,8 @@ import {
 // other: a writer's words are never lost. Each fault journey ends with the
 // exact words typed, read back from where they must be.
 
-const BASE = 'http://127.0.0.1:4300'
+// The fixture's port: WRITE_FIXTURE_PORT, as the server reads it.
+const BASE = `http://127.0.0.1:${process.env.WRITE_FIXTURE_PORT ?? 4300}`
 
 type Node = { type?: string; text?: string; content?: Node[] }
 type Article = {
@@ -1199,7 +1200,7 @@ test.describe('the editor', () => {
     await page.locator('input[type=file]').setInputFiles(file)
     await expect(body(page).locator('figure img')).toHaveCount(1)
     const src = await body(page).locator('figure img').getAttribute('src')
-    expect(src).toMatch(/^http:\/\/127\.0\.0\.1:4300\/api\/storage\//)
+    expect(src?.startsWith(`${BASE}/api/storage/`)).toBe(true)
     // Storage refuses: Write's own sentence, never the server's text.
     await control('/__fail?name=upload&on=1')
     await page.locator('input[type=file]').setInputFiles(file)
@@ -1384,7 +1385,7 @@ test.describe('publishing', () => {
     await expect(sheet.getByText('Published.')).toBeVisible()
     // The article's address, then Share, then the way to it.
     await expect(
-      sheet.getByText('127.0.0.1:4300/noor_writes/the-shelf')
+      sheet.getByText(`${new URL(BASE).host}/noor_writes/the-shelf`)
     ).toBeVisible()
     const order = await sheet
       .getByRole('button')
@@ -2542,6 +2543,120 @@ test.describe('the system rules', () => {
           overflow.width
         )
       }
+    }
+  })
+
+  test('long words, a long title and a right-to-left title stay inside the page, whole', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const address =
+      'https://web.archive.org/web/20190301000000/northwind-industries-holdings.example.com/press/2019/annual-report-final-v12.pdf'
+    const paragraph = (text: string) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    })
+    const seed = async (article: object) => {
+      const response = await fetch(
+        `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            authorId: 'u1',
+            authorUsername: 'kim',
+            ...article,
+          }),
+        }
+      )
+      return ((await response.json()) as { id: string }).id
+    }
+    const long = 'Notes from three winters by the river, '
+      .repeat(6)
+      .slice(0, 200)
+    const now = Date.now()
+    const addressed = await seed({
+      title: long,
+      updatedAt: now,
+      content: {
+        type: 'doc',
+        content: [
+          paragraph(`${address} was the only copy left.`),
+          ...Array.from({ length: 300 }, (_, i) =>
+            paragraph(
+              `${i + 1}. The river rose in the night and still she wrote.`
+            )
+          ),
+        ],
+      },
+    })
+    const rtl = await seed({
+      title: 'ملاحظات عن المد والجزر في الخليج',
+      updatedAt: now - 1000,
+      content: {
+        type: 'doc',
+        content: [paragraph('كتبت هذه الملاحظات في الصيف.')],
+      },
+    })
+    await seed({
+      title: long,
+      slug: 'notes',
+      published: true,
+      publishedAt: now - 86_400_000,
+      updatedAt: now - 86_400_000,
+      content: { type: 'doc', content: [paragraph('Published words.')] },
+    })
+    // The title field is as tall as its lines: none is cut off.
+    const titleCut = () =>
+      title(page).evaluate((el) => {
+        const field = el as HTMLElement
+        return Math.max(0, field.scrollHeight - field.clientHeight)
+      })
+    for (const width of [390, 360]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.goto('/write')
+      await expect(page.locator('.qt-write-desk__current')).toBeVisible()
+      await expect(page.getByText('Published', { exact: true })).toBeVisible()
+      let overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `desk at ${width}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+
+      await page.goto(`/write/${addressed}`)
+      await expect(body(page)).toContainText('was the only copy left')
+      overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `editor at ${width}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+      await expect.poll(titleCut).toBeLessThanOrEqual(1)
+      // The word count is whole; the minutes give way first.
+      const count = page.locator('.qt-write__count')
+      await expect(count).toContainText(/^[\d,]+ words/)
+      expect(
+        await count.evaluate((el) => el.scrollWidth <= el.clientWidth)
+      ).toBe(true)
+      await page.getByRole('button', { name: 'Read it' }).click()
+      overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, `Read it at ${width}`).toBeLessThanOrEqual(
+        overflow.width
+      )
+
+      // A right-to-left title and paragraph start at the right.
+      await page.goto(`/write/${rtl}`)
+      await expect(body(page)).toContainText('كتبت')
+      await expect.poll(titleCut).toBeLessThanOrEqual(1)
+      const gaps = await body(page)
+        .locator('p')
+        .first()
+        .evaluate((p) => {
+          const range = document.createRange()
+          range.selectNodeContents(p)
+          const text = range.getBoundingClientRect()
+          const box = p.getBoundingClientRect()
+          return { start: box.right - text.right, end: text.left - box.left }
+        })
+      expect(gaps.start).toBeLessThan(2)
+      expect(gaps.end).toBeGreaterThan(20)
     }
   })
 })

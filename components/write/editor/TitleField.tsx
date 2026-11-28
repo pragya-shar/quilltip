@@ -5,6 +5,13 @@ import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
 /** The account's limit on a title. */
 export const TITLE_MAX = 200
 
+/** As tall as its lines. `field-sizing: content` alone cut 2 px off a
+ * right-to-left title in Chromium: the height is set here in every engine. */
+function fit(el: HTMLTextAreaElement) {
+  el.style.height = 'auto'
+  el.style.height = `${el.scrollHeight}px`
+}
+
 /**
  * The title, in the reading face at display size. It grows with its text;
  * Enter moves to the body instead of adding a line. On a new draft it takes
@@ -37,10 +44,27 @@ export function TitleField({
   }, [focusOnOpen])
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${el.scrollHeight}px`
+    if (el) fit(el)
   }, [value])
+  // A web font arriving or a new width rewraps the title: fit it again.
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    let width = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return
+      width = el.clientWidth
+      fit(el)
+    })
+    observer.observe(el)
+    const onFonts = () => fit(el)
+    document.fonts.addEventListener('loadingdone', onFonts)
+    void document.fonts.ready.then(onFonts)
+    return () => {
+      observer.disconnect()
+      document.fonts.removeEventListener('loadingdone', onFonts)
+    }
+  }, [])
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
       event.preventDefault()

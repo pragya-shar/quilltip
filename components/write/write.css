@@ -2,8 +2,11 @@
  * state in data-* and aria-* attributes. */
 @layer surfaces {
   /* ---- The desk ---- */
+  /* Every Write grid has a track that may shrink below its content: a web
+   * address with no spaces otherwise sets the page's width. */
   .qt-write-desk {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-4);
     padding-block-end: var(--qt-space-8);
   }
@@ -52,6 +55,7 @@
   }
   .qt-write-desk__current-link {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-2);
     padding: var(--qt-space-5) var(--qt-space-5) var(--qt-space-5);
     padding-inline-end: calc(var(--qt-hit) + var(--qt-space-3));
@@ -68,6 +72,12 @@
     color: var(--qt-ink);
     overflow-wrap: anywhere;
     text-wrap: balance;
+    unicode-bidi: plaintext;
+    /* A 200-character title: four lines here, in full in the editor. */
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .qt-write-desk__first-line {
     font-family: var(--qt-font-read);
@@ -110,6 +120,7 @@
   }
   .qt-write-desk__row-link {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     flex: 1;
     min-width: 0;
     gap: var(--qt-space-1);
@@ -122,6 +133,11 @@
     font-weight: var(--qt-weight-ui-strong);
     color: var(--qt-ink);
     overflow-wrap: anywhere;
+    unicode-bidi: plaintext;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .qt-write-desk__tag {
     padding-inline: var(--qt-space-2);
@@ -163,6 +179,7 @@
   }
   .qt-write-desk__published {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-2);
     margin-block-start: var(--qt-space-4);
   }
@@ -253,6 +270,7 @@
 
   .qt-write__column {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-4);
     max-width: var(--qt-measure);
     margin-inline: auto;
@@ -279,6 +297,7 @@
   }
   .qt-write__writing {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-4);
   }
   .qt-write__writing[hidden] {
@@ -289,7 +308,9 @@
     display: block;
     width: 100%;
     min-height: var(--qt-hit);
-    padding: 0;
+    /* Room for marks above and below the line box (Vietnamese, Arabic):
+     * the field clips at its edge. */
+    padding: 0.12em 0;
     border: 0;
     resize: none;
     overflow: hidden;
@@ -303,7 +324,9 @@
     letter-spacing: var(--qt-track-display);
     font-variation-settings: 'opsz' 60;
     text-wrap: balance;
-    field-sizing: content;
+    /* Each title and paragraph takes its direction from its own words. */
+    unicode-bidi: plaintext;
+    text-align: start;
   }
   .qt-write__title::placeholder {
     color: var(--qt-ink-3);
@@ -322,6 +345,12 @@
     caret-color: var(--qt-marker-ink);
     outline: none;
     overflow-wrap: break-word;
+  }
+  .qt-write__body :is(p, h2, h3, h4, li, figcaption),
+  .qt-write__read-body :is(p, h2, h3, h4, li, figcaption),
+  .qt-write__read-title,
+  .qt-write-desk__first-line {
+    unicode-bidi: plaintext;
   }
   .qt-write__body p.is-editor-empty:first-child::before {
     content: attr(data-placeholder);
@@ -440,18 +469,28 @@
   [dir='rtl'] .qt-write__toolbar .qt-menu__list {
     transform-origin: bottom right;
   }
+  /* One line: where the reading minutes do not fit beside the word count
+   * they wrap to a second, hidden line, so the count is always whole. */
   .qt-write__count {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    column-gap: 0.3em;
+    max-height: calc(var(--qt-lh-ui-s) * 1em);
     margin-inline-start: auto;
     padding-inline-start: var(--qt-space-2);
     font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
     color: var(--qt-ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
     min-width: 0;
   }
   .qt-write__limit {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--qt-ink-2);
   }
   .qt-write__limit[data-over] {
@@ -470,6 +509,7 @@
   /* ---- Read it ---- */
   .qt-write__read-it {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-6);
   }
   .qt-write__read-title {
