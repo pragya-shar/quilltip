@@ -12,6 +12,9 @@ export const routes: PerfRoutes = {
     { route: '/write', budgetKb: 195, access: 'public' },
     { route: '/write/[id]', budgetKb: 195, access: 'public' },
   ],
+  // Their first response with JavaScript off (a plain page that says Write
+  // needs it, never indexed): scripts/app-checks/write.ts.
+  noScript: ['/write', '/write/[id]'],
   // No page-load or font entries: these are not reading pages, and the
   // reading face is measured on the article.
 }

@@ -43,6 +43,7 @@ export const SHELL_SEGMENTS = new Set([
   'signin',
   'system',
   'today',
+  'write',
   'you',
 ])
 
