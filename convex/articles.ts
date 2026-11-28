@@ -674,6 +674,39 @@ export const getContinueReadingArticle = query({
   },
 })
 
+/**
+ * Whether a published article is still the one a page shows: its id and the
+ * version of its text, or null once it is unpublished, deleted or gone. The
+ * reading view's live check reads only this, so no tip figures, no body and
+ * no author fields reach every reader's page on each change.
+ */
+export const getArticleVersion = query({
+  args: { username: v.string(), slug: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({ _id: v.id('articles'), contentVersion: v.number() })
+  ),
+  handler: async (ctx, args) => {
+    const author = await ctx.db
+      .query('users')
+      .withIndex('by_username', (q) => q.eq('username', args.username))
+      .first()
+    if (!author) return null
+    const article = await ctx.db
+      .query('articles')
+      .withIndex('by_slug', (q) => q.eq('slug', args.slug))
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('authorId'), author._id),
+          q.eq(q.field('published'), true)
+        )
+      )
+      .first()
+    if (!article) return null
+    return { _id: article._id, contentVersion: article.contentVersion ?? 0 }
+  },
+})
+
 // Get article by slug
 export const getArticleBySlug = query({
   args: {

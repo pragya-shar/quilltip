@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { articleViewStatus, tipsByHighlight } from '@/hooks/read/useArticleView'
+import { articleViewStatus } from '@/hooks/read/useArticleView'
 
 const server = { _id: 'a1', updatedAt: 100, contentVersion: 3 }
 
@@ -23,21 +23,5 @@ describe('the server copy against the live article', () => {
   it('is gone when unpublished, deleted or replaced', () => {
     expect(articleViewStatus(server, null)).toBe('gone')
     expect(articleViewStatus(server, { ...server, _id: 'a2' })).toBe('gone')
-  })
-})
-
-describe('tips by highlight', () => {
-  it('keys counts and dollars by highlight', () => {
-    expect(
-      tipsByHighlight({
-        topHighlights: [
-          { highlightId: 'h1', tipCount: 3, totalAmountCents: 250 },
-        ],
-      })
-    ).toEqual({ h1: { count: 3, totalUsd: 2.5 } })
-  })
-  it('is empty with no stats', () => {
-    expect(tipsByHighlight(undefined)).toEqual({})
-    expect(tipsByHighlight(null)).toEqual({})
   })
 })

@@ -35,8 +35,14 @@ let keptRows: unknown[] | undefined
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
-    case 'articles:getArticleBySlug':
+    // The live check reads the article's id and text version only.
+    case 'articles:getArticleVersion':
       return LIVE_ARTICLE
+        ? {
+            _id: LIVE_ARTICLE._id,
+            contentVersion: LIVE_ARTICLE.contentVersion ?? 0,
+          }
+        : null
     case 'users:getCurrentUser':
       return ME
     case 'highlights:getArticleHighlights':

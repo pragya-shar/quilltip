@@ -188,6 +188,15 @@ export function answerFixtureQuery(
       return {
         value: publishedBySlug(args.username, args.slug),
       }
+    // The article view's live check: the id and text version only.
+    case 'articles:getArticleVersion': {
+      const row = publishedBySlug(args.username, args.slug)
+      return {
+        value: row
+          ? { _id: row._id, contentVersion: row.contentVersion ?? 0 }
+          : null,
+      }
+    }
     // The writer page (/fixture-writer): public fields only, as the real
     // query returns them.
     case 'users:getUserByUsername':

@@ -34,31 +34,6 @@ export function articleViewStatus(
     : 'current'
 }
 
-type HighlightTipStats = {
-  topHighlights?: {
-    highlightId: string
-    tipCount: number
-    totalAmountCents: number
-  }[]
-} | null
-
-/**
- * Tips per highlight, from the article's highlight tip stats (from the
- * legacy reader). For the writer's own-article mode, which reads line
- * totals from the server's running line counts when they exist.
- */
-export function tipsByHighlight(
-  stats: HighlightTipStats | undefined
-): Record<string, { count: number; totalUsd: number }> {
-  if (!stats?.topHighlights) return {}
-  return Object.fromEntries(
-    stats.topHighlights.map((h) => [
-      h.highlightId,
-      { count: h.tipCount, totalUsd: h.totalAmountCents / 100 },
-    ])
-  )
-}
-
 /**
  * Whether the server copy on the page is still the published article. The
  * text never waits for this: it is a quiet enhancement after the page is
@@ -69,6 +44,7 @@ export function useArticleView(
   slug: string,
   server: ArticleVersion
 ): ArticleViewStatus {
-  const live = useQuery(api.articles.getArticleBySlug, { username, slug })
-  return articleViewStatus(server, live as ArticleVersion | null | undefined)
+  // Its id and text version only: never the article's tip figures.
+  const live = useQuery(api.articles.getArticleVersion, { username, slug })
+  return articleViewStatus(server, live)
 }
