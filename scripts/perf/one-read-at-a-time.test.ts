@@ -49,25 +49,30 @@ describe('oneReadAtATime', () => {
     // Request A starts read 1, which sees "visible".
     const a = check('writer/lamp', backend.read).result
     expect(backend.state.reads).toBe(1)
+    // W arrives while read 1 is open, before the hide. It does not join
+    // read 1, which started before it arrived: it waits for the next read.
+    const w = check('writer/lamp', backend.read).result
+    expect(backend.state.reads).toBe(1)
     // The article is hidden while read 1 is open.
     backend.state.visible = false
     // B, C and D arrive after the hide, while read 1 is open: they wait for
-    // the next read instead of joining read 1.
+    // the next read too, with W.
     const later = [1, 2, 3].map(() => check('writer/lamp', backend.read).result)
     const answered: string[] = []
-    for (const answer of later)
+    for (const answer of [w, ...later])
       void answer.then((value) => answered.push(value))
     expect(backend.state.reads).toBe(1)
-    // Read 1 ends: A gets its answer, and read 2 starts for B, C and D.
+    // Read 1 ends: A gets its answer, and read 2 starts for W, B, C and D.
     backend.settle()
     await expect(a).resolves.toBe('visible')
-    // Read 1's answer reaches no request that arrived after the hide.
+    // Read 1's answer reaches no request that arrived while it ran.
     expect(answered).toEqual([])
     expect(backend.state.reads).toBe(2)
-    // Read 2 ends: everyone who arrived after the hide reads "hidden".
+    // Read 2 ends: W, B, C and D get its answer, read after they arrived.
     backend.settle()
+    expect(await w).toBe('hidden')
     expect(await Promise.all(later)).toEqual(['hidden', 'hidden', 'hidden'])
-    // Four requests, two reads, and none left open.
+    // Five requests, two reads, and none left open.
     expect(backend.state.reads).toBe(2)
     expect(backend.open()).toBe(0)
   })
