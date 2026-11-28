@@ -47,15 +47,26 @@ describe('the outcome of each failure code', () => {
   })
 
   it.each([
-    [
-      'ERROR',
-      'it failed before the signed submit was saved, so it was never sent',
-    ],
     ['UNREACHABLE', 'the prepare was not reached, so nothing was signed'],
-    ['EXPIRED', 'its window ended and the session never listed it as accepted'],
     ['UNAUTHENTICATED', 'the session refused the submit'],
+    ['NOT_SENT', 'the send threw before the submit was called'],
+    [
+      'EXPIRED_CONFIRMED',
+      'the server answered: not accepted, and its window has ended',
+    ],
   ])('%s is refused: %s', (code) => {
     expect(tipOutcome(code)).toBe('refused')
+  })
+
+  it.each([
+    ['ERROR', 'a throw in the send can come after the submit left'],
+    ['EXPIRED', 'missing from the newest receipts is no proof it was refused'],
+  ])('%s stays not known: %s', (code) => {
+    expect(tipOutcome(code)).toBe('unknown')
+    const state = phaseAfterFailure(code, one)
+    expect(state.phase).toBe('checking')
+    // Never "not charged" for it.
+    expect(tipNote(state)).toBeNull()
   })
 
   it.each([

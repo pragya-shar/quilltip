@@ -87,8 +87,15 @@ export function buttonAmount(
  * (Try again, Add money): the second tap of a double tap that sent the
  * first must not start it.
  */
-export function pressHoldAfter(phase: TipControlPhase['phase']): number {
-  return phase === 'failed' || phase === 'needs-funds' || phase === 'found'
+export function pressHoldAfter(
+  phase: TipControlPhase['phase'],
+  from?: TipControlPhase['phase']
+): number {
+  return phase === 'failed' ||
+    phase === 'needs-funds' ||
+    phase === 'found' ||
+    // A tip that was not known: a new one takes a fresh press.
+    from === 'checking'
     ? 500
     : 0
 }
@@ -279,15 +286,19 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = {
   // The signed voucher was sent; no answer came. The page reconciles it
   // with the same request.
   UNCONFIRMED: 'unknown',
-  // The payment layer's contract (lib/payments/send-queue.ts): EXPIRED only
-  // when the server answered, for this request id, that it was not
-  // accepted and its window has ended, so the signed voucher can no longer
-  // be accepted.
-  EXPIRED: 'refused',
-  // The payment layer's contract: ERROR only when the send threw before the
-  // submit was called. Any later throw is UNCONFIRMED. It never left this
-  // device.
-  ERROR: 'refused',
+  // Inferred, not confirmed: a tip missing from the newest receipts after
+  // its window. It may have been accepted.
+  EXPIRED: 'unknown',
+  // A throw in the send: today it can come after the submit left.
+  ERROR: 'unknown',
+  // The confirmed cases, reported by the payment layer when it has proof
+  // (lib/payments/send-queue.ts):
+  // the send threw before the submit was called, so it never left this
+  // device;
+  NOT_SENT: 'refused',
+  // the server answered, for this request id, that it was not accepted and
+  // its window has ended, so the signed voucher can no longer be accepted.
+  EXPIRED_CONFIRMED: 'refused',
   // The prepare could not be reached: nothing was signed
   // (lib/tab-ui/tip-flow.ts).
   UNREACHABLE: 'refused',

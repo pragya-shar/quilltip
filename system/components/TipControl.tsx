@@ -171,7 +171,7 @@ export function TipControl({
     }
     releaseLatch()
     // A button that now means another action holds presses a moment.
-    const hold = pressHoldAfter(state.phase)
+    const hold = pressHoldAfter(state.phase, before)
     if (hold > 0) latch.current = window.setTimeout(releaseLatch, hold)
     const started = busy && !wasBusy.current
     wasBusy.current = busy

@@ -3,7 +3,11 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
-import { phaseAfterReceipt, type TipControlPhase } from '@/system/money/tip'
+import {
+  phaseAfterFailure,
+  phaseAfterReceipt,
+  type TipControlPhase,
+} from '@/system/money/tip'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -99,6 +103,30 @@ describe('a previous tip found for this reference', () => {
         /^Tip/.test(b.textContent ?? '')
       )!
     // The tap that was already on its way does nothing.
+    act(() => button().click())
+    expect(sent).toBe(0)
+    act(() => vi.advanceTimersByTime(600))
+    act(() => button().click())
+    expect(sent).toBe(1)
+  })
+})
+
+describe('a tip that is not known', () => {
+  it('stays inert, says nothing about money, and a new tip takes a fresh press', () => {
+    render({ phase: 'idle' })
+    render(phaseAfterFailure('ERROR', three))
+    expect(allText()).toContain('Checking your tip')
+    expect(allText()).not.toMatch(/not charged|back in your balance/)
+    const button = () =>
+      [...host.querySelectorAll('button, [data-status]')].find((b) =>
+        /Checking|^Tip/.test(b.textContent ?? '')
+      ) as HTMLElement
+    act(() => button().click())
+    expect(sent).toBe(0)
+    // The page forgets it (a reload): the usual button, with no promise.
+    render({ phase: 'idle' })
+    expect(allText()).not.toMatch(/not charged|back in your balance/)
+    // The tap that was on its way does nothing; a fresh one tips.
     act(() => button().click())
     expect(sent).toBe(0)
     act(() => vi.advanceTimersByTime(600))

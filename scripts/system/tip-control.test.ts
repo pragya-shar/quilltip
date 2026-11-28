@@ -206,6 +206,8 @@ describe('one amount for the label and the press', () => {
     expect(pressHoldAfter('needs-funds')).toBeGreaterThanOrEqual(400)
     for (const phase of ['idle', 'sending', 'sent', 'offline'] as const)
       expect(pressHoldAfter(phase), phase).toBe(0)
+    // Out of a tip that was not known, a new one takes a fresh press.
+    expect(pressHoldAfter('idle', 'checking')).toBeGreaterThanOrEqual(400)
   })
 
   it('lets the reader choose the amount only where the button sends it', () => {
