@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  AWAIT_PROBE_EVERY_MS,
+  QUIET_WAIT_MS,
+  REFRESH_START_WAIT_MS,
   UNLOAD_PROBE,
   leaveWhenQuiet,
   wouldWarn,
 } from '@/lib/auth/leaveWhenQuiet'
+import { goBackPlan } from '@/components/signin/goBack'
 
 /** A page with an unload guard that warns while `busy()` is true. */
 function pageWithGuard(busy: () => boolean) {
@@ -109,5 +113,51 @@ describe('leaving the sign-in page', () => {
     wouldWarn(target)
     target.dispatchEvent(new Event('beforeunload', { cancelable: true }))
     expect(seen).toEqual([true, false])
+  })
+})
+
+describe('going back after a sign-in', () => {
+  it('is decided and navigated on the resolved path', () => {
+    const shell = (path: string) => path === '/pocket'
+    expect(goBackPlan('/today/../pocket', shell)).toEqual({
+      kind: 'in-app',
+      target: '/pocket',
+    })
+    expect(goBackPlan('/pocket/%2e%2e/dashboard/stats?x=1', shell)).toEqual({
+      kind: 'full-load',
+      target: '/dashboard/stats?x=1',
+      limitMs: 2_000,
+      awaitGuardMs: 600,
+    })
+    expect(goBackPlan('//evil.example/x', shell).target).toBe('/')
+  })
+
+  it('waits 600 ms for the refresh to begin and 2 s in all', () => {
+    expect(REFRESH_START_WAIT_MS).toBe(600)
+    expect(QUIET_WAIT_MS).toBe(2_000)
+  })
+})
+
+describe('asking every 4 ms while waiting for the refresh to begin', () => {
+  it('sees a refresh of 4 ms that 25 ms questions would miss', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+    try {
+      vi.setSystemTime(0)
+      // The refresh runs from 5 ms to 9 ms.
+      const busy = () => {
+        const at = Date.now()
+        return at >= 5 && at < 9
+      }
+      const go = vi.fn()
+      const done = leaveWhenQuiet(go, 2_000, pageWithGuard(busy), 600)
+      await vi.advanceTimersByTimeAsync(100)
+      await done
+      expect(go).toHaveBeenCalledTimes(1)
+      // Seen, so it left just after the refresh, not at 600 ms.
+      expect(Date.now()).toBeLessThan(600)
+      expect(AWAIT_PROBE_EVERY_MS).toBe(4)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

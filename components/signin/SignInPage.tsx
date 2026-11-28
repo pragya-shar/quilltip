@@ -6,15 +6,11 @@ import { useRouter } from 'next/navigation'
 import { Heading } from '@/system/components/Heading'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
-import {
-  QUIET_WAIT_MS,
-  REFRESH_START_WAIT_MS,
-  leaveWhenQuiet,
-} from '@/lib/auth/leaveWhenQuiet'
+import { leaveWhenQuiet } from '@/lib/auth/leaveWhenQuiet'
 import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { sameSitePath } from '@/lib/auth/returnPath'
-import { resolvedPath, servedByShellHere } from '@/lib/routing/legacyRoutes'
 import { SignInForm } from './SignInForm'
+import { goBackPlan } from './goBack'
 
 /**
  * Goes back to `destination` once signed in. A page the build names as
@@ -32,20 +28,19 @@ function useGoBack(destination: string) {
   const router = useRouter()
   return useCallback(
     (how: 'push' | 'replace') => {
-      // Decided and reached on the same, resolved path.
-      const target = resolvedPath(destination) ?? '/'
-      if (servedByShellHere(target)) {
-        router[how](target)
+      const plan = goBackPlan(destination)
+      if (plan.kind === 'in-app') {
+        router[how](plan.target)
         return
       }
       void leaveWhenQuiet(
         () =>
           how === 'replace'
-            ? window.location.replace(target)
-            : window.location.assign(target),
-        QUIET_WAIT_MS,
+            ? window.location.replace(plan.target)
+            : window.location.assign(plan.target),
+        plan.limitMs,
         window,
-        REFRESH_START_WAIT_MS
+        plan.awaitGuardMs
       )
     },
     [router, destination]

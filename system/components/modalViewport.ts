@@ -19,16 +19,18 @@
  * taller than the body itself (a long textarea) is scrolled to its bottom,
  * so its top leaves the view; no sheet has one today.
  */
-function revealFocused(dialog: HTMLDialogElement) {
-  const field = document.activeElement
-  if (!(field instanceof HTMLElement) || !dialog.contains(field)) return
-  const body = field.closest<HTMLElement>('.qt-modal__body')
-  if (!body) return
-  const room = 16
-  const box = body.getBoundingClientRect()
-  const own = field.getBoundingClientRect()
-  const keep = field.closest<HTMLElement>('[data-sheet-keep]')
-  const block = keep?.getBoundingClientRect()
+type Span = { top: number; bottom: number; height: number }
+
+/**
+ * How far the body scrolls (positive: down) to bring the field, or its keep
+ * block, into view as described above. Pure, on client rectangles.
+ */
+export function keepInViewDelta(
+  box: Span,
+  own: Span,
+  block: Span | null,
+  room = 16
+): number {
   let top: number
   let bottom: number
   if (block && block.height <= box.height) {
@@ -43,8 +45,22 @@ function revealFocused(dialog: HTMLDialogElement) {
     )
     bottom = Math.max(bottom, own.bottom)
   }
-  if (bottom > box.bottom) body.scrollTop += bottom - box.bottom
-  else if (top < box.top) body.scrollTop -= box.top - top
+  if (bottom > box.bottom) return bottom - box.bottom
+  if (top < box.top) return top - box.top
+  return 0
+}
+
+function revealFocused(dialog: HTMLDialogElement) {
+  const field = document.activeElement
+  if (!(field instanceof HTMLElement) || !dialog.contains(field)) return
+  const body = field.closest<HTMLElement>('.qt-modal__body')
+  if (!body) return
+  const keep = field.closest<HTMLElement>('[data-sheet-keep]')
+  body.scrollTop += keepInViewDelta(
+    body.getBoundingClientRect(),
+    field.getBoundingClientRect(),
+    keep?.getBoundingClientRect() ?? null
+  )
 }
 
 /** Fits `dialog` to the visual viewport until the returned stop runs. */
