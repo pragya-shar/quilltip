@@ -223,6 +223,8 @@ export function SignInForm({
         <PasskeyChoice
           hidden={waiting}
           onSignedIn={() => {
+            // The intent kept in this tab is this sign-in's, as for a password.
+            markIntentSignedIn()
             setFormError(null)
             setWaiting(true)
           }}

@@ -262,6 +262,29 @@ test.describe('passkey account', () => {
     }
   })
 
+  test('a passkey sign-in marks the kept intent as its own, as a password does', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    await authenticatorFor(browserName, context, page)
+    await createAccountOnPage(page)
+    const signIn = await openSignIn(page, 'sign-in')
+    // An intent the page kept (the sheet handed it over), still unmarked.
+    await page.evaluate(() =>
+      sessionStorage.setItem(
+        'quilltip:sign-in-intent',
+        JSON.stringify({ v: 1, savedAt: Date.now() })
+      )
+    )
+    await signIn.click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+    const kept = await page.evaluate(() =>
+      sessionStorage.getItem('quilltip:sign-in-intent')
+    )
+    expect(kept && JSON.parse(kept).signedIn).toBe(true)
+  })
+
   test('the create form offers no passkey: the start sheet does', async ({
     page,
   }) => {
