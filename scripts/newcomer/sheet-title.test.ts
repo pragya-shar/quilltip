@@ -42,6 +42,12 @@ describe('the first tip sheet title, drawn before its code loads', () => {
     expect(title(intent('Abcdefghijklmnopqrst X'))).toBe(
       'Tip Abcdefghijklmnopqrst $1'
     )
+    // Characters as a reader sees them: e plus a combining accent is one,
+    // and so is a family emoji.
+    const accented = 'Rene\u0301e'.repeat(4) // 20 graphemes, 24 code points
+    expect(title(intent(accented))).toBe(`Tip ${accented} $1`)
+    const family = 'Ana👨‍👩‍👧' + 'b'.repeat(16) // 20 graphemes
+    expect(title(intent(family))).toBe(`Tip ${family} $1`)
   })
 
   it('falls back when the intent cannot be read', () => {

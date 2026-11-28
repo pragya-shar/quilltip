@@ -12,7 +12,7 @@ function text(value: unknown, max: number): string | null {
 /**
  * The name a title says: the first word of the display name that has a
  * letter ("🌿 Mara Ito" → "Mara"). None when that word is an address or
- * longer than 20 characters: the title then says "the writer". The tip
+ * longer than 20 characters (graphemes): the title then says "the writer". The tip
  * bar's button follows the same rule (system/money/tip); not imported,
  * because this file is in every page's first load.
  */
@@ -21,8 +21,16 @@ function sayable(name: string): string | null {
     .trim()
     .split(/\s+/u)
     .find((part) => /\p{L}/u.test(part))
-  if (!word || /[@＠]/u.test(word) || [...word].length > 20) return null
+  if (!word || /[@＠]/u.test(word) || characters(word) > 20) return null
   return word
+}
+
+/** Characters as a reader sees them (graphemes), code points without
+ * Intl.Segmenter. */
+function characters(word: string): number {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function')
+    return [...word].length
+  return [...new Intl.Segmenter().segment(word)].length
 }
 
 /**
