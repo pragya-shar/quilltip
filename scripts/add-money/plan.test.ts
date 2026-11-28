@@ -14,7 +14,6 @@ const NEEDS: DeviceKind[] = [
   'expired',
   'revoked',
   'stopped',
-  'pending',
 ]
 
 describe('which request Add money makes', () => {
@@ -33,6 +32,15 @@ describe('which request Add money makes', () => {
       expect(plan.quickTipsByDefault, device).toBe(false)
       expect(plan.choice, device).toBe('switch')
     }
+  })
+
+  it('while a set-up already sent is being confirmed: money only, from anywhere', () => {
+    for (const entry of ['tip', 'balance'] as const)
+      expect(addMoneyPlan({ entry, device: 'pending' })).toEqual({
+        quickTipsByDefault: false,
+        verb: 'set-up',
+        choice: 'none',
+      })
   })
 
   it('on a set-up device, from anywhere: add and renew, money only as the quiet choice', () => {
@@ -77,7 +85,8 @@ describe('the tip button when the balance covers the tip', () => {
   it('names the step the device needs', () => {
     expect(tipButtonWords('expired')).toBe('Renew to tip')
     expect(tipButtonWords('ready', true)).toBe('Renew to tip')
-    expect(tipButtonWords('pending')).toBe('Finish setup to tip')
+    // Being confirmed: no button, never a second approval.
+    expect(tipButtonWords('pending')).toBeNull()
     for (const d of [
       'none',
       'other-device',

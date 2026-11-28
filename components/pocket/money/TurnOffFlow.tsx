@@ -7,6 +7,7 @@ import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
+import { needsNewRequest } from '@/lib/addMoney/freshness'
 import {
   StepError,
   type AddMoneyServices,
@@ -18,6 +19,7 @@ import {
 import {
   TURN_OFF_BODY,
   TURN_OFF_GAP,
+  TURN_OFF_NOT_STOPPED,
   TURN_OFF_UNCONFIRMED,
   feeRow,
   feeSpoken,
@@ -32,9 +34,24 @@ import { WalletChoice } from './WalletChoice'
 type Step =
   | { at: 'checking' }
   | { at: 'review'; prepared: PreparedRequest; busy: boolean }
-  /** Off in Quilltip; the wallet has not confirmed it yet. */
-  | { at: 'unconfirmed'; prepared: PreparedRequest; note: string | null }
-  | { at: 'wallets'; prepared: PreparedRequest; pendingId: string | null }
+  /**
+   * The wallet has not confirmed it yet. `stopped`: off in Quilltip; false
+   * when Quilltip could not be told, so only the wallet can turn it off.
+   */
+  | {
+      at: 'unconfirmed'
+      prepared: PreparedRequest
+      note: string | null
+      stopped: boolean
+    }
+  /** The request was old: prepared again before the wallet is asked. */
+  | { at: 'refreshing'; stopped: boolean }
+  | {
+      at: 'wallets'
+      prepared: PreparedRequest
+      pendingId: string | null
+      stopped: boolean
+    }
   | { at: 'signing'; prepared: PreparedRequest }
   | { at: 'confirming'; prepared: PreparedRequest }
   | { at: 'done' }
@@ -60,8 +77,10 @@ export function TurnOffFlow({
   const [connection, setConnection] = useState<WalletConnection | null>(() =>
     services.connection()
   )
-  const cancelled = useRef(false)
+  const left = useRef(false)
   const made = useRef(false)
+  // When each request was prepared: an old one is never signed.
+  const preparedAt = useRef(new Map<string, number>())
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const address = reading?.address ?? null
@@ -73,7 +92,7 @@ export function TurnOffFlow({
   }, [step.at, services])
   useEffect(
     () => () => {
-      cancelled.current = true
+      left.current = true
       if (made.current) void services.disconnect()
     },
     [services]
@@ -90,9 +109,11 @@ export function TurnOffFlow({
     let alive = true
     services
       .prepare({ kind: 'turn-off', keyId }, address)
-      .then(
-        (prepared) => alive && setStep({ at: 'review', prepared, busy: false })
-      )
+      .then((prepared) => {
+        if (!alive) return
+        preparedAt.current.set(prepared.requestId, services.now())
+        setStep({ at: 'review', prepared, busy: false })
+      })
       .catch((error) => {
         if (!alive) return
         const view = failureView(asFailure(error), {
@@ -106,18 +127,47 @@ export function TurnOffFlow({
     }
   }, [step.at, address, keyId, services])
 
-  const confirm = (prepared: PreparedRequest) => {
+  /** Prepared again, then shown again: the next press asks the wallet. */
+  const refresh = (stopped: boolean) => {
     if (!address) return
+    setStep({ at: 'refreshing', stopped })
+    services
+      .prepare({ kind: 'turn-off', keyId }, address)
+      .then((fresh) => {
+        if (left.current) return
+        preparedAt.current.set(fresh.requestId, services.now())
+        setStep({ at: 'unconfirmed', prepared: fresh, note: null, stopped })
+      })
+      .catch((error) => {
+        if (left.current) return
+        const view = failureView(asFailure(error), {
+          balance: null,
+          verb: 'approve',
+        })
+        if (view) setStep({ at: 'problem', view })
+      })
+  }
+
+  const confirm = (prepared: PreparedRequest, stopped: boolean) => {
+    if (!address) return
+    if (
+      needsNewRequest(
+        prepared,
+        preparedAt.current.get(prepared.requestId) ?? 0,
+        services.now()
+      )
+    )
+      return refresh(stopped)
     const current = services.connection()
     if (!current || current.address !== address) {
-      setStep({ at: 'wallets', prepared, pendingId: null })
+      setStep({ at: 'wallets', prepared, pendingId: null, stopped })
       return
     }
     setStep({ at: 'signing', prepared })
     services
       .approve(prepared, address)
       .then(async (signed) => {
-        if (cancelled.current) return
+        if (left.current) return
         setStep({ at: 'confirming', prepared })
         const hash = await services.submit(signed, prepared)
         const result = await services.poll(
@@ -125,18 +175,23 @@ export function TurnOffFlow({
           prepared.maxTime,
           new AbortController().signal
         )
-        if (cancelled.current) return
+        if (left.current) return
         if (result === 'SUCCESS') setStep({ at: 'done' })
-        else setStep({ at: 'unconfirmed', prepared, note: null })
+        else setStep({ at: 'unconfirmed', prepared, note: null, stopped })
       })
       .catch((error) => {
-        if (cancelled.current) return
+        if (left.current) return
         const failure = asFailure(error)
         const view =
           failure.kind === 'cancelled'
             ? null
             : failureView(failure, { balance: null, verb: 'approve' })
-        setStep({ at: 'unconfirmed', prepared, note: view?.body ?? null })
+        setStep({
+          at: 'unconfirmed',
+          prepared,
+          note: view?.body ?? null,
+          stopped,
+        })
       })
   }
 
@@ -155,26 +210,29 @@ export function TurnOffFlow({
             .map((k) => k.keyId),
         ]
       : [keyId]
-    Promise.all(ids.map((id) => services.stopKey(id, address)))
-      .then(() => {
-        if (cancelled.current) return
-        confirm(prepared)
-      })
-      .catch((error) => {
-        const view = failureView(asFailure(error), {
-          balance: null,
-          verb: 'approve',
-        })
-        if (view) setStep({ at: 'problem', view })
-      })
+    // When Quilltip cannot be told (it is catching up with Stellar
+    // testnet, say), the wallet can still turn it off on the network.
+    void Promise.allSettled(
+      ids.map((id) => services.stopKey(id, address))
+    ).then((results) => {
+      if (left.current) return
+      confirm(
+        prepared,
+        results.every((r) => r.status === 'fulfilled')
+      )
+    })
   }
 
-  const choose = (row: WalletRow, prepared: PreparedRequest) => {
-    setStep({ at: 'wallets', prepared, pendingId: row.id })
+  const choose = (
+    row: WalletRow,
+    prepared: PreparedRequest,
+    stopped: boolean
+  ) => {
+    setStep({ at: 'wallets', prepared, pendingId: row.id, stopped })
     services
       .connect(row.id)
       .then((c) => {
-        if (cancelled.current) return
+        if (left.current) return
         made.current = true
         setConnection(c)
         if (address && c.address !== address) {
@@ -182,12 +240,19 @@ export function TurnOffFlow({
             { kind: 'wrong-account', expected: address, actual: c.address },
             { balance: null, verb: 'approve' }
           )
-          setStep({ at: 'unconfirmed', prepared, note: view?.body ?? null })
+          setStep({
+            at: 'unconfirmed',
+            prepared,
+            note: view?.body ?? null,
+            stopped,
+          })
           return
         }
-        setStep({ at: 'unconfirmed', prepared, note: null })
+        setStep({ at: 'unconfirmed', prepared, note: null, stopped })
       })
-      .catch(() => setStep({ at: 'unconfirmed', prepared, note: null }))
+      .catch(() =>
+        setStep({ at: 'unconfirmed', prepared, note: null, stopped })
+      )
   }
 
   const network = networkName()
@@ -214,13 +279,17 @@ export function TurnOffFlow({
   ]
 
   let body: ReactNode = null
-  if (step.at === 'checking' || step.at === 'confirming') {
+  if (
+    step.at === 'checking' ||
+    step.at === 'refreshing' ||
+    step.at === 'confirming'
+  ) {
     body = (
       <p className="qt-add__body qt-add__status" role="status">
         <Spinner />{' '}
-        {step.at === 'checking'
-          ? 'Checking.'
-          : `Waiting for ${network} to confirm.`}
+        {step.at === 'confirming'
+          ? `Waiting for ${network} to confirm.`
+          : 'Checking.'}
       </p>
     )
   } else if (step.at === 'review') {
@@ -248,7 +317,9 @@ export function TurnOffFlow({
   } else if (step.at === 'unconfirmed') {
     body = (
       <div className="qt-add__step">
-        <p className="qt-add__body">{TURN_OFF_UNCONFIRMED}</p>
+        <p className="qt-add__body">
+          {step.stopped ? TURN_OFF_UNCONFIRMED : TURN_OFF_NOT_STOPPED}
+        </p>
         {step.note ? <p className="qt-add__fine">{step.note}</p> : null}
         <Rows rows={walletRow(step.prepared)} />
         <div className="qt-add__actions">
@@ -256,7 +327,7 @@ export function TurnOffFlow({
             variant="primary"
             size="l"
             block
-            onClick={() => confirm(step.prepared)}
+            onClick={() => confirm(step.prepared, step.stopped)}
           >
             Confirm in wallet
           </Button>
@@ -267,14 +338,16 @@ export function TurnOffFlow({
       </div>
     )
   } else if (step.at === 'wallets') {
-    const prepared = step.prepared
+    const { prepared, stopped } = step
     body = (
       <WalletChoice
         title={`Confirm with your ${network} wallet`}
         load={services.wallets}
         pendingId={step.pendingId}
-        onChoose={(row) => choose(row, prepared)}
-        onNoWallet={() => setStep({ at: 'unconfirmed', prepared, note: null })}
+        onChoose={(row) => choose(row, prepared, stopped)}
+        onNoWallet={() =>
+          setStep({ at: 'unconfirmed', prepared, note: null, stopped })
+        }
       />
     )
   } else if (step.at === 'signing') {

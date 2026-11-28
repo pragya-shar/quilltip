@@ -15,7 +15,10 @@
  * - on a device that can quick tip (or whose key is not checked yet): add
  *   and renew, which also gives a fresh spending limit, with "Add money
  *   only" as the quiet choice;
- * - in a browser that cannot keep a key: money only, and no choice.
+ * - in a browser that cannot keep a key: money only, and no choice;
+ * - while a request that sets up this device is being confirmed
+ *   (`pending`): money only, and no choice, so one device never gets two
+ *   approvals for one intent.
  */
 import type { DeviceKeyView } from '@/lib/tab-ui/key-plan'
 
@@ -49,7 +52,7 @@ export function addMoneyPlan(input: {
   device: DeviceKind | null
 }): AddMoneyPlan {
   const { entry, device } = input
-  if (device === 'storage-unavailable')
+  if (device === 'storage-unavailable' || device === 'pending')
     return { quickTipsByDefault: false, verb: 'set-up', choice: 'none' }
   if (device !== null && WORKING.includes(device))
     return { quickTipsByDefault: true, verb: 'renew', choice: 'add-only' }
@@ -79,23 +82,23 @@ export function addQuickTipsAgainLabel(verb: QuickTipsVerb): string {
 /**
  * The tip button's words when the balance covers the tip and this device
  * cannot quick tip, by device state; null when the button is the tip
- * itself (ready) or there is no button (checking, or no key can be kept).
+ * itself (ready) or there is no button (checking, confirming a set-up
+ * already sent, or no key can be kept).
  * `limitReached`: the server refused the last tip for the key's limit.
  */
 export function tipButtonWords(
   device: DeviceKind,
   limitReached = false
-): 'Renew to tip' | 'Set up to tip' | 'Finish setup to tip' | null {
+): 'Renew to tip' | 'Set up to tip' | null {
   if (limitReached) return 'Renew to tip'
   switch (device) {
     case 'ready':
     case 'unchecked':
+    case 'pending':
     case 'storage-unavailable':
       return null
     case 'expired':
       return 'Renew to tip'
-    case 'pending':
-      return 'Finish setup to tip'
     case 'none':
     case 'other-device':
     case 'gone':

@@ -19,6 +19,7 @@ import { shortAddress } from '@/lib/payments/format'
 import { amountOffer, type AmountOffer } from '@/lib/addMoney/amounts'
 import { consentFigures, keyUntilDate } from '@/lib/addMoney/consent'
 import { addOperation } from '@/lib/addMoney/operation'
+import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import {
   addMoneyPlan,
@@ -41,7 +42,7 @@ import {
   replacesLine,
   feeRow,
   feeSpoken,
-  formatTime,
+  formatUntil,
   fromRow,
   networkName,
   signingLine,
@@ -52,8 +53,6 @@ import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
 
-/** A review older than this is prepared again before the wallet is asked. */
-const STALE_MS = 120_000
 /** After this long, the adding state says the network is slow. */
 const SLOW_MS = 20_000
 
@@ -91,7 +90,7 @@ type Step =
       request: Request
       prepared: PreparedRequest
       hash: string | null
-      before: string
+      /** This request's own confirmation; Added waits for it. */
       polled: 'SUCCESS' | null
       slow: boolean
     }
@@ -124,7 +123,11 @@ export function AddMoneyFlow({
     services.connection()
   )
   const madeConnection = useRef(false)
-  const cancelled = useRef(false)
+  // Leaving the sheet ends every step; a Cancel ends the current request
+  // only (`attempt`), so the sheet works again at once.
+  const left = useRef(false)
+  const attempt = useRef(0)
+  const isCurrent = (n: number) => !left.current && attempt.current === n
   const pollAbort = useRef<AbortController | null>(null)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
@@ -144,7 +147,7 @@ export function AddMoneyFlow({
   // after it, and a connection this sheet made and did not use goes.
   useEffect(
     () => () => {
-      cancelled.current = true
+      left.current = true
       pollAbort.current?.abort()
       if (madeConnection.current) void services.disconnect()
     },
@@ -167,7 +170,7 @@ export function AddMoneyFlow({
 
   const fail = useCallback(
     (failure: StepFailure, request: Request | null) => {
-      if (cancelled.current) return
+      if (left.current) return
       if (failure.kind === 'cancelled') {
         choseNotTo()
         return
@@ -232,11 +235,12 @@ export function AddMoneyFlow({
       if (!reading?.address) return
       const op = addOperation(reading, request.cents, request.withQuickTips)
       if (!op) return
+      const n = ++attempt.current
       setStep({ at: 'preparing', request })
       services
         .prepare(op, reading.address)
         .then((prepared) => {
-          if (cancelled.current) return
+          if (!isCurrent(n)) return
           setStep({
             at: 'review',
             request,
@@ -245,16 +249,18 @@ export function AddMoneyFlow({
             busy: false,
           })
         })
-        .catch((error) =>
-          fail(
-            error instanceof StepError
-              ? error.failure
-              : {
-                  kind: 'refused',
-                  message: 'Quilltip could not prepare this.',
-                },
-            request
-          )
+        .catch(
+          (error) =>
+            isCurrent(n) &&
+            fail(
+              error instanceof StepError
+                ? error.failure
+                : {
+                    kind: 'refused',
+                    message: 'Quilltip could not prepare this.',
+                  },
+              request
+            )
         )
     },
     [reading, services, fail]
@@ -263,23 +269,23 @@ export function AddMoneyFlow({
   const sign = useCallback(
     (request: Request, prepared: PreparedRequest) => {
       if (!reading?.address) return
-      const before = reading.confirmed
+      const n = ++attempt.current
       setStep({ at: 'signing', request, prepared })
       services
         .approve(prepared, reading.address)
         .then(async (signed) => {
-          if (cancelled.current) return
+          // Cancelled while the wallet was open: never sent.
+          if (!isCurrent(n)) return
           setStep({
             at: 'adding',
             request,
             prepared,
             hash: null,
-            before,
             polled: null,
             slow: false,
           })
           const hash = await services.submit(signed, prepared)
-          if (cancelled.current) return
+          if (left.current) return
           setStep((s) => (s.at === 'adding' ? { ...s, hash } : s))
           const abort = new AbortController()
           pollAbort.current = abort
@@ -288,46 +294,57 @@ export function AddMoneyFlow({
             prepared.maxTime,
             abort.signal
           )
-          if (cancelled.current || abort.signal.aborted) return
+          if (left.current || abort.signal.aborted) return
           if (result === 'FAILED') fail({ kind: 'failed' }, request)
           else if (result === 'TIMEOUT') fail({ kind: 'expired' }, request)
           else
             setStep((s) => (s.at === 'adding' ? { ...s, polled: result } : s))
         })
-        .catch((error) =>
-          fail(
-            error instanceof StepError
-              ? error.failure
-              : {
-                  kind: 'wallet-failed',
-                  message: 'Your wallet reported a problem.',
-                },
-            request
-          )
+        .catch(
+          (error) =>
+            isCurrent(n) &&
+            fail(
+              error instanceof StepError
+                ? error.failure
+                : {
+                    kind: 'wallet-failed',
+                    message: 'Your wallet reported a problem.',
+                  },
+              request
+            )
         )
     },
     [reading, services, fail]
   )
 
-  // Adding: confirmed when the balance read back shows it (and the device
-  // approval, when there is one).
+  // A withdrawal that starts while a review with quick tips is open: the
+  // request is prepared again, money only, before anything is signed.
   useEffect(() => {
-    if (step.at !== 'adding' || !reading) return
-    const target = BigInt(step.before) + BigInt(step.prepared.amount)
-    const moved =
-      BigInt(reading.confirmed) >= target ||
-      (step.polled === 'SUCCESS' && reading.confirmed !== step.before)
-    const keyIn =
-      !step.prepared.key ||
-      reading.keys.some(
-        (k) => k.publicKey?.toLowerCase() === step.prepared.key!.publicKey
-      )
-    if (moved && keyIn) {
-      pollAbort.current?.abort()
-      if (step.prepared.key && reading.address)
+    if (
+      step.at === 'review' &&
+      reading?.status === 'closing' &&
+      step.prepared.key
+    )
+      prepare({ ...step.request, withQuickTips: false })
+  }, [step, reading?.status, prepare])
+
+  // Added follows this request's own confirmation, by its own hash, and
+  // nothing else: another deposit raising the balance is not this one.
+  // The figure is the balance read back.
+  useEffect(() => {
+    if (step.at !== 'adding' || step.polled !== 'SUCCESS' || !reading) return
+    {
+      // The older approvals go once the new one is listed; if it is not
+      // listed yet, the payments engine retires them when it is.
+      const listed =
+        step.prepared.key &&
+        reading.keys.some(
+          (k) => k.publicKey?.toLowerCase() === step.prepared.key!.publicKey
+        )
+      if (listed && reading.address)
         void services.retireOtherKeys(
           reading.address,
-          step.prepared.key.publicKey
+          step.prepared.key!.publicKey
         )
       const until = step.prepared.key
         ? consentFigures(
@@ -360,10 +377,11 @@ export function AddMoneyFlow({
   const choose = useCallback(
     (row: WalletRow, purpose: 'link' | 'sign') => {
       setStep({ at: 'wallets', purpose, pendingId: row.id })
+      const n = attempt.current
       services
         .connect(row.id)
         .then((c) => {
-          if (cancelled.current) return
+          if (!isCurrent(n)) return
           madeConnection.current = true
           setConnection(c)
           if (purpose === 'link') {
@@ -385,9 +403,18 @@ export function AddMoneyFlow({
           // asks it to sign. A web wallet opens a window, which needs a
           // fresh press: back to the review with the wallet named.
           const review = lastReview.current
-          if (row.access === 'installed' && review)
-            sign(review.request, review.prepared)
-          else backToReview()
+          if (row.access === 'installed' && review) {
+            // The same rule as the button: an old request is prepared again.
+            if (
+              needsNewRequest(
+                review.prepared,
+                review.preparedAt,
+                services.now()
+              )
+            )
+              prepare(review.request)
+            else sign(review.request, review.prepared)
+          } else backToReview()
         })
         .catch((error) => {
           const failure =
@@ -399,7 +426,7 @@ export function AddMoneyFlow({
           else fail(failure, null)
         })
     },
-    [services, reading, fail, backToReview, sign]
+    [services, reading, fail, backToReview, sign, prepare]
   )
 
   const link = useCallback(() => {
@@ -408,7 +435,7 @@ export function AddMoneyFlow({
     services
       .link()
       .then(() => {
-        if (cancelled.current) return
+        if (left.current) return
         setLinkedHere(true)
         setStep({ at: 'checking' })
       })
@@ -424,7 +451,8 @@ export function AddMoneyFlow({
 
   const onPrimary = useCallback(() => {
     if (step.at !== 'review' || step.busy) return
-    if (services.now() - step.preparedAt > STALE_MS) {
+    // Old, or near its time bound: prepared again and shown again first.
+    if (needsNewRequest(step.prepared, step.preparedAt, services.now())) {
       prepare(step.request)
       return
     }
@@ -467,7 +495,9 @@ export function AddMoneyFlow({
     </Button>
   )
   const network = networkName()
-  const priceAt = reading?.priceAt ? formatTime(reading.priceAt) : null
+  const priceAt = reading?.priceAt
+    ? formatUntil(new Date(reading.priceAt))
+    : null
 
   let body: ReactNode = null
   if (step.at === 'checking' || (step.at === 'amount' && !offer)) {
@@ -529,7 +559,8 @@ export function AddMoneyFlow({
       body = (
         <>
           <p className="qt-add__body">
-            Dollar amounts are not available right now, so tipping is paused.
+            Dollar amounts are not available right now, so adding money is
+            paused. Your balance is safe.
           </p>
           {keepReading}
         </>
@@ -653,6 +684,14 @@ export function AddMoneyFlow({
         stepLabel={linkedHere ? 'Step 2 of 2' : null}
         rows={[
           {
+            label: 'Amount',
+            // Dollars lead; a wallet reader's wallet shows XLM, so it is here.
+            value:
+              services.signer === 'wallet'
+                ? `${formatMoney(request.cents)} (${formatTokenAmount(prepared.amount)})`
+                : formatMoney(request.cents),
+          },
+          {
             label: 'From',
             value: fromRow(
               connection?.address === reading.address
@@ -720,7 +759,8 @@ export function AddMoneyFlow({
           variant="quiet"
           block
           onClick={() => {
-            cancelled.current = true
+            // This request ends; the sheet does not.
+            attempt.current++
             choseNotTo()
           }}
         >
@@ -734,7 +774,7 @@ export function AddMoneyFlow({
         <p className="qt-add__body qt-add__status" role="status">
           <Spinner />
           {step.slow
-            ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it, and it cannot be added twice.'
+            ? ' Still checking. Stellar testnet is slow right now. If it went through, your balance shows it.'
             : ` Adding ${formatMoney(step.request.cents)}. Waiting for Stellar testnet to confirm. You can close this; your balance updates by itself.`}
         </p>
         <Button variant="secondary" block onClick={close}>

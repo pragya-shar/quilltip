@@ -11,6 +11,9 @@
  * source before the wallet is asked, so its fee is shown first and refused
  * above a ceiling; the wallet signs exactly that envelope, and a signed
  * envelope whose hash differs is never sent.
+ *
+ * The network, the wallet and the key store come in through `LiveDeps`, so
+ * a test can stand in for each at this seam.
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, type ConvexReactClient } from 'convex/react'
@@ -20,13 +23,14 @@ import type { Id } from '@/convex/_generated/dataModel'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
 import { buildCall, pollTransaction } from '@/lib/stellar/v2/tx'
-import { wallet } from '@/lib/stellar/v2/wallet-kit'
+import { wallet as walletKit } from '@/lib/stellar/v2/wallet-kit'
 import { isWalletError, WalletError } from '@/lib/stellar/v2/wallet-errors'
 import {
   proveWalletOwnership,
   ownershipErrorMessage,
   WalletOwnershipError,
 } from '@/lib/stellar/v2/wallet-ownership'
+import type { SessionKeyStore } from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, keyPlan, localKeyIds } from '@/lib/tab-ui/key-plan'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
@@ -40,6 +44,7 @@ import { OPERATION_TTL_SECONDS } from '@/lib/tab-ui/operation-flow'
 import {
   StepError,
   type AddMoneyServices,
+  type ChainFacts,
   type LedgerClock,
   type Operation,
   type PreparedRequest,
@@ -51,10 +56,61 @@ import { stepFailureFromWallet } from '../walletFailure'
 import { FEE_CEILING_STROOPS } from '../fee'
 import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
 import { readingFromSession } from '../operation'
-import { noteRetiredKeyIds, retiredKeyIds } from '../forgetKeys'
+import { retiredKeyIds } from '../forgetKeys'
+import {
+  clearSentHash,
+  clearSentKey,
+  keysThatCount,
+  noteSentKey,
+  sentKeyRequests,
+  sentPublicKeys,
+} from '../keyRequests'
+import { retireAfterBind, retireOthers } from '../retire'
+import { refusalWords } from '../refusals'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
+
+type SiteConfig = V2ClientConfig & { tabContractId: string }
+
+/** A built call, ready for `tabContractCall`'s envelope. */
+type ContractCall = ReturnType<typeof tabContractCall>
+
+/** What the live services reach beyond the Quilltip server. */
+export type LiveDeps = {
+  config(): SiteConfig
+  /** The latest ledger and when it closed. */
+  clock(c: SiteConfig): Promise<LedgerClock>
+  /**
+   * Builds, simulates and assembles the call with its source: the unsigned
+   * envelope, its hash and its fee. A simulation the network would refuse
+   * throws a `StepError`.
+   */
+  assemble(
+    call: ContractCall,
+    c: SiteConfig
+  ): Promise<{ xdr: string; hash: string; fee: string }>
+  /** The hash and the source account of a signed envelope. */
+  parse(signedXdr: string, c: SiteConfig): { hash: string; source: string }
+  send(
+    signedXdr: string,
+    c: SiteConfig
+  ): Promise<{ status: string; hash?: string }>
+  poll(
+    hash: string,
+    maxTime: number,
+    signal: AbortSignal,
+    c: SiteConfig
+  ): Promise<'SUCCESS' | 'FAILED' | 'TIMEOUT'>
+  facts(address: string, c: SiteConfig): Promise<ChainFacts>
+  wallet: typeof walletKit
+  keys(): SessionKeyStore
+  /** Where the per-reader notes are kept (sent requests, retired keys). */
+  storage(): Storage | null
+  now(): number
+  /** Waits before a send is tried again. */
+  wait(ms: number): Promise<void>
+}
 
 let server: rpc.Server | null = null
 function rpcServer(config: V2ClientConfig): rpc.Server {
@@ -62,16 +118,88 @@ function rpcServer(config: V2ClientConfig): rpc.Server {
   return server
 }
 
-const keys = deviceKeyStore
-
-function config(): V2ClientConfig & { tabContractId: string } {
+function siteConfig(): SiteConfig {
   const c = v2Config()
   if (!c.tabContractId)
     throw new StepError({
       kind: 'refused',
       message: 'Adding money is not available on this site yet.',
     })
-  return c as V2ClientConfig & { tabContractId: string }
+  return c as SiteConfig
+}
+
+function safeLocalStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+/** The real network, wallet and key store. */
+export function liveDeps(): LiveDeps {
+  return {
+    config: siteConfig,
+    async clock(c) {
+      const latest = await rpcServer(c).getLatestLedger()
+      const closedAt = Number(latest.closeTime) * 1000
+      return {
+        sequence: latest.sequence,
+        closedAt:
+          Number.isFinite(closedAt) && closedAt > 0 ? closedAt : Date.now(),
+      }
+    },
+    async assemble(call, c) {
+      const rpcs = rpcServer(c)
+      const built = await buildCall(rpcs, call)
+      const simulation = await rpcs.simulateTransaction(built)
+      if (rpc.Api.isSimulationError(simulation))
+        throw new StepError({
+          kind: 'refused',
+          message: 'Stellar testnet would refuse this request.',
+        })
+      const prepared = rpc.assembleTransaction(built, simulation).build()
+      return {
+        xdr: prepared.toXDR(),
+        hash: bytesToHex(prepared.hash()),
+        fee: prepared.fee,
+      }
+    },
+    parse(signedXdr, c) {
+      const tx = TransactionBuilder.fromXDR(
+        signedXdr,
+        c.passphrase
+      ) as Transaction
+      return { hash: bytesToHex(tx.hash()), source: tx.source }
+    },
+    async send(signedXdr, c) {
+      const tx = TransactionBuilder.fromXDR(signedXdr, c.passphrase)
+      const result = await rpcServer(c).sendTransaction(tx)
+      return { status: result.status, hash: result.hash }
+    },
+    poll(hash, maxTime, signal, c) {
+      return pollTransaction({ server: rpcServer(c) }, hash, maxTime, signal)
+    },
+    async facts(address, c) {
+      const [funds, limits] = await Promise.all([
+        readWalletFunds(rpcServer(c), address).catch(() => undefined),
+        readTabLimits(rpcServer(c), {
+          tabContractId: c.tabContractId,
+          networkPassphrase: c.passphrase,
+        }).catch(() => null),
+      ])
+      return {
+        // An account that does not exist yet can spend nothing.
+        spendable: funds === undefined ? null : (funds?.spendable ?? '0'),
+        limits,
+      }
+    },
+    wallet: walletKit,
+    keys: deviceKeyStore,
+    storage: safeLocalStorage,
+    now: () => Date.now(),
+    wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+  }
 }
 
 function siteOf(url: string | undefined): string {
@@ -90,8 +218,11 @@ function howToUse(access: WalletRow['access'], url?: string): string {
   return 'Cannot be used on this page'
 }
 
-/** A wallet, server or network error as a step failure. */
-function asStep(error: unknown, address?: string): StepError {
+/**
+ * A wallet, server or network error as a step failure. A server refusal is
+ * told in the reader's words, never in the server's own.
+ */
+export function asStep(error: unknown, address?: string): StepError {
   if (error instanceof StepError) return error
   if (isWalletError(error))
     return new StepError(stepFailureFromWallet(error, address))
@@ -104,7 +235,7 @@ function asStep(error: unknown, address?: string): StepError {
   if (refusal)
     return new StepError({
       kind: 'refused',
-      message: refusal.message ?? 'Quilltip could not prepare this.',
+      message: refusalWords(refusal.code),
     })
   if (typeof navigator !== 'undefined' && navigator.onLine === false)
     return new StepError({ kind: 'offline' })
@@ -114,27 +245,80 @@ function asStep(error: unknown, address?: string): StepError {
   })
 }
 
-async function latestClock(c: V2ClientConfig): Promise<LedgerClock> {
-  const latest = await rpcServer(c).getLatestLedger()
-  const closedAt = Number(latest.closeTime) * 1000
+type ServerKey = {
+  keyId: number
+  publicKey: string | null
+  validUntilLedger: number
+  revoked: boolean
+}
+
+/**
+ * This device's quick-tips state from the server's list and this browser's
+ * keys. A key prepared for a review that was never sent counts as nothing;
+ * a key whose request was sent and may still be confirmed reads `pending`
+ * (confirming). Once a sent key is bound, the older keys are retired here
+ * too, so closing the sheet while the network confirms skips nothing.
+ */
+export async function readDevice(
+  deps: LiveDeps,
+  stop: (keyId: number) => Promise<unknown>,
+  input: {
+    address: string
+    serverKeys: ServerKey[]
+    ledger: LedgerClock | null
+  }
+): Promise<{ kind: DeviceKind; keyId: number | null; here: number[] }> {
+  const tab = deps.config().tabContractId
+  const { address, serverKeys, ledger } = input
+  const scope = { tabContractId: tab, readerAddress: address }
+  const store = deps.keys()
+  await store.bindKeyIds(
+    scope,
+    serverKeys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
+  )
+  const now = deps.now()
+  await retireAfterBind({
+    scope,
+    store,
+    stop,
+    now,
+    storage: deps.storage(),
+  })
+  const held = keysThatCount(
+    (await store.list(scope)).map((k) => k.info),
+    sentKeyRequests(tab, address, deps.storage()),
+    now
+  )
+  noteSeenKeyIds(tab, address, localKeyIds(held))
+  const current = ledger
+    ? ledger.sequence +
+      Math.max(0, Math.floor((now - ledger.closedAt) / LEDGER_MS))
+    : null
+  const view = deviceKeyView({
+    serverKeys,
+    localKeys: held,
+    currentLedger: current,
+    seenKeyIds: seenKeyIds(tab, address),
+  })
   return {
-    sequence: latest.sequence,
-    closedAt: Number.isFinite(closedAt) && closedAt > 0 ? closedAt : Date.now(),
+    kind: view.kind,
+    keyId: view.kind === 'ready' ? view.keyId : null,
+    // Held here, or held here before and turned off since.
+    here: [
+      ...localKeyIds(held),
+      ...seenKeyIds(tab, address).filter((id) =>
+        serverKeys.some((k) => k.keyId === id && k.revoked)
+      ),
+    ],
   }
 }
 
-/** This browser's pending key for the scope, or a new one. */
 /** The device's quick-tips state, as the money layer's signer reads it. */
 function useDevice(
+  deps: LiveDeps,
+  convex: ConvexReactClient,
   address: string | null,
-  serverKeys:
-    | {
-        keyId: number
-        publicKey: string | null
-        validUntilLedger: number
-        revoked: boolean
-      }[]
-    | undefined,
+  serverKeys: ServerKey[] | undefined,
   ledger: LedgerClock | null
 ): { kind: DeviceKind | null; keyId: number | null; here: number[] } {
   const [state, setState] = useState<{
@@ -149,54 +333,27 @@ function useDevice(
   useEffect(() => {
     if (!address || !serverKeys) return
     let alive = true
-    let tab: string
     try {
-      tab = config().tabContractId
+      deps.config()
     } catch {
       return
     }
-    const scope = { tabContractId: tab, readerAddress: address }
-    void (async () => {
-      try {
-        await keys().bindKeyIds(
-          scope,
-          serverKeys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
-        )
-        const held = (await keys().list(scope)).map((k) => k.info)
-        noteSeenKeyIds(tab, address, localKeyIds(held))
-        const current = ledger
-          ? ledger.sequence +
-            Math.max(0, Math.floor((Date.now() - ledger.closedAt) / LEDGER_MS))
-          : null
-        const view = deviceKeyView({
-          serverKeys,
-          localKeys: held,
-          currentLedger: current,
-          seenKeyIds: seenKeyIds(tab, address),
-        })
-        if (alive)
-          setState({
-            key: signature,
-            kind: view.kind,
-            keyId: view.kind === 'ready' ? view.keyId : null,
-            // Held here, or held here before and turned off since.
-            here: [
-              ...localKeyIds(held),
-              ...seenKeyIds(tab, address).filter((id) =>
-                serverKeys.some((k) => k.keyId === id && k.revoked)
-              ),
-            ],
-          })
-      } catch {
-        if (alive)
+    readDevice(
+      deps,
+      (keyId) => convex.mutation(api.tabs.prepareRevokeKey, { keyId }),
+      { address, serverKeys, ledger }
+    )
+      .then((device) => alive && setState({ key: signature, ...device }))
+      .catch(
+        () =>
+          alive &&
           setState({
             key: signature,
             kind: 'storage-unavailable',
             keyId: null,
             here: [],
           })
-      }
-    })()
+      )
     return () => {
       alive = false
     }
@@ -206,14 +363,35 @@ function useDevice(
   return state
 }
 
-function useLiveReading(): Reading | undefined {
+/** The time, again when `at` passes, so a figure past its age goes. */
+function useNowAfter(at: number | null): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (at === null) return
+    const wait = at - Date.now()
+    if (wait <= 0) return
+    const timer = setTimeout(() => setNow(Date.now()), wait + 1)
+    return () => clearTimeout(timer)
+  }, [at])
+  return now
+}
+
+function useLiveReading(
+  deps: LiveDeps,
+  convex: ConvexReactClient
+): Reading | undefined {
   const session = useQuery(api.balance.session, {})
   const tab = useQuery(api.tabs.getMyTab, {})
   const passkey = useQuery(api.sponsorStore.passkeyTipAvailable, {})
   const address = session?.wallet?.address ?? null
   const ledger = session?.ledger ?? null
   const serverKeys = tab === undefined ? undefined : (tab?.keys ?? [])
-  const device = useDevice(address, serverKeys, ledger)
+  const device = useDevice(deps, convex, address, serverKeys, ledger)
+  const quote = session?.prices.find((p) => p.token === 'xlm') ?? null
+  // The price converts nothing past the age a tip's price may have.
+  const now = useNowAfter(
+    quote && session ? quote.at + session.priceMaxAgeMs : null
+  )
   return useMemo(() => {
     if (session === undefined || tab === undefined) return undefined
     if (session === null)
@@ -233,35 +411,42 @@ function useLiveReading(): Reading | undefined {
       }
     let retired: number[] = []
     try {
-      retired = address ? retiredKeyIds(config().tabContractId, address) : []
+      retired = address
+        ? retiredKeyIds(deps.config().tabContractId, address, deps.storage())
+        : []
     } catch {
       retired = []
     }
-    const reading = readingFromSession(session, {
-      address,
-      keys: (tab?.keys ?? []).map((k) => ({
-        keyId: k.keyId,
-        publicKey: k.publicKey,
-        validUntilLedger: k.validUntilLedger,
-        revoked: k.revoked,
-        spendLimit: k.spendLimit,
-        acceptedTotal: k.acceptedTotal,
-        here: device.here.includes(k.keyId),
-        retired: retired.includes(k.keyId),
-      })),
-      device: device.kind,
-      deviceKeyId: device.keyId,
-    })
+    const reading = readingFromSession(
+      session,
+      {
+        address,
+        keys: (tab?.keys ?? []).map((k) => ({
+          keyId: k.keyId,
+          publicKey: k.publicKey,
+          validUntilLedger: k.validUntilLedger,
+          revoked: k.revoked,
+          spendLimit: k.spendLimit,
+          acceptedTotal: k.acceptedTotal,
+          here: device.here.includes(k.keyId),
+          retired: retired.includes(k.keyId),
+        })),
+        device: device.kind,
+        deviceKeyId: device.keyId,
+      },
+      Math.max(now, Date.now())
+    )
     return { ...reading, passkeyTipAvailable: passkey === true }
-  }, [session, tab, address, device, passkey])
+  }, [session, tab, address, device, passkey, now, deps])
 }
 
 /** The Tab call for an operation, with the server's prepare. */
 async function prepareOnServer(
+  deps: LiveDeps,
   convex: ConvexReactClient,
   op: Operation,
   address: string,
-  c: V2ClientConfig & { tabContractId: string }
+  c: SiteConfig
 ): Promise<{
   call: TabCall
   key: PreparedRequest['key']
@@ -273,7 +458,7 @@ async function prepareOnServer(
   }
   clock: LedgerClock
 }> {
-  const clock = await latestClock(c)
+  const clock = await deps.clock(c)
   const scope = { tabContractId: c.tabContractId, readerAddress: address }
   if (op.kind === 'turn-off') {
     // Nothing is asked of the server here: turning off starts on the
@@ -303,7 +488,12 @@ async function prepareOnServer(
       clock,
     }
   }
-  const device = await deviceKeyFor(scope, keys())
+  // Never a key a request was already sent for.
+  const device = await deviceKeyFor(
+    scope,
+    deps.keys(),
+    sentPublicKeys(sentKeyRequests(c.tabContractId, address, deps.storage()))
+  )
   const plan = keyPlan({
     latestLedger: clock.sequence,
     tabBalanceAfter: op.kind === 'add' ? op.balanceAfter : op.balance,
@@ -337,36 +527,17 @@ async function prepareOnServer(
   }
 }
 
-/** Deletes this browser's copy of `keyId`, for any reader it holds. */
-async function forgetHeld(keyId: number, address: string) {
-  const c = config()
-  const scope = { tabContractId: c.tabContractId, readerAddress: address }
-  const held = await keys().get(scope, keyId)
-  if (held) await keys().forget(scope, held.info.publicKey)
-}
-
 export function createLiveServices(
-  convex: ConvexReactClient
+  convex: ConvexReactClient,
+  deps: LiveDeps = liveDeps()
 ): AddMoneyServices {
-  // A connection this sheet made, so leaving without sending ends it.
+  const { wallet } = deps
+  const stopOnServer = (keyId: number) =>
+    convex.mutation(api.tabs.prepareRevokeKey, { keyId })
   return {
     signer: 'wallet',
-    useReading: useLiveReading,
-    async facts(address) {
-      const c = config()
-      const [funds, limits] = await Promise.all([
-        readWalletFunds(rpcServer(c), address).catch(() => undefined),
-        readTabLimits(rpcServer(c), {
-          tabContractId: c.tabContractId,
-          networkPassphrase: c.passphrase,
-        }).catch(() => null),
-      ])
-      return {
-        // An account that does not exist yet can spend nothing.
-        spendable: funds === undefined ? null : (funds?.spendable ?? '0'),
-        limits,
-      }
-    },
+    useReading: () => useLiveReading(deps, convex),
+    facts: (address) => deps.facts(address, deps.config()),
     async wallets() {
       const options = await wallet.listWallets()
       return options.map((o) => ({
@@ -423,8 +594,8 @@ export function createLiveServices(
     },
     async prepare(op, address) {
       try {
-        const c = config()
-        const server = await prepareOnServer(convex, op, address, c)
+        const c = deps.config()
+        const server = await prepareOnServer(deps, convex, op, address, c)
         // The server's answer must name this site's network, contract and
         // the linked address; anything else is never built.
         if (
@@ -436,28 +607,21 @@ export function createLiveServices(
             kind: 'refused',
             message: 'Quilltip’s answer did not match this site’s network.',
           })
-        const maxTime = Math.floor(Date.now() / 1000) + OPERATION_TTL_SECONDS
-        const call = tabContractCall({
-          call: server.call,
-          source: address,
-          tabContractId: c.tabContractId,
-          networkPassphrase: c.passphrase,
-          maxTime,
-        })
-        const rpcs = rpcServer(c)
-        const built = await buildCall(rpcs, call)
-        const simulation = await rpcs.simulateTransaction(built)
-        if (rpc.Api.isSimulationError(simulation))
-          throw new StepError({
-            kind: 'refused',
-            message: 'Stellar testnet would refuse this request.',
-          })
-        const prepared = rpc.assembleTransaction(built, simulation).build()
-        const fee = prepared.fee
-        if (BigInt(fee) > FEE_CEILING_STROOPS)
+        const maxTime = Math.floor(deps.now() / 1000) + OPERATION_TTL_SECONDS
+        const built = await deps.assemble(
+          tabContractCall({
+            call: server.call,
+            source: address,
+            tabContractId: c.tabContractId,
+            networkPassphrase: c.passphrase,
+            maxTime,
+          }),
+          c
+        )
+        if (BigInt(built.fee) > FEE_CEILING_STROOPS)
           throw new StepError({
             kind: 'fee-too-high',
-            feeStroops: fee,
+            feeStroops: built.fee,
             ceilingStroops: FEE_CEILING_STROOPS.toString(),
           })
         return {
@@ -467,13 +631,9 @@ export function createLiveServices(
           amount: server.amount,
           key: server.key,
           clock: server.clock,
-          fee: { stroops: fee, paidBy: 'wallet' },
+          fee: { stroops: built.fee, paidBy: 'wallet' },
           maxTime,
-          payload: {
-            kind: 'tx',
-            xdr: prepared.toXDR(),
-            hash: bytesToHex(prepared.hash()),
-          },
+          payload: { kind: 'tx', xdr: built.xdr, hash: built.hash },
         }
       } catch (error) {
         throw asStep(error, address)
@@ -488,13 +648,14 @@ export function createLiveServices(
       ]).catch(() => {})
     },
     async approve(prepared, address) {
-      const c = config()
+      const c = deps.config()
       if (prepared.payload.kind !== 'tx')
         throw new StepError({ kind: 'not-ours' })
       const payload = prepared.payload
       // The device key in the call must be one this browser holds.
       if (prepared.key) {
-        const held = await keys()
+        const held = await deps
+          .keys()
           .getByPublicKey(
             { tabContractId: c.tabContractId, readerAddress: address },
             prepared.key.publicKey
@@ -521,76 +682,105 @@ export function createLiveServices(
         throw asStep(error, address)
       }
       // Exactly what was shown, its fee included, or nothing is sent.
-      const back = TransactionBuilder.fromXDR(
-        signedXdr,
-        c.passphrase
-      ) as Transaction
-      if (bytesToHex(back.hash()) !== payload.hash)
+      let hash: string
+      try {
+        hash = deps.parse(signedXdr, c).hash
+      } catch {
+        throw new StepError({ kind: 'envelope-changed' })
+      }
+      if (hash !== payload.hash)
         throw new StepError({ kind: 'envelope-changed' })
       return { requestId: prepared.requestId, kind: 'tx', signedXdr }
     },
     async submit(signedCall, prepared) {
-      const c = config()
+      const c = deps.config()
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
-      const signed = TransactionBuilder.fromXDR(
-        signedCall.signedXdr,
-        c.passphrase
-      ) as Transaction
-      const hash = bytesToHex(signed.hash())
+      const { hash, source } = deps.parse(signedCall.signedXdr, c)
+      // Noted before it is sent: a request that may register this device's
+      // key is confirming from now, even if this page closes.
+      if (prepared.key)
+        noteSentKey(
+          c.tabContractId,
+          source,
+          {
+            publicKey: prepared.key.publicKey,
+            hash,
+            maxTime: prepared.maxTime,
+          },
+          deps.storage()
+        )
+      const refused = () => {
+        if (prepared.key)
+          clearSentKey(
+            c.tabContractId,
+            source,
+            prepared.key.publicKey,
+            deps.storage()
+          )
+      }
       for (let attempt = 0; attempt < 6; attempt++) {
-        let result: rpc.Api.SendTransactionResponse
+        let result: { status: string; hash?: string }
         try {
-          result = await rpcServer(c).sendTransaction(signed)
+          result = await deps.send(signedCall.signedXdr, c)
         } catch {
           // It may have reached the network: the poll decides.
           return hash
         }
         if (result.status === 'PENDING' || result.status === 'DUPLICATE')
           return result.hash || hash
-        if (result.status === 'ERROR') throw new StepError({ kind: 'failed' })
-        if (Date.now() + 2_000 > prepared.maxTime * 1000) break
-        await new Promise((r) => setTimeout(r, 2_000))
+        if (result.status === 'ERROR') {
+          refused()
+          throw new StepError({ kind: 'failed' })
+        }
+        if (deps.now() + 2_000 > prepared.maxTime * 1000) break
+        await deps.wait(2_000)
       }
+      refused()
       throw new StepError({ kind: 'expired' })
     },
     async stopKey(keyId, address) {
       try {
-        await convex.mutation(api.tabs.prepareRevokeKey, { keyId })
+        await stopOnServer(keyId)
       } catch (error) {
         throw asStep(error)
       }
       // This browser's copy goes at once: a key with no key material
       // cannot sign a tip, whatever the network says until the wallet
       // records the change.
-      await forgetHeld(keyId, address).catch(() => {})
+      try {
+        const c = deps.config()
+        const scope = { tabContractId: c.tabContractId, readerAddress: address }
+        const held = await deps.keys().get(scope, keyId)
+        if (held) await deps.keys().forget(scope, held.info.publicKey)
+      } catch {
+        // Stopped in Quilltip either way.
+      }
     },
     async retireOtherKeys(address, keepPublicKey) {
       try {
-        const c = config()
-        const scope = { tabContractId: c.tabContractId, readerAddress: address }
-        const held = await keys().list(scope)
-        const older = held.filter(
-          (k) => k.info.publicKey !== keepPublicKey.toLowerCase()
-        )
-        const ids = older.flatMap((k) => k.info.keyIds)
-        for (const keyId of ids)
-          await convex
-            .mutation(api.tabs.prepareRevokeKey, { keyId })
-            .catch(() => {})
-        for (const k of older) await keys().forget(scope, k.info.publicKey)
-        noteRetiredKeyIds(c.tabContractId, address, ids)
+        await retireOthers({
+          scope: {
+            tabContractId: deps.config().tabContractId,
+            readerAddress: address,
+          },
+          store: deps.keys(),
+          keep: keepPublicKey,
+          stop: stopOnServer,
+          now: deps.now(),
+          storage: deps.storage(),
+        })
       } catch {
-        // Best effort: the older key keeps its own end.
+        // Best effort: the payments engine retires on its next read too.
       }
     },
-    poll(hash, maxTime, signal) {
-      return pollTransaction(
-        { server: rpcServer(config()) },
-        hash,
-        maxTime,
-        signal
-      )
+    async poll(hash, maxTime, signal) {
+      const c = deps.config()
+      const result = await deps.poll(hash, maxTime, signal, c)
+      // Failed, or past its time bound unseen: it can never register a key.
+      if (result !== 'SUCCESS' && !signal.aborted)
+        clearSentHash(c.tabContractId, hash, deps.storage())
+      return result
     },
-    now: () => Date.now(),
+    now: () => deps.now(),
   }
 }

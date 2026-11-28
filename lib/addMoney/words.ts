@@ -204,7 +204,7 @@ export function whyLine(
         ? `This device has tipped ${input.limitDollars}, the most its approval allows.`
         : 'This device has tipped the most its approval allows.'
     case 'pending':
-      return 'Setting up this device is not confirmed yet. Approve it again in your wallet to finish. Nothing was sent.'
+      return 'Setting up quick tips on this device is being confirmed on Stellar testnet. They turn on by themselves; nothing else is asked of you.'
     case 'set-up':
       return 'Quick tips are not set up on this device yet.'
   }
@@ -227,6 +227,10 @@ export const TURN_OFF_BODY =
   'Quilltip stops accepting tips from it at once. Then your wallet confirms it on Stellar testnet with one approval; no money moves. Tips already sent still settle.'
 export const TURN_OFF_GAP =
   'Until your wallet confirms, the approval still exists on Stellar testnet with what is left of its limit, so finish confirming when you can.'
+/** Quilltip could not be told; the wallet alone can turn it off. */
+export const TURN_OFF_NOT_STOPPED =
+  'Quilltip could not turn it off right now. Confirm in your wallet to turn it off on Stellar testnet. ' +
+  TURN_OFF_GAP
 export const TURN_OFF_UNCONFIRMED =
   'Quick tips are off for this device in Quilltip. Your wallet did not confirm it on Stellar testnet, so it is not recorded there yet. ' +
   TURN_OFF_GAP

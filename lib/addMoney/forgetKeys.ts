@@ -19,12 +19,17 @@ import {
   request,
   type TabDbOptions,
 } from '@/lib/stellar/v2/tab/idb'
+import { SENT_KEYS_PREFIX } from './keyRequests'
 
 /** The highest string a key path compares with ('￿'). */
 const TOP = '￿'
 
 /** The localStorage notes kept per reader beside the keys. */
-const NOTE_PREFIXES = ['quilltip-tab-seen-keys:', 'quilltip-tab-retired-keys:']
+const NOTE_PREFIXES = [
+  'quilltip-tab-seen-keys:',
+  'quilltip-tab-retired-keys:',
+  SENT_KEYS_PREFIX,
+]
 
 export async function forgetDeviceKeys(
   tabContractId: string,

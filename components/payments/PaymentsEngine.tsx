@@ -38,11 +38,7 @@ import {
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
-import {
-  signOutStop,
-  stopKeys,
-  unconfirmedStops,
-} from '@/lib/payments/signOutStop'
+import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { tipAmount } from '@/lib/payments/money'
 import {
   onJob,
@@ -265,24 +261,15 @@ export function PaymentsEngine() {
   // keys for this reader (shell/signOut/pocket.ts runs it, bounded).
   useEffect(() => {
     if (!signer || !binding) return
-    const userId = binding.userId
-    const live = new Set(
-      (session?.devices ?? []).filter((d) => !d.revoked).map((d) => d.keyId)
-    )
-    // A stop before an earlier sign-out that was not confirmed: try again
-    // now, for the keys still live.
-    const retry = unconfirmedStops(userId).filter((id) => live.has(id))
-    if (retry.length > 0)
-      void stopKeys(userId, retry, (keyId) => stopKey({ keyId }))
-    return signOutStop.set(async (signingOut) => {
-      // Only the reader this engine is bound to.
-      if (signingOut !== userId) return
-      const held = await signer.heldKeyIds()
-      await stopKeys(
-        userId,
-        held.filter((keyId) => live.has(keyId)),
-        (keyId) => stopKey({ keyId })
-      )
+    // Only the reader this engine is bound to, only live keys held here; a
+    // stop an earlier sign-out did not confirm is tried again now.
+    return bindSignOutStop({
+      userId: binding.userId,
+      live: (session?.devices ?? [])
+        .filter((d) => !d.revoked)
+        .map((d) => d.keyId),
+      heldKeyIds: () => signer.heldKeyIds(),
+      stop: (keyId) => stopKey({ keyId }),
     })
   }, [signer, bindingKey, devicesKey, stopKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -293,7 +280,13 @@ export function PaymentsEngine() {
     let alive = true
     void signer
       .deviceState(session.devices, session.ledger, Date.now())
-      .then((reading) => alive && setReadingState({ key, reading }))
+      .then((reading) => {
+        if (alive) setReadingState({ key, reading })
+        // A new approval this browser sent is bound now: its older keys
+        // go, even when the sheet that sent it was closed meanwhile.
+        return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
+      })
+      .catch(() => {})
     return () => {
       alive = false
     }

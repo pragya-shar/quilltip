@@ -22,12 +22,20 @@ export function deviceKeyStore(): SessionKeyStore {
   return shared
 }
 
+/**
+ * `avoid`: keys a request was already sent for. One of them may be
+ * registered on the network while the server's list lags, so it is never
+ * offered again: a second request would give one key two approvals.
+ */
 export async function deviceKeyFor(
   scope: SessionKeyScope,
-  store: SessionKeyStore = deviceKeyStore()
+  store: SessionKeyStore = deviceKeyStore(),
+  avoid: ReadonlySet<string> = new Set()
 ): Promise<{ publicKey: string; extractable: boolean }> {
   const held = await store.list(scope)
-  const pending = pendingLocalKey(held.map((k) => k.info))
+  const pending = pendingLocalKey(
+    held.map((k) => k.info).filter((k) => !avoid.has(k.publicKey.toLowerCase()))
+  )
   if (pending)
     return { publicKey: pending.publicKey, extractable: pending.extractable }
   const created = await store.generate(scope)

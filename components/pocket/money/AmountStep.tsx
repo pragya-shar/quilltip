@@ -124,7 +124,7 @@ export function AmountStep({
       ) : null}
       <p className="qt-add__fine">
         You can add between {short(offer.minCents)} and{' '}
-        {formatMoney(offer.maxCents)} right now.
+        {formatMoney(offer.maxCents, { converted: true })} right now.
       </p>
       {walletLine ? <p className="qt-add__fine">{walletLine}</p> : null}
       {lumens && cents !== null ? (

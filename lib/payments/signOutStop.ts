@@ -108,3 +108,37 @@ export async function stopKeys(
     store
   )
 }
+
+/**
+ * What the payments engine does for the reader it is bound to: tries again
+ * the stops an earlier sign-out did not confirm, for keys still live, and
+ * registers the stop the next sign-out runs. That stop acts only when the
+ * reader signing out is this one, and only on live keys this browser
+ * holds. Returns the call that removes the registration.
+ */
+export function bindSignOutStop(input: {
+  userId: string
+  /** Key ids the server lists as live for this reader. */
+  live: number[]
+  /** Key ids this browser holds for this reader. */
+  heldKeyIds: () => Promise<number[]>
+  stop: (keyId: number) => Promise<unknown>
+  store?: Storage | null
+}): () => void {
+  const store = input.store === undefined ? storage() : input.store
+  const live = new Set(input.live)
+  const retry = unconfirmedStops(input.userId, store).filter((id) =>
+    live.has(id)
+  )
+  if (retry.length > 0) void stopKeys(input.userId, retry, input.stop, store)
+  return signOutStop.set(async (signingOut) => {
+    if (signingOut !== input.userId) return
+    const held = await input.heldKeyIds()
+    await stopKeys(
+      input.userId,
+      held.filter((keyId) => live.has(keyId)),
+      input.stop,
+      store
+    )
+  })
+}

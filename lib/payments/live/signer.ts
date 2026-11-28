@@ -16,6 +16,8 @@ import {
 } from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
+import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
+import { retireAfterBind } from '@/lib/addMoney/retire'
 import type { OutboxEntry } from '../outbox'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
 
@@ -37,15 +39,16 @@ export type DeviceReading = {
 
 /**
  * The balance's device state for a key view. `unchecked` (an approval is
- * held but no ledger was read to check its end) waits as `checking`: it
- * never asks for a new approval and never signs.
+ * held but no ledger was read to check its end) and `pending` (a request
+ * that registers this device's key was sent and is being confirmed) wait
+ * as `checking`: they never ask for a new approval and never sign.
  */
 export function deviceReading(view: DeviceKeyView): DeviceReading {
   if (view.kind === 'ready')
     return { state: 'ready', keyId: view.keyId, view: view.kind }
   if (view.kind === 'storage-unavailable')
     return { state: 'unavailable', keyId: null, view: view.kind }
-  if (view.kind === 'unchecked')
+  if (view.kind === 'unchecked' || view.kind === 'pending')
     return { state: 'checking', keyId: null, view: view.kind }
   return { state: 'needs-setup', keyId: null, view: view.kind }
 }
@@ -65,6 +68,11 @@ export type Signer = {
   ): ReturnType<typeof sendBalanceTip>
   /** The on-chain key ids this browser holds for this reader. */
   heldKeyIds(): Promise<number[]>
+  /**
+   * Once a key this browser sent is bound: stops the older keys in
+   * Quilltip and deletes them here. Resolves the key ids stopped.
+   */
+  retireAfterBind?(stop: (keyId: number) => Promise<unknown>): Promise<number[]>
 }
 
 export function createSigner(readerAddress: string): Signer {
@@ -100,9 +108,15 @@ export function createSigner(readerAddress: string): Signer {
           ? clock.sequence +
             Math.max(0, Math.floor((now - clock.closedAt) / LEDGER_MS))
           : null
+        // A key prepared for a request never sent counts as nothing.
+        const counted = keysThatCount(
+          held.map((k) => k.info),
+          sentKeyRequests(scope.tabContractId, scope.readerAddress),
+          now
+        )
         const view = deviceKeyView({
           serverKeys: devices,
-          localKeys: held.map((k) => k.info),
+          localKeys: counted,
           currentLedger,
           seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
         })
@@ -117,6 +131,9 @@ export function createSigner(readerAddress: string): Signer {
     },
     async heldKeyIds() {
       return (await keys.list(scope)).flatMap((k) => k.info.keyIds)
+    },
+    retireAfterBind(stop) {
+      return retireAfterBind({ scope, store: keys, stop, now: Date.now() })
     },
     send(entry, keyId, deps) {
       return sendBalanceTip(entry, keyId, {

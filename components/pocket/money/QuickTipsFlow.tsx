@@ -11,6 +11,7 @@ import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
 import { consentFigures } from '@/lib/addMoney/consent'
 import { quickTipsOperation } from '@/lib/addMoney/operation'
+import { needsNewRequest } from '@/lib/addMoney/freshness'
 import { failureView, type FailureView } from '@/lib/addMoney/failures'
 import { quickTipsVariant, type QuickTipsVariant } from '@/lib/addMoney/plan'
 import {
@@ -39,7 +40,6 @@ import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
 
 const SLOW_MS = 20_000
-const STALE_MS = 120_000
 
 type Step =
   | { at: 'checking' }
@@ -49,6 +49,10 @@ type Step =
   | { at: 'setting-up'; prepared: PreparedRequest; slow: boolean }
   | { at: 'done'; until: string }
   | { at: 'no-wallet' }
+  /** No usable price: no cap can be stated in dollars. */
+  | { at: 'paused' }
+  /** A set-up this browser sent is being confirmed: nothing to ask. */
+  | { at: 'confirming' }
   | { at: 'problem'; view: FailureView }
 
 /**
@@ -74,11 +78,19 @@ export function QuickTipsFlow({
     services.connection()
   )
   const [variant, setVariant] = useState<QuickTipsVariant | null>(null)
-  const cancelled = useRef(false)
+  // Leaving ends every step; a Cancel ends the current request only.
+  const left = useRef(false)
+  const attempt = useRef(0)
+  const isCurrent = (n: number) => !left.current && attempt.current === n
   const made = useRef(false)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
-  const lastPrepared = useRef<PreparedRequest | null>(null)
+  // The review to return to after a wallet connects, with the time it was
+  // prepared: connecting does not make an old request new.
+  const lastReview = useRef<{
+    prepared: PreparedRequest
+    preparedAt: number
+  } | null>(null)
 
   useEffect(() => {
     if (step.at !== 'checking') focusDestination(message.current)
@@ -87,7 +99,7 @@ export function QuickTipsFlow({
   }, [step.at, services])
   useEffect(
     () => () => {
-      cancelled.current = true
+      left.current = true
       if (made.current) void services.disconnect()
     },
     [services]
@@ -100,7 +112,7 @@ export function QuickTipsFlow({
 
   const fail = useCallback(
     (failure: StepFailure) => {
-      if (cancelled.current) return
+      if (left.current) return
       if (failure.kind === 'cancelled') return choseNotTo()
       const view = failureView(failure, { balance: null, verb: 'approve' })
       if (view) setStep({ at: 'problem', view })
@@ -114,23 +126,33 @@ export function QuickTipsFlow({
 
   const prepare = useCallback(() => {
     if (!reading?.address) return
+    // The cap is stated in dollars beside the XLM: never without a price.
+    if (!reading.priceUsd) {
+      setStep({ at: 'paused' })
+      return
+    }
+    const n = ++attempt.current
     setStep({ at: 'checking' })
     services
       .prepare(quickTipsOperation(reading), reading.address)
       .then((prepared) => {
-        if (cancelled.current) return
-        lastPrepared.current = prepared
-        setStep({ at: 'review', prepared, preparedAt: services.now() })
+        if (!isCurrent(n)) return
+        const preparedAt = services.now()
+        lastReview.current = { prepared, preparedAt }
+        setStep({ at: 'review', prepared, preparedAt })
       })
-      .catch((error) => fail(asFailure(error)))
+      .catch((error) => isCurrent(n) && fail(asFailure(error)))
   }, [reading, services, fail])
 
   // The variant is read once, when the sheet opens: why it opened.
   useEffect(() => {
     if (step.at !== 'checking' || !reading || variant) return
     if (!reading.address || reading.device === null) return
-    setVariant(quickTipsVariant(reading.device, limitReached))
-    prepare()
+    const why = quickTipsVariant(reading.device, limitReached)
+    setVariant(why)
+    // Already sent and being confirmed: a second approval is never asked.
+    if (why === 'pending') setStep({ at: 'confirming' })
+    else prepare()
   }, [step.at, reading, variant, limitReached, prepare])
 
   // Confirmed when the server lists the new approval.
@@ -160,11 +182,13 @@ export function QuickTipsFlow({
   const sign = useCallback(
     (prepared: PreparedRequest) => {
       if (!reading?.address) return
+      const n = ++attempt.current
       setStep({ at: 'signing', prepared })
       services
         .approve(prepared, reading.address)
         .then(async (signed) => {
-          if (cancelled.current) return
+          // Cancelled while the wallet was open: never sent.
+          if (!isCurrent(n)) return
           setStep({ at: 'setting-up', prepared, slow: false })
           const hash = await services.submit(signed, prepared)
           const result = await services.poll(
@@ -172,18 +196,20 @@ export function QuickTipsFlow({
             prepared.maxTime,
             new AbortController().signal
           )
-          if (cancelled.current) return
+          if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' })
           else if (result === 'TIMEOUT') fail({ kind: 'expired' })
         })
-        .catch((error) => fail(asFailure(error)))
+        .catch((error) => isCurrent(n) && fail(asFailure(error)))
     },
     [reading, services, fail]
   )
 
   const onPrimary = () => {
     if (step.at !== 'review') return
-    if (services.now() - step.preparedAt > STALE_MS) return prepare()
+    // Old, or near its time bound: prepared again and shown again first.
+    if (needsNewRequest(step.prepared, step.preparedAt, services.now()))
+      return prepare()
     const current = services.connection()
     if (!current || current.address !== reading?.address)
       return setStep({ at: 'wallets', pendingId: null })
@@ -192,10 +218,11 @@ export function QuickTipsFlow({
 
   const choose = (row: WalletRow) => {
     setStep({ at: 'wallets', pendingId: row.id })
+    const n = attempt.current
     services
       .connect(row.id)
       .then((c) => {
-        if (cancelled.current) return
+        if (!isCurrent(n)) return
         made.current = true
         setConnection(c)
         if (reading?.address && c.address !== reading.address)
@@ -204,9 +231,8 @@ export function QuickTipsFlow({
             expected: reading.address,
             actual: c.address,
           })
-        const prepared = lastPrepared.current
-        if (prepared)
-          setStep({ at: 'review', prepared, preparedAt: services.now() })
+        const review = lastReview.current
+        if (review) setStep({ at: 'review', ...review })
       })
       .catch((error) => {
         const failure = asFailure(error)
@@ -219,11 +245,9 @@ export function QuickTipsFlow({
   const network = networkName()
   const price = reading?.priceUsd ?? null
   const label =
-    variant === 'pending'
-      ? 'Finish setting up quick tips'
-      : variant === 'renew' || variant === 'limit'
-        ? 'Renew quick tips'
-        : 'Set up quick tips'
+    variant === 'renew' || variant === 'limit'
+      ? 'Renew quick tips'
+      : 'Set up quick tips'
   let limitDollars: string | null = null
   if (variant === 'limit' && price && reading?.deviceKeyId != null) {
     const key = reading.keys.find((k) => k.keyId === reading.deviceKeyId)
@@ -321,7 +345,8 @@ export function QuickTipsFlow({
           variant="quiet"
           block
           onClick={() => {
-            cancelled.current = true
+            // This request ends; nothing is sent.
+            attempt.current++
             choseNotTo()
           }}
         >
@@ -354,6 +379,19 @@ export function QuickTipsFlow({
           {tip ? 'Back to your tip' : 'Done'}
         </Button>
       </div>
+    )
+  } else if (step.at === 'paused' || step.at === 'confirming') {
+    body = (
+      <>
+        <p className="qt-add__body">
+          {step.at === 'paused'
+            ? 'Dollar amounts are not available right now, so setting up quick tips is paused. Your balance is safe.'
+            : whyLine('pending', { limitDollars: null })}
+        </p>
+        <Button variant="primary" size="l" block onClick={close}>
+          {tip ? 'Keep reading' : 'Done'}
+        </Button>
+      </>
     )
   } else if (step.at === 'no-wallet') {
     body = (
