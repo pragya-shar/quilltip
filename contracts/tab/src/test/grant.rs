@@ -14,6 +14,8 @@
 //! - G-6 The gift never exceeds the balance; tokens held = balances + claimable.
 //! - G-7 `grant_gift` with a key id raises only a live, unrevoked granted key,
 //!   by exactly the gift; revoking that key never frees the gift for withdrawal.
+//! - G-8 A mark never attaches to a key the reader approved: key ids are never
+//!   reused, and only `grant_session` writes a mark, on the reader's first id.
 use super::*;
 use crate::contract::ROLE_GRANTOR;
 use crate::{assert_tab_err, TabError};
@@ -397,6 +399,114 @@ fn g1_a_withdrawal_never_takes_gift_money_while_a_tip_waits_to_settle() {
         let acct = f.client().account(&reader).unwrap();
         assert_eq!(acct.balance, GIFT - 4 * XLM);
         assert_eq!(f.client().gift(&reader), GIFT - 4 * XLM);
+    }
+}
+
+#[test]
+fn g2_the_granted_mark_is_persistent_and_outlives_its_key() {
+    // A temporary mark could lapse while its key can still settle (if the
+    // network's maximum TTL fell below a key's reach), turning the key into
+    // an ordinary key. The mark is persistent instead, extended like the
+    // account, and still there after the key's own Session entry has gone.
+    use crate::storage::TabKey;
+    use quilltip_shared::TTL_EXTEND_TO;
+    use soroban_sdk::testutils::storage::Persistent as _;
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    let valid_until = f.now() + DAY;
+    let key_id = try_grant(
+        &f,
+        &funder,
+        &reader,
+        GIFT,
+        &signing_key("mark"),
+        valid_until,
+        GIFT,
+    )
+    .unwrap()
+    .unwrap();
+    let ttl = f.e.as_contract(&f.tab, || {
+        f.e.storage()
+            .persistent()
+            .get_ttl(&TabKey::Granted(reader.clone(), key_id))
+    });
+    assert_eq!(ttl, TTL_EXTEND_TO);
+    f.e.ledger()
+        .set_sequence_number(crate::storage::settle_deadline(valid_until) + 1);
+    assert!(f.client().session_key(&reader, &key_id).is_none());
+    assert!(f.client().is_granted_key(&reader, &key_id));
+}
+
+/// After the granted key is done with, the reader's own key, opened with
+/// their own money, spends own money: the mark stays on the granted key's id
+/// alone, because key ids are never reused (`next_key_id` only grows, and an
+/// account is never removed) and only `grant_session` writes a mark, on the
+/// reader's first key id.
+fn own_key_after(f: &Fixture, end_granted: impl Fn(&Fixture, &Address, u32)) {
+    let funder = grantor(f);
+    let reader = Address::generate(&f.e);
+    f.mint(&reader, MAX_BALANCE);
+    let writer = Address::generate(&f.e);
+    let gk = signing_key("before-own");
+    let granted = grant(f, &funder, &reader, GIFT, &gk, GIFT);
+    assert_eq!(granted, 0);
+    // Spend the whole gift with the granted key.
+    assert_eq!(tip(f, &reader, &writer, granted, &gk, GIFT).gross, GIFT);
+    end_granted(f, &reader, granted);
+    // The reader opens a session with their own money.
+    let ok = signing_key("own-after");
+    let own = f.open_session(&reader, 10 * XLM, &ok, f.now() + 7 * DAY, 10 * XLM);
+    assert_ne!(own, granted);
+    assert_eq!(own, f.client().account(&reader).unwrap().next_key_id - 1);
+    assert!(!f.client().is_granted_key(&reader, &own));
+    assert!(f.client().is_granted_key(&reader, &granted));
+    // That key spends own money.
+    assert_eq!(f.client().gift(&reader), 0);
+    assert_eq!(tip(f, &reader, &writer, own, &ok, 4 * XLM).gross, 4 * XLM);
+    assert_eq!(f.client().account(&reader).unwrap().balance, 6 * XLM);
+}
+
+#[test]
+fn g8_an_own_key_after_the_granted_key_ends_spends_own_money() {
+    own_key_after(&Fixture::quiet(), |f, _, _| {
+        f.e.ledger()
+            .set_sequence_number(f.now() + DAY + DAY / 24 + crate::SETTLE_GRACE + 1);
+    });
+}
+
+#[test]
+fn g8_an_own_key_after_the_granted_key_is_revoked_spends_own_money() {
+    own_key_after(&Fixture::quiet(), |f, reader, id| revoke(f, reader, id));
+}
+
+#[test]
+fn g8_an_own_key_after_a_second_grant_on_a_later_day_spends_own_money() {
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    f.mint(&reader, MAX_BALANCE);
+    let writer = Address::generate(&f.e);
+    let gk = signing_key("second-day");
+    let granted = grant(&f, &funder, &reader, GIFT, &gk, GIFT);
+    f.advance(DAY / 2);
+    // A second grant on a later day: with the key raised, and with no key.
+    try_gift_key(&f, &funder, &reader, GIFT, Some(granted))
+        .unwrap()
+        .unwrap();
+    try_gift(&f, &funder, &reader, GIFT).unwrap().unwrap();
+    // The reader opens a session with their own money.
+    let ok = signing_key("own-second");
+    let own = f.open_session(&reader, 10 * XLM, &ok, f.now() + 7 * DAY, 100 * XLM);
+    assert!(!f.client().is_granted_key(&reader, &own));
+    // It spends the gift first (3 x 5 XLM), then own money, and every unit.
+    let s = tip(&f, &reader, &writer, own, &ok, 3 * GIFT + 4 * XLM);
+    assert_eq!(s.gross, 3 * GIFT + 4 * XLM);
+    assert_eq!(f.client().gift(&reader), 0);
+    assert_eq!(f.client().account(&reader).unwrap().balance, 6 * XLM);
+    // Only one key was ever marked: the first.
+    for id in 0..f.client().account(&reader).unwrap().next_key_id {
+        assert_eq!(f.client().is_granted_key(&reader, &id), id == granted);
     }
 }
 

@@ -495,6 +495,7 @@ The rules every grant follows:
 - **G-5: fees and settlement work as for any other tip.**
 - **G-6: `Gift <= balance` always.**
 - **G-7: `grant_gift` raises only a live granted key, by exactly the gift.** Revoking that key leaves `Gift` unchanged, so the gift never becomes withdrawable.
+- **G-8: a mark never attaches to a key the reader approved.** Key ids come from `next_key_id`, which only grows, and accounts are never removed, so an id is never reused. Only `grant_session` writes a mark, and only on a reader with no key, so the mark is on the reader's first id alone.
 
 What the chain enforces and what only the server does:
 
@@ -504,7 +505,7 @@ What the chain enforces and what only the server does:
 Storage:
 
 - `Gift(Address)` is a persistent `i128`, removed when it reaches 0. A reader with no entry reads as 0.
-- `Granted(Address, u32)` is temporary. It lives until the key's settle deadline (`valid_until + SETTLE_GRACE`), the same as its `Session` entry.
+- `Granted(Address, u32)` is persistent, extended like the reader's account. A persistent entry is archived, never deleted, and an archived entry cannot read as absent, so the mark always outlives its key's temporary `Session` entry. A granted key therefore never becomes an ordinary key. This does not depend on any network TTL setting.
 - `ReaderAccount`, `SessionKey` and the schema version are unchanged, so no migration is needed. The test `upgrade_v3` writes state with the previous testnet code, upgrades in place and checks this.
 
 Events:

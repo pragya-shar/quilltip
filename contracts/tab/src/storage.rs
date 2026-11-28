@@ -98,6 +98,7 @@ pub enum TabKey {
     /// spent yet. It can be tipped and never withdrawn. Absent means 0.
     Gift(Address),
     /// Present for a key registered by `grant_session`: it spends gift only.
+    /// Persistent (see `set_granted`).
     Granted(Address, u32),
 }
 
@@ -218,13 +219,16 @@ pub fn set_gift(e: &Env, reader: &Address, amount: i128) {
 /// Whether a key was registered by `grant_session`.
 pub fn is_granted(e: &Env, reader: &Address, key_id: u32) -> bool {
     e.storage()
-        .temporary()
+        .persistent()
         .has(&TabKey::Granted(reader.clone(), key_id))
 }
 
-/// Marks a granted key, live as long as the key itself (I-29).
-pub fn set_granted(e: &Env, reader: &Address, key_id: u32, valid_until: u32) {
+/// Marks a granted key. Persistent, so the mark can never lapse while its key
+/// can still settle: a persistent entry is archived, never deleted, and an
+/// archived entry cannot read as absent (the transaction restores it or
+/// fails). Its key's `Session` entry is temporary and ends first.
+pub fn set_granted(e: &Env, reader: &Address, key_id: u32) {
     let k = TabKey::Granted(reader.clone(), key_id);
-    e.storage().temporary().set(&k, &true);
-    ttl::extend_temporary(e, &k, live_ledgers(e, valid_until));
+    e.storage().persistent().set(&k, &true);
+    ttl::extend_persistent(e, &k);
 }

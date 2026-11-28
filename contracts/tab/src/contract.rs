@@ -451,7 +451,7 @@ impl QuillTipTab {
         let gift_after = checked_add(e, storage::gift(e, &reader), amount);
         storage::set_gift(e, &reader, gift_after);
         let key_id = do_register_key(e, &reader, public_key, valid_until, spend_limit);
-        storage::set_granted(e, &reader, key_id, valid_until);
+        storage::set_granted(e, &reader, key_id);
         SessionGranted {
             funder,
             reader,
