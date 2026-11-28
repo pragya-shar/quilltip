@@ -25,10 +25,13 @@ export const routes: PerfRoutes = {
       // and once in the page's server-component payload (about 2 KB an
       // item; each link is the shell's AppLink, a client component, so it
       // adds a reference and its props there), plus the row-reservation
-      // script, also twice (2 KB). Budget: that measurement plus 2, for the
+      // script, also twice (2 KB). The shorter openings for a short phone
+      // add about 5 KB (two more Read more links and faded lines, the script
+      // that picks one, each twice), which compress to almost nothing: 60 KB
+      // measured, still 9 KB gzip. Budget: that measurement plus 1, for the
       // fixture's 8 list items; a live page shows up to 12 (about 8 KB more).
       budget: {
-        htmlKb: 57,
+        htmlKb: 61,
         cssKb: 28,
         fontKb: 101,
         cls: 0.05,
