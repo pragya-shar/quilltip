@@ -133,6 +133,42 @@
     flex-shrink: 0;
     margin-block-start: var(--qt-space-3);
   }
+  /* Stored text sets its own direction (dir from its first letter). A
+   * title stops at three lines and a reading sentence at two; it is read
+   * whole on the article. WebKit lays a clamped box out left to right, so
+   * right-to-left text there is a plain block cut at its last line. */
+  .qt-shelf__title,
+  .qt-shelf__quote,
+  .qt-shelf__line,
+  .qt-shelf__meta {
+    unicode-bidi: plaintext;
+  }
+  .qt-shelf__title,
+  .qt-shelf__quote {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .qt-shelf__title {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+  .qt-shelf__quote {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .qt-shelf__title[dir='rtl'],
+  .qt-shelf__quote[dir='rtl'] {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
+  .qt-shelf__title[dir='rtl'] {
+    max-height: 3lh;
+  }
+  .qt-shelf__quote[dir='rtl'] {
+    max-height: 2lh;
+  }
   .qt-shelf__title {
     font-family: var(--qt-font-read);
     font-size: 1.25rem;

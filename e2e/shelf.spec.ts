@@ -492,6 +492,62 @@ test.describe('with script', () => {
     ).toHaveAttribute('aria-current', 'page')
   })
 
+  test('worst-case text: right to left where it is Arabic, three title lines at most', async ({
+    page,
+  }) => {
+    const LONG_TITLE =
+      'Notes from three winters in Szczebrzeszyn: what Aleksandra Wiśniewska-Kowalczyk’s family archive taught me about letters, rivers, the 1997 flood, and the people who kept writing to each other anyway'.slice(
+        0,
+        200
+      )
+    await seed(page, [
+      {
+        ...PLACE,
+        articleId: 'placefixture0002',
+        href: '/rana/tides',
+        title: 'ملاحظات عن المد والجزر في الخليج',
+        sentence: 'كتبت هذه الملاحظات في الصيف.',
+        updatedAt: PLACE.updatedAt + 2,
+      },
+      {
+        ...PLACE,
+        articleId: 'placefixture0003',
+        href: '/aleksandra/winters',
+        title: LONG_TITLE,
+        sentence:
+          'The report is at https://web.archive.org/web/20190301000000/northwind-industries-holdings.example.com/press/2019/annual-report-final-v12.pdf and nowhere else.',
+        updatedAt: PLACE.updatedAt + 1,
+      },
+    ])
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.goto('/shelf')
+    await expect(reading(page).getByRole('listitem')).toHaveCount(2)
+    const rows = await page.evaluate(() =>
+      [...document.querySelectorAll('.qt-shelf__title, .qt-shelf__quote')].map(
+        (node) => {
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const text = range.getBoundingClientRect()
+          const box = node.getBoundingClientRect()
+          return {
+            arabic: /[\u0600-\u06FF]/.test(node.textContent ?? ''),
+            gap: Math.round(box.right - text.right),
+            lines: box.height / parseFloat(getComputedStyle(node).lineHeight),
+          }
+        }
+      )
+    )
+    const arabic = rows.filter((row) => row.arabic)
+    expect(arabic).toHaveLength(2)
+    for (const row of arabic) expect(row.gap).toBeLessThanOrEqual(1)
+    for (const row of rows) expect(row.lines).toBeLessThanOrEqual(3.05)
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+  })
+
   for (const width of [360, 375, 390]) {
     test(`no horizontal page scroll at ${width} with worst-case text`, async ({
       page,

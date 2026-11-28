@@ -1,5 +1,6 @@
 'use client'
 
+import { directionOf } from '@/lib/text/direction'
 import { AppLink } from '@/system/components/AppLink'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
@@ -44,7 +45,7 @@ export function KeptSection({
             return (
               <li key={line.id} className="qt-shelf__item">
                 <AppLink href={line.href} className="qt-shelf__link">
-                  <span className="qt-shelf__line">
+                  <span className="qt-shelf__line" dir={directionOf(line.text)}>
                     <PassageMark state="kept">{line.text}</PassageMark>
                   </span>
                   <span className="qt-shelf__meta">

@@ -1,5 +1,6 @@
 'use client'
 
+import { directionOf } from '@/lib/text/direction'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
@@ -56,7 +57,10 @@ export function TipsSection({
                     sheetStack.open(RECEIPT_SHEET, view.receiptProps(tip.id))
                   }
                 >
-                  <span className="qt-shelf__line">
+                  <span
+                    className="qt-shelf__line"
+                    dir={directionOf(tip.passage ?? tip.article.title)}
+                  >
                     {tip.passage ? (
                       <PassageMark state="mine">{tip.passage}</PassageMark>
                     ) : (

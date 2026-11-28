@@ -1,5 +1,6 @@
 'use client'
 
+import { directionOf } from '@/lib/text/direction'
 import { AppLink } from '@/system/components/AppLink'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
@@ -37,9 +38,19 @@ export function ReadingSection({
             return (
               <li key={place.articleId} className="qt-shelf__item">
                 <AppLink href={place.href} className="qt-shelf__link">
-                  <span className="qt-shelf__title">{place.title}</span>
+                  <span
+                    className="qt-shelf__title"
+                    dir={directionOf(place.title)}
+                  >
+                    {place.title}
+                  </span>
                   {place.sentence ? (
-                    <span className="qt-shelf__quote">“{place.sentence}”</span>
+                    <span
+                      className="qt-shelf__quote"
+                      dir={directionOf(place.sentence)}
+                    >
+                      “{place.sentence}”
+                    </span>
                   ) : null}
                   <span className="qt-shelf__progress" aria-hidden="true">
                     <span style={{ inlineSize: `${percent}%` }} />
