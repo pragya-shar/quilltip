@@ -17,6 +17,7 @@ import {
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import { AccountDepth } from './extensions/AccountDepth'
 import { EditorKeymap } from './extensions/EditorKeymap'
+import { MissingPictures } from './extensions/MissingPictures'
 import { PicturePlace } from './extensions/PicturePlace'
 import { ResizableImage } from './extensions/ResizableImage'
 import {
@@ -43,6 +44,8 @@ export type WritingOptions = {
   /** An edit was refused: it would nest text deeper than the account
    * stores. */
   onTooDeep?: () => void
+  /** Upload pressed where a pasted picture was not added. */
+  onUploadPicture?: (pos: number, id: string) => void
 }
 
 /** The nodes and marks only: the schema, with no behaviour beyond parsing. */
@@ -78,6 +81,10 @@ export function writingExtensions(options: WritingOptions): Extensions {
     }),
     FocusMode,
     PicturePlace,
+    MissingPictures.configure({
+      sources: options.sources,
+      onUpload: options.onUploadPicture ?? null,
+    }),
     AccountDepth.configure({ onTooDeep: options.onTooDeep ?? null }),
     EditorKeymap.configure({ onLink: options.onLink ?? null }),
   ]

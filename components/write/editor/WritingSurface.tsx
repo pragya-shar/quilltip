@@ -31,6 +31,8 @@ type Props = {
   onReady: (editor: Editor | null) => void
   onLink: () => void
   onImageFile: (file: File) => void
+  /** Upload pressed where a pasted picture was not added. */
+  onUploadPicture: (pos: number, id: string) => void
 }
 
 /**
@@ -53,10 +55,23 @@ export const WritingSurface = memo(
     onReady,
     onLink,
     onImageFile,
+    onUploadPicture,
   }: Props) {
-    const handlers = useRef({ onChange, onParsed, onLink, onImageFile })
+    const handlers = useRef({
+      onChange,
+      onParsed,
+      onLink,
+      onImageFile,
+      onUploadPicture,
+    })
     useEffect(() => {
-      handlers.current = { onChange, onParsed, onLink, onImageFile }
+      handlers.current = {
+        onChange,
+        onParsed,
+        onLink,
+        onImageFile,
+        onUploadPicture,
+      }
     })
     const [options] = useState<UseEditorOptions>(() => ({
       immediatelyRender: false,
@@ -65,6 +80,7 @@ export const WritingSurface = memo(
         sources: deploymentSources(),
         onLink: () => handlers.current.onLink(),
         onTooDeep: sayTooDeep,
+        onUploadPicture: (pos, id) => handlers.current.onUploadPicture(pos, id),
       }),
       content: editableDoc(initial),
       editable,
@@ -119,5 +135,6 @@ export const WritingSurface = memo(
     before.onChange === after.onChange &&
     before.onParsed === after.onParsed &&
     before.onLink === after.onLink &&
-    before.onImageFile === after.onImageFile
+    before.onImageFile === after.onImageFile &&
+    before.onUploadPicture === after.onUploadPicture
 )

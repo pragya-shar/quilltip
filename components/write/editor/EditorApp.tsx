@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import { editableDoc } from '@/lib/editor/storedDoc'
+import { clearMissingPicture } from '@/lib/editor/extensions/MissingPictures'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
@@ -224,6 +225,22 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   useEffect(() => {
     picture.current = { signedIn: !!auth.userId, upload }
   })
+  // Upload where a pasted picture was not added: the line goes, the caret
+  // goes to its place, and the picture chosen is put there.
+  const onUploadPicture = useCallback((pos: number, id: string) => {
+    const current = editorRef.current
+    if (!current) return
+    current.view.dispatch(
+      clearMissingPicture(
+        current.state.tr.setSelection(
+          TextSelection.near(current.state.doc.resolve(pos))
+        ),
+        id
+      )
+    )
+    fileInput.current?.click()
+  }, [])
+
   const onImageFile = useCallback((file: File) => {
     const { signedIn, upload: current } = picture.current
     if (signedIn) void current.upload(file)
@@ -435,6 +452,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             onReady={setEditor}
             onLink={openLink}
             onImageFile={onImageFile}
+            onUploadPicture={onUploadPicture}
           />
         </div>
       </div>

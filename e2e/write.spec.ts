@@ -903,6 +903,69 @@ test.describe('the editor', () => {
     expect(order[1]).toBe('picture')
   })
 
+  /** A paste, as the clipboard hands it to the page. */
+  const pasteData = (page: Page, data: Record<string, string>) =>
+    page.evaluate((entries) => {
+      const clip = new DataTransfer()
+      for (const [type, value] of Object.entries(entries))
+        clip.setData(type, value)
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: clip,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, data)
+
+  test('a pasted picture from another site: one line where it was, with Upload, and nothing of it saved', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Pictures')
+    await typeInBody(page, 'Start.')
+    await pasteData(page, {
+      'text/html':
+        '<p>Before.</p><img src="https://example.com/cat.jpg" alt="A cat"><p>After.</p>',
+      'text/plain': 'Before. After.',
+    })
+    const line = body(page).getByRole('note')
+    await expect(line).toContainText(
+      'This image was not added. Upload it from your device.'
+    )
+    await expect(status(page)).toHaveText('Saved')
+    expect(JSON.stringify((await account()).articles[0]!.content)).not.toMatch(
+      /example\.com|This image/
+    )
+    const chooser = page.waitForEvent('filechooser')
+    await line.getByRole('button', { name: 'Upload' }).click()
+    await chooser
+    await expect(line).toHaveCount(0)
+  })
+
+  test('a pasted web address becomes a link; over selected words it links them', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Links')
+    await typeInBody(page, 'See ')
+    await pasteData(page, { 'text/plain': 'https://example.org/archive' })
+    await expect(body(page).locator('a')).toHaveAttribute(
+      'href',
+      'https://example.org/archive'
+    )
+    await expect(body(page).locator('a')).toHaveText(
+      'https://example.org/archive'
+    )
+    await page.keyboard.type(' now.')
+    await expect(body(page)).toHaveText('See https://example.org/archive now.')
+    await expect(body(page).locator('a')).toHaveText(
+      'https://example.org/archive'
+    )
+  })
+
   test('Mod-K opens Add a link on the selected words', async ({ page }) => {
     await startDraft(page)
     await title(page).fill('Links')

@@ -342,6 +342,35 @@
     vertical-align: text-bottom;
     background: var(--qt-line-strong);
   }
+  /* Where a pasted picture was not added: one line in its place, with
+     Upload. Not part of the article. */
+  .qt-write__missing-picture {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--qt-space-3);
+    margin-block: var(--qt-space-2);
+    padding: var(--qt-space-2) var(--qt-space-3);
+    border: 1px dashed var(--qt-line-strong);
+    border-radius: var(--qt-radius-control);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+    user-select: none;
+  }
+  .qt-write__missing-picture-upload {
+    min-block-size: var(--qt-hit);
+    padding-inline: var(--qt-space-2);
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
   .qt-write__body .ProseMirror-selectednode {
     outline: 2px solid var(--qt-focus);
     outline-offset: 2px;

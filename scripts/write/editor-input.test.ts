@@ -14,6 +14,7 @@ import { withoutDerivedAttrs, DraftSession } from '@/lib/drafts/session'
 import { writingExtensions } from '@/lib/editor/writingExtensions'
 import { editableDoc, storedDoc } from '@/lib/editor/storedDoc'
 import { pictureFile } from '@/lib/editor/pictureFile'
+import { markRefusedPictures } from '@/lib/editor/extensions/MissingPictures'
 import {
   clearPicturePlace,
   markPicturePlace,
@@ -558,5 +559,116 @@ describe('a new draft', () => {
       content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hi' }] }],
     }
     expect(editableDoc(doc)).toBe(doc)
+  })
+})
+
+describe('a pasted web address', () => {
+  const paste = (e: Editor, data: Record<string, string>) => {
+    const event = {
+      clipboardData: { getData: (type: string) => data[type] ?? '' },
+      preventDefault: () => {},
+    } as unknown as ClipboardEvent
+    return e.view.someProp('handlePaste', (f) =>
+      f(e.view, event, e.state.doc.slice(0, 0))
+    )
+  }
+  const links = (e: Editor) =>
+    storedDoc(e.getJSON()).content![0]!.content!.map((n) => [
+      n.text,
+      n.marks?.[0]?.attrs?.href ?? null,
+    ])
+
+  it('on its own: a link whose text is the address, and the next words are not linked', () => {
+    const e = editor({ type: 'doc', content: [{ type: 'paragraph' }] })
+    e.commands.setTextSelection(1)
+    expect(paste(e, { 'text/plain': 'https://example.org/archive' })).toBe(true)
+    type(e, ' then')
+    expect(links(e)).toEqual([
+      ['https://example.org/archive', 'https://example.org/archive'],
+      [' then', null],
+    ])
+    expectReaderShowsExactly(e)
+  })
+
+  it('over selected words: links them', () => {
+    const e = editor({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'the archive' }] },
+      ],
+    })
+    e.commands.setTextSelection({ from: 5, to: 12 })
+    paste(e, {
+      'text/plain': 'https://example.org/a?x=1&y=2',
+      'text/html':
+        '<a href="https://example.org/a?x=1&amp;y=2">https://example.org/a?x=1&amp;y=2</a>',
+    })
+    expect(links(e)).toEqual([
+      ['the ', null],
+      ['archive', 'https://example.org/a?x=1&y=2'],
+    ])
+  })
+
+  it('anything more than one web address is pasted as it is', () => {
+    const e = editor({ type: 'doc', content: [{ type: 'paragraph' }] })
+    expect(paste(e, { 'text/plain': 'see https://example.org' })).toBeFalsy()
+    expect(paste(e, { 'text/plain': 'javascript:alert(1)' })).toBeFalsy()
+    expect(
+      paste(e, {
+        'text/plain': 'https://example.org',
+        'text/html': '<p>A title</p><p>https://example.org</p>',
+      })
+    ).toBeFalsy()
+  })
+})
+
+describe('a pasted picture from another site', () => {
+  const lines = (e: Editor) =>
+    Array.from(e.view.dom.querySelectorAll('[data-missing-picture]'))
+
+  it('is never dropped without a word: one line where it was, nothing of it stored', () => {
+    const e = editor({ type: 'doc', content: [{ type: 'paragraph' }] })
+    e.view.pasteHTML(
+      '<p>Before the picture.</p><img src="https://example.com/cat.jpg" alt="A cat"><p>After it.</p>'
+    )
+    const doc = storedDoc(e.getJSON())
+    expect(documentWords(doc)).toBe('Before the picture. After it.')
+    expect(JSON.stringify(doc)).not.toMatch(/example\.com|/)
+    expectReaderShowsExactly(e)
+    const shown = lines(e)
+    expect(shown).toHaveLength(1)
+    expect(shown[0]!.textContent).toContain(
+      'This image was not added. Upload it from your device.'
+    )
+    // In its place: after the first paragraph, before the second.
+    const before = e.view.dom.querySelectorAll('p')[0]!
+    expect(before.nextElementSibling).toBe(shown[0])
+  })
+
+  it('a picture inside a line of text: the words stay joined, the line stands in it', () => {
+    const e = editor({ type: 'doc', content: [{ type: 'paragraph' }] })
+    e.view.pasteHTML('<p>Look <img src="data:image/png;base64,AAAA"> here.</p>')
+    expect(documentWords(storedDoc(e.getJSON()))).toBe('Look here.')
+    expect(lines(e)).toHaveLength(1)
+  })
+
+  it('a picture from this deployment is kept as a picture, with no line', () => {
+    const e = editor({ type: 'doc', content: [{ type: 'paragraph' }] })
+    e.view.pasteHTML(
+      `<p>Mine:</p><img src="${sources.storageOrigin}/api/storage/abc">`
+    )
+    expect(JSON.stringify(storedDoc(e.getJSON()))).toContain('resizableImage')
+    expect(lines(e)).toHaveLength(0)
+  })
+
+  it('the HTML change alone: only refused pictures are replaced', () => {
+    expect(markRefusedPictures('<p>No pictures.</p>', sources)).toBe(
+      '<p>No pictures.</p>'
+    )
+    const out = markRefusedPictures(
+      '<figure><img src="https://example.com/a.png"><figcaption>A</figcaption></figure>',
+      sources
+    )
+    expect(out).toBe('<p></p>')
   })
 })
