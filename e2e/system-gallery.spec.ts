@@ -491,12 +491,14 @@ test('a toast that leaves with focus gives it back where it came from', async ({
   await page.keyboard.press('Enter')
   await expect(toast).toHaveCount(0)
   await expect(sent).toBeFocused()
-  // Pushed out by newer toasts while its action has focus.
+  // Pushed out by newer toasts while its action has focus. The newer ones
+  // say the same, so this one is followed by its element.
   await page.keyboard.press('Enter')
+  const first = await toast.first().elementHandle()
   await toast.getByRole('button', { name: 'Share' }).focus()
   for (let i = 0; i < 3; i += 1)
     await sent.evaluate((el) => (el as HTMLElement).click())
-  await expect(toast).toHaveCount(0)
+  await expect.poll(() => first!.evaluate((el) => el.isConnected)).toBe(false)
   await expect(sent).toBeFocused()
 })
 
@@ -525,7 +527,19 @@ test('a link in a menu closes the menu onto its button', async ({ page }) => {
   await link.focus()
   await page.keyboard.press('Enter')
   await expect(menu).toBeHidden()
-  await expect(trigger).toBeFocused()
+  // The link goes to a place on this page (#content), which may take focus
+  // itself; else focus is on the button. Never on the page body.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const active = document.activeElement
+        return active?.id === 'content' ||
+          active?.getAttribute('aria-label') === 'Share options'
+          ? 'kept'
+          : (active?.tagName ?? 'none')
+      })
+    )
+    .toBe('kept')
 })
 
 test("the hold's countdown band shows on the button in both themes", async ({

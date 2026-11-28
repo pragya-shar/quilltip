@@ -603,7 +603,13 @@ test.describe('receipts and money sheets', () => {
     await expect(
       sheet.getByRole('link', { name: 'Add testnet money' })
     ).toHaveAttribute('href', '/dashboard/tab')
-    await expect(sheet).not.toContainText('practice money')
+    // The one testnet line, in the sheet where money first comes in.
+    await expect(
+      sheet.getByText(
+        'Quilltip runs on Stellar testnet. Tips are practice money.',
+        { exact: true }
+      )
+    ).toHaveCount(1)
     await page.keyboard.press('Escape')
     await expect
       .poll(

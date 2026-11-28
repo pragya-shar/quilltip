@@ -139,10 +139,13 @@ for (const width of [320, 360, 390]) {
           name: state === 'signed-out' ? 'Sign in' : /^Balance/,
         })
       ).toBeVisible()
-      const scrollWidth = await page.evaluate(
-        () => document.documentElement.scrollWidth
-      )
-      expect(scrollWidth, state).toBe(width)
+      // Nothing runs wider than the page (a classic scrollbar takes room
+      // from the page, not from the bar).
+      const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }))
+      expect(scrollWidth, state).toBeLessThanOrEqual(clientWidth)
       for (const link of await links.all()) {
         const box = (await link.boundingBox())!
         expect(box.x, state).toBeGreaterThanOrEqual(0)
@@ -868,7 +871,14 @@ test('a converted balance reads about, and every state keeps the slot width', as
     await page.goto(`/shelf?balance=${state}`)
     const slot = nav(page).locator('.qt-balance-slot:visible')
     await expect(slot).toBeVisible()
-    widths.push(Math.round((await slot.boundingBox())!.width))
+    // Read once it holds still: the item may swap its link as auth answers.
+    let width = 0
+    await expect(async () => {
+      const box = await slot.boundingBox()
+      expect(box).not.toBeNull()
+      width = Math.round(box!.width)
+    }).toPass()
+    widths.push(width)
   }
   expect(new Set(widths).size).toBe(1)
 })
