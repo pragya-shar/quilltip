@@ -968,6 +968,41 @@ describe('a second review', () => {
     expect(session.notice?.kind).toBe('kept-both')
   })
 
+  it('another tab’s unsent words, when a change from elsewhere arrives in an idle tab: never written over', async () => {
+    const s = await setup()
+    const { id, session: a } = await accountDraft(s, 'start')
+    const b = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    await b.applyAccountRow(s.account.row(id))
+    // Tab b types; its words reach this device, then the tab closes
+    // before they are sent.
+    b.setAccount('u1', null)
+    b.change({ doc: doc('start and words from tab b') })
+    await tick(300)
+    s.account.editElsewhere(id, 'River', doc('phone words'))
+    await a.applyAccountRow(s.account.row(id))
+    await tick(0)
+    expect(await deviceTexts(s.store)).toEqual([
+      'River|start and words from tab b',
+    ])
+    // The desk sends what this device holds: both are kept.
+    await sendWaitingDrafts({
+      store: s.store,
+      userId: 'u1',
+      account: s.account,
+      readRow: s.account.readRow,
+      open: new Set(),
+      storage: s.storage,
+    })
+    await tick(2_000)
+    expect(accountTexts(s.account).sort()).toEqual([
+      'River (this device)|start and words from tab b',
+      'River|phone words',
+    ])
+  })
+
   it('a document nested deeper than the account stores: the reason is said, and it is not tried again', async () => {
     const s = await setup()
     s.account.maxDepth = 16
