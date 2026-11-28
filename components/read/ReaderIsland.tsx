@@ -18,6 +18,7 @@ import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
 import { useArticleView } from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi } from './LineEngine'
+import { LiveBoundary } from './LiveBoundary'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
 import { loadLiveTip } from './liveTipLoader'
 import type { PaintedSpan } from './paintPassages'
@@ -107,8 +108,16 @@ export function ReaderIsland({
   const [Live, setLive] = useState<ComponentType<LiveTipProps> | null>(null)
   const [live, setLiveValue] = useState<LiveTipValue | null>(null)
   const [liveFailed, setLiveFailed] = useState(false)
+  // A new boundary for each load, so Try again draws the code afresh.
+  const [liveRun, setLiveRun] = useState(0)
+  const liveThrew = useCallback(() => {
+    setLiveValue(null)
+    setLive(null)
+    setLiveFailed(true)
+  }, [])
   const loadLive = useCallback(() => {
     setLiveFailed(false)
+    setLiveRun((run) => run + 1)
     loadLiveTip().then(
       (module) => setLive(() => module.LiveTip),
       () => setLiveFailed(true)
@@ -220,7 +229,9 @@ export function ReaderIsland({
       />
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
-        <Live article={article} passage={passage} onLive={setLiveValue} />
+        <LiveBoundary key={liveRun} onError={liveThrew}>
+          <Live article={article} passage={passage} onLive={setLiveValue} />
+        </LiveBoundary>
       ) : null}
       {tip.control ? (
         <TipBar
