@@ -10,10 +10,18 @@
  * `PreparedRequest` and do not know the source. A second source (an
  * account that needs no wallet) adds its own approve step beside `sign`.
  */
+import type {
+  LedgerClock,
+  PreparedBalanceCall,
+  SignedBalanceCall,
+} from '@/lib/balance/signer'
 import type { DeviceKind } from './plan'
 
-/** The latest ledger and when it closed (ms). */
-export type LedgerClock = { sequence: number; closedAt: number }
+/**
+ * The balance call shapes are shared with the passkey account
+ * (`BalanceSigner`): only `payload` and who pays the fee differ.
+ */
+export type { LedgerClock, PreparedBalanceCall, SignedBalanceCall }
 
 /** One quick-tips approval on the balance, as the server lists it. */
 export type DeviceKey = {
@@ -80,45 +88,8 @@ export type WalletConnection = {
   walletName: string
 }
 
-/**
- * A balance call prepared and simulated, before anyone is asked to approve
- * it: what the review shows, from the request itself, never a constant.
- * The shape is shared with the passkey account (`BalanceSigner`): only
- * `payload` and who pays the fee differ.
- */
-export type PreparedBalanceCall = {
-  requestId: string
-  call: 'open_session' | 'deposit' | 'register_key' | 'revoke_key'
-  /** The balance contract, which the wallet names too. */
-  contractId: string
-  /** The deposit, stroops; "0" for quick tips alone or turn off. */
-  amount: string
-  /** The device approval it registers, if any. */
-  key: { publicKey: string; validUntil: number; spendLimit: string } | null
-  /** The ledger clock read when it was built, for the consent's date. */
-  clock: LedgerClock
-  /** The network fee, stroops, and who pays it. */
-  fee: { stroops: string; paidBy: 'wallet' | 'quilltip' }
-  /** Unix seconds: after this the network refuses it. */
-  maxTime: number
-  /**
-   * `tx`: the unsigned envelope, base64 XDR, exactly as it will be signed,
-   * and its hash (hex), which the signed envelope must match. `auth`: the
-   * auth entries a passkey account signs (not built here).
-   */
-  payload:
-    | { kind: 'tx'; xdr: string; hash: string }
-    | {
-        kind: 'auth'
-        entries: { b64: string; contexts: number; expiration: number }[]
-      }
-}
 /** The name the sheets use. */
 export type PreparedRequest = PreparedBalanceCall
-
-export type SignedBalanceCall =
-  | { requestId: string; kind: 'tx'; signedXdr: string }
-  | { requestId: string; kind: 'auth'; signedEntries: string[] }
 
 /** What the reader asked for. */
 export type Operation =
