@@ -1,7 +1,7 @@
 'use client'
 
 import type { Id } from '@/convex/_generated/dataModel'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from '@/system/components/Button'
 import { useBalanceReading } from '@/shell/balance'
@@ -18,8 +18,11 @@ import {
   passagePlacement,
   rangeAt,
   sentenceAtLine,
+  textBetween,
   textNodes,
 } from '@/hooks/read/passageOffsets'
+import { articleIdOf } from '@/hooks/read/payments'
+import { useTippedLines } from '@/hooks/read/tippedLines'
 import {
   FINISHED_AT,
   markOpened,
@@ -35,6 +38,7 @@ import {
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { paintPassages, type PaintedSpan } from './paintPassages'
 import { READ_BODY_ID, READ_MARGIN_ID, type ReadArticle } from './readModel'
+import { takeLiveArrival } from './liveArrival'
 import { TipBar, type SentTip } from './TipBar'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
@@ -86,7 +90,10 @@ function blockAtReadingLine(root: HTMLElement): HTMLElement | null {
  * changed since the page was rendered.
  */
 export function ReaderIsland({ article }: { article: ReadArticle }) {
-  const [tipped, setTipped] = useState<PaintedSpan[]>([])
+  // Lines tipped on this visit, marked from the press, and the reader's
+  // earlier tips on this article, from the money layer's read.
+  const [tippedHere, setTipped] = useState<PaintedSpan[]>([])
+  const tippedBefore = useTippedLines(article.id)
   const signedIn = useBalanceReading().auth === 'signed-in'
   const keptOnServer = useKeptLines(article.id, signedIn)
   const [kept, setKept] = useState<(PaintedSpan & { id: Id<'highlights'> })[]>(
@@ -144,11 +151,49 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
     }
     goToSentence()
     window.addEventListener('hashchange', goToSentence)
-    return () => window.removeEventListener('hashchange', goToSentence)
+    // The fonts can reflow the text after the browser looked: land again
+    // once they are in, unless the reader has moved by then.
+    let moved = false
+    const onMove = () => {
+      moved = true
+    }
+    const MOVES = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+    for (const type of MOVES)
+      window.addEventListener(type, onMove, { once: true, passive: true })
+    let live = true
+    void document.fonts?.ready.then(() => {
+      if (live && !moved) goToSentence()
+    })
+    return () => {
+      live = false
+      window.removeEventListener('hashchange', goToSentence)
+      for (const type of MOVES) window.removeEventListener(type, onMove)
+    }
   }, [])
 
   // The margin layer is server HTML beside the body.
   useEffect(() => setMargin(document.getElementById(READ_MARGIN_ID)), [])
+
+  // Earlier tips are marked only where the text still reads as tipped.
+  const tipped = useMemo(() => {
+    // On the server, and before an answer, there is nothing to check.
+    const root = tippedBefore.lines.length ? body() : null
+    const before = root
+      ? tippedBefore.lines.filter(
+          (line) =>
+            textBetween(root, line.startOffset, line.endOffset) === line.text
+        )
+      : []
+    const all = [...before, ...tippedHere]
+    return all.filter(
+      (span, index) =>
+        all.findIndex(
+          (other) =>
+            other.startOffset === span.startOffset &&
+            other.endOffset === span.endOffset
+        ) === index
+    )
+  }, [tippedBefore.lines, tippedHere])
 
   // Paint the chosen and tipped lines; place the chosen line's tick.
   useEffect(() => {
@@ -308,6 +353,14 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
   }, [status])
   // Unpublished or deleted since the page was rendered: its text leaves the
   // page at once (a cached server copy can be up to a minute old).
+  // `?live=1` and the publish token are read once and cleared, for every
+  // visitor; the arrival runs only for the author (see liveArrival.ts).
+  const [arrivalArmed, setArrivalArmed] = useState(false)
+  useEffect(() => {
+    setArrivalArmed(takeLiveArrival(article.id))
+  }, [article.id])
+  const arrivalDone = useCallback(() => setArrivalArmed(false), [])
+
   const gone = status === 'gone'
   useEffect(() => {
     if (!gone) return
@@ -404,16 +457,21 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
       <p className="qt-visually-hidden" aria-live="polite">
         {cursor ? cursor.text : ''}
       </p>
-      <TipBar
-        article={article}
-        passage={passage}
-        onClear={clear}
-        kept={Boolean(keptHere)}
-        keepPending={keepPending}
-        onKeepChange={(next) => void onKeepChange(next)}
-        onLockChange={setLocked}
-        onSent={onSent}
-      />
+      {/* An id that is not a document id gets no tip control. */}
+      {articleIdOf(article.id) ? (
+        <TipBar
+          article={article}
+          passage={passage}
+          onClear={clear}
+          kept={Boolean(keptHere)}
+          keepPending={keepPending}
+          onKeepChange={(next) => void onKeepChange(next)}
+          onLockChange={setLocked}
+          onSent={onSent}
+          arrivalArmed={arrivalArmed}
+          onArrivalDone={arrivalDone}
+        />
+      ) : null}
     </>
   )
 }
