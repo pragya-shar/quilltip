@@ -831,6 +831,61 @@ test.describe('landing reading link from the first paint', () => {
       expect(next.fromHeroLink).toBe(back ? -1 : 1)
     })
 
+  // The other side of #694: focus that is not inside the opening when it
+  // ends stays where it is. During the opening only its two controls take
+  // focus, so "elsewhere" is the body (the reader moved focus off the link,
+  // or pressed the backdrop).
+  test('focus that left the opening stays on the body when the opening ends', async ({
+    page,
+    browserName,
+  }) => {
+    await recordConvexMessages(page)
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    await expect(stage(page)).toBeAttached({ timeout: 10_000 })
+    const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab'
+    const link = page.locator('.opening-controls').getByRole('link', {
+      name: READ,
+    })
+    for (let press = 0; press < 8; press++) {
+      if (await link.evaluate((element) => element === document.activeElement))
+        break
+      await page.keyboard.press(tab)
+    }
+    await expect(link).toBeFocused()
+    // Every focus move from here on; then focus leaves the opening.
+    await page.evaluate(() => {
+      const w = window as unknown as { __focusMoves: string[] }
+      w.__focusMoves = []
+      document.addEventListener('focusin', (event) => {
+        const target = event.target as HTMLElement
+        w.__focusMoves.push(
+          `${target.closest('.hero-actions') ? 'hero' : target.closest('.opening-controls') ? 'opening' : target.tagName.toLowerCase()}: ${(target.textContent ?? '').trim().slice(0, 40)}`
+        )
+      })
+      ;(document.activeElement as HTMLElement).blur()
+    })
+    expect(
+      await page.evaluate(() => document.activeElement === document.body)
+    ).toBe(true)
+    await expect(stage(page)).toHaveCount(0, { timeout: 15_000 })
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
+    const ended = await page.evaluate(focusPlace, READ)
+    const moves = await page.evaluate(
+      () => (window as unknown as { __focusMoves: string[] }).__focusMoves
+    )
+    console.log(
+      `focus left the opening ${browserName}: ${JSON.stringify({ ended, moves })}`
+    )
+    // No focus move at all, and the body keeps focus.
+    expect(moves).toEqual([])
+    expect(ended).toMatchObject({ tag: 'body', part: 'body' })
+  })
+
   test('during the opening, only the opening link and "Skip opening" can be reached, and the link opens the article list', async ({
     page,
     browserName,

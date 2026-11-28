@@ -493,7 +493,9 @@ export function OpeningStage({ onFinish }: { onFinish: () => void }) {
           if (!link?.isConnected || link.closest('[inert]')) return
           // The page is at the top, where the opening plays. When the link is
           // in view there, the move does not scroll; when it is not, focus
-          // brings it into view.
+          // brings it into view. That happens only on short screens: the link
+          // ends at y 339 at 375 px wide and y 392 at 1280 px wide, so below
+          // about 340 px (about 390 px wide) of height. No test reaches it.
           const box = link.getBoundingClientRect()
           link.focus({
             preventScroll: box.top >= 0 && box.bottom <= innerHeight,
