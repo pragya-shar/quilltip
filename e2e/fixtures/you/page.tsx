@@ -6,6 +6,7 @@
  *
  *   ?seed=signed-in (default) | signed-out | new   a fresh backend (new: an
  *   account as sign-up makes it, with no name and a made-up handle)
+ *   ?balance=<cents>[&converted=1]            the balance the shell reads
  *   /                                         a stand-in Today, for sign-out
  */
 import { createRoot } from 'react-dom/client'
@@ -37,6 +38,17 @@ declare global {
 
 const params = new URLSearchParams(location.search)
 const seed = params.get('seed')
+// ?balance=<cents>[&converted=1]: the shell's reading shows that balance,
+// written as the money layer writes it. Without it, no figure is known.
+const balanceCents = params.get('balance')
+const held =
+  balanceCents === null
+    ? null
+    : {
+        cents: Number(balanceCents),
+        display: '$' + (Number(balanceCents) / 100).toFixed(2),
+        converted: params.get('converted') === '1',
+      }
 if (seed) {
   backend.reset((s) => {
     if (seed === 'signed-out') s.user = null
@@ -55,7 +67,9 @@ window.__you = {
 
 const useReading = (): BalanceReading =>
   backend.current().user
-    ? { auth: 'signed-in', available: null, status: 'unavailable' }
+    ? held
+      ? { auth: 'signed-in', available: held, status: 'ready' }
+      : { auth: 'signed-in', available: null, status: 'unavailable' }
     : { auth: 'signed-out', available: null, status: 'unavailable' }
 
 createRoot(document.getElementById('root')!).render(

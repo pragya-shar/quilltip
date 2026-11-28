@@ -45,6 +45,11 @@
     flex-direction: column;
     gap: var(--qt-space-4);
   }
+  .qt-you__held {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+  }
   .qt-you__delete > .qt-heading {
     margin: var(--qt-space-2) 0 0;
   }

@@ -323,6 +323,62 @@ test('delete account says what it means, deletes nothing, and its one action is 
   expect((await backend(page)).user?.username).toBe('kim')
 })
 
+test.describe('delete account reads the balance from the shell', () => {
+  const deleteSheet = async (page: Page, query: string) => {
+    await page.goto(`/you?seed=signed-in&${query}`)
+    await page.evaluate(() => document.fonts.ready)
+    await tap(page, page.getByRole('button', { name: 'Delete account' }))
+    const sheet = page.getByRole('dialog', {
+      name: 'Delete your account',
+      exact: true,
+    })
+    await expect(sheet).toBeVisible()
+    return sheet
+  }
+  const rule =
+    'An account that holds money cannot be deleted: a balance, or earnings on their way or ready to withdraw.'
+
+  test('money held: the figure, and why the account stays', async ({
+    page,
+  }) => {
+    const sheet = await deleteSheet(page, 'balance=250')
+    const figure = sheet.locator('.qt-money')
+    await expect(figure).toContainText('Ready to tip')
+    await expect(figure.locator('[aria-hidden="true"]').first()).toHaveText(
+      '$2.50'
+    )
+    await expect(figure.locator('.qt-money__approx')).toHaveCount(0)
+    await expect(sheet).toContainText(
+      'This account holds money, so it cannot be deleted. Earnings on their way or ready to withdraw also keep an account from being deleted.'
+    )
+    await expect(sheet).not.toContainText(rule)
+    await expect(
+      sheet.getByRole('link', { name: 'See your balance' })
+    ).toHaveAttribute('href', '/pocket')
+    expect((await backend(page)).calls).toEqual([])
+  })
+
+  test('a converted balance reads about', async ({ page }) => {
+    const sheet = await deleteSheet(page, 'balance=1840&converted=1')
+    const figure = sheet.locator('.qt-money')
+    await expect(figure.locator('.qt-money__approx')).toHaveText('≈')
+    await expect(figure.locator('.qt-visually-hidden')).toHaveText(
+      'about $18.40'
+    )
+  })
+
+  test('nothing held, or no figure known: the rule, with no figure', async ({
+    page,
+  }) => {
+    for (const query of ['balance=0', 'none=1']) {
+      const sheet = await deleteSheet(page, query)
+      await expect(sheet.locator('.qt-money')).toHaveCount(0)
+      await expect(sheet).toContainText(rule)
+      await expect(sheet).not.toContainText('This account holds money')
+    }
+  })
+})
+
 test('feedback is sent once, in the sheet, with the server’s rules', async ({
   page,
 }) => {

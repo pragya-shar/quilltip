@@ -2,9 +2,11 @@
 
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
+import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { LEGAL_CONTACT_EMAIL } from '@/lib/copy/legal-shared'
+import { useBalanceReading } from '@/shell/balance'
 import { POCKET } from '@/shell/navigation'
 import { sheetStack } from '@/shell/sheetStack'
 import { FEEDBACK_SHEET } from '../sheetIds'
@@ -16,8 +18,22 @@ import { FEEDBACK_SHEET } from '../sheetIds'
  * account" opens the feedback form as a deletion request from this
  * account. When the backend can delete safely, a typed confirmation and a
  * real delete arrive here, never on a link.
+ *
+ * The balance comes from the shell's one reading (`useBalanceReading`),
+ * which shows figures only while the payments store is bound to the
+ * session the token names. When it shows money held, the sheet says so
+ * with the figure; otherwise it states the rule. Earnings are not in that
+ * reading, so the rule about them is always stated.
  */
 export default function DeleteAccountSheet({ close }: SheetBodyProps) {
+  const reading = useBalanceReading()
+  const held =
+    reading.auth === 'signed-in' &&
+    reading.status === 'ready' &&
+    reading.available !== null &&
+    reading.available.cents > 0
+      ? reading.available
+      : null
   const ask = () => {
     close()
     sheetStack.open(FEEDBACK_SHEET, { request: 'delete' })
@@ -29,11 +45,27 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
         request is stored with this account for the Quilltip team.
       </p>
 
-      <p className="qt-you__plain">
-        An account that holds money cannot be deleted: a balance, or earnings on
-        their way or ready to withdraw.{' '}
-        <TextLink href={POCKET.href}>See your balance</TextLink>
-      </p>
+      {held ? (
+        <div className="qt-you__held">
+          <MoneyFigure
+            value={held}
+            status="ready"
+            size="s"
+            label="Ready to tip"
+          />
+          <p className="qt-you__plain">
+            This account holds money, so it cannot be deleted. Earnings on their
+            way or ready to withdraw also keep an account from being deleted.{' '}
+            <TextLink href={POCKET.href}>See your balance</TextLink>
+          </p>
+        </div>
+      ) : (
+        <p className="qt-you__plain">
+          An account that holds money cannot be deleted: a balance, or earnings
+          on their way or ready to withdraw.{' '}
+          <TextLink href={POCKET.href}>See your balance</TextLink>
+        </p>
+      )}
 
       <Heading level={3} variant="section">
         What deleting removes
