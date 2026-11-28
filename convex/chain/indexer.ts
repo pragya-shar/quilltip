@@ -390,6 +390,7 @@ export const pollEvents = internalAction({
         INDEXER_MAX_PAGES
       )
       let pageCursor = resumeCursor
+      const pageLimit = limit
       let pages = 0
       let stored = 0
       let duplicates = 0
@@ -397,20 +398,44 @@ export const pollEvents = internalAction({
       while (pages < maxPages && Date.now() - started < INDEXER_RUN_BUDGET_MS) {
         const params: GetEventsParams = {
           filters: [{ type: 'contract', contractIds }],
-          pagination: pageCursor ? { cursor: pageCursor, limit } : { limit },
+          pagination: pageCursor
+            ? { cursor: pageCursor, limit: pageLimit }
+            : { limit: pageLimit },
           ...(pageCursor ? {} : { startLedger: firstLedger }),
         }
         const page = await rpc.getEvents(params)
+        const fetched = [...page.events.map(trimEvent)].sort((a, b) =>
+          a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+        )
+        // A full page can end inside a transaction: Stellar RPC counts the
+        // limit in events. Its trailing events are held back for the next
+        // page, whose cursor is the last event kept. An event's id is a
+        // paging cursor: js-stellar-sdk's `getEvents` reference says to set
+        // `cursor` from an event's `pagingToken` (its id), and the RPC
+        // `getEvents` examples return a full page's cursor equal to its last
+        // event's id (developers.stellar.org, getEvents, Examples). The next
+        // page starts after that event.
+        const full = fetched.length >= pageLimit
+        const lastHash = fetched[fetched.length - 1]?.txHash
+        let cut = fetched.length
+        if (full && lastHash) {
+          while (cut > 0 && fetched[cut - 1]!.txHash === lastHash) cut--
+        }
+        // A page that is all one transaction's part is taken whole: holding
+        // it back would make no progress. At INDEXER_PAGE_LIMIT (1000) that
+        // needs a transaction of more than 1000 events; ours publish well
+        // under 100.
+        if (cut === 0) cut = fetched.length
         pages++
-        const events = page.events.map(trimEvent)
+        const events = fetched.slice(0, cut)
+        const pageEndCursor =
+          cut < fetched.length ? events[events.length - 1]!.id : page.cursor
         // RPC scans at most 10,000 ledgers per request. A short page means the
         // scan window is exhausted, and its cursor marks the window's last
         // ledger. Only a window that reached the latest ledger proves coverage.
         const cursorLedger = page.cursor ? ledgerOfCursor(page.cursor) : null
         const finalPage =
-          events.length < limit &&
-          cursorLedger !== null &&
-          cursorLedger >= page.latestLedger
+          !full && cursorLedger !== null && cursorLedger >= page.latestLedger
         const chunks: RawRpcEvent[][] = chunksByTransaction(events)
         if (chunks.length === 0) chunks.push([])
         for (const [index, chunk] of chunks.entries()) {
@@ -423,7 +448,7 @@ export const pollEvents = internalAction({
               ...(last
                 ? {
                     cursor: {
-                      cursor: page.cursor,
+                      cursor: pageEndCursor,
                       latestLedger: page.latestLedger,
                       oldestLedger: health.oldestLedger,
                       // Every ledger up to the response's latest ledger has
@@ -443,11 +468,11 @@ export const pollEvents = internalAction({
           duplicates += result.duplicates
         }
         if (finalPage) lastLedger = page.latestLedger
-        pageCursor = page.cursor
+        pageCursor = pageEndCursor
         if (
           finalPage ||
-          !page.cursor ||
-          page.cursor === params.pagination?.cursor
+          !pageEndCursor ||
+          pageEndCursor === params.pagination?.cursor
         )
           break
       }

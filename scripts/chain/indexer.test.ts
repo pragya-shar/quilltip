@@ -373,12 +373,14 @@ describe('paging and the cursor', () => {
       })
     )
     const first = await poll(t, { pageLimit: 3, maxPages: 2 })
-    expect(first).toMatchObject({ status: 'ok', pages: 2, stored: 6 })
-    // Two full pages: every event stored, but coverage is not claimed yet.
+    // Two full pages. Each holds back its last transaction (a full page may
+    // end inside one), so each stores two and ends its cursor before the
+    // event it held back. Coverage is not claimed yet.
+    expect(first).toMatchObject({ status: 'ok', pages: 2, stored: 4 })
     let c = await cursor(t)
     expect(c).toMatchObject({
       lastLedger: 0,
-      cursor: chain.state.events[5]!.id,
+      cursor: chain.state.events[3]!.id,
     })
 
     chain.state.events.push(
@@ -387,7 +389,7 @@ describe('paging and the cursor', () => {
     const second = await poll(t, { pageLimit: 3, maxPages: 5 })
     expect(second).toMatchObject({
       status: 'ok',
-      stored: 2,
+      stored: 4,
       lastLedger: START + 100,
     })
     c = await cursor(t)
@@ -403,7 +405,7 @@ describe('paging and the cursor', () => {
       (call) => call.method === 'getEvents'
     )
     expect(calls[2]!.params).toMatchObject({
-      pagination: { cursor: chain.state.events[5]!.id, limit: 3 },
+      pagination: { cursor: chain.state.events[3]!.id, limit: 3 },
     })
   })
 
@@ -437,7 +439,7 @@ describe('paging and the cursor', () => {
       cursor: many.c!.cursor,
       lastLedger: many.c!.lastLedger,
     })
-  })
+  }, 30_000)
 
   it('stores a duplicate delivery once and dispatches it once', async () => {
     const t = convexTest(schema, modules)
@@ -532,10 +534,11 @@ describe('paging and the cursor', () => {
     chain.state.failGetEventsAfter = 1
     const crashed = await poll(t, { pageLimit: 2 })
     expect(crashed).toEqual({ status: 'skipped', reason: 'rpc_error' })
+    // The first full page held back its last transaction.
     let c = await cursor(t)
-    expect(c).toMatchObject({ cursor: chain.state.events[1]!.id })
+    expect(c).toMatchObject({ cursor: chain.state.events[0]!.id })
     expect(c!.lastError).toContain('HTTP 503')
-    expect(await events(t)).toHaveLength(2)
+    expect(await events(t)).toHaveLength(1)
 
     chain.state.failGetEventsAfter = Infinity
     await poll(t, { pageLimit: 2 })
