@@ -760,3 +760,23 @@ describe('a grant sent and not yet confirmed', () => {
     expect(firstTip.get().phase).toBe('ready')
   })
 })
+
+describe('the live availability', () => {
+  it('turns the start sheet to the other ways in, and back, before any press', async () => {
+    let tell: (available: boolean) => void = () => {}
+    const s = await opened(
+      setup({
+        watchAvailable: (onChange) => {
+          tell = onChange
+          return () => {}
+        },
+      })
+    )
+    s.flow.watch()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    tell(false)
+    expect(s.flow.get()).toEqual({ name: 'no-gift' })
+    tell(true)
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+  })
+})

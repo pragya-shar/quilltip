@@ -342,6 +342,25 @@ export function createFlow(deps: Deps) {
     /** What the sheet shows: the run under way, else what was prepared. */
     offer: (): Pick<Prepared, 'mode' | 'gift'> | null => run ?? prepared,
 
+    /**
+     * Follows the live answer "a first tip with a passkey is available".
+     * Only a sheet waiting for its first press changes: the start sheet
+     * becomes the other ways in, and back. Returns the way to stop.
+     */
+    watch(): () => void {
+      if (!services.watchAvailable) return () => {}
+      return services.watchAvailable((available) => {
+        if (!prepared || passkey) return
+        if (available && prepared.mode === 'none') {
+          prepared = { ...prepared, mode: 'grant' }
+          if (view.name === 'no-gift') showStart(null)
+        } else if (!available && prepared.mode !== 'none') {
+          prepared = { ...prepared, mode: 'none' }
+          if (view.name === 'start') showStart(null)
+        }
+      })
+    },
+
     /** The sheet opened with this intent. */
     open(next: TipIntent) {
       // A first tip that finished (handed to the bar, nothing left to

@@ -85,6 +85,9 @@ export interface NewcomerServices extends PhoneServices {
   support(): PasskeySupport
   /** When the sheet opens. */
   prepare(): Promise<Prepared>
+  /** Whether a first tip with a passkey is available, as it changes (a
+   * live query). Optional: without it, the answer from `prepare` holds. */
+  watchAvailable?(onChange: (available: boolean) => void): () => void
   /** Called inside the tap, at once: the system prompt is its first await. */
   createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
   /** Signs the new account in (the payments store binds to its session)

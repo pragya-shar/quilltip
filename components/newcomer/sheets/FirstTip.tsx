@@ -66,6 +66,8 @@ export default function FirstTipBody({
   // Closed by the reader (Close, Escape, the scrim, a drag): the flow
   // learns it; closed by the flow itself, this does nothing.
   useEffect(() => () => flow.dismiss(), [flow])
+  // The live answer may change while the sheet is open.
+  useEffect(() => flow.watch(), [flow])
   // Signed in from another tab while this sheet waits (that tab made the
   // account): nothing is left to do here. The sheet closes, and the line
   // stays chosen for this tab's own next press.
