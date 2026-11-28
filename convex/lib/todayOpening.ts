@@ -220,7 +220,8 @@ export function openingOf(content: unknown): {
    * paragraph not shown, or the paragraph the opening cut. */
   nextParagraph: number
   /** In that paragraph, the index of the first sentence not fully shown
-   * (`sentencesOf`): 0 unless the opening cut the paragraph. */
+   * (`sentencesOf`): 0 unless the opening cut the paragraph. Not part of
+   * Read more (see `readAnchor`). */
   nextSentence: number
   /** The first words not shown, from where reading continues (PEEK_WORDS
    * at most): drawn faded under the opening, so the fade never covers text
@@ -313,12 +314,14 @@ export function fallbackOpeningOf(
 }
 
 /**
- * Where "Read more" continues: `s-{p}-{k}`, sentence `k` of body paragraph
- * `p`. The article view gives every body paragraph `id="s-{p}-0"` in its
- * server HTML, counting paragraphs exactly as `bodyParagraphs` does, and
- * counts a paragraph's sentences by the same rule (`sentencesOf`). The
- * anchor is positional, so it is built from the content at the time of the
- * read.
+ * Where "Read more" continues: `s-{p}-0`, the start of body paragraph `p`.
+ * The article view gives every body paragraph `id="s-{p}-0"` in its server
+ * HTML, counting paragraphs exactly as `bodyParagraphs` does, so the link
+ * lands there with no script and nothing moves once scripts run. A later
+ * sentence (`s-{p}-{k}`, counted by `sentencesOf`) has no id in that HTML,
+ * so Read more never names one, even when the opening cut paragraph `p`.
+ * The anchor is positional, so it is built from the content at the time of
+ * the read.
  */
 export function readAnchor(paragraph: number, sentence = 0): string {
   return `s-${paragraph}-${sentence}`

@@ -704,7 +704,7 @@ describe('Read more', () => {
     expect(readAnchor(2, 3)).toBe('s-2-3')
   })
 
-  test('a cut paragraph continues at its first sentence not fully shown', async () => {
+  test('a cut paragraph continues at the start of that paragraph', async () => {
     const t = convexTest(schema, modules)
     await t.run(async (ctx) => {
       const authorId = await writer(ctx, 'cut')
@@ -713,9 +713,10 @@ describe('Read more', () => {
       })
     })
     const result = await t.query(api.today.opening, { at: NOW })
-    // "Part 1: " and nine sentences of nine words: 83 words, nine sentences
-    // shown whole; reading goes on at sentence 9 of paragraph 0.
-    expect(result.opening!.readMoreHref).toBe('/cut/cut#s-0-9')
+    // "Part 1: " and nine sentences of nine words: 83 words shown, reading
+    // goes on at sentence 9 of paragraph 0. The link names the paragraph:
+    // only paragraphs have an id in the article's server HTML.
+    expect(result.opening!.readMoreHref).toBe('/cut/cut#s-0-0')
   })
 })
 
@@ -723,7 +724,7 @@ describe('Read more', () => {
 const sentencesIn = (node: unknown) =>
   sentencesOf(canonicalText(node)).map((s) => s.text.replace(/\s+/g, ' '))
 
-describe('the sentence Read more continues at', () => {
+describe('the first sentence not fully shown', () => {
   test('is 0 when the opening shows whole paragraphs', () => {
     const opening = openingOf(body(12, 3))!
     expect(opening.nextParagraph).toBe(3)
