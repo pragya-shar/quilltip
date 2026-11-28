@@ -177,6 +177,9 @@
       animation: none;
     }
   }
+  .qt-write-desk__more {
+    justify-self: start;
+  }
   .qt-write-desk__published {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

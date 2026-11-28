@@ -5,7 +5,7 @@
 // on the same run). The run and the signed-in user come from cookies the
 // spec sets (`qt_run`, `qt_user`); the fixture's sign-in sheet sets
 // `qt_user` and tells the page.
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ConvexError } from 'convex/values'
 import { getFunctionName, type FunctionReference } from 'convex/server'
 
@@ -144,6 +144,47 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   if (!entry || !entry.loaded) return undefined
   if (entry.error) throw entry.error
   return entry.value
+}
+
+type Page<Row> = { page: Row[]; isDone: boolean; continueCursor: string }
+
+/**
+ * As the real hook, for the desk's paged reads: `results`, `status` and
+ * `loadMore`. It asks for every row loaded so far in one read (a cursor of
+ * null and a growing `numItems`), which the fixture's account answers in
+ * order; the rows loaded stay shown while more load.
+ */
+export function usePaginatedQuery<Row>(
+  ref: FunctionReference<'query'>,
+  args: Record<string, unknown> | 'skip',
+  options: { initialNumItems: number }
+) {
+  const [numItems, setNumItems] = useState(options.initialNumItems)
+  const value = useQuery(
+    ref,
+    args === 'skip'
+      ? 'skip'
+      : { ...args, paginationOpts: { numItems, cursor: null } }
+  ) as Page<Row> | undefined
+  const last = useRef<Page<Row> | undefined>(undefined)
+  if (value) last.current = value
+  const shown = value ?? (args === 'skip' ? undefined : last.current)
+  const status =
+    args === 'skip' || !shown
+      ? 'LoadingFirstPage'
+      : !value
+        ? 'LoadingMore'
+        : value.isDone
+          ? 'Exhausted'
+          : 'CanLoadMore'
+  return {
+    results: shown?.page ?? [],
+    status,
+    isLoading: status === 'LoadingFirstPage' || status === 'LoadingMore',
+    loadMore: (more: number) => {
+      if (status === 'CanLoadMore') setNumItems((n) => n + more)
+    },
+  } as const
 }
 
 export function useMutation(ref: FunctionReference<'mutation'>) {

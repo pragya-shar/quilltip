@@ -2,12 +2,13 @@
 
 /**
  * The desk's data and actions: the account's drafts and published articles
- * (`write.desk`, bounded, no article bodies), this device's drafts (read
+ * (paged summary rows, `deskQueries.ts`; Show more loads the next page, so
+ * nothing the writer has is out of reach), this device's drafts (read
  * after first paint), adding signed-out drafts to the account on the
  * writer's tap, and delete with a short Undo (`lib/drafts/deleteQueue`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useConvex, useQuery } from 'convex/react'
+import { useConvex, usePaginatedQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
@@ -15,6 +16,8 @@ import { DeleteQueue, type DeletePhase } from '@/lib/drafts/deleteQueue'
 import type { DeskDevice } from './deskDevice'
 import type { DraftRecord } from '@/lib/drafts/record'
 import { deskDrafts, type DeskDraft } from '@/lib/drafts/desk'
+import type { DeskTips } from '@/lib/drafts/deskTips'
+import { DESK_PAGE, deskDraftsQuery, deskPublishedQuery } from './deskQueries'
 
 /** How long a deleted draft can be brought back before it goes. */
 export const UNDO_MS = 5_000
@@ -24,6 +27,7 @@ export type PublishedRow = {
   title: string
   href: string | null
   at: number
+  tips: DeskTips
 }
 
 export type DeletingDraft = { draft: DeskDraft; phase: DeletePhase }
@@ -42,7 +46,25 @@ async function deviceList(device: DeskDevice): Promise<DraftRecord[]> {
 export function useDrafts(auth: Auth, device: DeskDevice | null) {
   const convex = useConvex()
   const signedIn = !auth.loading && auth.userId !== null
-  const desk = useQuery(api.write.desk, signedIn ? {} : 'skip')
+  const draftPages = usePaginatedQuery(
+    deskDraftsQuery,
+    signedIn ? {} : 'skip',
+    { initialNumItems: DESK_PAGE }
+  )
+  const publishedPages = usePaginatedQuery(
+    deskPublishedQuery,
+    signedIn ? {} : 'skip',
+    { initialNumItems: DESK_PAGE }
+  )
+  // The account's rows loaded so far; undefined until the first page.
+  const accountDrafts =
+    signedIn && draftPages.status !== 'LoadingFirstPage'
+      ? draftPages.results
+      : undefined
+  const accountPublished =
+    signedIn && publishedPages.status !== 'LoadingFirstPage'
+      ? publishedPages.results
+      : undefined
   const [records, setRecords] = useState<DraftRecord[] | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [deleteVersion, setDeleteVersion] = useState(0)
@@ -82,14 +104,15 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
   }, [auth.loading, auth.userId, convex, device])
 
   // The earlier editor's backup shows once the account lists its article
-  // as this writer's (a draft or a published article); until then nobody
-  // sees it.
+  // as this writer's (a draft or a published article, in the rows loaded so
+  // far); until then nobody sees it.
   useEffect(() => {
     const userId = auth.userId
-    if (!signedIn || !desk || !records || !userId || !device) return
+    if (!signedIn || !accountDrafts || !accountPublished) return
+    if (!records || !userId || !device) return
     const ids = new Set([
-      ...desk.drafts.map((d) => d._id as string),
-      ...desk.published.map((a) => a._id as string),
+      ...accountDrafts.map((d) => d._id as string),
+      ...accountPublished.map((a) => a._id as string),
     ])
     if (
       !records.some(
@@ -108,7 +131,15 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
     return () => {
       cancelled = true
     }
-  }, [signedIn, desk, records, auth.userId, reload, device])
+  }, [
+    signedIn,
+    accountDrafts,
+    accountPublished,
+    records,
+    auth.userId,
+    reload,
+    device,
+  ])
 
   /** Deletes for good: the account first; the words leave this device
    * only once the account has deleted. */
@@ -164,17 +195,17 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
 
   const drafts = useMemo(() => {
     const rows = deskDrafts(
-      signedIn ? desk?.drafts : [],
+      signedIn ? accountDrafts : [],
       records ?? [],
       auth.userId
     )
     const going = new Set(deleting.map((d) => d.draft.key))
     return rows.filter((row) => !going.has(row.key))
-  }, [desk, records, auth.userId, signedIn, deleting])
+  }, [accountDrafts, records, auth.userId, signedIn, deleting])
 
   const published: PublishedRow[] = useMemo(
     () =>
-      (desk?.published ?? []).map((a) => ({
+      (accountPublished ?? []).map((a) => ({
         id: a._id,
         title: a.title,
         href:
@@ -182,8 +213,9 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
             ? buildArticlePublicPath(a.authorUsername, a.slug)
             : null,
         at: a.publishedAt ?? 0,
+        tips: a.tips,
       })),
-    [desk]
+    [accountPublished]
   )
 
   /** Drafts written signed out on this browser, while signed in. */
@@ -221,12 +253,28 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
   const undo = useCallback((key: string) => queue.undo(key), [queue])
 
   const loading =
-    auth.loading || records === null || (signedIn && desk === undefined)
+    auth.loading ||
+    records === null ||
+    (signedIn && (!accountDrafts || !accountPublished))
+
+  /** Show more: the next page of each list, while there is one. */
+  const more = (pages: {
+    status: string
+    loadMore: (numItems: number) => void
+  }) =>
+    pages.status === 'CanLoadMore' || pages.status === 'LoadingMore'
+      ? {
+          loading: pages.status === 'LoadingMore',
+          load: () => pages.loadMore(DESK_PAGE),
+        }
+      : null
 
   return {
     loading,
     drafts,
     published,
+    moreDrafts: more(draftPages),
+    morePublished: more(publishedPages),
     ownerless,
     deleting,
     failedDelete: failed,

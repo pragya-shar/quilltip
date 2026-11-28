@@ -163,19 +163,26 @@ const wordsOf = (content) => textOf(content).split(/\s+/).filter(Boolean).length
 /** The account's clock for one article: always after its last save. */
 const nextUpdatedAt = (s, previous) => Math.max(now(s), previous + 1)
 
+const mine = (s, user) =>
+  user ? [...s.articles.values()].filter((a) => a.authorId === user) : []
+function pageOf(rows, { numItems, cursor }) {
+  const from = cursor ? Number(cursor) : 0
+  const to = from + Math.max(1, Math.floor(numItems))
+  return {
+    page: rows.slice(from, to),
+    isDone: to >= rows.length,
+    continueCursor: String(Math.min(to, rows.length)),
+  }
+}
+
 const queries = {
-  // Seven rows per list, as convex/write.ts bounds them (DESK_MAX_LIMIT).
-  'write:desk': (s, user, { limit = 7 }) => {
-    if (!user) return { drafts: [], published: [] }
-    const n = Math.min(7, Math.max(1, Math.floor(limit)))
-    const mine = [...s.articles.values()]
-      .filter((a) => a.authorId === user)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-    const u = s.users.get(user)
-    return {
-      drafts: mine
+  // The desk's paged reads (write.deskDrafts, write.deskPublished): a page
+  // of summary rows in order; `cursor` is the offset of the next row.
+  'write:deskDrafts': (s, user, { paginationOpts }) =>
+    pageOf(
+      mine(s, user)
         .filter((a) => !a.published)
-        .slice(0, n)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
         .map((a) => ({
           _id: a._id,
           title: a.title,
@@ -183,17 +190,33 @@ const queries = {
           words: wordsOf(a.content),
           updatedAt: a.updatedAt,
         })),
-      published: mine
+      paginationOpts
+    ),
+  'write:deskPublished': (s, user, { paginationOpts }) => {
+    const u = s.users.get(user)
+    return pageOf(
+      mine(s, user)
         .filter((a) => a.published)
-        .slice(0, n)
-        .map((a) => ({
-          _id: a._id,
-          title: a.title,
-          slug: a.slug,
-          authorUsername: u?.username ?? a.authorUsername,
-          publishedAt: a.publishedAt ?? null,
-        })),
-    }
+        .sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
+        .map((a) => {
+          const state = queries['publishing:registrationState'](s, user, {
+            articleId: a._id,
+          })
+          const tips =
+            state.state === 'registered'
+              ? { state: state.state, payoutOutdated: state.payoutOutdated }
+              : { state: state.state }
+          return {
+            _id: a._id,
+            title: a.title,
+            slug: a.slug,
+            authorUsername: u?.username ?? a.authorUsername,
+            publishedAt: a.publishedAt ?? null,
+            tips,
+          }
+        }),
+      paginationOpts
+    )
   },
   'users:getCurrentUser': (s, user) => {
     if (!user) return null

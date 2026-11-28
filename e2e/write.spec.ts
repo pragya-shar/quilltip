@@ -723,6 +723,77 @@ test.describe('the desk', () => {
     await expect(rows.first()).toContainText('Only here')
     await expect(rows.first()).toContainText('On this device')
   })
+
+  test('every draft and every published article is in reach: Show more loads the next page', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const now = Date.now()
+    const seed = (article: object) =>
+      fetch(`${BASE}/__seed?run=${encodeURIComponent(run)}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          authorId: 'u1',
+          authorUsername: 'kim',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Words.' }],
+              },
+            ],
+          },
+          ...article,
+        }),
+      })
+    for (let i = 1; i <= 25; i++)
+      await seed({ title: `Draft ${i}`, updatedAt: now - i * 60_000 })
+    const tipReads: string[] = []
+    page.on('request', (request) => {
+      if (request.postData()?.includes('publishing:registrationState'))
+        tipReads.push(request.url())
+    })
+    for (let i = 1; i <= 23; i++)
+      await seed({
+        title: `Article ${i}`,
+        slug: `article-${i}`,
+        published: true,
+        publishedAt: now - i * 86_400_000,
+        updatedAt: now - 30 * 86_400_000 + i,
+      })
+    await page.goto('/write')
+    const drafts = page
+      .getByRole('list', { name: 'Other drafts' })
+      .getByRole('link')
+    const published = page
+      .getByRole('region', { name: 'Published' })
+      .getByRole('link')
+    // The first page: the newest draft large, then 19 more; 20 articles,
+    // the most recently published first.
+    await expect(page.locator('.qt-write-desk__current')).toContainText(
+      'Draft 1'
+    )
+    await expect(drafts).toHaveCount(19)
+    await expect(published).toHaveCount(20)
+    await expect(published.first()).toContainText('Article 1')
+    await expect(published.first()).toContainText('Tips not on yet')
+    await page.getByRole('button', { name: 'Show more drafts' }).click()
+    await expect(drafts).toHaveCount(24)
+    await expect(drafts.last()).toContainText('Draft 25')
+    await expect(
+      page.getByRole('button', { name: 'Show more drafts' })
+    ).toHaveCount(0)
+    await page.getByRole('button', { name: 'Show more articles' }).click()
+    await expect(published).toHaveCount(23)
+    await expect(published.last()).toContainText('Article 23')
+    await expect(
+      page.getByRole('button', { name: 'Show more articles' })
+    ).toHaveCount(0)
+    // Each row's tips come with the row: no read per article.
+    expect(tipReads).toEqual([])
+  })
 })
 
 test.describe('the editor', () => {

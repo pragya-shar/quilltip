@@ -23,4 +23,19 @@ describe('a published row’s tips on the desk', () => {
       deskTipsWords({ state: 'registered', published, payoutOutdated: true })
     ).toBe('Tips paused')
   })
+
+  it('reads the same from the desk row’s own tips', () => {
+    expect(deskTipsWords({ state: 'unavailable' })).toBeNull()
+    expect(deskTipsWords({ state: 'not_registered' })).toBe('Tips not on yet')
+    expect(deskTipsWords({ state: 'pending' })).toBe('Turning tips on')
+    expect(deskTipsWords({ state: 'held_for_review' })).toBe(
+      'Tips being checked'
+    )
+    expect(deskTipsWords({ state: 'registered', payoutOutdated: false })).toBe(
+      'Tips on'
+    )
+    expect(deskTipsWords({ state: 'registered', payoutOutdated: true })).toBe(
+      'Tips paused'
+    )
+  })
 })

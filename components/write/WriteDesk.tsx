@@ -18,6 +18,7 @@ import { DeskDeleted } from './DeskDeleted'
 import { DeskDraftRow } from './DeskDraftRow'
 import { DeskOnDevice } from './DeskOnDevice'
 import { DeskPublished } from './DeskPublished'
+import { DeskShowMore } from './DeskShowMore'
 
 const NEW_ARTICLE = '/write/new'
 
@@ -123,8 +124,17 @@ export function WriteDesk({
               ))}
             </ul>
           ) : null}
+          {desk.moreDrafts ? (
+            <DeskShowMore more={desk.moreDrafts}>Show more drafts</DeskShowMore>
+          ) : null}
           {desk.published.length ? (
-            <DeskPublished rows={desk.published} />
+            <DeskPublished rows={desk.published}>
+              {desk.morePublished ? (
+                <DeskShowMore more={desk.morePublished}>
+                  Show more articles
+                </DeskShowMore>
+              ) : null}
+            </DeskPublished>
           ) : null}
         </>
       )}
