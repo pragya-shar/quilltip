@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
@@ -16,6 +17,14 @@ import { DeskOnDevice } from './DeskOnDevice'
 import { DeskPublished } from './DeskPublished'
 
 const NEW_ARTICLE = '/write/new'
+
+// This device's side of the desk (hooks/write/deskDevice.ts), named in the
+// page by the server so its files download with the page: the desk's
+// content waits on them and on the device read, not on a second round of
+// downloads after hydration. It draws nothing.
+const DeskDeviceCode = dynamic(() => import('@/hooks/write/deskDevice'), {
+  loading: () => null,
+})
 
 /**
  * The Write place: the draft last edited, large, to continue; the other
@@ -40,6 +49,7 @@ export function WriteDesk({
 
   return (
     <div className="qt-page qt-write-desk">
+      <DeskDeviceCode />
       <div className="qt-write-desk__head">
         <Heading level={1} variant="title">
           Write

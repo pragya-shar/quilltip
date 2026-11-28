@@ -47,6 +47,9 @@ const result = await Bun.build({
         build.onResolve({ filter: /^next\/navigation$/ }, () => ({
           path: path.join(here, 'navigation.ts'),
         }))
+        build.onResolve({ filter: /^next\/dynamic$/ }, () => ({
+          path: path.join(here, 'next-dynamic.tsx'),
+        }))
         build.onResolve({ filter: /^next\/link$/ }, () => ({
           path: path.join(system, 'link.tsx'),
         }))

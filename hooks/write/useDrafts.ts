@@ -30,12 +30,8 @@ export type DeletingDraft = { draft: DeskDraft; phase: DeletePhase }
 type Auth = { loading: boolean; userId: string | null }
 
 async function deviceList(): Promise<DraftRecord[]> {
-  const [{ writeStore }, { deviceRecords }, { safeLocalStorage }] =
-    await Promise.all([
-      import('@/lib/drafts/openStore'),
-      import('@/lib/drafts/maintenance'),
-      import('@/lib/drafts/deviceStore'),
-    ])
+  const { writeStore, deviceRecords, safeLocalStorage } =
+    await import('./deskDevice')
   return deviceRecords(await writeStore(), safeLocalStorage())
 }
 
@@ -57,25 +53,15 @@ export function useDrafts(auth: Auth) {
     if (auth.loading) return
     let cancelled = false
     void (async () => {
-      const [
-        { writeStore },
-        maintenance,
-        { sendWaitingDrafts },
-        storage,
-        { makeAccountPort, makeRowReader },
-      ] = await Promise.all([
-        import('@/lib/drafts/openStore'),
-        import('@/lib/drafts/maintenance'),
-        import('@/lib/drafts/session'),
-        import('@/lib/drafts/deviceStore'),
-        import('./accountPort'),
-      ])
+      const device = await import('./deskDevice')
+      const { writeStore, sendWaitingDrafts, makeAccountPort, makeRowReader } =
+        device
       const store = await writeStore()
       if (cancelled) return
-      const local = storage.safeLocalStorage()
-      setRecords(await maintenance.deviceRecords(store, local))
+      const local = device.safeLocalStorage()
+      setRecords(await device.deviceRecords(store, local))
       if (!auth.userId) return
-      const open = await maintenance.openDraftIds()
+      const open = await device.openDraftIds()
       await sendWaitingDrafts({
         store,
         userId: auth.userId,
@@ -84,8 +70,8 @@ export function useDrafts(auth: Auth) {
         open,
         storage: local,
       })
-      await maintenance.pruneRecords(store, auth.userId, open)
-      if (!cancelled) setRecords(await maintenance.deviceRecords(store, local))
+      await device.pruneRecords(store, auth.userId, open)
+      if (!cancelled) setRecords(await device.deviceRecords(store, local))
     })()
     return () => {
       cancelled = true
@@ -110,10 +96,7 @@ export function useDrafts(auth: Auth) {
       return
     let cancelled = false
     void (async () => {
-      const [{ writeStore }, { claimBackups }] = await Promise.all([
-        import('@/lib/drafts/openStore'),
-        import('@/lib/drafts/maintenance'),
-      ])
+      const { writeStore, claimBackups } = await import('./deskDevice')
       await claimBackups(await writeStore(), userId, ids)
       // Read again even if another read already claimed them: this list
       // still shows them waiting.
@@ -128,11 +111,8 @@ export function useDrafts(auth: Auth) {
    * only once the account has deleted. */
   const finishDelete = useCallback(
     async (draft: DeskDraft) => {
-      const [{ writeStore }, { clearEmergency, safeLocalStorage }] =
-        await Promise.all([
-          import('@/lib/drafts/openStore'),
-          import('@/lib/drafts/deviceStore'),
-        ])
+      const { writeStore, clearEmergency, safeLocalStorage } =
+        await import('./deskDevice')
       const store = await writeStore()
       try {
         if (draft.serverId)
@@ -211,17 +191,8 @@ export function useDrafts(auth: Auth) {
 
   const addToAccount = useCallback(async () => {
     if (!auth.userId) return
-    const [
-      { writeStore },
-      { DraftSession },
-      { safeLocalStorage },
-      { makeAccountPort },
-    ] = await Promise.all([
-      import('@/lib/drafts/openStore'),
-      import('@/lib/drafts/session'),
-      import('@/lib/drafts/deviceStore'),
-      import('./accountPort'),
-    ])
+    const { writeStore, DraftSession, safeLocalStorage, makeAccountPort } =
+      await import('./deskDevice')
     const store = await writeStore()
     const port = makeAccountPort(convex, auth.userId)
     for (const draft of ownerless) {
