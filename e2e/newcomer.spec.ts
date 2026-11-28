@@ -466,23 +466,47 @@ test.describe('when it stops', () => {
     await expect(line(page)).toHaveAttribute('data-state', /chosen/)
   })
 
-  test('no practice money today: says so before the press', async ({
+  test('no first tip with a passkey now: says so, asks for no passkey, the other ways remain', async ({
     page,
     context,
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?mode=none&unavailable=run-out')
+    await open(page, '?mode=none')
     await pressTip(page)
     await expect(sheet(page)).toContainText(
-      "Today's practice money has run out."
+      'Practice money is not available right now. You can create an account with email, and add money from a Stellar wallet.'
     )
     await expect(
-      sheet(page).getByRole('button', { name: 'Create a passkey' })
-    ).toBeVisible()
+      sheet(page).getByRole('button', { name: /Create a passkey/ })
+    ).toHaveCount(0)
     await expect(
       sheet(page).getByRole('button', { name: 'Use a Stellar wallet instead' })
     ).toBeVisible()
+    await sheet(page)
+      .getByRole('button', { name: 'Create an account with email' })
+      .tap()
+    await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
+      'data-mode',
+      'create'
+    )
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('a grant sent and not yet confirmed: still sending, then Sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?gift=pending-once&openMs=300&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(tipButton(page)).toContainText(
+      'Still sending. You can keep reading.'
+    )
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
   })
 })
 
@@ -504,9 +528,9 @@ test.describe('above what a first tip can be', () => {
     })
     await expect(primary).toHaveAttribute('aria-disabled', 'true')
     await expect(sheet(page)).toContainText('A first tip can be up to $5.')
-    // A press on it does nothing (Playwright itself refuses to tap a
-    // control marked unavailable, so it is forced here).
-    await primary.tap({ force: true })
+    // A press on it does nothing (Playwright refuses to tap a control
+    // marked unavailable, so the click is sent to it directly).
+    await primary.dispatchEvent('click')
     expect(await prompts(page)).toEqual([])
     await sheet(page).getByRole('button', { name: 'Change the amount' }).tap()
     await expect(sheet(page)).toBeHidden()
@@ -695,7 +719,8 @@ async function layoutHolds(page: Page, scope: Locator) {
   for (const control of await scope.getByRole('button').all()) {
     const box = await control.boundingBox()
     if (!box) continue
-    expect(box.height, await control.innerText()).toBeGreaterThanOrEqual(44)
+    // 44 px, allowing for sub-pixel layout (43.99997 is 44).
+    expect(box.height, await control.innerText()).toBeGreaterThanOrEqual(43.5)
     expect(box.x + box.width).toBeLessThanOrEqual(width + 1)
   }
 }

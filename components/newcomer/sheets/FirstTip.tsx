@@ -370,13 +370,38 @@ export default function FirstTipBody({
     }
 
     case 'no-gift':
+      // No first tip with a passkey now: no passkey is asked for; the
+      // other ways in remain.
+      return (
+        <div className="qt-newcomer" data-view="no-gift">
+          {to}
+          {line}
+          <p className="qt-newcomer__notice">
+            <strong>{words.noGiftLead}</strong>
+            {words.noGiftRest}
+          </p>
+          <div className="qt-newcomer__actions">
+            <Button
+              variant="primary"
+              size="l"
+              block
+              onClick={() => toSignIn('create')}
+            >
+              {words.createWithEmail}
+            </Button>
+            {haveAccount}
+          </div>
+          {fine}
+          {wallet}
+        </div>
+      )
+
     case 'preparing':
     case 'start':
     case 'prompting':
     case 'away':
     default: {
       const twoStep = offer?.mode === 'two-step'
-      const noGift = view.name === 'no-gift' ? view.why : null
       const note = view.name === 'start' ? view.note : null
       const offlineFirst = note === 'offline' && !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
@@ -390,28 +415,21 @@ export default function FirstTipBody({
         <div className="qt-newcomer" data-view={view.name}>
           {to}
           {line}
-          {noGift ? (
-            <p className="qt-newcomer__notice">
-              {noGift === 'paused' ? words.noGiftPaused : words.noGiftRunOut}
-              {words.noGiftRest}
-            </p>
-          ) : (
-            <p className="qt-newcomer__notice">
-              {twoStep ? (
-                <>
-                  {words.noticeTwoStep(gift ?? '')[0]}
-                  <strong>{words.noticeTwoStep(gift ?? '')[1]}</strong>
-                  {words.noticeTwoStep(gift ?? '')[2]}
-                </>
-              ) : (
-                <>
-                  {words.notice(gift ?? '', tip)[0]}
-                  <strong>{words.notice(gift ?? '', tip)[1]}</strong>
-                  {words.notice(gift ?? '', tip)[2]}
-                </>
-              )}
-            </p>
-          )}
+          <p className="qt-newcomer__notice">
+            {twoStep ? (
+              <>
+                {words.noticeTwoStep(gift ?? '')[0]}
+                <strong>{words.noticeTwoStep(gift ?? '')[1]}</strong>
+                {words.noticeTwoStep(gift ?? '')[2]}
+              </>
+            ) : (
+              <>
+                {words.notice(gift ?? '', tip)[0]}
+                <strong>{words.notice(gift ?? '', tip)[1]}</strong>
+                {words.notice(gift ?? '', tip)[2]}
+              </>
+            )}
+          </p>
           <div className="qt-newcomer__actions">
             {over ? (
               <p id="qt-newcomer-over" className="qt-newcomer__note">
@@ -458,7 +476,7 @@ export default function FirstTipBody({
                 ? words.tryAgain
                 : view.name === 'prompting'
                   ? words.waitingForPasskey
-                  : noGift || twoStep
+                  : twoStep
                     ? words.createOnly
                     : words.create(tip)}
             </Button>

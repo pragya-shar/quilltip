@@ -16,11 +16,11 @@ import { session } from './session'
 // the system sheet) answers them and a test can count the prompts.
 //
 //   ?mode=       grant (default), two-step, none
-//   ?unavailable= run-out, paused (with mode=none)
 //   ?support=    yes, in-app, no (default: what the browser says)
 //   ?prepare=    offline: the sheet opens with no answer (then answers)
 //   ?account=    fail, fail-once
-//   ?gift=       run-out, had-today, paused, network, network-once
+//   ?gift=       run-out, had-today, paused, network, network-once,
+//                pending-once (sent, confirmed on the second ask)
 //   ?deposit=    fail-once (the two-step submit)
 //   ?phone=      offline-once, fail-once (this phone's approval)
 //   ?openMs= ?giftMs= ?depositMs= ?phoneMs=   waits, in ms
@@ -33,6 +33,7 @@ const ms = (name: string, fallback: number) => {
 const wait = (time: number) => new Promise((r) => setTimeout(r, time))
 
 let accountFailures = params.get('account') === 'fail-once' ? 1 : 0
+let pendingOnce = 1
 let giftFailures = params.get('gift') === 'network-once' ? 1 : 0
 let depositFailures = params.get('deposit') === 'fail-once' ? 1 : 0
 let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
@@ -70,10 +71,6 @@ export const fixtureServices: NewcomerServices = {
       mode,
       gift: { cents: 500, display: '$5.00', short: '$5' },
       perTip: { cents: 500, display: '$5.00', short: '$5' },
-      unavailable:
-        mode === 'none'
-          ? ((params.get('unavailable') as 'run-out' | 'paused') ?? 'run-out')
-          : undefined,
     }
   },
 
@@ -129,13 +126,22 @@ export const fixtureServices: NewcomerServices = {
 
   async grantGift() {
     await wait(ms('giftMs', 1500))
-    const gift = params.get('gift') as GiftRefusal | 'network-once' | null
+    const gift = params.get('gift') as
+      | GiftRefusal
+      | 'network-once'
+      | 'pending-once'
+      | null
     if (giftFailures > 0) {
       giftFailures -= 1
       throw new NewcomerError('network')
     }
     if (gift === 'network') throw new NewcomerError('network')
-    if (gift && gift !== 'network-once') return { ok: false, reason: gift }
+    if (gift === 'pending-once' && pendingOnce > 0) {
+      pendingOnce -= 1
+      return { ok: 'pending' as const }
+    }
+    if (gift && gift !== 'network-once' && gift !== 'pending-once')
+      return { ok: false, reason: gift }
     session.fund(500)
     return { ok: true }
   },

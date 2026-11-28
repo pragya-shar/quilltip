@@ -10,6 +10,7 @@ import {
 import {
   createFlow,
   FLOW_LIMIT_MS,
+  PENDING_RETRY_MS,
   SLOWER_AFTER_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
@@ -157,21 +158,17 @@ describe('the start sheet', () => {
     expect(s.flow.get()).toEqual({ name: 'start', note: null })
   })
 
-  it('no practice money before the press: says so, and still makes an account', async () => {
+  it('no first tip with a passkey now: says so before the press, and asks for no passkey', async () => {
     const prepare = vi.fn(async () => ({
       create: 'c',
       mode: 'none' as const,
       gift,
       perTip,
-      unavailable: 'paused' as const,
     }))
     const s = await opened(setup({ prepare }))
-    expect(s.flow.get()).toEqual({ name: 'no-gift', why: 'paused' })
+    expect(s.flow.get()).toEqual({ name: 'no-gift' })
     s.flow.create()
-    await tick()
-    await tick()
-    expect(s.services.openAccount).toHaveBeenCalled()
-    expect(s.services.grantGift).not.toHaveBeenCalled()
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
     expect(firstTip.get().phase).toBe('idle')
   })
 })
@@ -646,24 +643,6 @@ describe('what the independent read found', () => {
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'device' })
   })
 
-  it('the no-gift account is never started twice by a press while it opens', async () => {
-    const account = later<{ address: string }>()
-    const prepare = vi.fn(async () => ({
-      create: 'c',
-      mode: 'none' as const,
-      gift,
-      perTip,
-    }))
-    const s = await opened(
-      setup({ prepare, openAccount: vi.fn(() => account.promise) })
-    )
-    s.flow.create()
-    await tick()
-    s.flow.open(other)
-    expect(s.flow.get()).toEqual({ name: 'still-opening' })
-    expect(s.services.prepare).toHaveBeenCalledTimes(1)
-  })
-
   it('the balance stays hidden while the bar sends, until it settles', () => {
     firstTipWriter.set({
       phase: 'ready',
@@ -759,5 +738,25 @@ describe('above what a first tip can be', () => {
     s.flow.create()
     expect(s.services.createPasskey).not.toHaveBeenCalled()
     expect(s.flow.intent()?.amount).toEqual(fifty.amount)
+  })
+})
+
+describe('a grant sent and not yet confirmed', () => {
+  it('keeps the bar waiting, asks again, and the tip goes when it lands', async () => {
+    const grantGift = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: 'pending' })
+      .mockResolvedValueOnce({ ok: true })
+    const s = await opened(setup({ grantGift }))
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(firstTip.get()).toMatchObject({
+      phase: 'opening',
+      detail: words.slow,
+    })
+    s.timers.find((t) => t.ms === PENDING_RETRY_MS)!.run()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(grantGift).toHaveBeenCalledTimes(2)
+    expect(firstTip.get().phase).toBe('ready')
   })
 })

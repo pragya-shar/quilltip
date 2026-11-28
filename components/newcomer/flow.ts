@@ -31,8 +31,9 @@ export type View =
   | { name: 'preparing' }
   | { name: 'start'; note: StartNote | null }
   | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
-  /** No practice money now, known before the press. */
-  | { name: 'no-gift'; why: 'run-out' | 'paused' }
+  /** No first tip with a passkey now, known before the press: the other
+   * ways in, and no passkey asked for. */
+  | { name: 'no-gift' }
   /** The system's passkey sheet is up. */
   | { name: 'prompting' }
   /** The two-step path's second screen. */
@@ -76,6 +77,9 @@ export const SLOWER_AFTER_MS = 10_000
  * passkey. Past it the tip is not sent, and the sheet says where the
  * account stands. */
 export const FLOW_LIMIT_MS = 30_000
+
+/** How often a sent, unconfirmed grant is asked again. */
+export const PENDING_RETRY_MS = 3_000
 
 type Listener = () => void
 
@@ -201,7 +205,7 @@ export function createFlow(deps: Deps) {
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
     if (prepared?.mode === 'none') {
-      set({ name: 'no-gift', why: prepared.unavailable ?? 'run-out' })
+      set({ name: 'no-gift' })
       return
     }
     set({ name: 'start', note })
@@ -245,13 +249,25 @@ export function createFlow(deps: Deps) {
       if (id !== runId) return
       const key = await keyOrRefuse(opened.address)
       if (id !== runId) return
-      const gift = await services.grantGift({
+      let gift = await services.grantGift({
         address: opened.address,
         devicePublicKey: key.publicKey,
       })
+      // Sent, not yet confirmed: the bar keeps waiting, and the grant is
+      // asked again until it answers or the overall limit ends the wait.
+      while (gift.ok === 'pending') {
+        if (id !== runId) return
+        if (barWaiting) barOpening(words.slow)
+        await new Promise<void>((resolve) => after(PENDING_RETRY_MS, resolve))
+        if (id !== runId) return
+        gift = await services.grantGift({
+          address: opened.address,
+          devicePublicKey: key.publicKey,
+        })
+      }
       if (id !== runId) return
       lock.release()
-      if (gift.ok) {
+      if (gift.ok === true) {
         firstTipWriter.setResumable(false)
         barReady()
         return
@@ -393,7 +409,7 @@ export function createFlow(deps: Deps) {
      * directly: it calls the system prompt before anything is awaited.
      */
     create() {
-      if (view.name !== 'start' && view.name !== 'no-gift') return
+      if (view.name !== 'start') return
       if (!prepared) {
         // Offline at open: this press asks again; no prompt without it.
         set({ name: 'preparing' })
@@ -439,23 +455,6 @@ export function createFlow(deps: Deps) {
           } else if (mode === 'two-step') {
             set({ name: 'have', ready: false, slow: false, approving: false })
             void runTwoStep(runId)
-          } else {
-            // No practice money: the account alone, then the bar's own
-            // "Add money to tip $1".
-            const id = runId
-            set({ name: 'away' })
-            ui.close()
-            void openTheAccount().then(
-              () => {
-                if (id === runId) lock.release()
-              },
-              () => {
-                if (id !== runId) return
-                lock.release()
-                set({ name: 'account-failed' })
-                ui.open(intent!)
-              }
-            )
           }
         },
         (error) => {
@@ -484,7 +483,6 @@ export function createFlow(deps: Deps) {
                   ? 'offline'
                   : 'failed'
           showStart(note)
-          if (prepared?.mode === 'none' && note) set({ name: 'start', note })
         }
       )
     },

@@ -19,7 +19,9 @@ export type PasskeySupport = 'yes' | 'in-app' | 'no'
 
 /** 'grant': the gift registers this browser's key; one prompt.
  * 'two-step': the reader's passkey approves the gift into the balance;
- * two prompts. 'none': no practice money now (see `unavailable`). */
+ * two prompts (no server path builds it yet: kept so the switch is
+ * configuration). 'none': no first tip with a passkey now; no reason is
+ * given, and the sheet asks for no passkey. */
 export type GiftMode = 'grant' | 'two-step' | 'none'
 
 export type Money = { cents: number; display: string; short?: string }
@@ -33,8 +35,6 @@ export type Prepared = {
   /** The per-tip limit (the money layer's, from the server). A first tip
    * is at most the smaller of this and the gift. */
   perTip: Money
-  /** Why there is none, when `mode` is 'none'. */
-  unavailable?: 'run-out' | 'paused'
 }
 
 /** Opaque to the sheet: what `openAccount` needs. */
@@ -49,7 +49,11 @@ export type DeviceKey = { publicKey: string; extractable: boolean }
 
 export type GiftRefusal = 'run-out' | 'had-today' | 'network' | 'paused'
 
-export type GiftResult = { ok: true } | { ok: false; reason: GiftRefusal }
+export type GiftResult =
+  | { ok: true }
+  /** Sent and not yet confirmed: keep waiting, and ask again. */
+  | { ok: 'pending' }
+  | { ok: false; reason: GiftRefusal }
 
 /** The two-step path's second approval, prepared before its tap. */
 export type PreparedDeposit = { readonly request: unknown }

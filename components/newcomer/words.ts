@@ -60,10 +60,9 @@ export const words = {
   createWithEmail: 'Create an account with email',
 
   // No practice money before the press.
-  noGiftRunOut:
-    "Today's practice money has run out. Practice money comes again tomorrow.",
-  noGiftPaused: 'Practice money is paused right now.',
-  noGiftRest: ' You can make your account now and tip from a Stellar wallet.',
+  noGiftLead: 'Practice money is not available right now.',
+  noGiftRest:
+    ' You can create an account with email, and add money from a Stellar wallet.',
   createAccountOnly: 'Create a passkey',
 
   // On the bar while the account opens (the tip is taken, not sent).
