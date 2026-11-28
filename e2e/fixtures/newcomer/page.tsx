@@ -39,8 +39,8 @@ import { session, useSession } from './session'
 
 // A newcomer's first tip on fixture services, with no backend: what
 // e2e/newcomer.spec.ts drives. The article and its tip bar here stand in
-// for the article view (PR 601) and follow the seam agreed with it
-// (shell/firstTip.ts): a signed-out tip press calls openFirstTip; while
+// for the article view and use the first tip's seam (shell/firstTip.ts,
+// shell/firstTipBar.ts): a signed-out tip press calls openFirstTip; while
 // the account opens, the bar shows "Sending $1" with the wait's words
 // and the line its band; on `ready` the bar sends the tip once through
 // its own controller and the line floods on acceptance.
@@ -272,9 +272,18 @@ function Article() {
     if (
       built &&
       signedIn &&
-      s.giftKey === 'none' &&
+      s.giftKey !== 'ready' &&
       s.balanceCents >= value.cents &&
       tipFromPracticeHere(built)
+    )
+      return
+    // Signed in, and this account's practice money never started: the
+    // same start as a newcomer's, with no passkey.
+    if (
+      built &&
+      signedIn &&
+      !s.giftStarted &&
+      openFirstTip(built, { signedIn: true })
     )
       return
     if (!signedIn) {

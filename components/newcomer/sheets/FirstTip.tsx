@@ -25,6 +25,9 @@ export type FirstTipProps =
       intent?: unknown
       /** Opened for a signed-in press whose practice key was refused. */
       refused?: unknown
+      /** A signed-in passkey reader whose practice money never started:
+       * the same start, with no passkey. */
+      signedIn?: unknown
     }
   | null
   | undefined
@@ -35,6 +38,8 @@ const HERE_REFUSALS = [
   'phones-today',
   'paused',
   'elsewhere',
+  'rate-limited',
+  'price',
 ] as const
 type HereRefusal = (typeof HERE_REFUSALS)[number]
 const hereRefusal = (value: unknown): HereRefusal | null =>
@@ -75,11 +80,12 @@ export default function FirstTipBody({
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
 
   const refusedHere = hereRefusal(props?.refused)
+  const signedIn = props?.signedIn === true
   useEffect(() => {
     if (!pressed) return
     if (refusedHere) flow.refusedHere(pressed, refusedHere)
-    else flow.open(pressed)
-  }, [flow, pressed, refusedHere])
+    else flow.open(pressed, { signedIn })
+  }, [flow, pressed, refusedHere, signedIn])
   // What the sheet shows and what is sent are one thing: a tip under way
   // keeps its own line and amount; otherwise this press.
   const intent = pressed ? flow.shown(pressed) : null
@@ -94,8 +100,10 @@ export default function FirstTipBody({
   const auth = useBalanceReading().auth
   // Only a sheet opened by a signed-out press waits for one; a sheet
   // opened for a signed-in reader's refusal is already that reader's.
+  // (From the props, known at render: the flow learns them in an effect.)
   const waiting =
     !refusedHere &&
+    !signedIn &&
     (view.name === 'start' ||
       view.name === 'other-tab' ||
       view.name === 'preparing' ||
@@ -267,11 +275,18 @@ export default function FirstTipBody({
           <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
             {words.accountFailedTitle}
           </h3>
-          <p className="qt-newcomer__notice">{words.accountFailed}</p>
+          <p className="qt-newcomer__notice">
+            {view.reason === 'paused'
+              ? words.accountsPaused
+              : words.accountFailed}
+          </p>
           <div className="qt-newcomer__actions">
-            <Button variant="primary" size="l" block onClick={flow.retry}>
-              {words.tryAgain}
-            </Button>
+            {view.reason === 'paused' ? null : (
+              // A passkey sign-in may run from this tap: nothing awaited.
+              <Button variant="primary" size="l" block onClick={flow.retry}>
+                {words.tryAgain}
+              </Button>
+            )}
             <Button variant="quiet" size="l" block onClick={close}>
               {words.notNow}
             </Button>
@@ -283,7 +298,12 @@ export default function FirstTipBody({
       // Nothing to add or retry here: the next tip press brings the way on
       // (practice money on another phone: this phone gets its key on that
       // press, with no prompt).
-      if (view.reason === 'device' || view.reason === 'elsewhere')
+      if (
+        view.reason === 'device' ||
+        view.reason === 'elsewhere' ||
+        view.reason === 'rate-limited' ||
+        view.reason === 'price'
+      )
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
@@ -344,8 +364,8 @@ export default function FirstTipBody({
 
     case 'no-gift':
       // No first tip with a passkey now, known before the press: no
-      // passkey is asked for. A wallet is this tip's way; email and an
-      // existing account remain.
+      // passkey is asked for. A wallet is this tip's way, or the reader
+      // keeps reading; an existing account remains.
       return (
         <div className="qt-newcomer" data-view="no-gift">
           {to}
@@ -358,17 +378,12 @@ export default function FirstTipBody({
             <Button variant="primary" size="l" block onClick={toWallet}>
               {words.useWallet}
             </Button>
-            <Button
-              variant="quiet"
-              size="l"
-              block
-              onClick={() => toSignIn('create')}
-            >
-              {words.createWithEmail}
+            <Button variant="quiet" size="l" block onClick={close}>
+              {words.keepReading}
             </Button>
-            {haveAccount}
           </div>
           {fine}
+          {haveAccount}
         </div>
       )
 
@@ -386,21 +401,28 @@ export default function FirstTipBody({
       const limit = flow.firstTipLimit()
       const over = Boolean(limit && intent.amount.cents > limit.cents)
       const overWords = limit ? words.overLimit(short(limit)) : ''
-      // The notice never states a sum that is not true for this tip.
-      const notice = over
-        ? words.noticeOver(gift ?? '')
-        : offer && intent.amount.cents === offer.gift.cents
-          ? words.noticeAll(gift ?? '')
-          : words.notice(gift ?? '', tip)
+      // The notice never states a sum that is not true for this tip, and
+      // none at all until the figure is known.
+      const notice =
+        !offer || !gift
+          ? null
+          : over
+            ? words.noticeOver(gift)
+            : intent.amount.cents === offer.gift.cents
+              ? words.noticeAll(gift)
+              : words.notice(gift, tip)
+      const asGift = flow.signedInStart()
       return (
         <div className="qt-newcomer" data-view={view.name}>
           {to}
           {line}
-          <p className="qt-newcomer__notice">
-            {notice[0]}
-            <strong>{notice[1]}</strong>
-            {notice[2]}
-          </p>
+          {notice ? (
+            <p className="qt-newcomer__notice">
+              {notice[0]}
+              <strong>{notice[1]}</strong>
+              {notice[2]}
+            </p>
+          ) : null}
           <div className="qt-newcomer__actions">
             {over ? (
               <p id="qt-newcomer-over" className="qt-newcomer__note">
@@ -422,7 +444,9 @@ export default function FirstTipBody({
                         ? 'createFailed'
                         : note === 'exists'
                           ? 'exists'
-                          : 'offline'
+                          : note === 'lost'
+                            ? 'lost'
+                            : 'offline'
                   ]
                 : ''}
             </p>
@@ -430,7 +454,7 @@ export default function FirstTipBody({
               variant="primary"
               size="l"
               block
-              icon={FingerprintIcon}
+              icon={asGift ? undefined : FingerprintIcon}
               loading={waiting}
               aria-describedby={
                 note
@@ -447,7 +471,9 @@ export default function FirstTipBody({
                 ? words.tryAgain
                 : view.name === 'prompting'
                   ? words.waitingForPasskey
-                  : words.create(tip)}
+                  : asGift && gift
+                    ? words.getGift(gift, tip)
+                    : words.create(tip)}
             </Button>
 
             {over ? (

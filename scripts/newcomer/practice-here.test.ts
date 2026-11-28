@@ -51,11 +51,14 @@ function fakeClock(hang = false) {
   }
 }
 
+const ACCT = 'acct-1'
+const account = () => ACCT
+
 const answers = (...list: GiftKeyResult[]) => {
   const registerGiftKey = vi.fn(
     async (): Promise<GiftKeyResult> => list.shift() ?? { ok: true }
   )
-  return { registerGiftKey }
+  return { registerGiftKey, account }
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -99,16 +102,16 @@ describe('after a passkey sign-in on a new phone', () => {
   })
 
   it('says nothing on a phone that had the key before, and keeps the mark', async () => {
-    giftMark.set()
+    giftMark.set(ACCT)
     const step = practiceHereAfterSignIn(answers({ ok: true }), fakeClock())
     expect(await step.run()).toBeNull()
-    expect(giftMark.had()).toBe(true)
+    expect(giftMark.had(ACCT)).toBe(true)
   })
 
   it('marks this browser once the key is live', async () => {
-    expect(giftMark.had()).toBe(false)
+    expect(giftMark.had(ACCT)).toBe(false)
     await practiceHereAfterSignIn(answers({ ok: true }), fakeClock()).run()
-    expect(giftMark.had()).toBe(true)
+    expect(giftMark.had(ACCT)).toBe(true)
   })
 
   it('says nothing when the account has no practice money left', async () => {
@@ -123,7 +126,7 @@ describe('after a passkey sign-in on a new phone', () => {
     )
     expect(await refused.run()).toBeNull()
     const thrown = practiceHereAfterSignIn(
-      { registerGiftKey: () => Promise.reject(new Error('offline')) },
+      { account, registerGiftKey: () => Promise.reject(new Error('offline')) },
       fakeClock()
     )
     expect(await thrown.run()).toBeNull()
@@ -139,6 +142,7 @@ describe('after a passkey sign-in on a new phone', () => {
   it('stops at the limit when it stays pending', async () => {
     const clock = fakeClock()
     const services = {
+      account,
       registerGiftKey: vi.fn(async () => ({ ok: 'pending' }) as const),
     }
     const step = practiceHereAfterSignIn(services, clock)
@@ -149,7 +153,7 @@ describe('after a passkey sign-in on a new phone', () => {
   it('stops at the limit when an ask never answers', async () => {
     const clock = fakeClock(true)
     const step = practiceHereAfterSignIn(
-      { registerGiftKey: () => new Promise<GiftKeyResult>(() => {}) },
+      { account, registerGiftKey: () => new Promise<GiftKeyResult>(() => {}) },
       clock
     )
     expect(await step.run()).toBeNull()
@@ -161,6 +165,7 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
   it('shows Sending at once, then hands the bar exactly this tip', async () => {
     let land!: (answer: GiftKeyResult) => void
     installNewcomerServices({
+      account,
       registerGiftKey: () => new Promise<GiftKeyResult>((r) => (land = r)),
     } as unknown as NewcomerServices)
     firstTip.setEnabled(true)
@@ -229,7 +234,7 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
   })
 
   it('a renewal at the press says nothing', async () => {
-    giftMark.set()
+    giftMark.set(ACCT)
     opening('p1')
     await tipFromPracticeHere(intent, answers({ ok: true }), {
       id: 'p1',
@@ -259,9 +264,17 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
 })
 
 describe('the practice key kept live out of sight', () => {
+  /** This browser's key: ends in `ms` from now (negative: ended), or none
+   * held (null). */
   const ends = (ms: number | null) => ({
+    account,
+    forgetGiftKey: async () => {},
     registerGiftKey: vi.fn(async (): Promise<GiftKeyResult> => ({ ok: true })),
-    giftKeyEnds: vi.fn(async () => ms),
+    giftKey: vi.fn(async () =>
+      ms === null
+        ? ({ held: false } as const)
+        : ({ held: true, endsAt: ms } as const)
+    ),
   })
 
   it('leaves a phone that never had the key to the sign-in and the press', async () => {
@@ -270,16 +283,30 @@ describe('the practice key kept live out of sight', () => {
     expect(services.registerGiftKey).not.toHaveBeenCalled()
   })
 
+  it('does nothing for a key this browser does not hold: a new phone is a visible step', async () => {
+    giftMark.set(ACCT)
+    const services = ends(null)
+    expect(await renewQuietly(services, fakeClock())).toBe('not-held')
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
+  it('does nothing for another account than the one whose key this browser held', async () => {
+    giftMark.set('acct-2')
+    const services = ends(-60_000)
+    expect(await renewQuietly(services, fakeClock())).toBe('never-had')
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
   it('asks nothing while the key has more than a day left', async () => {
-    giftMark.set()
+    giftMark.set(ACCT)
     const services = ends(RENEW_AHEAD_MS + 60_000)
     expect(await renewQuietly(services, fakeClock())).toBe('fresh')
     expect(services.registerGiftKey).not.toHaveBeenCalled()
   })
 
-  it('renews a key that ends within a day, or has ended', async () => {
-    for (const left of [2 * 60 * 60_000, null]) {
-      giftMark.set()
+  it('renews a key held here that ends within a day, or has ended', async () => {
+    for (const left of [2 * 60 * 60_000, -60_000]) {
+      giftMark.set(ACCT)
       const services = ends(left)
       expect(await renewQuietly(services, fakeClock())).toBe('renewed')
       expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
@@ -287,13 +314,15 @@ describe('the practice key kept live out of sight', () => {
   })
 
   it('a press during a quiet renewal waits for the same ask', async () => {
-    giftMark.set()
+    giftMark.set(ACCT)
     let land!: (answer: GiftKeyResult) => void
     const services = {
       registerGiftKey: vi.fn(
         () => new Promise<GiftKeyResult>((r) => (land = r))
       ),
-      giftKeyEnds: vi.fn(async () => null),
+      account,
+      forgetGiftKey: async () => {},
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -1 }) as const),
     }
     const renewal = renewQuietly(services, fakeClock())
     await vi.waitFor(() => expect(land).toBeTypeOf('function'))
@@ -310,14 +339,16 @@ describe('the practice key kept live out of sight', () => {
   })
 
   it('a press that joined a quiet renewal which failed asks once itself', async () => {
-    giftMark.set()
+    giftMark.set(ACCT)
     let fail!: (answer: GiftKeyResult) => void
     const services = {
       registerGiftKey: vi
         .fn<() => Promise<GiftKeyResult>>()
         .mockImplementationOnce(() => new Promise((r) => (fail = r)))
         .mockResolvedValueOnce({ ok: true }),
-      giftKeyEnds: vi.fn(async () => null),
+      account,
+      forgetGiftKey: async () => {},
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -1 }) as const),
     }
     const renewal = renewQuietly(services, fakeClock())
     await vi.waitFor(() => expect(fail).toBeTypeOf('function'))
@@ -334,12 +365,14 @@ describe('the practice key kept live out of sight', () => {
   })
 
   it('a refusal changes nothing now', async () => {
-    giftMark.set()
+    giftMark.set(ACCT)
     const services = {
       registerGiftKey: vi.fn(
         async (): Promise<GiftKeyResult> => ({ ok: false, reason: 'run-out' })
       ),
-      giftKeyEnds: vi.fn(async () => null),
+      account,
+      forgetGiftKey: async () => {},
+      giftKey: vi.fn(async () => ({ held: true, endsAt: -1 }) as const),
     }
     expect(await renewQuietly(services, fakeClock())).toBe('not-renewed')
     expect(firstTip.get()).toEqual({ phase: 'idle' })
@@ -347,8 +380,8 @@ describe('the practice key kept live out of sight', () => {
 
   it('asks at most once in RENEW_EVERY_MS, however often it is called', async () => {
     resetQuietRenewal()
-    giftMark.set()
-    const services = ends(null)
+    giftMark.set(ACCT)
+    const services = ends(-60_000)
     installNewcomerServices(services as unknown as NewcomerServices)
     firstTip.setEnabled(true)
     renewPracticeKeyQuietly(0)

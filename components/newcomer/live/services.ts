@@ -23,6 +23,8 @@ export function liveServices(): NewcomerServices {
     deviceKey: notJoined('The device key'),
     grantGift: notJoined('The gift'),
     registerGiftKey: notJoined('The gift'),
-    giftKeyEnds: notJoined('The gift'),
+    giftKey: notJoined('The gift'),
+    account: () => null,
+    forgetGiftKey: () => Promise.resolve(),
   }
 }

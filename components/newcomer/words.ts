@@ -1,7 +1,7 @@
 /**
  * Every sentence of a newcomer's first tip, in one place. Amounts come in
  * as the money layer wrote them ("$1", "$5"); nothing here formats money.
- * The one testnet sentence appears only on the start sheet.
+ * Each view names testnet once at most.
  */
 import type { GiftRefusal } from './services'
 
@@ -33,6 +33,8 @@ export const words = {
       '.',
     ] as const,
   create: (tip: string) => `Create a passkey and tip ${tip}`,
+  // Signed in already, practice money never started: no passkey.
+  getGift: (gift: string, tip: string) => `Get ${gift} and tip ${tip}`,
   overLimit: (limit: string) => `A first tip can be up to ${limit}.`,
   changeAmount: 'Change the amount',
   waitingForPasskey: 'Waiting for your passkey',
@@ -47,6 +49,8 @@ export const words = {
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
+  // The passkey made before never reached Quilltip.
+  lost: 'Your passkey did not reach Quilltip. Make a new one to try again.',
   otherTabLead: 'Your account is opening in another tab.',
   otherTabRest: ' Nothing is sent from this one.',
   stillOpeningLead: 'Your account is still opening.',
@@ -57,7 +61,8 @@ export const words = {
 
   // No passkey in this browser.
   inAppLead: "This app's browser cannot make a passkey.",
-  inAppRest: ' Your browser opens on this same line.',
+  // The address carries the article, not the line: say only what it opens.
+  inAppRest: ' Your browser opens this article.',
   openInBrowser: 'Open in your browser',
   copyLink: 'Copy link',
   linkCopied: 'Link copied. Paste it in your browser.',
@@ -82,6 +87,7 @@ export const words = {
   accountFailedTitle: 'Your account did not open',
   accountFailed:
     'Your passkey is saved. Stellar testnet did not confirm the account, and nothing was sent. Try again in a moment.',
+  accountsPaused: 'New accounts are paused right now. Nothing was sent.',
   readyTitle: 'Your account is ready',
   refused: {
     'run-out': "Today's practice money has run out, so the tip was not sent.",
@@ -93,6 +99,10 @@ export const words = {
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
       'This browser cannot keep a key for tips, which some private windows do, so the tip was not sent.',
+    'rate-limited':
+      'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
+    price:
+      'Dollar amounts are not available right now, so the tip was not sent.',
     elsewhere:
       "This account's practice money is ready on another phone, so the tip was not sent.",
   } satisfies Record<Refusal, string>,

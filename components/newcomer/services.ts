@@ -54,6 +54,8 @@ export type GiftRefusal =
   | 'network'
   | 'paused'
   | 'elsewhere'
+  | 'rate-limited'
+  | 'price'
 
 export type GiftResult =
   | { ok: true }
@@ -71,8 +73,10 @@ export type NewcomerFailure =
   | 'unsupported' // this browser cannot make a passkey after all
   | 'exists' // a passkey for this account is already on the device
   | 'expired' // the prepared challenge ran out
-  | 'network' // no answer
+  | 'network' // no answer: the outcome is unknown
   | 'second-tab' // another tab is already making this account
+  | 'accounts-paused' // new accounts are paused on the server
+  | 'not-recognized' // signInWithPasskey: the account never opened
   | 'failed' // anything else
 
 export class NewcomerError extends Error {
@@ -94,11 +98,22 @@ export interface NewcomerServices extends PracticeKeyServices {
   watchAvailable?(onChange: (available: boolean) => void): () => void
   /** Called inside the tap, at once: the system prompt is its first await. */
   createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
-  /** Signs the new account in (the payments store binds to its session)
-   * and asks the sponsor to deploy its account, without waiting for the
-   * deploy. Safe to call again with the same passkey after a failure. */
+  /** Sends the registration once and signs the new account in (the
+   * payments store binds to its session); asks for the deploy without
+   * waiting for it. The flow keeps one call in flight. 'network' means the
+   * outcome is unknown: the account may exist. */
   openAccount(passkey: CreatedPasskey): Promise<OpenedAccount>
-  /** This browser's key, from the store the money layer signs with. */
+  /** After an unknown outcome: a passkey sign-in with the passkey just
+   * made (one system prompt, called inside the tap). Resolves when the
+   * account exists; rejects 'not-recognized' when it never opened. Without
+   * it, the flow calls openAccount again (a replay that answers as the first
+   * did). */
+  signInWithPasskey?(passkey: CreatedPasskey): Promise<OpenedAccount>
+  /** The prepared challenge is no longer needed (the sheet closed). */
+  dispose?(prepared: Prepared['create']): void
+  /** This browser's key, from the store the money layer signs with: the
+   * same key until the first grant confirms. An extractable key is refused
+   * by the flow. */
   deviceKey(): Promise<DeviceKey>
   /** The practice money, with this key registered for it. */
   grantGift(input: { devicePublicKey: string }): Promise<GiftResult>
@@ -116,9 +131,13 @@ export interface PracticeKeyServices {
    * key, the call proves it (a renewal, which does not count as a new
    * phone); otherwise it is a new phone. Idempotent for the same key. */
   registerGiftKey(): Promise<GiftKeyResult>
-  /** When this browser's practice key ends (ms), or null when this
-   * browser holds none that is live. */
-  giftKeyEnds(): Promise<number | null>
+  /** This browser's practice key for the signed-in account: none held,
+   * or held with its end (ms), ended or not. */
+  giftKey(): Promise<{ held: false } | { held: true; endsAt: number }>
+  /** The signed-in account's id, or null. */
+  account(): string | null
+  /** Forgets this browser's practice key (sign-out). */
+  forgetGiftKey(): Promise<void>
 }
 
 let installed: NewcomerServices | null = null

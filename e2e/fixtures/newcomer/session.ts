@@ -8,11 +8,13 @@ type Session = {
   /** Practice money, in cents. */
   balanceCents: number
   tips: number
-  /** This phone's key for the practice money: 'none' on a new phone or
-   * once it ended. */
-  giftKey: 'ready' | 'none'
+  /** This phone's key for the practice money: 'none' on a new phone,
+   * 'ended' once it ended (still held here). */
+  giftKey: 'ready' | 'ended' | 'none'
   /** How long a live key has left. */
   keyLeftMs: number
+  /** Whether this account's practice money ever started (its first grant). */
+  giftStarted: boolean
 }
 
 const scenario = new URLSearchParams(location.search).get('scenario')
@@ -21,6 +23,8 @@ const DAY = 24 * 60 * 60_000
 const KEY_MS = 7 * DAY
 /** The mark that this browser held the key (components/newcomer/giftMark). */
 const MARK = 'qt:practice-key-here'
+/** The signed-in account, as the services name it. */
+export const ACCOUNT = 'fixture-account'
 
 const SCENARIOS: Record<string, Session> = {
   // Signed in on a new phone, with practice money from another phone.
@@ -30,6 +34,7 @@ const SCENARIOS: Record<string, Session> = {
     tips: 0,
     giftKey: 'none',
     keyLeftMs: 0,
+    giftStarted: true,
   },
   // Signed out on a new phone; the account has practice money elsewhere.
   'other-phone': {
@@ -38,14 +43,16 @@ const SCENARIOS: Record<string, Session> = {
     tips: 0,
     giftKey: 'none',
     keyLeftMs: 0,
+    giftStarted: true,
   },
   // This phone held the practice money's key, and it ended.
   renew: {
     auth: 'signed-in',
     balanceCents: 400,
     tips: 0,
-    giftKey: 'none',
+    giftKey: 'ended',
     keyLeftMs: 0,
+    giftStarted: true,
   },
   // This phone's key ends in two hours.
   'renew-soon': {
@@ -54,11 +61,22 @@ const SCENARIOS: Record<string, Session> = {
     tips: 0,
     giftKey: 'ready',
     keyLeftMs: 2 * 60 * 60_000,
+    giftStarted: true,
+  },
+  // Signed in with a passkey account whose practice money never started
+  // (the account opened, the first grant did not).
+  'gift-not-started': {
+    auth: 'signed-in',
+    balanceCents: 0,
+    tips: 0,
+    giftKey: 'none',
+    keyLeftMs: 0,
+    giftStarted: false,
   },
 }
 // The phones that held the key before this page.
 if (scenario === 'renew' || scenario === 'renew-soon')
-  window.localStorage.setItem(MARK, '1')
+  window.localStorage.setItem(MARK, ACCOUNT)
 
 let state: Session = SCENARIOS[scenario ?? ''] ?? {
   auth: 'signed-out',
@@ -66,6 +84,7 @@ let state: Session = SCENARIOS[scenario ?? ''] ?? {
   tips: 0,
   giftKey: 'ready',
   keyLeftMs: KEY_MS,
+  giftStarted: false,
 }
 const listeners = new Set<() => void>()
 const set = (next: Partial<Session>) => {
@@ -88,9 +107,12 @@ export const session = {
       balanceCents: state.balanceCents + cents,
       giftKey: 'ready',
       keyLeftMs: KEY_MS,
+      giftStarted: true,
     }),
   /** The grantor registered this phone's key for the practice money. */
   keyGift: () => set({ giftKey: 'ready', keyLeftMs: KEY_MS }),
+  /** Sign-out: this browser forgets its practice key. */
+  forgetKey: () => set({ giftKey: 'none', keyLeftMs: 0 }),
   /** A tip accepted by the fixture's server. */
   spend: (cents: number) =>
     set({ balanceCents: state.balanceCents - cents, tips: state.tips + 1 }),

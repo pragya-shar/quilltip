@@ -6,11 +6,11 @@ import {
   type PasskeySupport,
   type Prepared,
 } from '../../../components/newcomer/services'
-import { session } from './session'
+import { ACCOUNT, session } from './session'
 
 // The services under the first-tip sheet, answering as the passkey
-// account, the gift and the money layer will (shared notes:
-// newcomer-sheet-interfaces.md), with times and refusals set by the
+// account, the gift and the money layer will (the interface is
+// components/newcomer/services.ts), with times and refusals set by the
 // address. The passkey is the browser's own WebAuthn call, so a virtual
 // authenticator (or a test's stand-in for the system sheet) answers it and
 // a test can count the prompts.
@@ -169,10 +169,21 @@ export const fixtureServices: NewcomerServices = {
     return { ok: true as const }
   },
 
-  // When this browser's practice key ends: null when it holds none live.
-  async giftKeyEnds() {
+  // This browser's practice key: none held, or held with its end.
+  async giftKey() {
     await wait(ms('keyEndsMs', 50))
     const now = session.get()
-    return now.giftKey === 'ready' ? Date.now() + now.keyLeftMs : null
+    if (now.giftKey === 'none') return { held: false as const }
+    return {
+      held: true as const,
+      endsAt:
+        now.giftKey === 'ready' ? Date.now() + now.keyLeftMs : Date.now() - 1,
+    }
+  },
+
+  account: () => (session.get().auth === 'signed-in' ? ACCOUNT : null),
+
+  async forgetGiftKey() {
+    session.forgetKey()
   },
 }

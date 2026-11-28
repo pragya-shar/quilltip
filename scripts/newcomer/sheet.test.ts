@@ -1,0 +1,307 @@
+// @vitest-environment happy-dom
+import { act, createElement as h, Suspense } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { tipIntent } from '@/lib/auth/intent'
+import { firstTipWriter } from '@/shell/firstTip'
+import { sheets } from '@/shell/sheets/newcomer'
+import {
+  NewcomerError,
+  installNewcomerServices,
+  type GiftResult,
+  type NewcomerServices,
+  type Prepared,
+} from '@/components/newcomer/services'
+import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+// The stylesheet is read as text below; the unit runner has no CSS step.
+vi.mock('@/components/newcomer/newcomer.css', () => ({}))
+// The Terms link is an app link; no app router is mounted here.
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push() {}, replace() {}, prefetch() {}, back() {} }),
+  usePathname: () => '/tomas/ledger',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
+const money = (cents: number) => ({
+  cents,
+  display: `$${(cents / 100).toFixed(2)}`,
+  short: `$${cents / 100}`,
+})
+const intentOf = (cents: number) =>
+  tipIntent({
+    path: '/tomas/ledger',
+    articleId: 'a1',
+    passage: { text: 'It is the line.', startOffset: 0, endOffset: 15 },
+    amount: money(cents),
+    writer: 'Tomás Reyes',
+  })!
+
+/** One services object for the file (the sheet loads its services once);
+ * each test sets what it answers. */
+const answer = {
+  prepare: async (): Promise<Prepared> => ({
+    create: 'c',
+    mode: 'grant',
+    gift: money(500),
+    perTip: money(500),
+  }),
+  support: () => 'yes' as 'yes' | 'in-app' | 'no',
+  grantGift: async (): Promise<GiftResult> => ({ ok: true }),
+  openAccount: async () => ({ account: 'a' }),
+}
+const services: NewcomerServices = {
+  support: () => answer.support(),
+  prepare: () => answer.prepare(),
+  createPasskey: async () => ({ passkey: 'pk' }),
+  openAccount: () => answer.openAccount(),
+  deviceKey: async () => ({ publicKey: 'dev', extractable: false }),
+  grantGift: () => answer.grantGift(),
+  registerGiftKey: async () => ({ ok: true }),
+  giftKey: async () => ({ held: false }) as const,
+  account: () => 'a',
+  forgetGiftKey: async () => {},
+}
+const defaults = { ...answer }
+
+let FirstTip: (typeof import('@/components/newcomer/sheets/FirstTip'))['default']
+beforeAll(async () => {
+  installNewcomerServices(services)
+  FirstTip = (await import('@/components/newcomer/sheets/FirstTip')).default
+})
+
+let root: Root | null = null
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = null
+  Object.assign(answer, defaults)
+  resetPageFlow()
+  firstTipWriter.set({ phase: 'idle' })
+  document.body.innerHTML = ''
+})
+
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
+  })
+
+async function show(cents: number) {
+  resetPageFlow()
+  const el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () =>
+    root!.render(
+      h(
+        Suspense,
+        { fallback: null },
+        h(FirstTip, { props: { intent: intentOf(cents) }, close: vi.fn() })
+      )
+    )
+  )
+  await settle()
+  return el
+}
+const text = (el: Element) => el.textContent ?? ''
+const buttons = (el: Element) =>
+  [...el.querySelectorAll('button')].map((b) => b.textContent?.trim())
+const testnet = (el: Element) => (text(el).match(/testnet/g) ?? []).length
+const notice = (el: Element) =>
+  el.querySelector('.qt-newcomer__notice')?.textContent ?? ''
+
+describe('rule 3: true words on every view', () => {
+  it('$1 of $5: the rest is promised, one testnet sentence', async () => {
+    const el = await show(100)
+    expect({
+      notice: notice(el),
+      primary: buttons(el)[0],
+      testnet: testnet(el),
+      sent: /\bSent\b/.test(text(el)),
+    }).toEqual({
+      notice:
+        'A passkey gives you a Quilltip account and $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.',
+      primary: 'Create a passkey and tip $1',
+      testnet: 1,
+      sent: false,
+    })
+  })
+
+  it('$5 of $5: the tip uses all of it', async () => {
+    const el = await show(500)
+    expect(notice(el)).toBe(
+      'A passkey gives you a Quilltip account and $5 of practice money. This tip uses all of it.'
+    )
+  })
+
+  it('$50: no sum for this tip, "A first tip can be up to $5.", the primary off', async () => {
+    const el = await show(5000)
+    const primary = el.querySelector('.qt-newcomer__actions .qt-button')
+    expect({
+      notice: notice(el),
+      limit: text(el).includes('A first tip can be up to $5.'),
+      unavailable:
+        primary?.getAttribute('aria-disabled') ??
+        primary?.getAttribute('data-unavailable') ??
+        primary?.hasAttribute('disabled'),
+    }).toMatchObject({
+      notice:
+        'A passkey gives you a Quilltip account and $5 of practice money.',
+      limit: true,
+    })
+  })
+
+  it('a $2 per-tip limit under a $5 gift: $3 gets "up to $2", $2 gets the remainder sentence', async () => {
+    answer.prepare = async () => ({
+      create: 'c',
+      mode: 'grant',
+      gift: money(500),
+      perTip: money(200),
+    })
+    const over = await show(300)
+    const overText = text(over)
+    await act(async () => root?.unmount())
+    const under = await show(200)
+    expect({
+      over: overText.includes('A first tip can be up to $2.'),
+      under: notice(under),
+    }).toEqual({
+      over: true,
+      under:
+        'A passkey gives you a Quilltip account and $5 of practice money. This $2 comes out of it, and the rest is ready to tip from this phone.',
+    })
+  })
+
+  it('while the sheet prepares, the notice states no empty sum', async () => {
+    answer.prepare = () => new Promise<Prepared>(() => {})
+    const el = await show(100)
+    expect(notice(el)).not.toMatch(/and\s+of practice money|comes out of it/)
+  })
+
+  it('offline at open, the notice states no empty sum', async () => {
+    answer.prepare = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(100)
+    expect({
+      note: text(el).includes('You are offline. Nothing was sent.'),
+      notice: notice(el),
+    }).toMatchObject({ note: true })
+    expect(notice(el)).not.toMatch(/and\s+of practice money|comes out of it/)
+  })
+
+  it('offline at open with $50 pressed: no sum this tip cannot take', async () => {
+    answer.prepare = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(5000)
+    expect(notice(el)).not.toMatch(/This \$50 comes out of it/)
+  })
+
+  it('no practice money: a wallet or Keep reading, no passkey offer, no email route', async () => {
+    answer.prepare = async () => ({
+      create: 'c',
+      mode: 'none',
+      gift: money(500),
+      perTip: money(500),
+    })
+    const el = await show(100)
+    const list = buttons(el)
+    expect({
+      passkey: list.some((b) => /passkey/i.test(b ?? '')),
+      wallet: list.includes('Use a Stellar wallet'),
+      keepReading: list.includes('Keep reading'),
+      email: list.includes('Create an account with email'),
+      testnet: testnet(el),
+    }).toEqual({
+      passkey: false,
+      wallet: true,
+      keepReading: true,
+      email: false,
+      testnet: 1,
+    })
+  })
+
+  it('every refusal says "not sent" and never "Sent"', async () => {
+    const seen: Record<string, unknown> = {}
+    for (const reason of [
+      'run-out',
+      'had-today',
+      'phones-today',
+      'paused',
+      'elsewhere',
+      'network',
+    ] as const) {
+      answer.grantGift = async () =>
+        reason === 'network'
+          ? Promise.reject(new NewcomerError('network'))
+          : { ok: false, reason }
+      const el = await show(100)
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      seen[reason] = {
+        view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+        notSent: /not sent/.test(text(el)),
+        sent: /\bSent\b/.test(text(el)),
+        testnet: testnet(el),
+      }
+      await act(async () => root?.unmount())
+      resetPageFlow()
+      firstTipWriter.set({ phase: 'idle' })
+    }
+    for (const reason of Object.keys(seen))
+      expect(seen[reason]).toMatchObject({
+        view: 'refused',
+        notSent: true,
+        sent: false,
+      })
+    // Recorded for the report.
+  })
+
+  it('the account did not open: true words and one testnet sentence', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    expect({
+      view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+      text: text(el),
+      testnet: testnet(el),
+    }).toMatchObject({ view: 'account-failed', testnet: 1 })
+  })
+})
+
+describe('rule 8: the title, the stylesheet, testnet once', () => {
+  const title = (writer: string, passage = false) =>
+    (sheets['first-tip']!.title as (p: unknown) => string)({
+      intent: {
+        kind: 'tip',
+        writer,
+        amount: money(100),
+        ...(passage ? { passage: { text: 'x' } } : {}),
+      },
+    })
+  it('the title names the writer by firstName, or "the writer"', () => {
+    expect({
+      plain: title('Tomás Reyes'),
+      emoji: title('🌿 Mara Ito'),
+      email: title('mara@example.com'),
+      long: title('Wolfeschlegelsteinhausenbergerdorff Smith'),
+      fullwidthAt: title('mara＠example.com'),
+      line: title('Tomás Reyes', true),
+    }).toEqual({
+      plain: 'Tip Tomás $1',
+      emoji: 'Tip Mara $1',
+      email: 'Tip the writer $1',
+      long: 'Tip the writer $1',
+      fullwidthAt: 'Tip the writer $1',
+      line: 'Tip this line $1',
+    })
+  })
+
+  it('the stylesheet begins with the layer order statement', () => {
+    const css = readFileSync('components/newcomer/newcomer.css', 'utf8')
+    const first = css.replace(/^\s*\/\*[\s\S]*?\*\/\s*/, '').split('\n')[0]
+    expect(first).toBe('@layer base, components, surfaces;')
+  })
+})

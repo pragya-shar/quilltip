@@ -12,11 +12,24 @@ export const cleanups: readonly SignOutCleanup[] = [
       ),
   },
   {
-    // Whether this browser held the practice money's key speaks only for
-    // the account that signs out.
-    name: 'practice key mark',
+    // The page's first-tip flow (a refusal, a passkey, an account) belongs
+    // to the account that signs out: the next person starts afresh.
+    name: 'first tip flow',
     run: () =>
-      import('@/components/newcomer/giftMark').then((m) => m.giftMark.clear()),
+      import('@/components/newcomer/pageFlow').then((m) => m.resetPageFlow()),
+  },
+  {
+    // This browser's practice money key, and the mark that it held one,
+    // speak only for the account that signs out.
+    name: 'practice key',
+    run: () =>
+      Promise.all([
+        import('@/components/newcomer/giftMark'),
+        import('@/components/newcomer/services'),
+      ]).then(([mark, services]) => {
+        mark.giftMark.clear()
+        return services.newcomerServices().then((live) => live.forgetGiftKey())
+      }),
   },
 ]
 

@@ -324,7 +324,7 @@ test.describe('when it stops', () => {
     await open(page, '?support=in-app')
     await pressTip(page)
     await expect(sheet(page)).toContainText(
-      "This app's browser cannot make a passkey. Your browser opens on this same line."
+      "This app's browser cannot make a passkey. Your browser opens this article."
     )
     await expect(
       sheet(page).getByRole('button', { name: 'Open in your browser' })
@@ -515,21 +515,40 @@ test.describe('when it stops', () => {
     await expect(
       sheet(page).getByRole('button', { name: /Create a passkey/ })
     ).toHaveCount(0)
-    // The wallet first, then email, then an existing account.
+    // A wallet, or keep reading; then an existing account. No email form:
+    // an email account cannot lead to this tip without a wallet.
     await expect(
       sheet(page).locator('.qt-newcomer__actions').getByRole('button')
-    ).toHaveText([
-      'Use a Stellar wallet',
-      'Create an account with email',
-      'I have an account',
-    ])
-    await sheet(page)
-      .getByRole('button', { name: 'Create an account with email' })
-      .tap()
-    await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
-      'data-mode',
-      'create'
+    ).toHaveText(['Use a Stellar wallet', 'Keep reading'])
+    await expect(
+      sheet(page).getByRole('button', { name: 'I have an account' })
+    ).toBeVisible()
+    await expect(
+      sheet(page).getByRole('button', { name: /email/ })
+    ).toHaveCount(0)
+    await sheet(page).getByRole('button', { name: 'Keep reading' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('signed in, practice money never started: the same start, no passkey, and the tip is sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?scenario=gift-not-started&giftMs=300')
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: 'Get $5 and tip $1',
+    })
+    await expect(primary).toBeVisible()
+    await expect(sheet(page)).toContainText(
+      'A passkey gives you a Quilltip account and $5 of practice money.'
     )
+    await primary.tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
     expect(await prompts(page)).toEqual([])
   })
 

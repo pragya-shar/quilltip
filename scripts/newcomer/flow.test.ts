@@ -72,7 +72,9 @@ function setup(
       return { ok: true }
     }),
     registerGiftKey: vi.fn(async () => ({ ok: true }) as const),
-    giftKeyEnds: vi.fn(async () => null),
+    giftKey: vi.fn(async () => ({ held: false }) as const),
+    account: () => 'acct-1',
+    forgetGiftKey: vi.fn(async () => {}),
     ...over,
   }
   const ui = { open: vi.fn(), close: vi.fn() }
@@ -318,7 +320,7 @@ describe('one prompt: the gift', () => {
     s.flow.create()
     await tick()
     await tick()
-    expect(s.flow.get()).toEqual({ name: 'account-failed' })
+    expect(s.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
     expect(firstTip.get().phase).toBe('refused')
     s.flow.retry()
     await tick()
@@ -429,12 +431,12 @@ describe('after the first tip', () => {
     )
     s.flow.create()
     for (let i = 0; i < 3; i++) await tick()
-    expect(s.flow.get()).toEqual({ name: 'account-failed' })
+    expect(s.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
     expect(s.store.has(LOCK_KEY)).toBe(false)
   })
 })
 
-describe('what the independent read found', () => {
+describe('a press elsewhere, a late gift, a lost key', () => {
   const other = tipIntent({
     path: '/tomas/ledger',
     articleId: 'a1',
@@ -501,7 +503,7 @@ describe('the overall end', () => {
     await tick()
     s.timers.find((t) => t.ms === FLOW_LIMIT_MS)!.run()
     expect(firstTip.get().phase).toBe('refused')
-    expect(s.flow.get()).toEqual({ name: 'account-failed' })
+    expect(s.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
     expect(s.ui.open).toHaveBeenCalledWith(intent)
     expect(s.store.has(LOCK_KEY)).toBe(false)
   })

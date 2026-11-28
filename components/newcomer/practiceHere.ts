@@ -40,7 +40,7 @@ const realClock: Clock = { now: () => Date.now(), wait: sleep, after: sleep }
 let asking: Promise<GiftKeyResult> | null = null
 
 function registerKey(
-  services: Pick<PracticeKeyServices, 'registerGiftKey'>,
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   limitMs: number,
   clock: Clock
 ): Promise<GiftKeyResult> {
@@ -52,7 +52,7 @@ function registerKey(
 
 /** The key, asked again while the answer is pending, within `limitMs`. */
 async function askForKey(
-  services: Pick<PracticeKeyServices, 'registerGiftKey'>,
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   limitMs: number,
   clock: Clock
 ): Promise<GiftKeyResult> {
@@ -63,7 +63,7 @@ async function askForKey(
       clock.after(Math.max(0, end - clock.now())).then(() => 'late' as const),
     ])
     if (answer === 'late') return { ok: false, reason: 'network' }
-    if (answer.ok === true) giftMark.set()
+    if (answer.ok === true) giftMark.set(services.account())
     if (answer.ok !== 'pending') return answer
     if (clock.now() + PENDING_RETRY_MS > end)
       return { ok: false, reason: 'network' }
@@ -77,13 +77,13 @@ async function askForKey(
  * above the dock. The intent waits for its own press.
  */
 export function practiceHereAfterSignIn(
-  services: Pick<PracticeKeyServices, 'registerGiftKey'>,
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   clock: Clock = realClock
 ): AfterSignInStep {
   return {
     name: 'first-tip-practice-here',
     run: async () => {
-      const first = !giftMark.had()
+      const first = !giftMark.had(services.account())
       try {
         const answer = await registerKey(services, FLOW_LIMIT_MS, clock)
         return answer.ok === true && first ? words.practiceHere : null
@@ -104,12 +104,12 @@ export function practiceHereAfterSignIn(
  */
 export async function tipFromPracticeHere(
   intent: TipIntent,
-  services: Pick<PracticeKeyServices, 'registerGiftKey'>,
+  services: Pick<PracticeKeyServices, 'registerGiftKey' | 'account'>,
   options: { id: string; clock?: Clock }
 ): Promise<void> {
   const { id } = options
   const clock = options.clock ?? realClock
-  const first = !giftMark.had()
+  const first = !giftMark.had(services.account())
   const start = clock.now()
   const ask = async (): Promise<GiftKeyResult> => {
     try {
@@ -164,10 +164,14 @@ export async function tipFromPracticeHere(
 export async function renewQuietly(
   services: PracticeKeyServices,
   clock: Clock = realClock
-): Promise<'fresh' | 'renewed' | 'not-renewed' | 'never-had'> {
-  if (!giftMark.had()) return 'never-had'
-  const ends = await services.giftKeyEnds()
-  if (ends !== null && ends - clock.now() > RENEW_AHEAD_MS) return 'fresh'
+): Promise<'fresh' | 'renewed' | 'not-renewed' | 'never-had' | 'not-held'> {
+  // Only for the signed-in account whose key this browser held, and only
+  // while this browser still holds that key (the renewal proves it). A
+  // new phone is a visible step: the sign-in or the press.
+  if (!giftMark.had(services.account())) return 'never-had'
+  const key = await services.giftKey()
+  if (!key.held) return 'not-held'
+  if (key.endsAt - clock.now() > RENEW_AHEAD_MS) return 'fresh'
   try {
     const answer = await registerKey(services, FLOW_LIMIT_MS, clock)
     return answer.ok === true ? 'renewed' : 'not-renewed'
