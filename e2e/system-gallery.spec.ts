@@ -218,6 +218,8 @@ test('the check on a tipped line sits at the end of its own last line', async ({
           top: check.top,
           bottom: check.bottom,
           left: check.left,
+          width: check.width,
+          height: check.height,
         },
         line: { top: last.top, bottom: last.bottom, right: last.right },
       }
@@ -228,6 +230,9 @@ test('the check on a tipped line sits at the end of its own last line', async ({
   for (const p of placed) {
     expect(p.check, p.text).not.toBeNull()
     const { check, line } = p
+    // Painted at all: a check capped at its zero-width parent drew nothing.
+    expect(check!.width, `${p.text}: width`).toBeGreaterThan(6)
+    expect(check!.height, `${p.text}: height`).toBeGreaterThan(6)
     // Inside its own line's height (the mark's fill bleeds 0.14 em) ...
     expect(check!.top, `${p.text}: top`).toBeGreaterThanOrEqual(line.top - 4)
     expect(check!.bottom, `${p.text}: bottom`).toBeLessThanOrEqual(
