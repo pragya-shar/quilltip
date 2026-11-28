@@ -44,9 +44,29 @@ export function shellSegments(tree: LegacyRouteTree): ReadonlySet<string> {
   return new Set([...APP_ROUTE_SEGMENTS].filter((s) => !legacy.has(s)))
 }
 
-function treeFromEnv(): LegacyRouteTree {
-  const raw = process.env.NEXT_PUBLIC_LEGACY_ROUTES
-  if (!raw) return EMPTY
+/**
+ * Whether the shell itself serves `href`: `/` when no legacy page does, or
+ * a first segment the registry reserves and the tree does not serve. Pure.
+ * Anything else (a writer's page, an unknown segment, another site) is not
+ * the shell's. With no tree known (`null`), nothing is.
+ */
+export function servedByShell(
+  href: string,
+  tree: LegacyRouteTree | null
+): boolean {
+  if (!tree || !href.startsWith('/') || href.startsWith('//')) return false
+  if (href.startsWith('/\\')) return false
+  const pathname = href.split(/[?#]/)[0] ?? '/'
+  const first = pathname.split('/').filter(Boolean)[0]?.toLowerCase()
+  if (!first) return !tree.home
+  return shellSegments(tree).has(first)
+}
+
+/** The build's tree, or null when the build did not pass one. */
+export function treeFromEnv(
+  raw: string | undefined = process.env.NEXT_PUBLIC_LEGACY_ROUTES
+): LegacyRouteTree | null {
+  if (!raw) return null
   try {
     const value = JSON.parse(raw) as Partial<LegacyRouteTree>
     return {
@@ -55,15 +75,21 @@ function treeFromEnv(): LegacyRouteTree {
       writer: value.writer === true,
     }
   } catch {
-    return EMPTY
+    return null
   }
 }
 
-const TREE = treeFromEnv()
+const KNOWN = treeFromEnv()
+const TREE = KNOWN ?? EMPTY
 
-/** Whether a legacy page serves `href` in this build. */
-export function servedByLegacyHere(href: string): boolean {
-  return servedByLegacy(href, TREE)
+/**
+ * Whether this build's shell serves `href`, so a navigation inside the app
+ * reaches it with the session the page holds. False for anything the
+ * build's tree does not name as the shell's, and for every path when the
+ * build passed no tree: those take a full page load.
+ */
+export function servedByShellHere(href: string): boolean {
+  return servedByShell(href, KNOWN)
 }
 
 /**

@@ -12,22 +12,26 @@ import {
   leaveWhenQuiet,
 } from '@/lib/auth/leaveWhenQuiet'
 import { sameSitePath } from '@/lib/auth/returnPath'
-import { servedByLegacyHere } from '@/lib/routing/legacyRoutes'
+import { servedByShellHere } from '@/lib/routing/legacyRoutes'
 import { SignInForm } from './SignInForm'
 
 /**
- * Goes back to `destination` once signed in. A page of the shell is reached
- * inside the app: the same client already holds the new session, and no
- * unload happens, so nothing can ask "Leave page?". A legacy page has its
- * own layout and client, so it needs a full page load; that load waits
- * until the auth library's refresh of the new token has begun and ended
- * (`leaveWhenQuiet`), since the library asks "Leave page?" while it runs.
+ * Goes back to `destination` once signed in. A page the build names as
+ * the shell's is reached inside the app: the same client already holds the
+ * new session, and no unload happens, so nothing can ask "Leave page?".
+ * Anything else (a legacy page, with its own layout and client, or a path
+ * the build does not name) takes a full page load. That load waits until
+ * the auth library's refresh of the new token has begun and ended
+ * (`leaveWhenQuiet`, which asks the page with a marked `beforeunload`),
+ * since the library asks "Leave page?" while it runs. If the refresh has
+ * not begun within 600 ms, or not ended within 2 s, the page leaves anyway
+ * and the browser may still ask.
  */
 function useGoBack(destination: string) {
   const router = useRouter()
   return useCallback(
     (how: 'push' | 'replace') => {
-      if (!servedByLegacyHere(destination)) {
+      if (servedByShellHere(destination)) {
         router[how](destination)
         return
       }
