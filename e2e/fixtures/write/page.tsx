@@ -51,7 +51,10 @@ function addressOf(id: string): DraftAddress | null {
 
 function route(pathname: string) {
   const parts = pathname.split('/').filter(Boolean)
-  if (parts[0] === 'write' && parts.length === 1) return <WriteDesk />
+  // The sentence the server sends with the page (lib/drafts/deskWorth.ts)
+  // for today's terms: a tip opens at $1.
+  if (parts[0] === 'write' && parts.length === 1)
+    return <WriteDesk worth="Write something worth a dollar." />
   if (parts[0] === 'write' && parts.length === 2) {
     const address = addressOf(decodeURIComponent(parts[1]!))
     if (!address) return <p>This page is not here.</p>

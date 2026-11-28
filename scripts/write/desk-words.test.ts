@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+const { fetchQuery } = vi.hoisted(() => ({ fetchQuery: vi.fn() }))
+vi.mock('convex/nextjs', () => ({ fetchQuery }))
 import { worthLine } from '../../lib/drafts/deskWords'
 import { defaultChoice, publicChoices } from '../../lib/payments/views'
 
@@ -29,5 +32,29 @@ describe('the empty desk names the amount a tip opens at', () => {
         )
       )
     ).toBe('Write something worth 10 cents.')
+  })
+})
+
+describe('the line read on the server, within its time limit', () => {
+  const terms = {
+    perTipCents: 500,
+    minTipCents: 10,
+    quickTipMaxCents: 500,
+    defaultTipCents: 100,
+    priceUsd: 0.1,
+  }
+  it('in time: the amount; late or failed: no amount, never a wait', async () => {
+    const { deskWorthLine } = await import('../../lib/drafts/deskWorth')
+    fetchQuery.mockResolvedValueOnce(terms)
+    expect(await deskWorthLine(200)).toBe('Write something worth a dollar.')
+    fetchQuery.mockReturnValueOnce(new Promise(() => {}))
+    const started = Date.now()
+    expect(await deskWorthLine(50)).toBe('Write something worth reading.')
+    expect(Date.now() - started).toBeLessThan(1_000)
+    fetchQuery.mockRejectedValueOnce(new Error('down'))
+    expect(await deskWorthLine(200)).toBe('Write something worth reading.')
+    // No tips offered here: no amount.
+    fetchQuery.mockResolvedValueOnce(null)
+    expect(await deskWorthLine(200)).toBe('Write something worth reading.')
   })
 })
