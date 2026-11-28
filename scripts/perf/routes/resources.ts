@@ -14,6 +14,9 @@ export const routes: PerfRoutes = {
     { route: '/privacy', access: 'public', budgetKb: 195 },
     { route: '/terms', access: 'public', budgetKb: 195 },
   ],
+  // Their first response with no script: e2e/reading-no-script.spec.ts, in
+  // the shell's "reading without scripts" check.
+  noScript: ['/support', '/contact', '/privacy', '/terms'],
   pageLoad: [
     {
       name: 'privacy',

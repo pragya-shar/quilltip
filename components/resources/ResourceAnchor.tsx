@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { prefetchFor } from '@/lib/routing/legacyRoutes'
 
 /** A link on a resource page: inside the site, or outside it. */
 export type ResourceLink = { label: string; href: string }
@@ -13,5 +14,9 @@ export function ResourceAnchor({ link }: { link: ResourceLink }) {
         {link.label}
       </a>
     )
-  return <Link href={link.href}>{link.label}</Link>
+  return (
+    <Link href={link.href} prefetch={prefetchFor(link.href)}>
+      {link.label}
+    </Link>
+  )
 }

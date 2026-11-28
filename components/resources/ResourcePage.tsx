@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { prefetchFor } from '@/lib/routing/legacyRoutes'
 import type { ReactNode } from 'react'
 import { Heading } from '@/system/components/Heading'
 import { Prose } from '@/system/components/Prose'
@@ -54,7 +55,9 @@ export function ResourcePage({
         <footer className="qt-resource__footer">
           {footer}
           <p>
-            <Link href="/">Back to Today</Link>
+            <Link href="/" prefetch={prefetchFor('/')}>
+              Back to Today
+            </Link>
           </p>
         </footer>
       </article>

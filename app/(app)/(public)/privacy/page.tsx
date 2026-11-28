@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { prefetchFor } from '@/lib/routing/legacyRoutes'
 import '@/components/resources/resources.css'
 import { AnalyticsChoice } from '@/components/resources/AnalyticsChoice'
 import { LegalSections } from '@/components/resources/LegalSections'
@@ -22,7 +23,10 @@ export default function PrivacyPage() {
       eyebrow={`Last updated: ${privacyLastUpdated}`}
       footer={
         <p>
-          See also: <Link href="/terms">Terms of Service</Link>
+          See also:{' '}
+          <Link href="/terms" prefetch={prefetchFor('/terms')}>
+            Terms of Service
+          </Link>
         </p>
       }
     >
