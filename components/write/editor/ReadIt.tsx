@@ -12,15 +12,15 @@ import type { JSONContent } from '@tiptap/core'
 import { Notice } from '@/system/components/Notice'
 import {
   caretAt,
+  choosePassage,
   lineSentences,
-  offsetOf,
   type Passage,
 } from '@/hooks/read/passageOffsets'
 import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { checkLimits, limitReason } from '@/lib/drafts/limits'
 import { wordCount } from '@/lib/drafts/documentText'
-import { markSentence, sentenceAt } from './markSentence'
+import { markSentence } from './markSentence'
 
 const same = (a: string, b: string) =>
   a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim()
@@ -93,14 +93,14 @@ export function ReadIt({
     if (passage) onChoose(passage.text)
   }
 
+  // A tap chooses what a reader's tap there would choose: the reader's own
+  // rule (choosePassage), never one of Read it's own.
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
     const root = body.current
     if (!root) return
     const point = caretAt(document, event.clientX, event.clientY)
     if (!point) return
-    const offset = offsetOf(root, point.node, point.offset)
-    if (offset === null) return
-    choose(sentenceAt(sentences, offset))
+    choose(choosePassage(root, point) ?? undefined)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
