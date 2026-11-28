@@ -1097,6 +1097,22 @@ test('a link into the article lands on its paragraph or sentence at one offset, 
   await expect(chosenTick(page)).toHaveCount(0)
 })
 
+test('a link to a sentence or paragraph the article no longer has lands at the top, with no error', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  for (const hash of ['#s-1-99', '#s-99-0', '#s-0-0x']) {
+    await open(page, hash)
+    await headerAtRest(page)
+    expect(await page.evaluate(() => window.scrollY), hash).toBeLessThanOrEqual(
+      2
+    )
+    await expect(chosenTick(page)).toHaveCount(0)
+  }
+  expect(errors).toEqual([])
+})
+
 test('opening an article records it for Today in qt_opened', async ({
   page,
 }) => {
