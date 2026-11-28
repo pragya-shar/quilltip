@@ -162,6 +162,16 @@ test('a signed-out reader is sent to sign in and sees no dashboard', async ({
 /** Well within TOKEN_CONFIRMATION_TIMEOUT_MS: no wait for an answered token. */
 const PROMPT_MS = 5_000
 
+/**
+ * A public page that still renders the old header and its navigation menu.
+ * `/articles` now redirects to Today, which has the application shell's
+ * bar instead. `/support` keeps the old header until the resource pages
+ * move to the shell. An unknown writer's page has the header too, but here
+ * its not-found answer is a 500: the proxy rewrites it to `localhost` while
+ * this server listens on 127.0.0.1.
+ */
+const OLD_HEADER_PAGE = '/support'
+
 test('a stored token the backend rejects does not hold a signed-out reader', async ({
   page,
 }) => {
@@ -177,7 +187,7 @@ test('a stored token the backend rejects does not hold a signed-out reader', asy
     timeout: PROMPT_MS,
   })
 
-  await page.goto('/articles')
+  await page.goto(OLD_HEADER_PAGE)
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await expect(
     page
@@ -187,6 +197,48 @@ test('a stored token the backend rejects does not hold a signed-out reader', asy
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawProtected?: boolean }).__sawProtected
+    )
+  ).toBe(false)
+})
+
+test('on Today, a stored token the backend rejects ends as the sign-in link', async ({
+  page,
+}) => {
+  // The application shell's version of the test above, on `/`: the bar's
+  // balance item reads Balance while a stored token is unconfirmed (the
+  // pre-paint marker), and becomes the link to sign in once the backend
+  // rejects it, with nothing of an account shown.
+  const namespace = CONVEX_URL!.replace(/[^a-zA-Z0-9]/g, '')
+  await page.addInitScript((key) => {
+    localStorage.setItem(key, 'not-a-token-this-backend-issued')
+  }, `__convexAuthJWT_${namespace}`)
+  await page.addInitScript(() => {
+    const w = window as unknown as { __sawAccount?: boolean }
+    w.__sawAccount = false
+    new MutationObserver(() => {
+      const bar = document.querySelector('.qt-navbar__item[data-balance]')
+      if (
+        document.querySelector('a[aria-label^="Your draft:"]') ||
+        (bar && /\$/.test(bar.textContent ?? ''))
+      )
+        w.__sawAccount = true
+    }).observe(document, { childList: true, subtree: true })
+  })
+
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  // The token is held, so the item starts as Balance, not Sign in.
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.getAttribute('data-session')
+    )
+  ).toBe('held')
+  const nav = page.getByRole('navigation', { name: 'Main' })
+  await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible({
+    timeout: PROMPT_MS,
+  })
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __sawAccount?: boolean }).__sawAccount
     )
   ).toBe(false)
 })
@@ -571,7 +623,7 @@ test('a session ended in another tab keeps the return path', async ({
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
   // This tab did not sign out: its guard keeps the reader's place.
   const other = await context.newPage()
-  await other.goto('/articles')
+  await other.goto(OLD_HEADER_PAGE)
   await other.getByRole('button', { name: 'Open navigation menu' }).click()
   await other
     .getByRole('dialog', { name: 'Find your way' })
@@ -640,4 +692,123 @@ test('You, signed out, signs in over the page and shows the account', async ({
   await expect(sheet).toBeHidden({ timeout: 15_000 })
   await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible()
   await staysOn(page, '/you', CONFIRMATION_DELAY_MS + 1_000)
+})
+
+test.describe('no page ever asks "Leave page?"', () => {
+  /** Fails the test on any dialog: "Leave page?" is a dialog too. */
+  const noDialogs = (page: Page) => {
+    const seen: string[] = []
+    page.on('dialog', (dialog) => {
+      seen.push(`${dialog.type()}: ${dialog.message()}`)
+      void dialog.dismiss().catch(() => {})
+    })
+    return seen
+  }
+
+  test('signing in on /signin and going back, five times', async ({
+    browser,
+  }) => {
+    // Also measures how long /signin waits between the sign-in's answer
+    // reaching the page and its own navigation (a bound of 2 s; logged).
+    const waits: number[] = []
+    for (let run = 0; run < 5; run++) {
+      const context = await browser.newContext()
+      const page = await context.newPage()
+      const seen = noDialogs(page)
+      let answered = 0
+      // What the page asks of the backend after the sign-in's answer and
+      // before it leaves, by name: writes over the socket, and the auth
+      // library's token refresh (an HTTP action), with its start and end.
+      const after: string[] = []
+      const at = () => (answered ? `${Date.now() - answered} ms` : 'before')
+      page.on('websocket', (socket) => {
+        socket.on('framereceived', ({ payload }) => {
+          if (
+            !answered &&
+            typeof payload === 'string' &&
+            payload.includes('"ActionResponse"') &&
+            payload.includes('"success":true')
+          )
+            answered = Date.now()
+        })
+        socket.on('framesent', ({ payload }) => {
+          if (!answered || typeof payload !== 'string') return
+          const write = /"type":"(Mutation|Action)".*?"udfPath":"([^"]+)"/.exec(
+            payload
+          )
+          if (write) after.push(`${write[1]} ${write[2]} at ${at()}`)
+        })
+      })
+      const isRefresh = (request: {
+        url(): string
+        postData(): string | null
+      }) =>
+        request.url().includes('/api/action') &&
+        (request.postData() ?? '').includes('refreshToken')
+      page.on('request', (request) => {
+        if (answered && isRefresh(request))
+          after.push(`token refresh started at ${at()}`)
+      })
+      page.on('requestfinished', (request) => {
+        if (answered && isRefresh(request))
+          after.push(`token refresh ended at ${at()}`)
+      })
+      let left = 0
+      page.on('request', (request) => {
+        if (
+          !left &&
+          request.isNavigationRequest() &&
+          new URL(request.url()).pathname === '/pocket'
+        ) {
+          left = Date.now()
+          after.push(`navigation at ${at()}`)
+        }
+      })
+      await page.goto(loginUrl('/pocket'))
+      await signIn(page)
+      await page.waitForURL((url) => url.pathname === '/pocket')
+      await page.waitForTimeout(1_000)
+      expect(seen).toEqual([])
+      if (answered && left) waits.push(left - answered)
+      console.log(
+        `${test.info().project.name} run ${run + 1}: ${after.join('; ')}`
+      )
+      await context.close()
+    }
+    const sorted = [...waits].sort((a, b) => a - b)
+    console.log(
+      `sign-in answer to navigation (ms), ${test.info().project.name}: ${sorted.join(', ')}; median ${sorted[Math.floor(sorted.length / 2)]}, worst ${sorted.at(-1)}`
+    )
+    expect(waits.length).toBe(5)
+  })
+
+  test('creating an account on /signin and going back', async ({ page }) => {
+    const seen = noDialogs(page)
+    await page.goto(
+      `/signin?mode=create&returnTo=${encodeURIComponent('/pocket')}`
+    )
+    await page
+      .getByLabel('Email')
+      .fill(`new-${Date.now().toString(36)}@example.test`)
+    await page
+      .getByLabel('Password', { exact: true })
+      .fill('a new passphrase for this run')
+    await page.getByRole('button', { name: 'Create account' }).click()
+    await page.waitForURL((url) => url.pathname === '/pocket')
+    await page.waitForTimeout(1_000)
+    expect(seen).toEqual([])
+  })
+
+  test('asking for a reset code and leaving the reset page', async ({
+    page,
+  }) => {
+    const seen = noDialogs(page)
+    await page.goto('/signin/reset')
+    await page.getByLabel('Email', { exact: true }).fill(account.email)
+    await page.getByRole('button', { name: 'Send a code' }).click()
+    await page.waitForTimeout(500)
+    await page.goto('/signin')
+    await page.waitForTimeout(500)
+    expect(seen).toEqual([])
+  })
 })
