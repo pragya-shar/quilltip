@@ -348,19 +348,28 @@
   white-space: normal;
   min-width: 0;
 }
-/* One line each: the label and its detail, the quote, the caption (#670).
-   Wrapped side by side, they ran into each other at phone width. */
+/* One cell: the caption shown, and unseen copies of the others it can be,
+   so its height holds when it changes (#701). In each, one line apiece for
+   the label and its detail, the quote and the caption (#670): side by side,
+   they ran into each other at phone width. */
 .pay-amount-caption {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
+  display: grid;
   margin-top: -6px;
   text-align: right;
   text-wrap: balance;
   color: var(--ui-muted-foreground);
   font-size: 12px;
   line-height: 1.5;
+}
+.pay-amount-caption-line {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.pay-amount-caption-line[data-sizer] {
+  visibility: hidden;
 }
 .pay-amount-caption .pay-network {
   justify-content: flex-end;

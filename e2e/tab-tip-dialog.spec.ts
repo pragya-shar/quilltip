@@ -23,6 +23,10 @@ import {
 } from './helpers/sendButton'
 import { ESTIMATE, quoteCopy } from '../lib/copy/payment-states'
 
+/** The estimate's caption as shown: the line also holds unseen sizer copies
+    of its other captions (#701). */
+const SHOWN_CAPTION = '.pay-amount-caption-line:not([data-sizer])'
+
 /**
  * The tab tip section of the article and passage tip dialogs (issue #546),
  * on the tab UI fixture's dialog page (port 4183, `/dialog`): the real tip
@@ -223,7 +227,7 @@ const STATES: Record<string, StateCase> = {
       ).toBeVisible()
       await expect(dialog.getByText(/today’s XLM price/)).toHaveCount(0)
       // A tab tip has no wallet prompt: the estimate does not promise one.
-      const caption = dialog.locator('.pay-amount-caption')
+      const caption = dialog.locator(SHOWN_CAPTION)
       await expect(caption).toContainText(ESTIMATE.tabCaption)
       await expect(caption).not.toContainText(ESTIMATE.caption)
     },
@@ -243,7 +247,7 @@ const STATES: Record<string, StateCase> = {
         })
       ).toHaveAttribute('aria-disabled', 'true')
       // Only the wallet can send this amount, so the wallet sentence holds.
-      await expect(dialog.locator('.pay-amount-caption')).toContainText(
+      await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
         ESTIMATE.caption
       )
     },
@@ -435,9 +439,7 @@ test.describe('one amount for the dialog', () => {
     await expect(
       tabSection(dialog).getByRole('button', { name: 'Send $5 from your tab' })
     ).toBeVisible()
-    await expect(dialog.locator('.pay-amount-caption')).toContainText(
-      quoteCopy('$5')
-    )
+    await expect(dialog.locator(SHOWN_CAPTION)).toContainText(quoteCopy('$5'))
     await expect(dialog.getByText(/\$5\.00/)).toHaveCount(0)
   })
 

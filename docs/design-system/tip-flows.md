@@ -54,6 +54,11 @@ bottom sheets (WHOOP, Hers on iOS) in Mobbin.
    `getTipEligibility`; the largest is $100. Errors show under the field and
    are linked with `aria-describedby`. The XLM figure is an estimate
    (`AmountSummary estimate`) at the cached price until prepare returns.
+   Without an estimate (an amount out of range, or no XLM price) the block
+   keeps its rows: each figure is a dash read as "Not available", the caption
+   says why, and a polite live line says so once, on the reader's change, not
+   on open (#701). The caption keeps room for every caption it can show, so
+   nothing under it moves.
 3. **Start.** The send button sits inside the `WalletGate`. Its name carries
    the dollar amount as the app shows it: "Send $1 tip"; the basket's reads
    "Send $2.25 in 2 tips". Until the amount is valid it reads "Send tip" and is

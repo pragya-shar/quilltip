@@ -18,7 +18,6 @@ import { Button } from '@/components/ui/button'
 import {
   AmountSummary,
   PaymentNotice,
-  TestnetLabel,
   TransactionProgress,
   WalletGate,
 } from '@/components/payments'
@@ -364,6 +363,23 @@ export function TipDialogV2({
     check.ok && eligibility.price
       ? estimateBaseUnits(check.cents, eligibility.price.priceUsd)
       : null
+  // Why there is no estimate, if there is none (#701). The price first: it
+  // holds whatever the amount.
+  const noEstimate =
+    !eligibility.price || estimate === '0'
+      ? ESTIMATE.noPrice
+      : estimate === null
+        ? ESTIMATE.noAmount
+        : null
+  // Said once when the estimate goes away, by typing or by the price going:
+  // not on open, and not again while it stays away.
+  const [estimateNews, setEstimateNews] = useState('')
+  const lastNoEstimate = useRef(noEstimate)
+  useEffect(() => {
+    if (lastNoEstimate.current === noEstimate) return
+    lastNoEstimate.current = noEstimate
+    setEstimateNews(noEstimate ?? '')
+  }, [noEstimate])
   const prepared = flow.prepared
   const record = flow.record
   const chainNet = record?.chainTotals?.netBaseUnits ?? null
@@ -582,28 +598,39 @@ export function TipDialogV2({
                 </div>
               </fieldset>
 
-              {estimate && estimate !== '0' ? (
-                <AmountSummary
-                  total={estimate}
-                  breakdown={(() => {
-                    const split = coreTipSplit(estimate)
-                    return split
-                      ? [
-                          { label: 'To the author', amount: split.writer },
-                          { label: 'Platform fee', amount: split.fee },
-                        ]
-                      : []
-                  })()}
-                  quoteCents={check.ok ? check.cents : null}
-                  estimate
-                  // A tab tip has no wallet prompt (#670).
-                  estimateCaption={
-                    tabReady ? ESTIMATE.tabCaption : ESTIMATE.caption
-                  }
-                />
-              ) : (
-                <TestnetLabel detail />
-              )}
+              {/* One shape in every state (#701): without an estimate the
+                  rows stay, each figure "Not available", and the caption
+                  says why. */}
+              {(() => {
+                const split =
+                  noEstimate === null ? coreTipSplit(estimate!) : null
+                return (
+                  <AmountSummary
+                    total={noEstimate === null ? estimate! : '0'}
+                    breakdown={[
+                      { label: 'To the author', amount: split?.writer ?? '0' },
+                      { label: 'Platform fee', amount: split?.fee ?? '0' },
+                    ]}
+                    quoteCents={
+                      noEstimate === null && check.ok ? check.cents : null
+                    }
+                    estimate
+                    // A tab tip has no wallet prompt (#670).
+                    estimateCaption={
+                      tabReady ? ESTIMATE.tabCaption : ESTIMATE.caption
+                    }
+                    unavailable={noEstimate ?? undefined}
+                    reserve={{
+                      captions: [ESTIMATE.caption, ESTIMATE.tabCaption],
+                      reasons: [ESTIMATE.noAmount, ESTIMATE.noPrice],
+                      quoteCents: TIP_MAX_CENTS,
+                    }}
+                  />
+                )
+              })()}
+              <p className="sr-only" aria-live="polite">
+                {estimateNews}
+              </p>
             </>
           )}
 
