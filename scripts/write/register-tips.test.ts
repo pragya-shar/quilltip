@@ -284,7 +284,9 @@ describe('leaving, and what the wallet hands back', () => {
     const connecting = wallet.connect({ walletId: 'freighter' })
     sheets.sheetStack.close('write-wallet')
     await expect(step).resolves.toEqual({ status: 'cancelled' })
-    expect(await settleChosen(await connecting)).toBe(false)
+    expect(
+      await settleChosen(await connecting, () => wallet.disconnect())
+    ).toBe(false)
     expect(wallet.getConnection()).toBeNull()
     expect(kitKeys()).toEqual([])
   })

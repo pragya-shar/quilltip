@@ -31,7 +31,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SURFACE_SUITES } from '../../e2e/suites'
 import { FIXTURES, SURFACES_GROUP, type Fixture } from '../fixture-suites'
-import { SHARDS, type Shard } from './shards'
+import { SHARDS, shardProblems, type Shard } from './shards'
+import {
+  STRING_INPUTS,
+  constructCount,
+  entryFor,
+  type StringInput,
+} from './string-inputs'
 
 const root = path.resolve(import.meta.dirname, '../..')
 
@@ -43,6 +49,8 @@ export const EVERYTHING = [
   'tsconfig.json',
   '.github/workflows/ci.yml',
   'scripts/ci/**',
+  // Patched dependencies: a patch changes a package every job may load.
+  'patches/**',
 ]
 
 /**
@@ -113,7 +121,7 @@ export const SHARED_ENTRIES = [
   'scripts/run-fixture-e2e.ts',
 ]
 
-export type Change = { path: string; deleted: boolean }
+export type Change = { path: string; deleted: boolean; added?: boolean }
 
 export type Decision = { run: boolean; reason: string }
 
@@ -122,11 +130,14 @@ export type Plan = {
   contracts: Decision
   contractsIntegration: Decision
   shards: { shard: Shard; decision: Decision; suites: string[] }[]
+  /** Sentences printed with the plan, such as problems in the shard list. */
+  notes?: string[]
 }
 
 /**
  * A glob as a regular expression: `*` is any run of characters but `/`,
- * `**` any run of path segments (`a/**` also matches `a`, `**\/x` also `x`).
+ * `**` any run of path segments (`a/**` also matches `a`, `**\/x` also `x`),
+ * `{a,b}` either word; every other character stands for itself.
  */
 export function globToRegExp(glob: string): RegExp {
   let out = ''
@@ -143,6 +154,11 @@ export function globToRegExp(glob: string): RegExp {
       i += 1
     } else if (c === '*') {
       out += '[^/]*'
+    } else if (c === '{' && glob.indexOf('}', i) > i) {
+      const end = glob.indexOf('}', i)
+      const options = glob.slice(i + 1, end).split(',')
+      out += `(?:${options.map((o) => o.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('|')})`
+      i = end
     } else {
       out += c.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
     }
@@ -156,11 +172,19 @@ export function matches(file: string, patterns: readonly string[]): boolean {
 }
 
 /** An input set: exact files and glob patterns, relative to the root. */
-export type Inputs = { files: ReadonlySet<string>; patterns: readonly string[] }
+export type Inputs = {
+  files: ReadonlySet<string>
+  patterns: readonly string[]
+  /** Globs read by name only: a file added or deleted there counts. */
+  paths?: readonly string[]
+}
 
 function hit(changes: readonly Change[], inputs: Inputs): Change | undefined {
   return changes.find(
-    (c) => inputs.files.has(c.path) || matches(c.path, inputs.patterns)
+    (c) =>
+      inputs.files.has(c.path) ||
+      matches(c.path, inputs.patterns) ||
+      ((c.added === true || c.deleted) && matches(c.path, inputs.paths ?? []))
   )
 }
 
@@ -170,8 +194,10 @@ const skip = (reason: string): Decision => ({ run: false, reason })
 /** What `decide` knows besides the changes; `undefined` when not computed. */
 export type Context = {
   suiteInputs: ReadonlyMap<string, Inputs | undefined>
-  integrationFiles: ReadonlySet<string> | undefined
-  sharedFiles: ReadonlySet<string> | undefined
+  /** The local-network job's inputs besides `CONTRACTS_INTEGRATION`. */
+  integration: Inputs | undefined
+  /** Shared inputs besides `SHARED`: what `SHARED_ENTRIES` import. */
+  shared: Inputs | undefined
   knownRoots?: ReadonlySet<string>
   shards?: readonly Shard[]
   allSuites?: readonly Fixture[]
@@ -184,8 +210,8 @@ export type Context = {
 export function decide(changes: readonly Change[], context: Context): Plan {
   const {
     suiteInputs,
-    integrationFiles,
-    sharedFiles,
+    integration,
+    shared: sharedSet,
     knownRoots,
     shards = SHARDS,
     allSuites = FIXTURES,
@@ -207,7 +233,8 @@ export function decide(changes: readonly Change[], context: Context): Plan {
   const shared = changes.find(
     (c) =>
       !c.path.endsWith('.md') &&
-      (matches(c.path, SHARED) || sharedFiles?.has(c.path) === true)
+      (matches(c.path, SHARED) ||
+        (sharedSet !== undefined && hit([c], sharedSet) !== undefined))
   )
 
   const appChange = changes.find((c) => !matches(c.path, OUTSIDE_APP))
@@ -224,12 +251,16 @@ export function decide(changes: readonly Change[], context: Context): Plan {
       ? run(why(contractsHit))
       : skip('no contract file changed')
 
-  const integrationHit = integrationFiles
-    ? hit(changes, { files: integrationFiles, patterns: CONTRACTS_INTEGRATION })
+  const integrationHit = integration
+    ? hit(changes, {
+        files: integration.files,
+        patterns: [...CONTRACTS_INTEGRATION, ...integration.patterns],
+        paths: integration.paths,
+      })
     : undefined
   const contractsIntegration = forced
     ? run(why(forced))
-    : !integrationFiles
+    : !integration
       ? run('inputs unknown')
       : integrationHit
         ? run(why(integrationHit))
@@ -241,7 +272,7 @@ export function decide(changes: readonly Change[], context: Context): Plan {
       return { shard, decision: skip('no suites'), suites: [] }
     }
     if (forced) return { shard, decision: run(why(forced)), suites: names }
-    if (!sharedFiles) {
+    if (!sharedSet) {
       return { shard, decision: run('shared inputs unknown'), suites: names }
     }
     if (shared)
@@ -377,8 +408,13 @@ export function cssClosure(
  * other fixtures, `public`, font folders it reads at request time). Folders
  * become patterns. Deleted paths still count, as a literal names them.
  */
-export function serverLiterals(server: string, source: string): string[] {
+export function serverLiterals(
+  server: string,
+  source: string,
+  base: string = root
+): string[] {
   const dir = path.dirname(server)
+  const rel = (file: string) => path.relative(base, path.resolve(base, file))
   const out = new Set<string>()
   for (const m of source.matchAll(/['"`]([\w@.-]+(?:\/[\w@.-]+)*)\/?['"`]/g)) {
     const literal = m[1]!
@@ -396,11 +432,11 @@ export function serverLiterals(server: string, source: string): string[] {
             ? [dir]
             : [dir, '.']
     if (!literal.includes('/') && !isFile && literal !== 'public') continue
-    for (const base of bases) {
-      const candidate = rel(path.join(root, base, literal))
+    for (const from of bases) {
+      const candidate = rel(path.join(base, from, literal))
       if (candidate === '' || candidate.startsWith('..')) continue
       if (candidate.startsWith('node_modules')) continue
-      const full = path.join(root, candidate)
+      const full = path.join(base, candidate)
       if (existsSync(full)) {
         out.add(statSync(full).isDirectory() ? `${candidate}/**` : candidate)
       } else if (isFile && literal.includes('/') && literal.length > 4) {
@@ -465,8 +501,12 @@ async function suiteInputs(fixture: Fixture, scratch: string): Promise<Inputs> {
   if (specs.length === 0) throw new Error(`${fixture.name} lists no specs`)
   const configFile =
     list.config.configFile ?? path.join(root, 'playwright.config.ts')
-  const entries = [...specs, configFile]
-  if (list.config.globalSetup) entries.push(list.config.globalSetup)
+  const entries = closureEntries(
+    fixture,
+    specs,
+    configFile,
+    list.config.globalSetup
+  )
 
   const source = readFileSync(path.join(root, fixture.server), 'utf8')
   const literals = serverLiterals(rel(fixture.server), source)
@@ -491,6 +531,21 @@ async function suiteInputs(fixture: Fixture, scratch: string): Promise<Inputs> {
       : []),
   ]
   return { files, patterns }
+}
+
+/**
+ * The files whose imports are a suite's inputs: its specs, its config and
+ * global setup, and its server process, not only what the server bundles.
+ */
+export function closureEntries(
+  fixture: Pick<Fixture, 'server'>,
+  specs: readonly string[],
+  configFile: string,
+  globalSetup?: string | null
+): string[] {
+  const entries = [...specs, configFile, path.join(root, fixture.server)]
+  if (globalSetup) entries.push(globalSetup)
+  return entries
 }
 
 /** Every suite's inputs; a suite whose inputs fail is `undefined` (it runs). */
@@ -552,7 +607,11 @@ export function changedFiles(base: string, head?: string): Change[] {
   ])
   const changes: Change[] = []
   for (let i = 0; i < parts.length; i += 2) {
-    changes.push({ path: parts[i + 1]!, deleted: parts[i]!.startsWith('D') })
+    changes.push({
+      path: parts[i + 1]!,
+      deleted: parts[i]!.startsWith('D'),
+      added: parts[i]!.startsWith('A'),
+    })
   }
   if (!head) {
     for (const file of git([
@@ -561,7 +620,7 @@ export function changedFiles(base: string, head?: string): Change[] {
       '--exclude-standard',
       '-z',
     ])) {
-      changes.push({ path: file, deleted: false })
+      changes.push({ path: file, deleted: false, added: true })
     }
   }
   return changes
@@ -577,27 +636,245 @@ export function topLevel(rev: string): Set<string> {
   return new Set(r.stdout.split('\0').filter(Boolean))
 }
 
-/** Everything `decide` needs from the code; a part that fails is `undefined`. */
-export async function computeContext(base: string): Promise<Context> {
-  const unknown = (what: string) => (error: unknown) => {
-    console.error(`${what}: ${error instanceof Error ? error.message : error}`)
+/**
+ * `inputs` with the inputs its files name as strings (`string-inputs.ts`).
+ * An entry applies whether or not a construct is found. `uncovered` lists
+ * each file that has constructs and no entry, or a count its entry does not
+ * expect; the caller treats those inputs as unknown.
+ */
+export function withStringInputs(
+  inputs: Inputs,
+  source: (file: string) => string | undefined = readSource,
+  only: Iterable<string> = inputs.files,
+  entries: readonly StringInput[] = STRING_INPUTS
+): { inputs: Inputs; uncovered: string[] } {
+  const patterns = [...inputs.patterns]
+  const paths = [...(inputs.paths ?? [])]
+  const uncovered: string[] = []
+  for (const file of only) {
+    const text = source(file)
+    const count = text === undefined ? 0 : constructCount(text)
+    const entry = entryFor(file, count, matches, entries)
+    if (entry) {
+      patterns.push(...(entry.to ?? []))
+      paths.push(...(entry.paths ?? []))
+      if (text !== undefined && count !== entry.constructs) {
+        uncovered.push(
+          `${file} (${count} reads, its entry says ${entry.constructs})`
+        )
+      }
+    } else if (count > 0) {
+      uncovered.push(`${file} (${count} reads, no entry)`)
+    }
+  }
+  return {
+    inputs: { files: inputs.files, patterns, paths },
+    uncovered: uncovered.sort(),
+  }
+}
+
+/** Tracked files, for expanding globs. */
+function trackedFiles(): string[] {
+  const r = spawnSync('git', ['ls-files', '-z'], {
+    cwd: root,
+    encoding: 'utf8',
+  })
+  if (r.status !== 0) throw new Error(`git ls-files failed: ${r.stderr}`)
+  return r.stdout.split('\0').filter(Boolean)
+}
+
+const CODE = /\.(m?[jt]sx?|cjs)$/
+
+/**
+ * `inputs` grown to a fixed point: the code files its content globs reach
+ * are added with everything they import, and each new file is scanned for
+ * inputs named as strings, until nothing new appears. Globs read by name only
+ * (`paths`) are not followed: their contents are not inputs.
+ */
+/** What the input checks read; the tests pass a tree of their own. */
+export type Deps = {
+  source: (file: string) => string | undefined
+  closure: (entries: string[]) => Promise<Set<string>>
+  tracked: readonly string[]
+  entries: readonly StringInput[]
+}
+
+export async function toFixedPoint(
+  inputs: Inputs,
+  deps: Deps
+): Promise<{ inputs: Inputs; uncovered: string[] }> {
+  const { source, closure: importClosure, tracked, entries } = deps
+  let current = withStringInputs(inputs, source, inputs.files, entries)
+  const uncovered = [...current.uncovered]
+  for (let round = 0; round < 10; round++) {
+    const files = current.inputs.files
+    const reached = tracked.filter(
+      (f) =>
+        CODE.test(f) && !files.has(f) && matches(f, current.inputs.patterns)
+    )
+    const closure =
+      reached.length > 0 ? await importClosure(reached) : new Set<string>()
+    const added = [...new Set([...reached, ...closure])].filter(
+      (f) => !files.has(f)
+    )
+    if (added.length === 0)
+      return { inputs: current.inputs, uncovered: uncovered.sort() }
+    const grown = { ...current.inputs, files: new Set([...files, ...added]) }
+    current = withStringInputs(grown, source, added, entries)
+    uncovered.push(...current.uncovered)
+  }
+  throw new Error('inputs did not reach a fixed point in 10 rounds')
+}
+
+function readSource(file: string): string | undefined {
+  try {
+    return /\.(m?[jt]sx?|cjs)$/.test(file)
+      ? readFileSync(path.join(root, file), 'utf8')
+      : undefined
+  } catch {
     return undefined
   }
-  const [suiteInputs, integrationFiles, sharedFiles] = await Promise.all([
-    allSuiteInputs(),
-    integrationInputs().catch(unknown('local network inputs')),
-    sharedInputs().catch(unknown('shared inputs')),
-  ])
+}
+
+/** What made an input set unknown, by set: uncovered files or an error. */
+export type Problems = Map<string, string[]>
+
+/** Input sets as computed, before their string-named inputs are checked. */
+export type RawInputs = {
+  suites: ReadonlyMap<string, Inputs | undefined>
+  integration: Inputs | undefined
+  shared: Inputs | undefined
+  /** Why a set could not be computed, by set. */
+  reasons?: ReadonlyMap<string, string>
+}
+
+/**
+ * Each set grown to a fixed point and checked for inputs named as strings.
+ * A set that could not be computed, or that has a file with no entry or a
+ * count its entry does not expect, is `undefined` (its job runs) and is
+ * listed in `problems`.
+ */
+export async function checkInputs(
+  raw: RawInputs,
+  deps: Deps,
+  problems: Problems = new Map()
+): Promise<Pick<Context, 'suiteInputs' | 'integration' | 'shared'>> {
+  const note = (name: string, lines: string[]) => {
+    problems.set(name, [...(problems.get(name) ?? []), ...lines])
+    console.error(`${name}: ${lines.join('; ')}`)
+  }
+  const checked = async (name: string, inputs: Inputs | undefined) => {
+    if (!inputs) {
+      note(name, [
+        `inputs unknown: ${raw.reasons?.get(name) ?? 'not computed'}`,
+      ])
+      return undefined
+    }
+    try {
+      const result = await toFixedPoint(inputs, deps)
+      if (result.uncovered.length === 0) return result.inputs
+      note(
+        name,
+        result.uncovered.map((u) => `${u}: update scripts/ci/string-inputs.ts`)
+      )
+    } catch (error) {
+      note(name, [
+        `inputs unknown: ${error instanceof Error ? error.message : error}`,
+      ])
+    }
+    return undefined
+  }
+  const suiteInputs = new Map<string, Inputs | undefined>()
+  for (const [name, inputs] of raw.suites) {
+    suiteInputs.set(name, await checked(name, inputs))
+  }
   return {
     suiteInputs,
-    integrationFiles,
-    sharedFiles,
-    knownRoots: topLevel(base),
+    integration: await checked('contracts-integration', raw.integration),
+    shared: await checked('shared', raw.shared),
   }
+}
+
+/** Everything `decide` needs from the code; a part that fails is `undefined`. */
+export async function computeContext(
+  base: string,
+  problems: Problems = new Map()
+): Promise<Context> {
+  const reasons = new Map<string, string>()
+  const unknown = (name: string) => (error: unknown) => {
+    reasons.set(name, error instanceof Error ? error.message : String(error))
+    return undefined
+  }
+  const [suites, integrationFiles, sharedFiles] = await Promise.all([
+    allSuiteInputs(FIXTURES, (line) => {
+      const [name, ...rest] = line.split(': ')
+      reasons.set(name!, rest.join(': '))
+    }),
+    integrationInputs().catch(unknown('contracts-integration')),
+    sharedInputs().catch(unknown('shared')),
+  ])
+  const asInputs = (files: Set<string> | undefined) =>
+    files && { files, patterns: [] }
+  const checked = await checkInputs(
+    {
+      suites,
+      integration: asInputs(integrationFiles),
+      shared: asInputs(sharedFiles),
+      reasons,
+    },
+    {
+      source: readSource,
+      closure: importClosure,
+      tracked: trackedFiles(),
+      entries: STRING_INPUTS,
+    },
+    problems
+  )
+  return { ...checked, knownRoots: topLevel(base) }
 }
 
 // ---------------------------------------------------------------------------
 // Output.
+
+/** Every engine a shard uses. */
+const ALL_ENGINES = 'chromium firefox webkit'
+
+/**
+ * The plan when the shard list has problems: everything, with one more shard
+ * for the suites in no shard, and the problems as notes. A shard that names
+ * a missing suite cannot run it; the note says which entry to remove.
+ */
+export function withShardCheck(
+  plan: Plan,
+  problems: readonly string[],
+  unsharded: readonly string[]
+): Plan {
+  if (problems.length === 0) return plan
+  const reason = 'the shard list has problems, so everything runs'
+  const full = fullPlan(reason)
+  if (unsharded.length > 0) {
+    full.shards.push({
+      shard: {
+        shard: 'unsharded',
+        suites: unsharded.join(','),
+        browsers: ALL_ENGINES,
+      },
+      decision: run('in no shard'),
+      suites: [...unsharded],
+    })
+  }
+  return { ...full, notes: [...problems] }
+}
+
+/** The shard list's problems in this tree, and the suites in no shard. */
+export function shardCheck(): { problems: string[]; unsharded: string[] } {
+  const problems = shardProblems(SHARDS, FIXTURES, SURFACE_SUITES, (file) =>
+    existsSync(path.join(root, file))
+  )
+  const sharded = new Set(SHARDS.flatMap((s) => shardSuiteNames(s)))
+  const unsharded = FIXTURES.map((f) => f.name).filter((n) => !sharded.has(n))
+  return { problems, unsharded }
+}
 
 export function table(plan: Plan): string {
   const rows: [string, Decision][] = [
@@ -619,6 +896,7 @@ export function table(plan: Plan): string {
     ...rows.map(
       ([name, d]) => `| ${name} | ${d.run ? 'yes' : 'no'} | ${cell(d.reason)} |`
     ),
+    ...(plan.notes ?? []).flatMap((note, i) => (i === 0 ? ['', note] : [note])),
   ].join('\n')
 }
 
@@ -639,6 +917,39 @@ async function main(argv: string[]): Promise<void> {
   const value = (flag: string) => {
     const at = argv.indexOf(flag)
     return at === -1 ? undefined : argv[at + 1]
+  }
+  if (argv.includes('--check-string-inputs')) {
+    const problems: Problems = new Map()
+    await computeContext('HEAD', problems)
+    for (const [name, lines] of problems)
+      console.log(`${name}: ${lines.join('; ')}`)
+    if (problems.size > 0) process.exitCode = 1
+    return
+  }
+  if (argv.includes('--probe')) {
+    // One plan per argument: a path, `path:A` (added) or `path:D` (deleted).
+    const context = await computeContext('HEAD')
+    const rows = argv.slice(argv.indexOf('--probe') + 1).map((arg) => {
+      const [file, mark] = arg.split(/:(?=[AD]$)/)
+      const p = decide(
+        [{ path: file!, deleted: mark === 'D', added: mark === 'A' }],
+        context
+      )
+      return {
+        file: arg,
+        app: p.app.run,
+        contracts: p.contracts.run,
+        integration: p.contractsIntegration.run,
+        shards: p.shards
+          .filter((s) => s.decision.run)
+          .map((s) => s.shard.shard),
+        shardsWithSuites: p.shards
+          .filter((s) => s.decision.reason !== 'no suites')
+          .map((s) => s.shard.shard),
+      }
+    })
+    console.log(JSON.stringify(rows))
+    return
   }
   if (argv.includes('--inputs')) {
     const suites = await allSuiteInputs()
@@ -681,6 +992,8 @@ async function main(argv: string[]): Promise<void> {
     plan = fullPlan('planning failed, so everything runs')
   }
 
+  const check = shardCheck()
+  plan = withShardCheck(plan, check.problems, check.unsharded)
   const text = `${table(plan)}\n\n${changes.length} changed files.`
   console.log(text)
   if (argv.includes('--github')) {

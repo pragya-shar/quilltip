@@ -9,9 +9,10 @@ describe('the publish intent handed to the sign-in sheet', () => {
       path: `/write/${id}`,
       draftId: id,
     })
-    // The page is matched by its path, without a query.
+    // The address as given: the page is matched without its query when
+    // the intent is taken back (the sign-in package's rule).
     expect(publishIntent({ path: `/write/${id}?x=1`, draftId: id })!.path).toBe(
-      `/write/${id}`
+      `/write/${id}?x=1`
     )
   })
 
@@ -27,7 +28,7 @@ describe('the publish intent handed to the sign-in sheet', () => {
   })
 
   it('the draft intent: the same fields, its own kind', () => {
-    expect(draftIntent({ path: '/write/k123?x=1', draftId: 'k123' })).toEqual({
+    expect(draftIntent({ path: '/write/k123', draftId: 'k123' })).toEqual({
       kind: 'draft',
       path: '/write/k123',
       draftId: 'k123',

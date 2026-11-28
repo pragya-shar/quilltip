@@ -14,8 +14,14 @@ import { showToast } from '@/system/toast'
 import { firstPage } from '@/shell/firstPage'
 import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
-import { rememberPublish, takePublishIntent } from '@/lib/drafts/publishIntent'
 import { draftIntent, publishIntent } from '@/lib/drafts/signInIntent'
+import { saveIntent } from '@/lib/auth/intent'
+import { useResumedIntent } from '@/hooks/auth/useResumedIntent'
+import { provideRegistrar } from '../sheets/tips/registrar'
+
+// Turning tips on (the wallet kit with it) loads on the writer's press, from
+// the editor's own code: the Publish sheet's code does not name it.
+provideRegistrar(() => import('../sheets/tips/registerTips'))
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import type { AccountRow } from '@/lib/drafts/accountErrors'
@@ -152,6 +158,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       ? draftIntent({ path, draftId: session.localId })
       : null
     if (!openSignIn(intent)) {
+      // No sheet here: the sign-in page, which comes back to this draft.
+      if (intent) saveIntent(intent)
       window.location.assign(signInHref(path))
       return
     }
@@ -252,12 +260,14 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const openPublish = useCallback(async () => {
     if (!session) return
     if (!auth.userId) {
-      // The press is kept here (this tab, a few minutes) and the sheet is
-      // told what it is for (lib/drafts/signInIntent.ts).
-      rememberPublish(session.localId)
+      // The sheet is told what the sign-in is for, and keeps the press
+      // until it is back on this page (lib/auth/intent.ts).
       const path = window.location.pathname
-      if (!openSignIn(publishIntent({ path, draftId: session.localId })))
+      const intent = publishIntent({ path, draftId: session.localId })
+      if (!openSignIn(intent)) {
+        if (intent) saveIntent(intent)
         window.location.assign(signInHref(path))
+      }
       return
     }
     if (session.record.ownerId === null) await session.addToAccount()
@@ -273,11 +283,19 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     sheetStack.open('write-publish', { session, shareLineLost: lost })
   }, [auth.userId, session, shareLineLost, shareLine, checkShareLine])
 
-  // Back from signing in after pressing Publish: the sheet opens again.
+  // Back from signing in after pressing Publish: the sheet opens again,
+  // once, for this draft. Nothing publishes without the writer's tap on it.
+  const resumed = useResumedIntent('publish')
+  const reopened = useRef<string | null>(null)
   useEffect(() => {
-    if (!session || session.loading || auth.loading || !auth.userId) return
-    if (takePublishIntent(session.localId)) void openPublish()
-  }, [session, auth.loading, auth.userId, openPublish])
+    if (!resumed || !session || session.loading) return
+    if (auth.loading || !auth.userId) return
+    const ids = [session.localId, session.serverId]
+    if (!ids.includes(resumed.draftId)) return
+    if (reopened.current === resumed.draftId) return
+    reopened.current = resumed.draftId
+    void openPublish()
+  }, [resumed, session, auth.loading, auth.userId, openPublish])
 
   // The shell's Close stores the draft first, then goes back or to the desk.
   const storeAndLeave = useCallback(() => draft.close(), [draft])

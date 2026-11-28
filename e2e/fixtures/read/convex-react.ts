@@ -109,3 +109,7 @@ export const useConvexAuth = () =>
     () => (authAnswered ? AUTH : LOADING),
     () => LOADING
   )
+
+/** No backend client in this fixture: what reads one (the balance's live
+ * source) sees that it is not wired. */
+export const useConvex = () => null

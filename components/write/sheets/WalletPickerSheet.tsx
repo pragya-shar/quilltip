@@ -5,7 +5,6 @@ import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { Spinner } from '@/system/components/Spinner'
 import type { SheetBodyProps } from '@/shell/sheets/types'
-import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import {
@@ -13,7 +12,7 @@ import {
   setNoUsableWallet,
   settleChosen,
 } from './tips/pickerChoice'
-import type { WalletOption } from '@/lib/stellar/v2/wallet'
+import type { WalletAdapter, WalletOption } from '@/lib/stellar/v2/wallet'
 import { WalletError } from '@/lib/stellar/v2/wallet-errors'
 
 function siteOf(url: string) {
@@ -61,7 +60,17 @@ const noWallet = () =>
  * Quilltip; a wallet's own window is its own. Phone wallets (WalletConnect)
  * are not offered here yet. Closing it chooses nothing.
  */
-export default function WalletPickerSheet({ close }: SheetBodyProps) {
+/** What opens the picker hands it: the wallet kit, which the request that
+ * opened it has already loaded (this sheet's own code never loads it). */
+export type WalletPickerProps = {
+  kit: Pick<WalletAdapter, 'listWallets' | 'connect' | 'disconnect'>
+}
+
+export default function WalletPickerSheet({
+  close,
+  props,
+}: SheetBodyProps<WalletPickerProps>) {
+  const { kit } = props
   const [options, setOptions] = useState<WalletOption[] | null>(null)
   const [pending, setPending] = useState<WalletOption | null>(null)
   const settled = useRef(false)
@@ -94,7 +103,7 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
 
   useEffect(() => {
     let live = true
-    wallet
+    kit
       .listWallets()
       .then((list) => live && setOptions(list))
       .catch((error) => {
@@ -105,7 +114,7 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
     return () => {
       live = false
     }
-  }, [close])
+  }, [close, kit])
 
   // Closed without a choice (Escape, Close, Not now): nothing is chosen.
   // With no wallet that works here, the step is told so (registerTips
@@ -123,10 +132,10 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
     if (pending) return
     setPending(option)
     try {
-      const connection = await wallet.connect({ walletId: option.id })
+      const connection = await kit.connect({ walletId: option.id })
       settled.current = true
       // Closed while the wallet answered: its connection goes.
-      await settleChosen(connection)
+      await settleChosen(connection, () => kit.disconnect())
     } catch (error) {
       settled.current = true
       walletPicker.reject(error)

@@ -1,4 +1,5 @@
 /* The dock's balance caption (components/read/BalanceCaption). Tokens only. */
+@layer base, components, surfaces;
 @layer surfaces {
   .qt-balance-caption {
     display: flex;

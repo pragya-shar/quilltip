@@ -21,6 +21,9 @@ let time = 1000
 beforeEach(() => {
   time = 1000
   vi.spyOn(performance, 'now').mockImplementation(() => time)
+  // A sheet's close finishes on a timer (its exit, 200 ms). Each test runs
+  // those timers itself before it ends, so none fires after the page is gone.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -33,6 +36,11 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  // Every close this test started, finished before the test ends.
+  if (vi.isFakeTimers()) {
+    act(() => vi.runAllTimers())
+    vi.useRealTimers()
+  }
   host.remove()
   page.remove()
   resetPresses()
@@ -225,11 +233,21 @@ describe('the hold', () => {
     // leaves the DOM, before React's passive effects run.
     const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
     env.IS_REACT_ACT_ENVIRONMENT = false
-    const settle = () => new Promise((done) => setTimeout(done, 30))
+    // Real timers (it waits on the page), and a close with no exit timer, so
+    // nothing of it is left when it ends.
+    vi.useRealTimers()
+    reduceMotion()
+    // Waits for a state, never for a fixed time (a loaded machine is slow).
+    const until = async (ok: () => boolean) => {
+      const end = Date.now() + 5000
+      while (!ok()) {
+        if (Date.now() > end) throw new Error('The state never came')
+        await new Promise((done) => setTimeout(done, 5))
+      }
+    }
     try {
       root.render(createElement(Modals, { kind: 'sheet' }))
-      await settle()
-      expect(document.querySelector('dialog[open]')).not.toBeNull()
+      await until(() => document.querySelector('dialog[open]') !== null)
       resetPresses()
       later(PRESS_HOLD_MS + 1)
       let clickedAtRemoval = false
@@ -246,7 +264,7 @@ describe('the hold', () => {
       })
       observer.observe(host, { childList: true, subtree: true })
       root.render(null)
-      await settle()
+      await until(() => clickedAtRemoval)
       observer.disconnect()
       expect(clickedAtRemoval).toBe(true)
       expect(pagePresses).toBe(0)

@@ -12,7 +12,7 @@ import { ArticleView } from '../../../components/read/ArticleView'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
-import { DemoSignInSheet } from '../system/DemoSignInSheet'
+import { DemoSignInSheet } from './DemoSignInSheet'
 import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
@@ -47,6 +47,9 @@ const TERMS = {
   quickTipMaxCents: 500,
   defaultTipCents: 100,
   priceUsd: 0.1,
+  // A fresh price: read now, good for an hour.
+  priceAt: Date.now(),
+  priceMaxAgeMs: 60 * 60_000,
 }
 const LOW_TERMS = { ...TERMS, perTipCents: 64 }
 const termsSetting =

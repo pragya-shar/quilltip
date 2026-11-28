@@ -20,6 +20,8 @@ describe('the empty desk names the amount a tip opens at', () => {
       quickTipMaxCents: 500,
       defaultTipCents: 100,
       priceUsd: 0.1,
+      priceAt: 0,
+      priceMaxAgeMs: 60_000,
     }
     expect(worthLine(defaultChoice(publicChoices(terms)))).toBe(
       'Write something worth a dollar.'

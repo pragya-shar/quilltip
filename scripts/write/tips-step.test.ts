@@ -68,6 +68,10 @@ import {
   shownAddress,
 } from '@/lib/drafts/shareArticle'
 import { TipsStep } from '@/components/write/sheets/TipsStep'
+import { provideRegistrar } from '@/components/write/sheets/tips/registrar'
+
+// As the editor does: the step loads the registrar on the writer's press.
+provideRegistrar(() => import('@/components/write/sheets/tips/registerTips'))
 
 const record = (status: string | null, registered = false) => ({
   v2Enabled: true,

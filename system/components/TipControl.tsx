@@ -57,7 +57,7 @@ export type TipControlProps = {
   /** The writer's full name, for what a screen reader hears. */
   recipient: string
   /** The name on the button ("Tip Tomás $1"); the first word of
-   * `recipient` by default. Empty: "Tip $1". */
+   * `recipient` by default. Empty: "Tip the writer $1". */
   recipientFirstName?: string
   /** passage: a line is chosen and the button says "Tip this line". */
   target?: 'article' | 'passage'
@@ -270,7 +270,8 @@ export function TipControl({
 
   const closeTray = (returnFocus: boolean) => {
     setTrayOpen(false)
-    if (returnFocus) amountButton.current?.focus()
+    // Back to the amount control without moving the page.
+    if (returnFocus) amountButton.current?.focus({ preventScroll: true })
   }
 
   const face = (
@@ -283,7 +284,8 @@ export function TipControl({
         />
       ) : null}
       <span className="qt-tip__nib" aria-hidden="true">
-        {state.phase === 'sending' ? (
+        {state.phase === 'sending' ||
+        (state.phase === 'other' && state.busy) ? (
           <Spinner />
         ) : state.phase === 'sent' ? (
           <Icon icon={DoneIcon} size={20} />
@@ -297,6 +299,9 @@ export function TipControl({
           <span className="qt-tip__amount">{parts.amount}</span>
         ) : null}
       </span>
+      {state.phase === 'other' && state.detail ? (
+        <span className="qt-tip__detail">{state.detail}</span>
+      ) : null}
     </>
   )
 

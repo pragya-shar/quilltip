@@ -1,4 +1,5 @@
 /* The reading view (components/read). Tokens only; state in data-*. */
+@layer base, components, surfaces;
 @layer surfaces {
   /* The shell's main pads the gutter and the safe areas; the reading
    * column widens it to the reading gutter. */

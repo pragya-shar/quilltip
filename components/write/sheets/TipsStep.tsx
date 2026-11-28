@@ -17,6 +17,7 @@ import {
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
+import { loadRegistrar } from './tips/registrar'
 import {
   canShareSheet,
   copyLink,
@@ -118,7 +119,7 @@ export function TipsStep({
     setFee(null)
     setPhase('preparing')
     try {
-      const { default: registerTips } = await import('./tips/registerTips')
+      const { default: registerTips } = await loadRegistrar()
       setResult(
         await registerTips({
           articleId,

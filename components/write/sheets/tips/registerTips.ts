@@ -76,7 +76,8 @@ async function chooseWallet(signal: AbortSignal | undefined, untilMs: number) {
   const cancel = () => {
     if (walletPicker.isOpen()) walletPicker.cancel()
   }
-  const opened = sheetStack.open(WALLET_SHEET)
+  // The picker is handed this kit: its own code never loads one.
+  const opened = sheetStack.open(WALLET_SHEET, { kit: wallet })
   const stop = sheetStack.subscribe(cancelWhenClosed)
   signal?.addEventListener('abort', cancel)
   const bound = setTimeout(cancel, Math.max(0, untilMs - Date.now()))

@@ -5,6 +5,7 @@ import {
   INTENT_TTL_MS,
   amountWithin,
   keepIntent,
+  markIntentSignedIn,
   parseIntent,
   saveIntent,
   takeIntent,
@@ -60,6 +61,9 @@ describe('the sign-in intent contract', () => {
       savedAt: 1_000,
       intent: TIP,
     })
+    // Taken only once the sign-in it was saved for has marked it.
+    expect(takeIntent('tip', '/tomas/ledger', 2_000)).toBeNull()
+    markIntentSignedIn(2_000)
     expect(takeIntent('keep', '/tomas/ledger', 2_000)).toBeNull()
     expect(takeIntent('tip', '/tomas/other', 2_000)).toBeNull()
     // The page, whatever the query.

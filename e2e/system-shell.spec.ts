@@ -292,6 +292,216 @@ test('an address change inside the view keeps the sheet open and the history ent
   expect(after.pages).toEqual([...before.pages.slice(0, -1), '/shelf-renamed'])
 })
 
+/** Every text block's place in the page's layout (not on screen). */
+/** The sample article ends within one screen at 768 and 1440: more text
+ * in the article, before its dock (sticky to the article's end), so a
+ * scroll stays clear of the page's end, where the header shows. */
+const lengthen = (page: Page) =>
+  page.evaluate(() => {
+    const dock = document.querySelector('.qt-dock')
+    const main = document.querySelector('main')!
+    for (let i = 0; i < 12; i += 1) {
+      const p = document.createElement('p')
+      p.textContent = 'More of the article, for room to scroll. '.repeat(20)
+      if (dock) dock.before(p)
+      else main.append(p)
+    }
+  })
+
+const textLayout = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('main p, main h1, main h2')]
+      // The text of the page, not the header that slides over it.
+      .filter((el) => !el.closest('.qt-pushed__header'))
+      .map((el) => {
+        let top = 0
+        for (
+          let n: HTMLElement | null = el;
+          n;
+          n = n.offsetParent as HTMLElement | null
+        )
+          top += n.offsetTop
+        return top
+      })
+      .join(',')
+  )
+
+const pushedHeader = (page: Page) => page.locator('.qt-pushed__header')
+// The header's scroll behavior loads after the page's first load
+// (shell/headerOnScroll.ts): the tests scroll once it watches.
+async function openReading(page: Page) {
+  await page.goto('/reading')
+  await expect(pushedHeader(page)).toHaveAttribute('data-watching', '')
+  await lengthen(page)
+  // Let the longer page settle (two frames) before a wheel: WebKit can drop
+  // a wheel that comes before it has drawn the page that grew under it.
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done))
+      )
+  )
+}
+
+// A wheel over the page, judged only once the page has scrolled. A wheel
+// the engine dropped gets one more, as a reader would give it, and the run
+// records it; a page that still did not scroll fails as that.
+async function wheel(page: Page, dy: number) {
+  const scrolled = (from: number) =>
+    expect
+      .poll(() => page.evaluate(() => window.scrollY), { timeout: 1500 })
+      .not.toBe(from)
+  const from = await page.evaluate(() => window.scrollY)
+  await page.mouse.wheel(0, dy)
+  try {
+    await scrolled(from)
+    return
+  } catch {
+    test.info().annotations.push({
+      type: 'wheel again',
+      description: `the page did not scroll for a wheel of ${dy}; one more`,
+    })
+  }
+  await page.mouse.wheel(0, dy)
+  try {
+    await scrolled(from)
+  } catch {
+    throw new Error(`the page did not scroll for two wheels of ${dy}`)
+  }
+}
+
+test('the pushed header leaves on a scroll down and returns on the reader’s scroll up, moving no text', async ({
+  page,
+}) => {
+  await openReading(page)
+  const header = pushedHeader(page)
+  await expect(header).toBeVisible()
+  const layout = await textLayout(page)
+  await page.mouse.move(200, 400)
+  await wheel(page, 900)
+  await expect(header).toHaveAttribute('data-hidden', '')
+  expect(await textLayout(page), 'hiding it').toBe(layout)
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue(
+          '--qt-pushed-header-h'
+        )
+      )
+    )
+    .toBe('0px')
+  // The reader scrolls up a little: it is back, over the page.
+  await wheel(page, -120)
+  await expect(header).not.toHaveAttribute('data-hidden', '')
+  expect(await textLayout(page), 'showing it').toBe(layout)
+  const height = Math.round((await header.boundingBox())!.height)
+  const vars = await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement)
+    return {
+      h: style.getPropertyValue('--qt-pushed-header-h'),
+      padding: parseFloat(style.scrollPaddingTop),
+    }
+  })
+  expect(vars.h).toBe(`${height}px`)
+  expect(vars.padding).toBeGreaterThanOrEqual(height)
+  // Once its slide back has ended.
+  await expect
+    .poll(async () => Math.round((await header.boundingBox())!.y))
+    .toBe(0)
+})
+
+test('the pushed header carries the title only after 140 px of scroll', async ({
+  page,
+}) => {
+  await openReading(page)
+  const title = pushedHeader(page).locator('.qt-pushed__title')
+  await expect(title).not.toHaveAttribute('data-shown', '')
+  await page.mouse.move(200, 400)
+  await wheel(page, 400)
+  await wheel(page, -60)
+  await expect(title).toHaveAttribute('data-shown', '')
+  await expect(title).toBeVisible()
+})
+
+test('a scroll by script never brings the pushed header back', async ({
+  page,
+}) => {
+  await openReading(page)
+  const header = pushedHeader(page)
+  await page.mouse.move(200, 400)
+  await wheel(page, 1200)
+  await expect(header).toHaveAttribute('data-hidden', '')
+  // Once the reader's gesture has ended: a place restored or an anchor
+  // landed, above where the reader is.
+  await expect(header).not.toHaveAttribute('data-scrolling', '')
+  await page.evaluate(() => window.scrollTo(0, window.scrollY - 400))
+  await page.waitForTimeout(400)
+  await expect(header).toHaveAttribute('data-hidden', '')
+})
+
+test('the way back is reachable by keyboard at any depth', async ({
+  page,
+  browserName,
+}) => {
+  await openReading(page)
+  const header = pushedHeader(page)
+  await page.mouse.move(200, 400)
+  await wheel(page, 1500)
+  await expect(header).toHaveAttribute('data-hidden', '')
+  // Once the wheel's scroll has ended, where the text is.
+  await expect(header).not.toHaveAttribute('data-scrolling', '')
+  const y = await page.evaluate(() => window.scrollY)
+  const textTop = () =>
+    page.evaluate(() =>
+      Math.round(
+        document
+          .querySelector('main p:not(.qt-pushed__title)')!
+          .getBoundingClientRect().top
+      )
+    )
+  const top = await textTop()
+  // From the first control after the header, one step back: the header's
+  // last control.
+  await page.evaluate(() => {
+    const header = document.querySelector('.qt-pushed__header')!
+    const next = [
+      ...document.querySelectorAll<HTMLElement>(
+        'a[href], button:not(:disabled)'
+      ),
+    ].find(
+      (el) =>
+        !header.contains(el) &&
+        header.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING
+    )!
+    next.focus({ preventScroll: true })
+  })
+  await page.keyboard.press(
+    browserName === 'webkit' ? 'Shift+Alt+Tab' : 'Shift+Tab'
+  )
+  await expect(header).not.toHaveAttribute('data-hidden', '')
+  expect(
+    await header.evaluate((el) => el.contains(document.activeElement))
+  ).toBe(true)
+  // In view once the header has slid back in.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const r = document.activeElement!.getBoundingClientRect()
+        return r.top >= 0 && r.bottom <= window.innerHeight
+      })
+    )
+    .toBe(true)
+  // The text never moved: not at the focus, and not a frame later.
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done))
+      )
+  )
+  expect(await page.evaluate(() => window.scrollY), 'no scroll').toBe(y)
+  expect(await textTop(), 'the text moved').toBe(top)
+})
+
 test('a change of path closes the sheets over the old page', async ({
   page,
 }) => {
@@ -332,6 +542,89 @@ test('signed out, a registered sign-in sheet opens over the page', async ({
   await expect(sheet).toBeHidden()
 })
 
+for (const [width, height, keyboard] of [
+  [390, 844, 336],
+  [360, 640, 260],
+] as const)
+  test(`a sheet with a field stays above the keyboard (${width} by ${height})`, async ({
+    page,
+  }) => {
+    test.skip(wide(), 'Phone widths')
+    await page.setViewportSize({ width, height })
+    // A visual viewport the test can shrink, as the on-screen keyboard does
+    // in iOS Safari (the layout stays; the visible area gets shorter).
+    await page.addInitScript(() => {
+      const viewport = new EventTarget()
+      let covered = 0
+      Object.defineProperties(viewport, {
+        height: { get: () => window.innerHeight - covered },
+        width: { get: () => window.innerWidth },
+        offsetTop: { get: () => 0 },
+        offsetLeft: { get: () => 0 },
+        pageTop: { get: () => window.scrollY },
+        scale: { get: () => 1 },
+      })
+      Object.defineProperty(window, 'visualViewport', {
+        value: viewport,
+        configurable: true,
+      })
+      ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard = (
+        h
+      ) => {
+        covered = h
+        viewport.dispatchEvent(new Event('resize'))
+      }
+    })
+    const setKeyboard = (h: number) =>
+      page.evaluate((px) => {
+        ;(window as unknown as { __keyboard: (h: number) => void }).__keyboard(
+          px
+        )
+      }, h)
+    await page.goto('/shelf?balance=signed-out&signin=sheet')
+    await page.evaluate(() => window.scrollTo(0, 200))
+    const scrolled = await page.evaluate(() => window.scrollY)
+    await press(nav(page).getByRole('link', { name: 'Sign in' }))
+    const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+    await expect(sheet).toBeVisible()
+    const field = sheet.getByLabel('Password')
+    await field.focus()
+    await setKeyboard(keyboard)
+    const visible = height - keyboard
+    const inView = async (name: string, locator: Locator) => {
+      await expect
+        .poll(
+          async () => {
+            const box = (await locator.boundingBox())!
+            return box.y >= 0 && box.y + box.height <= visible
+          },
+          { message: `${name} inside the visible area (0 to ${visible} px)` }
+        )
+        .toBe(true)
+    }
+    await inView('the focused field', field)
+    await inView(
+      'the primary action',
+      sheet.getByRole('button', { name: 'Sign in' })
+    )
+    await inView(
+      'the other way in',
+      sheet.getByRole('button', { name: 'Create an account' })
+    )
+    await expect(field).toBeFocused()
+    expect(await page.evaluate(() => window.scrollY), 'the page behind').toBe(
+      scrolled
+    )
+    // The keyboard closes: the sheet is back at the bottom.
+    await setKeyboard(0)
+    await expect
+      .poll(async () => {
+        const panel = (await sheet.locator('.qt-modal__panel').boundingBox())!
+        return Math.round(panel.y + panel.height)
+      })
+      .toBe(height)
+  })
+
 test('a declared sheet opens before its code has loaded, then fills in', async ({
   page,
 }) => {
@@ -346,6 +639,93 @@ test('a declared sheet opens before its code has loaded, then fills in', async (
   await expect(sheet.locator('[aria-busy="true"]')).toHaveCount(0)
   await press(sheet.getByRole('button', { name: 'Done' }))
   await expect(sheet).toBeHidden()
+})
+
+test('while a first open waits for its code, the control looks pressed; past the wait the placeholder shows', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  const opener = page.getByRole('button', { name: 'Open the lazy sheet' })
+  // Recorded by order, not by a time window: the mark set (with the style
+  // it gives), the mark removed, and the sheet opened.
+  await opener.evaluate((el) => {
+    const w = window as unknown as { __events: string[] }
+    w.__events = []
+    new MutationObserver(() => {
+      if (el.hasAttribute('data-opening')) {
+        // The pressed style itself, not a frame of its transition.
+        const button = el as HTMLElement
+        button.style.transition = 'none'
+        const transform = getComputedStyle(button).transform
+        button.style.transition = ''
+        w.__events.push(`set ${transform}`)
+      } else w.__events.push('removed')
+    }).observe(el, { attributes: true, attributeFilter: ['data-opening'] })
+    new MutationObserver(() => {
+      if (
+        document.querySelector('dialog[open]') &&
+        !w.__events.includes('open')
+      )
+        w.__events.push('open')
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    })
+  })
+  await press(opener)
+  // The demo sheet's code takes 400 ms: past the 200 ms wait the sheet
+  // draws with its placeholder, then fills in.
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  const events = await page.evaluate(
+    () => (window as unknown as { __events: string[] }).__events
+  )
+  expect(events[0]).toMatch(/^set matrix/)
+  expect(events[0]).not.toBe('set none')
+  expect(events.slice(1)).toEqual(['removed', 'open'])
+  await expect(opener).not.toHaveAttribute('data-opening')
+})
+
+test('while a first open waits for its code, a pointer press on the page does nothing; a key press still works', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  // Another control on the page, beside the opener.
+  await page.evaluate(() => {
+    const w = window as unknown as { __elsewhere: number }
+    w.__elsewhere = 0
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = 'Elsewhere'
+    button.dataset.fixture = 'elsewhere'
+    button.addEventListener('click', () => (w.__elsewhere += 1))
+    ;(document.querySelector('main') ?? document.body).append(button)
+  })
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  // The demo sheet's code takes 400 ms: the page waits up to 200 ms with
+  // nothing over it. Both presses land in the same task, inside the wait.
+  const during = await page.evaluate(() => {
+    const w = window as unknown as { __elsewhere: number }
+    const button = document.querySelector<HTMLElement>(
+      '[data-fixture="elsewhere"]'
+    )!
+    const waiting = !document.querySelector('dialog[open]')
+    // A pointer press: a tap or a click gives a click count.
+    button.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    )
+    const afterPointer = w.__elsewhere
+    // A keyboard or assistive press: no count and no pointer.
+    button.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
+    )
+    return { waiting, afterPointer, afterKey: w.__elsewhere }
+  })
+  expect(during).toEqual({ waiting: true, afterPointer: 0, afterKey: 1 })
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
 })
 
 test('a sheet whose code fails to load says so and tries again', async ({
@@ -379,12 +759,48 @@ test('a converted balance reads about, and every state keeps the slot width', as
     'signed-out',
   ]) {
     await page.goto(`/shelf?balance=${state}`)
-    const box = await nav(page)
-      .locator('.qt-balance-slot:visible')
-      .boundingBox()
-    widths.push(Math.round(box!.width))
+    const slot = nav(page).locator('.qt-balance-slot:visible')
+    await expect(slot).toBeVisible()
+    widths.push(Math.round((await slot.boundingBox())!.width))
   }
   expect(new Set(widths).size).toBe(1)
+})
+
+test('the docked tip bar opens and closes its amounts without moving the page', async ({
+  page,
+}) => {
+  await page.goto('/reading')
+  await lengthen(page)
+  await page.evaluate(() => window.scrollTo(0, 900))
+  await page.waitForTimeout(200)
+  const at = () => page.evaluate(() => Math.round(window.scrollY))
+  const start = await at()
+  expect(start).toBeGreaterThan(0)
+  const dock = page.locator('.qt-dock')
+  const amount = dock.getByRole('button', { name: 'Change amount' })
+  // Raw input at the control's centre: Playwright's own scroll before a
+  // press moves a page under a sticky dock, and that is not the product's.
+  const pressHere = async (target: Locator) => {
+    const box = (await target.boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    if (hasTouch()) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+  }
+  // Closed by Escape: focus returns to the amount control.
+  await pressHere(amount)
+  await expect(dock.getByRole('radiogroup')).toBeVisible()
+  expect(await at(), 'opening the amounts').toBe(start)
+  await page.keyboard.press('Escape')
+  await expect(dock.getByRole('radiogroup')).toBeHidden()
+  await expect(amount).toBeFocused()
+  expect(await at(), 'closing the amounts by Escape').toBe(start)
+  // Closed by choosing an amount.
+  await pressHere(amount)
+  await expect(dock.getByRole('radiogroup')).toBeVisible()
+  await pressHere(dock.getByRole('radio', { name: '$3', exact: true }))
+  await expect(dock.getByRole('radiogroup')).toBeHidden()
+  expect(await at(), 'closing the amounts by a choice').toBe(start)
 })
 
 for (const width of [360, 390]) {
