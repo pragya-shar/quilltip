@@ -2020,7 +2020,7 @@ test.describe('the estimate keeps its shape (#701)', () => {
     dialog.evaluate((node) => {
       const state = window as unknown as { __estimateNews: string[] }
       state.__estimateNews = []
-      const live = node.querySelector('.pay-amount + [aria-live="polite"]')
+      const live = node.querySelector('.tip-v2-estimate-news')
       if (!live) return
       new MutationObserver(() => {
         const text = live.textContent ?? ''
@@ -2120,9 +2120,7 @@ test.describe('the estimate keeps its shape (#701)', () => {
         expect(under(without)).toEqual(under(valid))
         // Nothing is said on open: the reader did not change anything.
         expect(
-          await priceless
-            .locator('.pay-amount + [aria-live="polite"]')
-            .textContent()
+          await priceless.locator('.tip-v2-estimate-news').textContent()
         ).toBe('')
         expect(await news(other)).toEqual([])
         expect(errors).toEqual([])

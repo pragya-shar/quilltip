@@ -598,6 +598,11 @@ export function TipDialogV2({
                 </div>
               </fieldset>
 
+              {/* Before the block: the tab section's rule depends on following
+                  the block directly (tip-v2.css). */}
+              <p className="sr-only tip-v2-estimate-news" aria-live="polite">
+                {estimateNews}
+              </p>
               {/* One shape in every state (#701): without an estimate the
                   rows stay, each figure "Not available", and the caption
                   says why. */}
@@ -628,9 +633,6 @@ export function TipDialogV2({
                   />
                 )
               })()}
-              <p className="sr-only" aria-live="polite">
-                {estimateNews}
-              </p>
             </>
           )}
 
