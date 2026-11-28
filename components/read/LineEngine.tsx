@@ -53,9 +53,8 @@ export type LineEngineApi = {
   keepInView(span: PaintedSpan): void
 }
 
-/** Space the toast and the dock take at the bottom, and the header at top. */
-const BOTTOM_RESERVE_PX = 200
-const TOP_RESERVE_PX = 72
+/** The space kept between a line and the top of the tip bar. */
+const ABOVE_BAR_PX = 8
 
 const body = () => document.getElementById(READ_BODY_ID)
 
@@ -71,7 +70,12 @@ function anchorTop(block: Element): number {
   return margin + padding
 }
 
-/** Keeps a line in view above the dock and any confirmation: a tip never hides its line. */
+/**
+ * Keeps a line in view above the tip bar and its confirmation: a tip never
+ * hides its line. The page moves only when the line would be covered (by
+ * the bar as it is now, its rows included) or is above the top of the
+ * screen; a line already clear stays where the reader's eye is.
+ */
 function keepInView(span: PaintedSpan) {
   const root = body()
   if (!root) return
@@ -82,15 +86,26 @@ function keepInView(span: PaintedSpan) {
   ).getBoundingClientRect()
   if (!rect.height) return
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const limit = window.innerHeight - BOTTOM_RESERVE_PX
+  const bar = document.querySelector('.qt-read__dock')?.getBoundingClientRect()
+  const bottom =
+    (bar && bar.height
+      ? Math.min(bar.top, window.innerHeight)
+      : window.innerHeight) - ABOVE_BAR_PX
+  const top =
+    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
   const delta =
-    rect.bottom > limit
-      ? rect.bottom - limit
-      : rect.top < TOP_RESERVE_PX
-        ? rect.top - TOP_RESERVE_PX
+    rect.bottom > bottom
+      ? rect.bottom - bottom
+      : rect.top < top
+        ? rect.top - top
         : 0
   if (delta)
     window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
+}
+
+/** After the bar has drawn the rows a choice adds (two frames). */
+function keepInViewSoon(span: PaintedSpan) {
+  requestAnimationFrame(() => requestAnimationFrame(() => keepInView(span)))
 }
 
 /** The block at the reading line, for the place tick. */
@@ -147,14 +162,16 @@ export function LineEngine({
   const [selecting, setSelecting] = useState(false)
 
   const onChoose = useCallback((chosen: ChosenPassage) => {
-    // A tap leaves the page where it is; a line under the dock comes up.
-    requestAnimationFrame(() => keepInView(chosen))
+    // A tap leaves the page where it is; a line under the bar comes up.
+    keepInViewSoon(chosen)
   }, [])
   const { passage, cursor, clear, choose } = usePassageSelection(body, {
     onChoose,
     enabled: !locked,
   })
-  useImperativeHandle(api, () => ({ clear, keepInView }), [clear])
+  useImperativeHandle(api, () => ({ clear, keepInView: keepInViewSoon }), [
+    clear,
+  ])
 
   // The island holds the chosen line for the tip bar, with its anchor.
   const lineOf = useCallback((chosen: ChosenPassage): ChosenLine => {
@@ -415,7 +432,7 @@ export function LineEngine({
         via: 'intent',
       }
       choose(chosen)
-      requestAnimationFrame(() => keepInView(chosen))
+      keepInViewSoon(chosen)
       return chosen
     },
     [choose]

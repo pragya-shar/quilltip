@@ -1882,3 +1882,63 @@ test('a waiting press keeps one focused button, busy, and a drop is said once', 
   ).toBe(true)
   expect((await server(page)).requests).toBe(0)
 })
+
+test('choosing a line moves the page only when the bar would cover it', async ({
+  page,
+}) => {
+  await open(page)
+  // A line in the middle of the screen: clear of the bar, even with Keep.
+  await pointAt(page, 'person next to')
+  await settled(page)
+  const before = await page.evaluate(() => window.scrollY)
+  await tapLine(page, 'person next to')
+  await expect(chosenTick(page)).toHaveCount(1)
+  await expect(page.locator('.qt-read__line-actions')).toBeVisible()
+  await page.waitForTimeout(500)
+  expect(await page.evaluate(() => window.scrollY)).toBe(before)
+  await press(page, page.getByRole('button', { name: 'Clear the line' }))
+  await expect(chosenTick(page)).toHaveCount(0)
+
+  // A line just above the bar's top edge: the rows a choice adds would
+  // cover it, so it comes up, to just above the bar.
+  const where = await page.evaluate(() => {
+    const bar = document
+      .querySelector('.qt-read__dock')!
+      .getBoundingClientRect()
+    const body = document.getElementById('read-body')!
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    const needle = 'rarely remembers'
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf(needle)
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + needle.length)
+      const rect = range.getBoundingClientRect()
+      // Its bottom 10 px above the bar as it is now.
+      window.scrollBy({
+        top: rect.bottom - (bar.top - 10),
+        behavior: 'instant',
+      })
+      return true
+    }
+    return false
+  })
+  expect(where).toBe(true)
+  await settled(page)
+  const low = await page.evaluate(() => window.scrollY)
+  await tapLine(page, 'rarely remembers')
+  await expect(page.locator('.qt-read__line-actions')).toBeVisible()
+  await settled(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(low)
+  const gap = await page.evaluate(() => {
+    const bar = document
+      .querySelector('.qt-read__dock')!
+      .getBoundingClientRect()
+    const mark = document.querySelector('mark.qt-mark[data-state="chosen"]')!
+    const rects = [...mark.getClientRects()]
+    return bar.top - Math.max(...rects.map((r) => r.bottom))
+  })
+  expect(gap).toBeGreaterThanOrEqual(0)
+  expect(gap).toBeLessThan(40)
+})
