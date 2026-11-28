@@ -163,7 +163,7 @@ export const countsTables = {
    * A line's figure for its writer alone, as of the last daily copy: the
    * count with its label and no floor (`writerLineOf`). Only the writer's
    * own reads (`convex/writerLines.ts`) read it; no public read does. Like
-   * every copy it keeps a day and no time.
+   * every copy it keeps a day and no time. It holds no row for a line at 0.
    */
   writerLineSnapshots: defineTable({
     articleId: v.id('articles'),

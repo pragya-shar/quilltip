@@ -9,8 +9,21 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { MAX_OWN_LINES_PAGE, inReadingOrder } from '../../convex/writerLines'
-import { SENTENCES, addTip, doc, replay, setState, world } from './fixtures'
+import { MAX_ARTICLE_LINES } from '../../convex/passages'
+import {
+  MAX_OWN_LINES_PAGE,
+  inReadingOrder,
+  ownLinesPageSize,
+} from '../../convex/writerLines'
+import {
+  CONTENT,
+  SENTENCES,
+  addTip,
+  doc,
+  replay,
+  setState,
+  world,
+} from './fixtures'
 
 type World = Awaited<ReturnType<typeof world>>
 
@@ -58,11 +71,43 @@ const own = (w: World, articleId = w.articles[0]!, userId = w.writer) =>
 const mine = (
   w: World,
   userId = w.writer,
-  paginationOpts: { numItems: number; cursor: string | null } = {
+  paginationOpts: {
+    numItems: number
+    cursor: string | null
+    endCursor?: string | null
+  } = {
     numItems: MAX_OWN_LINES_PAGE,
     cursor: null,
   }
 ) => as(w, userId).query(api.writerLines.mine, { paginationOpts })
+const keyOf = (line: { articleId: string; passageId: string }) =>
+  `${line.articleId}:${line.passageId}`
+/** One more published article of the writer, with content of its own. */
+const articleOf = (w: World, slug: string, content: unknown = CONTENT) =>
+  w.t.run((ctx) =>
+    ctx.db.insert('articles', {
+      title: slug,
+      slug,
+      content,
+      authorId: w.writer,
+      authorUsername: 'writer',
+      published: true,
+      publishedAt: 1,
+      contentVersion: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+  )
+/** Three articles with four tipped lines each: twelve lines of the writer. */
+async function twelveLines(w: World) {
+  const third = await articleOf(w, 'third')
+  for (const articleId of [...w.articles, third]) {
+    for (const sentence of [0, 1, 2, 3]) {
+      await tipLine(w, w.readers[0]!, sentence, articleId)
+    }
+  }
+  await publish(w)
+}
 const publicLines = (w: World, articleId = w.articles[0]!) =>
   w.t.query(api.passages.forArticle, { articleId })
 
@@ -113,6 +158,29 @@ describe('a line one reader tipped', () => {
       )
     }
   })
+
+  test('a line with a known reader and a tipper who is not known counts tips, not readers', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, 1)
+    await tipLine(w, w.gone, 1)
+    // Two known readers beside it: readers.
+    await tipLine(w, w.readers[0]!, 2)
+    await tipLine(w, w.readers[1]!, 2)
+    await publish(w)
+    expect((await own(w)).lines.map((l) => [l.label, l.count])).toEqual([
+      ['tips', 2],
+      ['readers', 2],
+    ])
+    const page = (await mine(w)).page
+    expect(page.find((l) => l.text === SENTENCES[1]!.text)).toMatchObject({
+      label: 'tips',
+      count: 2,
+    })
+    expect(page.find((l) => l.text === SENTENCES[2]!.text)).toMatchObject({
+      label: 'readers',
+      count: 2,
+    })
+  })
 })
 
 describe('who may read', () => {
@@ -148,6 +216,29 @@ describe('who may read', () => {
     // The new author did not write the tipped line's figures either: the
     // copy belongs to the writer the tips paid.
     expect((await mine(w, w.readers[2]!)).page).toEqual([])
+    expect(await own(w, w.articles[0]!, w.readers[2]!)).toEqual({ lines: [] })
+  })
+
+  test('an article that passed to the caller shows only the lines whose tips paid them', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, 1)
+    await tipLine(w, w.readers[1]!, 2)
+    await publish(w)
+    const newAuthor = w.readers[2]!
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(w.articles[0]!, { authorId: newAuthor })
+      // One line's copy is the new author's own.
+      const copy = (await ctx.db.query('writerLineSnapshots').collect()).find(
+        (row) => row.quote === SENTENCES[2]!.text
+      )!
+      await ctx.db.patch(copy._id, { authorId: newAuthor })
+    })
+    const lines = (await own(w, w.articles[0]!, newAuthor)).lines
+    expect(lines).toHaveLength(1)
+    expect(lines[0]!.startOffset).toBe(SENTENCES[2]!.start)
+    expect((await mine(w, newAuthor)).page.map((l) => l.text)).toEqual([
+      SENTENCES[2]!.text,
+    ])
   })
 
   test('an unpublished article shows no line, to its writer too', async () => {
@@ -218,10 +309,47 @@ describe('when a figure moves', () => {
     await publish(w)
     expect((await mine(w)).page).toHaveLength(1)
     await setState(w, tip, 'UNPAID')
+    // Not before the next copy.
+    expect((await mine(w)).page).toHaveLength(1)
     nextDay()
     await publish(w)
     expect(await own(w)).toEqual({ lines: [] })
     expect((await mine(w)).page).toEqual([])
+    // The line's row leaves the writer's copy; it is not kept at 0.
+    expect(
+      await w.t.run((ctx) => ctx.db.query('writerLineSnapshots').collect())
+    ).toEqual([])
+  })
+
+  test('a line at 0 leaves only its own row, and a later tip writes it again', async () => {
+    const w = await world()
+    const tip = await tipLine(w, w.readers[0]!, 1)
+    await tipLine(w, w.readers[1]!, 2)
+    await publish(w)
+    await setState(w, tip, 'UNPAID')
+    nextDay()
+    await publish(w)
+    const rows = () =>
+      w.t.run(async (ctx) =>
+        (await ctx.db.query('writerLineSnapshots').collect()).map((row) => [
+          row.quote,
+          row.count,
+        ])
+      )
+    expect(await rows()).toEqual([[SENTENCES[2]!.text, 1]])
+    // A run with nothing to remove removes nothing.
+    nextDay()
+    await publish(w)
+    expect(await rows()).toEqual([[SENTENCES[2]!.text, 1]])
+    await tipLine(w, w.readers[2]!, 1)
+    nextDay()
+    await publish(w)
+    expect((await rows()).sort()).toEqual(
+      [
+        [SENTENCES[1]!.text, 1],
+        [SENTENCES[2]!.text, 1],
+      ].sort()
+    )
   })
 
   test('the daily run still counts only the public copies it wrote', async () => {
@@ -387,11 +515,131 @@ describe('bounds', () => {
     for (let i = 0; i < 6; i++) {
       const page = await mine(w, w.writer, { numItems: 3, cursor })
       expect(page.page.length).toBeLessThanOrEqual(3)
-      seen.push(...page.page.map((l) => `${l.articleId}:${l.passageId}`))
+      seen.push(...page.page.map(keyOf))
       if (page.isDone) break
       cursor = page.continueCursor
     }
     expect(seen).toHaveLength(8)
     expect(new Set(seen).size).toBe(8)
+  })
+
+  test('with more lines than a page holds, no request size reads past the limit', async () => {
+    const w = await world()
+    await twelveLines(w)
+    for (const numItems of [
+      500,
+      9,
+      8.9,
+      Number.MAX_SAFE_INTEGER,
+      1e300,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      const page = await mine(w, w.writer, { numItems, cursor: null })
+      expect(page.page, `numItems ${numItems}`).toHaveLength(MAX_OWN_LINES_PAGE)
+      expect(page.isDone).toBe(false)
+    }
+    for (const numItems of [0, -1, -1e9, 0.5, Number.NaN]) {
+      const page = await mine(w, w.writer, { numItems, cursor: null })
+      expect(page.page, `numItems ${numItems}`).toHaveLength(1)
+    }
+    expect(
+      (await mine(w, w.writer, { numItems: 3.7, cursor: null })).page
+    ).toHaveLength(3)
+    // Two pages hold all twelve, each once.
+    const first = await mine(w, w.writer, { numItems: 500, cursor: null })
+    const second = await mine(w, w.writer, {
+      numItems: 500,
+      cursor: first.continueCursor,
+    })
+    expect(second.page).toHaveLength(4)
+    expect(new Set([...first.page, ...second.page].map(keyOf)).size).toBe(12)
+  })
+
+  test('the page size is a whole number from 1 to the limit', () => {
+    expect(
+      [500, 9, 8.9, 8, 3.7, 1, 0.5, 0, -1, Infinity, -Infinity, NaN].map(
+        ownLinesPageSize
+      )
+    ).toEqual([8, 8, 8, 8, 3, 1, 1, 1, 1, 8, 1, 1])
+  })
+
+  test('a range the caller names cannot lift the limit, and its two halves hold every line once', async () => {
+    const w = await world()
+    await twelveLines(w)
+    const first = await mine(w, w.writer, { numItems: 8, cursor: null })
+    const second = await mine(w, w.writer, {
+      numItems: 8,
+      cursor: first.continueCursor,
+    })
+    expect(second.isDone).toBe(true)
+    // One call over the whole range of both pages.
+    const wide = await mine(w, w.writer, {
+      numItems: 1,
+      cursor: null,
+      endCursor: second.continueCursor,
+    })
+    expect(wide.page).toHaveLength(MAX_OWN_LINES_PAGE)
+    expect(wide.page.map(keyOf).sort()).toEqual(first.page.map(keyOf).sort())
+    // The cut page says so, and names where to split it.
+    expect(wide.pageStatus).toBe('SplitRequired')
+    expect(wide.splitCursor).toEqual(expect.any(String))
+    const halves = [
+      await mine(w, w.writer, {
+        numItems: 1,
+        cursor: null,
+        endCursor: wide.splitCursor,
+      }),
+      await mine(w, w.writer, {
+        numItems: 1,
+        cursor: wide.splitCursor!,
+        endCursor: wide.continueCursor,
+      }),
+    ]
+    for (const half of halves) {
+      expect(half.page.length).toBeGreaterThan(0)
+      expect(half.page.length).toBeLessThan(MAX_OWN_LINES_PAGE)
+    }
+    expect(halves.flatMap((half) => half.page.map(keyOf)).sort()).toEqual(
+      wide.page.map(keyOf).sort()
+    )
+    // After the halves, the rest: all twelve lines, each once.
+    const rest = await mine(w, w.writer, {
+      numItems: 8,
+      cursor: wide.continueCursor,
+    })
+    const seen = [...halves, rest].flatMap((part) => part.page.map(keyOf))
+    expect(seen).toHaveLength(12)
+    expect(new Set(seen).size).toBe(12)
+  })
+
+  test('an article shows at most the fixed number of lines, the most tipped', async () => {
+    const w = await world()
+    const sentences = Array.from(
+      { length: MAX_ARTICLE_LINES + 30 },
+      (_, i) => `Line number ${i + 1} stands alone here.`
+    )
+    const big = await articleOf(w, 'big', doc(sentences.join(' ')))
+    await w.t.run(async (ctx) => {
+      for (let i = 0; i < sentences.length; i++) {
+        await ctx.db.insert('writerLineSnapshots', {
+          articleId: big,
+          passageId: `p${String(i).padStart(4, '0')}`,
+          authorId: w.writer,
+          label: 'readers',
+          count: 1 + (i % 3),
+          day: '2026-11-28',
+          quote: sentences[i]!,
+        })
+      }
+    })
+    const lines = (await own(w, big)).lines
+    expect(lines).toHaveLength(MAX_ARTICLE_LINES)
+    // 130 lines: 43 at 3, 43 at 2 and 44 at 1. The 100 kept are the most
+    // tipped, so 14 of the lines at 1.
+    const at = (count: number) => lines.filter((l) => l.count === count).length
+    expect([at(3), at(2), at(1)]).toEqual([43, 43, 14])
+    expect(lines.map((l) => l.startOffset)).toEqual(
+      [...lines.map((l) => l.startOffset)].sort((a, b) => a - b)
+    )
   })
 })
