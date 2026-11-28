@@ -4,7 +4,6 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
-import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextField } from '@/system/components/TextField'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
@@ -132,12 +131,10 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         <div className="qt-write-publish__row">
           <span className="qt-write-publish__row-title">Tips</span>
           <span className="qt-write-publish__row-text">
-            Off until you turn them on, right after publishing, with your
-            wallet. You keep 97.5% of every tip.
+            {publish.tipsWords}
           </span>
         </div>
       </div>
-      <TestnetNote />
 
       {blocked ? (
         <Notice tone="info" title="Not ready to publish">

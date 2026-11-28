@@ -1,10 +1,10 @@
 /**
  * Every condition the account checks when an article is published, checked
  * here first and said to the writer in plain words before they tap, so the
- * account refusing is the exception. Mirrors `articles.publishArticle`:
- * a real title, a body with words, a writer with a name and a link, a
- * confirmed receiving address for tips; and a rule of this screen: the
- * reader must be able to show the document exactly as it is. Publishing
+ * account refusing is the exception. Mirrors `write.publish`: a real
+ * title, a body with words, a writer with a name and a link; and a rule of
+ * this screen: the reader must be able to show the document exactly as it
+ * is. Tips never hold publishing back: they are turned on after it. Publishing
  * here never makes a permanent copy (`write.publish` with `permanentCopy`
  * false).
  */
@@ -30,7 +30,6 @@ export type PublishRefusal =
   | 'body'
   | 'not-readable'
   | 'too-large'
-  | 'no-address'
   | 'not-saved'
   | 'held'
 
@@ -40,8 +39,6 @@ export type PublishInput = {
   sources: ReadingSources
   /** The writer, as the account has them. */
   user: { name?: string | null; username?: string | null }
-  /** Whether the account has a receiving address the writer confirmed. */
-  addressConfirmed: boolean
   /** The account holds the editor's latest words. */
   saved: boolean
   /** Part of the draft cannot be edited here. */
@@ -106,11 +103,6 @@ export function publishCheck(input: PublishInput): PublishCheck {
       )
   }
 
-  if (!input.addressConfirmed)
-    say(
-      'no-address',
-      'Publishing needs a receiving address for your tips that you have confirmed: you turn tips on right after publishing, and they go there. Your account does not have one yet.'
-    )
   if (!input.saved && !input.held)
     say(
       'not-saved',

@@ -10,6 +10,7 @@ import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { settleChosen } from './tips/pickerChoice'
 import type { WalletOption } from '@/lib/stellar/v2/wallet'
+import { WalletError } from '@/lib/stellar/v2/wallet-errors'
 
 function siteOf(url: string) {
   try {
@@ -20,17 +21,34 @@ function siteOf(url: string) {
 }
 
 /** The wallets shown: only those that work here, installed first, then
- * web wallets; and wallets to install. A wallet that cannot work on this
- * page is not offered at all. */
-export function orderWallets(options: WalletOption[]) {
+ * web wallets; and wallets to install, where one can be (a browser
+ * extension cannot be installed on a phone). A wallet that cannot work on
+ * this page is not offered at all. */
+export function orderWallets(
+  options: WalletOption[],
+  { canInstallExtensions }: { canInstallExtensions: boolean }
+) {
   return {
     usable: [
       ...options.filter((o) => o.access === 'installed'),
       ...options.filter((o) => o.access === 'web'),
     ],
-    install: options.filter((o) => o.access === 'not-installed'),
+    install: options.filter(
+      (o) =>
+        o.access === 'not-installed' &&
+        (o.kind !== 'extension' || canInstallExtensions)
+    ),
   }
 }
+
+/** A phone or tablet: browser extensions cannot be installed there. */
+const touchOnly = () =>
+  typeof window !== 'undefined' &&
+  window.matchMedia('(hover: none) and (pointer: coarse)').matches
+
+/** What the picker says when it closes with no wallet to choose. */
+const noWallet = () =>
+  new WalletError('no-wallet', 'No wallet that works here is in this browser')
 
 /**
  * Choosing the wallet that turns tips on: Quilltip's own list of the
@@ -72,10 +90,14 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
     }
   }, [close])
 
-  // Closed without a choice (Escape, Close): nothing is chosen.
+  // Closed without a choice (Escape, Close, Not now): nothing is chosen.
+  // With no wallet that works here, the step is told so.
+  const noneUsable = useRef(false)
   useEffect(
     () => () => {
-      if (!settled.current && walletPicker.isOpen()) walletPicker.cancel()
+      if (settled.current || !walletPicker.isOpen()) return
+      if (noneUsable.current) walletPicker.reject(noWallet())
+      else walletPicker.cancel()
     },
     []
   )
@@ -102,7 +124,10 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
       </div>
     )
 
-  const { usable, install } = orderWallets(options)
+  const { usable, install } = orderWallets(options, {
+    canInstallExtensions: !touchOnly(),
+  })
+  noneUsable.current = usable.length === 0
   return (
     <div className="qt-write-wallets" ref={settle}>
       <p className="qt-write-wallets__lead">
@@ -137,7 +162,7 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
         </ul>
       ) : (
         <Notice tone="info">
-          No wallet that works here is installed in this browser.
+          No wallet that can turn tips on works in this browser.
           {install.length ? ' Install one below, then try again.' : ''} Your
           article is published either way.
         </Notice>

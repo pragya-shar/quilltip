@@ -30,6 +30,7 @@ import {
   type JustPublishedLine,
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
+import { tipsBeforePublishing } from '@/lib/drafts/tipsRegistrar'
 import { publishWhenSaved } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -90,11 +91,21 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     doc,
     sources: deploymentSources(),
     user: { name: user?.name, username: user?.username },
-    addressConfirmed: link?.state === 'verified',
     saved: session.status.kind === 'saved',
     held: session.held,
   })
-  const loading = user === undefined || link === undefined
+  // What the Tips row says, from the account's state of the step and the
+  // writer's receiving address (lib/drafts/tipsRegistrar.ts).
+  const serverId = session.serverId
+  const registration = useQuery(
+    api.publishing.registrationState,
+    serverId ? { articleId: serverId as Id<'articles'> } : 'skip'
+  )
+  const tipsWords = tipsBeforePublishing(
+    serverId ? registration : undefined,
+    link === undefined ? undefined : link?.state === 'verified'
+  )
+  const loading = user === undefined || link === undefined || !tipsWords
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
   /** Publishes; `profile` when the first-article form was shown. */
@@ -218,6 +229,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   return {
     loading,
     check,
+    tipsWords,
     user,
     title,
     line,

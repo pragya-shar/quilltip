@@ -213,6 +213,43 @@ const shortTime = (ms: number) =>
 
 const OFF = 'Tips are off for this article until you turn them on.'
 const CHECKING = 'Checking that tips are on. This can take a minute.'
+const REVIEW =
+  'Quilltip is checking this request. Tips stay off until it is done.'
+/** Said before and after publishing where this deployment has no tips. */
+export const TIPS_NOT_HERE = 'Tips are not available here yet.'
+const KEEP = 'You keep 97.5% of every tip.'
+/** The step's code for a writer whose browser has no wallet that works on
+ * this page (the picker closed with none to choose). */
+export const NO_WALLET = 'NO_WALLET'
+
+/**
+ * The Tips row of the Publish sheet, before publishing: what is true now,
+ * and only a step this deployment can take. `state` is the account's
+ * (`publishing.registrationState`, undefined while it loads);
+ * `addressConfirmed`, whether the writer has a confirmed receiving address.
+ * Null while either is not known: the row says nothing yet.
+ */
+export function tipsBeforePublishing(
+  state: RegistrationState | null | undefined,
+  addressConfirmed: boolean | undefined
+): string | null {
+  if (state === undefined || addressConfirmed === undefined) return null
+  switch (state?.state) {
+    case 'unavailable':
+      return TIPS_NOT_HERE
+    case 'registered':
+      return state.payoutOutdated
+        ? 'Paused: they go to an address that is no longer your confirmed one. You can confirm it again after publishing.'
+        : `On. ${KEEP}`
+    case 'pending':
+      return CHECKING
+    case 'held_for_review':
+      return REVIEW
+  }
+  return addressConfirmed
+    ? `Off until you turn them on, right after publishing. ${KEEP}`
+    : 'Tips are off. You can turn them on after publishing.'
+}
 
 /**
  * What the Tips step says and offers. The account's record decides, except
@@ -265,7 +302,7 @@ export function tipsStepView(input: {
       if (ownUnsent) break
       return view({ words: '' })
     case 'on':
-      return view({ words: 'On. You keep 97.5% of every tip.' })
+      return view({ words: `On. ${KEEP}` })
     case 'paused':
       return view({
         words: recorded.address
@@ -279,24 +316,27 @@ export function tipsStepView(input: {
     case 'no-address':
       return view({
         words:
-          'Tips need a receiving address that you have confirmed. Confirm one, then turn them on.',
+          'Tips are off. To turn them on, first confirm the address they are paid to.',
         fix: {
           label: 'Confirm your receiving address',
           href: '/dashboard/wallet',
         },
       })
     case 'review':
-      return view({
-        words:
-          'Quilltip is checking this request. Tips stay off until it is done.',
-      })
+      return view({ words: REVIEW })
     case 'confirming':
       return view({ words: CHECKING })
     case 'not-here':
-      return view({
-        words: 'Off for this article. They cannot be turned on here yet.',
-      })
+      return view({ words: TIPS_NOT_HERE })
   }
+
+  // No wallet that works in this browser: said once, and the way on is to
+  // the article.
+  if (result?.status === 'failed' && result.code === NO_WALLET)
+    return view({
+      words:
+        'Tips are off. No wallet that can turn them on works in this browser.',
+    })
 
   // Off, unfinished or failed in the account's record.
   if (result?.status === 'submitted') {

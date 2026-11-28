@@ -356,8 +356,8 @@ const mutations = {
       JSON.stringify(a.content ?? null)
     ).length
     if (bytes > MAX_DOCUMENT_JSON_BYTES) refuse('document-too-large')
-    // The publish rules, as the account's typed refusals.
-    if (!u.verified) refuse('wallet-not-verified')
+    // The publish rules, as the account's typed refusals. Tips never hold
+    // publishing back: no receiving address is needed to publish.
     if (isPublishBlockedArticleTitle(a.title))
       refuse('title-required', { minLength: MIN_PUBLISHABLE_TITLE_LENGTH })
     if (!hasText(a.content)) refuse('body-empty')

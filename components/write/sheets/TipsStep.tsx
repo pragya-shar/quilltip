@@ -5,7 +5,6 @@ import { useConvex, useQuery } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
-import { TestnetNote } from '@/system/components/TestnetNote'
 import { DoneIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
 import { api } from '@/convex/_generated/api'
@@ -153,7 +152,6 @@ export function TipsStep({
           {view.fix.label}
         </Button>
       ) : null}
-      <TestnetNote />
       <div className="qt-write-publish__actions">
         {view.action ? (
           // The button stays while the wallet is asked (busy, ignoring

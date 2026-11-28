@@ -30,6 +30,7 @@ import { forgetRememberedWallet } from '@/lib/wallet/remembered-wallet'
 import { sheetStack } from '@/shell/sheetStack'
 import {
   FEE_CEILING_STROOPS,
+  NO_WALLET,
   feeRefusal,
   type RegistrarResult,
   type TipsRegistrar,
@@ -109,6 +110,7 @@ const registerTips: TipsRegistrar = async ({
   let feeTooHigh: string | null = null
   let envelopeChanged = false
   let timedOut = false
+  let noWallet = false
   let submitted = false
   let untilMs = Date.now() + 300_000
   try {
@@ -141,6 +143,11 @@ const registerTips: TipsRegistrar = async ({
         } catch (error) {
           if (isWalletError(error, 'cancelled')) {
             if (!signal?.aborted && Date.now() >= untilMs) timedOut = true
+            return null
+          }
+          // No wallet that works here: said once by the step, no retry.
+          if (isWalletError(error, 'no-wallet')) {
+            noWallet = true
             return null
           }
           throw error
@@ -205,6 +212,13 @@ const registerTips: TipsRegistrar = async ({
         title: 'Your wallet changed the request',
         detail:
           'What it signed is not what was shown here, so it was not sent. Nothing was sent.',
+      }
+    if (noWallet)
+      return {
+        status: 'failed',
+        code: NO_WALLET,
+        title: 'No wallet works in this browser',
+        detail: 'Nothing was signed.',
       }
     if (timedOut)
       return {

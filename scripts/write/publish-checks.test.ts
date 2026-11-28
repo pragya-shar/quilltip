@@ -23,7 +23,6 @@ const ready: PublishInput = {
   doc: doc('I stopped buying books.'),
   sources,
   user: { name: 'Kim Moreau', username: 'kim' },
-  addressConfirmed: true,
   saved: true,
   held: false,
 }
@@ -113,8 +112,8 @@ describe('the checks before Publish mirror the account’s', () => {
     ).toEqual(['body'])
   })
 
-  it('needs a receiving address the writer confirmed', () => {
-    expect(reasons({ addressConfirmed: false })).toEqual(['no-address'])
+  it('never holds publishing back for tips: no receiving address is no refusal', () => {
+    expect(reasons({ user: { name: 'Noor', username: 'noor' } })).toEqual([])
   })
 
   it('refuses a document the reader would change or refuse', () => {
