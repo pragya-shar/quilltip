@@ -1,6 +1,10 @@
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import { PRE_PAINT_SCRIPT } from '@/shell/prePaint'
+import {
+  PRE_PAINT_SCRIPT,
+  TIP_ACCEPTED_KEY,
+  markTipAcceptedHere,
+} from '@/shell/prePaint'
 
 /** Runs the script against a stand-in page, as the browser would. */
 function run(storage: Record<string, string> = {}) {
@@ -31,6 +35,31 @@ describe('the pre-paint script', () => {
     const { root } = run({ theme: 'dark', __convexAuthJWT_x: 't' })
     expect(root.dataset.theme).toBe('dark')
     expect(root.attrs['data-session']).toBe('held')
+  })
+
+  it('marks a device that has had a tip accepted, and only then', () => {
+    expect(run({ 'quilltip:tip-accepted-here': '1' }).root.attrs).toEqual({
+      'data-tip-accepted-here': '',
+    })
+    expect(run({}).root.attrs['data-tip-accepted-here']).toBeUndefined()
+    expect(
+      run({ 'quilltip:tip-accepted-here': 'yes' }).root.attrs[
+        'data-tip-accepted-here'
+      ]
+    ).toBeUndefined()
+  })
+
+  it('the mark is written by name, and a blocked storage is no error', () => {
+    const written: Record<string, string> = {}
+    markTipAcceptedHere({ setItem: (k, v) => void (written[k] = v) })
+    expect(written).toEqual({ [TIP_ACCEPTED_KEY]: '1' })
+    expect(() =>
+      markTipAcceptedHere({
+        setItem: () => {
+          throw new Error('blocked')
+        },
+      })
+    ).not.toThrow()
   })
 
   it('starts no view transition work', () => {
