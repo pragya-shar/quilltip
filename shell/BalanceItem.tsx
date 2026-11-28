@@ -72,7 +72,9 @@ export function BalanceItem({ className }: { className: string }) {
     reading.auth === 'signed-in' && reading.status === 'ready'
       ? figureState(reading.available)
       : null
-  const parts = state?.kind === 'value' ? state.parts : null
+  // A figure to draw: an amount, or "under 1¢".
+  const parts =
+    state?.kind === 'value' || state?.kind === 'under-cent' ? state : null
   const words =
     parts && reading.auth === 'signed-in' && reading.available
       ? spokenValue(reading.available)

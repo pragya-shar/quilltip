@@ -35,6 +35,9 @@ export type MoneyValue = {
   /** The money layer's short text for a label ("$1", "$0.50"), when it
    * gives one; labels prefer it to `display` ("$1.00"). */
   readonly short?: string
+  /** Above zero but under a cent once rounded: the figure says "under 1¢"
+   * (heard "under 1 cent"), never "$0.00", which would read as nothing. */
+  readonly underCent?: true
 }
 
 export type FigureParts = {
@@ -82,8 +85,12 @@ export type FigureStatus = 'ready' | 'loading' | 'unavailable'
 
 export type FigureState =
   | { kind: 'value'; parts: FigureParts }
+  | { kind: 'under-cent' }
   | { kind: 'loading' }
   | { kind: 'unavailable' }
+
+/** What an amount under a cent says, drawn and heard. */
+export const UNDER_CENT = { drawn: 'under 1¢', spoken: 'under 1 cent' } as const
 
 /**
  * What the figure shows. While the server has not answered it is loading;
@@ -96,6 +103,7 @@ export function figureState(
 ): FigureState {
   if (status === 'loading') return { kind: 'loading' }
   if (status === 'unavailable' || value === null) return { kind: 'unavailable' }
+  if (value.underCent) return { kind: 'under-cent' }
   const parts = figureParts(value.display)
   if (!parts) return { kind: 'unavailable' }
   if (value.converted && !parts.approx) {
@@ -141,6 +149,7 @@ export function spokenDollars(parts: FigureParts): string {
  */
 export function spokenValue(value: MoneyValue): string | null {
   const state = figureState(value)
+  if (state.kind === 'under-cent') return UNDER_CENT.spoken
   if (state.kind !== 'value') return null
   if (!value.spoken) return spokenDollars(state.parts)
   const { sign } = state.parts
