@@ -7,6 +7,7 @@
  * the fee rule the Publish sheet shows around it. No React here.
  */
 import type { ConvexReactClient } from 'convex/react'
+import { WRITER_SHARE } from './writerShare'
 
 export type RegistrarPhase =
   | 'preparing'
@@ -215,9 +216,9 @@ const OFF = 'Tips are off for this article until you turn them on.'
 const CHECKING = 'Checking that tips are on. This can take a minute.'
 const REVIEW =
   'Quilltip is checking this request. Tips stay off until it is done.'
+const KEEP = `You keep ${WRITER_SHARE} of every tip.`
 /** Said before and after publishing where this deployment has no tips. */
-export const TIPS_NOT_HERE = 'Tips are not available here yet.'
-const KEEP = 'You keep 97.5% of every tip.'
+export const TIPS_NOT_HERE = `Tips are not available here yet. When they are, you keep ${WRITER_SHARE} of every tip.`
 /** The step's code for a writer whose browser has no wallet that works on
  * this page (the picker closed with none to choose). */
 export const NO_WALLET = 'NO_WALLET'

@@ -141,13 +141,13 @@ describe('the Tips words before and after publishing', () => {
       [
         [
           "tips not on this deployment",
-          "Tips are not available here yet.",
-          "Tips are not available here yet.",
+          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
+          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
         ],
         [
           "tips not on this deployment, no address",
-          "Tips are not available here yet.",
-          "Tips are not available here yet.",
+          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
+          "Tips are not available here yet. When they are, you keep 97.5% of every tip.",
         ],
         [
           "a confirmed address",
@@ -209,5 +209,15 @@ describe('the Tips words before and after publishing', () => {
       notice: null,
       fix: null,
     })
+  })
+})
+
+describe('what a writer keeps', () => {
+  it('is said from the fee the contracts take', async () => {
+    const { WRITER_SHARE } = await import('../../lib/drafts/writerShare')
+    const { FEE_BPS, BPS_DENOMINATOR } =
+      await import('../../convex/lib/chain/fees')
+    expect(WRITER_SHARE).toBe(`${100 - (FEE_BPS / BPS_DENOMINATOR) * 100}%`)
+    expect(WRITER_SHARE).toBe('97.5%')
   })
 })

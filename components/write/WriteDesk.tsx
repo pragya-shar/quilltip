@@ -10,6 +10,7 @@ import { TestnetNote } from '@/system/components/TestnetNote'
 import { AddIcon, WriteIcon } from '@/system/icons'
 import { useDrafts } from '@/hooks/write/useDrafts'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
+import { WRITER_SHARE } from '@/lib/drafts/writerShare'
 import { DeskCurrent } from './DeskCurrent'
 import { DeskDeleted } from './DeskDeleted'
 import { DeskDraftRow } from './DeskDraftRow'
@@ -72,8 +73,8 @@ export function WriteDesk({
         <div className="qt-write-desk__empty">
           <p className="qt-write-desk__empty-line">{worth}</p>
           <p className="qt-write-desk__empty-body">
-            Readers tip the exact line that got them. You keep 97.5% of every
-            tip. No setup: you sign in when you publish.
+            Readers tip the exact line that got them. You keep {WRITER_SHARE} of
+            every tip. No setup: you sign in when you publish.
           </p>
           <TestnetNote>
             Quilltip runs on Stellar testnet. Tips are practice money.
