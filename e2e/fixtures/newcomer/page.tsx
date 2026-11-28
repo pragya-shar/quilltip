@@ -319,7 +319,7 @@ function showTiming() {
     box = document.createElement('pre')
     box.id = 'fixture-timing'
     box.style.cssText =
-      'position:fixed;top:60px;left:8px;z-index:9999;margin:0;padding:6px 8px;font:12px ui-monospace,monospace;background:#fff;color:#000;border:1px solid #000'
+      'position:fixed;top:60px;left:8px;right:8px;z-index:9999;margin:0;padding:6px 8px;font:12px ui-monospace,monospace;white-space:pre-wrap;background:#fff;color:#000;border:1px solid #000'
     document.body.append(box)
   }
   box.textContent = `from the press: ${parts.join(' · ')}`

@@ -65,8 +65,10 @@ const css = [...outputs.keys()]
     a === entryCss ? -1 : b === entryCss ? 1 : a.localeCompare(b)
   )
 
+// A stamp per start, so a browser never keeps an older build's files.
+const stamp = Date.now().toString(36)
 const html = (title) =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title>${css.map((n) => `<link rel="stylesheet" href="/${n}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}"></script></body></html>`
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title>${css.map((n) => `<link rel="stylesheet" href="/${n}?v=${stamp}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}?v=${stamp}"></script></body></html>`
 
 async function fetch(request) {
   const url = new URL(request.url)
