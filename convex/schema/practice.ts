@@ -27,6 +27,8 @@ export const practiceTables = {
     keyId: v.optional(v.number()),
     /** A new granted key's last ledger, set after the reservation. */
     validUntil: v.optional(v.number()),
+    /** `key` grants: the ended granted key this one renews (renewed once). */
+    replaces: v.optional(v.number()),
     /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
     day: v.string(),
     /**

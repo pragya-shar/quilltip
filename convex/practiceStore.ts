@@ -5,7 +5,9 @@
  * Limits, all checked before the treasury signs anything and before any
  * network read:
  * - one grant of money per account per UTC day, and at most `KEYS_PER_DAY`
- *   new keys for an existing gift (`key`);
+ *   new keys for an existing gift (`key`) on new phones; a renewal
+ *   (`replaces`: a granted key of this account that ended or ends within a
+ *   day, renewed once) does not count;
  * - a daily treasury budget: practice money committed today (pending and
  *   sent grants) plus this grant may not pass `dailyBudgetStroops`;
  * - per user, `PER_USER_PER_HOUR` and `PER_USER_PER_DAY` calls that pass
@@ -27,6 +29,7 @@ import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   currentLedgerEstimate,
   tabAccountForReader,
+  tabKey,
 } from './lib/chain/tabLedger'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
@@ -61,6 +64,8 @@ export const PER_USER_PER_HOUR = 6
 export const PER_USER_PER_DAY = 12
 /** New granted keys for an existing gift (`key` grants) per user per UTC day. */
 export const KEYS_PER_DAY = 2
+/** A granted key this close to its end (about a day) may be renewed. */
+export const RENEW_WITHIN_LEDGERS = 17_280
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
 
@@ -100,12 +105,41 @@ async function liveGrantedKey(
   return best ? { keyId: best.keyId } : null
 }
 
+/**
+ * Whether `keyId` is a granted key of `account` that has ended, or ends
+ * within a day, by the index: a new key for it is a renewal, not a new
+ * phone. An unknown clock reads as not renewable.
+ */
+async function renewable(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  keyId: number,
+  now: number
+): Promise<boolean> {
+  const key = await tabKey(ctx, account._id, keyId)
+  if (!key?.granted) return false
+  if (key.revoked) return true
+  let ledger: number
+  try {
+    ledger = await currentLedgerEstimate(
+      ctx,
+      { network: 'TESTNET', chainEpoch: account.chainEpoch },
+      now
+    )
+  } catch {
+    return false
+  }
+  return key.validUntilLedger <= ledger + RENEW_WITHIN_LEDGERS
+}
+
 export const reserve = internalMutation({
   args: {
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     amount: v.string(),
     devicePublicKey: v.optional(v.string()),
+    /** `key` only: the granted key id this browser's new key renews. */
+    replaces: v.optional(v.number()),
     passphrase: v.string(),
     chainEpoch: v.string(),
     dailyBudgetStroops: v.string(),
@@ -162,19 +196,29 @@ export const reserve = internalMutation({
     }
     let raiseKeyId: number | null = null
     let newKey = args.kind !== 'gift'
+    let renews: number | null = null
     if (args.kind === 'key') {
-      if (
-        mine.filter((g) => g.kind === 'key' && g.day === day).length >=
-        KEYS_PER_DAY
-      ) {
-        practiceError(
-          'PRACTICE_TODAY_USED',
-          'Practice money comes once a day. Come back tomorrow.'
-        )
-      }
       const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
         practiceError('PRACTICE_NO_GIFT', 'Your practice money is spent.')
+      }
+      if (
+        args.replaces !== undefined &&
+        (await renewable(ctx, account, args.replaces, args.now)) &&
+        !mine.some((g) => g.replaces === args.replaces)
+      ) {
+        renews = args.replaces
+      }
+      if (
+        renews === null &&
+        mine.filter(
+          (g) => g.kind === 'key' && g.day === day && g.replaces === undefined
+        ).length >= KEYS_PER_DAY
+      ) {
+        practiceError(
+          'PRACTICE_TODAY_USED',
+          'Practice money works on two new phones a day. Come back tomorrow.'
+        )
       }
     } else {
       if (mine.some((g) => g.kind !== 'key' && g.day === day)) {
@@ -238,6 +282,7 @@ export const reserve = internalMutation({
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
+      ...(renews !== null ? { replaces: renews } : {}),
       day,
       status: 'pending',
       createdAt: args.now,

@@ -95,7 +95,7 @@ async function code(p: Promise<unknown>): Promise<string> {
   }
 }
 
-const reserve = (t: T, a: ReturnType<typeof args>) =>
+const reserve = (t: T, a: ReturnType<typeof args> & { replaces?: number }) =>
   t.mutation(internal.practiceStore.reserve, a)
 
 /** A reader whose first grant was sent, with key 0 indexed as granted. */
@@ -434,6 +434,49 @@ describe('a new granted key for an unspent gift', () => {
         )
       )
     ).toBe('ALLOWED')
+  })
+})
+
+describe('a renewal is not a new phone', () => {
+  it("a new key that replaces this browser's ending granted key does not count toward two a day, once per key", async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t, { validUntilLedger: LEDGER + 30 })
+    const key = (o: { replaces?: number } = {}) =>
+      reserve(t, {
+        ...args(id, { kind: 'key', devicePublicKey: device() }),
+        ...o,
+      })
+    const renewal = await key({ replaces: 0 })
+    expect((await t.run((ctx) => ctx.db.get(renewal.grantId)))?.replaces).toBe(
+      0
+    )
+    // Two new phones still fit the day.
+    await key()
+    await key()
+    expect(await code(key())).toBe('PRACTICE_TODAY_USED')
+    // The same key renewed twice counts the second time.
+    expect(await code(key({ replaces: 0 }))).toBe('PRACTICE_TODAY_USED')
+  })
+
+  it('a key with days left, or not granted, is not renewable: it counts as a new phone', async () => {
+    const t = convexTest(schema, modules)
+    for (const k of [{}, { granted: false }]) {
+      const id = await started(t, k)
+      for (let i = 0; i < 2; i++) {
+        await reserve(t, {
+          ...args(id, { kind: 'key', devicePublicKey: device() }),
+          replaces: 0,
+        })
+      }
+      expect(
+        await code(
+          reserve(t, {
+            ...args(id, { kind: 'key', devicePublicKey: device() }),
+            replaces: 0,
+          })
+        )
+      ).toBe('PRACTICE_TODAY_USED')
+    }
   })
 })
 

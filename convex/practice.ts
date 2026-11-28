@@ -453,7 +453,7 @@ export const checkReadiness = internalAction({
 type GrantArgs =
   | { kind: 'session'; devicePublicKey: string }
   | { kind: 'gift'; devicePublicKey?: string }
-  | { kind: 'key'; devicePublicKey: string }
+  | { kind: 'key'; devicePublicKey: string; replaces?: number }
 
 export type GrantResult = {
   txHash: string
@@ -558,6 +558,9 @@ async function grantSteps(
       kind: g.kind,
       amount: amount.toString(),
       ...(device ? { devicePublicKey: device } : {}),
+      ...(g.kind === 'key' && g.replaces !== undefined
+        ? { replaces: g.replaces }
+        : {}),
       passphrase: chain.passphrase,
       chainEpoch: chain.chainEpoch,
       dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
@@ -713,15 +716,18 @@ export const grantDaily = action({
 
 /**
  * A new granted key for the unspent gift, with no money: the device key the
- * browser presents, for the signed-in reader's own passkey account.
+ * browser presents, for the signed-in reader's own passkey account. With
+ * `replaces` (this browser's granted key that ended or ends within a day),
+ * it is a renewal and does not count as a new phone.
  */
 export const grantKey = action({
-  args: { devicePublicKey: v.string() },
+  args: { devicePublicKey: v.string(), replaces: v.optional(v.number()) },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
     return grant(ctx, userId, {
       kind: 'key',
       devicePublicKey: args.devicePublicKey,
+      ...(args.replaces !== undefined ? { replaces: args.replaces } : {}),
     })
   },
 })
