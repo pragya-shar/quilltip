@@ -73,8 +73,29 @@ async function pointAt(page: Page, needle: string) {
   }, needle)
 }
 
+/**
+ * Waits until the page has stopped scrolling: WebKit can still be moving a
+ * moment after a landing or a chosen line, and a tap must hit where it aims.
+ */
+async function settled(page: Page) {
+  let last = -1
+  await expect
+    .poll(
+      async () => {
+        const now = await page.evaluate(() => window.scrollY)
+        const held = now === last
+        last = now
+        return held
+      },
+      { intervals: [100] }
+    )
+    .toBe(true)
+}
+
 /** A tap (touch) or a click (mouse) on a sentence in the text. */
 async function tapLine(page: Page, needle: string) {
+  await pointAt(page, needle)
+  await settled(page)
   const { x, y } = await pointAt(page, needle)
   if (touch(page)) await page.touchscreen.tap(x, y)
   else await page.mouse.click(x, y)
@@ -116,8 +137,12 @@ test('the article reads in full with its title, byline and end', async ({
     })
   ).toHaveAttribute('href', '/noor/the-last-keeper')
   // Signed in with a balance: the caption states it once, with testnet.
-  await expect(page.locator('.qt-read__wallet')).toContainText('$18.40')
-  await expect(page.locator('.qt-read__wallet')).toContainText('Testnet')
+  await expect(
+    page.locator('.qt-read__dock .qt-balance-caption')
+  ).toContainText('$18.40')
+  await expect(
+    page.locator('.qt-read__dock .qt-balance-caption')
+  ).toContainText('Testnet')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -444,7 +469,9 @@ test('signed out, the tip opens sign-in with the intent and sends nothing', asyn
     'href',
     `/login?next=${encodeURIComponent(ARTICLE_PATH)}`
   )
-  await expect(page.locator('.qt-read__wallet')).toHaveCount(0)
+  await expect(page.locator('.qt-read__dock .qt-balance-caption')).toHaveCount(
+    0
+  )
 
   // A high cap offers $1 and up: the default is $1.
   await open(page, '&pay=signed-out&offer=high')
@@ -523,7 +550,25 @@ test('the reader comes back to their place, with a tick and nothing chosen', asy
   await open(page)
   // The middle of the article: a place is kept between 3% and 95% read.
   await pointAt(page, 'Ten to the school')
-  await page.waitForTimeout(400)
+  // Wait until the scroll and the saved place both hold.
+  await settled(page)
+  let lastAt: number | null = null
+  await expect
+    .poll(
+      async () => {
+        const at = await page.evaluate(
+          () =>
+            (JSON.parse(
+              localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
+            )[0]?.at as number | undefined) ?? null
+        )
+        const held = at !== null && at === lastAt
+        lastAt = at
+        return held
+      },
+      { intervals: [300] }
+    )
+    .toBe(true)
   const before = await page.evaluate(() => window.scrollY)
   expect(before).toBeGreaterThan(400)
   // Today's "Your place" reads the sentence and the share read from here.
@@ -602,14 +647,17 @@ test('every control on the tip bar is at least 44 by 44', async ({ page }) => {
     .locator('.qt-read__dock')
     .locator('button, a')
     .evaluateAll((els) =>
-      els.map((el) => {
-        const r = el.getBoundingClientRect()
-        return {
-          name: el.textContent || el.getAttribute('aria-label'),
-          w: r.width,
-          h: r.height,
-        }
-      })
+      // Rendered controls only: the caption is hidden from 1024 px.
+      els
+        .filter((el) => el.getClientRects().length > 0)
+        .map((el) => {
+          const r = el.getBoundingClientRect()
+          return {
+            name: el.textContent || el.getAttribute('aria-label'),
+            w: r.width,
+            h: r.height,
+          }
+        })
     )
   for (const size of sizes) {
     expect(size.w, `${size.name}`).toBeGreaterThanOrEqual(44)
@@ -641,28 +689,37 @@ test('reaching the end marks the article finished for Today', async ({
   )
 })
 
-test('a link into the article lands on its paragraph or sentence, with nothing chosen', async ({
+/** Where an anchored block lands: its scroll margin plus the scroll padding. */
+const anchorTopOf = (page: Page, id: string) =>
+  page.evaluate((id) => {
+    const block = document.getElementById(id)!
+    return (
+      parseFloat(getComputedStyle(block).scrollMarginTop) +
+      parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)
+    )
+  }, id)
+
+test('a link into the article lands on its paragraph or sentence at one offset, with nothing chosen', async ({
   page,
 }) => {
   // Paragraph 9 by its id in the HTML (works with no script).
   await open(page, '#s-9-0')
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        Math.round(
-          document.getElementById('s-9-0')!.getBoundingClientRect().top
-        )
-      )
-    )
-    .toBeLessThan(120)
+  await settled(page)
+  const expected = await anchorTopOf(page, 's-9-0')
+  expect(expected).toBeGreaterThan(0)
+  const top = await page.evaluate(
+    () => document.getElementById('s-9-0')!.getBoundingClientRect().top
+  )
+  expect(Math.abs(top - expected), `landed at ${top}`).toBeLessThanOrEqual(4)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 
-  // Sentence 1 of paragraph 1, brought into view by the view.
+  // Sentence 1 of paragraph 1, brought to the same offset by the view.
   await page.evaluate(() =>
     window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' })
   )
   await open(page, '#s-1-1')
-  const top = await page.evaluate((line) => {
+  await settled(page)
+  const line = await page.evaluate((line) => {
     const p = document.getElementById('s-1-0')!
     const node = [...p.childNodes].find((n) => n.textContent!.includes(line))!
     const at = node.textContent!.indexOf(line)
@@ -671,8 +728,11 @@ test('a link into the article lands on its paragraph or sentence, with nothing c
     range.setEnd(node, at + line.length)
     return range.getBoundingClientRect().top
   }, LINES.bus)
-  expect(top).toBeGreaterThanOrEqual(0)
-  expect(top).toBeLessThan(200)
+  const sentenceExpected = await anchorTopOf(page, 's-1-0')
+  expect(
+    Math.abs(line - sentenceExpected),
+    `landed at ${line}`
+  ).toBeLessThanOrEqual(4)
   await expect(chosenTick(page)).toHaveCount(0)
 })
 
@@ -1003,7 +1063,7 @@ test('with no price known, the dock says so plainly and offers no tip', async ({
 }) => {
   await open(page, '&pay=no-price')
   await expect(page.locator('.qt-read__dock')).toContainText(
-    'The dollar value is not available right now.'
+    'Dollar amounts are not available right now, so tipping is paused.'
   )
   await expect(tipButton(page)).toHaveCount(0)
   await expect(page.locator('.qt-read__dock')).not.toContainText(
@@ -1042,16 +1102,130 @@ test('signed out with no sign-in sheet, the link returns to the line and keeps t
   )
   await press(page, link)
   await expect(page).toHaveURL(/\/login\?next=/)
-  const intent = await page.evaluate(() =>
-    JSON.parse(sessionStorage.getItem('quilltip:sign-in-intent:v1') ?? 'null')
+  // The sign-in contract's stored form and tip intent: the article's own
+  // path (the line comes back from its offsets), the amount as a ceiling.
+  const stored = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem('quilltip:sign-in-intent') ?? 'null')
   )
-  expect(intent).toMatchObject({
-    kind: 'tip',
-    articleId: ARTICLE._id,
-    href: next,
-    amount: 100,
-    passage: { text: LINES.gate },
+  expect(stored).toMatchObject({
+    v: 1,
+    intent: {
+      kind: 'tip',
+      path: ARTICLE_PATH,
+      articleId: ARTICLE._id,
+      passage: { text: LINES.gate },
+      amount: { cents: 100, display: '$1.00', short: '$1' },
+      writer: 'Tomás Reyes',
+    },
   })
+  expect(stored.intent.passage.endOffset).toBeGreaterThan(
+    stored.intent.passage.startOffset
+  )
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('after sign-in the intent is taken once: the line is chosen, the amount kept within its ceiling, nothing sent', async ({
+  page,
+}) => {
+  // Find the line's anchor and offsets as a signed-out press saved them.
+  await open(page, '&pay=signed-out&offer=high')
+  await tapLine(page, 'person next to')
+  await page
+    .locator('.qt-read__dock')
+    .getByRole('link', { name: 'Tip this line $1', exact: true })
+    .evaluate((a: HTMLAnchorElement) =>
+      a.addEventListener('click', (event) => event.preventDefault())
+    )
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('link', { name: 'Tip this line $1', exact: true })
+  )
+  const stored = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem('quilltip:sign-in-intent')!)
+  )
+  // Back from sign-in, signed in, with a $2.50 ceiling: $2 is offered.
+  await page.evaluate((stored) => {
+    stored.intent.amount = { cents: 250, display: '$2.50', short: '$2.50' }
+    sessionStorage.setItem('quilltip:sign-in-intent', JSON.stringify(stored))
+  }, stored)
+  // A full page load, signed in, on the intent's own page.
+  await page.goto(`${stored.intent.path}?run=${run}`)
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+  expect(
+    await page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+  ).toBeNull()
+  expect((await server(page)).requests).toBe(0)
+  // Taken once: a reload chooses nothing.
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
+})
+
+test('a signed-out Keep is kept after sign-in, once, across a full load', async ({
+  page,
+}) => {
+  await open(page, '&pay=signed-out')
+  await tapLine(page, 'rarely remembers')
+  await press(page, page.locator('.qt-read__dock').locator('.qt-keep'))
+  // No sheet: the sign-in page, with the keep intent stored.
+  await expect(page).toHaveURL(/\/login\?next=/)
+  const stored = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem('quilltip:sign-in-intent') ?? 'null')
+  )
+  expect(stored.intent).toMatchObject({
+    kind: 'keep',
+    path: ARTICLE_PATH,
+    articleId: ARTICLE._id,
+    passage: { text: LINES.quote },
+  })
+  const mutations = async () =>
+    (await (await page.request.get(`/api/mutations?run=${run}`)).json()) as {
+      name: string
+      args: { text?: string }
+    }[]
+  expect(await mutations()).toEqual([])
+  // Signed in, back on the article: the line is chosen and kept.
+  await open(page)
+  await expect(page.locator('.qt-read__dock .qt-keep')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await expect
+    .poll(async () => (await mutations()).map((m) => [m.name, m.args.text]))
+    .toEqual([['highlights:createHighlight', LINES.quote]])
+  expect((await server(page)).requests).toBe(0)
+  // Taken once: a reload keeps nothing again.
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await page.waitForTimeout(500)
+  expect(await mutations()).toHaveLength(1)
+})
+
+test('an article not registered for tips offers no tip, to anyone', async ({
+  page,
+}) => {
+  for (const pay of ['signed-out', 'ready', 'no-balance']) {
+    await open(page, `&tippable=no&pay=${pay}`)
+    const dock = page.locator('.qt-read__dock')
+    await expect(dock).toContainText('Tips are not on for this article.')
+    await expect(dock.getByRole('link', { name: /^Tip/ })).toHaveCount(0)
+    await expect(
+      dock.getByRole('button', { name: /^(Tip|Add money)/ })
+    ).toHaveCount(0)
+  }
+  // Keeping a line is not money: it stays.
+  await open(page, '&tippable=no')
+  await tapLine(page, 'person next to')
+  await expect(page.locator('.qt-read__dock .qt-keep')).toBeVisible()
   expect((await server(page)).requests).toBe(0)
 })
 
@@ -1059,11 +1233,33 @@ test('the balance caption opens the balance, and says what it holds', async ({
   page,
 }) => {
   await open(page)
+  const caption = page.locator('.qt-read__dock .qt-balance-caption')
+  if (!touch(page)) {
+    // From 1024 px the rail shows the balance; the dock does not.
+    await expect(caption).toBeHidden()
+    return
+  }
+  await expect(caption).toContainText('ready to tip')
+  // A chosen line: the compact caption beside its actions, same name.
+  await tapLine(page, 'person next to')
+  const compact = page.locator(
+    '.qt-read__line-actions .qt-balance-caption[data-compact]'
+  )
+  await expect(compact).toBeVisible()
+  await expect(compact).not.toContainText('ready to tip')
+  await expect(
+    compact.getByRole('button', {
+      name: 'about 18 dollars 40 ready to tip. Open balance',
+    })
+  ).toBeVisible()
+  await tapLine(page, 'person next to')
   const open_ = page.getByRole('button', {
     name: 'about 18 dollars 40 ready to tip. Open balance',
   })
   await expect(open_).toBeVisible()
-  await expect(page.locator('.qt-read__wallet')).toContainText('≈')
+  await expect(
+    page.locator('.qt-read__dock .qt-balance-caption')
+  ).toContainText('≈')
   await press(page, open_)
   await expect(balanceOpen(page).first()).toBeVisible()
 })

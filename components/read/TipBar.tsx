@@ -4,8 +4,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { KeepButton } from '@/system/components/KeepButton'
-import { MoneyFigure } from '@/system/components/MoneyFigure'
-import { TestnetNote } from '@/system/components/TestnetNote'
 import { TipControl } from '@/system/components/TipControl'
 import { DoneIcon, TipIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
@@ -14,6 +12,7 @@ import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
+import { BalanceCaption } from './BalanceCaption'
 import { LiveArrivalSlot } from './LiveArrivalSlot'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenPassage } from '@/hooks/read/usePassageSelection'
@@ -31,10 +30,12 @@ import {
 } from '@/hooks/read/payments'
 import { READ_BODY_ID, type ReadArticle } from './readModel'
 import {
-  rememberIntent,
+  amountWithin,
+  keepIntent,
   returnPathFor,
+  saveIntent,
   signInHref,
-  type ReadSignInIntent,
+  tipIntent,
 } from './signInIntent'
 
 /** What a tip that the server accepted was for. */
@@ -61,6 +62,8 @@ type TipBarProps = {
   arrivalArmed?: boolean
   /** The arrival is over. */
   onArrivalDone?: () => void
+  /** A resumed tip intent's ceiling, in cents, after sign-in. */
+  resumeCeiling?: number | null
 }
 
 /** Presses this close together, or this soon after a sheet closes, are one. */
@@ -98,7 +101,6 @@ const SENT_HOLD_MS = 1600
 const UNAVAILABLE_WORDS: Partial<Record<UnavailableReason, string>> = {
   closing: 'Your balance is closing',
   device: 'Set up this device to tip',
-  'not-tippable': 'Tips are not on for this article',
   'settlement-off': 'Tipping is paused',
   'not-loaded': 'Tipping is not available now',
   absent: 'Tipping is not available now',
@@ -147,6 +149,7 @@ export function TipBar({
   onSent,
   arrivalArmed = false,
   onArrivalDone = () => {},
+  resumeCeiling = null,
 }: TipBarProps) {
   const balance = useBalance()
   const target = useMemo<TipTarget>(
@@ -242,28 +245,64 @@ export function TipBar({
       root && passage ? anchorAt(root, passage.startOffset) : null
     )
   }, [article.href, passage])
-  const intentFor = (kind: ReadSignInIntent['kind']): ReadSignInIntent => ({
-    kind,
-    articleId: article.id,
-    href: returnTo,
-    // A ceiling, not an order: see signInIntent.ts.
-    amount: offer?.amount.cents ?? null,
-    passage: passage
-      ? {
-          text: passage.text,
-          startOffset: passage.startOffset,
-          endOffset: passage.endOffset,
-        }
-      : null,
-    at: Date.now(),
-  })
+  const linePassage = passage
+    ? {
+        text: passage.text,
+        startOffset: passage.startOffset,
+        endOffset: passage.endOffset,
+      }
+    : null
+  // The tip as the button states it, built by the sign-in contract's
+  // builder; null when no amount is offered or it does not validate. Its
+  // path is the article's own: the line comes back from its offsets.
+  const tipIntentNow = () =>
+    offer
+      ? tipIntent({
+          path: article.href,
+          articleId: article.id,
+          passage: linePassage,
+          // A ceiling, never an order.
+          amount: {
+            cents: offer.amount.cents,
+            display: offer.amount.display,
+            short: short(offer.amount).display,
+          },
+          writer: article.writer.name,
+        })
+      : null
+
+  // After sign-in, once: the resumed tip's amount, within its ceiling.
+  // Nothing is sent; the island chose the line.
+  const ceilingSet = useRef(false)
+  useEffect(() => {
+    if (ceilingSet.current || resumeCeiling == null) return
+    if (!tip.ready || signedOut || tip.amounts.length === 0) return
+    ceilingSet.current = true
+    const cents = amountWithin(
+      resumeCeiling,
+      tip.amounts.map((a) => a.cents)
+    )
+    if (cents !== null) tip.setAmount(cents)
+    // Once, when the controller has its amounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeCeiling, tip.ready, signedOut, tip.amounts.length])
 
   // What a tip at the default would need, when the balance is short.
   const need = tip.amount ?? balance.limits?.defaultTip ?? null
 
   let control: React.ReactNode
+  // An article that cannot take a tip offers none, to anyone: known from
+  // the server render, or from the money layer once it has loaded.
+  const notTippable =
+    article.tippable === false || tip.unavailable === 'not-tippable'
   if (tip.unavailable === 'own-article') {
     control = null
+  } else if (notTippable) {
+    control = (
+      <p className="qt-read__dock-line" role="status">
+        Tips are not on for this article.
+      </p>
+    )
   } else if (signedOut) {
     control = (
       <a
@@ -271,10 +310,10 @@ export function TipBar({
         href={signInHref(returnTo)}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey) return
-          const intent = intentFor('tip')
-          if (openSignIn(intent)) event.preventDefault()
+          const intent = tipIntentNow()
+          if (openSignIn(intent ?? undefined)) event.preventDefault()
           // No sheet: the link goes to the sign-in page; the intent waits.
-          else rememberIntent(intent)
+          else if (intent) saveIntent(intent)
         }}
       >
         <span className="qt-read__signin-nib" aria-hidden="true">
@@ -305,7 +344,7 @@ export function TipBar({
   } else if (tip.blocked === 'price') {
     control = (
       <p className="qt-read__dock-line">
-        The dollar value is not available right now.
+        Dollar amounts are not available right now, so tipping is paused.
       </p>
     )
   } else {
@@ -381,40 +420,26 @@ export function TipBar({
               if (!signedOut) return onKeepChange(next)
               // Signed out: sign in first, carrying the line; nothing is
               // kept by signing in alone.
-              const intent = intentFor('keep')
-              if (openSignIn(intent)) return
-              rememberIntent(intent)
+              const intent = linePassage
+                ? keepIntent({
+                    path: article.href,
+                    articleId: article.id,
+                    passage: linePassage,
+                  })
+                : null
+              if (openSignIn(intent ?? undefined)) return
+              if (intent) saveIntent(intent)
               window.location.assign(signInHref(returnTo))
             }}
           />
+          {showsMoney ? <BalanceCaption available={available} compact /> : null}
         </div>
       ) : null}
+      {showsMoney && !passage ? (
+        // The dock's first row: the balance, the way to the balance sheet.
+        <BalanceCaption available={available} />
+      ) : null}
       <div className="qt-read__dock-row">
-        {showsMoney && !passage ? (
-          // The way to the balance on a pushed screen, where the bar is
-          // hidden: the caption opens the balance sheet.
-          <div className="qt-read__wallet">
-            <button
-              type="button"
-              className="qt-read__wallet-open"
-              aria-label={
-                available
-                  ? `${available.spoken ?? available.display} ready to tip. Open balance`
-                  : 'Balance. Open balance'
-              }
-              onClick={() => sheetStack.open('pocket')}
-            >
-              <MoneyFigure
-                size="s"
-                value={available}
-                status={available ? 'ready' : 'unavailable'}
-                label={available ? 'ready to tip' : undefined}
-                unavailableText="Balance"
-              />
-            </button>
-            <TestnetNote>Testnet</TestnetNote>
-          </div>
-        ) : null}
         <div className="qt-read__control">{control}</div>
       </div>
     </Dock>

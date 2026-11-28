@@ -23,6 +23,8 @@ import {
 } from '@/hooks/read/passageOffsets'
 import { articleIdOf } from '@/hooks/read/payments'
 import { useTippedLines } from '@/hooks/read/tippedLines'
+import { useResumedIntent } from '@/hooks/read/useResumedIntent'
+import type { IntentPassage } from './signInIntent'
 import {
   FINISHED_AT,
   markOpened,
@@ -48,6 +50,18 @@ const BOTTOM_RESERVE_PX = 200
 const TOP_RESERVE_PX = 72
 
 const body = () => document.getElementById(READ_BODY_ID)
+
+/**
+ * Where an anchored block lands: its scroll margin plus the page's scroll
+ * padding, the offset the browser itself uses for `#s-{p}-0` with no
+ * script, so every landing is the same in every engine.
+ */
+function anchorTop(block: Element): number {
+  const margin = parseFloat(getComputedStyle(block).scrollMarginTop) || 0
+  const padding =
+    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+  return margin + padding
+}
 
 /** Keeps a line in view above the dock and any confirmation: a tip never hides its line. */
 function keepInView(span: PaintedSpan) {
@@ -114,7 +128,7 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
   // While a tip is held, queued or sending, no line can be chosen or let go.
   const [locked, setLocked] = useState(false)
   const [selecting, setSelecting] = useState(false)
-  const { passage, cursor, clear, keep } = usePassageSelection(body, {
+  const { passage, cursor, clear, keep, choose } = usePassageSelection(body, {
     onChoose,
     enabled: !locked,
   })
@@ -135,19 +149,19 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
       if (!anchor || !root) return
       const block = document.getElementById(readAnchor(anchor.paragraph))
       if (!block || !root.contains(block)) return
-      if (anchor.sentence === 0) {
-        block.scrollIntoView({ block: 'start', behavior: 'instant' })
-        return
+      // The paragraph's top, or its sentence's, lands at one offset.
+      let top = block.getBoundingClientRect().top
+      if (anchor.sentence > 0) {
+        const { start, text, gaps } = blockText(root, block)
+        const span = sentenceSpans(text, gaps)[anchor.sentence]
+        if (!span) return
+        top = rangeAt(
+          root,
+          start + span.start,
+          start + span.end
+        ).getBoundingClientRect().top
       }
-      const { start, text, gaps } = blockText(root, block)
-      const span = sentenceSpans(text, gaps)[anchor.sentence]
-      if (!span) return
-      const rect = rangeAt(
-        root,
-        start + span.start,
-        start + span.end
-      ).getBoundingClientRect()
-      window.scrollBy({ top: rect.top - TOP_RESERVE_PX, behavior: 'instant' })
+      window.scrollBy({ top: top - anchorTop(block), behavior: 'instant' })
     }
     goToSentence()
     window.addEventListener('hashchange', goToSentence)
@@ -361,6 +375,8 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
   }, [article.id])
   const arrivalDone = useCallback(() => setArrivalArmed(false), [])
 
+  // After sign-in: the line the reader had chosen, chosen again, only where
+  // the text still reads the same. Nothing is sent or kept.
   const gone = status === 'gone'
   useEffect(() => {
     if (!gone) return
@@ -428,6 +444,45 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
     [actions, article.id, keep, keptHere]
   )
 
+  // After sign-in, on this page, once (the sign-in contract's resume): the
+  // line the reader had chosen is chosen again, only where the text still
+  // reads the same. A tip's amount is set within its ceiling (the tip bar);
+  // nothing is sent. A keep is kept, since keeping is not money.
+  const resumedTip = useResumedIntent('tip')
+  const resumedKeep = useResumedIntent('keep')
+  const [resumeCeiling, setResumeCeiling] = useState<number | null>(null)
+  const chooseLine = useCallback(
+    (line: IntentPassage): boolean => {
+      const root = body()
+      if (!root) return false
+      if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
+        return false
+      const chosen: ChosenPassage = {
+        text: line.text,
+        startOffset: line.startOffset,
+        endOffset: line.endOffset,
+        startContainerPath: `text.${line.startOffset}`,
+        endContainerPath: `text.${line.endOffset}`,
+        via: 'intent',
+      }
+      choose(chosen)
+      requestAnimationFrame(() => keepInView(chosen))
+      return true
+    },
+    [choose]
+  )
+  useEffect(() => {
+    if (!resumedTip || resumedTip.articleId !== article.id) return
+    if (resumedTip.passage) chooseLine(resumedTip.passage)
+    setResumeCeiling(resumedTip.amount.cents)
+  }, [resumedTip, article.id, chooseLine])
+  useEffect(() => {
+    if (!resumedKeep || resumedKeep.articleId !== article.id) return
+    if (chooseLine(resumedKeep.passage)) void onKeepChange(true)
+    // Once per resumed intent.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumedKeep, article.id, chooseLine])
+
   if (gone)
     return (
       <EmptyState
@@ -470,6 +525,7 @@ export function ReaderIsland({ article }: { article: ReadArticle }) {
           onSent={onSent}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
+          resumeCeiling={resumeCeiling}
         />
       ) : null}
     </>
