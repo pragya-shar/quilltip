@@ -15,6 +15,7 @@
  *   (`resolveNftSubmissionsFromEvent`, `resolveNftSubmissionFromState`) move
  *   an NFT submission to a final state from chain evidence only.
  */
+import { nonEditUpdatedAt } from '../write/deskRow'
 import { v, type Infer } from 'convex/values'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
@@ -254,7 +255,7 @@ export async function applyMintedEvent(
       await ctx.db.patch(article._id, {
         hasNft: true,
         nftId: id,
-        updatedAt: ev.now,
+        ...nonEditUpdatedAt(article, ev.now),
       })
     }
     nft = (await ctx.db.get(id))!
