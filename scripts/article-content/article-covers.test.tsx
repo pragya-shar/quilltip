@@ -10,11 +10,13 @@ vi.mock('next/link', () => ({
   default: ({
     children,
     href,
+    prefetch,
     ...props
   }: {
     children: ReactNode
     href: string
-  }) => createElement('a', { href, ...props }, children),
+    prefetch?: boolean | null
+  }) => (void prefetch, createElement('a', { href, ...props }, children)),
 }))
 // Styles play no part here; the unit config has no CSS pipeline.
 vi.mock('../../components/nft/nft-card.css', () => ({}))

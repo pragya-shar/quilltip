@@ -108,9 +108,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
   },
   {
     from: 'lib/routing/legacyWriterPage.ts',
-    constructs: 1,
-    paths: ['app/(legacy)/[username]/page.tsx'],
-    why: 'whether the legacy writer page exists',
+    constructs: 2,
+    paths: [
+      'app/(legacy)/[username]/(writer)/page.tsx',
+      'app/(legacy)/[username]/[slug]/page.tsx',
+    ],
+    why: 'whether the legacy writer and article pages exist',
   },
   // Contracts (local network).
   ...[

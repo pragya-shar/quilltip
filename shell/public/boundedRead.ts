@@ -1,15 +1,14 @@
+import { PUBLIC_READ_TIMEOUT_MS } from '@/lib/seo/publicReadTimeout'
+
 /**
  * Bounded server reads for public pages. A public page waits for its
  * reads before the first byte, so a slow or silent backend must not hold it:
  * after the limit the read counts as unreachable and the page shows
  * `ReadingUnavailable` (@/system/components/ReadingUnavailable), which
- * reads with no script.
- *
- * When overhaul v2's bounded reads (pull request 597) arrive by merge, set
- * `READ_LIMIT_MS` from `PUBLIC_READ_TIMEOUT_MS` in lib/seo/publicReadTimeout
- * (the same 1.5 s); the rest stays.
+ * reads with no script. The limit is the legacy pages' and the proxy's
+ * (lib/seo/publicReadTimeout.ts).
  */
-export const READ_LIMIT_MS = 1500
+export const READ_LIMIT_MS = PUBLIC_READ_TIMEOUT_MS
 
 export class ReadTimeout extends Error {
   constructor(ms: number) {
