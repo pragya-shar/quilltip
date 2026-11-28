@@ -6,7 +6,6 @@ import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
-import { focusDestination } from '@/system/inputModality'
 import { showToast } from '@/system/toast'
 import {
   baseUnitsToCents,
@@ -49,6 +48,7 @@ import {
   smallestUnitLine,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { AmountStep } from './AmountStep'
 import { ReviewStep } from './ReviewStep'
 import { WalletChoice } from './WalletChoice'
@@ -146,10 +146,8 @@ export function AddMoneyFlow({
     if (step.at === 'review') void services.warm()
   }, [step.at, services])
 
-  // Focus follows the state: its first line is read once.
-  useEffect(() => {
-    if (step.at !== 'checking') focusDestination(message.current)
-  }, [step.at])
+  // Focus follows a change of state; on opening it stays on the title.
+  useStepFocus(step.at, message)
 
   // Leaving the sheet: no further step starts, the wallet is never asked
   // after it, and a connection this sheet made and did not use goes.

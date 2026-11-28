@@ -5,7 +5,6 @@ import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
-import { focusDestination } from '@/system/inputModality'
 import { showToast } from '@/system/toast'
 import { baseUnitsToCents, formatMoney } from '@/lib/payments/money'
 import type { Money } from '@/lib/payments/types'
@@ -36,6 +35,7 @@ import {
   whyLine,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
+import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
 
@@ -98,8 +98,9 @@ export function QuickTipsFlow({
     preparedAt: number
   } | null>(null)
 
+  // Focus follows a change of state; on opening it stays on the title.
+  useStepFocus(step.at, message)
   useEffect(() => {
-    if (step.at !== 'checking') focusDestination(message.current)
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
   }, [step.at, services])
