@@ -181,7 +181,7 @@ export function TipControl({
       // it follows only while it is still the control's.
       if (started) owned.current = true
       if (owned.current) focusDestination(status.current)
-    } else if (state.phase === 'failed') {
+    } else if (state.phase === 'failed' || state.phase === 'found') {
       owned.current = true
       focusDestination(note.current)
     } else if (

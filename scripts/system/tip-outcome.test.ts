@@ -120,15 +120,17 @@ describe('the control after a failure', () => {
     expect(tipButtonLabel(after, one, 'article')).toBe('Sent $1')
   })
 
-  it('a receipt that differs never shows the chosen figures as sent', () => {
+  it('a receipt that differs is found, never Sent, and says what it was', () => {
     const two = { cents: 200, display: '$2.00', short: '$2' }
-    const other = phaseAfterReceipt(intent, receipt({ amount: two }))
-    expect(tipButtonLabel(other, one, 'article')).toBe('Sent $2')
-    expect(tipButtonLabel(other, one, 'article')).not.toContain('$1')
-    expect(tipNote(other)).toBe(
-      'Already sent for this: $2 to Mara, for “Twenty grams”. Nothing more was sent.'
+    const found = phaseAfterReceipt(intent, receipt({ amount: two }))
+    expect(found.phase).toBe('found')
+    expect(tipButtonLabel(found, one, 'article', 'Mara Ito')).not.toMatch(
+      /Sent/
     )
-    // Another writer or another line: the note names what was accepted.
+    expect(tipNote(found)).toBe(
+      'Previous tip found: $2 to Mara, for “Twenty grams”. Nothing more was sent.'
+    )
+    // Another writer or another line: the note names what the receipt says.
     const elsewhere = phaseAfterReceipt(
       intent,
       receipt({
@@ -138,8 +140,9 @@ describe('the control after a failure', () => {
         targetLabel: null,
       })
     )
+    expect(elsewhere.phase).toBe('found')
     expect(tipNote(elsewhere)).toBe(
-      'Already sent for this: $1 to Theo. Nothing more was sent.'
+      'Previous tip found: $1 to Theo. Nothing more was sent.'
     )
   })
 })

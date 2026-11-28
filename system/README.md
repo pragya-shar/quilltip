@@ -113,8 +113,9 @@ when you reconnect.", "Add money to tip $1". A failure code's outcome comes
 from one table, `tipOutcome` in system/money/tip.ts: refused or not known;
 a code with no row is not known. A duplicate reference is not known until the
 receipt accepted for it is read (`phaseAfterReceipt`): the same tip reads
-Sent; another reads Sent with what the receipt says, and a note that states
-it, never the figures the reader chose. After a refusal, the button states the
+Sent; another is `found`: "Previous tip found: $2 to Mara, for “Twenty
+grams”. Nothing more was sent.", with no Sent, nothing marked on this page,
+and the usual button for a new tip after a fresh press. After a refusal, the button states the
 amount chosen since, as the amount control does. Focus goes to the status when a tip is
 held or sending, stays on "Sent", and moves to the reason on a failure; the
 one live announcement is "Cancelled. Nothing was sent." A held key or a

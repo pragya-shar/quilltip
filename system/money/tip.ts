@@ -14,18 +14,27 @@ import { firstName } from './firstName'
  * +$1. `other` is the slot for one more phase the money layer adds, with
  * its own words.
  */
+/** A receipt's own facts, as the screen names them. */
+export type FoundReceipt = {
+  amount: MoneyValue
+  writerName: string
+  /** "“Twenty grams”", "a line of “Twenty grams”"; null when unknown. */
+  targetLabel: string | null
+}
+
 export type TipControlPhase =
   | { phase: 'idle' }
   | { phase: 'holding'; amount: MoneyValue }
   | { phase: 'sending'; amount: MoneyValue }
-  | {
-      phase: 'sent'
-      /** What was accepted: after a duplicate, the receipt's amount. */
-      amount: MoneyValue
-      /** The receipt accepted for this tip's reference is not the tip the
-       * reader chose: what was accepted, from the receipt. */
-      other?: { writer: string; target: string | null }
-    }
+  /** Accepted: this tip, to this writer, for this article or line. */
+  | { phase: 'sent'; amount: MoneyValue }
+  /**
+   * A receipt was found for this tip's reference, and it is not the tip the
+   * reader chose (another amount, writer, article or line). The control
+   * says what that receipt is, from its own facts, and marks nothing here:
+   * the button is the usual one, and a new tip takes a fresh press.
+   */
+  | { phase: 'found'; receipt: FoundReceipt }
   /** Refused, confirmed by the server, or stopped before anything was
    * sent: nothing was paid. */
   | { phase: 'failed'; amount: MoneyValue }
@@ -62,6 +71,7 @@ export function buttonAmount(
 ): MoneyValue | null {
   switch (state.phase) {
     case 'idle':
+    case 'found':
       return amount
     case 'failed':
     case 'needs-funds':
@@ -78,7 +88,9 @@ export function buttonAmount(
  * first must not start it.
  */
 export function pressHoldAfter(phase: TipControlPhase['phase']): number {
-  return phase === 'failed' || phase === 'needs-funds' ? 500 : 0
+  return phase === 'failed' || phase === 'needs-funds' || phase === 'found'
+    ? 500
+    : 0
 }
 
 /**
@@ -90,6 +102,7 @@ export function pressHoldAfter(phase: TipControlPhase['phase']): number {
 export function amountChoosable(state: TipControlPhase): boolean {
   return (
     state.phase === 'idle' ||
+    state.phase === 'found' ||
     state.phase === 'failed' ||
     state.phase === 'needs-funds'
   )
@@ -133,6 +146,9 @@ export function tipButtonParts(
       }
     case 'other':
       return { words: state.words, amount: labelAmount(state.amount) }
+    // A previous tip was found: the note says what it was; the button is
+    // the usual one for this article or line.
+    case 'found':
     case 'idle': {
       if (!amount) return { words: 'Choose an amount', amount: null }
       if (target === 'passage')
@@ -160,10 +176,12 @@ export function tipButtonLabel(
 export function tipNote(state: TipControlPhase): string | null {
   if (state.phase === 'failed')
     return `That tip did not go through. Your ${labelAmount(state.amount)} is back in your balance. You were not charged.`
-  if (state.phase === 'sent' && state.other)
-    return `Already sent for this: ${labelAmount(state.amount)} to ${state.other.writer}${
-      state.other.target ? `, for ${state.other.target}` : ''
+  if (state.phase === 'found') {
+    const { amount, writerName, targetLabel } = state.receipt
+    return `Previous tip found: ${labelAmount(amount)} to ${writerName}${
+      targetLabel ? `, for ${targetLabel}` : ''
     }. Nothing more was sent.`
+  }
   return null
 }
 
@@ -292,8 +310,8 @@ export type AcceptedReceipt = {
 /**
  * After a duplicate reference, the receipt accepted for it decides. The
  * same amount, writer and article or line: Sent, with that receipt. Else
- * Sent with what the receipt says was accepted, and a note that states it;
- * the figures the reader chose are never shown as sent.
+ * 'found': the receipt's own facts, nothing marked here and nothing shown
+ * as sent to this article's writer.
  */
 export function phaseAfterReceipt(
   intent: TipIntent,
@@ -306,9 +324,12 @@ export function phaseAfterReceipt(
   return same
     ? { phase: 'sent', amount: receipt.amount }
     : {
-        phase: 'sent',
-        amount: receipt.amount,
-        other: { writer: receipt.writerName, target: receipt.targetLabel },
+        phase: 'found',
+        receipt: {
+          amount: receipt.amount,
+          writerName: receipt.writerName,
+          targetLabel: receipt.targetLabel,
+        },
       }
 }
 
