@@ -108,8 +108,7 @@ export interface NewcomerServices extends PracticeKeyServices {
  * A signed-in passkey reader's phone and the practice money. The grantor
  * registers this browser's key for the unspent gift, with no prompt and no
  * transfer: on a new phone, and when this phone's key has ended (a new
- * device key each time). Money the reader added is Add money's (its quick
- * tips set-up).
+ * device key each time). A passkey reader holds practice money only.
  */
 export interface PracticeKeyServices {
   /** No prompt: a new key on this browser for the account's unspent

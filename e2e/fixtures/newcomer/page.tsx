@@ -33,7 +33,7 @@ import { TipControl } from '../../../system/components/TipControl'
 import type { TipControlPhase } from '../../../system/money/tip'
 import type { MoneyValue } from '../../../system/money/figure'
 import { fixtureServices } from './services'
-import { payingPot, session, useSession } from './session'
+import { session, useSession } from './session'
 
 // A newcomer's first tip on fixture services, with no backend: what
 // e2e/newcomer.spec.ts drives. The article and its tip bar here stand in
@@ -137,8 +137,6 @@ function Article() {
   const [amount, setAmount] = useState<MoneyValue>(ONE)
   const [count, setCount] = useState(132)
   const [peek, setPeek] = useState<Peek>(null)
-  /** Add money's quick tips set-up, as opened (a stand-in). */
-  const [quickTips, setQuickTips] = useState<string | null>(null)
   const [firstSending, setFirstSending] = useState<number | null>(null)
   /** "$1 was not sent.", said once in the alert region when a first tip
    * stops (refused, dropped or timed out), with the tip button back. */
@@ -264,23 +262,18 @@ function Article() {
         },
         writer: WRITER,
       })
-    // Signed in on a phone that cannot tip the pot that covers this press
-    // (the shell's balance gives both pots and whether each key is live
-    // here; the bar decides before any press).
+    // Signed in, practice money covers the press, and this phone has no
+    // live key for it (a new phone, or one that ended before the quiet
+    // renewal): its key with no prompt; this press sends.
     const built = intentFor()
-    if (built && signedIn && !payingPot(s, value.cents)) {
-      const practice = s.practiceCents >= value.cents
-      // Practice money, a new phone: its key with no prompt; this press
-      // sends.
-      if (practice && s.giftKey === 'none' && tipFromPracticeHere(built)) return
-      // Money the reader added, a new phone: the bar reads "Set up to tip
-      // $1" and opens Add money's quick tips set-up (a stand-in here); it
-      // never sends, and the tip keeps its own press.
-      if (s.ownCents >= value.cents && s.ownKey === 'none') {
-        setQuickTips(value.short ?? value.display)
-        return
-      }
-    }
+    if (
+      built &&
+      signedIn &&
+      s.giftKey === 'none' &&
+      s.balanceCents >= value.cents &&
+      tipFromPracticeHere(built)
+    )
+      return
     if (!signedIn) {
       const intent = tipIntent({
         path: location.pathname,
@@ -323,21 +316,15 @@ function Article() {
           detail: first.detail,
         }
       : signedIn &&
-          s.practiceCents < amount.cents &&
-          s.ownCents >= amount.cents &&
-          s.ownKey === 'none' &&
-          phase.phase === 'idle'
-        ? { phase: 'other', words: 'Set up to tip', amount, busy: false }
-        : signedIn &&
-            phase.phase === 'idle' &&
-            s.balanceCents < amount.cents &&
-            tipped.length > 0
-          ? {
-              phase: 'needs-funds',
-              amount,
-              available: dollars(s.balanceCents),
-            }
-          : phase
+          phase.phase === 'idle' &&
+          s.balanceCents < amount.cents &&
+          tipped.length > 0
+        ? {
+            phase: 'needs-funds',
+            amount,
+            available: dollars(s.balanceCents),
+          }
+        : phase
 
   return (
     <article className="qt-page qt-newcomer-fixture" data-width="read">
@@ -406,11 +393,6 @@ function Article() {
             Receipt
           </button>
         </div>
-      ) : null}
-      {quickTips ? (
-        <p data-fixture="quick-tips">
-          Quick tips set-up stand-in (tip {quickTips})
-        </p>
       ) : null}
       <Dock className="qt-newcomer-fixture__dock">
         <span className="qt-newcomer-fixture__caption" data-fixture="caption">

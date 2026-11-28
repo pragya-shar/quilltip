@@ -647,9 +647,12 @@ test.describe('after the first tip', () => {
     // included, the bar's balance shows no figure.
     const seen: string[] = []
     for (let i = 0; i < 30; i++) {
+      // The bar first, then the button: a sample counts only if the tip
+      // was still not accepted after the bar was read.
+      const bar = await page.locator('.qt-navbar').innerText()
       const words = await tipButton(page).innerText()
       if (/Sent/.test(words)) break
-      seen.push(await page.locator('.qt-navbar').innerText())
+      seen.push(bar)
       await page.waitForTimeout(100)
     }
     expect(seen.length).toBeGreaterThan(5)
@@ -923,27 +926,6 @@ test.describe('a reader on another phone', () => {
     await expect(caption(page)).toContainText('132 tips')
     await pressTip(page)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
-    expect(await prompts(page)).toEqual([])
-  })
-
-  test('money added: the bar reads Set up to tip $1, opens the quick tips set-up, and sends nothing', async ({
-    page,
-    context,
-    browserName,
-  }) => {
-    const auth = await authenticator(page, context, browserName)
-    await auth.seed()
-    await open(page, '?scenario=new-phone-own')
-    // The act is named before any press.
-    await expect(tipButton(page)).toHaveText(/Set up to tip\s*\$1/)
-    await tipButton(page).tap()
-    await expect(page.locator('[data-fixture="quick-tips"]')).toContainText(
-      'tip $1'
-    )
-    // Nothing of the first tip's: no sheet of its own, no prompt, no tip.
-    await expect(sheet(page)).toHaveCount(0)
-    await expect(page.getByText('Tip from this phone')).toHaveCount(0)
-    await expect(caption(page)).toHaveText('132 tips · ≈ $3.00 ready to tip')
     expect(await prompts(page)).toEqual([])
   })
 

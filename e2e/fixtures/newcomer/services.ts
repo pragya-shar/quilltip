@@ -164,7 +164,7 @@ export const fixtureServices: NewcomerServices = {
       keyPending -= 1
       return { ok: 'pending' as const }
     }
-    if (session.get().practiceCents === 0) return { ok: 'none' as const }
+    if (session.get().balanceCents === 0) return { ok: 'none' as const }
     session.keyGift()
     return { ok: true as const }
   },
