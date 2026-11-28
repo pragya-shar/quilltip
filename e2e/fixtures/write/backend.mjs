@@ -164,9 +164,10 @@ const wordsOf = (content) => textOf(content).split(/\s+/).filter(Boolean).length
 const nextUpdatedAt = (s, previous) => Math.max(now(s), previous + 1)
 
 const queries = {
-  'write:desk': (s, user, { limit = 20 }) => {
+  // Seven rows per list, as convex/write.ts bounds them (DESK_MAX_LIMIT).
+  'write:desk': (s, user, { limit = 7 }) => {
     if (!user) return { drafts: [], published: [] }
-    const n = Math.min(50, Math.max(1, Math.floor(limit)))
+    const n = Math.min(7, Math.max(1, Math.floor(limit)))
     const mine = [...s.articles.values()]
       .filter((a) => a.authorId === user)
       .sort((a, b) => b.updatedAt - a.updatedAt)
