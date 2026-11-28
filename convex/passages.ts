@@ -3,8 +3,10 @@
  * (`passageTipSnapshots`, written by `convex/counts.ts` from the running
  * figures that `convex/lib/counts/sync.ts` keeps).
  *
- * A line shows only from `MIN_LINE_TIPS` counted tips. No read returns when
- * a line was tipped or who tipped it, and none orders lines by time.
+ * A line shows only from two contributors (`convex/lib/counts/public.ts`),
+ * with a count and its label and no money. No read returns when a line was
+ * tipped or who tipped it; equal counts are ordered by passage id, which
+ * does not follow time.
  *
  * Current text only: a line is shown only where its text is in the
  * published article now, word for word, exactly once. A line the writer
@@ -12,9 +14,9 @@
  * an unpublished or deleted article are left out. The text a stats row keeps
  * to find its line is never returned; the returned text is the article's own.
  *
- * Copy: `label` says which figure public copy may name. `readers` only when
- * every counted tip there is from a known signed-in reader (then
- * `readerCount` is exact); otherwise `tips`, and copy says "N tips".
+ * Copy: `label` names the one figure returned in `count`: `readers` when
+ * every counted tip there is from a known signed-in reader, otherwise
+ * `tips`, and copy says "N tips".
  *
  * Bounded: each read takes a fixed number of stats rows and reads at most
  * `MAX_ARTICLES_PER_READ` articles, each checked against the share size
@@ -40,32 +42,7 @@ export const MAX_WRITER_LINES = 20
 export const DEFAULT_WRITER_LINES = 10
 /** Distinct articles one read loads. */
 export const MAX_ARTICLES_PER_READ = 8
-/** Counted tips from which a line shows at all. */
-export const MIN_LINE_TIPS = 2
-
-export type CountLabel = 'tips' | 'readers'
-
-type Figures = Pick<
-  Doc<'passageTipSnapshots'>,
-  'tipCount' | 'tipCents' | 'distinctTippers' | 'unidentifiedTipCount'
->
-
-/** The figure public copy may name (see the header). */
-export function labelOf(f: Figures): CountLabel {
-  return f.unidentifiedTipCount === 0 && f.distinctTippers > 0
-    ? 'readers'
-    : 'tips'
-}
-
-function figuresOf(f: Figures) {
-  return {
-    tipCount: f.tipCount,
-    tipCents: f.tipCents,
-    readerCount: f.distinctTippers,
-    unidentifiedTipCount: f.unidentifiedTipCount,
-    label: labelOf(f),
-  }
-}
+export type { CountLabel } from './lib/counts/public'
 
 type Readable = NonNullable<ReturnType<typeof readShareable>>
 type ArticleEntry = { article: Doc<'articles'>; text: Readable } | null
@@ -114,12 +91,14 @@ async function writerOf(ctx: QueryCtx, article: Doc<'articles'>) {
 }
 
 const figuresValidator = {
-  tipCount: v.number(),
-  tipCents: v.number(),
-  readerCount: v.number(),
-  unidentifiedTipCount: v.number(),
   label: v.union(v.literal('tips'), v.literal('readers')),
+  count: v.number(),
 }
+
+const figuresOf = (copy: Doc<'passageTipSnapshots'>) => ({
+  label: copy.label,
+  count: copy.count,
+})
 
 const paidLineValidator = v.object({
   passageId: v.string(),
@@ -154,8 +133,8 @@ export const forArticle = query({
     if (!entry) return { lines: [] }
     const rows = await ctx.db
       .query('passageTipSnapshots')
-      .withIndex('by_article_tipCount', (q) =>
-        q.eq('articleId', args.articleId).gte('tipCount', MIN_LINE_TIPS)
+      .withIndex('by_article_count', (q) =>
+        q.eq('articleId', args.articleId).gt('count', 0)
       )
       .order('desc')
       .take(MAX_ARTICLE_LINES)
@@ -195,7 +174,7 @@ export const paidLines = query({
     }
     const page = await ctx.db
       .query('passageTipSnapshots')
-      .withIndex('by_tipCount', (q) => q.gte('tipCount', MIN_LINE_TIPS))
+      .withIndex('by_count', (q) => q.gt('count', 0))
       .order('desc')
       .paginate(opts)
     const articles = articleReader(ctx)
@@ -238,8 +217,8 @@ export const byWriter = query({
     )
     const rows = await ctx.db
       .query('passageTipSnapshots')
-      .withIndex('by_author_tipCount', (q) =>
-        q.eq('authorId', args.userId).gte('tipCount', MIN_LINE_TIPS)
+      .withIndex('by_author_count', (q) =>
+        q.eq('authorId', args.userId).gt('count', 0)
       )
       .order('desc')
       .take(limit * 2)

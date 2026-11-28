@@ -301,15 +301,47 @@ function moved(
   }
 }
 
-/** +1 or -1 on a (sharer, line) count. */
+/**
+ * +1 or -1 on a known reader's tips through a sharer's link to a line, and
+ * on that line's distinct readers when the reader's count goes from 0 to 1
+ * or back. A tip whose tipper is not known moves nothing here.
+ */
 async function moveShareLine(
   ctx: MutationCtx,
   sharerId: Id<'users'>,
   articleId: Id<'articles'>,
   passageId: string,
+  readerKey: string | null,
   sign: 1 | -1,
   now: number
 ): Promise<void> {
+  if (readerKey === null) return
+  const member = await ctx.db
+    .query('shareReaderMemberships')
+    .withIndex('by_key', (q) =>
+      q
+        .eq('sharerId', sharerId)
+        .eq('articleId', articleId)
+        .eq('passageId', passageId)
+        .eq('readerKey', readerKey)
+    )
+    .unique()
+  const before = member?.liveTips ?? 0
+  const after = clampAdd(before, sign, 'share reader membership')
+  if (member) {
+    if (after !== before) await ctx.db.patch(member._id, { liveTips: after })
+  } else if (after > 0) {
+    await ctx.db.insert('shareReaderMemberships', {
+      sharerId,
+      articleId,
+      passageId,
+      readerKey,
+      liveTips: after,
+    })
+  }
+  const delta =
+    before === 0 && after > 0 ? 1 : before > 0 && after === 0 ? -1 : 0
+  if (delta === 0) return
   const row = await ctx.db
     .query('shareLineStats')
     .withIndex('by_sharer_line', (q) =>
@@ -319,14 +351,14 @@ async function moveShareLine(
         .eq('passageId', passageId)
     )
     .unique()
-  const tipCount = clampAdd(row?.tipCount ?? 0, sign, 'share line tipCount')
-  if (row) await ctx.db.patch(row._id, { tipCount, updatedAt: now })
-  else if (tipCount > 0)
+  const readers = clampAdd(row?.readers ?? 0, delta, 'share line readers')
+  if (row) await ctx.db.patch(row._id, { readers, updatedAt: now })
+  else
     await ctx.db.insert('shareLineStats', {
       sharerId,
       articleId,
       passageId,
-      tipCount,
+      readers,
       updatedAt: now,
     })
 }
@@ -362,6 +394,7 @@ async function applyContribution(
       c.sharerId,
       c.articleId,
       c.sharedPassageId,
+      c.readerKey,
       sign,
       now
     )

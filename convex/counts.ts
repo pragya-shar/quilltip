@@ -4,9 +4,12 @@
  * syncs of one row or one receipt and the backfill, for operators. The money
  * layer calls `syncTipCounts` directly, inside its own mutations.
  *
- * Public reads read only the snapshot tables, which change once a day. A
- * tip therefore never changes anything a public read returns at the moment
- * it is made, so no reader can learn from a count who tipped or when.
+ * Public reads read only the copy tables, which change once a day and hold
+ * only public figures (`convex/lib/counts/public.ts`): a count with its
+ * label, a line only from two contributors, no cents, and an article's
+ * whole dollars only from two contributors. A tip never changes anything a
+ * public read returns at the moment it is made, and the change between two
+ * copies never isolates one person's tip.
  */
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
@@ -18,7 +21,11 @@ import {
   type TipSource,
 } from './lib/counts/sync'
 import { getAuthUserId } from '@convex-dev/auth/server'
-import { MIN_LINE_TIPS, labelOf } from './passages'
+import {
+  MIN_CONTRIBUTORS,
+  publicArticleOf,
+  publicLineOf,
+} from './lib/counts/public'
 import { tipSourceValidator } from './schema/counts'
 
 /**
@@ -42,42 +49,33 @@ const resultValidator = v.object({
 })
 
 /**
- * A published article's tip figures as of the last daily snapshot: gross
- * cents as sent, tips, and readers with the copy `label` (see
- * `convex/passages.ts`). Null for an unpublished or missing article; zeros
- * before its first counted tip appears in a snapshot.
+ * A published article's public tip figure as of the last daily copy: a
+ * count with its `label` (`readers` or `tips`), and `dollars`, whole
+ * dollars tipped, only once two contributors have tipped (else null). No
+ * cents. Null for an unpublished or missing article; a count of 0 before
+ * its first counted tip appears in a copy.
  */
 export const article = query({
   args: { articleId: v.id('articles') },
   returns: v.union(
     v.null(),
     v.object({
-      tipCount: v.number(),
-      tipCents: v.number(),
-      readerCount: v.number(),
-      unidentifiedTipCount: v.number(),
       label: v.union(v.literal('tips'), v.literal('readers')),
+      count: v.number(),
+      dollars: v.union(v.number(), v.null()),
     })
   ),
   handler: async (ctx, args) => {
     const article = await ctx.db.get(args.articleId)
     if (!article || article.published !== true) return null
-    const stats = await ctx.db
+    const copy = await ctx.db
       .query('articleTipSnapshots')
       .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
       .unique()
-    const f = {
-      tipCount: stats?.tipCount ?? 0,
-      tipCents: stats?.tipCents ?? 0,
-      distinctTippers: stats?.distinctTippers ?? 0,
-      unidentifiedTipCount: stats?.unidentifiedTipCount ?? 0,
-    }
     return {
-      tipCount: f.tipCount,
-      tipCents: f.tipCents,
-      readerCount: f.distinctTippers,
-      unidentifiedTipCount: f.unidentifiedTipCount,
-      label: labelOf(f),
+      label: copy?.label ?? 'tips',
+      count: copy?.count ?? 0,
+      dollars: copy?.dollars ?? null,
     }
   },
 })
@@ -176,30 +174,7 @@ export const backfill = internalMutation({
   },
 })
 
-type SnapshotFigures = Pick<
-  Doc<'articleTipSnapshots'>,
-  'tipCount' | 'tipCents' | 'distinctTippers' | 'unidentifiedTipCount'
->
-
-function sameFigures(a: SnapshotFigures, b: SnapshotFigures): boolean {
-  return (
-    a.tipCount === b.tipCount &&
-    a.tipCents === b.tipCents &&
-    a.distinctTippers === b.distinctTippers &&
-    a.unidentifiedTipCount === b.unidentifiedTipCount
-  )
-}
-
-function figuresOfStats(stats: SnapshotFigures): SnapshotFigures {
-  return {
-    tipCount: stats.tipCount,
-    tipCents: stats.tipCents,
-    distinctTippers: stats.distinctTippers,
-    unidentifiedTipCount: stats.unidentifiedTipCount,
-  }
-}
-
-/** Copies one article's running figures to its public copy; true if changed. */
+/** Copies one article's public figure; true if it changed. */
 async function snapshotArticle(
   ctx: MutationCtx,
   stats: Doc<'articleTipStats'>,
@@ -209,19 +184,26 @@ async function snapshotArticle(
     .query('articleTipSnapshots')
     .withIndex('by_article', (q) => q.eq('articleId', stats.articleId))
     .unique()
-  const figures = figuresOfStats(stats)
-  if (copy ? sameFigures(copy, figures) : figures.tipCount === 0) return false
-  if (copy) await ctx.db.patch(copy._id, { ...figures, day })
+  const pub = publicArticleOf(stats)
+  if (
+    copy
+      ? copy.label === pub.label &&
+        copy.count === pub.count &&
+        copy.dollars === pub.dollars
+      : pub.count === 0
+  )
+    return false
+  if (copy) await ctx.db.patch(copy._id, { ...pub, day })
   else
     await ctx.db.insert('articleTipSnapshots', {
       articleId: stats.articleId,
-      ...figures,
+      ...pub,
       day,
     })
   return true
 }
 
-/** Copies one passage's running figures to its public copy; true if changed. */
+/** Copies one line's public figure; true if it changed. */
 async function snapshotPassage(
   ctx: MutationCtx,
   stats: Doc<'passageStats'>,
@@ -233,22 +215,29 @@ async function snapshotPassage(
       q.eq('articleId', stats.articleId).eq('passageId', stats.passageId)
     )
     .unique()
-  const figures = figuresOfStats(stats)
-  if (copy ? sameFigures(copy, figures) : figures.tipCount === 0) return false
-  if (copy) await ctx.db.patch(copy._id, { ...figures, day })
+  const pub = publicLineOf(stats)
+  if (
+    copy
+      ? copy.label === pub.label &&
+        copy.count === pub.count &&
+        copy.quote === stats.quote
+      : pub.count === 0
+  )
+    return false
+  if (copy) await ctx.db.patch(copy._id, { ...pub, quote: stats.quote, day })
   else
     await ctx.db.insert('passageTipSnapshots', {
       articleId: stats.articleId,
       passageId: stats.passageId,
       authorId: stats.authorId,
-      ...figures,
+      ...pub,
       quote: stats.quote,
       day,
     })
   return true
 }
 
-/** Copies one (sharer, line) count to the sharer's copy; true if changed. */
+/** Copies one (sharer, line) reader count to the sharer's copy. */
 async function snapshotShareLine(
   ctx: MutationCtx,
   stats: Doc<'shareLineStats'>,
@@ -263,15 +252,14 @@ async function snapshotShareLine(
         .eq('passageId', stats.passageId)
     )
     .unique()
-  if (copy ? copy.tipCount === stats.tipCount : stats.tipCount === 0)
-    return false
-  if (copy) await ctx.db.patch(copy._id, { tipCount: stats.tipCount, day })
+  if (copy ? copy.readers === stats.readers : stats.readers === 0) return false
+  if (copy) await ctx.db.patch(copy._id, { readers: stats.readers, day })
   else
     await ctx.db.insert('shareLineSnapshots', {
       sharerId: stats.sharerId,
       articleId: stats.articleId,
       passageId: stats.passageId,
-      tipCount: stats.tipCount,
+      readers: stats.readers,
       day,
     })
   return true
@@ -282,9 +270,12 @@ export const MAX_SHARED_LINES = 50
 
 /**
  * The caller's shared lines that brought tips back, as of the last daily
- * snapshot: `{ articleId, passageId, tipCount }`, the most first, only from
- * `MIN_LINE_TIPS` tips. A count only: no amounts, no times, nobody named.
- * Signed out: none.
+ * copy: `{ articleId, passageId, readers }`, the distinct readers whose tips
+ * came through the caller's link, only from `MIN_CONTRIBUTORS` readers; the
+ * most first, then by passage id, which does not follow time. A count only:
+ * no amounts, no times, nobody named. What stays inferable: a sharer who
+ * sends a line to exactly two people and sees 2 knows both tipped. Signed
+ * out: none.
  */
 export const mySharedLines = query({
   args: {},
@@ -292,7 +283,7 @@ export const mySharedLines = query({
     v.object({
       articleId: v.id('articles'),
       passageId: v.string(),
-      tipCount: v.number(),
+      readers: v.number(),
     })
   ),
   handler: async (ctx) => {
@@ -300,22 +291,25 @@ export const mySharedLines = query({
     if (!userId) return []
     const rows = await ctx.db
       .query('shareLineSnapshots')
-      .withIndex('by_sharer_tipCount', (q) =>
-        q.eq('sharerId', userId).gte('tipCount', MIN_LINE_TIPS)
+      .withIndex('by_sharer_readers', (q) =>
+        q.eq('sharerId', userId).gte('readers', MIN_CONTRIBUTORS)
       )
       .order('desc')
       .take(MAX_SHARED_LINES)
     return rows.map((row) => ({
       articleId: row.articleId,
       passageId: row.passageId,
-      tipCount: row.tipCount,
+      readers: row.readers,
     }))
   },
 })
 
 /**
- * The daily cron: starts today's snapshot unless one is running or today's
- * is done. The run then continues in `snapshotStep`.
+ * The daily cron: starts today's copy unless one started today is still
+ * running or today's is done. A run left unfinished on an earlier day (a
+ * step that failed) is replaced by a fresh run, so the public figures never
+ * freeze; copying is idempotent, so starting over loses nothing. The run
+ * continues in `snapshotStep`.
  */
 export const startSnapshot = internalMutation({
   args: {},
@@ -331,8 +325,8 @@ export const startSnapshot = internalMutation({
       .query('countsSnapshotRuns')
       .withIndex('by_key', (q) => q.eq('key', 'daily'))
       .unique()
-    if (run && run.finishedAt === undefined) return 'running'
-    if (run && run.day === day) return 'done'
+    if (run && run.day === day)
+      return run.finishedAt === undefined ? 'running' : 'done'
     const fresh = {
       key: 'daily' as const,
       day,

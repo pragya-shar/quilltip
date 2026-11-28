@@ -26,15 +26,7 @@ const figures = {
   updatedAt: v.number(),
 }
 
-/** The public copy of the figures, and the UTC day (`YYYY-MM-DD`) of the
- * snapshot run that last changed them. */
-const snapshotFigures = {
-  tipCount: v.number(),
-  tipCents: v.number(),
-  distinctTippers: v.number(),
-  unidentifiedTipCount: v.number(),
-  day: v.string(),
-}
+const labelValidator = v.union(v.literal('tips'), v.literal('readers'))
 
 export const tipSourceValidator = v.union(
   v.literal('tips'),
@@ -66,7 +58,7 @@ export const countsTables = {
     /** True while the row adds `cents` and one tip to the figures. */
     live: v.boolean(),
     cents: v.number(),
-    /** The state the entry was last synced from, for audits. */
+    /** The state the figures were last changed from. */
     syncedState: v.string(),
     updatedAt: v.number(),
   })
@@ -93,47 +85,74 @@ export const countsTables = {
   }).index('by_article_passage', ['articleId', 'passageId']),
 
   /**
-   * Counted tips per (sharer, shared line): tips opened from that sharer's
-   * personal link to that line. A count only: no amounts and no tippers.
+   * Per (sharer, shared line): the distinct known readers whose counted tips
+   * came from that sharer's personal link to that line. Readers only: no
+   * amounts, no tips, and no tipper is ever returned.
    */
   shareLineStats: defineTable({
     sharerId: v.id('users'),
     articleId: v.id('articles'),
     passageId: v.string(),
-    tipCount: v.number(),
+    readers: v.number(),
     updatedAt: v.number(),
   }).index('by_sharer_line', ['sharerId', 'articleId', 'passageId']),
 
-  /** The sharer's copy of `shareLineStats`, as of the last daily snapshot. */
+  /**
+   * One row per (sharer, line, reader): how many of that reader's counted
+   * tips came through the link. `shareLineStats.readers` moves when it goes
+   * from 0 to 1 or back. Rows at 0 stay.
+   */
+  shareReaderMemberships: defineTable({
+    sharerId: v.id('users'),
+    articleId: v.id('articles'),
+    passageId: v.string(),
+    readerKey: v.string(),
+    liveTips: v.number(),
+  }).index('by_key', ['sharerId', 'articleId', 'passageId', 'readerKey']),
+
+  /** The sharer's copy of `shareLineStats`, as of the last daily copy. */
   shareLineSnapshots: defineTable({
     sharerId: v.id('users'),
     articleId: v.id('articles'),
     passageId: v.string(),
-    tipCount: v.number(),
+    readers: v.number(),
     day: v.string(),
   })
     .index('by_sharer_line', ['sharerId', 'articleId', 'passageId'])
-    .index('by_sharer_tipCount', ['sharerId', 'tipCount']),
+    .index('by_sharer_readers', ['sharerId', 'readers', 'passageId']),
 
-  /** An article's public figures, as of the last daily snapshot. */
+  /**
+   * An article's public figure as of the last daily copy
+   * (`convex/lib/counts/public.ts`): a count with its label, and whole
+   * dollars from two contributors. No cents.
+   */
   articleTipSnapshots: defineTable({
     articleId: v.id('articles'),
-    ...snapshotFigures,
+    label: labelValidator,
+    count: v.number(),
+    dollars: v.union(v.number(), v.null()),
+    day: v.string(),
   }).index('by_article', ['articleId']),
 
-  /** A passage's public figures, as of the last daily snapshot. */
+  /**
+   * A line's public figure as of the last daily copy: a count with its
+   * label, 0 below two contributors. Ordered for public lists by count,
+   * then by passage id, which does not follow time.
+   */
   passageTipSnapshots: defineTable({
     articleId: v.id('articles'),
     passageId: v.string(),
     authorId: v.id('users'),
-    ...snapshotFigures,
+    label: labelValidator,
+    count: v.number(),
+    day: v.string(),
     /** Copied from `passageStats.quote`; server only, never returned. */
     quote: v.union(v.string(), v.null()),
   })
     .index('by_article_passage', ['articleId', 'passageId'])
-    .index('by_article_tipCount', ['articleId', 'tipCount'])
-    .index('by_author_tipCount', ['authorId', 'tipCount'])
-    .index('by_tipCount', ['tipCount']),
+    .index('by_article_count', ['articleId', 'count', 'passageId'])
+    .index('by_author_count', ['authorId', 'count', 'passageId'])
+    .index('by_count', ['count', 'passageId']),
 
   /**
    * The daily snapshot's position (one row, key `daily`): `articleTipStats`
