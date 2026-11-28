@@ -616,3 +616,32 @@ describe('drafts waiting on this device', () => {
     expect(sent).toBe(0)
   })
 })
+
+describe('after publishing', () => {
+  it('removes this device’s copy once the account holds it, and writes nothing again', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Live', doc: doc('published words') })
+    await tick(2_000)
+    expect(session.status.kind).toBe('saved')
+    await session.forget()
+    expect(await s.store.get(session.localId)).toBeNull()
+    expect(session.locked).toBe(true)
+    session.change({ doc: doc('typed after') })
+    session.pageHidden()
+    await session.close()
+    await tick(2_000)
+    expect(await s.store.get(session.localId)).toBeNull()
+    expect(s.account.calls).toHaveLength(1)
+  })
+
+  it('keeps the copy when the account does not hold the latest words', async () => {
+    const s = await setup()
+    s.account.mode = 'fail'
+    const session = await newDraft(s)
+    session.change({ title: 'Live', doc: doc('not there yet') })
+    await tick(2_000)
+    await session.forget()
+    expect((await s.store.get(session.localId))?.doc).toEqual(doc('not there yet'))
+  })
+})

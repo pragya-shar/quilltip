@@ -62,6 +62,14 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   const publishArticle = useMutation(api.articles.publishArticle)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  /** The article, once published: the sheet then offers tips and the way
+   * to the article. */
+  const [published, setPublished] = useState<
+    | (JustPublishedLine & {
+        path: string
+      })
+    | null
+  >(null)
 
   const doc = session.editorDoc
   const title = session.record.title
@@ -115,35 +123,42 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
         const result = await publishArticle({
           id: articleId as Id<'articles'>,
         })
-        const arrival: JustPublishedLine = {
+        // The account holds the published article; the copy on this device
+        // (with its share line, now on the card) has done its work.
+        await session.forget()
+        setPublished({
           articleId,
           line,
           handle: username,
           name,
           title,
-        }
-        try {
-          sessionStorage.setItem(
-            JUST_PUBLISHED_KEY,
-            JSON.stringify({ articleId, at: Date.now() })
-          )
-          sessionStorage.setItem(
-            JUST_PUBLISHED_LINE_KEY,
-            JSON.stringify(arrival)
-          )
-        } catch {
-          // Blocked storage: the article opens without the arrival.
-        }
-        await session.close()
-        router.push(`${buildArticlePublicPath(username, result.slug)}?live=1`)
+          path: buildArticlePublicPath(username, result.slug),
+        })
       } catch (error) {
         setFailure(plainError(error))
       } finally {
         setBusy(false)
       }
     },
-    [busy, line, publishArticle, router, session, title, updateProfile, user]
+    [busy, line, publishArticle, session, title, updateProfile, user]
   )
+
+  /** Opens the article with the arrival (the token lasts a minute, so it
+   * is written now, on the press). */
+  const goToArticle = useCallback(() => {
+    if (!published) return
+    const { path, ...arrival } = published
+    try {
+      sessionStorage.setItem(
+        JUST_PUBLISHED_KEY,
+        JSON.stringify({ articleId: published.articleId, at: Date.now() })
+      )
+      sessionStorage.setItem(JUST_PUBLISHED_LINE_KEY, JSON.stringify(arrival))
+    } catch {
+      // Blocked storage: the article opens without the arrival.
+    }
+    router.push(`${path}?live=1`)
+  }, [published, router])
 
   return {
     loading,
@@ -155,5 +170,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     busy,
     failure,
     publish,
+    published,
+    goToArticle,
   }
 }

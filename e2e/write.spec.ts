@@ -573,6 +573,8 @@ test.describe('publishing', () => {
     await expect(sheet.getByText('That link is free.')).toBeVisible()
     expect((await account()).articles[0]!.published).toBe(false)
     await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(sheet.getByText('Published.')).toBeVisible()
+    await sheet.getByRole('button', { name: 'Go to your article' }).click()
     await expect(page).toHaveURL(/\/noor_writes\/the-shelf$/)
     await expect(page.getByText('It’s live')).toBeVisible()
     const card = page.getByLabel('The line card')
@@ -609,6 +611,7 @@ test.describe('publishing', () => {
     await expect(sheet.getByLabel('Name')).toHaveCount(0)
     await expect(sheet.getByLabel('Your link')).toHaveCount(0)
     await sheet.getByRole('button', { name: 'Publish' }).click()
+    await sheet.getByRole('button', { name: 'Go to your article' }).click()
     await expect(page).toHaveURL(/\/kim\/the-shelf$/)
     const { users } = (await account()) as unknown as {
       users: { _id: string; username: string }[]
@@ -677,8 +680,222 @@ test.describe('publishing', () => {
       false
     )
     await sheet.getByRole('button', { name: 'Publish' }).click()
-    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    await expect(sheet.getByText('Published.')).toBeVisible()
     expect((await account()).articles[0]!.published).toBe(true)
+  })
+})
+
+test.describe('turning tips on after publishing', () => {
+  async function publishAs(
+    context: BrowserContext,
+    page: Page,
+    cookies: Record<string, string> = {}
+  ) {
+    await signIn(context, 'u1')
+    await context.addCookies(
+      Object.entries(cookies).map(([name, value]) => ({
+        name,
+        value,
+        url: BASE,
+      }))
+    )
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Off until you turn them on, right after publishing')
+    ).toBeVisible()
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(
+      sheet.getByText('Tips are off for this article until you turn them on.')
+    ).toBeVisible()
+    return sheet
+  }
+  const kitKeys = (page: Page) =>
+    page.evaluate(() =>
+      Object.keys(localStorage).filter((k) =>
+        k.startsWith('@StellarWalletsKit/')
+      )
+    )
+  const chainOf = async () =>
+    Object.values(
+      (
+        (await account()) as unknown as {
+          chain: Record<
+            string,
+            {
+              registration: { status: string } | null
+              submissions: { status: string }[]
+            }
+          >
+        }
+      ).chain
+    )[0]
+
+  test('with the wallet: chosen by keyboard, approved, checking, then on; nothing of the kit left after sign-out', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
+    // Opens on the first wallet usable here, never an install link.
+    await expect(
+      picker.getByRole('button', { name: /Freighter/ })
+    ).toBeFocused()
+    await expect(
+      picker.getByRole('link', { name: /Install LOBSTR.*Leaves Quilltip/ })
+    ).toHaveAttribute('target', '_blank')
+    await page.keyboard.press('Enter')
+    await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({
+      timeout: 10_000,
+    })
+    expect((await chainOf())!.registration?.status).toBe('REGISTERED')
+    expect((await chainOf())!.submissions.map((x) => x.status)).toEqual([
+      'CONFIRMED',
+    ])
+    await page.evaluate(() =>
+      (
+        window as unknown as { __fixtureSignIn: (u: string | null) => void }
+      ).__fixtureSignIn(null)
+    )
+    await expect.poll(() => kitKeys(page)).toEqual([])
+  })
+
+  test('the wallet refuses: published, tips off, said so, and the action again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'refuse' })
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+      .click()
+    await expect(
+      sheet.getByText(/Your article is published; tips are off./)
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Try again: turn on tips' })
+    ).toBeVisible()
+    expect((await chainOf())!.registration).toBeNull()
+    expect((await chainOf())!.submissions.map((x) => x.status)).toEqual([
+      'FAILED',
+    ])
+  })
+
+  test('the picker closed: nothing signed, focus back, nothing of the kit left', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
+    await turnOn.focus()
+    await page.keyboard.press('Enter')
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(
+      sheet.getByText(
+        'Nothing was signed. Your article is published; tips are off.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/ })
+    ).toBeFocused()
+    expect(await kitKeys(page)).toEqual([])
+  })
+
+  test('a wallet on another account: a plain refusal, nothing sent', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'other-account' })
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+      .click()
+    await expect(sheet.getByText(/Switch your wallet to/)).toBeVisible()
+    await expect(sheet.getByText(/Nothing was signed/)).toBeVisible()
+    expect((await chainOf())!.submissions.map((x) => x.status)).toEqual([
+      'FAILED',
+    ])
+  })
+
+  test('the network refuses: published, tips off, said so', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_rpc: 'refuse' })
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+      .click()
+    await expect(
+      sheet.getByText(/did not accept the transaction/)
+    ).toBeVisible()
+    await expect(
+      sheet.getByText(/Your article is published; tips are off./)
+    ).toBeVisible()
+  })
+
+  test('a reload while checking: the account’s record says checking, then on; no second request', async ({
+    context,
+    page,
+  }) => {
+    await control('/__chain?confirmMs=5000')
+    const sheet = await publishAs(context, page)
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+      .click()
+    await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
+    await page.reload()
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(page.getByText('Checking that tips are on.')).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    await expect(
+      page.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({
+      timeout: 10_000,
+    })
+    expect((await chainOf())!.submissions).toHaveLength(1)
+  })
+
+  test('where tips cannot be turned on, the sheet says so and offers nothing', async ({
+    context,
+    page,
+  }) => {
+    await control('/__chain?v2=0')
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(
+      sheet.getByText(
+        'Off for this article. They cannot be turned on here yet.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
   })
 })
 

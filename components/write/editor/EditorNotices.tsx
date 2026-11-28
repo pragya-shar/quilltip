@@ -5,11 +5,13 @@ import { Notice } from '@/system/components/Notice'
 import { limitReason } from '@/lib/drafts/limits'
 import type { DraftNotice, DraftStatus } from '@/lib/drafts/session'
 import type { UploadState } from '@/hooks/write/useBodyImageUpload'
+import { PublishedNotice } from './PublishedNotice'
 
 /** What the writer needs to know about this draft, next to it. */
 export function EditorNotices({
   notice,
   status,
+  published,
   upload,
   onKeepEditing,
   onClose,
@@ -18,6 +20,8 @@ export function EditorNotices({
 }: {
   notice: DraftNotice | null
   status: DraftStatus
+  /** The article, when this draft is published. */
+  published: { articleId: string; title: string } | null
   upload: UploadState
   onKeepEditing: () => void
   onClose: () => void
@@ -65,11 +69,11 @@ export function EditorNotices({
           {limitReason(status.limit)} It is saved on this device.
         </Notice>
       ) : null}
-      {status.kind === 'locked' ? (
-        <Notice tone="info">
-          This article is published. Published articles cannot be changed here
-          yet.
-        </Notice>
+      {status.kind === 'locked' && published ? (
+        <PublishedNotice
+          articleId={published.articleId}
+          title={published.title}
+        />
       ) : null}
       {upload.kind === 'uploading' ? (
         <Notice

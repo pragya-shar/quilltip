@@ -8,4 +8,10 @@ export const sheets: SheetDeclarations = {
     title: 'Publish',
     load: () => import('@/components/write/sheets/PublishSheet'),
   },
+  // The wallet that turns tips on, over Publish; opened by
+  // components/write/sheets/tips/registerTips.ts.
+  'write-wallet': {
+    title: 'Choose your wallet',
+    load: () => import('@/components/write/sheets/WalletPickerSheet'),
+  },
 }

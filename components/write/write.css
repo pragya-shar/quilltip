@@ -575,3 +575,32 @@
     color: var(--qt-ink-2);
   }
 }
+
+/* Publish, after: tips and the way to the article; the wallet list. */
+@layer surfaces {
+  .qt-write-publish__actions {
+    display: grid;
+    gap: var(--qt-space-2);
+  }
+  .qt-write-live__title:focus {
+    outline: none;
+  }
+  .qt-write-wallets {
+    display: grid;
+    gap: var(--qt-space-4);
+  }
+  .qt-write-wallets__lead {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-wallets__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .qt-write-wallets__list .qt-row {
+    width: 100%;
+    text-align: start;
+  }
+}

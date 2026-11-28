@@ -11,6 +11,7 @@ import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
 import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
 import { profileNameError } from '@/lib/profile/profileRules'
 import { LineCard } from '../LineCard'
+import { TipsStep } from './TipsStep'
 
 /**
  * The Publish sheet. For a first article without a name or a link, both
@@ -23,6 +24,15 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const handle = useHandleEditor('')
   const [name, setName] = useState('')
   const [tried, setTried] = useState(false)
+
+  if (publish.published)
+    return (
+      <TipsStep
+        articleId={publish.published.articleId}
+        title={publish.published.title}
+        onGo={publish.goToArticle}
+      />
+    )
 
   if (publish.loading)
     return (
@@ -102,7 +112,8 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         <div className="qt-write-publish__row">
           <span className="qt-write-publish__row-title">Tips</span>
           <span className="qt-write-publish__row-text">
-            On. You keep 97.5% of every tip.
+            Off until you turn them on, right after publishing, with your
+            wallet. You keep 97.5% of every tip.
           </span>
         </div>
       </div>

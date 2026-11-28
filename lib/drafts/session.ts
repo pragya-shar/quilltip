@@ -305,6 +305,8 @@ export class DraftSession {
   private known = new Set<string>()
   private reconciled = false
   private closed = false
+  /** Published and removed from this device: nothing is written again. */
+  private forgotten = false
 
   /** Rises whenever something visible changes (see `subscribe`). */
   version = 0
@@ -549,6 +551,7 @@ export class DraftSession {
   }
 
   private async writeDevice(): Promise<void> {
+    if (this.forgotten) return
     if (this.held && this.storedRev !== null) return
     const snapshot: DraftRecord = {
       ...this.record,
@@ -594,7 +597,8 @@ export class DraftSession {
    * device write. Returns whether the latest words are safe on this device.
    */
   pageHidden(): boolean {
-    if (this.held || this.locked || this.gone || this.loading) return true
+    if (this.held || this.locked || this.gone || this.loading || this.forgotten)
+      return true
     const latest = this.record.rev
     if (latest === 0 && !this.record.serverId) return true
     let safe = this.safeRev >= latest
@@ -1161,6 +1165,24 @@ export class DraftSession {
       else if (this.pending) await this.pending.promise.catch(() => {})
       await Promise.resolve()
     }
+  }
+
+  /**
+   * The draft is published: the account holds it, so this device's copy is
+   * removed and the session stops. Only after the account confirmed the
+   * latest revision; otherwise the copy stays.
+   */
+  async forget(): Promise<void> {
+    this.closed = true
+    this.forgotten = true
+    this.locked = true
+    this.cancelAccountTimers()
+    if (this.deviceTimer !== null) this.timers.clearTimeout(this.deviceTimer)
+    if ((this.record.syncedRev ?? -1) < this.record.rev) return
+    await this.store.remove(this.record.localId, this.record.rev)
+    clearEmergency(this.record.localId, this.storage)
+    this.storedRev = null
+    this.onChange()
   }
 
   /** The writer left the editor: store everything, ask the account, and

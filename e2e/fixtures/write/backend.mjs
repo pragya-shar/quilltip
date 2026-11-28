@@ -5,6 +5,13 @@
 // in parallel do not see each other; two browser contexts on one run are
 // two devices on one account. Controls: delay and fail by function name.
 
+import {
+  articleId as chainArticleId,
+  articleRef,
+} from '../../../lib/stellar/v2/ids.ts'
+import { bytesToHex } from '../../../convex/lib/chain/ids.ts'
+import { FIXTURE_CORE, PASSPHRASE, WRITER } from './fake-stellar.ts'
+
 const LOCKED = "Published articles can't be changed."
 
 let counter = 0
@@ -59,6 +66,9 @@ function makeState() {
     calls: [],
     permanentStorage: false,
     uploads: new Map(),
+    chainV2: true,
+    /** Per article: { registration: { status } | null, submissions: [] } */
+    chain: new Map(),
   }
 }
 
@@ -167,7 +177,7 @@ const queries = {
     const u = user && s.users.get(user)
     if (!u) return null
     return u.verified
-      ? { state: 'verified', address: 'GFIXTURE' + 'A'.repeat(48) }
+      ? { state: 'verified', address: WRITER.publicKey() }
       : null
   },
   'handles:checkHandle': (s, user, { handle }) => {
@@ -184,7 +194,17 @@ const queries = {
   'chain/articles:getRegistration': (s, user, { articleId }) => {
     const a = s.articles.get(articleId)
     if (!a || a.authorId !== user) return null
-    return { v2Enabled: false, published: a.published, registered: false }
+    const c = s.chain.get(articleId)
+    const last = c?.submissions.at(-1) ?? null
+    return {
+      v2Enabled: s.chainV2,
+      network: 'testnet',
+      published: a.published,
+      registration: c?.registration ?? null,
+      submission: last
+        ? { id: last.id, status: last.status, needsReview: false }
+        : null,
+    }
   },
 }
 
@@ -303,6 +323,88 @@ const mutations = {
     for (const a of s.articles.values())
       if (a.authorId === u._id) a.authorUsername = h
     return { username: h }
+  },
+  'chain/articles:prepareRegistration': (s, user, { articleId, requestId }) => {
+    const u = needUser(s, user)
+    const fail = (code, message) => {
+      throw new AccountError(message, { code, message })
+    }
+    if (!s.chainV2)
+      fail('CHAIN_V2_DISABLED', 'Tips on Stellar are not enabled.')
+    const a = s.articles.get(articleArg(articleId))
+    if (!a) fail('NOT_FOUND', 'Article not found.')
+    if (a.authorId !== user)
+      fail('NOT_AUTHOR', 'Only the author can change this article.')
+    if (!a.published) fail('NOT_PUBLISHED', 'Publish the article first.')
+    if (!u.verified) fail('NO_WALLET', 'Connect a receiving wallet first.')
+    const c = s.chain.get(articleId) ?? { registration: null, submissions: [] }
+    s.chain.set(articleId, c)
+    if (c.registration?.status === 'REGISTERED')
+      fail('ALREADY_REGISTERED', 'Tips are already enabled for this article.')
+    const prior = c.submissions.find((x) => x.requestId === requestId)
+    const open = c.submissions.find((x) =>
+      ['PREPARED', 'SUBMITTED'].includes(x.status)
+    )
+    if (!prior && open)
+      fail('SUBMISSION_OPEN', 'A request for this article is still open.')
+    const ref = articleRef(articleId)
+    const submission = prior ?? {
+      id: newId('c'),
+      requestId,
+      status: 'PREPARED',
+      prepared: {
+        kind: 'register',
+        contractId: FIXTURE_CORE,
+        networkPassphrase: PASSPHRASE,
+        maxTime: Math.floor(Date.now() / 1000) + 300,
+        signer: WRITER.publicKey(),
+        articleKey: bytesToHex(chainArticleId(WRITER.publicKey(), ref)),
+        articleRef: bytesToHex(ref),
+        author: WRITER.publicKey(),
+        contentHash: 'ab'.repeat(32),
+        arweaveId: null,
+        splits: [],
+        newAuthor: null,
+        liveUntilLedger: null,
+      },
+    }
+    if (!prior) c.submissions.push(submission)
+    return {
+      ...submission.prepared,
+      submissionId: submission.id,
+      existing: !!prior,
+    }
+  },
+  'chain/submissions:recordSubmitted': (s, user, { submissionId, txHash }) => {
+    needUser(s, user)
+    for (const [articleId, c] of s.chain) {
+      const sub = c.submissions.find((x) => x.id === submissionId)
+      if (!sub) continue
+      sub.status = 'SUBMITTED'
+      sub.txHash = txHash
+      // The indexer confirms it from the network a moment later.
+      setTimeout(() => {
+        sub.status = 'CONFIRMED'
+        c.registration = {
+          status: 'REGISTERED',
+          articleKey: sub.prepared.articleKey,
+        }
+        void articleId
+      }, s.confirmAfterMs ?? 1500)
+      return null
+    }
+    return null
+  },
+  'chain/submissions:recordSendFailed': (s, user, { submissionId, reason }) => {
+    needUser(s, user)
+    for (const c of s.chain.values()) {
+      const sub = c.submissions.find((x) => x.id === submissionId)
+      if (sub) {
+        sub.status = 'FAILED'
+        sub.reason = reason
+      }
+    }
+    return null
   },
   'uploads:storeFileMetadata': (s, user, { storageId }, origin) => {
     needUser(s, user)

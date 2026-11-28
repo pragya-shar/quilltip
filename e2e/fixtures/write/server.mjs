@@ -11,6 +11,7 @@
 //   /__state                                  the run's drafts and calls
 //   /__seed (POST JSON article)               add an article to the run
 //   /__permanent?on=1                         permanent storage on
+//   /__chain?v2=0&confirmMs=1500              tips on chain off; confirm delay
 //   /__reset                                  a fresh run
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
@@ -49,6 +50,19 @@ const result = await Bun.build({
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))
+        // The wallet and the network are fakes: nothing leaves the fixture.
+        build.onResolve(
+          { filter: /^@\/lib\/stellar\/v2\/wallet-kit$/ },
+          () => ({
+            path: path.join(here, 'fake-wallet-kit.ts'),
+          })
+        )
+        build.onResolve(
+          { filter: /^@\/lib\/stellar\/v2\/chain-runtime$/ },
+          () => ({
+            path: path.join(here, 'fake-chain-runtime.ts'),
+          })
+        )
       },
     },
   ],
@@ -131,6 +145,12 @@ Bun.serve({
       )
       return json({ ok: true })
     }
+    if (url.pathname === '/__chain') {
+      s.chainV2 = url.searchParams.get('v2') !== '0'
+      if (url.searchParams.has('confirmMs'))
+        s.confirmAfterMs = Number(url.searchParams.get('confirmMs'))
+      return json({ ok: true })
+    }
     if (url.pathname === '/__permanent') {
       s.permanentStorage = url.searchParams.get('on') === '1'
       return json({ ok: true })
@@ -140,6 +160,7 @@ Bun.serve({
         articles: [...s.articles.values()],
         calls: s.calls,
         users: [...s.users.values()],
+        chain: Object.fromEntries(s.chain),
       })
     if (url.pathname === '/__seed' && request.method === 'POST') {
       const article = await request.json()

@@ -214,6 +214,11 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         <EditorNotices
           notice={session.notice}
           status={status}
+          published={
+            session.locked && session.serverId
+              ? { articleId: session.serverId, title }
+              : null
+          }
           upload={upload.state}
           onKeepEditing={() => void session.keepEditing()}
           onClose={() => void close()}

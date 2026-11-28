@@ -10,4 +10,9 @@ export const cleanups: readonly SignOutCleanup[] = [
         m.clearOnSignOut().then(() => {})
       ),
   },
+  {
+    // The wallet chosen to turn tips on, and the wallet kit's keys.
+    name: 'wallet used to turn tips on',
+    run: () => import('@/lib/drafts/tipsWallet').then((m) => m.endTipsWallet()),
+  },
 ]

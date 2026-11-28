@@ -1,0 +1,87 @@
+// lib/stellar/v2/wallet-kit for the write fixture: a wallet that signs
+// with the suite's own test key, or refuses, is closed, is on another
+// account or another network, as the spec asks. It writes the kit's own
+// storage keys as the real kit does, so the suite can check they go.
+import { TransactionBuilder, type Transaction } from '@stellar/stellar-sdk'
+import { WalletError } from '../../../lib/stellar/v2/wallet-errors'
+import type {
+  WalletConnection,
+  WalletOption,
+} from '../../../lib/stellar/v2/wallet'
+import { OTHER, PASSPHRASE, WRITER, fixtureMode } from './fake-stellar'
+
+let connection: WalletConnection | null = null
+
+const OPTIONS: WalletOption[] = [
+  {
+    id: 'hana',
+    name: 'Hana',
+    isAvailable: false,
+    url: 'https://hanawallet.io',
+    access: 'unavailable',
+    kind: 'extension',
+    unavailableReason: 'Cannot be used on this page.',
+  },
+  {
+    id: 'lobstr',
+    name: 'LOBSTR',
+    isAvailable: false,
+    url: 'https://lobstr.co',
+    access: 'not-installed',
+    kind: 'extension',
+  },
+  {
+    id: 'albedo',
+    name: 'Albedo',
+    isAvailable: true,
+    url: 'https://albedo.link',
+    access: 'web',
+    kind: 'web',
+  },
+  {
+    id: 'freighter',
+    name: 'Freighter',
+    isAvailable: true,
+    url: 'https://freighter.app',
+    access: 'installed',
+    kind: 'extension',
+  },
+] as WalletOption[]
+
+export const wallet = {
+  getConnection: () => connection,
+  async listWallets(): Promise<WalletOption[]> {
+    localStorage.setItem('@StellarWalletsKit/usedWalletsIds', '[]')
+    return OPTIONS
+  },
+  async connect({ walletId }: { walletId?: string }) {
+    const mode = fixtureMode('qt_wallet')
+    if (mode === 'close')
+      throw new WalletError('cancelled', 'The wallet window was closed')
+    const option = OPTIONS.find((o) => o.id === walletId) ?? OPTIONS[3]!
+    connection = {
+      address: (mode === 'other-account' ? OTHER : WRITER).publicKey(),
+      walletId: option.id,
+      walletName: option.name,
+      network: 'TESTNET',
+      networkPassphrase: PASSPHRASE,
+      networkReported: true,
+    } as WalletConnection
+    localStorage.setItem('@StellarWalletsKit/selectedModuleId', option.id)
+    return connection
+  },
+  async signTransaction(xdr: string, { address }: { address: string }) {
+    const mode = fixtureMode('qt_wallet')
+    if (mode === 'refuse')
+      throw new WalletError('rejected', 'User declined the request')
+    if (mode === 'other-network')
+      throw new WalletError('wrong-network', 'The wallet is on another network')
+    const tx = TransactionBuilder.fromXDR(xdr, PASSPHRASE) as Transaction
+    tx.sign(WRITER)
+    return { signedTxXdr: tx.toXDR(), signerAddress: address }
+  },
+  async disconnect() {
+    connection = null
+    localStorage.removeItem('@StellarWalletsKit/selectedModuleId')
+  },
+}

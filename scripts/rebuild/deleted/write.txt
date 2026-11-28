@@ -17,6 +17,9 @@ lib/writeDraftUrl.ts
 lib/drafts/draftMetadata.ts
 lib/editor/articleAppearance.ts
 lib/editor/publish-feedback.ts
+# Registration through the legacy wallet provider: replaced by the
+# Publish sheet's own step (components/write/sheets/tips).
+hooks/useArticleChainActions.ts
 # Their specs.
 e2e/article-preview.spec.ts
 e2e/published-article-lock.spec.ts
