@@ -718,7 +718,9 @@ export const myPasskey = query({
       account: v.union(
         v.null(),
         v.object({
-          contractId: v.string(),
+          /** Null until the account is deployed: nothing is promised at an
+           * address before then (a conflict may still replace it). */
+          contractId: v.union(v.string(), v.null()),
           stage: v.union(
             v.literal('setting-up'),
             v.literal('ready'),
@@ -758,7 +760,7 @@ export const myPasskey = query({
       backedUp: row.backedUp,
       account: a
         ? {
-            contractId: a.contractId,
+            contractId: a.stage === 'deployed' ? a.contractId : null,
             stage:
               a.stage === 'deployed'
                 ? ('ready' as const)

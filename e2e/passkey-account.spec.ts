@@ -11,11 +11,8 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
-import { StrKey, hash } from '@stellar/stellar-sdk'
-import { accountAddress } from '../convex/lib/passkey/account'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
-const PASSPHRASE = 'Test SDF Network ; September 2015'
 
 test.skip(!CONVEX_URL, 'Needs the local backend: bun run test:e2e:auth')
 
@@ -212,10 +209,15 @@ async function createAccountOnPage(page: Page): Promise<string> {
   return result.tokens!.token
 }
 
-async function myPasskeyWith(token: string) {
+async function userIdWith(token: string) {
   const client = new ConvexHttpClient(CONVEX_URL!)
   client.setAuth(token)
-  return client.query(api.passkeys.myPasskey, {})
+  return (await client.query(api.users.getCurrentUser, {}))?._id ?? null
+}
+
+/** Who this page is signed in as. */
+async function userIdOn(page: Page) {
+  return userIdWith(await tokenOf(page))
 }
 
 test.describe('passkey account', () => {
@@ -231,20 +233,17 @@ test.describe('passkey account', () => {
     const token = await createAccountOnPage(page)
     const ids = await auth.credentialIds()
     expect(ids, 'exactly one passkey made').toHaveLength(1)
-    const made = await myPasskeyWith(token)
-    const address = made?.account?.contractId ?? ''
-    expect(StrKey.isValidContract(address)).toBe(true)
-    // The address comes from a random salt, not from the credential id.
-    const kitDefault = Buffer.from(
-      hash(Buffer.from(ids[0]!, 'base64url'))
-    ).toString('hex')
-    expect(address).not.toBe(accountAddress(kitDefault, PASSPHRASE))
+    const account = await userIdWith(token)
+    expect(account, 'the new account').toBeTruthy()
+    // The address itself is shown only once its deploy is confirmed (the
+    // unit tests cover the salt and the address).
 
     // This device, through the form.
     const here = await openSignIn(page, 'sign-in')
     await here.click()
     await page.waitForURL(/\/terms$/, { timeout: 20_000 })
-    expect((await myPasskey(page))?.account?.contractId).toBe(address)
+    expect(await userIdOn(page)).toBe(account)
+    expect((await myPasskey(page))?.account).not.toBeNull()
 
     // Another device with the same (synced) passkey.
     const other = await browser.newContext({
@@ -257,7 +256,7 @@ test.describe('passkey account', () => {
       const signIn = await openSignIn(page2, 'sign-in')
       await signIn.click()
       await page2.waitForURL(/\/terms$/, { timeout: 20_000 })
-      expect((await myPasskey(page2))?.account?.contractId).toBe(address)
+      expect(await userIdOn(page2)).toBe(account)
     } finally {
       await other.close()
     }

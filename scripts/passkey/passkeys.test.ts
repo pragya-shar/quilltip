@@ -12,7 +12,10 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { verifiedStellarAddress } from '../../convex/lib/walletVerification'
-import { accountAddress } from '../../convex/lib/passkey/account'
+import {
+  accountAddress,
+  newAccountSalt,
+} from '../../convex/lib/passkey/account'
 import { passkeyAccountOf } from '../../convex/lib/passkey/accountOf'
 import {
   ACCOUNTS_PER_HOUR,
@@ -596,11 +599,13 @@ describe('the account address', () => {
         updatedAt: Date.now(),
       })
     )
-    await t.mutation(internal.passkeyAccountStore.markDeployed, {
-      rowId: row!._id,
-      txHash: 'ab'.repeat(32),
-      ledger: 100,
-    })
+    expect(
+      await t.mutation(internal.passkeyAccountStore.markDeployed, {
+        rowId: row!._id,
+        txHash: 'ab'.repeat(32),
+        ledger: 100,
+      })
+    ).toBe('address_in_use')
     const user = await t.run((ctx) => ctx.db.get(made.userId))
     expect(verifiedStellarAddress(user, PASSPHRASE)).toBeNull()
     const after = await t.run((ctx) => ctx.db.get(row!._id))
@@ -608,6 +613,60 @@ describe('the account address', () => {
     expect(
       await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
     ).toBeNull()
+  })
+
+  it('a proven conflict gives the same passkey a new address, never an old one', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const rowOf = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query('passkeyCredentials')
+          .withIndex('by_user', (q) => q.eq('userId', made.userId))
+          .unique()
+      )
+    const row0 = (await rowOf())!
+    const first = row0.account!.contractId
+    const replace = (reason: string, salt = newAccountSalt()) =>
+      t.mutation(internal.passkeyAccountStore.replaceAddress, {
+        rowId: row0._id,
+        salt,
+        reason,
+      })
+    // Not proof that the address is someone else's: no new address.
+    expect(await replace('address_mismatch')).toBe(false)
+    expect(await replace('other_signer')).toBe(true)
+    const second = (await rowOf())!.account!
+    expect(second.contractId).not.toBe(first)
+    expect(second.stage).toBe('pending')
+    expect(second.attempts).toBe(0)
+    expect(second.retired?.map((r) => r.contractId)).toEqual([first])
+    expect(second.contractId).toBe(accountAddress(second.salt, PASSPHRASE))
+    expect(
+      await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+    ).toEqual({
+      contractId: second.contractId,
+      network: PASSPHRASE,
+      deployed: false,
+    })
+    // A retired salt is never used again.
+    expect(await replace('other_code', row0.account!.salt)).toBe(false)
+    // Three addresses in all; after that the conflict stays.
+    expect(await replace('other_code')).toBe(true)
+    expect(await replace('other_code')).toBe(false)
+    expect((await rowOf())!.account!.retired).toHaveLength(2)
+  })
+
+  it('shows no address until the account is deployed', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    const mine = await as.query(api.passkeys.myPasskey, {})
+    expect(mine?.account).toMatchObject({
+      contractId: null,
+      stage: 'setting-up',
+      birth: null,
+    })
   })
 
   it('stays unverified after a conflict', async () => {

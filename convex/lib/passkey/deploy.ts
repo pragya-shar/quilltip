@@ -85,7 +85,10 @@ async function existing(
     }
     return { kind: 'conflict', reason }
   }
-  return { kind: 'conflict', reason: 'birth_not_found' }
+  // Something is at the address but its creation was not in that ledger's
+  // page: only this backend holds the salt, so it is most likely ours. Not a
+  // conflict: look again later.
+  return { kind: 'failed', error: 'BIRTH_NOT_FOUND', retry: true }
 }
 
 export async function runAccountDeploy(

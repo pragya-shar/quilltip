@@ -12,9 +12,9 @@
  * 3. `dispose()` when the screen closes.
  *
  * Creating an account resolves once the passkey is verified and the account
- * is written: the payment account's address is known at once
- * (`api.passkeys.myPasskey`) and confirmed on chain later. Nothing here
- * waits for that.
+ * is written. `api.passkeys.myPasskey` then reads `setting-up`, and shows the
+ * payment account's address once its deploy is confirmed (`ready`). Nothing
+ * here waits for that; the grant needs no address from the client.
  */
 import { api } from '@/convex/_generated/api'
 import { signInSession } from '@/lib/auth/session'

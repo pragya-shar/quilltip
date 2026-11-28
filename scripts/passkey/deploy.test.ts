@@ -107,12 +107,14 @@ describe('runAccountDeploy', () => {
     })
   })
 
-  it('reports a conflict when no creation is found', async () => {
+  it('looks again later when something is there but its creation is not found', async () => {
     const c = chain({ instanceLedger: async () => 900 })
     expect(await runAccountDeploy(c, target, code)).toEqual({
-      kind: 'conflict',
-      reason: 'birth_not_found',
+      kind: 'failed',
+      error: 'BIRTH_NOT_FOUND',
+      retry: true,
     })
+    expect(c.sponsorDeploy).not.toHaveBeenCalled()
   })
 
   it('finds its own account after a send whose answer was lost', async () => {

@@ -77,6 +77,20 @@ export const passkeyTables = {
         birthWasmHash: v.optional(v.string()),
         birthConstructorArgsHash: v.optional(v.string()),
         error: v.optional(v.string()),
+        /**
+         * Addresses this passkey had before a proven conflict gave it a new
+         * salt (`passkeyAccountStore.replaceAddress`). Never used again.
+         */
+        retired: v.optional(
+          v.array(
+            v.object({
+              contractId: v.string(),
+              salt: v.string(),
+              reason: v.string(),
+              at: v.number(),
+            })
+          )
+        ),
         updatedAt: v.number(),
       })
     ),

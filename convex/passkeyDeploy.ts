@@ -26,6 +26,7 @@ import { readChainEnv } from './lib/chain/env'
 import {
   constructorArgsHash,
   kitDeployer,
+  newAccountSalt,
   type AccountCode,
 } from './lib/passkey/account'
 import {
@@ -149,24 +150,46 @@ export const deploy = internalAction({
       console.warn('[passkeyDeploy] not deployed', { code: reason })
     }
     if (outcome.kind === 'deployed') {
-      await ctx.runMutation(internal.passkeyAccountStore.markDeployed, {
-        rowId: args.rowId,
-        txHash: outcome.txHash,
-        ledger: outcome.ledger,
-        birthWasmHash: code!.wasmHash,
-        birthConstructorArgsHash: constructorArgsHash(
-          target.credentialId,
-          target.publicKeyRaw,
-          code!.verifier
-        ),
-      })
-    } else {
-      await ctx.runMutation(internal.passkeyAccountStore.markFailed, {
-        rowId: args.rowId,
-        stage: outcome.kind === 'conflict' ? 'conflict' : 'failed',
-        error: outcome.kind === 'conflict' ? outcome.reason : outcome.error,
-        retry: outcome.kind === 'failed' && outcome.retry,
-      })
+      const recorded = await ctx.runMutation(
+        internal.passkeyAccountStore.markDeployed,
+        {
+          rowId: args.rowId,
+          txHash: outcome.txHash,
+          ledger: outcome.ledger,
+          birthWasmHash: code!.wasmHash,
+          birthConstructorArgsHash: constructorArgsHash(
+            target.credentialId,
+            target.publicKeyRaw,
+            code!.verifier
+          ),
+        }
+      )
+      if (recorded === 'address_in_use') {
+        await ctx.runMutation(internal.passkeyAccountStore.replaceAddress, {
+          rowId: args.rowId,
+          salt: newAccountSalt(),
+          reason: 'address_in_use',
+        })
+      }
+      return
     }
+    // A proven conflict costs the reader nothing: the same passkey gets a
+    // new salt and a new address (at most MAX_ACCOUNT_ADDRESSES in all).
+    if (
+      outcome.kind === 'conflict' &&
+      (await ctx.runMutation(internal.passkeyAccountStore.replaceAddress, {
+        rowId: args.rowId,
+        salt: newAccountSalt(),
+        reason: outcome.reason,
+      }))
+    ) {
+      return
+    }
+    await ctx.runMutation(internal.passkeyAccountStore.markFailed, {
+      rowId: args.rowId,
+      stage: outcome.kind === 'conflict' ? 'conflict' : 'failed',
+      error: outcome.kind === 'conflict' ? outcome.reason : outcome.error,
+      retry: outcome.kind === 'failed' && outcome.retry,
+    })
   },
 })
