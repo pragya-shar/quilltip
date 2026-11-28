@@ -12,6 +12,7 @@
  * the only sum across tokens is a sum of dollars
  * (`lib/tokens/amounts.ts`, `sumInDollars`).
  */
+import { looksLikeContractId } from '../../../lib/tokens/registry'
 import { BPS_DENOMINATOR, FEE_BPS } from './fees'
 
 const ZERO = BigInt(0)
@@ -39,13 +40,35 @@ export function shareOf(paidBefore: bigint, paidAfter: bigint): Share {
 /** One figure per token contract, as decimal strings (the stored form). */
 export type TokenAmounts = Record<string, string>
 
+/**
+ * The stored figure under a token contract, or undefined. The key must have
+ * the shape of a contract address, and only the record's own entries are
+ * read: a name every object carries, such as `constructor` or `__proto__`,
+ * is refused and never read as a figure.
+ */
+function storedFigure(
+  totals: Readonly<TokenAmounts> | undefined,
+  tokenContract: string
+): string | undefined {
+  if (
+    typeof tokenContract !== 'string' ||
+    !looksLikeContractId(tokenContract)
+  ) {
+    throw new RangeError('A token figure is kept under a contract address.')
+  }
+  return totals !== undefined &&
+    Object.prototype.hasOwnProperty.call(totals, tokenContract)
+    ? totals[tokenContract]
+    : undefined
+}
+
 /** Adds an amount to one token's figure. Other tokens are not touched. */
 export function addTokenAmount(
   totals: Readonly<TokenAmounts> | undefined,
   tokenContract: string,
   amount: bigint
 ): TokenAmounts {
-  const next = BigInt(totals?.[tokenContract] ?? '0') + amount
+  const next = BigInt(storedFigure(totals, tokenContract) ?? '0') + amount
   if (next < ZERO) throw new RangeError('A token figure never falls below 0.')
   return { ...totals, [tokenContract]: next.toString() }
 }
@@ -55,5 +78,5 @@ export function tokenAmount(
   totals: Readonly<TokenAmounts> | undefined,
   tokenContract: string
 ): bigint {
-  return BigInt(totals?.[tokenContract] ?? '0')
+  return BigInt(storedFigure(totals, tokenContract) ?? '0')
 }

@@ -32,6 +32,11 @@
  * many cents to tip. There is one price per token, `prices[token.id]`: the
  * tip, its maximum and the day are all read at it, and a tip whose units do
  * not match its cents at that price is refused.
+ *
+ * A limit that cannot be checked refuses the tip. A limit or a day figure
+ * that is not a usable amount, or a moving token without its bounds in its
+ * own units, answers `TAB_LIMITS_UNAVAILABLE`: nothing passes a limit
+ * because the figure it is checked against is missing or broken.
  */
 import {
   TokenAmountError,
@@ -51,6 +56,7 @@ export type TipRefusal =
   | 'TAB_INVALID_AMOUNT'
   | 'TAB_PRICE_UNAVAILABLE'
   | 'TAB_TOKEN_NOT_ACCEPTED'
+  | 'TAB_LIMITS_UNAVAILABLE'
   | 'TAB_BELOW_MINIMUM'
   | 'TAB_ABOVE_TIP_MAX'
   | 'TAB_DAILY_LIMIT'
@@ -117,16 +123,37 @@ export type DayAccepted = {
   baseUnits: bigint
 }
 
+/** A figure in cents that a limit can be checked against. */
+const usableCents = (cents: unknown): cents is number =>
+  typeof cents === 'number' && Number.isFinite(cents) && cents >= 0
+
 /**
- * The day's accepted total in cents across every token. An account from
- * before cents were kept reads its base units at its token's price; with
- * no usable price for it the total is unknown, and the tip is not priced.
+ * Whether every figure of the day is an amount: cents that are a number,
+ * finite and not below zero, and base units not below zero. A day with any
+ * other figure cannot be held to a limit.
+ */
+export function dayIsUsable(day: readonly DayAccepted[]): boolean {
+  return day.every(
+    (part) =>
+      typeof part.baseUnits === 'bigint' &&
+      part.baseUnits >= ZERO &&
+      (part.cents === null || usableCents(part.cents))
+  )
+}
+
+/**
+ * The day's accepted total in cents across every token, or null when it is
+ * not known. An account from before cents were kept reads its base units at
+ * its token's price; with no usable price for it the total is unknown, and
+ * the tip is not priced. A day with a figure that is not an amount
+ * (`dayIsUsable`) has no total either: it never reads as a number.
  */
 export function dayTotalCents(
   day: readonly DayAccepted[],
   tokens: readonly PricedToken[],
   prices: Readonly<Record<TokenId, number | null | undefined>>
 ): number | null {
+  if (!dayIsUsable(day)) return null
   let total = 0
   for (const part of day) {
     if (part.cents !== null) {
@@ -141,7 +168,7 @@ export function dayTotalCents(
     if (figure === null) return null
     total += figure.cents
   }
-  return total
+  return usableCents(total) ? total : null
 }
 
 /** 3. The minimum, the most one tip may be, and the day's limit. */
@@ -153,8 +180,11 @@ export function checkTipLimits(input: {
   /** The token's smallest tip, base units. */
   minTip: bigint
   limits: DollarLimits
-  /** For a moving token; omit for a dollar token. */
-  guards?: UnitGuards
+  /**
+   * The token's bounds in its own units. A moving token must have them; a
+   * dollar token has none and says so with null.
+   */
+  guards: UnitGuards | null
   /** The reader's accounts on the tip's day, every token. */
   day: readonly DayAccepted[]
   tokens: readonly PricedToken[]
@@ -162,6 +192,16 @@ export function checkTipLimits(input: {
   prices: Readonly<Record<TokenId, number | null | undefined>>
 }): { ok: true } | Refused {
   const { cents, baseUnits, token, limits, guards } = input
+  // Every limit must be there to check: the two dollar limits, the day they
+  // are checked against, and for a moving token its bounds in its own units.
+  if (
+    !usableCents(limits.tipMaxCents) ||
+    !usableCents(limits.dailyCents) ||
+    !dayIsUsable(input.day) ||
+    (token.price.kind !== 'peg' && !guards)
+  ) {
+    return refuse('TAB_LIMITS_UNAVAILABLE')
+  }
   const priceUsd = input.prices[token.id]
   // The units must be these cents at the server's price: the limits below
   // are in cents, so units priced any other way would slip past them.
@@ -184,7 +224,8 @@ export function checkTipLimits(input: {
   // the same limit as a tip in another.
   const total = dayTotalCents(input.day, input.tokens, input.prices)
   if (total === null) return refuse('TAB_PRICE_UNAVAILABLE')
-  if (total + cents > limits.dailyCents) return refuse('TAB_DAILY_LIMIT')
+  // Written so that a sum that is not a number refuses.
+  if (!(total + cents <= limits.dailyCents)) return refuse('TAB_DAILY_LIMIT')
   if (guards) {
     const sameToken = input.day
       .filter((d) => d.tokenId === token.id)
@@ -231,7 +272,8 @@ export function planTip(input: {
   pots: Pots
   minTip: bigint
   limits: DollarLimits
-  guards?: UnitGuards
+  /** As for `checkTipLimits`: required for a moving token, null for a dollar token. */
+  guards: UnitGuards | null
   day: readonly DayAccepted[]
   tokens: readonly PricedToken[]
   prices: Readonly<Record<TokenId, number | null | undefined>>

@@ -9,6 +9,7 @@ import {
   checkTipLimits,
   checkTipPot,
   checkWriterAccepts,
+  dayIsUsable,
   dayTotalCents,
   planTip,
   potOfKey,
@@ -291,6 +292,7 @@ describe('a dollar token', () => {
       pots: { gift: BigInt(0), own: units(1_000) },
       minTip: usdc.minTip,
       limits: LIMITS,
+      guards: null,
       day,
       tokens,
       prices: {},
@@ -343,7 +345,7 @@ describe('the day’s limit is in dollars across tokens', () => {
       pots: { gift: BigInt(0), own: units(100_000) },
       minTip: BigInt(1),
       limits: LIMITS,
-      guards: token.id === 'xlm' ? XLM_GUARDS : undefined,
+      guards: token.id === 'xlm' ? XLM_GUARDS : null,
       day,
       tokens,
       prices: { xlm: xlmPrice },
@@ -386,11 +388,210 @@ describe('the day’s limit is in dollars across tokens', () => {
         pots: { gift: BigInt(0), own: units(10) },
         minTip: BigInt(1),
         limits: LIMITS,
+        guards: null,
         day,
         tokens,
         prices: {},
       })
     ).toEqual({ ok: false, code: 'TAB_PRICE_UNAVAILABLE' })
+  })
+})
+
+describe('a limit that cannot be checked refuses the tip', () => {
+  const price = 0.125
+  const base = {
+    cents: 500,
+    token: xlm,
+    key: {},
+    accepted: ['usdc', 'xlm'],
+    pots: { gift: BigInt(0), own: units(100_000) },
+    minTip: BigInt(1),
+    limits: LIMITS,
+    guards: XLM_GUARDS as UnitGuards | null,
+    day: none,
+    tokens,
+    prices: { xlm: price } as Record<string, number>,
+  }
+  const inUsdc = { ...base, token: usdc, guards: null }
+  const unavailable = { ok: false, code: 'TAB_LIMITS_UNAVAILABLE' }
+  const dayWith = (cents: unknown, baseUnits = BigInt(0)): DayAccepted[] => [
+    { tokenId: 'usdc', cents: cents as number, baseUnits },
+  ]
+
+  it('a day figure that is not a number never passes the day’s limit', () => {
+    expect(planTip(base).ok).toBe(true)
+    const full: DayAccepted = {
+      tokenId: 'xlm',
+      cents: 1_000_000,
+      baseUnits: BigInt(0),
+    }
+    for (const bad of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -1,
+      -0.01,
+      '1500',
+      undefined,
+      {},
+    ]) {
+      const day = dayWith(bad)
+      expect(dayIsUsable(day), String(bad)).toBe(false)
+      expect(dayTotalCents(day, tokens, base.prices), String(bad)).toBe(null)
+      for (const input of [base, inUsdc]) {
+        expect(planTip({ ...input, day }), String(bad)).toEqual(unavailable)
+        // Beside a day already far over the limit, too.
+        expect(planTip({ ...input, day: [...day, full] })).toEqual(unavailable)
+        expect(planTip({ ...input, day: [full, ...day] })).toEqual(unavailable)
+      }
+    }
+  })
+
+  it('a part below zero does not take from another part of the day', () => {
+    const day: DayAccepted[] = [
+      { tokenId: 'xlm', cents: 2000, baseUnits: BigInt(0) },
+      { tokenId: 'usdc', cents: -2000, baseUnits: BigInt(0) },
+    ]
+    expect(dayTotalCents(day, tokens, base.prices)).toBe(null)
+    expect(planTip({ ...inUsdc, cents: 100, day })).toEqual(unavailable)
+    // Base units below zero would lower the day in the token's own units.
+    const units_: DayAccepted[] = [
+      { tokenId: 'xlm', cents: 0, baseUnits: BigInt(-1) },
+    ]
+    expect(dayIsUsable(units_)).toBe(false)
+    expect(planTip({ ...base, cents: 100, day: units_ })).toEqual(unavailable)
+    expect(
+      planTip({
+        ...base,
+        cents: 100,
+        day: [{ tokenId: 'xlm', cents: null, baseUnits: BigInt(-1) }],
+      })
+    ).toEqual(unavailable)
+  })
+
+  it('a usable day still reads as before: zero, cents and fractions of a cent', () => {
+    for (const cents of [0, 1, 0.5, 1500, 1999.99999]) {
+      const day = dayWith(cents)
+      expect(dayIsUsable(day)).toBe(true)
+      expect(dayTotalCents(day, tokens, {})).toBe(cents)
+    }
+    expect(dayIsUsable([])).toBe(true)
+    expect(dayTotalCents([], tokens, {})).toBe(0)
+    expect(planTip({ ...inUsdc, day: dayWith(1500) }).ok).toBe(true)
+    expect(planTip({ ...inUsdc, day: dayWith(1500.5) })).toEqual({
+      ok: false,
+      code: 'TAB_DAILY_LIMIT',
+    })
+  })
+
+  it('a dollar limit that is not a number refuses, and never reads as no limit', () => {
+    for (const bad of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      -1,
+      undefined,
+      '2000',
+    ]) {
+      for (const input of [base, inUsdc]) {
+        for (const limits of [
+          { ...LIMITS, dailyCents: bad as number },
+          { ...LIMITS, tipMaxCents: bad as number },
+        ]) {
+          expect(planTip({ ...input, limits }), String(bad)).toEqual(
+            unavailable
+          )
+        }
+      }
+    }
+  })
+
+  it('a moving token must have its bounds in its own units', () => {
+    // Without them a price read far too low would let 50,000 XLM pass as $5.
+    const low = { xlm: 0.0001 }
+    expect(planTip({ ...base, prices: low })).toEqual({
+      ok: false,
+      code: 'TAB_ABOVE_TIP_MAX',
+    })
+    for (const guards of [null, undefined]) {
+      const input = { ...base, guards: guards as null }
+      expect(planTip(input)).toEqual(unavailable)
+      expect(planTip({ ...input, prices: low })).toEqual(unavailable)
+      expect(
+        checkTipLimits({
+          ...input,
+          baseUnits: centsToStroops(500, price),
+        })
+      ).toEqual(unavailable)
+    }
+    // A dollar token has none to give, and says so.
+    expect(planTip(inUsdc).ok).toBe(true)
+  })
+})
+
+describe('a plan takes no figure from the request', () => {
+  const price = 0.125
+  const base = {
+    cents: 100,
+    token: xlm,
+    key: {},
+    accepted: ['usdc', 'xlm'],
+    pots: { gift: BigInt(0), own: units(100) },
+    minTip: BigInt(1),
+    limits: LIMITS,
+    guards: XLM_GUARDS as UnitGuards | null,
+    day: none,
+    tokens,
+    prices: { xlm: price } as Record<string, number>,
+  }
+  // What a request could carry beside its cents.
+  const forged = [
+    { priceUsd: 1000 },
+    { priceUsd: 0.000001 },
+    { price: 1000 },
+    { price: 0.000001 },
+    { baseUnits: BigInt(1) },
+    { baseUnits: units(100_000) },
+    { priceUsd: 1000, price: 1000, baseUnits: BigInt(1), tipMaxCents: 1e9 },
+  ]
+
+  it('a price, a unit count or a limit beside the cents changes nothing', () => {
+    for (const input of [base, { ...base, token: usdc, guards: null }]) {
+      for (const cents of [1, 100, 500, 501, 2000]) {
+        const plain = planTip({ ...input, cents })
+        for (const extra of forged) {
+          expect(
+            planTip({ ...input, cents, ...extra } as typeof input)
+          ).toEqual(plain)
+        }
+      }
+    }
+    // The plan is the cents at the server's price, whatever else was sent.
+    expect(planTip({ ...base, priceUsd: 1000 } as typeof base)).toEqual({
+      ok: true,
+      tokenId: 'xlm',
+      baseUnits: centsToStroops(100, price),
+      pot: 'own',
+    })
+  })
+
+  it('the limits read the server’s price too', () => {
+    const baseUnits = centsToStroops(100, price)
+    const limits = {
+      cents: 100,
+      baseUnits,
+      token: xlm,
+      minTip: BigInt(1),
+      limits: LIMITS,
+      guards: XLM_GUARDS,
+      day: none,
+      tokens,
+      prices: { xlm: price },
+    }
+    for (const extra of forged.filter((f) => !('baseUnits' in f))) {
+      expect(checkTipLimits({ ...limits, ...extra } as typeof limits)).toEqual({
+        ok: true,
+      })
+    }
   })
 })
 
@@ -457,6 +658,7 @@ describe('one pot of one token', () => {
           pots,
           minTip: BigInt(1),
           limits: LIMITS,
+          guards: null,
           day: none,
           tokens,
           prices: {},
