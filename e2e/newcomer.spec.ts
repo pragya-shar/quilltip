@@ -10,10 +10,9 @@ import {
 // signed-out "Tip this line $1" to the tip sent and the line marked, with
 // a passkey and nothing else, and every way it can stop.
 //
-// The system's passkey sheet: in Chromium, Playwright's virtual
-// authenticator (CDP); WebKit has none, so an init script stands in for
-// navigator.credentials there. Both count every call: one call is one
-// system prompt.
+// The system's passkey sheet: a virtual authenticator, Chrome's own
+// (CDP) in Chromium and Playwright's (`context.credentials`) in WebKit.
+// Every call is counted: one call is one system prompt.
 
 type Authenticator = { cancelNext(): Promise<void> }
 
@@ -36,25 +35,8 @@ async function authenticator(
       },
     })
   } else {
-    // WebKit has no virtual authenticator: a stand-in for the system
-    // sheet that approves after a moment.
-    await page.addInitScript(() => {
-      const credentials = navigator.credentials
-      const answer = (kind: string) =>
-        new Promise((resolve) =>
-          setTimeout(
-            () =>
-              resolve({
-                id: `${kind}-stand-in`,
-                rawId: crypto.getRandomValues(new Uint8Array(16)).buffer,
-                type: 'public-key',
-              }),
-            200
-          )
-        ) as Promise<Credential>
-      credentials.create = () => answer('create')
-      credentials.get = () => answer('get')
-    })
+    // WebKit: Playwright's own virtual authenticator for the context.
+    await context.credentials.install()
   }
   // Every call is one system prompt: counted. `__cancelNext` stands in
   // for the reader closing the system sheet (the browser's own answer to
