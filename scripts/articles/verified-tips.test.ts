@@ -477,7 +477,8 @@ test('server verification stamps verifiedAt on highlight tips', async () => {
   }))
   expect(after.tip?.status).toBe('CONFIRMED')
   expect(after.tip?.verifiedAt).toBeGreaterThan(0)
-  expect(after.article?.tipCount).toBe(1)
+  expect(after.article?.tipCount).toBe(1) // The confirmation syncs the tip counts in the same mutation.
+  expect(await runningCount(t, ids.articleId)).toBe(1)
 })
 
 test('fraud reversal leaves unverified rows and counters alone', async () => {
@@ -590,4 +591,27 @@ test('XLM amounts format exactly or rounded for display', () => {
   expect(formatXlmFromStroops('19999999', 2)).toBe('2 XLM')
   expect(formatXlmFromStroops('0', 2)).toBe('0 XLM')
   expect(formatXlmFromStroops('-5', 2)).toBe('0 XLM')
+})
+
+/** The running tip count of the seeded article (`convex/lib/counts/sync.ts`). */
+const runningCount = (t: TestConvex, articleId: Seed['articleId']) =>
+  t.run(async ({ db }) =>
+    (await db.query('articleTipStats').collect())
+      .filter((a) => a.articleId === articleId)
+      .reduce((n, a) => n + a.tipCount, 0)
+  )
+
+test('the tip counts follow a v1 article tip confirmed, then marked fraudulent', async () => {
+  const t = newTest()
+  const ids = await seed(t)
+  const tipId = await insertArticleTip(t, ids, { status: 'PENDING' })
+  await t.mutation(internal.articleTipVerify.confirmVerifiedArticleTip, {
+    tipId,
+  })
+  expect(await runningCount(t, ids.articleId)).toBe(1)
+  await t.mutation(internal.tips.markArticleTipFraudulent, {
+    tipId,
+    reason: 'no matching payment',
+  })
+  expect(await runningCount(t, ids.articleId)).toBe(0)
 })

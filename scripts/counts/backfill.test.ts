@@ -91,7 +91,9 @@ describe('backfill', () => {
     const w = await world()
     const tips = await seedUnsynced(w, 7, BACKFILL_BATCH + 6)
     const first = await w.t.mutation(internal.counts.backfill, {})
-    expect(first.rows).toBeLessThanOrEqual(BACKFILL_BATCH)
+    // A first count of a line tip reads its article: 8 a step at most.
+    expect(BACKFILL_BATCH).toBe(8)
+    expect(first.rows).toBe(BACKFILL_BATCH)
     expect(first.done).toBe(false)
     await w.t.finishAllScheduledFunctions(vi.runAllTimers)
     expect((await backfillState(w))!.rows).toBe(BACKFILL_BATCH + 6)

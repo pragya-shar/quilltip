@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { MAX_PAID_LINES_PAGE, MIN_LINE_TIPS } from '../../convex/passages'
+import { MAX_PAID_LINES_PAGE } from '../../convex/passages'
 import {
   SENTENCES,
   addTip,
@@ -74,27 +74,27 @@ describe('the daily copy', () => {
     await tipLine(w, w.readers[0]!, 1)
     await tipLine(w, w.readers[1]!, 1)
     expect(await lines(w)).toEqual({ lines: [] })
-    expect(await articleFigures(w)).toMatchObject({ tipCount: 0 })
+    expect(await articleFigures(w)).toMatchObject({ count: 0 })
     expect(await publish(w)).toBe('started')
     expect((await lines(w)).lines).toEqual([
-      expect.objectContaining({ tipCount: 2 }),
+      expect.objectContaining({ count: 2 }),
     ])
-    expect(await articleFigures(w)).toMatchObject({ tipCount: 2 })
+    expect(await articleFigures(w)).toMatchObject({ count: 2 })
 
     // A third tip today: the public figures stay as copied.
     await tipLine(w, w.readers[2]!, 1)
     expect((await lines(w)).lines).toEqual([
-      expect.objectContaining({ tipCount: 2 }),
+      expect.objectContaining({ count: 2 }),
     ])
     // The copy runs once a day: a second start today does nothing.
     expect(await publish(w)).toBe('done')
-    expect(await articleFigures(w)).toMatchObject({ tipCount: 2 })
+    expect(await articleFigures(w)).toMatchObject({ count: 2 })
     nextDay()
     expect(await publish(w)).toBe('started')
     expect((await lines(w)).lines).toEqual([
-      expect.objectContaining({ tipCount: 3 }),
+      expect.objectContaining({ count: 3 }),
     ])
-    expect(await articleFigures(w)).toMatchObject({ tipCount: 3 })
+    expect(await articleFigures(w)).toMatchObject({ count: 3 })
   })
 
   test('a run writes only figures that changed, and carries only its day', async () => {
@@ -152,42 +152,46 @@ describe('passages.forArticle', () => {
         passageId: expect.any(String),
         startOffset: SENTENCES[1]!.start,
         endOffset: SENTENCES[1]!.end,
-        tipCount: 2,
-        tipCents: 100,
-        readerCount: 2,
-        unidentifiedTipCount: 0,
         label: 'readers',
+        count: 2,
       },
       {
         passageId: expect.any(String),
         startOffset: SENTENCES[3]!.start,
         endOffset: SENTENCES[3]!.end,
-        tipCount: 2,
-        tipCents: 100,
-        readerCount: 1,
-        unidentifiedTipCount: 1,
         label: 'tips',
+        count: 2,
       },
     ])
     // The text kept to find the line is never part of the answer.
     expect(JSON.stringify(got)).not.toContain('The tide')
   })
 
-  test(`a line shows only from ${MIN_LINE_TIPS} tips`, async () => {
+  test('a line shows only from two contributors, never for one reader tipping twice', async () => {
     const w = await world()
+    // One reader, twice, on one line: not public.
+    await tipLine(w, w.readers[1]!, 2, w.articles[0]!, 40)
+    await tipLine(w, w.readers[1]!, 2, w.articles[0]!, 60)
+    // Two readers on another line: public.
     await tipLine(w, w.readers[0]!, 0)
-    await tipLine(w, w.readers[1]!, 2)
-    await tipLine(w, w.readers[1]!, 2)
+    await tipLine(w, w.readers[2]!, 0)
     await publish(w)
     expect((await lines(w)).lines).toEqual([
-      expect.objectContaining({
-        startOffset: SENTENCES[2]!.start,
-        tipCount: 2,
-        readerCount: 1,
-      }),
+      {
+        passageId: expect.any(String),
+        startOffset: SENTENCES[0]!.start,
+        endOffset: SENTENCES[0]!.end,
+        label: 'readers',
+        count: 2,
+      },
     ])
-    // The article's own figure counts every tip.
-    expect(await articleFigures(w)).toMatchObject({ tipCount: 3 })
+    // The article's own figure counts every reader, and shows whole dollars
+    // once two have tipped.
+    expect(await articleFigures(w)).toEqual({
+      label: 'readers',
+      count: 3,
+      dollars: 2,
+    })
   })
 
   test('current text only: a moved line follows, a gone or repeated line is left out', async () => {
@@ -213,7 +217,7 @@ describe('passages.forArticle', () => {
       expect.objectContaining({
         startOffset: text.length,
         endOffset: text.length + 'The tide decides the rest.'.length,
-        tipCount: 2,
+        count: 2,
       }),
     ])
   })
@@ -229,7 +233,7 @@ describe('passages.forArticle', () => {
     nextDay()
     await publish(w)
     expect(await lines(w)).toEqual({ lines: [] })
-    expect(await articleFigures(w)).toMatchObject({ tipCount: 0 })
+    expect(await articleFigures(w)).toMatchObject({ count: 0 })
   })
 
   test('an unpublished or deleted article has no lines and no figures', async () => {
@@ -249,29 +253,27 @@ describe('counts.article', () => {
   test('figures with the copy label, zeros before the first copy', async () => {
     const w = await world()
     expect(await articleFigures(w, w.articles[1]!)).toEqual({
-      tipCount: 0,
-      tipCents: 0,
-      readerCount: 0,
-      unidentifiedTipCount: 0,
       label: 'tips',
+      count: 0,
+      dollars: null,
     })
     await tipLine(w, w.readers[0]!, null, w.articles[1]!, 30)
     await tipLine(w, w.readers[0]!, 2, w.articles[1]!, 20)
     await publish(w)
+    // One reader: a count, and no money.
     expect(await articleFigures(w, w.articles[1]!)).toEqual({
-      tipCount: 2,
-      tipCents: 50,
-      readerCount: 1,
-      unidentifiedTipCount: 0,
       label: 'readers',
+      count: 1,
+      dollars: null,
     })
     await tipLine(w, w.gone, null, w.articles[1]!, 10)
     nextDay()
     await publish(w)
-    expect(await articleFigures(w, w.articles[1]!)).toMatchObject({
-      tipCount: 3,
-      unidentifiedTipCount: 1,
+    // A tipper no longer known: a second contributor, so whole dollars.
+    expect(await articleFigures(w, w.articles[1]!)).toEqual({
       label: 'tips',
+      count: 3,
+      dollars: 0,
     })
   })
 })
@@ -287,7 +289,7 @@ describe('passages.paidLines', () => {
     const page = await w.t.query(api.passages.paidLines, {
       paginationOpts: { numItems: 5, cursor: null },
     })
-    expect(page.page.map((l) => [l.text, l.tipCount])).toEqual([
+    expect(page.page.map((l) => [l.text, l.count])).toEqual([
       ['People read on the crossing.', 3],
       ['A man folds his paper.', 2],
     ])
@@ -299,11 +301,8 @@ describe('passages.paidLines', () => {
       endOffset: SENTENCES[2]!.end,
       article: { title: 'first', slug: 'first', href: '/writer/first' },
       writer: { name: 'writer', username: 'writer' },
-      tipCount: 3,
-      tipCents: 150,
-      readerCount: 3,
-      unidentifiedTipCount: 0,
       label: 'readers',
+      count: 3,
     })
   })
 
@@ -373,7 +372,7 @@ describe('passages.byWriter', () => {
     expect(got).toEqual([
       expect.objectContaining({
         text: 'The tide decides the rest.',
-        tipCount: 3,
+        count: 3,
         article: expect.objectContaining({ href: '/writer/first' }),
       }),
     ])
@@ -383,5 +382,84 @@ describe('passages.byWriter', () => {
     expect(
       await w.t.query(api.passages.byWriter, { userId: w.readers[0]! })
     ).toEqual([])
+  })
+})
+
+describe('two daily copies isolate no one', () => {
+  test('a day of tips changes only a count and whole dollars, never cents', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, 1, w.articles[0]!, 120)
+    await publish(w)
+    const day1 = { lines: await lines(w), article: await articleFigures(w) }
+    nextDay()
+    await tipLine(w, w.readers[1]!, 1, w.articles[0]!, 70)
+    await publish(w)
+    const day2 = { lines: await lines(w), article: await articleFigures(w) }
+    expect(day1).toEqual({
+      lines: { lines: [] },
+      article: { label: 'readers', count: 1, dollars: null },
+    })
+    expect(day2.article).toEqual({ label: 'readers', count: 2, dollars: 1 })
+    expect(day2.lines.lines).toEqual([
+      expect.objectContaining({ label: 'readers', count: 2 }),
+    ])
+    expect(JSON.stringify([day1, day2])).not.toMatch(/[Cc]ents|tipCount/)
+  })
+})
+
+describe('equal counts are ordered by passage, not by time', () => {
+  test.each([
+    ['the earlier line tipped first', [1, 3]],
+    ['the later line tipped first', [3, 1]],
+  ] as const)('%s: the same order', async (_, order) => {
+    const w = await world()
+    for (const sentence of order) {
+      await tipLine(w, w.readers[0]!, sentence)
+      await tipLine(w, w.readers[1]!, sentence)
+    }
+    await publish(w)
+    const page = await w.t.query(api.passages.paidLines, {
+      paginationOpts: { numItems: 5, cursor: null },
+    })
+    const ids = page.page.map((l) => l.passageId)
+    expect(ids).toHaveLength(2)
+    expect(ids).toEqual([...ids].sort().reverse())
+    const byWriter = await w.t.query(api.passages.byWriter, {
+      userId: w.writer,
+    })
+    expect(byWriter.map((l) => l.passageId)).toEqual(ids)
+  })
+})
+
+describe('a copy run that stops', () => {
+  test('is replaced by a fresh run the next day, so the figures never freeze', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, 1)
+    await tipLine(w, w.readers[1]!, 1)
+    // A run that started and never finished (a step that failed).
+    await w.t.run((ctx) =>
+      ctx.db.insert('countsSnapshotRuns', {
+        key: 'daily',
+        day: '2026-11-27',
+        phase: 'passages',
+        cursor: null,
+        rows: 0,
+        changed: 0,
+        startedAt: 1,
+        updatedAt: 1,
+      })
+    )
+    expect(await publish(w)).toBe('started')
+    expect((await lines(w)).lines).toEqual([
+      expect.objectContaining({ count: 2 }),
+    ])
+    // A run started today and still going is left to finish.
+    await w.t.run(async (ctx) => {
+      const run = (await ctx.db.query('countsSnapshotRuns').unique())!
+      await ctx.db.patch(run._id, { finishedAt: undefined })
+    })
+    expect(await w.t.mutation(internal.counts.startSnapshot, {})).toBe(
+      'running'
+    )
   })
 })

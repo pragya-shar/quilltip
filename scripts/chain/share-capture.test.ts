@@ -116,7 +116,7 @@ describe('a tip opened from a share link', () => {
         sharerId: w.sharer,
         articleId: w.s.articleId,
         passageId: 'p-shared-line',
-        tipCount: 1,
+        readers: 1,
       }),
     ])
   })
@@ -161,9 +161,20 @@ describe('a tip opened from a share link', () => {
     }
   )
 
-  it('a malformed or very long code never fails the tip', async () => {
+  it('a malformed or very long code never fails the tip, and is never looked up', async () => {
     const w = await world()
-    for (const code of ['', '   ', 'not a code!', 'x'.repeat(10_000)]) {
+    await share(w, 'abcdefgh')
+    for (const code of [
+      '',
+      '   ',
+      'not a code!',
+      'x'.repeat(10_000),
+      // 63 letters and an emoji: a cut at 64 units would split the emoji.
+      'a'.repeat(63) + '\u{1F600}',
+      'abcdefg\u{1F600}',
+      'abcdefgh0',
+      'abcdefg1',
+    ]) {
       const { accepted } = await tipFrom(w, code)
       expect(accepted).toMatchObject({ status: 'ACCEPTED' })
     }
@@ -186,19 +197,60 @@ describe('a tip opened from a share link', () => {
     }
     const after = await tables(w)
     expect(after.lines).toEqual([
-      expect.objectContaining({ passageId: 'p-shared-line', tipCount: 1 }),
+      expect.objectContaining({ passageId: 'p-shared-line', readers: 1 }),
     ])
   })
 
-  it('the sharer reads a count from two tips, from the daily copy only', async () => {
+  it('the sharer reads distinct readers from two, from the daily copy only', async () => {
     const w = await world()
     await share(w, 'abcdefgh')
     const sharer = as(w.t, w.sharer)
+    // One reader, twice through the link: one reader, nothing said.
+    await tipFrom(w, 'abcdefgh')
     await tipFrom(w, 'abcdefgh')
     await publish(w)
-    // One tip: nothing is said.
     expect(await sharer.query(api.counts.mySharedLines, {})).toEqual([])
-    await tipFrom(w, 'abcdefgh')
+    expect((await tables(w)).lines).toEqual([
+      expect.objectContaining({ readers: 1 }),
+    ])
+    // A second reader's counted tip through the same link.
+    const friend = await w.t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'friend',
+        email: 'friend@example.test',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    )
+    const shareId = await w.t.run(
+      async (ctx) =>
+        (await ctx.db.query('shares').collect()).find(
+          (r) => r.code === 'abcdefgh'
+        )!._id
+    )
+    const rowId = await w.t.run((ctx) =>
+      ctx.db.insert('tips', {
+        articleId: w.s.articleId,
+        tipperId: friend,
+        authorId: w.s.authorId,
+        articleTitle: 'An article',
+        articleSlug: 'an-article',
+        amountUsd: 0.5,
+        amountCents: 50,
+        status: 'CONFIRMED',
+        verifiedAt: 5,
+        contractVersion: 'v2',
+        channel: 'direct',
+        grossBaseUnits: '5000000',
+        sourceShareId: shareId,
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+    )
+    await w.t.mutation(internal.counts.syncRow, {
+      source: 'tips',
+      rowId: String(rowId),
+    })
     // Not before the daily copy runs.
     expect(await sharer.query(api.counts.mySharedLines, {})).toEqual([])
     await w.t.run(async (ctx) => {
@@ -211,7 +263,7 @@ describe('a tip opened from a share link', () => {
       {
         articleId: w.s.articleId,
         passageId: 'p-shared-line',
-        tipCount: 2,
+        readers: 2,
       },
     ])
     // Nobody else reads it, and it carries no amount, time or name.
@@ -219,7 +271,7 @@ describe('a tip opened from a share link', () => {
       await as(w.t, w.s.readerId).query(api.counts.mySharedLines, {})
     ).toEqual([])
     expect(await w.t.query(api.counts.mySharedLines, {})).toEqual([])
-    expect(JSON.stringify(lines)).not.toMatch(/cents|At"|reader|tipper/i)
+    expect(JSON.stringify(lines)).not.toMatch(/cents|At"|tipper|friend/i)
   })
 })
 
