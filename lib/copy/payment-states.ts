@@ -18,13 +18,8 @@ import type {
   WalletGateKind,
 } from '@/lib/payments/ui-state'
 
-/**
- * The kit is testnet-only while the network guard refuses mainnet, so the
- * copy names Stellar testnet directly. A mainnet launch is a reviewed copy
- * change, not a flag.
- */
-export const TESTNET_LABEL = 'Stellar testnet'
-export const TESTNET_LABEL_DETAIL = 'Practice funds only'
+// The testnet label's strings live in a module with no imports (#691).
+export { TESTNET_LABEL, TESTNET_LABEL_DETAIL } from './testnet-label'
 
 /**
  * The cents quote beside a testnet amount: what the same XLM would be worth

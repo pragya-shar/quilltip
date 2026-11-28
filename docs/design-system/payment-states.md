@@ -38,7 +38,11 @@ shared components in `components/payments/` that render them.
    reads "About".
 5. **Every amount and every transaction link carries the testnet label.**
    The fixture suite fails when a state with either has no "Stellar testnet"
-   label.
+   label. Every button on the article page that offers a tip carries it too:
+   the label follows the button in the same group, renders with it, and is
+   the button's accessible description (#691). While the tip area loads, its
+   placeholder draws the button and the label with their classes and their
+   words hidden, so the area keeps its height when they arrive.
 6. **A payment in progress always renders.** Standing conditions (tips
    unavailable, paused, the wallet gate, other notices) only block starting a
    new payment or a retry. With a payment in progress they render above the
@@ -63,7 +67,7 @@ shared components in `components/payments/` that render them.
 | `SessionKeyRow`       | One quick-tip key on the tab page: device, expiry, spend used, revoke, renew | `label`, `expiresAround`, `expired`, `revoked`, `used`, `limit`, `onRevoke`, `onRenew`                                                                                                                                              |
 | `XlmAmount`           | An inline XLM amount with tabular figures, kept on one line                  | `amount`, `estimate`                                                                                                                                                                                                                |
 | `ShortAddress`        | "GBZX…MADI", the full address in the tooltip                                 | `address`                                                                                                                                                                                                                           |
-| `TestnetLabel`        | "Stellar testnet", optionally with "Practice funds only"                     | `detail`                                                                                                                                                                                                                            |
+| `TestnetLabel`        | "Stellar testnet", optionally with "Practice funds only"                     | `detail`, `id`                                                                                                                                                                                                                      |
 | `ExplorerLink`        | "View the transaction" on stellar.expert (testnet), new tab                  | `hash`                                                                                                                                                                                                                              |
 
 `PaymentPanel`, `TransactionSteps`, `PaymentSpinner`, `NoticeActionButton`
