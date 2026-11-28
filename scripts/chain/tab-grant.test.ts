@@ -434,6 +434,37 @@ describe('acceptance with a granted key', () => {
     ])
   })
 
+  it('a granted tip and an own tip each meet the dollar limits and their own pot', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    const own = BigInt(30) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    // A cap above the gift, so the pot is what binds the granted key.
+    await ingest(t, grantKeyRaised(0, GIFT * BigInt(2)))
+    // The per-tip limit ($5) for both keys.
+    for (const keyId of [0, 1]) {
+      expect(await errorCode(tip(t, s, { cents: 501, keyId }))).toBe(
+        'TAB_ABOVE_TIP_MAX'
+      )
+    }
+    // The gift pot binds the granted key within the limits.
+    await tip(t, s, { cents: 500, keyId: 0 })
+    expect(await errorCode(tip(t, s, { cents: 1, keyId: 0 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+    // The day's limit ($20) counts both keys' tips: $5 practice and $15 own.
+    for (let i = 0; i < 3; i++) await tip(t, s, { cents: 500, keyId: 1 })
+    expect(await errorCode(tip(t, s, { cents: 1, keyId: 1 }))).toBe(
+      'TAB_DAILY_LIMIT'
+    )
+    // Own money left ($15) was never the limit.
+    const a = await account(t)
+    expect(BigInt(a.confirmedBalance) - BigInt(a.outstanding)).toBe(
+      GIFT + own - BigInt(20) * XLM
+    )
+  })
+
   it('keeps a prepared tip valid until submit', async () => {
     const t = convexTest(schema, modules)
     const s = await granted(t)
