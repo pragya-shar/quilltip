@@ -46,16 +46,27 @@ export function assertPublishableImages(article: {
   content: unknown
   coverImage?: string
 }): void {
+  const refused = refusedImageSource(article)
+  if (refused !== null) throw new ConvexError(imageSourceRefusal(refused.src))
+}
+
+/**
+ * The first image source `assertPublishableImages` refuses, or null: for a
+ * caller that refuses in its own shape (`write.publish`).
+ */
+export function refusedImageSource(article: {
+  content: unknown
+  coverImage?: string
+}): { src: unknown } | null {
   const convexUrl = process.env.CONVEX_CLOUD_URL
   const sources = [
     ...(article.coverImage ? [article.coverImage] : []),
     ...articleImageSources(article.content),
   ]
   for (const src of sources) {
-    if (!isAllowedImageSource(src, convexUrl)) {
-      throw new ConvexError(imageSourceRefusal(src))
-    }
+    if (!isAllowedImageSource(src, convexUrl)) return { src }
   }
+  return null
 }
 
 /**
