@@ -185,8 +185,38 @@
     mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.45), transparent 80%);
     user-select: none;
   }
-  .qt-today__text[data-continues] + .qt-today__onward {
+  .qt-today__text[data-continues] ~ .qt-today__onward {
     margin-block-start: var(--qt-space-2);
+  }
+
+  /* A phone too short for the whole opening shows a shorter one, so Read
+   * more is on the first screen: the script in TodayOpening sets
+   * data-today-fit (1 to 3) before the first paint. Each level hides the
+   * words past its cut (data-l) and shows its own faded line, Read more and
+   * time left (data-fit lists the levels a part serves). With no script,
+   * level 0: the whole opening. The space Read more keeps clear of the bar
+   * is the opening's scroll margin, which the script reads. */
+  .qt-today__opening {
+    scroll-margin-bottom: calc(
+      var(--qt-nav-h) + var(--qt-space-3) + var(--qt-safe-bottom) +
+        var(--qt-space-2)
+    );
+  }
+  @media (min-width: 64rem) {
+    .qt-today__opening {
+      scroll-margin-bottom: 0;
+    }
+  }
+  :root:not([data-today-fit])
+    .qt-today__opening
+    [data-fit]:not([data-fit~='0']),
+  :root[data-today-fit='1'] .qt-today__opening [data-fit]:not([data-fit~='1']),
+  :root[data-today-fit='2'] .qt-today__opening [data-fit]:not([data-fit~='2']),
+  :root[data-today-fit='3'] .qt-today__opening [data-fit]:not([data-fit~='3']),
+  :root[data-today-fit='1'] .qt-today__prose [data-l='1'],
+  :root[data-today-fit='2'] .qt-today__prose :is([data-l='1'], [data-l='2']),
+  :root[data-today-fit='3'] .qt-today__prose [data-l] {
+    display: none;
   }
   .qt-today__onward {
     display: flex;

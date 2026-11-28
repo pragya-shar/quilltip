@@ -17,6 +17,7 @@ import {
   minutesLeft,
   openingOf,
   readAnchor,
+  shorterOpeningsOf,
   windowOf,
 } from './lib/todayOpening'
 
@@ -49,6 +50,17 @@ const openingValidator = v.object({
   /** The first words not shown, drawn faded under the opening; empty when
    * the article does not continue. */
   peek: v.string(),
+  /** The shorter openings, one per SHORTER_WORDS budget, for a phone too
+   * short for this one: the body's first `words` words, with their own
+   * Read more, minutes left and faded line. */
+  shorter: v.array(
+    v.object({
+      words: v.number(),
+      readMoreHref: v.string(),
+      minutesLeft: v.number(),
+      peek: v.string(),
+    })
+  ),
 })
 
 export const openingResultValidator = v.object({
@@ -239,6 +251,14 @@ export const opening = query({
             ? minutesLeft(text.totalWords - text.shownWords)
             : 0,
           peek: text.peek,
+          shorter: shorterOpeningsOf(article.content, text).map((cut) => ({
+            words: cut.words,
+            readMoreHref: top
+              ? href
+              : `${href}#${readAnchor(cut.nextParagraph)}`,
+            minutesLeft: minutesLeft(text.totalWords - cut.words),
+            peek: cut.peek,
+          })),
         }
       } else {
         more.push({

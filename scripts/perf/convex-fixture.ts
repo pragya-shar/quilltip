@@ -7,6 +7,7 @@ import {
   minutesLeft,
   openingOf,
   readAnchor,
+  shorterOpeningsOf,
   windowOf,
 } from '../../convex/lib/todayOpening'
 
@@ -163,6 +164,12 @@ function todayOpening(at: number, exclude: unknown) {
         : `/${FIXTURE_WRITER}/${first.slug}`,
       minutesLeft: minutesLeft(opening.totalWords - opening.shownWords),
       peek: opening.peek,
+      shorter: shorterOpeningsOf(first.content, opening).map((cut) => ({
+        words: cut.words,
+        readMoreHref: `/${FIXTURE_WRITER}/${first.slug}#${readAnchor(cut.nextParagraph)}`,
+        minutesLeft: minutesLeft(opening.totalWords - cut.words),
+        peek: cut.peek,
+      })),
     },
     more: ordered.slice(1, 13).map((article) => ({
       ...card(article),

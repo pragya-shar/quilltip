@@ -10,12 +10,14 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
  * - `auth`: signed-out (default), signed-in, loading (never answers).
  * - `draft`: none (default) or some: the signed-in person's latest draft.
  * - `delay`: ms before auth and drafts answer, like a slow backend (300).
+ * - `title`: long, a title of three lines at 390 and 360 (four at 320).
  */
 export type FixtureState = {
   data: 'ready' | 'empty' | 'unreachable' | 'long' | 'worst'
   auth: 'signed-out' | 'signed-in' | 'loading'
   draft: DraftSummary | null
   delay: number
+  title: 'long' | null
 }
 
 export const FIXTURE_NOW = Date.UTC(2026, 10, 28, 7)
@@ -42,6 +44,7 @@ export function stateFrom(search: string): FixtureState {
           }
         : null,
     delay: Number(params.get('delay') ?? 300) || 0,
+    title: params.get('title') === 'long' ? 'long' : null,
   }
 }
 
@@ -133,10 +136,22 @@ function worstResult(base: TodayResult): TodayResult {
   }
 }
 
+/** Three lines at 390 and 360 in the display face, four at 320. */
+export const LONG_TITLE =
+  'The lamp on Orchard Street and the evening it went dark'
+
 export function todayData(state: FixtureState): TodayData {
   if (state.data === 'unreachable') return { status: 'unreachable' }
   const result = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
     .value as TodayResult
+  if (state.title === 'long' && result.opening)
+    return {
+      status: 'ready',
+      result: {
+        ...result,
+        opening: { ...result.opening, title: LONG_TITLE },
+      },
+    }
   if (state.data === 'empty')
     return { status: 'ready', result: { ...result, opening: null, more: [] } }
   if (state.data === 'long')

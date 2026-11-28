@@ -268,6 +268,68 @@ export function openingOf(content: unknown): {
   }
 }
 
+/**
+ * Word budgets of the shorter openings, in order. A phone too short for
+ * the whole opening shows the longest of them whose Read more clears the
+ * bar (the page measures before its first paint); the last shows only the
+ * title and the byline. Each is the body's first words, cut after a whole
+ * sentence, so each is a part of the whole opening.
+ */
+export const SHORTER_WORDS = [60, 35, 0] as const
+
+export type ShorterOpening = {
+  /** The body's first `words` words are shown. */
+  words: number
+  /** The `bodyParagraphs` index where reading continues. */
+  nextParagraph: number
+  /** The first words not shown (PEEK_WORDS at most). */
+  peek: string
+}
+
+/**
+ * The shorter openings of an article whose opening is `whole`, one per
+ * SHORTER_WORDS budget: whole paragraphs up to the budget and, when that
+ * shows less than half of it, the next paragraph cut after a sentence. A
+ * budget no sentence fits takes the next shorter one's cut, and none
+ * shows more than `whole`, so a page can always shorten to any of them.
+ */
+export function shorterOpeningsOf(
+  content: unknown,
+  whole: { shownWords: number }
+): ShorterOpening[] {
+  const nodes = bodyParagraphNodes(content)
+  const all = nodes.map((node) => clean(textOf(node)))
+  const counts = all.map(wordCount)
+  const cuts = SHORTER_WORDS.map((budget) => {
+    let words = 0
+    let index = 0
+    while (index < all.length && words + counts[index]! <= budget)
+      words += counts[index++]!
+    if (words < budget / 2 && index < all.length) {
+      const cut = cutParagraph(nodes[index]!, all[index]!, budget - words)
+      // Only a cut after a whole sentence: a cut at a word shows an
+      // ellipsis the whole opening does not have.
+      if (!cut.text.endsWith('…') && cut.words < counts[index]!)
+        words += cut.words
+    }
+    return words
+  })
+  // Never more than the whole opening, nor than the budget before.
+  for (let i = 0; i < cuts.length; i++)
+    cuts[i] = Math.min(cuts[i]!, i ? cuts[i - 1]! : whole.shownWords)
+  return cuts.map((words) => {
+    let paragraph = 0
+    let before = 0
+    while (paragraph < all.length && before + counts[paragraph]! <= words)
+      before += counts[paragraph++]!
+    return {
+      words,
+      nextParagraph: Math.min(paragraph, Math.max(all.length - 1, 0)),
+      peek: peekAfter(all, paragraph, words - before),
+    }
+  })
+}
+
 /** Words in the faded line under the opening: about one line at 390 px. */
 export const PEEK_WORDS = 12
 

@@ -20,6 +20,8 @@ import {
   minutesLeft,
   openingOf,
   readAnchor,
+  SHORTER_WORDS,
+  shorterOpeningsOf,
   windowOf,
 } from '../../convex/lib/todayOpening'
 
@@ -213,6 +215,8 @@ describe('today.opening', () => {
       minutesLeft: expect.any(Number),
       // The first words of the fourth paragraph, faded under the opening.
       peek: expect.stringMatching(/^a0 Part 4: /),
+      // The shorter openings a short phone shows instead.
+      shorter: expect.any(Array),
     })
     // Whole paragraphs up to 90 words: three of 30 words (90).
     expect(result.opening!.paragraphs).toHaveLength(3)
@@ -864,5 +868,90 @@ describe('a short first paragraph', () => {
     // Read more continues in the paragraph that was cut.
     expect(opening.nextParagraph).toBe(1)
     expect(opening.continues).toBe(true)
+  })
+})
+
+describe('the shorter openings', () => {
+  const firstWords = (
+    doc: { content: { content: { text: string }[] }[] },
+    n: number
+  ) =>
+    doc.content
+      .map((p) => p.content[0]!.text)
+      .join(' ')
+      .split(' ')
+      .slice(0, n)
+      .join(' ')
+
+  test('one per budget, each a whole-sentence part of the opening, the last only the title', () => {
+    const doc = body(12, 3)
+    const whole = openingOf(doc)!
+    const cuts = shorterOpeningsOf(doc, whole)
+    expect(cuts).toHaveLength(SHORTER_WORDS.length)
+    // Paragraphs of 29 words: two fit 60, one fits 35, none fit 0.
+    expect(cuts.map((cut) => cut.words)).toEqual([58, 29, 0])
+    expect(cuts.map((cut) => cut.nextParagraph)).toEqual([2, 1, 0])
+    for (const cut of cuts) {
+      expect(cut.words).toBeLessThanOrEqual(whole.shownWords)
+      if (cut.words) expect(firstWords(doc, cut.words)).toMatch(/[.!?…]$/)
+    }
+    // The faded line is the first words not shown.
+    expect(cuts[2]!.peek).toBe(firstWords(doc, PEEK_WORDS))
+    expect(cuts[1]!.peek).toMatch(/^Part 2: /)
+  })
+
+  test('a long first paragraph is cut after a sentence, and reading goes on in it', () => {
+    const doc = body(2, 30)
+    const cuts = shorterOpeningsOf(doc, openingOf(doc)!)
+    // "Part 1: " and sentences of nine words: 11, 20, 29, ... words.
+    expect(cuts.map((cut) => cut.words)).toEqual([56, 29, 0])
+    expect(cuts.map((cut) => cut.nextParagraph)).toEqual([0, 0, 0])
+    const words = doc.content[0]!.content[0]!.text.split(' ')
+    expect(cuts[0]!.peek).toBe(words.slice(56, 56 + PEEK_WORDS).join(' '))
+  })
+
+  test('never longer than the opening, nor than the budget before', () => {
+    // A short article shown whole (32 words): no level shows more.
+    const doc = body(2, 1)
+    const whole = openingOf(doc)!
+    expect(whole.continues).toBe(false)
+    const cuts = shorterOpeningsOf(doc, whole).map((cut) => cut.words)
+    expect(cuts[0]).toBeLessThanOrEqual(whole.shownWords)
+    for (let i = 1; i < cuts.length; i++)
+      expect(cuts[i]).toBeLessThanOrEqual(cuts[i - 1]!)
+  })
+
+  test('a budget no sentence fits takes the next shorter cut', () => {
+    // One sentence of 120 words, then another paragraph: no whole sentence
+    // fits 60 or 35, so both show nothing, like the last.
+    const run = Array.from({ length: 120 }, (_, i) => `Word${i}`).join(' ')
+    const doc = {
+      type: 'doc',
+      content: [paragraph(`${run}.`), paragraph(SENTENCE)],
+    }
+    const cuts = shorterOpeningsOf(doc, openingOf(doc)!)
+    expect(cuts.map((cut) => cut.words)).toEqual([0, 0, 0])
+  })
+
+  test('the query sends them with their own Read more and minutes left', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const authorId = await writer(ctx, 'fit')
+      return article(ctx, authorId, 'fit', 'fit', NOW - 24 * HOUR, {
+        content: body(12, 3),
+      })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.shorter).toEqual([
+      expect.objectContaining({ words: 58, readMoreHref: '/fit/fit#s-2-0' }),
+      expect.objectContaining({ words: 29, readMoreHref: '/fit/fit#s-1-0' }),
+      expect.objectContaining({ words: 0, readMoreHref: '/fit/fit#s-0-0' }),
+    ])
+    // 12 paragraphs of 29 words: 348 in all.
+    expect(result.opening!.shorter.map((cut) => cut.minutesLeft)).toEqual([
+      minutesLeft(348 - 58),
+      minutesLeft(348 - 29),
+      minutesLeft(348),
+    ])
   })
 })
