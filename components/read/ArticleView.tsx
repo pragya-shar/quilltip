@@ -8,6 +8,7 @@ import { PushedScreen } from '@/shell/PushedScreen'
 import { CoverImage } from './CoverImage'
 import { ReaderIsland } from './ReaderIsland'
 import { tipFirstPaint } from './tipFirstPaint'
+import type { PublicTerms } from '@/lib/payments/views'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
@@ -22,6 +23,9 @@ type ArticleViewProps = {
   /** The body as server HTML (`renderReadingHtml`). */
   bodyHtml: string
   readNext: ReadNextItem[]
+  /** The money layer's public tip terms, for the tip bar's first paint;
+   * undefined when not read in time. */
+  tipTerms?: PublicTerms
 }
 
 /**
@@ -32,7 +36,12 @@ type ArticleViewProps = {
  * page; none of them hides or delays it, so the article reads with no
  * script.
  */
-export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
+export function ArticleView({
+  article,
+  bodyHtml,
+  readNext,
+  tipTerms,
+}: ArticleViewProps) {
   return (
     <PushedScreen>
       <ReadingProgress />
@@ -135,7 +144,10 @@ export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
         ) : null}
         {/* The tip bar's first paint, from the server: no payments code
             loads with the page. */}
-        <ReaderIsland article={article} tip={tipFirstPaint(article.id)} />
+        <ReaderIsland
+          article={article}
+          tip={tipFirstPaint(article.id, tipTerms)}
+        />
       </div>
     </PushedScreen>
   )

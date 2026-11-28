@@ -7,6 +7,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const tipState = vi.hoisted(() => ({
   articleTippable: vi.fn<() => Promise<boolean | null>>(async () => null),
+  // The public tip terms: a $1 default (per-tip cap $10, minimum 10¢).
+  publicTipTerms: vi.fn(async () => ({
+    perTipCents: 1000,
+    minTipCents: 10,
+    quickTipMaxCents: 500,
+    defaultTipCents: 100,
+    priceUsd: 0.1,
+  })),
 }))
 vi.mock('@/components/read/tipState', () => tipState)
 

@@ -29,7 +29,41 @@ declare global {
   }
 }
 
-if (new URLSearchParams(location.search).get('signin') === 'sheet')
+const query = new URLSearchParams(location.search)
+
+// The shell's pre-paint marker, as its script sets it for a browser that
+// holds a session token: every scenario but a signed-out visitor.
+if (query.get('pay') !== 'signed-out')
+  document.documentElement.setAttribute('data-session', 'held')
+
+/**
+ * The money layer's public tip terms as the server read them, for the tip
+ * bar's first paint: a $1 default (the signed-out offer's at `offer=low`,
+ * 10¢), or `?terms=low` (10¢), `none` (no price), `late` (not read in time).
+ */
+const TERMS = {
+  perTipCents: 1000,
+  minTipCents: 10,
+  quickTipMaxCents: 500,
+  defaultTipCents: 100,
+  priceUsd: 0.1,
+}
+const LOW_TERMS = { ...TERMS, perTipCents: 64 }
+const termsSetting =
+  query.get('terms') ??
+  (query.get('pay') === 'signed-out' && query.get('offer') !== 'high'
+    ? 'low'
+    : 'dollar')
+const tipTerms =
+  termsSetting === 'late'
+    ? undefined
+    : termsSetting === 'none'
+      ? null
+      : termsSetting === 'low'
+        ? LOW_TERMS
+        : TERMS
+
+if (query.get('signin') === 'sheet')
   registerSheet(SIGN_IN_SHEET, DemoSignInSheet)
 
 const readNext = [
@@ -59,13 +93,11 @@ createRoot(document.getElementById('root')!).render(
               ...toReadArticle(ARTICLE, Date.UTC(2026, 10, 28)),
               // As the server render reads it: `?tippable=no` is an article
               // not registered for tips.
-              tippable:
-                new URLSearchParams(location.search).get('tippable') === 'no'
-                  ? false
-                  : true,
+              tippable: query.get('tippable') === 'no' ? false : true,
             }}
             bodyHtml={window.__READ_BODY__}
             readNext={readNext}
+            tipTerms={tipTerms}
           />
         </AppShell>
       </TippedLinesSourceContext.Provider>

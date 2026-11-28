@@ -255,9 +255,26 @@ export const fakeRuntime: PaymentsRuntime = {
   },
 }
 
+/**
+ * When the session answers: at once, or after `?auth=delay-<ms>` (the
+ * reading is `loading` until then, as before Convex auth answers).
+ */
+const authDelay = Number(
+  /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
+)
+let authAnswered = authDelay === 0
+if (!authAnswered)
+  setTimeout(() => {
+    authAnswered = true
+    emit()
+  }, authDelay)
+
 /** The shell's balance item reads this. */
 export function useFakeBalanceReading(): BalanceReading {
   const s = useSyncExternalStore(subscribe, () => state)
+  useSyncExternalStore(subscribe, () => authAnswered)
+  if (!authAnswered)
+    return { auth: 'loading', available: null, status: 'loading' }
   if (scenario === 'signed-out')
     return { auth: 'signed-out', available: null, status: 'unavailable' }
   if (scenario === 'unavailable' || scenario === 'no-price')

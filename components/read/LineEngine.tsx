@@ -396,10 +396,14 @@ export function LineEngine({
   // nothing is sent. A keep is kept, since keeping is not money.
   const resumedTip = useResumedIntent('tip')
   const resumedKeep = useResumedIntent('keep')
+  // While a tip is taken or sending the line it captured stays: a resumed
+  // intent waits until the bar lets lines change.
+  const lockedNow = useRef(locked)
+  lockedNow.current = locked
   const chooseLine = useCallback(
     (line: IntentPassage): ChosenPassage | null => {
       const root = body()
-      if (!root) return null
+      if (!root || lockedNow.current) return null
       if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
         return null
       const chosen: ChosenPassage = {
@@ -416,18 +420,25 @@ export function LineEngine({
     },
     [choose]
   )
+  // Each resumed intent once, once lines may change.
+  const tipResumed = useRef<unknown>(null)
   useEffect(() => {
     if (!resumedTip || resumedTip.articleId !== article.id) return
+    if (locked || tipResumed.current === resumedTip) return
+    tipResumed.current = resumedTip
     if (resumedTip.passage) chooseLine(resumedTip.passage)
     onResumeCeiling(resumedTip.amount.cents)
-  }, [resumedTip, article.id, chooseLine, onResumeCeiling])
+  }, [resumedTip, article.id, chooseLine, onResumeCeiling, locked])
+  const keepResumed = useRef<unknown>(null)
   useEffect(() => {
     if (!resumedKeep || resumedKeep.articleId !== article.id) return
+    if (locked || keepResumed.current === resumedKeep) return
+    keepResumed.current = resumedKeep
     const chosen = chooseLine(resumedKeep.passage)
     if (chosen) onKeep(lineOf(chosen))
-    // Once per resumed intent.
+    // Once per resumed intent, once lines may change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumedKeep, article.id, chooseLine])
+  }, [resumedKeep, article.id, chooseLine, locked])
 
   return (
     <>

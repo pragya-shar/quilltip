@@ -355,6 +355,12 @@
   .qt-read__when {
     display: contents;
   }
+  /* The shell's marker hides one of the two (as in shell.css); repeated
+   * here so it wins over the rule above. */
+  :root:not([data-session='held']) .qt-read__switch > [data-when='held'],
+  :root[data-session='held'] .qt-read__switch > [data-when='signed-out'] {
+    display: none;
+  }
   /* A press taken before the money layer was ready: held pressed until it
    * is sent or dropped. */
   .qt-read__control[data-taken] .qt-tip__button {
@@ -365,6 +371,15 @@
    * never taller than the control it stands in for. */
   .qt-read__control .qt-read__dock-line {
     padding-block: 0;
+  }
+  /* At most two lines in the control's box, whatever the text size; the
+   * whole sentence stays in the page for assistive technology. */
+  .qt-read__control .qt-read__dock-line:not(.qt-read__dock-retry) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
   }
   .qt-read__dock-retry {
     display: flex;
