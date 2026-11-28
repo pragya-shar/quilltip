@@ -26,7 +26,12 @@ import {
   type Prepared,
 } from './ceremony'
 
-/** The parts of a Convex client this needs (`ConvexReactClient` has them). */
+/**
+ * The parts of a Convex client this needs. Pass a `ConvexHttpClient`, not
+ * the page's `ConvexReactClient`: the challenge is fetched before any tap,
+ * and the React client counts a request in flight as unsaved, so leaving
+ * the page would ask "Leave page?".
+ */
 export type PasskeyConvex = {
   mutation(
     fn: typeof api.passkeys.beginRegistration | typeof api.passkeys.beginSignIn,
