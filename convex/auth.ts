@@ -2,11 +2,16 @@ import { Password } from '@convex-dev/auth/providers/Password'
 import { convexAuth } from '@convex-dev/auth/server'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
-import { internalMutation, type MutationCtx } from './_generated/server'
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+  type QueryCtx,
+} from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { classifyNewAccount } from './lib/internalAccounts'
-import { normalizeEmail } from './lib/email'
+import { accountEmail, normalizeEmail } from './lib/email'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   PASSWORD_MIN_LENGTH,
@@ -104,12 +109,12 @@ export const beginSignUp = internalMutation({
       )
       return perEmail.ok ? ('in-use' as const) : ('limited' as const)
     }
-    // Exactly the stored id, never a normalized form: stored ids keep the
-    // case and spaces they were given, and the lookup must find each account
-    // by its own id. Pinned by the test "an account stored in mixed case is
-    // found by its own id" (scripts/beta/signup-existing-email.test.ts).
-    // Normalize the lookup only together with the profile email and every
-    // stored id.
+    // Exactly the stored id. Sign-up passes the email already in its account
+    // form (`accountEmail`), which is how every stored id is written, so the
+    // lookup, the hold, the count and the stored id agree; ids stored before
+    // that are brought to it by `applyEmailNormalization`. Pinned by "every
+    // spelling of an address is one account" (scripts/beta/
+    // signup-existing-email.test.ts).
     const account = await ctx.db
       .query('authAccounts')
       .withIndex('providerAndAccountId', (q) =>
@@ -212,9 +217,16 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
         // Reset requests answer the same way for every email, so the response
         // never reveals whether an account exists.
         authorize: async (
-          params: Parameters<typeof baseAuthorize>[0],
+          given: Parameters<typeof baseAuthorize>[0],
           ctx: Parameters<typeof baseAuthorize>[1]
         ) => {
+          // Every flow names the account by `accountEmail`: sign-up stores it
+          // so (through `profile`, which the library calls with these
+          // params), and sign-in, reset and reset-verification look it up so.
+          const params =
+            typeof given.email === 'string'
+              ? { ...given, email: accountEmail(given.email) }
+              : given
           if (params.flow === 'reset-verification') {
             try {
               return await baseAuthorize(params, ctx)
@@ -317,3 +329,93 @@ export async function afterAccountCreatedOrUpdated(
   // Internal (staff) accounts by email domain, for usage metrics.
   await classifyNewAccount(ctx, args.userId, args.email)
 }
+
+/** A password account whose stored email id is not in account form. */
+type EmailRewrite = {
+  accountId: Id<'authAccounts'>
+  userId: Id<'users'>
+  from: string
+  to: string
+}
+
+/** What `applyEmailNormalization` would do, read from the whole table. */
+async function emailNormalizationPlan(ctx: QueryCtx) {
+  const accounts = await ctx.db
+    .query('authAccounts')
+    .withIndex('providerAndAccountId', (q) => q.eq('provider', 'password'))
+    .collect()
+  const byForm = new Map<string, typeof accounts>()
+  for (const account of accounts) {
+    const form = accountEmail(account.providerAccountId)
+    byForm.set(form, [...(byForm.get(form) ?? []), account])
+  }
+  const rewrite: EmailRewrite[] = []
+  const decide: {
+    to: string
+    accounts: { accountId: string; from: string }[]
+  }[] = []
+  for (const [to, group] of byForm) {
+    if (group.length > 1) {
+      // Two accounts for one address: each may hold money, articles and a
+      // handle, so a person decides. Nothing in the group is rewritten.
+      decide.push({
+        to,
+        accounts: group.map((a) => ({
+          accountId: a._id,
+          from: a.providerAccountId,
+        })),
+      })
+      continue
+    }
+    const account = group[0]!
+    if (account.providerAccountId !== to)
+      rewrite.push({
+        accountId: account._id,
+        userId: account.userId,
+        from: account.providerAccountId,
+        to,
+      })
+  }
+  return { accounts: accounts.length, rewrite, decide }
+}
+
+/**
+ * The email normalization, as a dry run: which password accounts would be
+ * rewritten to their account form, and which addresses have more than one
+ * account and are left for a person to decide. Writes nothing.
+ */
+export const planEmailNormalization = internalQuery({
+  args: {},
+  handler: async (ctx) => emailNormalizationPlan(ctx),
+})
+
+/**
+ * Rewrites one account, in one transaction: its stored email id and its
+ * user's email to the account form, and drops its open reset codes. Only an
+ * account the plan names as a rewrite, judged again here; anything else is
+ * left as it is. Sessions are keyed by user and session, not by email, so
+ * a signed-in person stays signed in.
+ */
+export const applyEmailNormalization = internalMutation({
+  args: { accountId: v.id('authAccounts') },
+  returns: v.union(v.literal('rewritten'), v.literal('left')),
+  handler: async (ctx, { accountId }) => {
+    const plan = await emailNormalizationPlan(ctx)
+    const step = plan.rewrite.find((r) => r.accountId === accountId)
+    if (!step) return 'left'
+    await ctx.db.patch(step.accountId, { providerAccountId: step.to })
+    const user = await ctx.db.get(step.userId)
+    if (
+      user &&
+      typeof user.email === 'string' &&
+      accountEmail(user.email) === step.to
+    )
+      await ctx.db.patch(step.userId, { email: step.to })
+    const codes = await ctx.db
+      .query('authVerificationCodes')
+      .withIndex('accountId', (q) => q.eq('accountId', step.accountId))
+      .collect()
+    for (const code of codes) await ctx.db.delete(code._id)
+    return 'rewritten'
+  },
+})
