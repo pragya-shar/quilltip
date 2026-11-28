@@ -2,6 +2,8 @@
  * Add money, quick tips and turning them off: the states inside one sheet.
  * Tokens only; state in data-* attributes.
  */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-add {
     display: flex;
