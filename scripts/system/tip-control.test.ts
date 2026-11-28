@@ -101,7 +101,7 @@ describe('tip button words', () => {
 
   it('explains a refusal and being offline, and nothing else', () => {
     expect(tipNote({ phase: 'failed', amount: three })).toBe(
-      'That tip did not go through. You were not charged.'
+      'That tip did not go through. Your $3 is back in your balance. You were not charged.'
     )
     expect(tipNote({ phase: 'offline', amount: three })).toBeNull()
     expect(tipNote({ phase: 'sent', amount: three })).toBeNull()

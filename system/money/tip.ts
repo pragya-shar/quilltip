@@ -137,7 +137,7 @@ export function tipButtonLabel(
 /** The line that explains a refusal (it takes focus), if any. */
 export function tipNote(state: TipControlPhase): string | null {
   return state.phase === 'failed'
-    ? 'That tip did not go through. You were not charged.'
+    ? `That tip did not go through. Your ${labelAmount(state.amount)} is back in your balance. You were not charged.`
     : null
 }
 

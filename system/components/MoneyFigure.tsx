@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import { cx } from '../cx'
+import { MoneyDigits } from './MoneyDigits'
 import {
+  UNDER_CENT,
   figureState,
   type FigureStatus,
   type MoneyValue,
@@ -58,7 +60,9 @@ export function MoneyFigure({
   const figure =
     state.kind === 'value' ? (
       <span className="qt-money__figure">
-        <span aria-hidden="true" className="qt-money__digits">
+        <MoneyDigits
+          shown={`${state.parts.approx ? '≈' : ''}${drawnSign}${state.parts.symbol}${state.parts.whole}${state.parts.fraction}`}
+        >
           {state.parts.approx ? (
             <span className="qt-money__approx">≈</span>
           ) : null}
@@ -70,11 +74,18 @@ export function MoneyFigure({
           {state.parts.fraction ? (
             <span className="qt-money__fraction">{state.parts.fraction}</span>
           ) : null}
-        </span>
+        </MoneyDigits>
         <span className="qt-visually-hidden">
           {spokenSign}
           {state.parts.spoken}
         </span>
+      </span>
+    ) : state.kind === 'under-cent' ? (
+      <span className="qt-money__figure">
+        <span aria-hidden="true" className="qt-money__digits">
+          {UNDER_CENT.drawn}
+        </span>
+        <span className="qt-visually-hidden">{UNDER_CENT.spoken}</span>
       </span>
     ) : state.kind === 'loading' ? (
       <span className="qt-money__figure" data-skeleton="">

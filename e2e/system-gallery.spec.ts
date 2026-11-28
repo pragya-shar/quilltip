@@ -50,7 +50,9 @@ for (const scheme of ['light', 'dark'] as const)
       .locator('[data-around-dollar] .qt-money')
       .evaluateAll((all) =>
         all.map((el) => {
-          const whole = el.querySelector('.qt-money__whole')!
+          const whole =
+            el.querySelector('.qt-money__whole') ??
+            el.querySelector('.qt-money__digits')!
           const fraction = el.querySelector('.qt-money__fraction')
           const style = (node: Element) => getComputedStyle(node)
           return {
@@ -84,6 +86,8 @@ for (const scheme of ['light', 'dark'] as const)
       expect(f.fraction!, `${over}: the cents smaller`).toBeLessThan(f.whole)
       expect(f.sameInk, `${over}: the cents quieter`).toBe(false)
     }
+    // Above zero but under a cent: words, never "$0.00".
+    expect(by['under 1¢']!.spoken).toBe('under 1 cent')
     // Spoken in cents under a dollar.
     expect(by['$0.975']!.spoken).toBe('97.5 cents')
     expect(by['$0.10']!.spoken).toBe('10 cents')
@@ -278,7 +282,9 @@ test('a refused tip moves focus to the reason, and Try again is there', async ({
   await expect(group.getByRole('button', { name: 'Not now' })).toBeVisible()
   await expect
     .poll(async () => (await focused(page)).text)
-    .toBe('That tip did not go through. You were not charged.')
+    .toBe(
+      'That tip did not go through. Your $1 is back in your balance. You were not charged.'
+    )
   await expect(
     group.getByRole('button', { name: 'Try again: tip $1' })
   ).toHaveAttribute('aria-describedby', /.+/)
