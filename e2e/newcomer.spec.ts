@@ -859,9 +859,17 @@ test.describe('@layout', () => {
     expect(await bar.evaluate((el) => getComputedStyle(el).transform)).toBe(
       'none'
     )
-    await expect(
-      page.locator('[data-line="4"] .qt-mark__check path')
-    ).toBeVisible()
+    // The check is drawn from the icon sprite.
+    const check = page.locator('[data-line="4"] .qt-mark__check svg')
+    await expect(check).toBeVisible()
+    await expect(check.locator('use')).toHaveAttribute(
+      'href',
+      /\/icons\.svg\?v=.+#qt-i-/
+    )
+    // And the sprite is served, so the check is drawn, not an empty box.
+    const sprite = await page.request.get('/icons.svg')
+    expect(sprite.ok()).toBe(true)
+    expect(await sprite.text()).toContain('<symbol id="qt-i-')
   })
 })
 

@@ -7,6 +7,7 @@
 // backend, no secrets.
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 
 const PORT = Number(process.env.NEWCOMER_FIXTURE_PORT ?? 4270)
 const here = import.meta.dirname
@@ -70,8 +71,15 @@ const stamp = Date.now().toString(36)
 const html = (title) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title>${css.map((n) => `<link rel="stylesheet" href="/${n}?v=${stamp}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}?v=${stamp}"></script></body></html>`
 
+// The icon sprite, as the app serves it (app/icons.svg/route.ts).
+const sprite = buildIconSprite()
+
 async function fetch(request) {
   const url = new URL(request.url)
+  if (url.pathname === '/icons.svg')
+    return new Response(sprite, {
+      headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+    })
   if (url.pathname.startsWith('/fonts/'))
     return new Response(
       await readFile(
