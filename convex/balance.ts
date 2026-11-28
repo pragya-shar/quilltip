@@ -11,7 +11,6 @@
 import { getAuthSessionId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import {
   maxCentsWithin,
@@ -28,7 +27,7 @@ import {
   minimumTipCents,
   settlementExpectation,
 } from './lib/moneyViews'
-import { verifiedStellarAddress } from './lib/walletVerification'
+import { articleTipPayee } from './lib/articleTips'
 
 /** The tip a single tap sends, in US cents. */
 export const DEFAULT_TIP_CENTS = 100
@@ -232,33 +231,9 @@ export const tipContext = query({
     if (!article) return no('not-tippable')
     if (me && article.authorId === me.userId) return no('own-article', true)
     const chain = me?.chain ?? readChainEnv()
-    if (!chain.tabContractId) return no('not-tippable')
-    const chainArticle = (
-      await ctx.db
-        .query('chainArticles')
-        .withIndex('by_article', (q) =>
-          q.eq('articleId', args.articleId as Id<'articles'>)
-        )
-        .take(20)
-    ).find((row) => row.chainEpoch === chain.chainEpoch)
-    if (!chainArticle || chainArticle.status !== 'REGISTERED')
-      return no('not-tippable')
-    if (
-      chainArticle.splits.length > 1 ||
-      chainArticle.splits.some(
-        (s) => s.recipient !== chainArticle.authorAddress
-      )
-    )
-      return no('splits')
-    const author = await ctx.db.get(article.authorId)
-    if (
-      !author ||
-      verifiedStellarAddress(author, chain.passphrase) !==
-        chainArticle.authorAddress
-    )
-      return no('not-tippable')
-    if (me?.address && me.address === chainArticle.authorAddress)
-      return no('own-article', true)
+    const tips = await articleTipPayee(ctx, article, chain)
+    if ('refusal' in tips) return no(tips.refusal)
+    if (me?.address && me.address === tips.payee) return no('own-article', true)
     return { tippable: true, reason: null, ownArticle: false }
   },
 })

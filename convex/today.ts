@@ -4,6 +4,8 @@ import { query, type QueryCtx } from './_generated/server'
 import type { Doc } from './_generated/dataModel'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleListingReady } from './lib/articleListingReady'
+import { articleTipPayee } from './lib/articleTips'
+import { readChainEnv } from './lib/chain/env'
 import {
   CANDIDATE_PAGE,
   CANDIDATE_PAGES,
@@ -204,6 +206,40 @@ export const opening = query({
       ...ranked.filter(({ article }) => skip.has(article._id)),
     ]
 
+    // The opening is an article a reader can tip: the first in this order
+    // whose tips are on and whose writer can receive (`articleTipPayee`).
+    // With none, the newest opens. Today draws no tip control either way:
+    // the article page reads the article's own state when it opens. Every
+    // other article keeps its place in More to read.
+    const chain = readChainEnv()
+    const writers = new Map<string, Doc<'users'> | null>()
+    const writerOf = async (id: Doc<'articles'>['authorId']) => {
+      if (!writers.has(id)) writers.set(id, await ctx.db.get(id))
+      return writers.get(id)!
+    }
+    let pick = -1
+    for (let i = 0; i < ordered.length && pick < 0; i++) {
+      const { article } = ordered[i]!
+      const writer = await writerOf(article.authorId)
+      if (!writer?.username.trim()) continue
+      if ('payee' in (await articleTipPayee(ctx, article, chain, writer)))
+        pick = i
+    }
+    if (pick < 0) {
+      // The newest, among the articles not skipped while there are any.
+      const fresh = ordered.filter(({ article }) => !skip.has(article._id))
+      const pool = fresh.length ? fresh : ordered
+      const newest = pool.reduce<Candidate | null>(
+        (best, c) =>
+          !best || c.article.publishedAt! > best.article.publishedAt!
+            ? c
+            : best,
+        null
+      )
+      pick = newest ? ordered.indexOf(newest) : -1
+    }
+    if (pick > 0) ordered.unshift(...ordered.splice(pick, 1))
+
     let opening: (typeof openingValidator)['type'] | null = null
     const more: (typeof moreValidator)['type'][] = []
     // With any published article, Today opens on one: when no article
@@ -214,7 +250,7 @@ export const opening = query({
       if (top && opening) break
       if (opening && (more.length === MORE_LIMIT || skip.has(article._id)))
         break
-      const writer = await ctx.db.get(article.authorId)
+      const writer = await writerOf(article.authorId)
       const username = writer?.username.trim()
       if (!writer || !username) continue
       const author = { name: writer.name?.trim() || username, username }
