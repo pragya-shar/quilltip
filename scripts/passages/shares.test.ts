@@ -776,7 +776,9 @@ describe('reconcileArticle and the article paths', () => {
       quote: null,
       passageId: null,
     })
-  })
+    // Every article path and its scheduled clean-up run here, about half a
+    // second on an idle machine: a loaded one can pass the 5 s default.
+  }, 30_000)
 
   test('hiding a reviewed article clears its quotes', async () => {
     const { t, ids, reader } = await setup()
