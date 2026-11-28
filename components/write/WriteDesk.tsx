@@ -82,6 +82,10 @@ export function WriteDesk({
             Readers tip the exact line that got them. You keep {WRITER_SHARE} of
             every tip. No setup: you sign in when you publish.
           </p>
+          {/* Fixed text, and always true where it shows: the client runs
+              only on Stellar testnet or a local network (lib/stellar/config.ts,
+              assertClientNetwork throws for any other), so a mainnet release
+              changes that check and this line together. */}
           <TestnetNote>
             Quilltip runs on Stellar testnet. Tips are practice money.
           </TestnetNote>

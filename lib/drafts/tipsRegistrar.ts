@@ -41,7 +41,9 @@ export type TipsRegistrar = (input: {
 /**
  * The network tips are on, in the writer's words, from the configured
  * network: "Stellar testnet" on the test network (and a local one, which
- * is a test network too), "Stellar mainnet" on the main one.
+ * is a test network too), "Stellar mainnet" on the main one. Unset reads as
+ * testnet: the client runs only on testnet or a local network
+ * (lib/stellar/config.ts, assertClientNetwork throws for any other).
  */
 export function stellarNetworkName(
   setting: string | undefined = process.env.NEXT_PUBLIC_STELLAR_NETWORK
