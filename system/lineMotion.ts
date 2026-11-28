@@ -170,3 +170,37 @@ export function lineBand(
     },
   }
 }
+
+/**
+ * The band (or the flood) for a passage mark, as `LineOverlay` asks for it:
+ * its length from the hold (`--qt-dur-hold`) unless `bandMs` says, the
+ * mark's bleed from `--qt-mark-bleed`, and the line count on the mark and
+ * its check, so their fill waits for the flood (`data-fresh`). Marks
+ * `marker` `data-motion-ready` once drawn. Here, not in `LineOverlay`, so
+ * it loads with the motion and not with every reading page.
+ */
+export function markBand(
+  marker: HTMLElement,
+  mark: HTMLElement,
+  column: HTMLElement,
+  options: { flood: boolean; bandMs?: number; startedAt: number }
+): LineBand {
+  const holdMs =
+    parseFloat(getComputedStyle(column).getPropertyValue('--qt-dur-hold')) ||
+    3000
+  const style = getComputedStyle(mark)
+  const bleedEm = parseFloat(style.getPropertyValue('--qt-mark-bleed'))
+  const band = lineBand([mark], column, {
+    ms: options.flood ? 0 : (options.bandMs ?? holdMs),
+    bleed: Number.isFinite(bleedEm) ? bleedEm * parseFloat(style.fontSize) : 0,
+    startedAt: options.startedAt,
+  })
+  const lines = String(band.bars.length)
+  mark.style.setProperty('--qt-flood-lines', lines)
+  const check = mark.nextElementSibling as HTMLElement | null
+  if (check?.classList.contains('qt-mark__check'))
+    check.style.setProperty('--qt-flood-lines', lines)
+  marker.setAttribute('data-motion-ready', '')
+  if (options.flood) void band.flood()
+  return band
+}

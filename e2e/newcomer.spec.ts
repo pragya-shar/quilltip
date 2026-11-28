@@ -108,6 +108,19 @@ async function authenticator(
 const prompts = (page: Page) =>
   page.evaluate(() => (window as unknown as { __prompts: string[] }).__prompts)
 
+/** A control's box once the sheet has stopped moving (two equal reads),
+ * so a slow machine's entering animation is not read as a move. */
+async function settledBox(control: Locator) {
+  let last = await control.boundingBox()
+  for (let i = 0; i < 40; i++) {
+    await control.page().waitForTimeout(100)
+    const next = await control.boundingBox()
+    if (next && last && next.y === last.y && next.x === last.x) return next
+    last = next
+  }
+  return last
+}
+
 const LINE = 'You cannot write a person next to a tap at a gate.'
 
 async function open(page: Page, query = '') {
@@ -275,12 +288,11 @@ test.describe('when it stops', () => {
       name: /Create a passkey and tip \$1/,
     })
     await expect(primary).toBeVisible()
-    await page.waitForTimeout(500)
     const haveAccount = sheet(page).getByRole('button', {
       name: 'I have an account',
     })
-    const before = await primary.boundingBox()
-    const beforeHave = await haveAccount.boundingBox()
+    const before = await settledBox(primary)
+    const beforeHave = await settledBox(haveAccount)
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
       'No passkey was made. Nothing was sent.'
@@ -917,8 +929,7 @@ test.describe('a signed-in reader on another phone', () => {
     })
     await expect(primary).toBeVisible()
     await expect(primary).not.toHaveAttribute('aria-busy', 'true')
-    await page.waitForTimeout(400)
-    const before = await primary.boundingBox()
+    const before = await settledBox(primary)
     await auth.cancelNext()
     await primary.tap()
     await expect(sheet(page)).toContainText(

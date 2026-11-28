@@ -79,29 +79,12 @@ export function LineOverlay({
     let alive = true
     const draw = (module: LineMotion) => {
       if (!alive) return
-      const holdMs =
-        parseFloat(
-          getComputedStyle(column).getPropertyValue('--qt-dur-hold')
-        ) || 3000
-      // The fill's bleed, as the mark draws it (`--qt-mark-bleed`, in em).
-      const style = getComputedStyle(mark)
-      const bleedEm = parseFloat(style.getPropertyValue('--qt-mark-bleed'))
-      band = module.lineBand([mark], column, {
-        ms: kind === 'flood' ? 0 : (bandMs ?? holdMs),
-        bleed: Number.isFinite(bleedEm)
-          ? bleedEm * parseFloat(style.fontSize)
-          : 0,
+      band = module.markBand(marker, mark, column, {
+        flood: kind === 'flood',
+        bandMs,
         startedAt,
       })
-      // The mark's fill and its check wait for the flood (data-fresh).
-      const lines = String(band.bars.length)
-      mark.style.setProperty('--qt-flood-lines', lines)
-      const check = mark.nextElementSibling as HTMLElement | null
-      if (check?.classList.contains('qt-mark__check'))
-        check.style.setProperty('--qt-flood-lines', lines)
-      marker.setAttribute('data-motion-ready', '')
       setWaiting(false)
-      if (kind === 'flood') void band.flood()
     }
     if (motionModule) draw(motionModule)
     else {
