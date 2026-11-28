@@ -220,7 +220,11 @@ export const tabTables = {
      * `confirmedBalance − gift`. Tippable, never withdrawn. Unset is zero.
      */
     gift: v.optional(v.string()),
-    /** RPC id of the newest gift event (or reconciliation) that set `gift`. */
+    /**
+     * RPC id of the newest gift event (or reconciliation) that set `gift`
+     * absolutely; `gift` is that value less the granted debits after it
+     * (`tabGiftDebits`).
+     */
     giftEventId: v.optional(v.string()),
     /**
      * Accepted on `acceptedDay`, in the tips' own US cents: the daily limit
@@ -525,6 +529,21 @@ export const tabTables = {
    * the rows after its event and deletes the rows before it.
    */
   tabBalanceDebits: defineTable({
+    tabAccountId: v.id('tabAccounts'),
+    /** RPC id of the `TabSettled` event. */
+    eventId: v.string(),
+    gross: v.string(),
+    createdAt: v.number(),
+  }).index('by_account_event', ['tabAccountId', 'eventId']),
+
+  /**
+   * A granted key's `TabSettled`, one row per event: the gift's debits, kept
+   * as the balance keeps its own (`tabBalanceDebits`). A gift event sets the
+   * gift to its `gift_after` less the debits after it, so a settlement
+   * indexed late, twice, or around a gift event is counted once and in
+   * order.
+   */
+  tabGiftDebits: defineTable({
     tabAccountId: v.id('tabAccounts'),
     /** RPC id of the `TabSettled` event. */
     eventId: v.string(),

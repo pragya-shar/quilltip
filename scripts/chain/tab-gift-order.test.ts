@@ -1,0 +1,405 @@
+/// <reference types="vite/client" />
+/**
+ * The gift in the tab ledger in any event order: a granted settlement
+ * indexed late, twice or around a gift event is counted once and in order;
+ * a granted pair's settled reserve is kept until its event or a
+ * reconciliation; a reconciliation reads the granted marks; an own key never
+ * tips an unspent gift. Figures beside the server's are the contract's, by
+ * its settle rule (a granted key pays from the gift only, any other key from
+ * `balance − gift` only).
+ */
+import { convexTest } from 'convex-test'
+import { describe, expect, it } from 'vitest'
+import { Keypair } from '@stellar/stellar-sdk'
+import schema from '../../convex/schema'
+import { internal } from '../../convex/_generated/api'
+import { chunksByTransaction } from '../../convex/chain/indexer'
+import { applyPairSettlement, potsOf } from '../../convex/lib/chain/tabLedger'
+import {
+  EPOCH,
+  LEDGER,
+  READER,
+  TAB,
+  VALID_UNTIL,
+  XLM,
+  account,
+  errorCode,
+  ev,
+  i128,
+  ingest,
+  modules,
+  seed,
+  tabEvent,
+  tip,
+  u32,
+  withTabEnv,
+} from './tab-kit'
+
+withTabEnv()
+
+type T = ReturnType<typeof convexTest>
+const FUNDER = Keypair.random().publicKey()
+const GIFT = BigInt(5) * XLM
+const sessionGranted = (keyId: number, amount: bigint, giftAfter: bigint) =>
+  tabEvent(
+    'session_granted',
+    [FUNDER, READER],
+    [
+      ['key_id', u32(keyId)],
+      ['amount', i128(amount)],
+      ['spend_limit', i128(GIFT)],
+      ['gift_after', i128(giftAfter)],
+    ]
+  )
+const grantKeyRaised = (keyId: number, spendLimit: bigint) =>
+  tabEvent(
+    'grant_key_raised',
+    [READER],
+    [
+      ['key_id', u32(keyId)],
+      ['spend_limit', i128(spendLimit)],
+    ]
+  )
+const giftGranted = (amount: bigint, giftAfter: bigint) =>
+  tabEvent(
+    'gift_granted',
+    [FUNDER, READER],
+    [
+      ['amount', i128(amount)],
+      ['gift_after', i128(giftAfter)],
+    ]
+  )
+
+async function granted(t: T) {
+  const s = await seed(t, { open: false })
+  await ingest(
+    t,
+    ev.deposited(READER, GIFT, GIFT),
+    ev.keyRegistered(READER, 0, VALID_UNTIL, GIFT),
+    sessionGranted(0, GIFT, GIFT)
+  )
+  return s
+}
+
+async function giftPot(t: T) {
+  return t.run(async (ctx) => {
+    const a = (await ctx.db.query('tabAccounts').first())!
+    return (await potsOf(ctx, a)).gift
+  })
+}
+
+/** Accepted and unpaid on granted keys: what the contract's gift must pay. */
+async function grantedOwed(t: T) {
+  return t.run(async (ctx) => {
+    const keys = await ctx.db.query('tabSessionKeys').collect()
+    let owed = BigInt(0)
+    for (const v of await ctx.db.query('tabVouchers').collect()) {
+      const k = keys.find((x) => x.keyId === v.keyId)
+      if (!k?.granted || v.state !== 'ACTIVE') continue
+      owed += BigInt(v.cumulative) - BigInt(v.paidOnChain)
+    }
+    return owed
+  })
+}
+
+/** Two granted keys (0 from the first grant, 1 a new key), own key 2, $20 own. */
+async function twoGrantedKeys(t: T) {
+  const s = await granted(t)
+  await ingest(
+    t,
+    ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT),
+    sessionGranted(1, BigInt(0), GIFT)
+  )
+  await ingest(t, ev.keyRegistered(READER, 2))
+  await ingest(t, ev.deposited(READER, BigInt(20) * XLM, BigInt(25) * XLM))
+  return s
+}
+
+describe('the gift in any event order', () => {
+  it('an own key never tips an unspent, unreserved gift', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    await ingest(t, ev.deposited(READER, BigInt(2) * XLM, BigInt(7) * XLM))
+    // Balance 7, gift 5 unspent and nothing reserved: own money is 2.
+    expect(await errorCode(tip(t, s, { cents: 300, keyId: 1 }))).toBe(
+      'TAB_OVER_BALANCE'
+    )
+    await tip(t, s, { cents: 200, keyId: 1 })
+  })
+
+  it('a granted settlement dispatched twice (its event row rebuilt) lowers the gift once', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const settled = ev.tabSettled({
+      keyId: 0,
+      cumulative: XLM,
+      paidAfter: XLM,
+      gross: XLM,
+    })
+    await ingest(t, settled)
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('chainEvents').collect()).find(
+        (e) => e.eventId === settled.id
+      )!
+      await ctx.db.delete(row._id)
+    })
+    await ingest(t, settled)
+    expect((await account(t)).gift).toBe((GIFT - XLM).toString())
+  })
+
+  it('a granted settlement older than the gift event that includes it is not counted again', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // Chain order: settle 1 (gift 4), then a new key with no money
+    // (gift_after 4). The settlement is indexed last.
+    const settled = ev.tabSettled({
+      keyId: 0,
+      cumulative: XLM,
+      paidAfter: XLM,
+      gross: XLM,
+    })
+    await ingest(
+      t,
+      ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT - XLM),
+      sessionGranted(1, BigInt(0), GIFT - XLM)
+    )
+    await ingest(t, settled)
+    expect((await account(t)).gift).toBe((GIFT - XLM).toString())
+  })
+
+  it('a granted settlement recorded before its event keeps the gift held through a newer balance, and counts once when it arrives', async () => {
+    const t = convexTest(schema, modules)
+    const s = await twoGrantedKeys(t)
+    const chainGift = { value: GIFT }
+    await tip(t, s, { cents: 500, keyId: 0 })
+    // The settler pays key 0's pair at L+5 and records it; its event is not
+    // indexed yet.
+    const v0 = await t.run(
+      async (ctx) =>
+        (await ctx.db.query('tabVouchers').collect()).find(
+          (v) => v.keyId === 0
+        )!
+    )
+    await t.run((ctx) =>
+      applyPairSettlement(ctx, {
+        voucherId: v0._id,
+        paidAfter: GIFT,
+        cumulative: GIFT,
+        sourceLedger: LEDGER + 5,
+        now: Date.now(),
+      })
+    )
+    chainGift.value -= GIFT
+    const settled = ev.tabSettled(
+      { keyId: 0, cumulative: GIFT, paidAfter: GIFT, gross: GIFT },
+      { ledger: LEDGER + 5 }
+    )
+    // A newer deposit is indexed first: it does not free the granted reserve.
+    await ingest(
+      t,
+      ev.deposited(READER, XLM, BigInt(21) * XLM, { ledger: LEDGER + 6 })
+    )
+    expect(await giftPot(t)).toBe(BigInt(0))
+    expect(await errorCode(tip(t, s, { cents: 500, keyId: 1 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+    // The late event lowers the gift once and frees nothing more.
+    await ingest(t, settled)
+    expect((await account(t)).gift).toBe('0')
+    expect(await errorCode(tip(t, s, { cents: 1, keyId: 1 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+    expect(await grantedOwed(t)).toBeLessThanOrEqual(chainGift.value)
+  })
+
+  it('a gift event indexed after a newer granted settlement keeps that settlement', async () => {
+    const t = convexTest(schema, modules)
+    const s = await twoGrantedKeys(t)
+    // A daily grant raising key 1, in chain order deposit, raise, gift.
+    const deposit = ev.deposited(READER, GIFT, BigInt(30) * XLM)
+    const raise = grantKeyRaised(1, GIFT * BigInt(2))
+    const gift = giftGranted(GIFT, GIFT * BigInt(2))
+    const chainGift = { value: GIFT * BigInt(2) }
+    await ingest(t, deposit, raise)
+    await tip(t, s, { cents: 500, keyId: 0 })
+    await ingest(
+      t,
+      ev.tabSettled({
+        keyId: 0,
+        cumulative: GIFT,
+        paidAfter: GIFT,
+        gross: GIFT,
+      })
+    )
+    chainGift.value -= GIFT
+    // The gift event, older than the settlement, is indexed last.
+    await ingest(t, gift)
+    expect((await account(t)).gift).toBe(chainGift.value.toString())
+    await tip(t, s, { cents: 500, keyId: 1 })
+    expect(await errorCode(tip(t, s, { cents: 500, keyId: 1 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+    expect(await grantedOwed(t)).toBeLessThanOrEqual(chainGift.value)
+  })
+
+  it('a reconciliation marks a granted key whose SessionGranted was lost', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    // Key 1 registered by a new-key grant; its SessionGranted is lost.
+    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT))
+    await ingest(t, ev.keyRegistered(READER, 2))
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(15) * XLM))
+    const ledger = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: (BigInt(15) * XLM).toString(),
+        gift: GIFT.toString(),
+        granted: [0, 1],
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(r.status).toBe('applied')
+    const key1 = await t.run(
+      async (ctx) =>
+        (await ctx.db.query('tabSessionKeys').collect()).find(
+          (k) => k.keyId === 1
+        )!
+    )
+    expect(key1.granted).toBe(true)
+    // Both granted keys now share the gift: $5 in all.
+    await tip(t, s, { cents: 500, keyId: 0 })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 1 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+  })
+
+  it('a reconciliation refuses a read older than the gift it would replace', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // Only a gift event at L+20 is newer than the chain read at L+10; the
+    // balance is from L.
+    await ingest(
+      t,
+      tabEvent(
+        'gift_granted',
+        [FUNDER, READER],
+        [
+          ['amount', i128(BigInt(0))],
+          ['gift_after', i128(GIFT - XLM)],
+        ],
+        { ledger: LEDGER + 20 }
+      )
+    )
+    const ledger = LEDGER + 30
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    const account0 = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger: LEDGER + 10,
+        balance: account0.confirmedBalance,
+        gift: GIFT.toString(),
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'refused', reason: 'STALE_READ' })
+  })
+
+  it('an unhandled grant event of this reader blocks a reconciliation', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const ledger = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+      await ctx.db.insert('chainEvents', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        eventId: 'x-session-granted',
+        contractId: TAB,
+        ledger: LEDGER + 1,
+        ledgerCloseTime: 0,
+        txHash: 'cd'.repeat(32),
+        type: 'session_granted',
+        topics: ['session_granted', FUNDER, READER],
+        data: {},
+        handled: 'error',
+      })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: GIFT.toString(),
+        gift: XLM.toString(),
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
+  })
+})
+
+describe('one transaction in one ingest', () => {
+  const tx = (hash: string, n: number) =>
+    Array.from({ length: n }, (_, i) => ({ txHash: hash, i }))
+
+  it('a chunk never ends inside a transaction', () => {
+    // 249 events, then a grant's 3 (Deposited, KeyRegistered, SessionGranted).
+    const events = [...tx('a', 249), ...tx('grant', 3), ...tx('b', 10)]
+    const chunks = chunksByTransaction(events, 250)
+    expect(chunks.map((c) => c.length)).toEqual([252, 10])
+    for (const c of chunks) {
+      const hashes = new Set(c.map((e) => e.txHash))
+      for (const other of chunks) {
+        if (other === c) continue
+        for (const e of other) expect(hashes.has(e.txHash)).toBe(false)
+      }
+    }
+  })
+
+  it('keeps every event, in order, and splits at the size when a transaction ends there', () => {
+    const events = [...tx('a', 250), ...tx('b', 250), ...tx('c', 1)]
+    const chunks = chunksByTransaction(events, 250)
+    expect(chunks.map((c) => c.length)).toEqual([250, 250, 1])
+    expect(chunks.flat()).toEqual(events)
+    expect(chunksByTransaction([], 250)).toEqual([])
+  })
+
+  it('an event with no transaction hash is a boundary, never a join', () => {
+    const missing = Array.from({ length: 600 }, (_, i) => ({
+      txHash: '',
+      i,
+    }))
+    expect(chunksByTransaction(missing, 250).map((c) => c.length)).toEqual([
+      250, 250, 100,
+    ])
+  })
+})

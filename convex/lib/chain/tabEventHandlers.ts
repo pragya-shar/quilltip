@@ -449,13 +449,10 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
   const account = await accountFor(ctx, event, reader, false)
   if (!account) return 'orphan'
   const debit = await balanceDebit(ctx, account, event, gross)
-  await patchAccount(
-    ctx,
-    account,
-    event.now,
-    debit,
-    debit ? await giftAfterSettle(ctx, account, event, keyId, gross) : null
-  )
+  await patchAccount(ctx, account, event.now, debit)
+  // The gift's debit is recorded whether or not the balance's applied: a
+  // settlement older than the balance is in the balance, not in the gift.
+  await giftDebit(ctx, account._id, event, keyId, gross)
 
   const voucher = await tabVoucher(ctx, account._id, keyId, writer)
   // A voucher accepted outside this deployment: the balance is still applied.
@@ -473,41 +470,79 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
 }
 
 /**
- * The gift after a settled tip, as the contract computes it: two pots, so
- * only a granted key's tip spends the gift. Null when the gift does not
- * change, or when a newer gift event already includes this settlement.
+ * A granted key's settlement spends the gift (two pots: no other key does).
+ * One `tabGiftDebits` row per event, so a re-dispatch counts once. The
+ * stored gift is lowered only when the event is newer than the gift event
+ * that last set it: an older one is already in that event's `gift_after`.
  */
-async function giftAfterSettle(
+async function giftDebit(
   ctx: MutationCtx,
-  account: Doc<'tabAccounts'>,
-  event: { doc: { eventId: string } },
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  event: { doc: { eventId: string }; now: number },
   keyId: number,
   gross: bigint
-): Promise<Partial<Doc<'tabAccounts'>> | null> {
-  const gift = BigInt(account.gift ?? '0')
-  if (gift === ZERO) return null
-  if (account.giftEventId && event.doc.eventId < account.giftEventId) {
-    return null
-  }
-  const key = await tabKey(ctx, account._id, keyId)
-  if (!key?.granted) return null
-  const after = gift - gross
-  return { gift: (after > ZERO ? after : ZERO).toString() }
+): Promise<void> {
+  const key = await tabKey(ctx, tabAccountId, keyId)
+  if (!key?.granted) return
+  const eventId = event.doc.eventId
+  const existing = await ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_event', (q) =>
+      q.eq('tabAccountId', tabAccountId).eq('eventId', eventId)
+    )
+    .first()
+  if (existing) return
+  await ctx.db.insert('tabGiftDebits', {
+    tabAccountId,
+    eventId,
+    gross: gross.toString(),
+    createdAt: event.now,
+  })
+  const account = await ctx.db.get(tabAccountId)
+  if (!account) return
+  if (account.giftEventId && eventId < account.giftEventId) return
+  const gift = BigInt(account.gift ?? '0') - gross
+  await ctx.db.patch(tabAccountId, {
+    gift: (gift > ZERO ? gift : ZERO).toString(),
+    updatedAt: event.now,
+  })
+}
+
+/** Granted debits recorded after `eventId` (one page; more is refused). */
+export async function giftDebitsAfter(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  eventId: string
+): Promise<bigint> {
+  const rows = await ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_event', (q) =>
+      q.eq('tabAccountId', tabAccountId).gt('eventId', eventId)
+    )
+    .take(1000)
+  return rows.reduce((sum, r) => sum + BigInt(r.gross), ZERO)
 }
 
 /**
- * A gift event's absolute `gift_after`, unless a newer gift event or a
- * reconciliation already set the gift (events can arrive out of order).
+ * A gift event's absolute `gift_after` less the granted debits after it,
+ * unless a newer gift event or a reconciliation already set the gift
+ * (events can arrive out of order).
  */
-function giftFromEvent(
+async function giftFromEvent(
+  ctx: MutationCtx,
   account: Doc<'tabAccounts'>,
   event: { doc: { eventId: string } },
   giftAfter: bigint
-): Partial<Doc<'tabAccounts'>> | null {
+): Promise<Partial<Doc<'tabAccounts'>> | null> {
   if (account.giftEventId && event.doc.eventId <= account.giftEventId) {
     return null
   }
-  return { gift: giftAfter.toString(), giftEventId: event.doc.eventId }
+  const after =
+    giftAfter - (await giftDebitsAfter(ctx, account._id, event.doc.eventId))
+  return {
+    gift: (after > ZERO ? after : ZERO).toString(),
+    giftEventId: event.doc.eventId,
+  }
 }
 
 /**
@@ -529,7 +564,7 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
     ctx,
     account,
     event.now,
-    giftFromEvent(account, event, giftAfter)
+    await giftFromEvent(ctx, account, event, giftAfter)
   )
   const key = await tabKey(ctx, account._id, keyId)
   // `KeyRegistered` comes first in the same transaction, so the row exists.
@@ -552,7 +587,7 @@ const giftGranted: ChainEventHandler = async (ctx, event) => {
     ctx,
     account,
     event.now,
-    giftFromEvent(account, event, giftAfter)
+    await giftFromEvent(ctx, account, event, giftAfter)
   )
   return 'done'
 }

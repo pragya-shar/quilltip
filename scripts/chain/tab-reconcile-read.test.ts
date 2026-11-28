@@ -68,6 +68,7 @@ describe('reconciliation chain read (#573)', () => {
     const { rpc, calls } = fakeRpc([
       { ledger: 900, value: accountValue(BigInt(5_000_000)) },
       { ledger: 900, value: i128(GIFT) },
+      { ledger: 900, value: xdr.ScVal.scvBool(true) },
       { ledger: 900, value: i128(BigInt(1_000_000)) },
       { ledger: 900, value: i128(BigInt(600_000)) },
     ])
@@ -75,22 +76,25 @@ describe('reconciliation chain read (#573)', () => {
       ledger: 900,
       balance: '5000000',
       gift: '300000',
+      granted: [0],
       paid: [
         { keyId: 0, writer: WRITER, paid: '1000000' },
         { keyId: 2, writer: OTHER, paid: '600000' },
       ],
     })
-    expect(calls).toHaveLength(4)
+    expect(calls).toHaveLength(5)
   })
 
   it('reads again when the ledger moved between calls', async () => {
     const { rpc, calls } = fakeRpc([
       { ledger: 900, value: accountValue(BigInt(5_000_000)) },
       { ledger: 900, value: i128(GIFT) },
+      { ledger: 900, value: xdr.ScVal.scvBool(true) },
       { ledger: 901, value: i128(BigInt(1_000_000)) },
       { ledger: 901, value: i128(BigInt(600_000)) },
       { ledger: 902, value: accountValue(BigInt(4_000_000)) },
       { ledger: 902, value: i128(GIFT) },
+      { ledger: 902, value: xdr.ScVal.scvBool(true) },
       { ledger: 902, value: i128(BigInt(2_000_000)) },
       { ledger: 902, value: i128(BigInt(600_000)) },
     ])
@@ -98,12 +102,59 @@ describe('reconciliation chain read (#573)', () => {
       ledger: 902,
       balance: '4000000',
       gift: '300000',
+      granted: [0],
       paid: [
         { keyId: 0, writer: WRITER, paid: '2000000' },
         { keyId: 2, writer: OTHER, paid: '600000' },
       ],
     })
-    expect(calls).toHaveLength(8)
+    expect(calls).toHaveLength(10)
+  })
+
+  it('reads the granted mark of every key at the same ledger, and reads again when one moved', async () => {
+    const twoKeys = xdr.ScVal.scvMap(
+      [
+        ['balance', i128(BigInt(5_000_000))],
+        ['next_key_id', nativeToScVal(2, { type: 'u32' })],
+        ['withdraw_unlock', nativeToScVal(0, { type: 'u32' })],
+      ].map(
+        ([key, val]) =>
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol(key as string),
+            val: val as xdr.ScVal,
+          })
+      )
+    )
+    const { rpc } = fakeRpc([
+      { ledger: 900, value: twoKeys },
+      { ledger: 900, value: i128(GIFT) },
+      { ledger: 901, value: xdr.ScVal.scvBool(true) },
+      { ledger: 901, value: xdr.ScVal.scvBool(false) },
+      { ledger: 902, value: twoKeys },
+      { ledger: 902, value: i128(GIFT) },
+      { ledger: 902, value: xdr.ScVal.scvBool(false) },
+      { ledger: 902, value: xdr.ScVal.scvBool(true) },
+    ])
+    expect(await readTabChainState(rpc, chain, TAB, READER, [])).toMatchObject({
+      ledger: 902,
+      granted: [1],
+    })
+  })
+
+  it('reads again when the gift was read at another ledger', async () => {
+    const { rpc, calls } = fakeRpc([
+      { ledger: 900, value: accountValue(BigInt(5_000_000)) },
+      { ledger: 901, value: i128(GIFT) },
+      { ledger: 901, value: xdr.ScVal.scvBool(true) },
+      { ledger: 902, value: accountValue(BigInt(5_000_000)) },
+      { ledger: 902, value: i128(GIFT) },
+      { ledger: 902, value: xdr.ScVal.scvBool(true) },
+    ])
+    expect(await readTabChainState(rpc, chain, TAB, READER, [])).toMatchObject({
+      ledger: 902,
+      gift: '300000',
+    })
+    expect(calls).toHaveLength(6)
   })
 
   it('gives up when every read spans ledgers', async () => {
@@ -112,6 +163,7 @@ describe('reconciliation chain read (#573)', () => {
       answers.push(
         { ledger: 900 + 2 * i, value: accountValue(BigInt(1)) },
         { ledger: 900 + 2 * i, value: i128(GIFT) },
+        { ledger: 900 + 2 * i, value: xdr.ScVal.scvBool(true) },
         { ledger: 901 + 2 * i, value: i128(BigInt(0)) }
       )
     }

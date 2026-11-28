@@ -2065,6 +2065,10 @@ export async function releaseIncludedReserves(
   for (const voucher of vouchers) {
     if (voucher.paidLedger === undefined) continue
     if (voucher.paidLedger >= balanceLedger) continue
+    // A granted key's settled reserve holds the gift down until its
+    // `TabSettled` is indexed (its gift debit) or a reconciliation reads the
+    // contract's gift: a balance includes the debit, the gift mirror does not.
+    if ((await tabKey(ctx, tabAccountId, voucher.keyId))?.granted) continue
     const amount = await releasePairReserve(ctx, voucher._id, args.now)
     if (amount === ZERO) continue
     released.push({

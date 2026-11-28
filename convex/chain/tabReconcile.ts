@@ -56,6 +56,7 @@ import {
   releasePairReserve,
   tabAccountForReader,
 } from '../lib/chain/tabLedger'
+import { giftDebitsAfter } from '../lib/chain/tabEventHandlers'
 import { opsUserIds } from './indexer'
 
 const ZERO = BigInt(0)
@@ -160,8 +161,13 @@ export type ChainRead = {
   balance: string
   /** The unspent gift (`gift(reader)`), part of `balance`. */
   gift: string
+  /** Key ids the contract marks as granted (`is_granted_key`). */
+  granted: number[]
   paid: Array<Pair & { paid: string }>
 }
+
+/** Keys read for their granted mark in one reconciliation, at most. */
+export const MAX_RECONCILE_KEYS = 64
 
 async function viewAt(
   rpc: RpcClient,
@@ -215,6 +221,25 @@ export async function readTabChainState(
     const paid: ChainRead['paid'] = []
     let ledger = account.ledger
     let sameLedger = gift.ledger === ledger
+    const nextKeyId = Number(
+      (account.value as { next_key_id?: number } | null | undefined)
+        ?.next_key_id ?? 0
+    )
+    if (nextKeyId > MAX_RECONCILE_KEYS) {
+      throw new Error(`More than ${MAX_RECONCILE_KEYS} keys to read.`)
+    }
+    const granted: number[] = []
+    for (let keyId = 0; keyId < nextKeyId; keyId++) {
+      const read = await viewAt(
+        rpc,
+        chain.passphrase,
+        tabContractId,
+        'is_granted_key',
+        [readerArg, nativeToScVal(keyId, { type: 'u32' })]
+      )
+      if (read.ledger !== ledger) sameLedger = false
+      if (read.value === true) granted.push(keyId)
+    }
     for (const p of pairs) {
       const read = await viewAt(rpc, chain.passphrase, tabContractId, 'paid', [
         readerArg,
@@ -232,6 +257,7 @@ export async function readTabChainState(
       ledger,
       balance: BigInt(value?.balance ?? 0).toString(),
       gift: BigInt((gift.value as bigint | null | undefined) ?? 0).toString(),
+      granted,
       paid,
     }
   }
@@ -304,6 +330,8 @@ export const reconcile = internalMutation({
       balance: v.string(),
       /** The contract's gift at the same ledger; unset leaves the gift. */
       gift: v.optional(v.string()),
+      /** Key ids the contract marks as granted; unset leaves the marks. */
+      granted: v.optional(v.array(v.number())),
       paid: v.array(
         v.object({ keyId: v.number(), writer: v.string(), paid: v.string() })
       ),
@@ -344,7 +372,11 @@ export const reconcile = internalMutation({
           row.chainEpoch === account.chainEpoch &&
           row.contractId === account.tabContractId &&
           row.ledger <= L &&
-          row.topics[1] === account.readerAddress
+          (row.topics[1] === account.readerAddress ||
+            // Grant events carry the funder first and the reader second.
+            ((row.type === 'session_granted' ||
+              row.type === 'gift_granted') &&
+              row.topics[2] === account.readerAddress))
       )
       if (blocking) {
         return refuse(
@@ -463,10 +495,19 @@ export const reconcile = internalMutation({
     const chainGift = args.chain.gift
     const giftChanged =
       chainGift !== undefined && chainGift !== (account.gift ?? '0')
+    const keyRows = await ctx.db
+      .query('tabSessionKeys')
+      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
+      .take(MAX_RECONCILE_KEYS + 1)
+    const chainGranted =
+      args.chain.granted === undefined ? null : new Set(args.chain.granted)
+    const marksChanged =
+      chainGranted !== null &&
+      keyRows.some((k) => (k.granted === true) !== chainGranted.has(k.keyId))
     if (chainGift !== undefined && big(chainGift) > chainBalance) {
       throw new Error('tabReconcile: the contract gift is above its balance')
     }
-    if (marked === ZERO && !required && !giftChanged) {
+    if (marked === ZERO && !required && !giftChanged && !marksChanged) {
       return {
         status: 'nothing_to_do',
         ledger: L,
@@ -513,6 +554,7 @@ export const reconcile = internalMutation({
       }
       await releasePairReserve(ctx, p.voucher._id, now)
     }
+    const giftDebitsLater = await giftDebitsAfter(ctx, account._id, synthetic)
     const current = (await ctx.db.get(account._id))!
     await ctx.db.patch(account._id, {
       confirmedBalance: chainBalance.toString(),
@@ -523,10 +565,25 @@ export const reconcile = internalMutation({
       ),
       reconcileRequired: undefined,
       ...(chainGift !== undefined
-        ? { gift: chainGift, giftEventId: synthetic }
+        ? {
+            // Granted debits after L are not in the contract's figure at L.
+            gift: (() => {
+              const after = big(chainGift) - giftDebitsLater
+              return (after > ZERO ? after : ZERO).toString()
+            })(),
+            giftEventId: synthetic,
+          }
         : {}),
       updatedAt: now,
     })
+    if (chainGranted !== null) {
+      for (const k of keyRows) {
+        const granted = chainGranted.has(k.keyId)
+        if ((k.granted === true) !== granted) {
+          await ctx.db.patch(k._id, { granted, updatedAt: now })
+        }
+      }
+    }
     await pruneBalanceDebits(ctx, account._id, synthetic)
     const done = (await ctx.db.get(account._id))!
     await recordReserveRelease(ctx, {
