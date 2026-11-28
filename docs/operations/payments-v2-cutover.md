@@ -755,6 +755,21 @@ development deploy key for that deployment. Mainnet is refused as always.
    rm -rf ~/.quilltip/live-window/builds
    ```
 
+**One live run at a time.** Each `run` of either live tool (this one and
+`scripts/live-read.ts`) that calls the Convex CLI first takes a lock for the
+deployment, `~/.quilltip/locks/live-<deployment>.lock`, and removes it when
+the run ends. A second run is refused (`LIVE_LOCK_BUSY`) with the holder's
+tool, operation, process id, host, user and start time. A lock whose process
+has ended on this host is taken over by the next run and logged
+(`takeover`). A lock from another host cannot be checked from here: if you
+are sure that run has ended, run again with
+`run --take-over-lock <operation> …`, which is logged too. An unreadable lock
+is refused (`LIVE_LOCK_UNREADABLE`); remove it by hand once no run is going.
+
+The lock lives in your home folder on this machine. It cannot see a run on
+another machine or under another OS user, and neither can the log. So one
+named operator runs each window, from one machine and one account.
+
 Outside the approval: the secrets `TAB_ACCEPTOR_SECRET`, `TAB_SETTLER_SECRET`
 and `ARWEAVE_WALLET_KEY` (dashboard only), `ARWEAVE_ENABLED`, reading the
 deployment's variables, the dashboard **Data** and **Schedules** views, the
