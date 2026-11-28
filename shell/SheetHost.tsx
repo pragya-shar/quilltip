@@ -5,6 +5,11 @@ import { usePathname } from 'next/navigation'
 import { Sheet } from '@/system/components/Sheet'
 import { watchInputModality } from '@/system/inputModality'
 import {
+  MODAL_ENTRY_EVENT,
+  modalDepth,
+  modalHistory,
+} from '@/system/modalHistory'
+import {
   prepareReadingFaces,
   upgradeAtPageChange,
 } from '@/system/readingFaceUpgrade'
@@ -33,15 +38,39 @@ export function SheetHost() {
   // From the first page on, so the press that opens the first sheet is
   // known (Safari focuses no pressed control: the sheet's opener).
   useEffect(() => watchInputModality(), [])
-  useEffect(() => {
-    const onPop = () => appHistory.popstate()
-    window.addEventListener('popstate', onPop, true)
-    return () => window.removeEventListener('popstate', onPop, true)
-  }, [])
   // A change of path after the first page is an in-app navigation.
   const pathname = usePathname()
   const firstPath = useRef(pathname)
   const lastPath = useRef(pathname)
+  // How many sheet entries above its page the browser is on (0: the page).
+  const depth = useRef(0)
+  useEffect(() => {
+    // A page loaded on a sheet's history entry (a reload) steps off it.
+    modalHistory()?.settle()
+    depth.current = modalDepth(window.history.state)
+    // Back that stays on this page closes a sheet (system/modalHistory.ts):
+    // it leaves no page, so where the header's back goes is unchanged. It
+    // moves the browser between the page's entries, by the change of depth,
+    // so a later push or replace is read from where the browser is.
+    const onPop = (event: PopStateEvent) => {
+      const next = modalDepth(event.state)
+      if (window.location.pathname !== lastPath.current) appHistory.popstate()
+      else appHistory.step(next - depth.current)
+      depth.current = next
+    }
+    window.addEventListener('popstate', onPop, true)
+    // A sheet's own entry is at this page: the app's history counts it, so
+    // the next replace of the address stays a replace.
+    const onEntry = () => {
+      appHistory.sync(window.history.length)
+      depth.current = modalDepth(window.history.state)
+    }
+    window.addEventListener(MODAL_ENTRY_EVENT, onEntry)
+    return () => {
+      window.removeEventListener('popstate', onPop, true)
+      window.removeEventListener(MODAL_ENTRY_EVENT, onEntry)
+    }
+  }, [])
   // The reading faces: loaded under their second names when idle, and put
   // first at a change of page, before it paints, while no sheet or panel
   // is on screen (system/readingFaceUpgrade.ts).
@@ -62,6 +91,7 @@ export function SheetHost() {
     if (pathname !== firstPath.current && !sameView) firstPage.markNavigated()
     // A replace at the same history length: the same entry, a new path.
     appHistory.arrive(pathname, window.history.length)
+    depth.current = modalDepth(window.history.state)
     // The place changed: sheets over the old one close.
     if (pathname !== lastPath.current && !sameView) sheetStack.closeAll()
     lastPath.current = pathname

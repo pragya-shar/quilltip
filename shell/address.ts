@@ -21,7 +21,8 @@ export function replaceAddressInView(url: string) {
   if (next.origin !== window.location.origin)
     throw new Error('replaceAddressInView: the address must stay on this site')
   inView = next.pathname
-  window.history.replaceState(null, '', next.href)
+  // The entry keeps its state (an open sheet's, the router's).
+  window.history.replaceState(window.history.state, '', next.href)
 }
 
 /** Whether the shell sees `pathname` because of replaceAddressInView. */
