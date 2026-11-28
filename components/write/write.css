@@ -400,6 +400,16 @@
   .qt-write__tool[aria-disabled='true'] {
     opacity: 0.45;
   }
+  /* Text style is the first tool, at the start edge: its menu opens
+     toward the page, never past the screen's edge. */
+  .qt-write__toolbar .qt-menu__list {
+    inset-inline-start: 0;
+    inset-inline-end: auto;
+    transform-origin: bottom left;
+  }
+  [dir='rtl'] .qt-write__toolbar .qt-menu__list {
+    transform-origin: bottom right;
+  }
   .qt-write__count {
     margin-inline-start: auto;
     padding-inline-start: var(--qt-space-2);
