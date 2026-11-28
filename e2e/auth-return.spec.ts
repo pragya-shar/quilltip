@@ -628,3 +628,122 @@ test('on the sign-in page, a stored token the backend rejects shows the form', a
   await expect(page.getByLabel('Email')).toBeVisible({ timeout: PROMPT_MS })
   await expect(page).toHaveURL(loginUrl('/pocket'))
 })
+
+test.describe('no page ever asks "Leave page?"', () => {
+  /** Fails the test on any dialog: "Leave page?" is a dialog too. */
+  const noDialogs = (page: Page) => {
+    const seen: string[] = []
+    page.on('dialog', (dialog) => {
+      seen.push(`${dialog.type()}: ${dialog.message()}`)
+      void dialog.dismiss().catch(() => {})
+    })
+    return seen
+  }
+
+  test('signing in on /signin and going back, five times', async ({
+    browser,
+  }) => {
+    // Also measures how long /signin waits between the sign-in's answer
+    // reaching the page and its own navigation (a bound of 2 s; logged).
+    const waits: number[] = []
+    for (let run = 0; run < 5; run++) {
+      const context = await browser.newContext()
+      const page = await context.newPage()
+      const seen = noDialogs(page)
+      let answered = 0
+      // What the page asks of the backend after the sign-in's answer and
+      // before it leaves, by name: writes over the socket, and the auth
+      // library's token refresh (an HTTP action), with its start and end.
+      const after: string[] = []
+      const at = () => (answered ? `${Date.now() - answered} ms` : 'before')
+      page.on('websocket', (socket) => {
+        socket.on('framereceived', ({ payload }) => {
+          if (
+            !answered &&
+            typeof payload === 'string' &&
+            payload.includes('"ActionResponse"') &&
+            payload.includes('"success":true')
+          )
+            answered = Date.now()
+        })
+        socket.on('framesent', ({ payload }) => {
+          if (!answered || typeof payload !== 'string') return
+          const write = /"type":"(Mutation|Action)".*?"udfPath":"([^"]+)"/.exec(
+            payload
+          )
+          if (write) after.push(`${write[1]} ${write[2]} at ${at()}`)
+        })
+      })
+      const isRefresh = (request: {
+        url(): string
+        postData(): string | null
+      }) =>
+        request.url().includes('/api/action') &&
+        (request.postData() ?? '').includes('refreshToken')
+      page.on('request', (request) => {
+        if (answered && isRefresh(request))
+          after.push(`token refresh started at ${at()}`)
+      })
+      page.on('requestfinished', (request) => {
+        if (answered && isRefresh(request))
+          after.push(`token refresh ended at ${at()}`)
+      })
+      let left = 0
+      page.on('request', (request) => {
+        if (
+          !left &&
+          request.isNavigationRequest() &&
+          new URL(request.url()).pathname === '/pocket'
+        ) {
+          left = Date.now()
+          after.push(`navigation at ${at()}`)
+        }
+      })
+      await page.goto(loginUrl('/pocket'))
+      await signIn(page)
+      await page.waitForURL((url) => url.pathname === '/pocket')
+      await page.waitForTimeout(1_000)
+      expect(seen).toEqual([])
+      if (answered && left) waits.push(left - answered)
+      console.log(
+        `${test.info().project.name} run ${run + 1}: ${after.join('; ')}`
+      )
+      await context.close()
+    }
+    const sorted = [...waits].sort((a, b) => a - b)
+    console.log(
+      `sign-in answer to navigation (ms), ${test.info().project.name}: ${sorted.join(', ')}; median ${sorted[Math.floor(sorted.length / 2)]}, worst ${sorted.at(-1)}`
+    )
+    expect(waits.length).toBe(5)
+  })
+
+  test('creating an account on /signin and going back', async ({ page }) => {
+    const seen = noDialogs(page)
+    await page.goto(
+      `/signin?mode=create&returnTo=${encodeURIComponent('/pocket')}`
+    )
+    await page
+      .getByLabel('Email')
+      .fill(`new-${Date.now().toString(36)}@example.test`)
+    await page
+      .getByLabel('Password', { exact: true })
+      .fill('a new passphrase for this run')
+    await page.getByRole('button', { name: 'Create account' }).click()
+    await page.waitForURL((url) => url.pathname === '/pocket')
+    await page.waitForTimeout(1_000)
+    expect(seen).toEqual([])
+  })
+
+  test('asking for a reset code and leaving the reset page', async ({
+    page,
+  }) => {
+    const seen = noDialogs(page)
+    await page.goto('/signin/reset')
+    await page.getByLabel('Email', { exact: true }).fill(account.email)
+    await page.getByRole('button', { name: 'Send a code' }).click()
+    await page.waitForTimeout(500)
+    await page.goto('/signin')
+    await page.waitForTimeout(500)
+    expect(seen).toEqual([])
+  })
+})
