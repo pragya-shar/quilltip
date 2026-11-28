@@ -247,14 +247,19 @@ test('delete account says what it means and deletes nothing', async ({
     'You cannot delete your account from the app yet.'
   )
   await expect(sheet).toContainText(
-    'If you have a balance or earnings, tell us in your message; we settle them before the account is closed.'
+    'An account that holds money cannot be deleted: a balance, or earnings on their way or ready to withdraw.'
   )
-  await expect(sheet).not.toContainText(/withdraw/i)
+  await expect(sheet).not.toContainText(/settle/i)
+  await expect(
+    sheet.getByRole('link', { name: 'See your balance' })
+  ).toHaveAttribute('href', '/pocket')
+  await expect(sheet).not.toContainText(/withdraw it/i)
   await expect(sheet).toContainText('Tips already sent. They are final.')
   await expect(sheet).not.toContainText(/public record/i)
   await expect(sheet).toContainText(
-    'Permanent copies of your articles. They cannot be removed.'
+    'Articles you published. A published article cannot be deleted from Quilltip, and a permanent copy of one cannot be removed at all.'
   )
+  await expect(sheet).not.toContainText('the articles you published')
   await expect(sheet).toContainText('Deleting cannot be undone.')
   await expect(sheet).toContainText('Testnet')
   // No button deletes anything; the only action keeps the account.

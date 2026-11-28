@@ -6,6 +6,7 @@ import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { LEGAL_CONTACT_EMAIL } from '@/lib/copy/legal-shared'
+import { POCKET } from '@/shell/navigation'
 
 /**
  * Delete account: how to ask, what deleting removes and what it cannot.
@@ -27,8 +28,9 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       </p>
 
       <p className="qt-you__plain">
-        If you have a balance or earnings, tell us in your message; we settle
-        them before the account is closed.
+        An account that holds money cannot be deleted: a balance, or earnings on
+        their way or ready to withdraw.{' '}
+        <TextLink href={POCKET.href}>See your balance</TextLink>
       </p>
 
       <Heading level={3} variant="section">
@@ -37,7 +39,7 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       <ul className="qt-you__list">
         <li>Your name, handle, line and photo.</li>
         <li>Your sign-in, and the lines you kept.</li>
-        <li>Your drafts, and the articles you published.</li>
+        <li>Your drafts.</li>
       </ul>
 
       <Heading level={3} variant="section">
@@ -45,7 +47,10 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       </Heading>
       <ul className="qt-you__list">
         <li>Tips already sent. They are final.</li>
-        <li>Permanent copies of your articles. They cannot be removed.</li>
+        <li>
+          Articles you published. A published article cannot be deleted from
+          Quilltip, and a permanent copy of one cannot be removed at all.
+        </li>
       </ul>
       <p className="qt-you__plain">Deleting cannot be undone.</p>
 
