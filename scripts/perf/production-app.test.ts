@@ -49,6 +49,16 @@ const server = createServer(async (req, res) => {
 })
 server.listen(Number(PORT), MODE === 'ipv4-only' ? '127.0.0.1' : undefined, () => {
   if (MODE === 'no-port-line') return
+  if (MODE === 'split-port-line' || MODE === 'split-with-stderr') {
+    // The line in two writes, cut inside the port number.
+    const port = String(server.address().port)
+    process.stdout.write('- Local:         http://localhost:' + port.slice(0, 1))
+    setTimeout(() => {
+      if (MODE === 'split-with-stderr') process.stderr.write('warn: a line on stderr\\n')
+      setTimeout(() => process.stdout.write(port.slice(1) + '\\n'), 300)
+    }, 300)
+    return
+  }
   console.log('- Local:         http://localhost' + (MODE === 'odd-port-line' ? '' : ':' + server.address().port))
 })
 `
@@ -165,6 +175,18 @@ test("the installed Next.js prints the '- Local:' line the launcher reads", () =
   )
   expect(portFromLocalLine('- Local:         http://[::1]:64397')).toBe(64397)
   expect(portFromLocalLine('- Local:         http://localhost')).toBeUndefined()
+})
+
+test('a "- Local:" line that arrives in two writes gives the whole port', async () => {
+  const app = await start('split-port-line')
+  expect(app.port).toBeGreaterThan(9)
+  expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
+})
+
+test('a stderr line between the two writes does not cut the "- Local:" line', async () => {
+  const app = await start('split-with-stderr')
+  expect(app.port).toBeGreaterThan(9)
+  expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
 })
 
 test('it stops when the app never prints the port it bound', async () => {

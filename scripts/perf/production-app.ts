@@ -258,17 +258,18 @@ export async function launchProductionApp(
   let spawnError: Error | undefined
   let reported: number | undefined
   let unreadable: string | undefined
-  let output = ''
+  // One buffer per stream, so a stderr line cannot land inside a stdout one.
+  const output = { stdout: '', stderr: '' }
   const stderr: string[] = []
   app.on('error', (error) => (spawnError = error))
   app.on('exit', (code, signal) => {
     exit = signal ? `signal ${signal}` : `code ${code}`
   })
-  const read = (chunk: Buffer) => {
-    output = (output + chunk.toString()).slice(-4000)
+  const read = (stream: keyof typeof output, chunk: Buffer) => {
+    output[stream] = (output[stream] + chunk.toString()).slice(-4000)
     if (reported !== undefined) return
     // Complete lines only; a line can arrive in two chunks.
-    for (const line of output
+    for (const line of output[stream]
       .split('\n')
       .slice(0, -1)
       .map((l) => l.trim()))
@@ -280,11 +281,11 @@ export async function launchProductionApp(
   }
   app.stdout?.on('data', (chunk: Buffer) => {
     process.stdout.write(chunk)
-    read(chunk)
+    read('stdout', chunk)
   })
   app.stderr?.on('data', (chunk: Buffer) => {
     process.stderr.write(chunk)
-    read(chunk)
+    read('stderr', chunk)
     stderr.push(chunk.toString())
     if (stderr.length > 20) stderr.shift()
   })
