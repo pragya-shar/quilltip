@@ -57,10 +57,22 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
     { initialNumItems: DESK_PAGE }
   )
   // The account's rows loaded so far; undefined until the first page.
-  const accountDrafts =
+  const liveDrafts =
     signedIn && draftPages.status !== 'LoadingFirstPage'
       ? draftPages.results
       : undefined
+  // While the desk sends drafts kept only on this device, the account's
+  // list is shown as it was before: the account's new row and this
+  // device's record of it change together, so a draft is never shown
+  // twice in between.
+  const latestDrafts = useRef(liveDrafts)
+  useEffect(() => {
+    latestDrafts.current = liveDrafts
+  })
+  const [heldDrafts, setHeldDrafts] = useState<{
+    rows: typeof liveDrafts
+  } | null>(null)
+  const accountDrafts = heldDrafts ? heldDrafts.rows : liveDrafts
   const accountPublished =
     signedIn && publishedPages.status !== 'LoadingFirstPage'
       ? publishedPages.results
@@ -87,16 +99,22 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
       setRecords(await device.deviceRecords(store, local))
       if (!auth.userId) return
       const open = await device.openDraftIds()
-      await sendWaitingDrafts({
-        store,
-        userId: auth.userId,
-        account: makeAccountPort(convex, auth.userId),
-        readRow: makeRowReader(convex, auth.userId),
-        open,
-        storage: local,
-      })
-      await device.pruneRecords(store, auth.userId, open)
-      if (!cancelled) setRecords(await device.deviceRecords(store, local))
+      setHeldDrafts({ rows: latestDrafts.current })
+      try {
+        await sendWaitingDrafts({
+          store,
+          userId: auth.userId,
+          account: makeAccountPort(convex, auth.userId),
+          readRow: makeRowReader(convex, auth.userId),
+          open,
+          storage: local,
+        })
+        await device.pruneRecords(store, auth.userId, open)
+        if (!cancelled) setRecords(await device.deviceRecords(store, local))
+      } finally {
+        // In the same render as the records above.
+        setHeldDrafts(null)
+      }
     })()
     return () => {
       cancelled = true

@@ -374,12 +374,32 @@ test.describe('fault journeys', () => {
     await expect(page.getByText('Private words')).toHaveCount(0)
     await control('/__fail?name=write:saveDraft&on=0')
     await signIn(context, 'u1')
+    // While the desk sends it, the draft is on the desk once, at every
+    // moment: never as the account's row and this device's row at once.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __most: number }
+      w.__most = 0
+      new MutationObserver(() => {
+        const shown = [
+          ...document.querySelectorAll(
+            '.qt-write-desk__current-title, .qt-write-desk__row-title'
+          ),
+        ].filter((el) => el.textContent === 'Private words').length
+        w.__most = Math.max(w.__most, shown)
+      }).observe(document, { childList: true, subtree: true })
+    })
     await page.goto('/write')
     await expect(page.getByText('Private words')).toBeVisible()
     // The desk sends what the closed editor could not.
     await expect
       .poll(async () => (await account()).articles.map((a) => words(a.content)))
       .toEqual([typed])
+    await page.waitForTimeout(500)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __most: number }).__most
+      )
+    ).toBe(1)
   })
 
   test('9b. signing out from another surface after a fresh load: told about the words kept here, never about another account', async ({
