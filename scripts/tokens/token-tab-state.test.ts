@@ -1,0 +1,454 @@
+/**
+ * The state of each balance contract and each token's readiness
+ * (`convex/lib/chain/tokenTabState.ts`): one contract reads exactly as
+ * before tokens; with two, each token is ready on its own contract's state
+ * only; a contract that holds another token is never ready; and a failed
+ * read never counts as a fresh one.
+ */
+import { describe, expect, it } from 'vitest'
+import { Asset, Keypair, Networks } from '@stellar/stellar-sdk'
+import type { Doc } from '../../convex/_generated/dataModel'
+import {
+  TAB_READINESS_CAUSES,
+  TAB_STATE_MAX_AGE_MS,
+  acceptorKeyOf,
+  evaluateTabReadiness,
+} from '../../convex/lib/chain/tabReadiness'
+import {
+  TOKEN_READINESS_CAUSES,
+  contractTokenCheck,
+  indexedTabContracts,
+  mergeContractRead,
+  readinessByToken,
+  refreshTargets,
+  stateFromChainConfig,
+  tokenOfEvent,
+  tokenReadiness,
+  type TabContractState,
+} from '../../convex/lib/chain/tokenTabState'
+import {
+  defaultToken,
+  heldDeploymentTokens,
+} from '../../convex/lib/chain/tokens'
+import shared from '../../contracts/shared/test-vectors.json'
+
+const TAB_XLM = 'CB2OJSZTDGEA2GPQ5TXXEWBVBDY4SS3XN4B46OTSNQHZNXFF4RBHTLFK'
+const TAB_USDC = 'CAJS4RVGLFL2ANWW7W6Q4RGOZQXSVXW5BQKJ7A3ISE4EOUM5HHO77CQL'
+const OTHER_TAB = 'CDBOP4A7OWAYJZ7LTPG6BEDTRFZ5RDPXEEYIOTKSAAGZIJ6JE5Q5OPUW'
+const NATIVE = Asset.native().contractId(Networks.TESTNET)
+const USDC = new Asset(
+  'USDC',
+  'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'
+).contractId(Networks.TESTNET)
+
+const EPOCH = 'testnet-tokens'
+const SETTLER = Keypair.fromRawEd25519Seed(new Uint8Array(32).fill(71))
+const OTHER_SETTLER = Keypair.fromRawEd25519Seed(new Uint8Array(32).fill(72))
+const ACCEPTOR_SEED = shared.keys.acceptor.seed
+const acceptor = acceptorKeyOf(ACCEPTOR_SEED)
+if (acceptor.status !== 'ok')
+  throw new Error('the test acceptor seed is not usable')
+const ACCEPTOR_KEY = acceptor.value
+const OTHER_KEY = 'ef'.repeat(32)
+const NOW = Date.UTC(2026, 10, 28, 12)
+
+const base = {
+  STELLAR_NETWORK: 'TESTNET',
+  NETWORK_PASSPHRASE: Networks.TESTNET,
+  CHAIN_EPOCH: EPOCH,
+  SETTLEMENT_ENABLED: 'true',
+  TAB_SETTLER_SECRET: SETTLER.secret(),
+  TAB_ACCEPTOR_SECRET: ACCEPTOR_SEED,
+}
+const one = { ...base, TAB_CONTRACT_ID: TAB_XLM, TOKEN_CONTRACT_ID: NATIVE }
+const two = { ...one, BALANCE_CONTRACTS: `usdc:${TAB_USDC},xlm:${TAB_XLM}` }
+const chain = { network: 'TESTNET' as const, chainEpoch: EPOCH }
+
+/** A contract's state as one clean refresh stores it. */
+const stateOf = (
+  tabContractId: string,
+  tokenContractId: string,
+  over: Partial<TabContractState> = {}
+): TabContractState => ({
+  ...chain,
+  tabContractId,
+  tokenContractId,
+  acceptorKeys: [ACCEPTOR_KEY],
+  settlers: [SETTLER.publicKey()],
+  paused: false,
+  stateReadAt: NOW,
+  refreshedAt: NOW,
+  ...over,
+})
+const xlmState = (over: Partial<TabContractState> = {}) =>
+  stateOf(TAB_XLM, NATIVE, over)
+const usdcState = (over: Partial<TabContractState> = {}) =>
+  stateOf(TAB_USDC, USDC, over)
+const byToken = (
+  env: Record<string, string | undefined>,
+  states: TabContractState[]
+) =>
+  Object.fromEntries(
+    readinessByToken(env, states).map((r) => [r.tokenId, r.causes])
+  )
+
+describe('which balance contracts a refresh reads', () => {
+  it('is the one contract of a deployment from before tokens', () => {
+    expect(refreshTargets(one)).toEqual([
+      { tokenId: 'xlm', tabContractId: TAB_XLM, tokenContractId: NATIVE },
+    ])
+  })
+
+  it('is every listed contract, each with the token it must hold', () => {
+    expect(refreshTargets(two)).toEqual([
+      { tokenId: 'usdc', tabContractId: TAB_USDC, tokenContractId: USDC },
+      { tokenId: 'xlm', tabContractId: TAB_XLM, tokenContractId: NATIVE },
+    ])
+  })
+
+  it('is nothing when no balance contract is set', () => {
+    expect(refreshTargets(base)).toEqual([])
+    expect(indexedTabContracts(base)).toEqual([])
+  })
+})
+
+describe('what a refresh stores for one contract', () => {
+  const target = { tabContractId: TAB_USDC }
+  const full = {
+    tokenContractId: USDC,
+    acceptorKeys: [ACCEPTOR_KEY],
+    settlers: [SETTLER.publicKey()],
+    paused: false,
+  }
+
+  it('a clean read is stored whole and counts as read now', () => {
+    expect(mergeContractRead(null, target, chain, full, NOW)).toEqual(
+      usdcState()
+    )
+  })
+
+  it('a read that failed keeps the previous value and does not count as read now', () => {
+    const earlier = usdcState({
+      stateReadAt: NOW - 60_000,
+      refreshedAt: NOW - 60_000,
+    })
+    const next = mergeContractRead(
+      earlier,
+      target,
+      chain,
+      { ...full, paused: undefined, lastError: 'paused: timed out' },
+      NOW
+    )
+    expect(next).toEqual({
+      ...earlier,
+      refreshedAt: NOW,
+      lastError: 'paused: timed out',
+    })
+    // The kept pause value is the earlier read's, and its time says so.
+    expect(next.stateReadAt).toBe(NOW - 60_000)
+  })
+
+  it('a part that was read replaces the previous one, also when another part failed', () => {
+    const earlier = usdcState({ stateReadAt: NOW - 60_000 })
+    const next = mergeContractRead(
+      earlier,
+      target,
+      chain,
+      { ...full, paused: true, settlers: undefined },
+      NOW
+    )
+    expect(next.paused).toBe(true)
+    expect(next.settlers).toEqual([SETTLER.publicKey()])
+    expect(next.stateReadAt).toBe(NOW - 60_000)
+  })
+
+  it('a first refresh with a failed read has no read time at all', () => {
+    const next = mergeContractRead(
+      null,
+      target,
+      chain,
+      { ...full, acceptorKeys: undefined },
+      NOW
+    )
+    expect(next).not.toHaveProperty('stateReadAt')
+    expect(next).not.toHaveProperty('acceptorKeys')
+    expect(next.settlers).toEqual([SETTLER.publicKey()])
+  })
+
+  it('drops what was read for another epoch, network or contract', () => {
+    const failed = { ...full, settlers: undefined }
+    for (const previous of [
+      usdcState({ chainEpoch: 'testnet-earlier' }),
+      usdcState({ network: 'MAINNET' }),
+      stateOf(OTHER_TAB, USDC),
+    ]) {
+      const next = mergeContractRead(previous, target, chain, failed, NOW)
+      expect(next).not.toHaveProperty('settlers')
+      expect(next).not.toHaveProperty('stateReadAt')
+      expect(next).toMatchObject({ ...chain, tabContractId: TAB_USDC })
+    }
+  })
+
+  it('a clean read clears the last error', () => {
+    const next = mergeContractRead(
+      usdcState({ lastError: 'paused: timed out' }),
+      target,
+      chain,
+      full,
+      NOW
+    )
+    expect(next).not.toHaveProperty('lastError')
+  })
+})
+
+describe('the token a balance contract holds', () => {
+  it('must be the registry’s token contract for that token', () => {
+    const usdc = { sac: USDC }
+    expect(contractTokenCheck(usdcState(), usdc)).toBe('ok')
+    expect(contractTokenCheck(xlmState(), usdc)).toBe('mismatch')
+    expect(
+      contractTokenCheck(usdcState({ tokenContractId: undefined }), usdc)
+    ).toBe('unread')
+    expect(contractTokenCheck(null, usdc)).toBe('unread')
+  })
+})
+
+describe('one balance contract reads as before tokens', () => {
+  const config = (over: Partial<Doc<'chainConfig'>> = {}) =>
+    ({
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabContractId: TAB_XLM,
+      tokenContractId: NATIVE,
+      tabAcceptorKeys: [ACCEPTOR_KEY],
+      tabSettlers: [SETTLER.publicKey()],
+      tabStateReadAt: NOW,
+      paused: { tab: false },
+      refreshedAt: NOW,
+      ...over,
+    }) as Doc<'chainConfig'>
+
+  const configs: Array<[string, Doc<'chainConfig'> | null]> = [
+    ['fresh', config()],
+    ['no row', null],
+    ['paused', config({ paused: { tab: true } })],
+    ['pause never read', config({ paused: {} })],
+    ['no acceptor keys', config({ tabAcceptorKeys: undefined })],
+    ['no settlers', config({ tabSettlers: undefined })],
+    ['never read whole', config({ tabStateReadAt: undefined })],
+    [
+      'read too long before the last refresh',
+      config({ tabStateReadAt: NOW - TAB_STATE_MAX_AGE_MS - 1 }),
+    ],
+    [
+      'read just inside the allowed age',
+      config({ tabStateReadAt: NOW - TAB_STATE_MAX_AGE_MS }),
+    ],
+    ['another epoch', config({ chainEpoch: 'testnet-earlier' })],
+    ['another balance contract', config({ tabContractId: OTHER_TAB })],
+    ['no balance contract', config({ tabContractId: undefined })],
+    ['no token contract on the row', config({ tokenContractId: undefined })],
+    [
+      'another settler listed',
+      config({ tabSettlers: [OTHER_SETTLER.publicKey()] }),
+    ],
+    ['another acceptor key listed', config({ tabAcceptorKeys: [OTHER_KEY] })],
+  ]
+  const envs: Array<[string, Record<string, string | undefined>]> = [
+    ['all set', one],
+    ['settlement off', { ...one, SETTLEMENT_ENABLED: 'false' }],
+    ['settlement unset', { ...one, SETTLEMENT_ENABLED: undefined }],
+    ['no settler secret', { ...one, TAB_SETTLER_SECRET: undefined }],
+    ['a malformed settler secret', { ...one, TAB_SETTLER_SECRET: 'SABC' }],
+    ['another settler', { ...one, TAB_SETTLER_SECRET: OTHER_SETTLER.secret() }],
+    ['no acceptor secret', { ...one, TAB_ACCEPTOR_SECRET: ' ' }],
+    ['a malformed acceptor secret', { ...one, TAB_ACCEPTOR_SECRET: 'zz' }],
+    ['another acceptor', { ...one, TAB_ACCEPTOR_SECRET: 'cd'.repeat(32) }],
+    // A token contract the registry does not know: the native asset there.
+    ['a test token contract', { ...one, TOKEN_CONTRACT_ID: OTHER_TAB }],
+    ['no token contract set', { ...one, TOKEN_CONTRACT_ID: undefined }],
+  ]
+
+  it.each(envs)(
+    'with %s, every state of the cached row gives the same answer',
+    (_, env) => {
+      const token = defaultToken(env)!
+      expect(token.balanceContract).toBe(TAB_XLM)
+      let notReady = 0
+      for (const [name, row] of configs) {
+        const before = evaluateTabReadiness(env, row)
+        const now = tokenReadiness(env, token, stateFromChainConfig(row, token))
+        expect({ ready: now.ready, causes: now.causes }, name).toEqual(before)
+        if (!before.ready) notReady++
+        // The list form of the same deployment gives the same again.
+        expect(
+          readinessByToken(
+            env,
+            [stateFromChainConfig(row, token)].flatMap((s) => (s ? [s] : []))
+          ),
+          name
+        ).toEqual([now])
+      }
+      expect(notReady).toBeGreaterThan(8)
+    }
+  )
+
+  it('the comparison covers every cause of the existing rule', () => {
+    const seen = new Set<string>()
+    for (const [, env] of envs) {
+      for (const [, row] of configs) {
+        for (const cause of evaluateTabReadiness(env, row).causes)
+          seen.add(cause)
+      }
+    }
+    expect([...seen].sort()).toEqual([...TAB_READINESS_CAUSES].sort())
+  })
+})
+
+describe('with two balance contracts, each token is ready on its own', () => {
+  it('both are ready when both contracts are', () => {
+    expect(readinessByToken(two, [usdcState(), xlmState()])).toEqual([
+      { tokenId: 'usdc', tabContractId: TAB_USDC, ready: true, causes: [] },
+      { tokenId: 'xlm', tabContractId: TAB_XLM, ready: true, causes: [] },
+    ])
+  })
+
+  it('one contract’s fault stops only its own token', () => {
+    const faults: Array<[Partial<TabContractState>, string[]]> = [
+      [{ paused: true }, ['paused']],
+      [{ settlers: [OTHER_SETTLER.publicKey()] }, ['settler_not_listed']],
+      [{ acceptorKeys: [OTHER_KEY] }, ['acceptor_not_listed']],
+      [{ stateReadAt: NOW - TAB_STATE_MAX_AGE_MS - 1 }, ['config_missing']],
+      [{ chainEpoch: 'testnet-earlier' }, ['config_missing']],
+      [{ tokenContractId: undefined }, ['config_missing']],
+      [{ tokenContractId: NATIVE }, ['token_mismatch']],
+      [
+        { paused: true, tokenContractId: undefined },
+        ['config_missing', 'paused'],
+      ],
+      [{ paused: true, tokenContractId: NATIVE }, ['paused', 'token_mismatch']],
+    ]
+    for (const [fault, causes] of faults) {
+      expect(
+        byToken(two, [usdcState(fault), xlmState()]),
+        JSON.stringify(fault)
+      ).toEqual({
+        usdc: causes,
+        xlm: [],
+      })
+    }
+    // And the other way round.
+    expect(byToken(two, [usdcState(), xlmState({ paused: true })])).toEqual({
+      usdc: [],
+      xlm: ['paused'],
+    })
+  })
+
+  it('a token whose contract has no cached state is not ready', () => {
+    expect(byToken(two, [xlmState()])).toEqual({
+      usdc: ['config_missing'],
+      xlm: [],
+    })
+    expect(byToken(two, [])).toEqual({
+      usdc: ['config_missing'],
+      xlm: ['config_missing'],
+    })
+  })
+
+  it('one contract’s state never counts for another token', () => {
+    // Only the XLM contract was read; a row of it is not the USDC contract's.
+    const [usdc] = heldDeploymentTokens(two)
+    expect(tokenReadiness(two, usdc!, xlmState()).causes).toEqual([
+      'config_missing',
+    ])
+  })
+
+  it('settings that point each token at the other’s contract leave no token ready', () => {
+    // The contracts say truthfully what they hold; the settings are swapped.
+    const swapped = {
+      ...base,
+      BALANCE_CONTRACTS: `usdc:${TAB_XLM},xlm:${TAB_USDC}`,
+    }
+    expect(byToken(swapped, [usdcState(), xlmState()])).toEqual({
+      usdc: ['token_mismatch'],
+      xlm: ['token_mismatch'],
+    })
+  })
+
+  it('what stops every token stops each one', () => {
+    expect(
+      byToken({ ...two, SETTLEMENT_ENABLED: 'false' }, [
+        usdcState(),
+        xlmState(),
+      ])
+    ).toEqual({ usdc: ['settlement_off'], xlm: ['settlement_off'] })
+    expect(
+      byToken({ ...two, TAB_SETTLER_SECRET: undefined }, [
+        usdcState(),
+        xlmState(),
+      ])
+    ).toEqual({ usdc: ['settler_unset'], xlm: ['settler_unset'] })
+  })
+
+  it('lists causes in one fixed order, the token check last', () => {
+    expect(TOKEN_READINESS_CAUSES).toEqual([
+      ...TAB_READINESS_CAUSES,
+      'token_mismatch',
+    ])
+    const all = tokenReadiness(
+      { ...two, SETTLEMENT_ENABLED: 'false', TAB_ACCEPTOR_SECRET: undefined },
+      heldDeploymentTokens(two)[0]!,
+      usdcState({ paused: true, tokenContractId: NATIVE })
+    ).causes
+    expect(all).toEqual([
+      'settlement_off',
+      'paused',
+      'acceptor_unset',
+      'token_mismatch',
+    ])
+  })
+
+  it('never returns secret material', () => {
+    const out = JSON.stringify([
+      readinessByToken(two, [usdcState(), xlmState({ paused: true })]),
+      readinessByToken({ ...two, TAB_SETTLER_SECRET: 'SABC' }, []),
+      refreshTargets(two),
+      indexedTabContracts(two),
+    ])
+    for (const secret of [SETTLER.secret(), ACCEPTOR_SEED, 'SABC']) {
+      expect(out).not.toContain(secret)
+    }
+  })
+})
+
+describe('the contracts the indexer follows', () => {
+  it('are every balance contract, and an event is of its contract’s token', () => {
+    const contracts = indexedTabContracts(two)
+    expect(contracts).toEqual([
+      { tokenId: 'usdc', contractId: TAB_USDC },
+      { tokenId: 'xlm', contractId: TAB_XLM },
+    ])
+    expect(tokenOfEvent(contracts, TAB_USDC)).toBe('usdc')
+    expect(tokenOfEvent(contracts, TAB_XLM)).toBe('xlm')
+    expect(indexedTabContracts(one)).toEqual([
+      { tokenId: 'xlm', contractId: TAB_XLM },
+    ])
+  })
+
+  it('an event of any other contract is of no token', () => {
+    const contracts = indexedTabContracts(two)
+    for (const other of [
+      OTHER_TAB,
+      NATIVE,
+      USDC,
+      '',
+      'constructor',
+      '__proto__',
+      TAB_XLM.toLowerCase(),
+      `${TAB_XLM} `,
+    ]) {
+      expect(tokenOfEvent(contracts, other), other).toBe(null)
+    }
+    expect(tokenOfEvent([], TAB_XLM)).toBe(null)
+  })
+})
