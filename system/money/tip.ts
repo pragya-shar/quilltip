@@ -18,7 +18,14 @@ export type TipControlPhase =
   | { phase: 'idle' }
   | { phase: 'holding'; amount: MoneyValue }
   | { phase: 'sending'; amount: MoneyValue }
-  | { phase: 'sent'; amount: MoneyValue }
+  | {
+      phase: 'sent'
+      /** What was accepted: after a duplicate, the receipt's amount. */
+      amount: MoneyValue
+      /** The receipt accepted for this tip's reference is not the tip the
+       * reader chose: what was accepted, from the receipt. */
+      other?: { writer: string; target: string | null }
+    }
   /** Refused, confirmed by the server, or stopped before anything was
    * sent: nothing was paid. */
   | { phase: 'failed'; amount: MoneyValue }
@@ -151,20 +158,26 @@ export function tipButtonLabel(
 
 /** The line that explains a refusal (it takes focus), if any. */
 export function tipNote(state: TipControlPhase): string | null {
-  return state.phase === 'failed'
-    ? `That tip did not go through. Your ${labelAmount(state.amount)} is back in your balance. You were not charged.`
-    : null
+  if (state.phase === 'failed')
+    return `That tip did not go through. Your ${labelAmount(state.amount)} is back in your balance. You were not charged.`
+  if (state.phase === 'sent' && state.other)
+    return `Already sent for this: ${labelAmount(state.amount)} to ${state.other.writer}${
+      state.other.target ? `, for ${state.other.target}` : ''
+    }. Nothing more was sent.`
+  return null
 }
 
 /**
  * What a tip's failure code means for the reader: three outcomes, never two.
  * Money back is promised only on a confirmed refusal.
- * - 'sent': the server had already accepted it (an answer lost, then the
- *   same submit again).
+ * - 'sent': accepted. The server answers an exact repeat of an accepted
+ *   submit with the acceptance itself, so no code means sent.
  * - 'refused': the server refused this request, or it stopped before
  *   anything was signed or sent. Nothing was paid.
  * - 'unknown': anything else, the signed tip with no answer first among
- *   them. A code with no row here is 'unknown': the reader is never told
+ *   them, and a duplicate reference: a receipt exists for this tip's
+ *   reference but differs from this submit, so only that receipt says what
+ *   was sent (`phaseAfterReceipt`). A code with no row here is 'unknown': the reader is never told
  *   they were not charged on a guess.
  */
 export type TipOutcome = 'sent' | 'refused' | 'unknown'
@@ -241,8 +254,9 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = {
   ...Object.fromEntries(
     STOP_REASONS.map((reason) => [`STOPPED_${reason}`, 'refused'])
   ),
-  // An identical submit was accepted before.
-  TAB_DUPLICATE_REFERENCE: 'sent',
+  // A receipt exists for this reference, and differs from this submit:
+  // read it before saying anything (phaseAfterReceipt).
+  TAB_DUPLICATE_REFERENCE: 'unknown',
   // The signed voucher was sent; no answer came. The page reconciles it
   // with the same request.
   UNCONFIRMED: 'unknown',
@@ -260,6 +274,42 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = {
 /** The outcome of a failure code: its row, else 'unknown'. */
 export function tipOutcome(code: string): TipOutcome {
   return TIP_OUTCOMES[code] ?? 'unknown'
+}
+
+/** The tip the reader chose, by identity: what a receipt must match. */
+export type TipIntent = { cents: number; writer: string; target: string }
+
+/** A receipt accepted for a tip's reference (the money layer reads it). */
+export type AcceptedReceipt = {
+  amount: MoneyValue
+  writer: string
+  target: string
+  /** How the screen names them: "Mara", "a line of “Twenty grams”". */
+  writerName: string
+  targetLabel: string | null
+}
+
+/**
+ * After a duplicate reference, the receipt accepted for it decides. The
+ * same amount, writer and article or line: Sent, with that receipt. Else
+ * Sent with what the receipt says was accepted, and a note that states it;
+ * the figures the reader chose are never shown as sent.
+ */
+export function phaseAfterReceipt(
+  intent: TipIntent,
+  receipt: AcceptedReceipt
+): TipControlPhase {
+  const same =
+    Math.round(receipt.amount.cents * 1e6) === Math.round(intent.cents * 1e6) &&
+    receipt.writer === intent.writer &&
+    receipt.target === intent.target
+  return same
+    ? { phase: 'sent', amount: receipt.amount }
+    : {
+        phase: 'sent',
+        amount: receipt.amount,
+        other: { writer: receipt.writerName, target: receipt.targetLabel },
+      }
 }
 
 /** The control's phase after a failure with `code`. */

@@ -3,6 +3,8 @@ import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
 import {
   TIP_OUTCOMES,
   phaseAfterFailure,
+  phaseAfterReceipt,
+  type AcceptedReceipt,
   tipButtonLabel,
   tipNote,
   tipOutcome,
@@ -31,8 +33,13 @@ describe('the outcome of each failure code', () => {
     expect(tipOutcome(code)).toBe('refused')
   })
 
-  it('an identical submit already accepted is sent', () => {
-    expect(tipOutcome('TAB_DUPLICATE_REFERENCE')).toBe('sent')
+  it('a duplicate reference is not known until its receipt is read', () => {
+    // The server returns an exact repeat as a success; this code means a
+    // receipt exists for the reference and differs from this submit.
+    expect(tipOutcome('TAB_DUPLICATE_REFERENCE')).toBe('unknown')
+    expect(phaseAfterFailure('TAB_DUPLICATE_REFERENCE', one).phase).toBe(
+      'checking'
+    )
   })
 
   it('a signed tip with no answer is not known', () => {
@@ -89,14 +96,50 @@ describe('the control after a failure', () => {
     expect(tipButtonLabel(state, one, 'article')).toBe('Checking your tip $1')
   })
 
-  it('the reply lost after acceptance, then the same request again: Sent', () => {
+  const intent = { cents: 100, writer: 'w-mara', target: 'a-twenty-grams' }
+  const receipt = (over: Partial<AcceptedReceipt> = {}): AcceptedReceipt => ({
+    amount: one,
+    writer: 'w-mara',
+    target: 'a-twenty-grams',
+    writerName: 'Mara',
+    targetLabel: '“Twenty grams”',
+    ...over,
+  })
+
+  it('the reply lost after acceptance: Checking, then Sent once the receipt matches', () => {
     // The first answer was lost: not known.
     expect(phaseAfterFailure('UNCONFIRMED', one).phase).toBe('checking')
-    // The page reconciles with the same signed voucher; the server says it
-    // already accepted it.
-    const after = phaseAfterFailure('TAB_DUPLICATE_REFERENCE', one)
-    expect(after.phase).toBe('sent')
+    // The same request again; the server has a receipt for the reference.
+    expect(phaseAfterFailure('TAB_DUPLICATE_REFERENCE', one).phase).toBe(
+      'checking'
+    )
+    // The page reads that receipt: the same amount, writer and article.
+    const after = phaseAfterReceipt(intent, receipt())
+    expect(after).toEqual({ phase: 'sent', amount: one })
     expect(tipNote(after)).toBeNull()
     expect(tipButtonLabel(after, one, 'article')).toBe('Sent $1')
+  })
+
+  it('a receipt that differs never shows the chosen figures as sent', () => {
+    const two = { cents: 200, display: '$2.00', short: '$2' }
+    const other = phaseAfterReceipt(intent, receipt({ amount: two }))
+    expect(tipButtonLabel(other, one, 'article')).toBe('Sent $2')
+    expect(tipButtonLabel(other, one, 'article')).not.toContain('$1')
+    expect(tipNote(other)).toBe(
+      'Already sent for this: $2 to Mara, for “Twenty grams”. Nothing more was sent.'
+    )
+    // Another writer or another line: the note names what was accepted.
+    const elsewhere = phaseAfterReceipt(
+      intent,
+      receipt({
+        writer: 'w-theo',
+        writerName: 'Theo',
+        target: 'a-other',
+        targetLabel: null,
+      })
+    )
+    expect(tipNote(elsewhere)).toBe(
+      'Already sent for this: $1 to Theo. Nothing more was sent.'
+    )
   })
 })
