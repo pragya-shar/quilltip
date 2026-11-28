@@ -6,6 +6,7 @@ import { tabLock } from './tabLock'
 
 let flow: Flow | null = null
 let flowServices: NewcomerServices | null = null
+let unhide: (() => void) | null = null
 
 function storage(): Storage | null {
   try {
@@ -19,9 +20,21 @@ function storage(): Storage | null {
 export function pageFlow(services: NewcomerServices): Flow {
   if (flow && flowServices === services) return flow
   flowServices = services
+  const lock = tabLock(storage())
+  // A page that goes away (a reload, a closed tab) frees the lock at once,
+  // so the next page is never told "another tab".
+  unhide?.()
+  unhide = null
+  try {
+    const release = () => lock.release()
+    window.addEventListener('pagehide', release)
+    unhide = () => window.removeEventListener('pagehide', release)
+  } catch {
+    // No window: nothing to release on.
+  }
   flow = createFlow({
     services,
-    lock: tabLock(storage()),
+    lock,
     ui: {
       open: (intent) => {
         sheetStack.open(FIRST_TIP_SHEET, { intent })
@@ -39,8 +52,10 @@ export function pageFlow(services: NewcomerServices): Flow {
   return flow
 }
 
-/** For tests: forget the page's flow. */
+/** Forget the page's flow (sign-out, and tests). */
 export function resetPageFlow() {
+  unhide?.()
+  unhide = null
   flow = null
   flowServices = null
 }

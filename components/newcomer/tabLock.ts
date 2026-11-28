@@ -9,11 +9,17 @@ export const LOCK_STALE_MS = 120_000
 /** While held, the lock is renewed this often, so a slow account keeps it. */
 export const LOCK_RENEW_MS = 30_000
 
+/** No first tip holds the lock longer than this: renewal stops, and the
+ * stamp ages out. */
+export const LOCK_MAX_MS = 300_000
+
 /**
  * One account at a time per browser: a second tab that presses "Create a
  * passkey" while the first is still making the account is told so, and
  * nothing is sent there. Storage that throws (some private windows) takes
- * no lock and refuses nothing.
+ * no lock and refuses nothing. A stamp from the future (a clock moved back,
+ * a corrupt value) is stale; the page releases its lock when it goes away
+ * (`release` on pagehide, ./pageFlow).
  */
 export function tabLock(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null,
@@ -21,8 +27,14 @@ export function tabLock(
   now: () => number = () => Date.now()
 ): TabLock {
   let held = false
+  let takenAt = 0
   let renew: ReturnType<typeof setInterval> | null = null
   const stamp = () => {
+    if (now() - takenAt > LOCK_MAX_MS) {
+      if (renew) clearInterval(renew)
+      renew = null
+      return
+    }
     try {
       storage?.setItem(LOCK_KEY, JSON.stringify({ tab, at: now() }))
     } catch {
@@ -36,13 +48,16 @@ export function tabLock(
         const raw = storage.getItem(LOCK_KEY)
         if (raw) {
           const other = JSON.parse(raw) as { tab?: string; at?: number }
+          const age = typeof other.at === 'number' ? now() - other.at : NaN
           if (
             other.tab !== tab &&
-            typeof other.at === 'number' &&
-            now() - other.at < LOCK_STALE_MS
+            age < LOCK_STALE_MS &&
+            // From the future: no tab wrote that.
+            age > -LOCK_RENEW_MS
           )
             return false
         }
+        if (!held) takenAt = now()
         stamp()
         held = true
         renew ??= setInterval(stamp, LOCK_RENEW_MS)
