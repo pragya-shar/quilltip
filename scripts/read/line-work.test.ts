@@ -63,6 +63,23 @@ describe("the keyboard's sentences", () => {
     lineSentences(root)
     expect(closestCalls(() => lineSentences(root))).toBe(0)
   })
+
+  it('are worked out again once the text changes, in the same task', () => {
+    const root = mount(2)
+    const before = lineSentences(root).map((s) => s.text)
+    const extra = document.createElement('p')
+    extra.textContent = 'A new line came in. Then another.'
+    root.append(extra)
+    const added = lineSentences(root).map((s) => s.text)
+    expect(added.slice(0, before.length)).toEqual(before)
+    expect(added.slice(before.length)).toEqual([
+      'A new line came in.',
+      'Then another.',
+    ])
+    // A change inside a text node counts too.
+    extra.firstChild!.textContent = 'Only this one.'
+    expect(lineSentences(root).at(-1)?.text).toBe('Only this one.')
+  })
 })
 
 describe('a range for every sentence', () => {

@@ -1320,6 +1320,21 @@ test('kept lines come back on open, and ?highlight= lands on one with nothing ch
   )
 })
 
+test('a kept row whose words have changed is not drawn, and Keep is not shown as pressed', async ({
+  page,
+}) => {
+  await open(page, '&kept=stale&highlight=hk1')
+  await expect(page.locator('#read-body')).toContainText(LINES.quote)
+  await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveCount(0)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(0)
+  await tapLine(page, 'rarely remembers')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(page.locator('.qt-read__dock .qt-keep')).toHaveAttribute(
+    'aria-pressed',
+    'false'
+  )
+})
+
 test('with no balance, the button names what it adds money for', async ({
   page,
 }) => {

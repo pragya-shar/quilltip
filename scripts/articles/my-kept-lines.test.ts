@@ -3,6 +3,7 @@ import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
+import { MY_KEPT_LINES_LIMIT } from '../../convex/highlights'
 import type { Id } from '../../convex/_generated/dataModel'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -90,4 +91,33 @@ test('none signed out, and none on a draft of another writer', async () => {
       .withIdentity({ subject: `${draft.reader}|session` })
       .query(api.highlights.getMyKeptLines, { articleId: draft.articleId })
   ).toEqual([])
+})
+
+test('at most 500 lines of each kind, the first ones by place', async () => {
+  const { t, reader, articleId } = await setUp()
+  await t.run(async (ctx) => {
+    for (const isPublic of [false, true])
+      for (let i = 0; i < MY_KEPT_LINES_LIMIT + 1; i++)
+        await ctx.db.insert('highlights', {
+          articleId,
+          userId: reader,
+          articleTitle: 'Words to keep',
+          articleSlug: 'words-to-keep',
+          articleAuthor: 'writer',
+          text: 'A line.',
+          startOffset: 1000 + i,
+          endOffset: 1007 + i,
+          startContainerPath: 'p',
+          endContainerPath: 'p',
+          highlightId: `bulk-${isPublic}-${i}`,
+          isPublic,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+  })
+  const lines = await t
+    .withIdentity({ subject: `${reader}|session` })
+    .query(api.highlights.getMyKeptLines, { articleId })
+  // Two of each kind were there before: the read stops at the bound.
+  expect(lines).toHaveLength(2 * MY_KEPT_LINES_LIMIT)
 })

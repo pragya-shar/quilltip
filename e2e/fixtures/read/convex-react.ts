@@ -9,7 +9,10 @@ const params = new URLSearchParams(location.search)
 const run = params.get('run') ?? 'default'
 const live = params.get('doc') ?? 'current'
 
-const kept = params.get('kept') === '1'
+// `kept=1`: the reader kept the quote's last sentence. `kept=stale`: the
+// row's offsets fall on that sentence, but its text is from an older version.
+const kept = params.get('kept')
+const STALE_TEXT = 'It seldom remembers anyone.'
 
 /** The reader's kept line in the fixture: the quote's last sentence. */
 export const KEPT_LINE = {
@@ -50,7 +53,9 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
       if (!kept) return NO_ROWS
       // Found in the rendered text once it is on the page.
       if (!keptRows && document.getElementById('read-body'))
-        keptRows = [keptRow()]
+        keptRows = [
+          kept === 'stale' ? { ...keptRow(), text: STALE_TEXT } : keptRow(),
+        ]
       return keptRows
     default:
       return undefined
