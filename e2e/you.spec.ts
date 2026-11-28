@@ -1,0 +1,275 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+
+// You (`/you`) in the application shell over a stand-in backend
+// (e2e/fixtures/you). Touch taps at 390 in Chromium and WebKit. Each test
+// has a fresh browser, so a fresh backend.
+
+type Backend = {
+  user: {
+    name: string
+    username: string
+    bio: string
+    avatar: string | null
+  } | null
+  calls: { name: string; args: Record<string, unknown> }[]
+}
+const backend = (page: Page) =>
+  page.evaluate(() => window.__you.state()) as Promise<Backend>
+const writes = async (page: Page, name: string) =>
+  (await backend(page)).calls.filter((c) => c.name === name)
+
+async function tap(page: Page, target: Locator) {
+  await expect(target).toBeVisible()
+  await target.scrollIntoViewIfNeeded()
+  const box = (await target.boundingBox())!
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+}
+
+async function open(page: Page, seed = 'signed-in') {
+  await page.goto(`/you?seed=${seed}`)
+  await page.evaluate(() => document.fonts.ready)
+}
+
+const head = (page: Page) => page.locator('.qt-you__head')
+const profileSheet = (page: Page) =>
+  page.getByRole('dialog', { name: 'Profile' })
+
+async function openProfile(page: Page) {
+  await tap(page, page.getByRole('button', { name: /^Name, handle and bio/ }))
+  await expect(profileSheet(page)).toBeVisible()
+  await expect(profileSheet(page).getByLabel('Name')).toBeVisible()
+}
+
+test('You lists what works and nothing else', async ({ page }) => {
+  await open(page)
+  await expect(head(page)).toContainText('Kim Moreau')
+  await expect(
+    head(page).getByRole('link', { name: 'quilltip.me/kim' })
+  ).toHaveAttribute('href', '/kim')
+  await expect(
+    page.getByRole('button', { name: /^Name, handle and bio/ })
+  ).toContainText('Kim Moreau · @kim')
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Delete account' })
+  ).toBeVisible()
+  // No section for what has no backend yet.
+  for (const words of [
+    /passkey/i,
+    /notification/i,
+    /tip amount/i,
+    /daily limit/i,
+    /show my name/i,
+  ])
+    await expect(page.getByText(words)).toHaveCount(0)
+})
+
+test('a profile change shows at once, then is saved', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => window.__you.latency(1500))
+  await openProfile(page)
+  const name = profileSheet(page).getByLabel('Name')
+  await name.fill('Kim M.')
+  await profileSheet(page)
+    .getByLabel('One line about you')
+    .fill('Rivers, winters, and the books on one shelf.')
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(profileSheet(page)).toBeHidden()
+  // At once, before the server has answered.
+  await expect(head(page)).toContainText('Kim M.')
+  expect((await backend(page)).user?.name).toBe('Kim Moreau')
+  // Then saved, once, as the caller's own write.
+  await expect
+    .poll(async () => (await backend(page)).user?.name, { timeout: 5000 })
+    .toBe('Kim M.')
+  const calls = await writes(page, 'users:updateProfile')
+  expect(calls).toEqual([
+    {
+      name: 'users:updateProfile',
+      args: {
+        name: 'Kim M.',
+        bio: 'Rivers, winters, and the books on one shelf.',
+      },
+    },
+  ])
+  await expect(head(page)).toContainText('Kim M.')
+})
+
+test('a failed save rolls back plainly and says what did not save', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => {
+    window.__you.latency(800)
+    window.__you.failNext('users:updateProfile')
+  })
+  await openProfile(page)
+  await profileSheet(page).getByLabel('Name').fill('Kim M.')
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(head(page)).toContainText('Kim M.')
+  await expect(
+    page.getByText('Your name was not saved. It is still Kim Moreau.')
+  ).toBeVisible({ timeout: 5000 })
+  await expect(head(page)).toContainText('Kim Moreau')
+  await expect(head(page)).not.toContainText('Kim M.')
+  expect((await backend(page)).user?.name).toBe('Kim Moreau')
+})
+
+test('a name the rule refuses is said in the form, and nothing is sent', async ({
+  page,
+}) => {
+  await open(page)
+  await openProfile(page)
+  // The same rule the server applies (lib/profile/profileRules.ts); the
+  // server's own refusal is tested in scripts/articles/you-handles.test.ts.
+  await profileSheet(page).getByLabel('Name').fill('   ')
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(
+    profileSheet(page).getByText('Enter the name readers will see.')
+  ).toBeVisible()
+  expect(await writes(page, 'users:updateProfile')).toEqual([])
+})
+
+test('a handle is checked as it is typed; reserved and taken ones cannot be saved', async ({
+  page,
+}) => {
+  await open(page)
+  await openProfile(page)
+  const field = profileSheet(page).getByLabel('Handle')
+  for (const reserved of ['you', 'shelf', 'settings', 'Signin', 'api']) {
+    await field.fill(reserved)
+    await expect(profileSheet(page)).toContainText('That handle is reserved.')
+  }
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(profileSheet(page)).toBeVisible()
+  await field.fill('noor')
+  await expect(profileSheet(page)).toContainText('That handle is taken.')
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(profileSheet(page)).toBeVisible()
+  expect(await writes(page, 'handles:changeHandle')).toEqual([])
+})
+
+test('a new handle shows at once and is saved; a failure takes it back', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => window.__you.latency(1000))
+  await openProfile(page)
+  await profileSheet(page).getByLabel('Handle').fill('kim_m')
+  await expect(profileSheet(page)).toContainText('quilltip.me/kim_m is free.', {
+    timeout: 5000,
+  })
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(head(page)).toContainText('quilltip.me/kim_m')
+  await expect
+    .poll(async () => (await backend(page)).user?.username, { timeout: 5000 })
+    .toBe('kim_m')
+  expect(await writes(page, 'handles:changeHandle')).toHaveLength(1)
+
+  await page.evaluate(() => window.__you.failNext('handles:changeHandle'))
+  await openProfile(page)
+  await profileSheet(page).getByLabel('Handle').fill('kim_two')
+  await expect(profileSheet(page)).toContainText(
+    'quilltip.me/kim_two is free.',
+    {
+      timeout: 5000,
+    }
+  )
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(head(page)).toContainText('quilltip.me/kim_two')
+  await expect(
+    page.getByText('Your handle was not changed. It is still @kim_m.')
+  ).toBeVisible({ timeout: 5000 })
+  await expect(head(page)).toContainText('quilltip.me/kim_m')
+  await expect(head(page)).not.toContainText('kim_two')
+})
+
+test('a new photo shows at once; a failed upload takes it back', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => {
+    window.__you.latency(800)
+    window.__you.failUpload()
+  })
+  await openProfile(page)
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64'
+  )
+  const chooser = page.waitForEvent('filechooser')
+  await tap(
+    page,
+    profileSheet(page).getByRole('button', { name: 'Add a photo' })
+  )
+  await (
+    await chooser
+  ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: png })
+  await expect(head(page).locator('img')).toHaveCount(1)
+  await expect(page.getByText(/^Your photo was not saved\./)).toBeVisible({
+    timeout: 5000,
+  })
+  await expect(head(page).locator('img')).toHaveCount(0)
+  expect((await backend(page)).user?.avatar).toBeNull()
+})
+
+test('sign out uses the shell’s sign-out and lands on Today', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() =>
+    sessionStorage.setItem(
+      'quilltip:sign-in-intent',
+      JSON.stringify({ v: 1, savedAt: Date.now(), intent: {} })
+    )
+  )
+  await tap(page, page.getByRole('button', { name: 'Sign out' }))
+  await page.waitForURL((url) => url.pathname === '/')
+  await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible()
+  expect((await backend(page)).user).toBeNull()
+  expect(
+    await page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+  ).toBeNull()
+})
+
+test('delete account says what it means and deletes nothing', async ({
+  page,
+}) => {
+  await open(page)
+  // Nothing opens or runs from an address.
+  await page.goto('/you?delete=1#delete')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await tap(page, page.getByRole('button', { name: 'Delete account' }))
+  const sheet = page.getByRole('dialog', { name: 'Delete your account?' })
+  await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText(
+    'You cannot delete your account from the app yet.'
+  )
+  await expect(sheet).toContainText('Withdraw your balance and your earnings.')
+  await expect(sheet).toContainText('Tips already sent. They are final.')
+  await expect(sheet).toContainText(
+    'Permanent copies of your articles. They cannot be removed.'
+  )
+  await expect(sheet).toContainText('Deleting cannot be undone.')
+  await expect(sheet).toContainText('Testnet')
+  // No button deletes anything; the only action keeps the account.
+  await expect(sheet.getByRole('button', { name: /delete/i })).toHaveCount(0)
+  await expect(
+    sheet.getByRole('link', { name: 'legal@quilltip.me' })
+  ).toHaveAttribute('href', 'mailto:legal@quilltip.me')
+  await tap(page, sheet.getByRole('button', { name: 'Keep my account' }))
+  await expect(sheet).toBeHidden()
+  expect((await backend(page)).calls).toEqual([])
+  expect((await backend(page)).user?.username).toBe('kim')
+})
+
+test('signed out, You asks to sign in', async ({ page }) => {
+  await open(page, 'signed-out')
+  await expect(page.getByText('Sign in to see your account.')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
+    'href',
+    '/signin?next=%2Fyou'
+  )
+  await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0)
+})

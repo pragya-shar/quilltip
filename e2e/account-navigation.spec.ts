@@ -19,7 +19,8 @@ const ACCOUNT_LINKS = [
 ]
 const destinations = [
   ['View profile', null, null],
-  ['Settings', '/settings', '/settings'],
+  // The settings page now redirects to You.
+  ['Settings', '/settings', '/you'],
   ['Drafts', '/drafts', '/write?desk=writing'],
   ['Stats', '/dashboard/stats', '/dashboard/stats'],
   ['Wallet', '/dashboard/wallet', '/dashboard/wallet'],
@@ -61,7 +62,7 @@ async function expectDestination(page: Page, label: string, path: string) {
         page.getByRole('heading', { name: 'Profile', exact: true })
       ).toBeVisible()
       await expect(
-        page.getByLabel('Display name', { exact: true })
+        page.getByRole('button', { name: /^Name, handle and bio/ })
       ).toBeVisible()
       break
     case 'Help & support':
@@ -136,23 +137,6 @@ test.describe('signed-in account navigation on a development backend', () => {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page).toHaveURL(/\/support$/)
     await expect(accountButton(page)).toBeVisible()
-  })
-
-  test('a saved profile announces itself in the notifications region', async ({
-    page,
-  }) => {
-    await page.goto('/settings/profile')
-    const name = page.getByLabel('Display name', { exact: true })
-    await expect(name).toBeVisible()
-    // Save the current name unchanged, so the account is left as it was.
-    await page
-      .getByRole('button', { name: 'Save profile', exact: true })
-      .click()
-    const region = page.getByRole('region', { name: /Notifications/ })
-    await expect(
-      region.getByText('Profile saved', { exact: true })
-    ).toBeVisible()
-    await expect(region).toHaveAttribute('aria-live', 'polite')
   })
 
   // The account menu's dropdown loads on demand. Until it arrives a

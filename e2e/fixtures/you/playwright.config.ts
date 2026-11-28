@@ -1,0 +1,34 @@
+import { defineConfig, devices } from '@playwright/test'
+
+// You (port 4280). Serve it first:
+//   bun e2e/fixtures/you/server.mjs
+// Phone (390, touch) in Chromium and WebKit. Real input only.
+const phone = { width: 390, height: 844 }
+
+export default defineConfig({
+  testDir: '../..',
+  testMatch: /you\.spec\.ts/,
+  globalSetup: '../../global-setup.ts',
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 2 : 0,
+  workers: 2,
+  reporter: 'list',
+  timeout: 60_000,
+  use: { baseURL: 'http://127.0.0.1:4280', trace: 'on-first-retry' },
+  projects: [
+    {
+      name: 'chromium-390',
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: phone,
+        hasTouch: true,
+        isMobile: true,
+      },
+    },
+    {
+      name: 'webkit-390',
+      use: { ...devices['Desktop Safari'], viewport: phone, hasTouch: true },
+    },
+  ],
+})

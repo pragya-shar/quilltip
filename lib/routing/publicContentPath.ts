@@ -16,10 +16,8 @@ export const APP_ROUTE_SEGMENTS = new Set([
   'ops',
   'pocket',
   'privacy',
-  'profile',
   'register',
   'reset-password',
-  'settings',
   'shelf',
   'status',
   'support',
@@ -27,8 +25,8 @@ export const APP_ROUTE_SEGMENTS = new Set([
   'terms',
   'waitlist',
   'wallet',
-  'welcome',
   'write',
+  'you',
 ])
 
 /** Framework paths; usernames may otherwise start with an underscore. */

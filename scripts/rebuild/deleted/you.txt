@@ -1,3 +1,12 @@
 # Paths the you package deleted, one per line, relative to the
 # repository root (a file or a directory). Owned by that package.
 # scripts/rebuild/deleted-paths.test.ts fails if any of them exists again.
+app/(legacy)/settings
+app/(legacy)/profile
+app/(legacy)/welcome
+components/settings
+components/welcome
+components/profile/GenericProfileRedirect.tsx
+lib/profile/profileDestination.ts
+lib/profile/welcomeDestination.ts
+e2e/profile-alias-loading.spec.ts

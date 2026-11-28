@@ -1,0 +1,76 @@
+/**
+ * You in the real application shell, rendered in the browser: the route
+ * (app/(app)/(signed-in)/you/page.tsx), its sheets and the shell's
+ * sign-out watch. The backend, Convex hooks, auth actions, the photo upload,
+ * next/link and next/navigation are stand-ins (see server.mjs).
+ *
+ *   ?seed=signed-in (default) | signed-out   a fresh backend
+ *   /                                         a stand-in Today, for sign-out
+ */
+import { createRoot } from 'react-dom/client'
+import '../../../system/system.css'
+import '../../../shell/shell.css'
+import '../system/fixture.css'
+import { ToastRegion } from '../../../system/components/ToastRegion'
+import { AppShell } from '../../../shell/AppShell'
+import { SheetHost } from '../../../shell/SheetHost'
+import { SignOutWatch } from '../../../shell/SignOutWatch'
+import {
+  BalanceSourceContext,
+  type BalanceReading,
+} from '../../../shell/balance'
+import YouRoute from '../../../app/(app)/(signed-in)/you/page'
+import * as backend from './backend'
+
+declare global {
+  interface Window {
+    __you: {
+      state: () => backend.YouState
+      latency: (ms: number) => void
+      failNext: (name: string) => void
+      failUpload: () => void
+    }
+  }
+}
+
+const params = new URLSearchParams(location.search)
+const seed = params.get('seed')
+if (seed) {
+  backend.reset((s) => {
+    if (seed === 'signed-out') s.user = null
+  })
+  history.replaceState(null, '', location.pathname)
+}
+window.__you = {
+  state: () => backend.current(),
+  latency: (ms) => backend.update((s) => void (s.latencyMs = ms)),
+  failNext: (name) => backend.update((s) => void (s.failNext = name)),
+  failUpload: () => backend.update((s) => void (s.failUpload = true)),
+}
+
+const useReading = (): BalanceReading =>
+  backend.current().user
+    ? { auth: 'signed-in', available: null, status: 'unavailable' }
+    : { auth: 'signed-out', available: null, status: 'unavailable' }
+
+createRoot(document.getElementById('root')!).render(
+  <BalanceSourceContext.Provider value={useReading}>
+    <AppShell
+      beside={
+        <>
+          <SheetHost />
+          <ToastRegion />
+          <SignOutWatch />
+        </>
+      }
+    >
+      {location.pathname === '/you' ? (
+        <YouRoute />
+      ) : (
+        <main>
+          <h1>Today</h1>
+        </main>
+      )}
+    </AppShell>
+  </BalanceSourceContext.Provider>
+)

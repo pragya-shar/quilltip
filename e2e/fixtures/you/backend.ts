@@ -1,0 +1,149 @@
+/**
+ * The You fixture's stand-in backend, kept in localStorage so a reload sees
+ * the same "server". It answers the functions You reads and calls, with the
+ * same rules as Convex (the handle rule, a taken handle, the caller only),
+ * and records every write. Tests drive it through `window.__you`.
+ */
+import { handleFormatError } from '../../../lib/profile/handleRules'
+import {
+  profileBioError,
+  profileNameError,
+} from '../../../lib/profile/profileRules'
+
+export type YouState = {
+  user: {
+    name: string
+    username: string
+    bio: string
+    avatar: string | null
+  } | null
+  /** Handles other people hold. */
+  taken: string[]
+  latencyMs: number
+  /** The next call of this function fails (once). */
+  failNext: string | null
+  /** The next photo upload fails (once). */
+  failUpload: boolean
+  calls: { name: string; args: unknown }[]
+}
+
+const KEY = 'qt-you-backend'
+const listeners = new Set<() => void>()
+let version = 0
+
+function fresh(): YouState {
+  return {
+    user: { name: 'Kim Moreau', username: 'kim', bio: '', avatar: null },
+    taken: ['noor'],
+    latencyMs: 300,
+    failNext: null,
+    failUpload: false,
+    calls: [],
+  }
+}
+
+function load(): YouState {
+  try {
+    const raw = localStorage.getItem(KEY)
+    if (raw) return JSON.parse(raw) as YouState
+  } catch {
+    // A fresh backend.
+  }
+  return fresh()
+}
+
+let state = load()
+
+function save() {
+  localStorage.setItem(KEY, JSON.stringify(state))
+  version++
+  listeners.forEach((l) => l())
+}
+
+export const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+export const getVersion = () => version
+export const current = () => state
+export function reset(apply?: (s: YouState) => void) {
+  state = fresh()
+  apply?.(state)
+  save()
+}
+export function update(apply: (s: YouState) => void) {
+  apply(state)
+  save()
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const refuse = (message: string): never => {
+  throw Object.assign(new Error(message), { data: message })
+}
+
+export function query(name: string, args: Record<string, unknown>): unknown {
+  const user = state.user
+  switch (name) {
+    case 'users:getCurrentUser':
+      return user
+        ? { _id: 'user-kim', email: 'kim@example.test', ...user }
+        : null
+    case 'handles:checkHandle': {
+      if (!user) return undefined
+      const handle = String(args.handle).trim()
+      if (handle === user.username) return { status: 'current' }
+      const message = handleFormatError(handle)
+      if (message) return { status: 'invalid', message }
+      return state.taken.includes(handle.toLowerCase())
+        ? { status: 'taken' }
+        : { status: 'available' }
+    }
+  }
+  return undefined
+}
+
+export async function mutate(
+  name: string,
+  args: Record<string, unknown>
+): Promise<unknown> {
+  state.calls.push({ name, args })
+  save()
+  await wait(state.latencyMs)
+  if (!state.user) refuse('Not authenticated')
+  if (state.failNext === name) {
+    update((s) => void (s.failNext = null))
+    throw new Error('[CONVEX M] Server Error')
+  }
+  const user = state.user!
+  switch (name) {
+    case 'users:updateProfile': {
+      const next = { ...user }
+      if (typeof args.name === 'string') {
+        const message = profileNameError(args.name)
+        if (message) refuse(message)
+        next.name = args.name.trim()
+      }
+      if (typeof args.bio === 'string') {
+        const message = profileBioError(args.bio)
+        if (message) refuse(message)
+        next.bio = args.bio.trim()
+      }
+      if (typeof args.avatar === 'string') next.avatar = args.avatar
+      update((s) => void (s.user = next))
+      return next
+    }
+    case 'users:clearAvatar':
+      update((s) => void (s.user = { ...user, avatar: null }))
+      return null
+    case 'handles:changeHandle': {
+      const handle = String(args.handle).trim()
+      const message = handleFormatError(handle)
+      if (message) refuse(message)
+      if (state.taken.includes(handle.toLowerCase()))
+        refuse('That handle is taken.')
+      update((s) => void (s.user = { ...user, username: handle }))
+      return { username: handle }
+    }
+  }
+  return null
+}

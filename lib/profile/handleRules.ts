@@ -24,6 +24,11 @@ const RESERVED_HANDLES = new Set([
   'signin',
   'today',
   'you',
+  // Old pages that now redirect (lib/routing/redirects): a writer holding
+  // one would be sent away from their own page.
+  'profile',
+  'settings',
+  'welcome',
 ])
 
 // Handles given to new accounts until the writer picks one (see convex/auth.ts).

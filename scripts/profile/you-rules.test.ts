@@ -1,0 +1,94 @@
+import { readdirSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { expect, test } from 'vitest'
+import { REDIRECTS, redirectFor } from '@/lib/routing/redirects'
+import { handleCheckMessage } from '@/lib/profile/handleEditor'
+import { handleFormatError } from '@/lib/profile/handleRules'
+import { pendingProfile, withPending } from '@/lib/profile/pendingProfile'
+
+const at = (p: string) =>
+  redirectFor(new URL(p, 'https://www.quilltip.me'))?.toString() ?? null
+
+test.each([
+  '/settings',
+  '/settings/',
+  '/settings/profile',
+  '/profile',
+  '/profile?tab=nfts',
+  '/welcome',
+  '/welcome?next=%2Fwrite',
+])('%s moves to You', (p) => {
+  expect(at(p)).toBe('https://www.quilltip.me/you')
+})
+
+test.each(['/you', '/settingsx', '/kim/settings', '/profiles'])(
+  '%s does not move',
+  (p) => {
+    expect(at(p)).toBeNull()
+  }
+)
+
+/** First segments of every page folder under app/, route groups flattened. */
+function routeSegments(dir: string): string[] {
+  const found = new Set<string>()
+  const walk = (at: string) => {
+    for (const name of readdirSync(at)) {
+      const full = path.join(at, name)
+      if (!statSync(full).isDirectory()) continue
+      if (/^\(.*\)$/.test(name)) walk(full)
+      else if (!name.startsWith('[') && !name.startsWith('_')) found.add(name)
+    }
+  }
+  walk(dir)
+  return [...found].sort()
+}
+
+test('no route folder and no redirected path can ever be a handle', () => {
+  const routes = routeSegments(path.join(process.cwd(), 'app'))
+  const redirected = REDIRECTS.map((r) => r.from.split('/')[1]!).filter(Boolean)
+  expect(routes).toContain('you')
+  const allowed = [...new Set([...routes, ...redirected])].filter(
+    (segment) =>
+      handleFormatError(segment) === null ||
+      handleFormatError(segment.toUpperCase()) === null
+  )
+  expect(allowed).toEqual([])
+})
+
+test('the handle field says what it found, in words', () => {
+  const host = 'quilltip.me'
+  expect(handleCheckMessage({ kind: 'current' }, 'kim', host)).toBeNull()
+  expect(handleCheckMessage({ kind: 'checking' }, 'kim2', host)).toBe(
+    'Checking…'
+  )
+  expect(handleCheckMessage({ kind: 'available' }, 'kim2', host)).toBe(
+    'quilltip.me/kim2 is free.'
+  )
+  expect(handleCheckMessage({ kind: 'taken' }, 'noor', host)).toBe(
+    'That handle is taken.'
+  )
+  expect(
+    handleCheckMessage(
+      { kind: 'invalid', message: 'That handle is reserved.' },
+      'you',
+      host
+    )
+  ).toBe('That handle is reserved.')
+})
+
+test('a pending edit shows at once and a failed one rolls back to the saved value', () => {
+  const saved = { name: 'Kim', bio: '', username: 'kim', avatar: null }
+  pendingProfile.set({ name: 'Kim M.', username: 'kim_m' })
+  expect(withPending(saved, pendingProfile.get())).toMatchObject({
+    name: 'Kim M.',
+    username: 'kim_m',
+  })
+  // The name failed: it goes back; the handle is still on its way.
+  pendingProfile.drop(['name'])
+  expect(withPending(saved, pendingProfile.get())).toMatchObject({
+    name: 'Kim',
+    username: 'kim_m',
+  })
+  pendingProfile.clear()
+  expect(withPending(saved, pendingProfile.get())).toEqual(saved)
+})
