@@ -8,7 +8,7 @@
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { Buffer } from 'buffer'
-import { Address, nativeToScVal, xdr } from '@stellar/stellar-sdk'
+import { Address, Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
@@ -53,6 +53,8 @@ export const LEDGER = 7_000_000
 export const VALID_UNTIL = LEDGER + 7 * DAY_LEDGERS
 export const T0 = Date.UTC(2026, 11, 2, 12, 0, 0)
 export const XLM = BigInt(10_000_000)
+/** Holds the Tab's `settler` role in the seeded chain config (#692). */
+export const SETTLER = Keypair.fromRawEd25519Seed(new Uint8Array(32).fill(61))
 
 /** Registers the tab environment, fake timers and cleanup for a suite. */
 export function withTabEnv() {
@@ -70,6 +72,7 @@ export function withTabEnv() {
       TOKEN_CONTRACT_ID: TOKEN,
       SETTLEMENT_ENABLED: 'true',
       TAB_ACCEPTOR_SECRET: shared.keys.acceptor.seed,
+      TAB_SETTLER_SECRET: SETTLER.secret(),
     })) {
       vi.stubEnv(k, v)
     }
@@ -95,6 +98,7 @@ export function eventId(ledger: number): string {
 }
 
 export type ScEntry = [string, xdr.ScVal]
+export type EventOptions = { ledger?: number; id?: string }
 
 /** A Tab event in the `getEvents` shape: topics, then a map of fields. */
 export function tabEvent(
@@ -150,14 +154,17 @@ export const ev = {
     keyId: number,
     validUntil = VALID_UNTIL,
     spendLimit = BigInt(50) * XLM,
-    o = {}
+    {
+      publicKey = SESSION_PUBLIC,
+      ...o
+    }: EventOptions & { publicKey?: string } = {}
   ) =>
     tabEvent(
       'key_registered',
       [reader],
       [
         ['key_id', u32(keyId)],
-        ['public_key', bytes(SESSION_PUBLIC)],
+        ['public_key', bytes(publicKey)],
         ['valid_until', u32(validUntil)],
         ['spend_limit', i128(spendLimit)],
       ],
@@ -181,12 +188,14 @@ export const ev = {
       gross: bigint
       fee?: bigint
       writer?: string
+      reader?: string
+      byWriter?: boolean
     },
     o = {}
   ) =>
     tabEvent(
       'tab_settled',
-      [READER, f.writer ?? WRITER],
+      [f.reader ?? READER, f.writer ?? WRITER],
       [
         ['key_id', u32(f.keyId ?? 0)],
         ['cumulative', i128(f.cumulative)],
@@ -194,7 +203,7 @@ export const ev = {
         ['gross', i128(f.gross)],
         ['fee', i128(f.fee ?? BigInt(0))],
         ['receipts_root', bytes('00'.repeat(32))],
-        ['by_writer', xdr.ScVal.scvBool(false)],
+        ['by_writer', xdr.ScVal.scvBool(f.byWriter ?? false)],
       ],
       o
     ),
@@ -229,6 +238,25 @@ export const ev = {
 
 export async function ingest(t: T, ...events: RawRpcEvent[]) {
   return t.mutation(internal.chain.indexer.ingestBackfill, { events })
+}
+
+/** `declareKey` in `convex/tabs.ts`: the app declares a key before it is registered. */
+export async function declareKey(
+  t: T,
+  publicKey = SESSION_PUBLIC,
+  reader = READER
+): Promise<void> {
+  await t.run(async (ctx) => {
+    const row = (await ctx.db.query('tabAccounts').collect()).find(
+      (a) => a.readerAddress === reader
+    )!
+    await ctx.db.patch(row._id, {
+      pendingKeys: [
+        ...row.pendingKeys,
+        { publicKey, extractable: false, declaredAt: Date.now() },
+      ],
+    })
+  })
 }
 
 export async function setLedger(t: T, latestLedger: number) {
@@ -317,7 +345,9 @@ export async function seed(t: T, options: { open?: boolean } = {}) {
       minTip: '100000',
       feeBps: 250,
       tabAcceptorKeys: [ACCEPTOR_PUBLIC],
-      paused: {},
+      tabSettlers: [SETTLER.publicKey()],
+      tabStateReadAt: now,
+      paused: { core: false, tab: false },
       refreshedAt: now,
     })
     await db.insert('chainCursor', {
@@ -349,6 +379,7 @@ export async function seed(t: T, options: { open?: boolean } = {}) {
   })
   if (options.open !== false) {
     await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
+    await declareKey(t)
     await ingest(t, ev.keyRegistered(READER, 0))
   }
   return ids

@@ -17,12 +17,13 @@ basket, refusals that have no kit notice, and reloads.
   `e2e/tips-v2.spec.ts`.
 - Lifecycle rules: [06-app-integration.md, section 6.1](../architecture/v2/06-app-integration.md#61-transaction-lifecycle).
 
-## Switch
+## Entry points
 
-`TipButton` and `HighlightTipButton` read `chain.config.getChainConfig`. With
-`v2Enabled` they render the v2 flow; otherwise the v1 flow (`TipButtonV1`,
-`HighlightTipButtonV1`) runs unchanged until cutover removes it (#451). Both
-flows load with `import()`, so the article page's first load holds neither.
+`TipButton` and `HighlightTipButton` render the v2 flow. The article tip area
+and `HighlightTipGate` read `chain.articles.getArticleTipAvailability` first:
+with payments v2 off (`disabled`) or paused, they show "Tips are paused for a
+short time while payments are updated." instead of a button. The flow loads
+with `import()`, so the article page's first load does not hold it.
 
 ## Surfaces
 
@@ -53,7 +54,10 @@ bottom sheets (WHOOP, Hers on iOS) in Mobbin.
    `getTipEligibility`; the largest is $100. Errors show under the field and
    are linked with `aria-describedby`. The XLM figure is an estimate
    (`AmountSummary estimate`) at the cached price until prepare returns.
-3. **Start.** "Send tip" sits inside the `WalletGate`. "Add to tip basket"
+3. **Start.** The send button sits inside the `WalletGate`. Its name carries
+   the dollar amount as the app shows it: "Send $1 tip"; the basket's reads
+   "Send $2.25 in 2 tips". Until the amount is valid it reads "Send tip" and is
+   `aria-disabled`; pressing it shows the error. "Add to tip basket"
    needs only a signed-in reader. After prepare, the summary shows the
    prepared amounts (gross, author share, platform fee).
 4. **Progress and result.** `TransactionProgress` with the record from
@@ -90,8 +94,9 @@ loads with `import()` when the dialog opens (`components/tab/README.md`).
   `aria-disabled` and described by the notice, and nothing reaches Convex, so
   an expected refusal never logs a Convex error in the console.
 - **Primary action.** With a ready tab, "Send {amount} from your tab" is the
-  primary button and the wallet button reads "Send from your wallet" under a
-  "From your wallet" heading. Otherwise the wallet tip stays primary.
+  primary button and the wallet button reads "Send {amount} tip from your
+  wallet" under a "From your wallet" heading. Otherwise the wallet tip stays
+  primary.
 - **Busy and result.** While the quick tip sends, the dialog cannot close.
   Accepted, settled and the other receipt results replace the amount and the
   wallet tip; "Done" closes the dialog and "Send another" returns to the form.
