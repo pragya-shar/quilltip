@@ -6,12 +6,12 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useEditor, JSONContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Underline from '@tiptap/extension-underline'
-import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import TextAlign from '@tiptap/extension-text-align'
 import { lowlight } from '@/lib/lowlight'
 import { WritingImage } from './WritingImage'
+import { createArticleLinkExtension } from '@/lib/tiptap/articleLink'
 import { createYoutubeExtension } from '@/lib/tiptap/youtubeExtension'
 import { EditorKeymap } from '@/components/editor/extensions/EditorKeymap'
 import { useAuth } from '@/components/providers/AuthContext'
@@ -23,9 +23,11 @@ import { api } from '@/convex/_generated/api'
 import { useArticleById } from '@/hooks/convex'
 import type { Id } from '@/types/convex'
 import { toast } from 'sonner'
+import { convexErrorMessage } from '@/lib/feedback/convexErrorMessage'
 import type { FlowFeedback } from '@/lib/feedback/flow-feedback'
 import {
   PUBLISH_EMPTY_CONTENT_FEEDBACK,
+  publishBlockedFeedback,
   publishErrorFeedback,
 } from '@/lib/editor/publish-feedback'
 import {
@@ -237,11 +239,9 @@ export function useWritingWorkspace() {
         underline: false,
       }),
       Underline,
-      Link.configure({
+      createArticleLinkExtension({
         openOnClick: false,
-        HTMLAttributes: {
-          class: 'underline cursor-pointer',
-        },
+        className: 'underline cursor-pointer',
       }),
       WritingImage.configure({
         HTMLAttributes: {
@@ -692,12 +692,18 @@ export function useWritingWorkspace() {
     try {
       const savedDraft = await saveNow()
       if (hasUnsavedChanges && !savedDraft) {
-        throw new Error('Save your latest changes before publishing')
+        setPublishFeedback(
+          publishBlockedFeedback('Save your latest changes before publishing.')
+        )
+        return
       }
 
       const targetArticleId = savedDraft?.id ?? articleId
       if (!targetArticleId) {
-        throw new Error('Save your draft before publishing')
+        setPublishFeedback(
+          publishBlockedFeedback('Save your draft before publishing.')
+        )
+        return
       }
 
       const published = await publishArticleMutation({
@@ -722,18 +728,15 @@ export function useWritingWorkspace() {
       setPublishSuccessVisible(true)
     } catch (error) {
       console.error('Publish error:', error)
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      if (message.toLowerCase().includes('title')) {
+      // The refusal's own words (a ConvexError's data); the raw client
+      // message is never read, and a production deployment redacts it.
+      const refusal = convexErrorMessage(error) ?? ''
+      if (refusal.toLowerCase().includes('add a title')) {
         setTitleError(TITLE_PUBLISH_ERROR)
         focusTitleField()
       } else {
-        const feedback = publishErrorFeedback(error)
-        setPublishFeedback(feedback)
-        toast.error(
-          feedback.detail
-            ? `${feedback.title}: ${feedback.detail}`
-            : feedback.title
-        )
+        // One alert, in the place the writer is (WritingWorkspaceView).
+        setPublishFeedback(publishErrorFeedback(error))
       }
     } finally {
       publishingRef.current = false
@@ -838,10 +841,7 @@ export function useWritingWorkspace() {
           return
         }
         console.error('Error uploading image:', err)
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Upload failed. Please try again.'
+        const message = 'The upload failed. Try again.'
         setBodyUploadAnnouncement({ type: 'error', text: message })
         toast.error(message)
       } finally {

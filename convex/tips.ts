@@ -1,4 +1,5 @@
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
+import { syncTipCounts } from './lib/counts/sync'
 import { getTipArticleSummary } from './lib/tipArticleSummary'
 import { ConvexError, v } from 'convex/values'
 import { query, mutation, internalMutation } from './_generated/server'
@@ -703,6 +704,7 @@ export const markArticleTipFraudulent = internalMutation({
       processedAt: now,
       updatedAt: now,
     })
+    await syncTipCounts(ctx, 'tips', args.tipId, now)
     // The lifetime totals (#552) lose the tip as they gained it.
     await reverseV1TipTotals(ctx, tip.authorId, 'tips', tip)
 

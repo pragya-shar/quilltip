@@ -6,7 +6,9 @@ import { beforeEach, expect, test, vi } from 'vitest'
 const calls = vi.hoisted(() => ({
   cached: [] as unknown[][],
   direct: [] as unknown[][],
+  limits: [] as number[],
   fail: false,
+  hang: false,
 }))
 
 vi.mock('next/cache', () => ({
@@ -18,9 +20,12 @@ vi.mock('next/cache', () => ({
     },
 }))
 
-vi.mock('convex/nextjs', () => ({
-  fetchQuery: async (_ref: unknown, args: unknown) => {
+// The read aborts its own request at the limit (lib/seo/publicQuery.ts).
+vi.mock('../../lib/seo/publicQuery', () => ({
+  publicQuery: async (limitMs: number, _ref: unknown, args: unknown) => {
+    calls.limits.push(limitMs)
     calls.direct.push([args])
+    if (calls.hang) return new Promise(() => {})
     if (calls.fail) throw new Error('backend down')
     return {
       window: { index: 0, startsAt: 0, endsAt: 1 },
@@ -35,6 +40,7 @@ const { readToday } = await import('../../components/today/data')
 beforeEach(() => {
   calls.cached = []
   calls.direct = []
+  calls.limits = []
   calls.fail = false
 })
 
@@ -67,4 +73,23 @@ test('a failed read is unreachable', async () => {
   expect(await readToday(NOW, ['k57a1b2c3d4e5f6g7h8'])).toEqual({
     status: 'unreachable',
   })
+})
+
+test('a skip-list read is aborted at the limit; the cached read may fill until its cap', async () => {
+  await readToday(NOW, [])
+  await readToday(NOW, ['k57a1b2c3d4e5f6g7h8'])
+  expect(calls.limits).toEqual([10_000, 1500])
+})
+
+test('the page still answers at the read limit while the cached read goes on', async () => {
+  vi.useFakeTimers()
+  try {
+    calls.hang = true
+    const answer = readToday(NOW, [])
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(await answer).toEqual({ status: 'unreachable' })
+  } finally {
+    calls.hang = false
+    vi.useRealTimers()
+  }
 })

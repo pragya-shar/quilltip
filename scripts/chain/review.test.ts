@@ -197,6 +197,15 @@ async function articleStats(t: T, s: Seeded) {
   return t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
 }
 
+/** The running tip count (`convex/lib/counts/sync.ts`) of the article. */
+async function runningCount(t: T, s: Seeded) {
+  return t.run(async (ctx) =>
+    (await ctx.db.query('articleTipStats').collect())
+      .filter((a) => a.articleId === s.articleId)
+      .reduce((n, a) => n + a.tipCount, 0)
+  )
+}
+
 async function earnings(t: T, s: Seeded) {
   await t.mutation(internal.tipEarnings.syncV2TipEarnings, {})
   return t.run(async (ctx) => {
@@ -373,6 +382,8 @@ describe('flagged rows keep the decoded on-chain values', () => {
     })
     expect((await flagged(t, s))!.rows).toHaveLength(0)
     expect(await articleStats(t, s)).toMatchObject({ totalTips: 1 })
+    // The verification syncs the tip counts in the same mutation.
+    expect(await runningCount(t, s)).toBe(1)
   })
 
   it('an event that contradicts a client-reported failure records the decoded payment', async () => {
@@ -566,6 +577,7 @@ describe('resolving a flagged row', () => {
     })
     // The first difference decides the reason; both values are decoded.
     expect((await row(t, prepared))!.mismatchReason).toBe('field:token')
+    expect(await runningCount(t, s)).toBe(0)
     await t.mutation(internal.chain.review.resolveFlaggedTip, {
       table: 'tips',
       rowId: prepared.related[0]!.id,
@@ -573,6 +585,8 @@ describe('resolving a flagged row', () => {
       note: 'Reader paid with the other token; amount verified on chain.',
     })
     expect(await articleStats(t, s)).toMatchObject({ totalTips: 1 })
+    // The resolution syncs the tip counts in the same mutation.
+    expect(await runningCount(t, s)).toBe(1)
     const credited = await earnings(t, s)
     expect(credited!.earnedBaseUnits).toEqual({ [OTHER_TOKEN]: '2925000' })
     expect((await flagged(t, s))!.rows).toHaveLength(0)
