@@ -1,3 +1,4 @@
+@layer base, components, surfaces;
 /* The reading view (components/read). Tokens only; state in data-*. */
 @layer surfaces {
   /* The shell's main pads the gutter and the safe areas; the reading
