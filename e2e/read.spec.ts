@@ -1700,6 +1700,11 @@ test('the bar keeps its box when the money layer arrives, in every state', async
       after: 'This is your article.',
     },
     {
+      query: '&pay=device',
+      before: 'Tip Tomás $1',
+      after: 'Set up to tip $1',
+    },
+    {
       query: '&pay=unavailable',
       before: 'Tip Tomás $1',
       after: 'Tipping is not available now',
@@ -1958,4 +1963,39 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   })
   expect(gap).toBeGreaterThanOrEqual(0)
   expect(gap).toBeLessThan(40)
+})
+
+test('with a balance and this device not set up, one press leads to the set-up and keeps the tip', async ({
+  page,
+}) => {
+  await open(page, '&pay=device')
+  await tapLine(page, 'person next to')
+  const setUp = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Set up to tip $1' })
+  // Never a control that cannot be pressed.
+  await expect(setUp).toBeEnabled()
+  await expect(setUp).not.toHaveAttribute('aria-disabled', 'true')
+  await press(page, setUp)
+  await expect(page).toHaveURL(/\/dashboard\/tab/)
+  const stored = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem('quilltip:sign-in-intent') ?? 'null')
+  )
+  expect(stored).toMatchObject({
+    intent: {
+      kind: 'tip',
+      path: ARTICLE_PATH,
+      passage: { text: LINES.gate },
+      amount: { cents: 100 },
+    },
+  })
+  expect((await server(page)).requests).toBe(0)
+  // Back on the article, set up: the line is chosen again and the tip is
+  // ready, with nothing sent.
+  await page.goto(`${ARTICLE_PATH}?run=${run}`)
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect((await server(page)).requests).toBe(0)
 })

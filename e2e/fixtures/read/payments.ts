@@ -6,7 +6,8 @@
 // connection is the browser's, and the control comes back with it (as the
 // layer resets on `online`). The writer's page uses it too.
 //
-// `?pay=` picks a scenario. `needs-funds` and `no-price` are blocked before
+// `?pay=` picks a scenario (`device`: a balance, and this device not set up
+// to tip from it). `needs-funds` and `no-price` are blocked before
 // any press, as the layer answers (`blocked: 'balance' | 'price'`, no
 // amount). `not-tippable` answers that the article is not registered.
 import { useSyncExternalStore } from 'react'
@@ -34,6 +35,7 @@ export type Scenario =
   | 'own-article'
   | 'not-tippable'
   | 'loading'
+  | 'device'
 
 const params = new URLSearchParams(location.search)
 export const scenario = (params.get('pay') ?? 'ready') as Scenario
@@ -142,6 +144,8 @@ function unavailable(): UnavailableReason | null {
       return 'not-loaded'
     case 'own-article':
       return 'own-article'
+    case 'device':
+      return 'device'
     case 'not-tippable':
       return 'not-tippable'
     default:

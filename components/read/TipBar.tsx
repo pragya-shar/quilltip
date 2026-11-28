@@ -102,10 +102,15 @@ const PEEK_MS = 6000
  */
 const SENT_HOLD_MS = 1600
 
+/**
+ * Where quick tips are set up on this device today (the balance page's
+ * device keys), until the balance's own set-up sheet is in the base.
+ */
+const SET_UP_HREF = '/dashboard/tab#tab-keys-title'
+
 /** A few words for a reader who cannot tip here from the balance. */
 const UNAVAILABLE_WORDS: Partial<Record<UnavailableReason, string>> = {
   closing: 'Your balance is closing',
-  device: 'Set up this device to tip',
   'settlement-off': 'Tipping is paused',
   'not-loaded': 'Tipping is not available now',
   absent: 'Tipping is not available now',
@@ -310,9 +315,10 @@ export function TipBar({
   )
   // A signed-out reader may press: the intent code loads now, after the
   // page, so a press never waits for it.
+  const settingUp = tip.unavailable === 'device'
   useEffect(() => {
-    if (signedOut) void intents().catch(() => {})
-  }, [signedOut])
+    if (signedOut || settingUp) void intents().catch(() => {})
+  }, [signedOut, settingUp])
   const linePassage = passage
     ? {
         text: passage.text,
@@ -359,6 +365,33 @@ export function TipBar({
       if (intent) saveIntent(intent)
       window.location.assign(href)
     })
+  }
+
+  /**
+   * Set up quick tips on this device, carrying the tip the reader meant: the
+   * sign-in contract's tip intent (this line, this amount as a ceiling), kept
+   * for this tab, so the article chooses the line again on return with the
+   * amount ready and sends nothing.
+   */
+  const setUpToTip = (amount: Money | null) => {
+    void intents()
+      .then(({ tipIntent, saveIntent }) => {
+        if (!amount) return
+        const intent = tipIntent({
+          path: article.href,
+          articleId: article.id,
+          passage: linePassage,
+          amount: {
+            cents: amount.cents,
+            display: amount.display,
+            short: short(amount).display,
+          },
+          writer: article.writer.name,
+        })
+        if (intent) saveIntent(intent)
+      })
+      .catch(() => {})
+      .finally(() => window.location.assign(SET_UP_HREF))
   }
 
   // After sign-in, once: the resumed tip's amount, within its ceiling.
@@ -463,6 +496,24 @@ export function TipBar({
           Try again
         </button>
       </p>
+    )
+  } else if (tip.unavailable === 'device') {
+    // A balance, and this device is not set up to tip from it: one press
+    // that leads to the set-up, never a control that cannot be pressed.
+    const amount =
+      tip.amount ??
+      balance?.limits?.defaultTip ??
+      firstPaint.offer?.amount ??
+      null
+    held = (
+      <Button
+        variant="primary"
+        icon={TipIcon}
+        block
+        onClick={() => setUpToTip(amount)}
+      >
+        {amount ? `Set up to tip ${short(amount).display}` : 'Set up to tip'}
+      </Button>
     )
   } else if (tip.unavailable === 'no-balance' || tip.blocked === 'balance') {
     // Not enough balance, before any press: a way forward, with the need.
