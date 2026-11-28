@@ -208,6 +208,32 @@ test.describe('first visit, signed out', () => {
   })
 })
 
+test('More to read shows each first sentence in two lines at most', async ({
+  page,
+}) => {
+  // Worst-case text at the narrowest phone: every excerpt still stops at two
+  // lines, and its whole sentence stays in the page for screen readers.
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('/?data=long')
+  const excerpts = page.locator('.qt-today__item-first')
+  await expect(excerpts.first()).toBeVisible()
+  const lines = await excerpts.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const style = getComputedStyle(node)
+      return {
+        lines:
+          node.getBoundingClientRect().height / parseFloat(style.lineHeight),
+        clipped: node.scrollHeight > node.clientHeight,
+      }
+    })
+  )
+  expect(lines.length).toBeGreaterThan(0)
+  for (const item of lines) expect(item.lines).toBeLessThanOrEqual(2.05)
+  // The long text is clipped, not dropped: the sentence is all there.
+  expect(lines.some((item) => item.clipped)).toBe(true)
+  await expect(excerpts.first()).toHaveText(/^Unbreakable/)
+})
+
 test.describe('the shell over Today', () => {
   test('a tap just after the balance sheet closes is held, and a later one opens the article', async ({
     page,

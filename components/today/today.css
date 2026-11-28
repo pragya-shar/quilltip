@@ -236,7 +236,14 @@
   .qt-today__item-title.qt-heading[data-variant='title'] {
     font-size: 1.25rem;
   }
+  /* The first sentence, two lines at most, so every item keeps one
+   * rhythm. The whole sentence stays in the page for screen readers. */
   .qt-today__item-first {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
     margin: var(--qt-space-2) 0 var(--qt-space-3);
     font-family: var(--qt-font-read);
     font-size: var(--qt-text-ui-l);
