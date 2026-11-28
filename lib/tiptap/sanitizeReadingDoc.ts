@@ -77,6 +77,13 @@ const STORAGE_PATH = '/api/storage/'
 const UNSAFE_IN_URL = /[\\\s\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/
 /** Bidirectional controls, stripped from link text. */
 const BIDI_CONTROLS = /[‪-‮⁦-⁩]/g
+/**
+ * C0 controls other than tab and line feed. A browser keeps some of them in
+ * the text it shows and drops others, so the reading text drops them all,
+ * as the passage rule's canonical text does: offsets in the page and in the
+ * stored document then count the same characters.
+ */
+const TEXT_CONTROLS = /[\u0000-\u0008\u000B-\u001F]/g
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -502,7 +509,10 @@ function cleanNode(
       ? cleanMarks(node.marks, walk)
       : undefined
     const linked = marks?.some((mark) => mark.type === 'link')
-    const text = linked ? node.text.replace(BIDI_CONTROLS, '') : node.text
+    // Line ends as the page shows them (CRLF and CR read as LF), and no
+    // other control characters.
+    const plain = node.text.replace(/\r\n?/g, '\n').replace(TEXT_CONTROLS, '')
+    const text = linked ? plain.replace(BIDI_CONTROLS, '') : plain
     if (!text) return null
     return marks ? { type, text, marks } : { type, text }
   }
