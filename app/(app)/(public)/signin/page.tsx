@@ -1,9 +1,11 @@
 import type { Metadata } from 'next'
-import { Heading } from '@/system/components/Heading'
+import { headers } from 'next/headers'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { SignInPage } from '@/components/signin/SignInPage'
 import { returnPathFrom } from '@/lib/auth/returnPath'
+import { EarlySubmitScript } from '@/components/auth/EarlySubmitScript'
+import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 
 export const metadata: Metadata = {
   title: 'Sign in',
@@ -32,24 +34,26 @@ export default async function SignInRoute({
   const query = await searchParams
   const returnTo = returnPathFrom({ get: (name) => first(query[name]) })
   const mode = first(query.mode) === 'create' ? 'create' : 'sign-in'
+  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined
   return (
     <PushedScreen>
       <PushedHeader fallbackHref="/" backLabel="Back to Today" />
       <div className="qt-page qt-signin-page">
-        <Heading level={1} variant="title">
-          {mode === 'create' ? 'Create your account' : 'Sign in to Quilltip'}
-        </Heading>
-        <noscript>
-          <style>{NO_SCRIPT_STYLE}</style>
-          <div className="qt-signin-page__noscript">
-            <p className="qt-signin__switch">
-              Signing in needs JavaScript, which is off in this browser. Turn it
-              on and reload this page. Reading articles works without it.
-            </p>
-            <p className="qt-testnet">Testnet. Practice money only.</p>
-          </div>
-        </noscript>
-        <SignInPage returnTo={returnTo} initialMode={mode} />
+        {/* Holds a press made before the page script runs (the form is
+            server HTML and can be sent before it is live). */}
+        <EarlySubmitScript nonce={nonce} />
+        <SignInPage returnTo={returnTo} initialMode={mode}>
+          <noscript>
+            <style>{NO_SCRIPT_STYLE}</style>
+            <div className="qt-signin-page__noscript">
+              <p className="qt-signin__switch">
+                Signing in needs JavaScript, which is off in this browser. Turn
+                it on and reload this page. Reading articles works without it.
+              </p>
+              <p className="qt-testnet">Testnet. Practice money only.</p>
+            </div>
+          </noscript>
+        </SignInPage>
       </div>
     </PushedScreen>
   )

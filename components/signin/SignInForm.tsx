@@ -7,6 +7,7 @@ import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
 import { TextLink } from '@/system/components/TextLink'
 import { focusDestination } from '@/system/inputModality'
+import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
 import { showToast } from '@/system/toast'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
@@ -24,6 +25,11 @@ import {
 type FieldErrors = { email?: string; password?: string }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/** The server's password rule, for password managers that generate one. */
+const PASSWORD_RULES: Record<string, string> = {
+  passwordrules: `minlength: ${PASSWORD_MIN_LENGTH}; required: lower; required: upper; required: digit;`,
+}
 
 function check(mode: AuthMode, email: string, password: string): FieldErrors {
   const errors: FieldErrors = {}
@@ -49,10 +55,13 @@ function check(mode: AuthMode, email: string, password: string): FieldErrors {
  */
 export function SignInForm({
   initialMode = 'sign-in',
+  onModeChange,
   onSignedIn,
   returnTo,
 }: {
   initialMode?: AuthMode
+  /** Told when the person switches between signing in and creating. */
+  onModeChange?: (mode: AuthMode) => void
   onSignedIn: () => void
   /** Where the person goes back to; carried to the reset page. */
   returnTo?: string
@@ -68,6 +77,8 @@ export function SignInForm({
   const password = useRef<HTMLInputElement>(null)
   const notice = useRef<HTMLDivElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
+  // A press before the page script runs is held, then sent once from here.
+  const early = useEarlySubmit('signin')
   const done = useRef(onSignedIn)
   useEffect(() => {
     done.current = onSignedIn
@@ -139,7 +150,9 @@ export function SignInForm({
   }
 
   const switchMode = () => {
-    setMode((current) => (current === 'sign-in' ? 'create' : 'sign-in'))
+    const next = mode === 'sign-in' ? 'create' : 'sign-in'
+    setMode(next)
+    onModeChange?.(next)
     setErrors({})
     setFormError(null)
   }
@@ -164,8 +177,10 @@ export function SignInForm({
         </p>
       ) : null}
       {/* method="post" keeps an email and password out of the address if
-          the form is sent before the page's script has loaded. */}
+          the form is sent before the page's script has loaded; on /signin
+          the early-submit script holds that press until the script runs. */}
       <form
+        {...early}
         className="qt-signin__form"
         method="post"
         noValidate
@@ -179,7 +194,8 @@ export function SignInForm({
           name="email"
           type="email"
           inputMode="email"
-          autoComplete="email"
+          // "username" is the field password managers save and fill.
+          autoComplete="username"
           autoCapitalize="none"
           spellCheck={false}
           error={errors.email}
@@ -193,8 +209,10 @@ export function SignInForm({
           name="password"
           type={showPassword ? 'text' : 'password'}
           autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
+          {...(mode === 'create' ? PASSWORD_RULES : null)}
+          // The rule shows once: an error about it takes the hint's place.
           hint={
-            mode === 'create'
+            mode === 'create' && !errors.password
               ? 'At least 8 characters, with an uppercase letter, a lowercase letter and a number.'
               : undefined
           }

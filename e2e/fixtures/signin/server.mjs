@@ -80,6 +80,14 @@ const ssr = await Bun.build({
         }))
       },
     },
+    {
+      name: 'ssr-headers',
+      setup(build) {
+        build.onResolve({ filter: /^next\/headers$/ }, () => ({
+          path: path.join(here, 'ssr-headers.ts'),
+        }))
+      },
+    },
     stand(
       path.join(here, 'ssr-auth.ts'),
       path.join(root, 'e2e/fixtures/pocket/ssr-navigation.ts')
