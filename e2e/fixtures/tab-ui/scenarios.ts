@@ -37,7 +37,13 @@ export type DeviceSetup =
   | 'storage-blocked'
 
 export type KeyStepPlan = {
-  generate: 'hang' | 'late'
+  /**
+   * `hang`: the first `generate` never settles. `late`: it stores its key
+   * `lateMs` after it started. `probe-hang`: the page's first WebCrypto
+   * `generateKey`, the Ed25519 support check inside `generate`, never
+   * settles.
+   */
+  generate: 'hang' | 'late' | 'probe-hang'
   limitMs: number
   lateMs?: number
 }
@@ -54,11 +60,7 @@ export type Scenario = {
    * The writer's stats panel (#552), with what `tips.getMyEarningsSummary`
    * returns for the writer (convex-test checks the summary itself).
    */
-  /**
-   * The device key step (#700): the operation's first `generate` never
-   * settles (`hang`), or stores its key `lateMs` after it started (`late`).
-   * The step's limit is `limitMs`.
-   */
+  /** The device key step (#700): how it stalls, and its limit. */
   keyStep?: KeyStepPlan
   stats?: {
     tipCount: number
@@ -756,6 +758,14 @@ const S: Scenario[] = [
     device: 'none',
     seed: (s) => open(s),
     keyStep: { generate: 'late', limitMs: 1_500, lateMs: 3_500 },
+  },
+  {
+    id: 'op-key-probe-stall',
+    title: 'Setting up quick tips: the Ed25519 support check never finishes',
+    view: 'home',
+    device: 'none',
+    seed: (s) => open(s),
+    keyStep: { generate: 'probe-hang', limitMs: 1_500 },
   },
   {
     id: 'op-opening',

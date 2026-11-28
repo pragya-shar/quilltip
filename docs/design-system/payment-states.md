@@ -420,9 +420,9 @@ A tab open or a new key whose device key step passes its limit (10 s,
 `lib/tab-ui/key-step.ts`, #700) stops before anything is prepared or signed.
 "Try again" starts a new key step:
 
-| Phase  | Title                                                | Detail                                                                                     |
-| ------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Failed | This browser did not finish making the quick-tip key | Nothing was sent and no payment was made. Try again, or reload the page if it stops again. |
+| Phase  | Title                                         | Detail                                                                                   |
+| ------ | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Failed | Quick tips could not be set up on this device | Nothing was sent and no payment was made. Try again. If it stops again, reload the page. |
 
 A tab operation that failed or timed out is known only from the client's own
 RPC polling, so its copy names no money:

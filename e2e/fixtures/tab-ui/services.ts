@@ -75,6 +75,17 @@ function withKeyStep(
       log.generateCalls += 1
       if (log.generateCalls > 1) return real.generate(scope)
       if (plan.generate === 'hang') return new Promise<SessionKey>(() => {})
+      if (plan.generate === 'probe-hang') {
+        // Nothing in this page made a key yet, so the first generateKey is
+        // the support check inside `generate`.
+        const subtle = globalThis.crypto.subtle
+        const generateKey = subtle.generateKey
+        subtle.generateKey = (() => {
+          subtle.generateKey = generateKey
+          return new Promise<never>(() => {})
+        }) as typeof generateKey
+        return real.generate(scope)
+      }
       return new Promise((r) => setTimeout(r, plan.lateMs ?? 0))
         .then(() => real.generate(scope))
         .then((key) => {

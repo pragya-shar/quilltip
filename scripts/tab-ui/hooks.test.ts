@@ -365,7 +365,9 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
  * The real key store, with the first `generate` (or `getByPublicKey`)
  * replaced: `hang` never settles, `late` stores a real key after `lateMs`.
  * `forgetDelayMs` holds every deletion back, so a late key stays listed for
- * a while after it arrives.
+ * a while after it arrives. `list` slows the reads of the keys once a key
+ * was generated: the first one never settles (`hang-once`), or each one
+ * waits that many ms.
  */
 function slowStore(
   real: SessionKeyStore,
@@ -373,20 +375,40 @@ function slowStore(
     generate?: 'hang' | { lateMs: number }
     read?: 'hang'
     forgetDelayMs?: number
+    list?: 'hang-once' | number
   }
 ) {
   const late: { key?: SessionKey; removed: boolean } = { removed: false }
+  const removed: string[] = []
   let generateCalls = 0
   let readCalls = 0
+  let generated = false
+  let listHung = false
   const store: SessionKeyStore = {
     ...real,
     generate: (scope) => {
       generateCalls += 1
-      if (generateCalls > 1 || !plan.generate) return real.generate(scope)
+      if (generateCalls > 1 || !plan.generate) {
+        const key = real.generate(scope)
+        key.then(
+          () => (generated = true),
+          () => {}
+        )
+        return key
+      }
       if (plan.generate === 'hang') return new Promise(() => {})
       return wait(plan.generate.lateMs)
         .then(() => real.generate(scope))
         .then((key) => (late.key = key))
+    },
+    list: (scope) => {
+      if (generated && plan.list === 'hang-once' && !listHung) {
+        listHung = true
+        return new Promise(() => {})
+      }
+      if (generated && typeof plan.list === 'number')
+        return wait(plan.list).then(() => real.list(scope))
+      return real.list(scope)
     },
     getByPublicKey: (scope, publicKey) => {
       readCalls += 1
@@ -396,10 +418,11 @@ function slowStore(
     forget: async (scope, publicKey) => {
       await wait(plan.forgetDelayMs ?? 0)
       await real.forget(scope, publicKey)
+      removed.push(publicKey)
       if (publicKey === late.key?.info.publicKey) late.removed = true
     },
   }
-  return { store, late, calls: () => ({ generateCalls, readCalls }) }
+  return { store, late, removed, calls: () => ({ generateCalls, readCalls }) }
 }
 
 function failureOf(op: Op) {
@@ -521,6 +544,75 @@ describe('the device key step has a time limit (#700)', () => {
     expect(slow.calls()).toEqual({ generateCalls: 1, readCalls: 2 })
     expect(world.prepared).toEqual([...pending, ...pending])
     expect(await keysIn(real)).toEqual(pending)
+  })
+  it('a re-read of the keys that never settles stops at the limit, and the key that step made is deleted', async () => {
+    const world = newWorld(openTab())
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { list: 'hang-once' })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(failureOf(out.op!)?.failure).toEqual(FAILURE_COPY.keyTimedOut)
+    expect(world.prepared).toEqual([])
+    await until(() => slow.removed.length === 1)
+    expect(await keysIn(real)).toEqual([])
+
+    act(() => out.op!.retry())
+    await until(() => world.calls.length === 1)
+    expect(world.prepared).toHaveLength(1)
+    expect(world.prepared).not.toContain(slow.removed[0])
+    expect(await keysIn(real)).toEqual(world.prepared)
+  })
+
+  it('an attempt that ends early has listed its key first, so a retry reuses it and makes no second key', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const real = createSessionKeyStore(db)
+    // Each read of the keys takes 200 ms once a key exists.
+    const slow = slowStore(real, { list: 200 })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    world.send = 'sent'
+    // At once, before any later read of the keys could finish.
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(world.calls).toEqual(['register_key', 'register_key'])
+    expect(world.prepared).toHaveLength(2)
+    expect(new Set(world.prepared).size).toBe(1)
+    expect(slow.calls().generateCalls).toBe(1)
+    expect(await keysIn(real)).toEqual([world.prepared[0]])
+  })
+
+  it('a key that an abandoned attempt left (the page closed before its deletion) is reused once, and only one key reaches prepare', async () => {
+    const real = createSessionKeyStore(db)
+    // An earlier page stored it after the limit and closed before deleting it.
+    const left = (await real.generate(SCOPE)).info.publicKey
+    const world = newWorld(openTab())
+    const slow = slowStore(real, {})
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys?.length === 1)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(world.calls).toEqual(['register_key'])
+    expect(world.prepared).toEqual([left])
+    expect(slow.calls()).toEqual({ generateCalls: 0, readCalls: 1 })
+    expect(await keysIn(real)).toEqual([left])
   })
 })
 

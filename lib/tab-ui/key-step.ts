@@ -1,6 +1,7 @@
 /**
  * The device key step of a tab open or a new key (#700): reuse this
- * browser's pending key, else generate one, within a time limit.
+ * browser's pending key, else generate one, then re-read this browser's
+ * keys, within a time limit.
  *
  * - One timer covers the whole step. At the limit the step rejects with
  *   `KeyStepTimeout`. The key store's own work keeps running: its IndexedDB
@@ -12,6 +13,8 @@
  *   earlier prepare may have sent its public key.
  * - Each call is a new step with its own store calls and timer. A retry
  *   never waits on the work of an earlier attempt.
+ * - A key that a page reload or close left behind, before its deletion ran,
+ *   stays a pending key. The next page reuses it: it was never sent.
  */
 import type {
   LocalSessionKeyInfo,
@@ -49,6 +52,13 @@ export async function deviceKeyWithinLimit(input: {
   scope: SessionKeyScope
   /** This browser's keys, as the device key hook last read them. */
   localKeys: readonly LocalSessionKeyInfo[]
+  /**
+   * Re-reads this browser's keys (`useDeviceKey().refresh`). It is part of
+   * the step: the next attempt reuses a pending key from that read, so an
+   * attempt that ends early (a refusal, a declined wallet) must not let a
+   * retry start before its key is listed.
+   */
+  refresh: () => Promise<void>
   limitMs?: number
 }): Promise<SessionKey> {
   const { store, scope } = input
@@ -63,27 +73,39 @@ export async function deviceKeyWithinLimit(input: {
     const reuse = pendingLocalKey(
       input.localKeys.filter((k) => !abandoned.has(k.publicKey))
     )
-    if (reuse) {
-      const found = await Promise.race([
-        store.getByPublicKey(scope, reuse.publicKey),
-        limit,
-      ])
-      if (found) return found
+    let key = reuse
+      ? await Promise.race([
+          store.getByPublicKey(scope, reuse.publicKey),
+          limit,
+        ])
+      : null
+    let generated = false
+    if (!key) {
+      const generating = store.generate(scope)
+      try {
+        key = await Promise.race([generating, limit])
+      } catch (error) {
+        if (error instanceof KeyStepTimeout)
+          void removeWhenItArrives(store, scope, generating)
+        throw error
+      }
+      generated = true
     }
-    const generating = store.generate(scope)
     try {
-      return await Promise.race([generating, limit])
+      await Promise.race([input.refresh(), limit])
     } catch (error) {
-      if (error instanceof KeyStepTimeout)
-        void removeWhenItArrives(store, scope, generating)
+      // This attempt stops: a key it generated goes, a reused key stays.
+      if (error instanceof KeyStepTimeout && generated)
+        void removeWhenItArrives(store, scope, Promise.resolve(key))
       throw error
     }
+    return key
   } finally {
     clearTimeout(timer)
   }
 }
 
-/** Deletes a key that arrives after its step ran out of time. */
+/** Deletes a key that its step, out of time, will not use. */
 async function removeWhenItArrives(
   store: SessionKeyStore,
   scope: SessionKeyScope,
@@ -95,7 +117,9 @@ async function removeWhenItArrives(
   } catch {
     return
   }
-  // Noted in the same task as the add committed, before any read can list it.
+  // Noted in the task in which the key's add committed (or, for a key that
+  // was already there, in the microtasks after the limit), so no attempt
+  // in this page can reuse it from a read that lists it.
   abandoned.add(key.info.publicKey)
   try {
     await store.forget(scope, key.info.publicKey)

@@ -308,10 +308,9 @@ export function useTabOperation(ctx: TabOperationContext) {
             store: services.keyStore(),
             scope,
             localKeys: device.localKeys ?? [],
+            refresh: device.refresh,
             limitMs: services.keyStepLimitMs,
           })
-          // The screen re-reads this browser's keys; the flow does not wait.
-          void device.refresh()
           const latest = await services.latestLedger()
           const balanceAfter =
             request.flow === 'tab-open'

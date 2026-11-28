@@ -407,9 +407,9 @@ export const FAILURE_COPY = {
   },
   /** The quick-tip key step in this browser ran out of time (#700). */
   keyTimedOut: {
-    title: 'This browser did not finish making the quick-tip key',
+    title: 'Quick tips could not be set up on this device',
     detail:
-      'Nothing was sent and no payment was made. Try again, or reload the page if it stops again.',
+      'Nothing was sent and no payment was made. Try again. If it stops again, reload the page.',
   },
 } as const
 
