@@ -211,7 +211,7 @@ const backendKeys = (page: Page) => backend(page) as unknown as Promise<Keys>
  * and screen reader tree, the key store's log and the key calls after setup
  * (`traceKeyCalls`), each with when it started and settled. Public keys,
  * ids and counts only: every 64-hex value in it must be a public key the
- * store gave or a transaction hash in an explorer link.
+ * store gave or a transaction hash the stand-in gave this session.
  */
 async function keyStepReport(page: Page): Promise<string> {
   const progress = page.locator('.tab-ui .pay-progress').first()
@@ -233,20 +233,32 @@ async function keyStepReport(page: Page): Promise<string> {
     `key calls: ${calls.map((c) => `${c.step} @${c.ms} ms`).join(', ') || 'none'}`,
   ].join('\n')
   const publicKeys = new Set(
-    [...log.given, ...log.removed, log.late, log.retry].filter(Boolean)
+    [...log.given, ...log.removed, log.late, log.retry].filter(
+      (key): key is string => !!key
+    )
   )
-  // Transaction hashes are ids too: the explorer link carries them in its URL.
-  const transactions = new Set(
-    [...report.matchAll(/\/tx\/([0-9a-f]{64})\b/g)].map((m) => m[1])
-  )
-  const other = (report.match(/\b[0-9a-f]{64}\b/g) ?? []).filter(
-    (hex) => !publicKeys.has(hex) && !transactions.has(hex)
-  )
+  // The exact transaction hashes the stand-in gave this session, never a
+  // value judged by its shape: a raw private key is 64 hex characters too.
+  const { sentHashes } = (await backend(page)) as unknown as {
+    sentHashes: string[]
+  }
+  const other = unknownHex(report, new Set([...publicKeys, ...sentHashes]))
   expect(
     other,
     `the key-step report holds only public keys and transaction ids:\n${report}`
   ).toEqual([])
   return report
+}
+
+/**
+ * The 64-hex values in a key-step report that are not in `allowed` (the
+ * public keys the store gave and the transaction hashes the stand-in gave):
+ * any of them could be key material.
+ */
+function unknownHex(report: string, allowed: Set<string>): string[] {
+  return (report.match(/\b[0-9a-f]{64}\b/g) ?? []).filter(
+    (hex) => !allowed.has(hex)
+  )
 }
 
 /** Waits; when the wait fails, prints the key-step report, then fails. */
@@ -321,6 +333,21 @@ async function expectKeyTimedOut(
     progress.getByRole('button', { name: 'Try again' })
   ).toBeFocused()
 }
+
+test('the key-step report check names a 64-hex value that is no given public key or transaction hash, also in a /tx/ link (#700)', () => {
+  const key = 'ab'.repeat(32)
+  const hash = `${'0'.repeat(63)}1`
+  const other = 'cd'.repeat(32)
+  const allowed = new Set([key, hash])
+  const report = `keyStepLog: {"given":["${key}"]}\n- /url: https://stellar.expert/explorer/testnet/tx/${hash}`
+  expect(unknownHex(report, allowed)).toEqual([])
+  expect(
+    unknownHex(
+      `${report}\n- /url: https://stellar.expert/explorer/testnet/tx/${other}`,
+      allowed
+    )
+  ).toEqual([other])
+})
 
 for (const width of [375, 1440]) {
   test(`a key step that never finishes stops at the limit with nothing sent, and Try again opens the tab with one key (#700, ${width} px)`, async ({
