@@ -129,8 +129,10 @@ export interface NewcomerServices extends PracticeKeyServices {
  * tips set-up).
  */
 export interface PracticeKeyServices {
-  /** No prompt: this browser's key for the account's unspent practice
-   * money. Idempotent for the same key. */
+  /** No prompt: a new key on this browser for the account's unspent
+   * practice money. When this browser still holds the previous granted
+   * key, the call proves it (a renewal, which does not count as a new
+   * phone); otherwise it is a new phone. Idempotent for the same key. */
   registerGiftKey(): Promise<GiftKeyResult>
   /** When this browser's practice key ends (ms), or null when this
    * browser holds none that is live. */
