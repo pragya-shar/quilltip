@@ -1,4 +1,4 @@
-import type { SignOutCleanup } from './types'
+import type { SignOutCleanup, SignOutWarning } from './types'
 
 /** What the write package clears on sign-out. Owned by that package. */
 export const cleanups: readonly SignOutCleanup[] = [
@@ -16,3 +16,6 @@ export const cleanups: readonly SignOutCleanup[] = [
     run: () => import('@/lib/drafts/tipsWallet').then((m) => m.endTipsWallet()),
   },
 ]
+
+/** What the write package warns of before sign-out. Owned by that package. */
+export const warnings: readonly SignOutWarning[] = []
