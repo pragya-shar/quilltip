@@ -52,11 +52,18 @@ function check(mode: AuthMode, email: string, password: string): FieldErrors {
  */
 export function SignInForm({
   initialMode = 'sign-in',
+  idPrefix = 'signin',
   onModeChange,
   onSignedIn,
   returnTo,
 }: {
   initialMode?: AuthMode
+  /**
+   * Starts the fields' ids. They are fixed, not generated: a press held
+   * before the page script runs is matched to the fields React draws by
+   * id, also when React draws the form anew. Unique per form on a page.
+   */
+  idPrefix?: string
   /** Told when the person switches between signing in and creating. */
   onModeChange?: (mode: AuthMode) => void
   onSignedIn: () => void
@@ -75,6 +82,20 @@ export function SignInForm({
   const notice = useRef<HTMLDivElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
   const otherWay = useRef<HTMLDivElement>(null)
+  // With the password focused, its two buttons stay in view, also when the
+  // keyboard opens or the visible area changes after focus (the sheet then
+  // scrolls its body; this runs after the shell's own scroll).
+  const keepButtonsInView = () =>
+    requestAnimationFrame(() => {
+      if (document.activeElement !== password.current) return
+      otherWay.current?.scrollIntoView({ block: 'nearest' })
+    })
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    viewport.addEventListener('resize', keepButtonsInView)
+    return () => viewport.removeEventListener('resize', keepButtonsInView)
+  })
   // A press before the page script runs is held, then sent once from here.
   const early = useEarlySubmit('signin')
   const done = useRef(onSignedIn)
@@ -206,6 +227,7 @@ export function SignInForm({
       >
         <TextField
           ref={email}
+          id={`${idPrefix}-email`}
           label="Email"
           name="email"
           type="email"
@@ -227,58 +249,61 @@ export function SignInForm({
             errors.email && setErrors((e) => ({ ...e, email: undefined }))
           }
         />
-        <TextField
-          ref={password}
-          label="Password"
-          name="password"
-          type={showPassword ? 'text' : 'password'}
-          autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
-          enterKeyHint="go"
-          // With the password focused, its two buttons come into view too
-          // (in a sheet over a keyboard, the space left is short).
-          onFocus={() =>
-            requestAnimationFrame(() =>
-              otherWay.current?.scrollIntoView({ block: 'nearest' })
-            )
-          }
-          {...(mode === 'create' ? PASSWORD_RULES : null)}
-          // The rule shows once: an error about it takes the hint's place.
-          hint={
-            mode === 'create' && !errors.password
-              ? 'At least 8 characters. A few words make a good one.'
-              : undefined
-          }
-          error={errors.password}
-          onChange={() =>
-            errors.password && setErrors((e) => ({ ...e, password: undefined }))
-          }
-        />
-        <Button
-          type="submit"
-          variant="primary"
-          size="l"
-          block
-          loading={pending}
-        >
-          {/* While a press made before the page script ran is held, CSS
-              shows "One moment…" in place of the label. */}
-          <span className="qt-signin__ready">
-            {mode === 'create' ? 'Create account' : 'Sign in'}
-          </span>
-          <span className="qt-signin__held" aria-hidden="true">
-            One moment…
-          </span>
-        </Button>
-      </form>
-      {waiting ? null : (
-        <>
+        {/* The password, its button and the other way in stay in view
+            together above a keyboard: the shell's sheet keeps a
+            data-sheet-keep block visible while focus is inside it. */}
+        <div className="qt-signin__keep" data-sheet-keep="">
+          <TextField
+            ref={password}
+            id={`${idPrefix}-password`}
+            label="Password"
+            name="password"
+            type={showPassword ? 'text' : 'password'}
+            autoComplete={
+              mode === 'create' ? 'new-password' : 'current-password'
+            }
+            enterKeyHint="go"
+            onFocus={keepButtonsInView}
+            {...(mode === 'create' ? PASSWORD_RULES : null)}
+            // The rule shows once: an error about it takes the hint's place.
+            hint={
+              mode === 'create' && !errors.password
+                ? 'At least 8 characters. A few words make a good one.'
+                : undefined
+            }
+            error={errors.password}
+            onChange={() =>
+              errors.password &&
+              setErrors((e) => ({ ...e, password: undefined }))
+            }
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            size="l"
+            block
+            loading={pending}
+          >
+            {/* While a press made before the page script ran is held, CSS
+                shows "One moment…" in place of the label. */}
+            <span className="qt-signin__ready">
+              {mode === 'create' ? 'Create account' : 'Sign in'}
+            </span>
+            <span className="qt-signin__held" aria-hidden="true">
+              One moment…
+            </span>
+          </Button>
           {/* The other way in is as easy to find as this one: most people
               who meet the sheet from a first tip are new. */}
-          <div ref={otherWay} className="qt-signin__other">
+          <div ref={otherWay} className="qt-signin__other" hidden={waiting}>
             <Button variant="secondary" size="l" block onClick={switchMode}>
               {mode === 'sign-in' ? 'Create an account' : 'I have an account'}
             </Button>
           </div>
+        </div>
+      </form>
+      {waiting ? null : (
+        <>
           <div className="qt-signin__row">
             <button
               type="button"
