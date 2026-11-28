@@ -1,4 +1,7 @@
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
+import { EarlySubmitScript } from '@/components/auth/EarlySubmitScript'
+import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import { Heading } from '@/system/components/Heading'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
@@ -29,6 +32,7 @@ export default async function ResetRoute({
   searchParams: Promise<Search>
 }) {
   const query = await searchParams
+  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined
   const returnTo = returnPathFrom({
     get: (name) => {
       const value = query[name]
@@ -42,6 +46,8 @@ export default async function ResetRoute({
         backLabel="Back to sign in"
       />
       <div className="qt-page qt-signin-page">
+        {/* Holds a press made before the page script runs. */}
+        <EarlySubmitScript nonce={nonce} />
         <Heading level={1} variant="title">
           Choose a new password
         </Heading>

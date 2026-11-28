@@ -254,7 +254,14 @@ export function SignInForm({
           block
           loading={pending}
         >
-          {mode === 'create' ? 'Create account' : 'Sign in'}
+          {/* While a press made before the page script ran is held, CSS
+              shows "One moment…" in place of the label. */}
+          <span className="qt-signin__ready">
+            {mode === 'create' ? 'Create account' : 'Sign in'}
+          </span>
+          <span className="qt-signin__held" aria-hidden="true">
+            One moment…
+          </span>
         </Button>
       </form>
       {waiting ? null : (
