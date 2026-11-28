@@ -164,6 +164,9 @@ export type ActivityItem = {
   at: number
   /** Accepted, not on chain, and older than settlement normally takes. */
   lagging: boolean
+  /** A tip kept unsent through an account switch: it waits for its
+   * reader to send it (`paymentsStore.sendWaiting`). */
+  waiting?: true
   txHash: string | null
   /** The exact token amounts, for the detail view. */
   exact: { token: 'XLM'; gross: string; net: string } | null
@@ -231,10 +234,12 @@ export type TipController = {
   /** Signed in and the payments code is still loading: show the control. */
   warming: boolean
   /** A tap waits for the payments code; it is sent once, when ready, if
-   * that is within 3 s. */
+   * that is within 3 s and its amount is offered then. */
   queued: boolean
-  /** A tap waited more than 3 s for the payments code and was dropped:
-   * nothing was sent. True until the control is pressed again. */
+  /** An early tap was dropped and nothing was sent: it waited more than
+   * 3 s, or the amount pressed is not offered when the control is ready.
+   * True until the control is pressed again. A control blocked for another
+   * reason keeps that reason instead. */
   missed: boolean
   /** Null when this reader can tip here from the balance. */
   unavailable: UnavailableReason | null

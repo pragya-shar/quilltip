@@ -159,6 +159,7 @@ afterEach(async () => {
   fake.sends.length = 0
   fake.gate = null
   fake.noSession = false
+  answers.auth.isAuthenticated = true
   document.body.innerHTML = ''
 })
 
@@ -337,6 +338,39 @@ describe('the real shell and engine', () => {
     expect(fake.sends).toHaveLength(0)
   })
 
+  it('never send A’s kept tip by itself after a switch away and back, only on a press', async () => {
+    unansweredOfA()
+    writeToken(B)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(A), {
+      timeout: 4000,
+    })
+    // The server answers for B: A's kept tip now waits for A.
+    await serverAnswersFor(B)
+    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(B))
+    // A comes back.
+    await otherTabSignsIn(A)
+    await serverAnswersFor(A)
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 4000,
+    })
+    await pause(1500)
+    expect(fake.sends).toHaveLength(0)
+    // A sees it in Balance, waiting.
+    const row = viewsOf(paymentsStore.get()).readerActivity.items.find(
+      (i) => i.requestId === 'left-from-before'
+    )
+    expect(row?.waiting).toBe(true)
+    // A press sends it, once, for A.
+    await act(async () => paymentsStore.sendWaiting('left-from-before'))
+    await vi.waitFor(() =>
+      expect(fake.sends).toEqual([
+        { requestId: 'left-from-before', userId: 'user-a' },
+      ])
+    )
+  })
+
   it('leave a held controller idle, not sending, when it is pressed under another pair', async () => {
     const held = await readyA()
     writeToken(B)
@@ -351,7 +385,8 @@ describe('the real shell and engine', () => {
     expect(fake.sends).toHaveLength(0)
   })
 
-  it('say payments are unavailable, not loading for ever, when the server answers no session, and recover', async () => {
+  /** Signed in as A, with the server answering no session for A. */
+  async function noSessionForA() {
     fake.noSession = true
     writeToken(A)
     root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -361,12 +396,47 @@ describe('the real shell and engine', () => {
         expect(viewsOf(paymentsStore.get()).balance.status).toBe('unavailable'),
       { timeout: 4000 }
     )
-    await serverAnswersFor(A)
+  }
+
+  it('say payments are unavailable, not loading for ever, when the server answers no session, and recover', async () => {
+    await noSessionForA()
+    // The bar's item says so too.
+    let bar: ReturnType<typeof useLiveBalance> | null = null
+    function Bar() {
+      bar = useLiveBalance()
+      return null
+    }
+    const barRoot = createRoot(document.createElement('div'))
+    await act(async () => barRoot.render(h(Bar)))
+    expect(bar!.status).toBe('unavailable')
+    // An answer arrives: the figure shows and payments read ready again.
     fake.noSession = false
     await serverAnswersFor(A)
     await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
       timeout: 1500,
     })
+    expect(paymentsStore.get().engine).toBe('ready')
+    await act(async () => barRoot.unmount())
+  })
+
+  it('load payments again on Try again when the server answered no session', async () => {
+    await noSessionForA()
+    // The answer would now come, but nothing asks until Try again.
+    fake.noSession = false
+    await act(async () => paymentsStore.retry())
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 4000,
+    })
+  })
+
+  it('leave no unavailable behind after sign-out from a missing session', async () => {
+    await noSessionForA()
+    answers.auth.isAuthenticated = false
+    await act(async () => root!.render(h(PaymentsShell)))
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().engine).not.toBe('failed')
+    )
+    answers.auth.isAuthenticated = true
   })
 
   it('hide the figures when the token is removed while auth still reads signed in', async () => {

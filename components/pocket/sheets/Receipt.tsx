@@ -12,6 +12,7 @@ import { recordHref, rowWords, whenLong } from '../copy'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
 import { ADD_MONEY_PAGE } from '../sheetIds'
+import { paymentsStore } from '@/lib/payments/store'
 
 export type ReceiptProps = { item: ActivityItem }
 
@@ -96,7 +97,21 @@ export default function ReceiptBody({
           ) : null}
         </dl>
       </div>
-      {reader && words.waitingForBalance ? (
+      {reader && item.waiting && item.requestId ? (
+        // Sent only by this press, once, for the reader it belongs to.
+        <div className="qt-pocket__add">
+          <p className="qt-pocket__fine">{words.long}</p>
+          <Button
+            variant="primary"
+            onClick={() => {
+              paymentsStore.sendWaiting(item.requestId!)
+              close()
+            }}
+          >
+            {`Send ${item.amount.display}`}
+          </Button>
+        </div>
+      ) : reader && words.waitingForBalance ? (
         // What to do, with the action beside it.
         <div className="qt-pocket__add">
           <p className="qt-pocket__fine">{words.long}</p>

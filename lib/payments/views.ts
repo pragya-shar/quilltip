@@ -91,9 +91,10 @@ export function defaultChoice(amounts: readonly number[]): number | null {
  */
 export function sendablePressedAmount(
   pressedCents: number,
-  offered: readonly number[]
+  offered: readonly number[] | null | undefined
 ): number | null {
-  return offered.includes(pressedCents) ? pressedCents : null
+  if (!Number.isFinite(pressedCents) || pressedCents <= 0) return null
+  return (offered ?? []).includes(pressedCents) ? pressedCents : null
 }
 
 /**
@@ -217,7 +218,10 @@ export function balanceViewOf(input: {
     }
 
   const price = read?.usd ?? 0
-  const sending = unansweredEntries(input.outbox, session)
+  // A tip waiting for its reader was never sent: it is not taken off.
+  const sending = unansweredEntries(input.outbox, session).filter(
+    (e) => !e.waiting
+  )
   const reserved = sending.reduce(
     (sum, e) => sum + BigInt(e.estimate),
     BigInt(0)
@@ -354,6 +358,7 @@ export function sendingItemOf(entry: OutboxEntry): ActivityItem {
     reason: null,
     at: entry.createdAt,
     lagging: false,
+    ...(entry.waiting ? { waiting: true as const } : {}),
     txHash: null,
     exact: null,
   }

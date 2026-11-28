@@ -121,6 +121,8 @@ function whenIdle(run: () => void): () => void {
   return () => window.clearTimeout(id)
 }
 
+const NO_TIP_STATES: Record<string, never> = {}
+
 function useStoreValue<T>(
   select: (s: ReturnType<typeof paymentsStore.get>) => T
 ) {
@@ -179,6 +181,16 @@ export function PaymentsEngine() {
       paymentsStore.set({ engine: 'ready' })
     }
   }, [isAuthenticated, isLoading, rawSession])
+  // Unmounted (sign-out, or loaded again): the unavailable it set for a
+  // missing session goes with it, so the next account does not read
+  // unavailable while its own answer loads.
+  useEffect(
+    () => () => {
+      if (noSession.current && paymentsStore.get().engine === 'failed')
+        paymentsStore.set({ engine: 'ready' })
+    },
+    []
+  )
   const owner = useStoreValue((s) => s.owner)
   const live = useStoreValue((s) => bindingHolds(s, pair))
   // Before any watcher publishes (their effects run after this layout
@@ -394,12 +406,41 @@ export function PaymentsEngine() {
       // starts (the queue's mayStart), which is the guard.
       if (!paymentsStore.bound(pair)) return
       for (const entry of unansweredEntries(entries, session))
-        queue.enqueue(entry)
+        if (!entry.waiting) queue.enqueue(entry)
     }
     resume()
     const id = window.setInterval(resume, RESUME_EVERY_MS)
     return () => window.clearInterval(id)
   }, [device, entries, recent, queue, pair]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // An account switch away: the last pair's unsigned tips are kept, but
+  // never sent by themselves again. They wait for their reader, who sees
+  // them in Balance and sends one with a press (sendWaiting).
+  const lastPairForOutbox = useRef(pair)
+  useEffect(() => {
+    const last = lastPairForOutbox.current
+    lastPairForOutbox.current = pair
+    if (!last || last === pair) return
+    const lastUser = last.split('|')[0]!
+    for (const entry of outbox.list(lastUser))
+      if (!entry.submit && !entry.waiting)
+        outbox.update(entry.requestId, { waiting: true })
+  }, [pair, outbox])
+
+  // A press on Send for a waiting tip: sent once, now, for its reader.
+  const waitingSends = useStoreValue((s) => s.waitingSends)
+  useEffect(() => {
+    if (waitingSends.length === 0 || !queue || !userId) return
+    paymentsStore.set({ waitingSends: [] })
+    if (!paymentsStore.bound(pair)) return
+    for (const requestId of waitingSends) {
+      const entry = outbox.list(userId).find((e) => e.requestId === requestId)
+      if (!entry?.waiting) continue
+      const { waiting: _sent, ...rest } = entry
+      outbox.put(rest)
+      queue.enqueue(rest)
+    }
+  }, [waitingSends, queue, userId, pair, outbox])
 
   const send = useCallback<
     (target: TipTarget, cents: Cents, meta: TipMeta, requestId: string) => void
@@ -476,9 +517,28 @@ export function PaymentsEngine() {
   const queuedTaps = useStoreValue((s) => s.queuedTaps)
   const missedTaps = useStoreValue((s) => s.missedTaps)
   const watches = useStoreValue((s) => s.watches)
-  const [tipState, setTipState] = useState<
-    Record<string, { phase: TipPhase; chosen: Cents | null }>
-  >({})
+  // Each control's phase and choice belong to one pair (user and session):
+  // kept by pair, so after an account change no control shows or acts on
+  // the last account's phase ("Sending", "You have …"), from the first
+  // render of the new pair.
+  type TipStates = Record<string, { phase: TipPhase; chosen: Cents | null }>
+  const [tipStateByPair, setTipStateByPair] = useState<{
+    pair: string | null
+    all: TipStates
+  }>({ pair, all: {} })
+  const tipState: TipStates =
+    tipStateByPair.pair === pair ? tipStateByPair.all : NO_TIP_STATES
+  const setTipState = useCallback(
+    (update: (all: TipStates) => TipStates) =>
+      setTipStateByPair((state) => {
+        const all = state.pair === pairRef.current ? state.all : NO_TIP_STATES
+        const next = update(all)
+        return state.pair === pairRef.current && next === state.all
+          ? state
+          : { pair: pairRef.current, all: next }
+      }),
+    []
+  )
   const [contexts, setContexts] = useState<
     Record<string, { tippable: boolean; reason: string | null } | undefined>
   >({})
@@ -508,11 +568,19 @@ export function PaymentsEngine() {
 
   const sendRef = useRef(send)
   sendRef.current = send
-  // The phase a tap sees at once, before React renders the last tap's.
+  // The phase a tap sees at once, before React renders the last tap's, and
+  // the choices by target: both for the current pair only, cleared in the
+  // render that sees a new pair.
   const phases = useRef<Record<string, TipPhase>>({})
   const balanceRef = useRef(balance)
   balanceRef.current = balance
   const chosenByTarget = useRef<Record<string, Cents>>({})
+  const refsPair = useRef(pair)
+  if (refsPair.current !== pair) {
+    refsPair.current = pair
+    phases.current = {}
+    chosenByTarget.current = {}
+  }
 
   // Back online, a control that said "Offline" is ready again; nothing is
   // sent by that.
@@ -678,7 +746,11 @@ export function PaymentsEngine() {
         controller.amounts.map((a) => a.cents)
       )
       if (cents === null) {
-        paymentsStore.missTap(id)
+        // "Nothing sent" only where the press could otherwise have gone:
+        // a control blocked for another reason (today's limit, no price)
+        // keeps that reason's sentence.
+        if (controller.blocked === null || controller.blocked === 'balance')
+          paymentsStore.missTap(id)
         continue
       }
       const b = balanceRef.current

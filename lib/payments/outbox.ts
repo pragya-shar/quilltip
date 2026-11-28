@@ -43,6 +43,9 @@ export type OutboxEntry = {
   createdAt: number
   meta: TipMeta
   submit?: SignedSubmit
+  /** Kept unsigned through an account switch away: never sent by itself
+   * again, only when its reader presses Send on it. */
+  waiting?: true
 }
 
 /** Prepared tips expire after 5 minutes on the server; stop just before. */

@@ -26,12 +26,21 @@ export function useLiveBalance(): BalanceReading {
     balanceOf,
     () => null
   )
+  // Payments failed (no code, or no session answer): the item says
+  // "Balance", unavailable, not loading for ever.
+  const failed = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().engine === 'failed',
+    () => false
+  )
   const auth = isLoading
     ? 'loading'
     : isAuthenticated
       ? 'signed-in'
       : 'signed-out'
   if (auth !== 'signed-in')
+    return { auth, available: null, status: 'unavailable' }
+  if (!balance && failed)
     return { auth, available: null, status: 'unavailable' }
   if (!balance || balance.status === 'loading')
     return { auth, available: null, status: 'loading' }

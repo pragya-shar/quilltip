@@ -145,7 +145,11 @@ export function PaymentsShell() {
   useEffect(
     () =>
       paymentsStore.onRetry(() => {
-        if (failedAt === null) return
+        // The engine's code failed (failedAt), or the engine said payments
+        // are unavailable while loaded (no session answer): both load it
+        // again, which asks the server again.
+        if (failedAt === null && paymentsStore.get().engine !== 'failed')
+          return
         delay.current = FIRST_RETRY_MS
         retry()
       }),

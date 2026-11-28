@@ -427,4 +427,27 @@ describe('PaymentsEngine tip()', () => {
     expect(paymentsStore.get().queuedTaps.control).toBeUndefined()
     expect(paymentsStore.get().tips.control?.missed).toBe(true)
   })
+
+  it('keeps the daily-limit reason, not "nothing sent", for a press made before it loaded', async () => {
+    start()
+    // Today's limit is reached: the control is blocked for that reason.
+    const session = answers.of('balance:session', fake.user) as {
+      limits: Record<string, unknown>
+    }
+    answers.overrides.set('balance:session', {
+      ...session,
+      limits: { ...session.limits, acceptedTodayCents: 500 },
+    })
+    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    await shellController('control').tip()
+
+    await mountEngine()
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
+      { timeout: 3000 }
+    )
+    expect(await settle()).toHaveLength(0)
+    expect(paymentsStore.get().tips.control?.blocked).toBe('daily')
+    expect(paymentsStore.get().tips.control?.missed).toBe(false)
+  })
 })
