@@ -117,7 +117,9 @@ describe('shared vectors', () => {
     }
   })
 
-  test.each(vectors.cases)(
+  // The legacy highlight offsets keep the stored characters; a case whose
+  // stored text holds CR or C0 controls (`highlightOffsetsDiffer`) differs.
+  test.each(vectors.cases.filter((c) => !('highlightOffsetsDiffer' in c)))(
     '$name: offsets are the highlight offsets of convex/lib/tiptapContent',
     (c) => {
       const canonical = canonicalText(c.content)

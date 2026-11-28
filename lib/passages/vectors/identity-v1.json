@@ -4344,6 +4344,119 @@
           "passageId": "661a3686173fd3487f925f15df7d"
         }
       ]
+    },
+    {
+      "name": "CRLF, CR and NUL as the page shows them",
+      "note": "Stored text with CRLF, CR, NUL and BEL counts as a browser keeps it: CRLF and CR as LF, C0 controls other than tab and LF dropped, a paragraph of controls only adds nothing. The legacy highlight offsets (convex/lib/tiptapContent.ts) still count the stored characters.",
+      "highlightOffsetsDiffer": true,
+      "content": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "The ferry left.\r\nIt rained.\rWe\u0000 waited."
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "\u0000\u0007"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Then\tthe sun came out."
+              }
+            ]
+          }
+        ]
+      },
+      "text": "The ferry left.\nIt rained.\nWe waited.Then\tthe sun came out.",
+      "sentences": [
+        {
+          "start": 0,
+          "end": 15,
+          "text": "The ferry left."
+        },
+        {
+          "start": 16,
+          "end": 26,
+          "text": "It rained."
+        },
+        {
+          "start": 27,
+          "end": 37,
+          "text": "We waited."
+        },
+        {
+          "start": 37,
+          "end": 59,
+          "text": "Then\tthe sun came out."
+        }
+      ],
+      "passages": [
+        {
+          "sentenceStart": 0,
+          "sentenceEnd": 0,
+          "text": "The ferry left.",
+          "passageId": "77ea9f925a28f1d4cb985cc3a4f4",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 1,
+          "sentenceEnd": 1,
+          "text": "It rained.",
+          "passageId": "82ffc6dace3a18fa5b460330701f",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 2,
+          "sentenceEnd": 2,
+          "text": "We waited.",
+          "passageId": "de96eb9d8bf027ab09ba5037bba3",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 3,
+          "sentenceEnd": 3,
+          "text": "Then\tthe sun came out.",
+          "passageId": "972f5f650039b903c7c5f3390ad7",
+          "ambiguous": false
+        },
+        {
+          "sentenceStart": 0,
+          "sentenceEnd": 2,
+          "text": "The ferry left.\nIt rained.\nWe waited.",
+          "passageId": "23cfb8b88063addf2d20be8bc4fb",
+          "ambiguous": false
+        }
+      ],
+      "selections": [
+        {
+          "start": 17,
+          "end": 17,
+          "sentenceStart": 1,
+          "sentenceEnd": 1,
+          "passageId": "82ffc6dace3a18fa5b460330701f"
+        },
+        {
+          "start": 28,
+          "end": 35,
+          "sentenceStart": 2,
+          "sentenceEnd": 2,
+          "passageId": "de96eb9d8bf027ab09ba5037bba3"
+        }
+      ]
     }
   ],
   "edits": [
