@@ -69,12 +69,28 @@ type Entry = {
   loaded: boolean
   listeners: Set<() => void>
   version: number
+  /** The last read started: an earlier one answering later is dropped. */
+  reads: number
+  /** A read has not answered yet. */
+  reading: boolean
 }
 const cache = new Map<string, Entry>()
 
+// As the real client: once a mutation has answered, every query this page
+// follows reflects it, and no answer is older than one already shown. A
+// read started before the latest mutation answered is dropped (the read
+// that mutation starts brings the newer answer), as is a read overtaken by
+// a newer read of the same query.
+let mutationsDone = 0
+
 async function load(entry: Entry) {
+  const read = ++entry.reads
+  const after = mutationsDone
+  const current = () => read === entry.reads && after === mutationsDone
+  entry.reading = true
   try {
     const value = await call('query', entry.name, entry.args)
+    if (!current()) return
     const changed =
       !entry.loaded ||
       entry.error ||
@@ -88,18 +104,26 @@ async function load(entry: Entry) {
     }
   } catch (error) {
     // Offline: keep the last answer, as the real client does.
-    if (error instanceof TypeError) return
+    if (error instanceof TypeError || !current()) return
     entry.error = error
     entry.loaded = true
     entry.version++
     entry.listeners.forEach((listener) => listener())
+  } finally {
+    if (read === entry.reads) entry.reading = false
   }
 }
 
-function refetchAll() {
-  for (const entry of cache.values()) if (entry.listeners.size) void load(entry)
+/**
+ * Reads every followed query again. `fresh`: after a mutation or a change
+ * of user, even where a read is still out (that read is dropped). The
+ * regular poll leaves a query whose read is still out alone.
+ */
+function refetchAll(fresh = true) {
+  for (const entry of cache.values())
+    if (entry.listeners.size && (fresh || !entry.reading)) void load(entry)
 }
-setInterval(refetchAll, 600)
+setInterval(() => refetchAll(false), 600)
 
 function entryFor(name: string, args: unknown): Entry {
   const key = `${name}:${JSON.stringify(args)}`
@@ -113,6 +137,8 @@ function entryFor(name: string, args: unknown): Entry {
       loaded: false,
       listeners: new Set(),
       version: 0,
+      reads: 0,
+      reading: false,
     }
     cache.set(key, entry)
   }
@@ -193,6 +219,7 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
     try {
       return await call('mutation', name, args)
     } finally {
+      mutationsDone++
       refetchAll()
     }
   }
@@ -213,6 +240,7 @@ const client = {
     try {
       return await call('mutation', getFunctionName(ref), args ?? {})
     } finally {
+      mutationsDone++
       refetchAll()
     }
   },
