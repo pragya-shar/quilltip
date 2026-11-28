@@ -61,6 +61,12 @@ const SETUP_FILE = 'vitest setupFiles'
 export const STRING_INPUTS: readonly StringInput[] = [
   // Fixture suites.
   { from: 'e2e/fixtures/*/server.mjs', constructs: 1, why: SERVER },
+  // The tip fixture built with code splitting, in the tip-code-split suite.
+  {
+    from: 'e2e/fixtures/tips-v2/server-split.mjs',
+    constructs: 1,
+    why: SERVER,
+  },
   // Files of those shapes that read nothing: a first read must be listed.
   { from: 'e2e/fixtures/tab/server.mjs', constructs: 0, why: 'reads no file' },
   {
