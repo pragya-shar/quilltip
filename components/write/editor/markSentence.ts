@@ -56,3 +56,17 @@ export function markSentence(
   }
   return first
 }
+
+/**
+ * The sentence a tap at text offset `offset` chooses: the one it falls in,
+ * or, for a tap after a sentence's last character (the space at the end of
+ * a paragraph's last line), the sentence that ends there.
+ */
+export function sentenceAt<
+  S extends { startOffset: number; endOffset: number },
+>(sentences: readonly S[], offset: number): S | undefined {
+  return (
+    sentences.find((s) => offset >= s.startOffset && offset < s.endOffset) ??
+    sentences.find((s) => offset === s.endOffset)
+  )
+}

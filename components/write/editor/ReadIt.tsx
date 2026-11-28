@@ -20,7 +20,7 @@ import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { checkLimits, limitReason } from '@/lib/drafts/limits'
 import { wordCount } from '@/lib/drafts/documentText'
-import { markSentence } from './markSentence'
+import { markSentence, sentenceAt } from './markSentence'
 
 const same = (a: string, b: string) =>
   a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim()
@@ -100,9 +100,7 @@ export function ReadIt({
     if (!point) return
     const offset = offsetOf(root, point.node, point.offset)
     if (offset === null) return
-    choose(
-      sentences.find((s) => offset >= s.startOffset && offset < s.endOffset)
-    )
+    choose(sentenceAt(sentences, offset))
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
