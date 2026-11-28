@@ -160,8 +160,7 @@ export function OverlaysSection() {
       </Specimen>
       <Specimen name="Notice, pending" wide>
         <Notice tone="pending" title="Some tips are taking longer than usual">
-          They stay “On its way” until they arrive. If one cannot complete, it
-          shows here and the reader is not charged.
+          They show as On its way until they arrive or stay with the reader.
         </Notice>
       </Specimen>
       <Specimen name="Notice, failure">
