@@ -14,6 +14,12 @@ export const checks: readonly AppCheck[] = [
     ],
   },
   {
+    // The cascade layers in their order on every listed route, from the
+    // CSS the build emitted (scripts/perf/css-layers.ts).
+    name: 'cascade layer order',
+    command: ['bun', 'scripts/perf/css-layer-order.ts'],
+  },
+  {
     // Crossing from the legacy pages: the stored theme and the balance
     // item before paint, under the CSP, Chromium and WebKit.
     name: 'crossing into the shell',

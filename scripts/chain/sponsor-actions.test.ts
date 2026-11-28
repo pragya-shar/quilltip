@@ -184,6 +184,7 @@ import {
 } from '../../convex/lib/sponsor/policy'
 import { toClientError } from '../../convex/lib/sponsor/clientError'
 import deploy from './fixtures/sponsor-deploy.json'
+import { sponsorBirth } from './fixtures/sponsorBirth'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -193,11 +194,8 @@ const TOKEN = c(22)
 const READER = c(7)
 const WASM = 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1'
 const AMOUNT = BigInt(78_554_595)
-const DEPLOY_PAYLOAD = {
-  func: deploy.func,
-  auth: deploy.auth,
-  contractId: deploy.contractId,
-}
+/** The account's creation by the current sponsor key (it is the deployer). */
+const deployPayload = () => sponsorBirth(sponsorKey.publicKey())
 type T = ReturnType<typeof convexTest>
 
 function inv(
@@ -267,7 +265,7 @@ function env(over: Record<string, string | undefined> = {}) {
     TAB_CONTRACT_ID: TAB,
     TOKEN_CONTRACT_ID: TOKEN,
     SPONSOR_ACCOUNT_WASM_HASH: WASM,
-    SPONSOR_ACCOUNT_DEPLOYER: deploy.deployer,
+    SPONSOR_ACCOUNT_VERIFIER: deploy.verifier,
     SPONSOR_PUBLIC_KEY: sponsorKey.publicKey(),
     SPONSOR_SECRET: sponsorKey.secret(),
     SPONSOR_DAILY_BUDGET_STROOPS: '20000000000',
@@ -510,17 +508,32 @@ describe('deploys take the same path as balance calls', () => {
   it('commits before signing, books the fee charged, and keeps an unknown outcome pending', async () => {
     const { t } = await setup()
     node.get = 'success'
-    await t.action(internal.sponsor.deployAccount, DEPLOY_PAYLOAD)
+    await t.action(internal.sponsor.deployAccount, deployPayload())
     expect((await rows(t))[0]).toMatchObject({ call: 'deploy', status: 'sent' })
     expect(await spent(t)).toEqual(['123456'])
     node.send = 'throws'
     const r = await outcome(
-      t.action(internal.sponsor.deployAccount, DEPLOY_PAYLOAD)
+      t.action(internal.sponsor.deployAccount, deployPayload())
     )
     expect(r.code).toBe('SPONSOR_PENDING')
     const pending = (await rows(t)).find((x) => x.status === 'pending')
     expect(pending).toMatchObject({ call: 'deploy' })
     expect(pending!.txHash).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('signs nothing for an account that is not born with the given passkey', async () => {
+    const { t } = await setup()
+    node.get = 'success'
+    const other = Buffer.from(deploy.signerKey, 'hex')
+    other[10] = other[10]! ^ 1
+    const r = await outcome(
+      t.action(internal.sponsor.deployAccount, {
+        ...deployPayload(),
+        signerKey: other.toString('hex'),
+      })
+    )
+    expect(r.code).toBe('SPONSOR_DEPLOY_REFUSED')
+    expect(node.sent).toEqual([])
   })
 
   it('checks the budget before the secret is read', async () => {
@@ -529,7 +542,7 @@ describe('deploys take the same path as balance calls', () => {
       SPONSOR_SECRET: 'not-a-secret',
     })
     const r = await outcome(
-      t.action(internal.sponsor.deployAccount, DEPLOY_PAYLOAD)
+      t.action(internal.sponsor.deployAccount, deployPayload())
     )
     expect(r.code).toBe('SPONSOR_BUDGET_REACHED')
     expect(node.sent).toEqual([])
@@ -728,6 +741,48 @@ describe('nothing but codes in the log lines a public caller can receive', () =>
     expect(JSON.stringify(detail?.args)).toContain('below the floor')
   })
 
+  it('a missing or malformed verifier: not ready, deploy refused with a code only', async () => {
+    for (const verifier of [undefined, 'MARKER-not-a-contract']) {
+      const { t, as } = await setup({ SPONSOR_ACCOUNT_VERIFIER: verifier })
+      const lines = captureLogs()
+      expect(await t.action(internal.sponsor.checkReadiness, {})).toBeNull()
+      expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(
+        false
+      )
+      const d = await outcome(
+        t.action(internal.sponsor.deployAccount, deployPayload())
+      )
+      expect(d.code).toBe('SPONSOR_CONFIG_INVALID')
+      expect(d.message).toBe('Sponsored calls are paused for now.')
+      expect((await outcome(prepare(as))).code).toBe('SPONSOR_CONFIG_INVALID')
+      const text = lines.join('\n')
+      expect(text).toContain('SPONSOR_CONFIG_INVALID')
+      expect(text).not.toMatch(/MARKER|SPONSOR_ACCOUNT_VERIFIER/)
+      expect(node.simulated).toEqual([])
+      expect(node.sent).toEqual([])
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('with the sponsor off, a missing verifier is never read and the secret is never parsed', async () => {
+    const { t, as } = await setup({
+      SPONSOR_ENABLED: 'false',
+      SPONSOR_ACCOUNT_VERIFIER: undefined,
+      SPONSOR_SECRET: 'MARKER-secret',
+    })
+    const lines = captureLogs()
+    expect(await t.action(internal.sponsor.checkReadiness, {})).toBeNull()
+    expect(await t.query(api.sponsorStore.passkeyTipAvailable, {})).toBe(false)
+    const d = await outcome(
+      t.action(internal.sponsor.deployAccount, deployPayload())
+    )
+    expect(d.code).toBe('SPONSOR_DISABLED')
+    expect((await outcome(prepare(as))).code).toBe('SPONSOR_DISABLED')
+    expect(lines.join('\n')).not.toMatch(/MARKER|SPONSOR_ACCOUNT_VERIFIER/)
+    expect(node.simulated).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+
   it('a simulation error under a classified code keeps its text out of the answer', async () => {
     const { t, as } = await setup()
     await t.action(internal.sponsor.checkReadiness, {})
@@ -774,7 +829,7 @@ describe('the readiness gate comes before the secret and cannot be skipped', () 
     )
     expect(r.code).toBe('SPONSOR_NOT_READY')
     const d = await outcome(
-      t.action(internal.sponsor.deployAccount, DEPLOY_PAYLOAD)
+      t.action(internal.sponsor.deployAccount, deployPayload())
     )
     expect(d.code).toBe('SPONSOR_NOT_READY')
     expect(node.sent).toEqual([])
@@ -793,7 +848,7 @@ describe('the readiness gate comes before the secret and cannot be skipped', () 
     )
     expect(r.code).toBe('SPONSOR_NOT_READY')
     const d = await outcome(
-      t.action(internal.sponsor.deployAccount, DEPLOY_PAYLOAD)
+      t.action(internal.sponsor.deployAccount, deployPayload())
     )
     expect(d.code).toBe('SPONSOR_NOT_READY')
     expect(node.sent).toEqual([])
@@ -810,18 +865,29 @@ describe('the readiness gate comes before the secret and cannot be skipped', () 
     expect((await outcome(prepare(as))).code).toBe('SPONSOR_NOT_READY')
   })
 
-  it('a wrong token or a wrong deployer is not ready', async () => {
+  it('a wrong token is not ready', async () => {
     const token = await setup()
     node.token = c(99)
     expect(
       (await token.t.action(internal.sponsor.checkReadiness, {}))?.failed
     ).toContain('token_mismatch')
-    const deployer = await setup({
-      SPONSOR_ACCOUNT_DEPLOYER: Keypair.random().publicKey(),
-    })
-    expect(
-      (await deployer.t.action(internal.sponsor.checkReadiness, {}))?.failed
-    ).toContain('deployer_mismatch')
+  })
+
+  it('the deployer is the sponsor itself: no separate setting, no other key', async () => {
+    const { t } = await setup()
+    const r = await t.action(internal.sponsor.checkReadiness, {})
+    expect(r?.failed).toEqual([])
+    // The kit's public deployer is refused at deploy time, before signing.
+    const kit = await outcome(
+      t.action(internal.sponsor.deployAccount, {
+        func: deploy.func,
+        auth: deploy.auth,
+        contractId: deploy.contractId,
+        signerKey: deploy.signerKey,
+      })
+    )
+    expect(kit.code).toBe('SPONSOR_DEPLOY_REFUSED')
+    expect(node.sent).toEqual([])
   })
 
   it('concurrent callers with no fresh record run one check between them', async () => {
