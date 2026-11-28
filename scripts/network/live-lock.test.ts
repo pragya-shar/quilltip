@@ -3,12 +3,13 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NetworkGuardError } from '../../convex/lib/networkGuard'
 import {
   acquireLiveLock,
   processIsAlive,
+  runningLiveChildren,
   type LockEnv,
   type LockHolder,
 } from '../lib/live-lock'
@@ -32,6 +33,7 @@ function lockEnv(overrides: Partial<LockEnv> = {}): LockEnv {
     pid: process.pid,
     now: () => new Date('2026-12-20T09:00:00Z'),
     isAlive: () => true,
+    liveChildren: () => [],
     nonce: () => `nonce-${++nonces}`,
     ...overrides,
   }
@@ -197,8 +199,153 @@ describe('live run lock', () => {
     // The winner's lock is back in place, untouched.
     expect(JSON.parse(fs.readFileSync(lockFile(), 'utf8')).nonce).toBe('winner')
     expect(
-      fs.readdirSync(path.join(dir, 'locks')).filter((n) => n.includes('taken'))
+      fs
+        .readdirSync(path.join(dir, 'locks'))
+        .filter((n) => n.includes('takeover') || n.includes('draft'))
     ).toEqual([])
+  })
+
+  it('a late takeover of an already replaced lock never removes the live one', () => {
+    // A held the lock and is gone. B and C both judge A stale; B finishes its
+    // takeover first and runs. C must not touch B's lock. A fourth run D that
+    // arrives while C works (here: whenever anything renames a file in the
+    // locks folder, as an earlier version did) must find B's lock held.
+    acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
+    const alive = (pid: number) => pid !== 5
+    let b: ReturnType<typeof acquireLiveLock> | null = null
+    const dCodes: string[][] = []
+    const realRename = fs.renameSync
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      realRename(from, to)
+      dCodes.push(
+        codes(() =>
+          acquireLiveLock(
+            read('live-window'),
+            lockEnv({ pid: 8, isAlive: alive })
+          )
+        )
+      )
+    })
+    try {
+      const c = lockEnv({
+        pid: 7,
+        isAlive: (pid) => {
+          if (pid === 5 && !b) {
+            b = acquireLiveLock(
+              read('live-read'),
+              lockEnv({ pid: 6, isAlive: alive })
+            )
+          }
+          return alive(pid)
+        },
+      })
+      expect(codes(() => acquireLiveLock(read('live-read'), c))).toEqual([
+        'LIVE_LOCK_BUSY',
+      ])
+    } finally {
+      rename.mockRestore()
+    }
+    expect(b).not.toBeNull()
+    // B still holds the lock; no other run got it.
+    expect(
+      (JSON.parse(fs.readFileSync(lockFile(), 'utf8')) as LockHolder).pid
+    ).toBe(6)
+    expect(dCodes.every((c) => c[0] === 'LIVE_LOCK_BUSY')).toBe(true)
+    expect(
+      codes(() =>
+        acquireLiveLock(
+          read('live-window'),
+          lockEnv({ pid: 8, isAlive: alive })
+        )
+      )
+    ).toEqual(['LIVE_LOCK_BUSY'])
+  })
+
+  it('one takeover at a time; a stopped one is left for a person', () => {
+    acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
+    const takeover = `${lockFile()}.takeover`
+    const other: LockHolder = {
+      tool: 'live-read',
+      operation: 'read x',
+      deployment: LIVE,
+      pid: 6,
+      host: 'host-a',
+      user: 'op',
+      startedAt: '2026-12-20T09:00:00.000Z',
+      nonce: 'other',
+    }
+    fs.writeFileSync(takeover, JSON.stringify(other))
+    // The other takeover is alive: wait.
+    const busy = message(() =>
+      acquireLiveLock(
+        read('live-read'),
+        lockEnv({ pid: 7, isAlive: (pid) => pid === 6 })
+      )
+    )
+    expect(busy).toContain('Another run is taking over')
+    // It stopped part-way: a person removes it.
+    const stopped = message(() =>
+      acquireLiveLock(
+        read('live-read'),
+        lockEnv({ pid: 7, isAlive: () => false })
+      )
+    )
+    expect(stopped).toContain('stopped part-way')
+    expect(stopped).toContain(`remove ${takeover} by hand`)
+    expect(JSON.parse(fs.readFileSync(lockFile(), 'utf8')).pid).toBe(5)
+  })
+
+  it('does not take over while a Convex CLI from a live run still runs here', () => {
+    acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
+    const env = (children: number[] | null) =>
+      lockEnv({ pid: 7, isAlive: () => false, liveChildren: () => children })
+    const running = message(() =>
+      acquireLiveLock(read('live-read'), env([4321]))
+    )
+    expect(running).toContain('LIVE_LOCK_BUSY')
+    expect(running).toContain('pid 4321')
+    expect(
+      message(() => acquireLiveLock(read('live-read'), env(null)))
+    ).toContain('cannot be read')
+    expect(acquireLiveLock(read('live-read'), env([])).replaced?.pid).toBe(5)
+  })
+
+  it('refuses an explicit takeover when the holder pid runs here (a renamed host)', () => {
+    acquireLiveLock(read('live-window'), lockEnv({ host: 'old-name', pid: 5 }))
+    const text = message(() =>
+      acquireLiveLock(
+        read('live-read', true),
+        lockEnv({ host: 'new-name', isAlive: (pid) => pid === 5 })
+      )
+    )
+    expect(text).toContain('LIVE_LOCK_BUSY')
+    expect(text).toContain('may be this machine under another name')
+  })
+
+  it('tells the operator how to check a pid that may be reused', () => {
+    acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
+    const text = message(() => acquireLiveLock(read('live-read'), lockEnv()))
+    expect(text).toContain('ps -p 5 -o command')
+    expect(text).toContain(`remove ${lockFile()} by hand`)
+  })
+
+  it('finds a running Convex CLI by its build folder', () => {
+    const roots = [path.join(dir, 'builds')]
+    fs.mkdirSync(roots[0]!, { recursive: true })
+    const script = path.join(roots[0]!, 'sleeper.js')
+    fs.writeFileSync(script, 'setTimeout(() => {}, 20000)')
+    const child = spawn(process.execPath, [script])
+    try {
+      const deadline = Date.now() + 5000
+      let found: number[] | null = []
+      while (Date.now() < deadline) {
+        found = runningLiveChildren(roots)
+        if (found?.includes(child.pid!)) break
+      }
+      expect(found).toContain(child.pid)
+    } finally {
+      child.kill('SIGKILL')
+    }
   })
 
   it('release removes only its own lock', () => {
