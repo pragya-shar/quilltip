@@ -20,7 +20,15 @@ export type TipControlPhase =
   | { phase: 'failed'; amount: MoneyValue }
   | { phase: 'offline'; amount: MoneyValue }
   | { phase: 'needs-funds'; amount: MoneyValue; available: MoneyValue | null }
-  | { phase: 'other'; words: string; amount: MoneyValue; busy: boolean }
+  | {
+      phase: 'other'
+      words: string
+      amount: MoneyValue
+      busy: boolean
+      /** A second, smaller line inside the button: what the wait is
+       * ("Opening your account"). Inside it, so nothing around moves. */
+      detail?: string
+    }
 
 /** The amount as a label says it: the short text when the money layer
  * gives one ("$1"), else the display text ("$1.00"). */
