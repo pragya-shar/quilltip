@@ -41,3 +41,11 @@
   grid-column: 2;
   grid-row: 1 / span 2;
 }
+.qt-newcomer-fixture__not-sent {
+  margin: 0;
+  font-size: var(--qt-text-ui-s);
+  color: var(--qt-ink-2);
+}
+.qt-newcomer-fixture__not-sent:empty {
+  display: none;
+}

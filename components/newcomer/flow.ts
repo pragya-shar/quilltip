@@ -72,6 +72,11 @@ type Deps = {
 /** Past this, the two-step button says the wait is long. */
 export const SLOWER_AFTER_MS = 10_000
 
+/** The longest a first tip may wait for its account and gift after the
+ * passkey. Past it the tip is not sent, and the sheet says where the
+ * account stands. */
+export const FLOW_LIMIT_MS = 30_000
+
 type Listener = () => void
 
 /**
@@ -104,6 +109,7 @@ export function createFlow(deps: Deps) {
   let deposit: PreparedDeposit | null = null
   let runId = 0
   let stopTimer: (() => void) | null = null
+  let stopLimit: (() => void) | null = null
   /** Whether the bar shows the opening wait now. */
   let barWaiting = false
   /** An account is being opened (any mode), not yet answered. */
@@ -131,6 +137,22 @@ export function createFlow(deps: Deps) {
       detail,
     })
   }
+  /** The overall end: no answer in FLOW_LIMIT_MS, the tip is not sent. */
+  const limitAfter = () => {
+    stopLimit?.()
+    stopLimit = after(FLOW_LIMIT_MS, () => {
+      if (!barWaiting) return
+      runId += 1
+      barRefused()
+      lock.release()
+      set(
+        account
+          ? { name: 'refused', reason: 'network' }
+          : { name: 'account-failed' }
+      )
+      if (intent) ui.open(intent)
+    })
+  }
   const barSlowAfter = (ms: number) => {
     stopTimer?.()
     stopTimer = after(ms, () => {
@@ -139,6 +161,7 @@ export function createFlow(deps: Deps) {
   }
   const barRefused = () => {
     stopTimer?.()
+    stopLimit?.()
     barWaiting = false
     if (!intent) return
     firstTipWriter.set({
@@ -149,6 +172,7 @@ export function createFlow(deps: Deps) {
   }
   const barReady = () => {
     stopTimer?.()
+    stopLimit?.()
     barWaiting = false
     if (!intent) return
     mark('qt:first-tip:ready')
@@ -391,6 +415,7 @@ export function createFlow(deps: Deps) {
             set({ name: 'away' })
             barOpening()
             barSlowAfter(SLOW_AFTER_MS)
+            limitAfter()
             ui.close()
             void runGrant(runId)
           } else if (mode === 'two-step') {
@@ -463,6 +488,7 @@ export function createFlow(deps: Deps) {
           set({ name: 'away' })
           barOpening()
           barSlowAfter(SLOW_AFTER_MS)
+          limitAfter()
           ui.close()
           services.submitDeposit(signed).then(
             () => {
@@ -513,6 +539,7 @@ export function createFlow(deps: Deps) {
       set({ name: 'away' })
       barOpening()
       barSlowAfter(SLOW_AFTER_MS)
+      limitAfter()
       ui.close()
       void runGrant(runId)
     },

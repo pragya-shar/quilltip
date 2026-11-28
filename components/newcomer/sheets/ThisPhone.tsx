@@ -82,6 +82,13 @@ export default function ThisPhoneBody({
         </>
       )}
       <div className="qt-newcomer__actions">
+        <p id="qt-phone-note" className="qt-newcomer__note" role="status">
+          {note === 'cancelled'
+            ? words.phoneCancelled
+            : note === 'network'
+              ? words.phoneNetwork
+              : ''}
+        </p>
         <Button
           variant="primary"
           size="l"
@@ -94,13 +101,7 @@ export default function ThisPhoneBody({
         >
           {kind === 'set-up' ? words.approveAndTip(tip) : words.renew}
         </Button>
-        <p id="qt-phone-note" className="qt-newcomer__note" role="status">
-          {note === 'cancelled'
-            ? words.phoneCancelled
-            : note === 'network'
-              ? words.phoneNetwork
-              : ''}
-        </p>
+
         <Button variant="quiet" size="l" block onClick={close}>
           {words.notNow}
         </Button>

@@ -9,6 +9,7 @@ import type {
   SignOutWarning,
   SignOutWho,
 } from './types'
+import * as newcomer from './newcomer'
 import * as ops from './ops'
 import * as pocket from './pocket'
 import * as read from './read'
@@ -29,6 +30,7 @@ export type {
 } from './types'
 
 const PACKAGES = {
+  newcomer,
   ops,
   pocket,
   read,

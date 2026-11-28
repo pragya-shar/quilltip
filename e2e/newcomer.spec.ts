@@ -271,13 +271,19 @@ test.describe('when it stops', () => {
     })
     await expect(primary).toBeVisible()
     await page.waitForTimeout(500)
+    const haveAccount = sheet(page).getByRole('button', {
+      name: 'I have an account',
+    })
     const before = await primary.boundingBox()
+    const beforeHave = await haveAccount.boundingBox()
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
       'No passkey was made. Nothing was sent.'
     )
-    // Nothing moved under the finger: the note had its line kept.
+    // Nothing moved under the finger: the note arrives above the primary,
+    // in a sheet that grows from the bottom.
     expect(await primary.boundingBox()).toEqual(before)
+    expect(await haveAccount.boundingBox()).toEqual(beforeHave)
     await expect(sheet(page)).toContainText(LINE)
     // No error tone: a plain status under the button, not an alert.
     await expect(sheet(page).locator('#qt-newcomer-note')).toHaveAttribute(
@@ -384,6 +390,10 @@ test.describe('when it stops', () => {
       ).toBeVisible()
       await expect(sheet(page)).toContainText(words)
       await expect(tipButton(page)).not.toContainText('Sent')
+      // The bar says so once, with the tip button back.
+      await expect(
+        page.getByRole('alert').filter({ hasText: '$1 was not sent.' })
+      ).toHaveCount(1)
       await expect(caption(page)).toContainText('132 tips')
       await sheet(page).getByRole('button', { name: primary }).tap()
       await expect(page.locator('[data-fixture="add-money"]')).toContainText(

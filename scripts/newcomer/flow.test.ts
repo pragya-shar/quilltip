@@ -8,6 +8,7 @@ import {
 } from '@/shell/firstTip'
 import {
   createFlow,
+  FLOW_LIMIT_MS,
   SLOWER_AFTER_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
@@ -678,5 +679,30 @@ describe('what the independent read found', () => {
     expect(words.approveTip('$1', 'Tomás', true).join('')).toBe(
       '$1 to Tomás for this line'
     )
+  })
+})
+
+describe('the overall end', () => {
+  it('no account in time: the tip is not sent, and the sheet says the account did not open', async () => {
+    const s = await opened(
+      setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
+    )
+    s.flow.create()
+    await tick()
+    s.timers.find((t) => t.ms === FLOW_LIMIT_MS)!.run()
+    expect(firstTip.get().phase).toBe('refused')
+    expect(s.flow.get()).toEqual({ name: 'account-failed' })
+    expect(s.ui.open).toHaveBeenCalledWith(intent)
+    expect(s.store.has(LOCK_KEY)).toBe(false)
+  })
+
+  it('an account but no gift in time: refused as no answer, the account kept', async () => {
+    const s = await opened(
+      setup({ grantGift: vi.fn(() => new Promise<never>(() => {})) })
+    )
+    s.flow.create()
+    for (let i = 0; i < 3; i++) await tick()
+    s.timers.find((t) => t.ms === FLOW_LIMIT_MS)!.run()
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
   })
 })

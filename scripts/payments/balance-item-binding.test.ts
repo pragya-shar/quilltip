@@ -13,6 +13,7 @@ import { convertedMoney, money } from '../../lib/payments/money'
 import { paymentsStore } from '../../lib/payments/store'
 import type { BalanceView } from '../../lib/payments/types'
 import { BalanceSourceContext } from '../../shell/balance'
+import { firstTip, firstTipWriter } from '../../shell/firstTip'
 import { BalanceItem } from '../../shell/BalanceItem'
 import { useLiveBalance } from '../../shell/liveBalance'
 import { SESSION_ATTR } from '../../shell/prePaint'
@@ -118,5 +119,44 @@ describe('the bar’s balance item under the session binding', () => {
     expect(
       document.querySelector('a[data-when="signed-out"]')?.textContent
     ).toBe('Sign in')
+  })
+})
+
+describe('the bar’s balance item during a newcomer’s first tip', () => {
+  const opening = {
+    phase: 'opening' as const,
+    id: 'first-tip-1',
+    articleId: 'a1',
+    passage: null,
+    amount: { cents: 100, display: '$1.00', short: '$1' },
+    detail: 'Opening your account',
+  }
+  const figure = () => held().textContent ?? ''
+  afterEach(() => firstTipWriter.set({ phase: 'idle' }))
+
+  it('reads "Balance" through opening, ready and the bar’s own sending', async () => {
+    await itemFor(A)
+    expect(figure()).toContain('$2.54')
+    await act(async () => firstTipWriter.set(opening))
+    expect(figure()).not.toContain('$')
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    expect(figure()).not.toContain('$')
+    await act(async () => firstTip.handed(opening.id))
+    expect(figure()).not.toContain('$')
+    // Accepted (or refused): the figure shows.
+    await act(async () => firstTip.settled(opening.id))
+    expect(figure()).toContain('$2.54')
+  })
+
+  it('shows the figure again after a refusal or a drop', async () => {
+    await itemFor(A)
+    await act(async () => firstTipWriter.set(opening))
+    await act(async () =>
+      firstTipWriter.set({ phase: 'refused', id: opening.id, articleId: 'a1' })
+    )
+    expect(figure()).toContain('$2.54')
+    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () => firstTip.dropped(opening.id))
+    expect(figure()).toContain('$2.54')
   })
 })

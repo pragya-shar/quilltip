@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
 import '../../../shell/shell.css'
@@ -16,6 +16,7 @@ import { openSignIn } from '../../../shell/signIn'
 import {
   READY_WAIT_MS,
   firstTip,
+  firstTipUnderWay,
   openFirstTip,
   openThisPhone,
   useFirstTip,
@@ -96,8 +97,18 @@ const dollars = (cents: number): MoneyValue => ({
   converted: true,
 })
 
+const noFirstTip = () => false
 function useFixtureBalance(): BalanceReading {
   const s = useSession()
+  // As the live source (shell/liveBalance.ts): no figure while a first
+  // tip is on its way.
+  const holding = useSyncExternalStore(
+    firstTip.subscribe,
+    firstTipUnderWay,
+    noFirstTip
+  )
+  if (holding && s.auth === 'signed-in')
+    return { auth: 'signed-in', available: null, status: 'loading' }
   return s.auth === 'signed-in'
     ? { auth: 'signed-in', available: dollars(s.balanceCents), status: 'ready' }
     : { auth: 'signed-out', available: null, status: 'ready' }
@@ -116,7 +127,9 @@ function Article() {
   const [count, setCount] = useState(132)
   const [peek, setPeek] = useState<Peek>(null)
   const [firstSending, setFirstSending] = useState<number | null>(null)
-  const [dropped, setDropped] = useState(false)
+  /** "$1 was not sent.", said once in the alert region when a first tip
+   * stops (refused, dropped or timed out), with the tip button back. */
+  const [notSent, setNotSent] = useState('')
   /** What the bar's status region says, once per change. */
   const [said, setSaid] = useState('')
   const first = useFirstTip(ARTICLE)
@@ -133,7 +146,7 @@ function Article() {
     value: MoneyValue,
     firstId: string | null = null
   ) => {
-    setDropped(false)
+    setNotSent('')
     setSending(line)
     setPhase({ phase: 'sending', amount: value })
     window.setTimeout(() => {
@@ -167,7 +180,9 @@ function Article() {
       const drop = window.setTimeout(() => {
         // Never sent: the bar says so in its own words.
         firstTip.dropped(first.id)
-        setDropped(true)
+        setNotSent(
+          `${first.amount.short ?? first.amount.display} was not sent.`
+        )
       }, READY_WAIT_MS)
       return () => window.clearTimeout(drop)
     }
@@ -186,6 +201,15 @@ function Article() {
     setFirstSending(line)
     send(line, value, first.id)
   }, [first, signedIn])
+
+  // A first tip refused (or timed out): the bar says so, once.
+  const refusedAmount = useRef<string | null>(null)
+  useEffect(() => {
+    if (first.phase === 'opening' || first.phase === 'ready')
+      refusedAmount.current = first.amount.short ?? first.amount.display
+    if (first.phase === 'refused' && refusedAmount.current)
+      setNotSent(`${refusedAmount.current} was not sent.`)
+  }, [first])
 
   // The wait is said once, and focus goes to the bar's status.
   const opening = first.phase === 'opening'
@@ -289,23 +313,16 @@ function Article() {
         }
       : signedIn && s.phone === 'expired' && phase.phase === 'idle'
         ? { phase: 'other', words: 'Renew to tip', amount, busy: false }
-        : dropped && phase.phase === 'idle'
+        : signedIn &&
+            phase.phase === 'idle' &&
+            s.balanceCents < amount.cents &&
+            tipped.length > 0
           ? {
-              phase: 'other',
-              words: 'Nothing sent. Tap to tip',
+              phase: 'needs-funds',
               amount,
-              busy: false,
+              available: dollars(s.balanceCents),
             }
-          : signedIn &&
-              phase.phase === 'idle' &&
-              s.balanceCents < amount.cents &&
-              tipped.length > 0
-            ? {
-                phase: 'needs-funds',
-                amount,
-                available: dollars(s.balanceCents),
-              }
-            : phase
+          : phase
 
   return (
     <article className="qt-page qt-newcomer-fixture" data-width="read">
@@ -384,6 +401,9 @@ function Article() {
         <span className="qt-visually-hidden" role="status">
           {said}
         </span>
+        <p className="qt-newcomer-fixture__not-sent" role="alert">
+          {notSent}
+        </p>
         <TipControl
           state={shown}
           amount={amount}

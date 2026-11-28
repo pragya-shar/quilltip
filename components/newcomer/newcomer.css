@@ -84,15 +84,18 @@
   }
   /* A neutral line under the primary: what stopped the try, and that
    * nothing was sent. Never the danger colour. */
-  /* Always there, one line tall, so the note's arrival moves nothing
-   * under the reader's finger (the sheet grows from the bottom). */
+  /* What stopped the last try, and that nothing was sent: neutral, never
+   * the danger colour. It sits above the primary and takes no space until
+   * it has words, so nothing moves under the reader's finger. */
   .qt-newcomer__note {
     margin: 0;
-    min-height: calc(var(--qt-text-ui-s) * var(--qt-lh-ui-s));
     font-size: var(--qt-text-ui-s);
     line-height: var(--qt-lh-ui-s);
     color: var(--qt-ink-2);
     text-align: center;
+  }
+  .qt-newcomer__note:empty {
+    display: none;
   }
   .qt-newcomer__fine {
     margin: 0;

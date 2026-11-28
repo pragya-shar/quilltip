@@ -407,6 +407,25 @@ export default function FirstTipBody({
             </p>
           )}
           <div className="qt-newcomer__actions">
+            {/* Above the primary: in a sheet that grows from the bottom,
+                a line here moves neither the primary nor what is under it. */}
+            <p
+              id="qt-newcomer-note"
+              className="qt-newcomer__note"
+              role="status"
+            >
+              {note
+                ? words[
+                    note === 'cancelled'
+                      ? 'cancelled'
+                      : note === 'failed'
+                        ? 'createFailed'
+                        : note === 'exists'
+                          ? 'exists'
+                          : 'offline'
+                  ]
+                : ''}
+            </p>
             <Button
               variant="primary"
               size="l"
@@ -425,23 +444,7 @@ export default function FirstTipBody({
                     ? words.createOnly
                     : words.create(tip)}
             </Button>
-            <p
-              id="qt-newcomer-note"
-              className="qt-newcomer__note"
-              role="status"
-            >
-              {note
-                ? words[
-                    note === 'cancelled'
-                      ? 'cancelled'
-                      : note === 'failed'
-                        ? 'createFailed'
-                        : note === 'exists'
-                          ? 'exists'
-                          : 'offline'
-                  ]
-                : ''}
-            </p>
+
             {note === 'failed' ? (
               <Button
                 variant="quiet"

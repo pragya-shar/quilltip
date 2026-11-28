@@ -11,6 +11,7 @@ import {
 describe('sign-out cleanups (shell/signOut)', () => {
   it('has one file per package', () => {
     expect(Object.keys(SIGN_OUT_PACKAGES).sort()).toEqual([
+      'newcomer',
       'ops',
       'pocket',
       'read',

@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { useConvexAuth } from 'convex/react'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import type { BalanceReading } from './balance'
+import { firstTip, firstTipUnderWay } from './firstTip'
 
 /** The balance, only while it is held for the user in this session. */
 const balanceOf = () => {
@@ -19,12 +20,23 @@ const balanceOf = () => {
  * `loading`, is loading; anything else (including no known price,
  * `available: null`) is unavailable, so the item says "Balance".
  */
+const noFirstTip = () => false
+
 export function useLiveBalance(): BalanceReading {
   const { isAuthenticated, isLoading } = useConvexAuth()
   const balance = useSyncExternalStore(
     paymentsStore.subscribe,
     balanceOf,
     () => null
+  )
+  // A newcomer's first tip is on its way: its account and practice money
+  // arrive before the tip is accepted, and no figure moves before that.
+  // The store ends the hold on acceptance, a refusal, a drop, sign-out
+  // and its own time limits (shell/firstTip.ts).
+  const holding = useSyncExternalStore(
+    firstTip.subscribe,
+    firstTipUnderWay,
+    noFirstTip
   )
   const auth = isLoading
     ? 'loading'
@@ -33,7 +45,7 @@ export function useLiveBalance(): BalanceReading {
       : 'signed-out'
   if (auth !== 'signed-in')
     return { auth, available: null, status: 'unavailable' }
-  if (!balance || balance.status === 'loading')
+  if (holding || !balance || balance.status === 'loading')
     return { auth, available: null, status: 'loading' }
   if (
     (balance.status === 'ready' || balance.status === 'closing') &&
