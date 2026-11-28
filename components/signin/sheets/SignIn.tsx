@@ -3,7 +3,12 @@
 import '../signin.css'
 import { useEffect, useMemo } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
-import { parseIntent, saveIntent, type SignInIntent } from '@/lib/auth/intent'
+import {
+  clearIntent,
+  parseIntent,
+  saveIntent,
+  type SignInIntent,
+} from '@/lib/auth/intent'
 import { SignInForm } from '../SignInForm'
 
 export type SignInProps =
@@ -48,10 +53,16 @@ export default function SignInBody({
     }
   }, [props])
   useEffect(() => {
-    if (intent) saveIntent(intent)
+    if (intent) {
+      saveIntent(intent)
+      return
+    }
+    // Opened without an intent: an older one kept in this tab is not this
+    // sign-in's, and is dropped.
+    clearIntent()
     // A caller that built its intent by hand: the person still signs in,
     // without it; the caller's mistake is said where its author looks.
-    else if (props?.intent)
+    if (props?.intent)
       console.error(
         'openSignIn: that intent is not valid. Build it with tipIntent, keepIntent, publishIntent, followIntent or draftIntent from lib/auth/intent.'
       )

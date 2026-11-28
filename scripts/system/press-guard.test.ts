@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   PRESS_HOLD_MS,
   clickPasses,
@@ -91,6 +91,80 @@ describe('a pointer click', () => {
       isPointerClick({ target: t, detail: 0, pointerType: '' }, 2300)
     ).toBe(false)
     t.remove()
+  })
+
+  describe('a tap, then the keyboard', () => {
+    // Taps that carry no click count (an engine that sends `detail` 0).
+    const down = (el: Element) =>
+      el.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    const key = (el: Element, k: string, options: KeyboardEventInit = {}) =>
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', { key: k, bubbles: true, ...options })
+      )
+    const noCount = (el: Element, ms: number) =>
+      isPointerClick({ target: el, detail: 0, pointerType: '' }, ms)
+    let a: HTMLButtonElement
+    let b: HTMLButtonElement
+    beforeEach(() => {
+      a = document.createElement('button')
+      b = document.createElement('button')
+      document.body.append(a, b)
+      at(1000)
+      holdPresses() // installs the listeners; the hold runs to 1400
+    })
+    afterEach(() => {
+      a.remove()
+      b.remove()
+    })
+
+    it('Space or Enter on the tapped control within a second is the keyboard’s', () => {
+      down(a)
+      key(a, ' ')
+      expect(noCount(a, 1100)).toBe(false)
+      expect(clickPasses(a, 1100, noCount(a, 1100))).toBe(true)
+      down(a)
+      key(a, 'Enter')
+      expect(noCount(a, 1150)).toBe(false)
+    })
+
+    it('a tap after the key is a tap again', () => {
+      key(a, ' ')
+      down(a)
+      expect(noCount(a, 1100)).toBe(true)
+      expect(clickPasses(a, 1100, true)).toBe(false)
+    })
+
+    it('a key on one control, then a tap on another, holds the tap', () => {
+      key(a, 'Enter')
+      down(b)
+      expect(noCount(b, 1100)).toBe(true)
+      expect(clickPasses(b, 1100, noCount(b, 1100))).toBe(false)
+    })
+
+    it('a key a script handled still makes the click that follows the keyboard’s', () => {
+      down(a)
+      a.addEventListener('keydown', (event) => event.preventDefault(), {
+        once: true,
+      })
+      key(a, ' ', { cancelable: true })
+      // The script then clicks the control itself (a count of 0).
+      expect(noCount(a, 1100)).toBe(false)
+    })
+
+    it('Space held down and repeating is the keyboard’s throughout', () => {
+      down(a)
+      key(a, ' ')
+      key(a, ' ', { repeat: true })
+      key(a, ' ', { repeat: true })
+      expect(noCount(a, 1300)).toBe(false)
+    })
+
+    it('another key is not a press: the tap stays a tap', () => {
+      down(a)
+      key(a, 'Tab')
+      key(a, 'a')
+      expect(noCount(a, 1100)).toBe(true)
+    })
   })
 
   it('is not one from the keyboard or an assistive technology', () => {
