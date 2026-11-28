@@ -46,6 +46,14 @@ describe('the outcome of each failure code', () => {
     expect(tipOutcome('UNCONFIRMED')).toBe('unknown')
   })
 
+  it('not known keeps the request it waits on, so the same request ends it', () => {
+    expect(phaseAfterFailure('UNCONFIRMED', one, 'r-1')).toEqual({
+      phase: 'checking',
+      amount: one,
+      requestId: 'r-1',
+    })
+  })
+
   it.each([
     ['UNREACHABLE', 'the prepare was not reached, so nothing was signed'],
     ['UNAUTHENTICATED', 'the session refused the submit'],

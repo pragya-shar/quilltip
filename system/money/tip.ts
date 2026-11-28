@@ -27,7 +27,12 @@ export type TipControlPhase =
   | { phase: 'holding'; amount: MoneyValue }
   | { phase: 'sending'; amount: MoneyValue }
   /** Accepted: this tip, to this writer, for this article or line. */
-  | { phase: 'sent'; amount: MoneyValue }
+  | {
+      phase: 'sent'
+      amount: MoneyValue
+      /** The request it answers, when the money layer follows one. */
+      requestId?: string
+    }
   /**
    * A receipt was found for this tip's reference, and it is not the tip the
    * reader chose (another amount, writer, article or line). The control
@@ -40,7 +45,12 @@ export type TipControlPhase =
   | { phase: 'failed'; amount: MoneyValue }
   /** Sent, and its answer lost: it may have been accepted. The page
    * reconciles it with the same request; nothing new is sent meanwhile. */
-  | { phase: 'checking'; amount: MoneyValue }
+  | {
+      phase: 'checking'
+      amount: MoneyValue
+      /** The request being reconciled: the same one ends it. */
+      requestId?: string
+    }
   | { phase: 'offline'; amount: MoneyValue }
   | { phase: 'needs-funds'; amount: MoneyValue; available: MoneyValue | null }
   | {
@@ -351,13 +361,15 @@ export function phaseAfterReceipt(
 /** The control's phase after a failure with `code`. */
 export function phaseAfterFailure(
   code: string,
-  amount: MoneyValue
+  amount: MoneyValue,
+  requestId?: string
 ): TipControlPhase {
   const outcome = tipOutcome(code)
+  const request = requestId === undefined ? {} : { requestId }
   return outcome === 'sent'
-    ? { phase: 'sent', amount }
+    ? { phase: 'sent', amount, ...request }
     : outcome === 'unknown'
-      ? { phase: 'checking', amount }
+      ? { phase: 'checking', amount, ...request }
       : { phase: 'failed', amount }
 }
 
