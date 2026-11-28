@@ -47,7 +47,7 @@ export default function DemoSheetBody({
           window.location.assign('/shelf')
         }}
       >
-        Done, then go to the Shelf
+        Go to the Shelf
       </button>
     </div>
   )

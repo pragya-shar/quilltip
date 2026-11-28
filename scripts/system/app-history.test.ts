@@ -18,6 +18,27 @@ describe('the app history behind the header back control', () => {
     expect(h.canGoBack()).toBe(false)
   })
 
+  it('an open sheet’s own entry is counted, so a replace after it stays a replace', () => {
+    const h = createAppHistory()
+    h.arrive('/shelf', 1)
+    // A sheet opens: one more entry at the same page.
+    h.sync(2)
+    // The page renames its address in place (shell/address.ts).
+    h.arrive('/shelf-renamed', 2)
+    expect(h.canGoBack()).toBe(false)
+    expect(h.pages()).toEqual(['/shelf-renamed'])
+    // A real push after it still counts.
+    h.arrive('/today', 3)
+    expect(h.canGoBack()).toBe(true)
+  })
+
+  it('without the count, the same replace looks like a push', () => {
+    const h = createAppHistory()
+    h.arrive('/shelf', 1)
+    h.arrive('/shelf-renamed', 2)
+    expect(h.canGoBack()).toBe(true)
+  })
+
   it('arrived from an external link, then Shelf, then the browser Back', () => {
     const h = createAppHistory()
     h.arrive('/a', 2) // the entry behind is the other site

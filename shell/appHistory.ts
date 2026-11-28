@@ -38,6 +38,11 @@ export function createAppHistory() {
       if (stack.at(-1) === path) return
       stack = grew ? [...stack, path] : [...stack.slice(0, -1), path]
     },
+    /** The history grew by an entry at this same page (an open sheet's):
+     * a later change of path at this length replaces, not pushes. */
+    sync(historyLength: number) {
+      length = historyLength
+    },
     /** Whether the entry behind this one is a page of this application. */
     canGoBack: () => !popped && stack.length > 1,
     /** For tests. */

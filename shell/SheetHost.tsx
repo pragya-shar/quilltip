@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { Sheet } from '@/system/components/Sheet'
 import { watchInputModality } from '@/system/inputModality'
-import { modalHistory } from '@/system/modalHistory'
+import { MODAL_ENTRY_EVENT, modalHistory } from '@/system/modalHistory'
 import {
   prepareReadingFaces,
   upgradeAtPageChange,
@@ -47,7 +47,14 @@ export function SheetHost() {
       if (window.location.pathname !== lastPath.current) appHistory.popstate()
     }
     window.addEventListener('popstate', onPop, true)
-    return () => window.removeEventListener('popstate', onPop, true)
+    // A sheet's own entry is at this page: the app's history counts it, so
+    // the next replace of the address stays a replace.
+    const onEntry = () => appHistory.sync(window.history.length)
+    window.addEventListener(MODAL_ENTRY_EVENT, onEntry)
+    return () => {
+      window.removeEventListener('popstate', onPop, true)
+      window.removeEventListener(MODAL_ENTRY_EVENT, onEntry)
+    }
   }, [])
   // The reading faces: loaded under their second names when idle, and put
   // first at a change of page, before it paints, while no sheet or panel

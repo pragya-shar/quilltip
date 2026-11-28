@@ -704,7 +704,7 @@ test('a sheet closed by an action that leaves the page: Back returns to the page
   await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
   const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
   await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
-  await press(sheet.getByRole('button', { name: 'Done, then go to the Shelf' }))
+  await press(sheet.getByRole('button', { name: 'Go to the Shelf' }))
   await expect(page).toHaveURL(/\/shelf$/)
   await page.goBack()
   await expect(page).toHaveURL(/\/sheets$/)

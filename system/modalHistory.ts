@@ -125,6 +125,9 @@ export function createModalHistory(port: HistoryPort) {
   }
 }
 
+/** Fired on window after an open modal adds its history entry. */
+export const MODAL_ENTRY_EVENT = 'qt:modal-entry'
+
 let shared: ReturnType<typeof createModalHistory> | null = null
 
 /** The page's modal history; null on the server. */
@@ -133,7 +136,12 @@ export function modalHistory() {
   if (!shared) {
     shared = createModalHistory({
       state: () => window.history.state,
-      push: (state) => window.history.pushState(state, ''),
+      push: (state) => {
+        window.history.pushState(state, '')
+        // An entry at the same address: whoever counts the app's pages by
+        // the history's length hears of it (shell/SheetHost.tsx).
+        window.dispatchEvent(new Event(MODAL_ENTRY_EVENT))
+      },
       replace: (state) => window.history.replaceState(state, ''),
       back: () => window.history.back(),
       href: () => window.location.href,
