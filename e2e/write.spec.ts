@@ -1365,11 +1365,23 @@ test.describe('publishing', () => {
     const id = articles[0]!._id
     await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
     await expect(page).toHaveURL(/\/kim\/the-shelf/)
+    // Back reaches the article's own address, even where this browser
+    // keeps no note of the published draft.
+    const note = await page.evaluate(() => {
+      const value = localStorage.getItem('quilltip:published-drafts:v1')
+      localStorage.removeItem('quilltip:published-drafts:v1')
+      return value
+    })
+    expect(note).not.toBeNull()
     await page.goBack()
     await expect(page).toHaveURL(new RegExp(`/write/${id}$`))
     await expect(page.getByText('This article is published.')).toBeVisible()
     await expect(page.getByText('Untitled')).toHaveCount(0)
     // The device address itself, as a reload or an old tab opens it.
+    await page.evaluate(
+      (value) => localStorage.setItem('quilltip:published-drafts:v1', value),
+      note!
+    )
     await page.goto(draftAddress)
     await expect(page.getByText('This article is published.')).toBeVisible()
     await expect(page).toHaveURL(new RegExp(`/write/${id}$`))
