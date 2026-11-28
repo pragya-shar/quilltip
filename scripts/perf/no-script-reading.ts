@@ -36,9 +36,9 @@ import {
 } from './production-app'
 import { SIGNED_OUT_LANDING } from './routes'
 
-type Role = Parameters<Page['getByRole']>[0]
-/** A locator by role and accessible name, inside an optional landmark. */
-export type WayHome = { within?: Role; role: Role; name: string }
+import type { WayHome } from './routes/types'
+
+export type { WayHome }
 
 /** The way-home locator of READING on a page. */
 export function wayHomeOn(page: Page, wayHome: WayHome) {
@@ -49,14 +49,13 @@ export function wayHomeOn(page: Page, wayHome: WayHome) {
 /** The public reading routes and what a reader must see on them. */
 export const READING = {
   home: '/',
-  list: '/articles',
+  /** Today (`/`) lists the articles: its opening and More to read link to
+   * them ("Read more: {title}"); the old list at /articles redirects here. */
+  list: '/',
   writer: `/${FIXTURE_WRITER}`,
   writerName: 'Fixture Writer',
   article: FIXTURE_ARTICLE_PATH,
   articleTitle: 'The Lamp on Orchard Street',
-  /** The landing page's reading link and how soon the keyboard reaches it. */
-  homeReadLink: /here to read/,
-  homeReadLinkTabStops: 8,
   /** A sentence from the article's body. */
   prose: 'came on every evening at a quarter past six',
   /** An unpublished article of the writer: its URL answers 404. */
@@ -123,42 +122,11 @@ const shown = (locator: ReturnType<Page['locator']>) =>
 async function check(page: Page, failures: string[], label: string) {
   const fail = (what: string) => failures.push(`${label}: ${what}`)
 
-  await page.goto(BASE_URL + READING.home, { waitUntil: 'load' })
-  if (!(await shown(page.locator(`a[href="${READING.list}"]`))))
-    fail(`${READING.home} shows no link to ${READING.list}`)
-  // The landing page's reading link (#598): present, reached early by the
-  // keyboard, and it opens the article list.
-  const readLink = page.getByRole('link', { name: READING.homeReadLink })
-  if (!(await shown(readLink))) {
-    fail(`${READING.home} shows no link named "${READING.homeReadLink}"`)
-  } else {
-    if ((await readLink.first().getAttribute('href')) !== READING.list)
-      fail(`"${READING.homeReadLink}" does not lead to ${READING.list}`)
-    let presses = 0
-    while (presses < READING.homeReadLinkTabStops) {
-      await page.keyboard.press('Tab')
-      presses += 1
-      if (
-        await readLink
-          .first()
-          .evaluate((link) => link === document.activeElement)
-      )
-        break
-    }
-    if (
-      !(await readLink
-        .first()
-        .evaluate((link) => link === document.activeElement))
-    )
-      fail(
-        `"${READING.homeReadLink}" is not reached within ${READING.homeReadLinkTabStops} Tab presses`
-      )
-    await readLink.first().click()
-    await page
-      .waitForURL((url) => url.pathname === READING.list, { timeout: 20_000 })
-      .catch(() => {})
-    if (new URL(page.url()).pathname !== READING.list)
-      fail(`following "${READING.homeReadLink}" did not open ${READING.list}`)
+  // A home that is not itself the list links to it.
+  if (READING.home !== READING.list) {
+    await page.goto(BASE_URL + READING.home, { waitUntil: 'load' })
+    if (!(await shown(page.locator(`a[href="${READING.list}"]`))))
+      fail(`${READING.home} shows no link to ${READING.list}`)
   }
 
   await page.goto(BASE_URL + READING.list, { waitUntil: 'load' })

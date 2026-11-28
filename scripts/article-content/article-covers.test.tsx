@@ -2,14 +2,10 @@
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ArticleListingThumbnail } from '../../components/articles/ArticleListingThumbnail'
-import { ReadingRoomCard } from '../../components/articles/ReadingRoomCard'
-import { LandingProofArticleCard } from '../../components/landing/LandingProofArticleCard'
 import { NftCard } from '../../components/nft/NftCard'
 import { shownCoverImage } from '../../lib/tiptap/articleImage'
-import type { ArticleForDisplay } from '../../types/index'
 
-// Cards render outside a Next app here: a plain link, a signed-out reader.
+// Cards render outside a Next app here, with a plain link.
 vi.mock('next/link', () => ({
   default: ({
     children,
@@ -22,9 +18,6 @@ vi.mock('next/link', () => ({
 }))
 // Styles play no part here; the unit config has no CSS pipeline.
 vi.mock('../../components/nft/nft-card.css', () => ({}))
-vi.mock('@/components/providers/AuthContext', () => ({
-  useAuth: () => ({ user: null, isLoading: false }),
-}))
 
 const OWN = 'https://own-deployment-123.convex.cloud'
 const own = `${OWN}/api/storage/5c1e2f0a-cover`
@@ -33,53 +26,7 @@ const otherConvex = 'https://someone-else-456.convex.cloud/api/storage/cover'
 beforeEach(() => vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', OWN))
 afterEach(() => vi.unstubAllEnvs())
 
-const article = (coverImage: string): ArticleForDisplay => ({
-  id: 'a1',
-  slug: 'covers',
-  title: 'Covers of words',
-  excerpt: 'A short piece about covers.',
-  coverImage,
-  publishedAt: '2026-11-28T00:00:00.000Z',
-  author: { id: 'u1', name: 'Cover Writer', username: 'cover-writer' },
-  tags: [],
-})
-
 const cards: [string, (cover: string) => ReturnType<typeof createElement>][] = [
-  [
-    'ReadingRoomCard',
-    (cover) =>
-      createElement(ReadingRoomCard, {
-        article: article(cover),
-        index: 0,
-        onNavigate: () => {},
-        onAuthor: () => {},
-      }),
-  ],
-  [
-    'ArticleListingThumbnail (feed)',
-    (cover) =>
-      createElement(ArticleListingThumbnail, {
-        title: 'Covers of words',
-        coverImage: cover,
-        href: '/cover-writer/covers',
-        variant: 'feed',
-      }),
-  ],
-  [
-    'ArticleListingThumbnail (card)',
-    (cover) =>
-      createElement(ArticleListingThumbnail, {
-        title: 'Covers of words',
-        coverImage: cover,
-        href: '/cover-writer/covers',
-        variant: 'card',
-      }),
-  ],
-  [
-    'LandingProofArticleCard',
-    (cover) =>
-      createElement(LandingProofArticleCard, { article: article(cover) }),
-  ],
   [
     'NftCard',
     (cover) =>
