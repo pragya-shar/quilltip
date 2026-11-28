@@ -74,6 +74,7 @@ export function SignInForm({
   const password = useRef<HTMLInputElement>(null)
   const notice = useRef<HTMLDivElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
+  const otherWay = useRef<HTMLDivElement>(null)
   // A press before the page script runs is held, then sent once from here.
   const early = useEarlySubmit('signin')
   const done = useRef(onSignedIn)
@@ -213,6 +214,14 @@ export function SignInForm({
           autoComplete="username"
           autoCapitalize="none"
           spellCheck={false}
+          // The keyboard's key moves on to the password; it never sends a
+          // form with the password still empty.
+          enterKeyHint="next"
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || password.current?.value) return
+            event.preventDefault()
+            password.current?.focus()
+          }}
           error={errors.email}
           onChange={() =>
             errors.email && setErrors((e) => ({ ...e, email: undefined }))
@@ -224,6 +233,14 @@ export function SignInForm({
           name="password"
           type={showPassword ? 'text' : 'password'}
           autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
+          enterKeyHint="go"
+          // With the password focused, its two buttons come into view too
+          // (in a sheet over a keyboard, the space left is short).
+          onFocus={() =>
+            requestAnimationFrame(() =>
+              otherWay.current?.scrollIntoView({ block: 'nearest' })
+            )
+          }
           {...(mode === 'create' ? PASSWORD_RULES : null)}
           // The rule shows once: an error about it takes the hint's place.
           hint={
@@ -236,32 +253,6 @@ export function SignInForm({
             errors.password && setErrors((e) => ({ ...e, password: undefined }))
           }
         />
-        <div className="qt-signin__row">
-          <button
-            type="button"
-            className="qt-signin__text-button"
-            aria-pressed={showPassword}
-            onClick={() => setShowPassword((on) => !on)}
-          >
-            {showPassword ? 'Hide password' : 'Show password'}
-          </button>
-          {mode === 'sign-in' ? (
-            // The email typed here fills the reset page (kept in this tab,
-            // never in an address).
-            <span
-              onClickCapture={() =>
-                rememberResetEmail(email.current?.value ?? '')
-              }
-            >
-              <TextLink href={resetHref(returnTo)} variant="standalone">
-                Forgot your password?
-              </TextLink>
-            </span>
-          ) : null}
-        </div>
-        {mode === 'create' ? (
-          <p className="qt-signin__fine">Creating an account sends no money.</p>
-        ) : null}
         <Button
           type="submit"
           variant="primary"
@@ -283,9 +274,39 @@ export function SignInForm({
         <>
           {/* The other way in is as easy to find as this one: most people
               who meet the sheet from a first tip are new. */}
-          <Button variant="secondary" size="l" block onClick={switchMode}>
-            {mode === 'sign-in' ? 'Create an account' : 'I have an account'}
-          </Button>
+          <div ref={otherWay} className="qt-signin__other">
+            <Button variant="secondary" size="l" block onClick={switchMode}>
+              {mode === 'sign-in' ? 'Create an account' : 'I have an account'}
+            </Button>
+          </div>
+          <div className="qt-signin__row">
+            <button
+              type="button"
+              className="qt-signin__text-button"
+              aria-pressed={showPassword}
+              onClick={() => setShowPassword((on) => !on)}
+            >
+              {showPassword ? 'Hide password' : 'Show password'}
+            </button>
+            {mode === 'sign-in' ? (
+              // The email typed here fills the reset page (kept in this tab,
+              // never in an address).
+              <span
+                onClickCapture={() =>
+                  rememberResetEmail(email.current?.value ?? '')
+                }
+              >
+                <TextLink href={resetHref(returnTo)} variant="standalone">
+                  Forgot your password?
+                </TextLink>
+              </span>
+            ) : null}
+          </div>
+          {mode === 'create' ? (
+            <p className="qt-signin__fine">
+              Creating an account sends no money.
+            </p>
+          ) : null}
           <p className="qt-signin__terms">
             By continuing you agree to the{' '}
             <TextLink href="/terms">Terms</TextLink>.
