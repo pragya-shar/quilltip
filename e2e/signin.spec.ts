@@ -281,6 +281,24 @@ test.describe('above a keyboard', () => {
       // Enter on the email moved on; it sent nothing and said nothing.
       await expect(dialog.getByText('Enter your password.')).toHaveCount(0)
       await page.waitForTimeout(300)
+      // The room the sheet's body leaves and what the block needs, so a
+      // miss on another platform says by how much.
+      console.log(
+        `keep block ${test.info().project.name} ${size.width}x${size.height}: ` +
+          JSON.stringify(
+            await keep.evaluate((el) => {
+              const body = el.closest('.qt-modal__body')!
+              const b = body.getBoundingClientRect()
+              const k = el.getBoundingClientRect()
+              return {
+                body: [Math.round(b.top), Math.round(b.height)],
+                block: [Math.round(k.top), Math.round(k.height)],
+                scrollTop: Math.round(body.scrollTop),
+                scrollHeight: body.scrollHeight,
+              }
+            })
+          )
+      )
       for (const target of [
         password,
         dialog.getByRole('button', { name: 'Create account' }),

@@ -13,7 +13,9 @@
  * with a little room, and nothing else: the page behind never moves. When
  * the field is inside a `[data-sheet-keep]` block (a field with the buttons
  * that act on it, in a sheet whose buttons live in its body), the whole
- * block is brought into view if it fits, else the field.
+ * block is brought into view if it fits, with what room is left around it.
+ * A block taller than the body is shown from the field down, so as much of
+ * what acts on the field shows under it as fits.
  */
 function revealFocused(dialog: HTMLDialogElement) {
   const field = document.activeElement
@@ -22,15 +24,25 @@ function revealFocused(dialog: HTMLDialogElement) {
   if (!body) return
   const room = 16
   const box = body.getBoundingClientRect()
+  const own = field.getBoundingClientRect()
   const keep = field.closest<HTMLElement>('[data-sheet-keep]')
   const block = keep?.getBoundingClientRect()
-  const at =
-    block && block.height + 2 * room <= box.height
-      ? block
-      : field.getBoundingClientRect()
-  if (at.bottom > box.bottom - room)
-    body.scrollTop += at.bottom - box.bottom + room
-  else if (at.top < box.top + room) body.scrollTop -= box.top + room - at.top
+  let top: number
+  let bottom: number
+  if (block && block.height <= box.height) {
+    const around = Math.min(room, (box.height - block.height) / 2)
+    top = block.top - around
+    bottom = block.bottom + around
+  } else {
+    top = own.top - room
+    bottom = Math.min(
+      block ? block.bottom : own.bottom + room,
+      top + box.height
+    )
+    bottom = Math.max(bottom, own.bottom)
+  }
+  if (bottom > box.bottom) body.scrollTop += bottom - box.bottom
+  else if (top < box.top) body.scrollTop -= box.top - top
 }
 
 /** Fits `dialog` to the visual viewport until the returned stop runs. */
