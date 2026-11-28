@@ -23,12 +23,15 @@ async function listen(handler: Parameters<typeof createServer>[1]) {
 
 describe('waitUntilStopped', () => {
   it('ends when a server accepts the connection but never answers', async () => {
+    // Each probe gives up after its own limit, so a server that never
+    // answers counts as stopped after one probe; the wait does not probe it
+    // again, or forever. The test's timeout bounds it.
+    let probes = 0
     const base = await listen(() => {
-      /* Never answers. */
+      probes += 1 // Never answers.
     })
-    const started = performance.now()
     await waitUntilStopped(base)
-    expect(performance.now() - started).toBeLessThan(3000)
+    expect(probes).toBe(1)
   }, 5000)
 
   it('ends at once when nothing listens', async () => {
