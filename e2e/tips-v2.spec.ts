@@ -2015,3 +2015,117 @@ test.describe('the testnet label where a tip is offered (#691)', () => {
     })
   }
 })
+
+test.describe('the article tip button keeps the reader styling (#669)', () => {
+  // Expected values come from the base, c1be40a9, before #669 put two
+  // TipCodeBoundary elements (display: contents) between .reader-support and
+  // the button: reader.css `.reader-support > button` (:143), its :hover
+  // (:156) and `width: 100%` at 600 px and below (:415). This fixture renders
+  // the real ArticleReaderSupport, so both boundaries are in between.
+
+  /** Resolves reader colour tokens the way the button's colours resolve. */
+  const tokens = (page: Page) =>
+    page.locator('.reader-support').evaluate((area) => {
+      const read = (background: string, color: string) => {
+        const probe = document.createElement('span')
+        probe.style.background = `var(${background})`
+        probe.style.color = `var(${color})`
+        area.append(probe)
+        const cs = getComputedStyle(probe)
+        const out = { background: cs.backgroundColor, color: cs.color }
+        probe.remove()
+        return out
+      }
+      return {
+        primary: read('--ui-primary', '--ui-primary-foreground'),
+        accent: read('--ui-accent', '--ui-accent-foreground'),
+      }
+    })
+
+  for (const width of [375, 1440]) {
+    test.describe(`at ${width} px`, () => {
+      test.use({ viewport: { width, height: 900 } })
+
+      test('the tip button has the reader look, and its hover', async ({
+        page,
+      }) => {
+        const errors = await open(page)
+        const button = page.getByRole('button', { name: 'Tip article' })
+        await expect(button).toBeVisible()
+        const want = await tokens(page)
+        const look = await button.evaluate((node) => {
+          const area = node.closest('.reader-support')!
+          const cs = getComputedStyle(node)
+          const box = node.getBoundingClientRect()
+          return {
+            background: cs.backgroundColor,
+            color: cs.color,
+            edge: cs.borderTopColor,
+            minHeight: cs.minHeight,
+            minWidth: cs.minWidth,
+            radius: cs.borderTopLeftRadius,
+            padding: [cs.paddingTop, cs.paddingRight],
+            font: [
+              cs.fontFamily.split(',')[0]!.replace(/["']/g, '').trim(),
+              cs.fontSize,
+              cs.fontWeight,
+            ],
+            height: Math.round(box.height),
+            fullWidth: Math.abs(box.width - area.clientWidth) < 0.5,
+          }
+        })
+        expect(look).toEqual({
+          background: want.primary.background,
+          color: want.primary.color,
+          edge: want.primary.background,
+          minHeight: '54px',
+          minWidth: '224px',
+          radius: '999px',
+          padding: ['7px', '21px'],
+          font: ['Reader Syne', '16px', '500'],
+          height: 54,
+          fullWidth: width <= 600,
+        })
+        // The hover rule: a real pointer over the button. The colours
+        // transition, so read until they settle.
+        await button.hover()
+        await expect
+          .poll(() =>
+            button.evaluate((node) => {
+              const cs = getComputedStyle(node)
+              return { background: cs.backgroundColor, color: cs.color }
+            })
+          )
+          .toEqual(want.accent)
+        expect(errors).toEqual([])
+      })
+
+      test('the basket button keeps its own look', async ({ page }) => {
+        const errors = await open(page, 'basket=2')
+        const basket = page.getByRole('button', { name: /Tip basket/ })
+        await expect(basket).toBeVisible()
+        // tip-v2.css `.tip-basket-button` on the base: a rule that reached
+        // every button in the area would give it the tip button's values.
+        const look = await basket.evaluate((node) => {
+          const cs = getComputedStyle(node)
+          return {
+            minHeight: cs.minHeight,
+            padding: [
+              cs.paddingTop,
+              cs.paddingRight,
+              cs.paddingBottom,
+              cs.paddingLeft,
+            ],
+            fontSize: cs.fontSize,
+          }
+        })
+        expect(look).toEqual({
+          minHeight: '48px',
+          padding: ['6px', '8px', '6px', '18px'],
+          fontSize: '15px',
+        })
+        expect(errors).toEqual([])
+      })
+    })
+  }
+})
