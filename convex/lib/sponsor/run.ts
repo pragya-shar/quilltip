@@ -377,18 +377,15 @@ export async function runDeploy(
   },
   hooks: SendHooks = {}
 ): Promise<Confirmed> {
-  if (
-    !d.cfg.accountWasmHash ||
-    !d.cfg.accountDeployer ||
-    !d.cfg.accountVerifier
-  ) {
+  if (!d.cfg.accountWasmHash || !d.cfg.accountVerifier) {
     refuse('SPONSOR_DEPLOY_DISABLED', 'Account creation is not configured.')
   }
   const { func, auth } = checkDeployPayload({
     func: payload.func,
     auth: payload.auth,
     wasmHash: d.cfg.accountWasmHash,
-    deployer: d.cfg.accountDeployer,
+    // The sponsor is the deployer: only it can create at the address.
+    deployer: d.cfg.publicKey,
     verifier: d.cfg.accountVerifier,
     signerKey: payload.signerKey,
     expectedContractId: payload.contractId,
