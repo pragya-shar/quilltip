@@ -999,9 +999,7 @@ test('the line tipped is the line pressed, even if another is tapped while sendi
   )
 })
 
-test('a double press, held Enter or a double tap after a sheet sends one tip', async ({
-  page,
-}, info) => {
+test('a double press or a held Enter sends one tip', async ({ page }, info) => {
   test.skip(
     info.project.name !== 'chromium-1440',
     'Mouse double click and key repeat through Chromium'
@@ -1043,8 +1041,8 @@ test('a double press, held Enter or a double tap after a sheet sends one tip', a
 
 test('the second tap of a double tap on Keep reading never tips', async ({
   page,
-}, info) => {
-  test.skip(info.project.name !== 'chromium-390', 'Touch taps at 390')
+}) => {
+  test.skip(!touch(page), 'Touch taps on the phone')
   await open(page)
   await press(page, tipButton(page))
   await press(page, page.getByRole('button', { name: 'Receipt' }))
@@ -1052,9 +1050,17 @@ test('the second tap of a double tap on Keep reading never tips', async ({
   const keep = sheet.getByRole('button', { name: 'Keep reading' })
   await expect(keep).toBeVisible()
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await settled(page)
   const box = (await keep.boundingBox())!
   const x = box.x + box.width / 2
   const y = box.y + box.height / 2
+  // The point is on Tip once the sheet has gone: the second tap would tip
+  // but for the shell's press guard.
+  const tip = (await page
+    .locator('.qt-read__dock .qt-read__control')
+    .boundingBox())!
+  expect(y).toBeGreaterThan(tip.y)
+  expect(y).toBeLessThan(tip.y + tip.height)
   await page.touchscreen.tap(x, y)
   await page.waitForTimeout(120)
   await page.touchscreen.tap(x, y)

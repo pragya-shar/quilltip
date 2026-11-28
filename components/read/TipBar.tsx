@@ -80,28 +80,11 @@ type TipBarProps = {
   resumeCeiling?: number | null
 }
 
-/** Presses this close together, or this soon after a sheet closes, are one. */
+/** Presses this close together are one. A press just after a sheet or
+ * dialog closes is the shell's to hold (its press guard). */
 const PRESS_GUARD_MS = 400
 /** How long the receipt peek stays above the bar. */
 const PEEK_MS = 6000
-
-/**
- * When a sheet last closed (the shell's stack), for the press guard.
- * Temporary: the shell will stop a closing sheet from passing a press to
- * what is under it; this hook and its check in `press` go when it does.
- */
-function useRecentSheetClose() {
-  const at = useRef(0)
-  useEffect(() => {
-    let open = sheetStack.get().filter((entry) => entry.open).length
-    return sheetStack.subscribe(() => {
-      const now = sheetStack.get().filter((entry) => entry.open).length
-      if (now < open) at.current = Date.now()
-      open = now
-    })
-  }, [])
-  return at
-}
 
 /**
  * How long "Sent $1" stays before the bar returns to idle (the design's
@@ -241,7 +224,6 @@ export function TipBar({
   const pressed = useRef<{ passage: ChosenLine | null; at: number } | null>(
     null
   )
-  const lastSheetClose = useRecentSheetClose()
   /** Sends through the controller, for the line captured at the press. */
   const send = (line: ChosenLine | null) => {
     pressed.current = { passage: line, at: Date.now() }
@@ -252,10 +234,9 @@ export function TipBar({
     const now = Date.now()
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
-    // A double press, or the second tap of a double tap that closed a sheet
-    // above the bar (its button sat over this one), is not a tip.
+    // A double press is not two tips. (The second tap of a double tap that
+    // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
-    if (now - lastSheetClose.current < PRESS_GUARD_MS) return
     if (!live || !tip.ready) {
       // Taken now, for this line and this amount; sent once the controller
       // is ready, and only if it would send the same.
