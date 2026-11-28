@@ -30,6 +30,22 @@ describe('the offer press guard', () => {
     expect(press.active(100 + OFFER_PRESS_GRACE_MS)).toBe(false)
   })
 
+  it('a release after the maximum still holds for the grace', () => {
+    // A finger that rests on the offer longer than the maximum, then lifts:
+    // the selection may empty on that release, and the click follows.
+    const press = createOfferPress()
+    press.begin(0)
+    expect(press.active(OFFER_PRESS_MAX_MS + 500)).toBe(false)
+    press.end(OFFER_PRESS_MAX_MS + 500)
+    expect(press.active(OFFER_PRESS_MAX_MS + 500)).toBe(true)
+    expect(
+      press.active(OFFER_PRESS_MAX_MS + 500 + OFFER_PRESS_GRACE_MS - 1)
+    ).toBe(true)
+    expect(press.active(OFFER_PRESS_MAX_MS + 500 + OFFER_PRESS_GRACE_MS)).toBe(
+      false
+    )
+  })
+
   it('a later release does not move the end the first release set', () => {
     const press = createOfferPress()
     press.begin(0)
@@ -112,13 +128,17 @@ function apply(press: OfferPress, step: Step, now: number) {
 
 describe('the offer press guard cannot stay on', () => {
   const runs = 5000
-  it(`after any of ${runs} random sequences, age or a new article press ends it`, () => {
+  it(`after any of ${runs} random sequences it is on only as the rules say, and ends by itself`, () => {
     for (let run = 0; run < runs; run++) {
       const seed = 0x701 * 1_000_003 + run
       const next = random(seed)
       const press = createOfferPress()
+      // The rules, kept apart from the module: on only while a press with no
+      // release is younger than the maximum, or within the grace after its
+      // release, and never after a reset.
+      let began: number | null = null
+      let ended: number | null = null
       let now = next() * 10_000
-      let lastBegin: number | null = null
       const steps: string[] = []
       const length = 1 + Math.floor(next() * 12)
       for (let i = 0; i < length; i++) {
@@ -126,29 +146,40 @@ describe('the offer press guard cannot stay on', () => {
         const step = STEPS[Math.floor(next() * STEPS.length)]!
         steps.push(`${now} ${step}`)
         apply(press, step, now)
-        if (step === 'press offer') lastBegin = now
-        // Never on longer than its maximum after the press that set it.
-        if (lastBegin !== null && now - lastBegin >= OFFER_PRESS_MAX_MS) {
-          if (press.active(now)) {
-            throw new Error(
-              `seed ${seed}: on past its maximum\n${steps.join('\n')}`
-            )
-          }
+        if (step === 'press offer') {
+          began = now
+          ended = null
+        } else if (
+          step === 'release at document' ||
+          step === 'cancel at document'
+        ) {
+          if (began !== null && ended === null) ended = now
+        } else if (
+          step === 'click offer' ||
+          step === 'touch in article' ||
+          step === 'long press in article'
+        ) {
+          began = null
+          ended = null
+        }
+        const expected =
+          began !== null &&
+          (ended === null
+            ? now - began < OFFER_PRESS_MAX_MS
+            : now - ended < OFFER_PRESS_GRACE_MS)
+        if (press.active(now) !== expected) {
+          throw new Error(
+            `seed ${seed}: active ${!expected} where the rules say ${expected}\n${steps.join('\n')}`
+          )
         }
       }
       const label = `seed ${seed}\n${steps.join('\n')}`
-      // The maximum passes: off, whatever came before.
-      expect(press.active(now + OFFER_PRESS_MAX_MS), label).toBe(false)
+      // With no further event, it ends by itself.
+      const later = now + Math.max(OFFER_PRESS_MAX_MS, OFFER_PRESS_GRACE_MS)
+      expect(press.active(later), label).toBe(false)
       // A new press in the article: off at once.
-      const other = createOfferPress()
-      let t = 0
-      for (const line of steps) {
-        const [at, ...rest] = line.split(' ')
-        t = Number(at)
-        apply(other, rest.join(' ') as Step, t)
-      }
-      apply(other, 'long press in article', t)
-      expect(other.active(t), label).toBe(false)
+      apply(press, 'long press in article', now)
+      expect(press.active(now), label).toBe(false)
     }
   })
 })

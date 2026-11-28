@@ -468,6 +468,39 @@ test('after a press released off the offer, a handle drag still moves the offer 
   await tapOffer(page, offer, passage)
 })
 
+// A finger that rests on the offer past the guard's maximum, then lifts, in
+// a browser that empties the selection on the release: the grace after the
+// release still keeps the offer for the click (offerPress.ts).
+test('a press held past the maximum, released with the selection emptied, still opens the slip', async ({
+  page,
+}) => {
+  const { paragraph, slip, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  const passage = await selectWords(paragraph, 6)
+  await expect(offer).toBeVisible()
+  await twoFrames(paragraph)
+  await offer.dispatchEvent('pointerdown', { pointerType: 'touch' })
+  // Past OFFER_PRESS_MAX_MS (2000 ms).
+  await page.waitForTimeout(2300)
+  await offer.evaluate(
+    (button) =>
+      new Promise((resolve) => {
+        document.addEventListener('selectionchange', () => resolve(null), {
+          once: true,
+        })
+        button.dispatchEvent(
+          new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' })
+        )
+        window.getSelection()?.removeAllRanges()
+      })
+  )
+  await twoFrames(paragraph)
+  await expect(offer).toBeVisible()
+  await offer.dispatchEvent('click')
+  await expect(slip).toBeVisible()
+  await expect(slip.locator('blockquote')).toContainText(passage.trim())
+})
+
 // The editor keeps its own selection when the page's selection leaves the
 // article, so only the selection follower withdraws the offer then. After a
 // press released off the offer it must still be listening.

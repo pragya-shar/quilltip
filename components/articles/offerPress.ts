@@ -9,26 +9,27 @@
  * The press begins on the offer's pointerdown. It ends on any pointerup or
  * pointercancel at the document, with a grace for the click and a selection
  * cleared on the release. A new press in the article resets it, and so does
- * the offer's click. Whatever happens, it expires by age: no event can leave
- * it on.
+ * the offer's click. Whatever happens, it expires by itself: a press with no
+ * release by age, a released press by the grace after its release. No event
+ * can leave it on.
  *
  * No React and no DOM: callers pass the time (`performance.now()`).
  */
 
 /**
- * How long a press can hold the guard at all. It must outlast the late reads
- * the press can meet: the follower's frame after the selection change the
- * press causes, and the long press's deferred frame, both waiting on a main
- * thread that a slow phone or a parsing chunk can hold for a second or more.
- * A tap on the offer lasts well under that; a press held longer loses only
- * the guard, not the offer, as nothing reads the selection while the finger
- * rests.
+ * How long a press with no release holds the guard. It must outlast the late
+ * reads the press can meet: the follower's frame after the selection change
+ * the press causes, and the long press's deferred frame, both waiting on a
+ * main thread that a slow phone or a parsing chunk can hold for a second or
+ * more. A finger that rests longer and then lifts still gets the grace after
+ * its release.
  */
 export const OFFER_PRESS_MAX_MS = 2000
 
 /**
- * How long the guard holds after the release: the click follows it, and some
- * browsers empty the selection on the release instead of the press.
+ * How long the guard holds after the release, however long the press was:
+ * the click follows it, and some browsers empty the selection on the release
+ * instead of the press.
  */
 export const OFFER_PRESS_GRACE_MS = 500
 
@@ -60,9 +61,8 @@ export function createOfferPress(): OfferPress {
     },
     active(now) {
       if (began === null) return false
-      if (now - began >= OFFER_PRESS_MAX_MS) return false
-      if (ended !== null && now - ended >= OFFER_PRESS_GRACE_MS) return false
-      return true
+      if (ended === null) return now - began < OFFER_PRESS_MAX_MS
+      return now - ended < OFFER_PRESS_GRACE_MS
     },
   }
 }
