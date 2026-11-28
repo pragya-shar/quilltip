@@ -6,6 +6,7 @@ import {
   linkPrefetch,
   prefetchFor,
   servedByLegacy,
+  resolvedPath,
   servedByShell,
   shellSegments,
   treeFromEnv,
@@ -196,6 +197,24 @@ describe('going back after a sign-in: inside the app only to the shell', () => {
       '/favicon.ico',
     ])
       expect(servedByShell(href, tree), href).toBe(false)
+  })
+
+  it('judges the path the browser will reach, not the text', () => {
+    for (const href of [
+      '/today/../dashboard/balance',
+      '/./dashboard/balance',
+      '/pocket/%2e%2e/dashboard/balance',
+      '/pocket/%2E%2E/dashboard/balance',
+      '/pocket/../tomas/an-article',
+    ])
+      expect(servedByShell(href, tree), href).toBe(false)
+    expect(servedByShell('/dashboard/../pocket', tree)).toBe(true)
+    expect(resolvedPath('/today/../dashboard/balance?x=1#y')).toBe(
+      '/dashboard/balance?x=1#y'
+    )
+    expect(resolvedPath('/pocket/%2e%2e/write')).toBe('/write')
+    expect(resolvedPath('//evil.example/x')).toBeNull()
+    expect(resolvedPath('https://evil.example/')).toBeNull()
   })
 
   it('a home the legacy tree serves is not the shell’s', () => {

@@ -12,7 +12,7 @@ import {
   leaveWhenQuiet,
 } from '@/lib/auth/leaveWhenQuiet'
 import { sameSitePath } from '@/lib/auth/returnPath'
-import { servedByShellHere } from '@/lib/routing/legacyRoutes'
+import { resolvedPath, servedByShellHere } from '@/lib/routing/legacyRoutes'
 import { SignInForm } from './SignInForm'
 
 /**
@@ -31,15 +31,17 @@ function useGoBack(destination: string) {
   const router = useRouter()
   return useCallback(
     (how: 'push' | 'replace') => {
-      if (servedByShellHere(destination)) {
-        router[how](destination)
+      // Decided and reached on the same, resolved path.
+      const target = resolvedPath(destination) ?? '/'
+      if (servedByShellHere(target)) {
+        router[how](target)
         return
       }
       void leaveWhenQuiet(
         () =>
           how === 'replace'
-            ? window.location.replace(destination)
-            : window.location.assign(destination),
+            ? window.location.replace(target)
+            : window.location.assign(target),
         QUIET_WAIT_MS,
         window,
         REFRESH_START_WAIT_MS

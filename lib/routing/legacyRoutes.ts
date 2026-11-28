@@ -44,19 +44,38 @@ export function shellSegments(tree: LegacyRouteTree): ReadonlySet<string> {
   return new Set([...APP_ROUTE_SEGMENTS].filter((s) => !legacy.has(s)))
 }
 
+const RESOLVE_BASE = 'https://shell.invalid'
+
 /**
- * Whether the shell itself serves `href`: `/` when no legacy page does, or
- * a first segment the registry reserves and the tree does not serve. Pure.
- * Anything else (a writer's page, an unknown segment, another site) is not
- * the shell's. With no tree known (`null`), nothing is.
+ * A same-site path as the browser will resolve it: dot segments, encoded
+ * dots and doubled slashes resolved, as pathname, search and hash. Null for
+ * anything that is not a path on this site.
+ */
+export function resolvedPath(href: string): string | null {
+  if (!href.startsWith('/')) return null
+  try {
+    const url = new URL(href, RESOLVE_BASE)
+    if (url.origin !== RESOLVE_BASE) return null
+    return `${url.pathname}${url.search}${url.hash}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether the shell itself serves `href`, judged on the path the browser
+ * will reach (`resolvedPath`): `/` when no legacy page does, or a first
+ * segment the registry reserves and the tree does not serve. Pure. Anything
+ * else (a writer's page, an unknown segment, another site) is not the
+ * shell's. With no tree known (`null`), nothing is.
  */
 export function servedByShell(
   href: string,
   tree: LegacyRouteTree | null
 ): boolean {
-  if (!tree || !href.startsWith('/') || href.startsWith('//')) return false
-  if (href.startsWith('/\\')) return false
-  const pathname = href.split(/[?#]/)[0] ?? '/'
+  const path = tree ? resolvedPath(href) : null
+  if (!tree || !path) return false
+  const pathname = path.split(/[?#]/)[0] ?? '/'
   const first = pathname.split('/').filter(Boolean)[0]?.toLowerCase()
   if (!first) return !tree.home
   return shellSegments(tree).has(first)
