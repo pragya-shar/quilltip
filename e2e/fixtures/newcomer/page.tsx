@@ -89,7 +89,7 @@ const LINES = [
 ]
 const acceptMs = Number(params.get('acceptMs') ?? 450)
 /** The band's length while the account opens: the expected wait. */
-const OPENING_BAND_MS = 4000
+const OPENING_BAND_MS = 5500
 
 const dollars = (cents: number): MoneyValue => ({
   cents,
