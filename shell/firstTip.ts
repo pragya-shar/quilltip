@@ -26,6 +26,8 @@ import { knownSheet, sheetStack } from './sheetStack'
  *      there its own phases (sending, sent, the line's mark) are the
  *      moment. Not ready within READY_WAIT_MS: it drops the tip, as an
  *      early press that waited too long, and calls `firstTip.dropped(id)`.
+ *      Then `handed` until the bar calls `firstTip.settled(id)` on Sent or
+ *      a refusal: the account's figures stay hidden until then.
  *    - `refused`: nothing was sent; the sheet says why.
  * 3. `resumable`: an account was made but the reader stopped before the
  *    tip (the two-step path's "Not now"). The bar's next tip press calls
@@ -42,6 +44,9 @@ export const READY_WAIT_MS = 10_000
 
 /** From this long after the passkey, the wait says so. */
 export const SLOW_AFTER_MS = 8_000
+
+/** A handed tip the bar never settles stops holding the figures. */
+export const HANDED_LIMIT_MS = 30_000
 
 export type FirstTipState =
   | { phase: 'idle' }
@@ -61,6 +66,10 @@ export type FirstTipState =
       passage: IntentPassage | null
       amount: IntentAmount
     }
+  /** The bar took it and its controller is sending: still not accepted,
+   * so no figure moves yet. Settled by the bar on acceptance or refusal
+   * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
+  | { phase: 'handed'; id: string; articleId: string }
   | { phase: 'refused'; id: string; articleId: string }
 
 type Listener = () => void
@@ -68,6 +77,7 @@ type Listener = () => void
 const IDLE: FirstTipState = { phase: 'idle' }
 let state: FirstTipState = IDLE
 let resumable = false
+let handedTimer: ReturnType<typeof setTimeout> | null = null
 const listeners = new Set<Listener>()
 const emit = () => listeners.forEach((listener) => listener())
 
@@ -86,20 +96,29 @@ export const firstTip = {
       listeners.delete(listener)
     }
   },
-  /** The bar took the `ready` tip and sent it through its controller. */
+  /** The bar took the `ready` tip and sends it through its controller. */
   handed(id: string) {
-    if ('id' in state && state.id === id && state.phase === 'ready') {
-      state = IDLE
-      resumable = false
-      emit()
-    }
+    if (state.phase !== 'ready' || state.id !== id) return
+    state = { phase: 'handed', id, articleId: state.articleId }
+    resumable = false
+    emit()
+    if (handedTimer) clearTimeout(handedTimer)
+    handedTimer = setTimeout(() => firstTip.settled(id), HANDED_LIMIT_MS)
   },
-  /** The bar could not send it (its controller never became ready). */
+  /** The bar's controller accepted it (Sent) or refused it. */
+  settled(id: string) {
+    if (state.phase !== 'handed' || state.id !== id) return
+    if (handedTimer) clearTimeout(handedTimer)
+    handedTimer = null
+    state = IDLE
+    emit()
+  },
+  /** The bar could not send it (its controller never became ready): it
+   * says nothing was sent, in its own words. */
   dropped(id: string) {
-    if ('id' in state && state.id === id && state.phase === 'ready') {
-      state = IDLE
-      emit()
-    }
+    if (state.phase !== 'ready' || state.id !== id) return
+    state = IDLE
+    emit()
   },
   /** Whether the next tip press should go to the sheet first. */
   resumable: () => resumable,
@@ -108,6 +127,12 @@ export const firstTip = {
     enabled = on
   },
   enabled: () => enabled,
+}
+
+/** Whether figures must wait: a first tip is on its way, not accepted. */
+export function firstTipUnderWay(): boolean {
+  const phase = state.phase
+  return phase === 'opening' || phase === 'ready' || phase === 'handed'
 }
 
 /** Only the flow writes the state (components/newcomer/flow.ts). */

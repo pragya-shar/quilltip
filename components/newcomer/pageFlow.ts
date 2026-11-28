@@ -29,7 +29,7 @@ export function pageFlow(services: NewcomerServices): Flow {
       },
       close: () => sheetStack.close(FIRST_TIP_SHEET),
       toast: ({ title, body }) => {
-        showToast({ title, description: body })
+        showToast(body ? { title, description: body } : { title })
       },
     },
     mark: (name) => {

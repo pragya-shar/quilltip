@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
-import { firstTip, firstTipWriter, SLOW_AFTER_MS } from '@/shell/firstTip'
+import {
+  firstTip,
+  firstTipUnderWay,
+  firstTipWriter,
+  SLOW_AFTER_MS,
+} from '@/shell/firstTip'
 import {
   createFlow,
   SLOWER_AFTER_MS,
@@ -171,7 +176,6 @@ describe('the system sheet', () => {
     ['exists', 'exists'],
     ['network', 'offline'],
     ['failed', 'failed'],
-    ['second-tab', 'second-tab'],
   ] as const)(
     '%s: back to the same sentence with the note %s, nothing sent',
     async (kind, note) => {
@@ -250,6 +254,9 @@ describe('one prompt: the gift', () => {
     const ready = firstTip.get()
     if (ready.phase !== 'ready') throw new Error('not ready')
     firstTip.handed(ready.id)
+    // The bar's controller is sending: still nothing accepted.
+    expect(firstTip.get().phase).toBe('handed')
+    firstTip.settled(ready.id)
     expect(firstTip.get().phase).toBe('idle')
   })
 
@@ -349,7 +356,7 @@ describe('one prompt: the gift', () => {
     s.store.set(LOCK_KEY, JSON.stringify({ tab: 'tab-b', at: Date.now() }))
     s.flow.create()
     expect(s.services.createPasskey).not.toHaveBeenCalled()
-    expect(s.flow.get()).toEqual({ name: 'start', note: 'second-tab' })
+    expect(s.flow.get()).toEqual({ name: 'other-tab' })
   })
 
   it('a lock left by a tab that went away does not block', async () => {
@@ -532,6 +539,7 @@ describe('after the first tip', () => {
     const ready = firstTip.get()
     if (ready.phase !== 'ready') throw new Error('not ready')
     firstTip.handed(ready.id)
+    firstTip.settled(ready.id)
     // Signed out later, and a new press on this page: a new challenge.
     s.flow.open(intent)
     expect(s.flow.get()).toEqual({ name: 'preparing' })
@@ -552,5 +560,120 @@ describe('after the first tip', () => {
     for (let i = 0; i < 3; i++) await tick()
     expect(s.flow.get()).toEqual({ name: 'account-failed' })
     expect(s.store.has(LOCK_KEY)).toBe(false)
+  })
+})
+
+describe('what the independent read found', () => {
+  const other = tipIntent({
+    path: '/tomas/ledger',
+    articleId: 'a1',
+    passage: { text: 'It is the line.', startOffset: 300, endOffset: 315 },
+    amount: { cents: 500, display: '$5.00', short: '$5' },
+    writer: 'Tomás Reyes',
+  }) as TipIntent
+
+  it('a press after the two-step "Not now" sends what that press showed', async () => {
+    const s = await opened(setup({}, 'two-step'))
+    s.flow.create()
+    for (let i = 0; i < 5; i++) await tick()
+    s.flow.dismiss()
+    s.flow.open(other)
+    expect(s.flow.shown(other)).toBe(other)
+    s.flow.approve()
+    for (let i = 0; i < 3; i++) await tick()
+    expect(firstTip.get()).toMatchObject({
+      phase: 'ready',
+      amount: other.amount,
+      passage: other.passage,
+    })
+  })
+
+  it('a press elsewhere while the account opens says so, with no dead button', async () => {
+    const s = await opened(
+      setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
+    )
+    s.flow.create()
+    await tick()
+    s.flow.open(other)
+    expect(s.flow.get()).toEqual({ name: 'still-opening' })
+    // The tip under way keeps its own line.
+    expect(s.flow.shown(other)).toBe(intent)
+    s.flow.dismiss()
+    expect(s.flow.get()).toEqual({ name: 'away' })
+  })
+
+  it('"Not now" on the two-step screen before the account opens still comes back', async () => {
+    const account = later<{ address: string }>()
+    const s = await opened(
+      setup({ openAccount: vi.fn(() => account.promise) }, 'two-step')
+    )
+    s.flow.create()
+    await tick()
+    s.flow.dismiss()
+    expect(firstTip.resumable()).toBe(true)
+    expect(s.store.has(LOCK_KEY)).toBe(false)
+  })
+
+  it('a gift that fails after the account opened never says the account did not open', async () => {
+    const s = await opened(
+      setup(
+        {
+          prepareDeposit: vi.fn(() =>
+            Promise.reject(new NewcomerError('network'))
+          ),
+        },
+        'two-step'
+      )
+    )
+    s.flow.create()
+    for (let i = 0; i < 5; i++) await tick()
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+  })
+
+  it('a browser that keeps no key is told so, not "testnet did not answer"', async () => {
+    const s = await opened(
+      setup({ deviceKey: vi.fn(() => Promise.reject(new Error('IndexedDB'))) })
+    )
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'device' })
+  })
+
+  it('the no-gift account is never started twice by a press while it opens', async () => {
+    const account = later<{ address: string }>()
+    const prepare = vi.fn(async () => ({
+      create: 'c',
+      mode: 'none' as const,
+      gift,
+    }))
+    const s = await opened(
+      setup({ prepare, openAccount: vi.fn(() => account.promise) })
+    )
+    s.flow.create()
+    await tick()
+    s.flow.open(other)
+    expect(s.flow.get()).toEqual({ name: 'still-opening' })
+    expect(s.services.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('the balance stays hidden while the bar sends, until it settles', () => {
+    firstTipWriter.set({
+      phase: 'ready',
+      id: 'x',
+      articleId: 'a1',
+      passage: null,
+      amount: intent.amount,
+    })
+    firstTip.handed('x')
+    expect(firstTipUnderWay()).toBe(true)
+    firstTip.settled('x')
+    expect(firstTipUnderWay()).toBe(false)
+  })
+
+  it('a writer tip with no line never says "for this line"', () => {
+    expect(words.approveTip('$1', 'Tomás', false).join('')).toBe('$1 to Tomás')
+    expect(words.approveTip('$1', 'Tomás', true).join('')).toBe(
+      '$1 to Tomás for this line'
+    )
   })
 })

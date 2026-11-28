@@ -399,7 +399,7 @@ test.describe('when it stops', () => {
     expect(await prompts(page)).toEqual([])
   })
 
-  test('a second tab making the account: told so here, no prompt', async ({
+  test('a second tab making the account: told so here, no prompt, then closes when it is done', async ({
     page,
     context,
     browserName,
@@ -415,9 +415,16 @@ test.describe('when it stops', () => {
     await pressTip(page)
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
-      'Opening in another tab. Nothing was sent.'
+      'Your account is opening in another tab. Nothing is sent from this one.'
     )
     expect(await prompts(page)).toEqual([])
+    // When the other tab finishes, this tab is signed in: the sheet closes
+    // itself and the line stays chosen.
+    await page.evaluate(() =>
+      (window as unknown as { __fixtureSignIn: () => void }).__fixtureSignIn()
+    )
+    await expect(sheet(page)).toBeHidden()
+    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
   })
 
   test('no practice money today: says so before the press', async ({
@@ -538,28 +545,41 @@ test.describe('the other ways in', () => {
 })
 
 test.describe('after the first tip', () => {
-  test('email is offered once, and says it cannot bring back money', async ({
+  test('the press states $5: $5 is sent, said once, and no figure shows before Sent', async ({
     page,
     context,
     browserName,
   }) => {
     await authenticator(page, context, browserName)
-    await open(page, '?openMs=200&giftMs=200&acceptMs=100')
-    await pressTip(page)
-    await createPasskey(page)
-    const offer = page.getByRole('complementary', { name: 'Add your email' })
-    await expect(offer).toBeVisible({ timeout: 15_000 })
-    await expect(offer).toContainText(
-      'It brings back your profile if you lose this phone. It cannot bring back money.'
-    )
-    await offer.getByRole('button', { name: 'Not now' }).tap()
-    await expect(offer).toBeHidden()
-    await page.locator('[data-line="6"]').tap()
-    await page.waitForTimeout(1700)
-    await pressTip(page)
+    await open(page, '?openMs=600&giftMs=600&acceptMs=1500')
+    // Choose $5 on the bar, then tip.
+    await page.getByRole('button', { name: /Change amount|Amount/ }).tap()
+    await page
+      .getByRole('radio', { name: /\$5/ })
+      .or(page.getByRole('button', { name: /^\$5/ }))
+      .first()
+      .tap()
+    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$5/)
+    await tipButton(page).tap()
+    await createPasskey(page, /Create a passkey and tip \$5/)
+    // Through the whole wait, the account's own handed-over sending
+    // included, the bar's balance shows no figure.
+    const seen: string[] = []
+    for (let i = 0; i < 30; i++) {
+      const words = await tipButton(page).innerText()
+      if (/Sent/.test(words)) break
+      seen.push(await page.locator('.qt-navbar').innerText())
+      await page.waitForTimeout(100)
+    }
+    expect(seen.length).toBeGreaterThan(5)
+    for (const bar of seen) expect(bar).not.toContain('$')
     await expect(tipButton(page)).toContainText('Sent')
-    await page.waitForTimeout(6500)
-    await expect(offer).toBeHidden()
+    await expect(tipButton(page)).toContainText('$5')
+    await expect(caption(page)).toHaveText('133 tips · ≈ $0.00 ready to tip')
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Sent $5 to Tomás Reyes' })
+    ).toHaveCount(1)
+    expect(await prompts(page)).toEqual(['create'])
   })
 
   test('the sixth press, when the gift is spent: "Add money to tip $1"', async ({
@@ -614,6 +634,33 @@ async function layoutHolds(page: Page, scope: Locator) {
 }
 
 test.describe('@layout', () => {
+  test('a 300-character line is held to three rows, and every action stays on screen', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 640 })
+    await authenticator(page, context, browserName)
+    await open(page, '?long=1')
+    await pressTip(page)
+    const hero = sheet(page).locator('.qt-newcomer__line')
+    await expect(hero).toBeVisible()
+    const rows = await hero.evaluate((el) => {
+      const lh = parseFloat(getComputedStyle(el).lineHeight)
+      return Math.round(el.getBoundingClientRect().height / lh)
+    })
+    expect(rows).toBeLessThanOrEqual(3)
+    for (const part of [
+      sheet(page).getByRole('heading', { name: 'Tip this line $1' }),
+      sheet(page).locator('.qt-newcomer__notice'),
+      sheet(page).getByRole('button', { name: /Create a passkey and tip \$1/ }),
+      sheet(page).getByRole('button', { name: 'I have an account' }),
+    ])
+      await expect(part).toBeInViewport({ ratio: 1 })
+    // The whole line stays underlined on the page behind.
+    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+  })
+
   test('the start sheet and the main path fit at this width and theme', async ({
     page,
     context,

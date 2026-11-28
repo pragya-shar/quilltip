@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { FigureStatus, MoneyValue } from '@/system/money/figure'
-import { firstTip } from './firstTip'
+import { firstTip, firstTipUnderWay } from './firstTip'
 
 /**
  * What the bar's balance item and the Pocket read: who is here and what they
@@ -33,10 +33,6 @@ export const BalanceSourceContext = createContext<BalanceSource>(
 )
 
 const noFirstTip = () => false
-const firstTipUnderWay = () => {
-  const phase = firstTip.get().phase
-  return phase === 'opening' || phase === 'ready'
-}
 
 export function useBalanceReading(): BalanceReading {
   const reading = useContext(BalanceSourceContext)()

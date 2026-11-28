@@ -25,6 +25,13 @@
     color: var(--qt-ink);
     overflow-wrap: anywhere;
     text-wrap: pretty;
+    /* Any line holds the sheet: three rows at most, then an ellipsis. The
+     * whole line stays underlined on the page behind. */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
   }
   .qt-newcomer__line > span {
     text-decoration: underline;
@@ -217,48 +224,6 @@
       animation: none;
       transform: scaleX(0.94);
       opacity: 0.6;
-    }
-  }
-}
-
-/* After the first tip: the email slot, once. Quiet; it never covers the
- * line or the dock. */
-@layer surfaces {
-  .qt-newcomer-email {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: var(--qt-space-2) var(--qt-space-3);
-    padding: var(--qt-space-3) var(--qt-space-2) var(--qt-space-3)
-      var(--qt-space-4);
-    border: 1px solid var(--qt-line);
-    border-radius: var(--qt-radius-card);
-    background: var(--qt-surface);
-  }
-  .qt-newcomer-email__title {
-    margin: 0;
-    font-size: var(--qt-text-ui);
-    line-height: var(--qt-lh-ui);
-    font-weight: var(--qt-weight-ui-strong);
-    color: var(--qt-ink);
-  }
-  .qt-newcomer-email__body {
-    margin: 0;
-    font-size: var(--qt-text-ui-s);
-    line-height: var(--qt-lh-ui-s);
-    color: var(--qt-ink-2);
-  }
-  @media (max-width: 22.5rem) {
-    .qt-newcomer-email {
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
-    .qt-newcomer-email .qt-button {
-      grid-column: 1;
-      justify-self: start;
-    }
-    .qt-newcomer-email .qt-icon-button {
-      grid-row: 1;
-      grid-column: 2;
     }
   }
 }

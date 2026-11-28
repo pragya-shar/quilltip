@@ -8,6 +8,7 @@ import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
 
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn } from '@/shell/signIn'
+import { useBalanceReading } from '@/shell/balance'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
 import { TextLink } from '@/system/components/TextLink'
@@ -45,7 +46,7 @@ export default function FirstTipBody({
   props,
   close,
 }: SheetBodyProps<FirstTipProps>) {
-  const intent = useMemo(() => {
+  const pressed = useMemo(() => {
     try {
       const parsed = parseIntent(props?.intent)
       return parsed?.kind === 'tip' ? (parsed as TipIntent) : null
@@ -57,11 +58,26 @@ export default function FirstTipBody({
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
 
   useEffect(() => {
-    if (intent) flow.open(intent)
-  }, [flow, intent])
+    if (pressed) flow.open(pressed)
+  }, [flow, pressed])
+  // What the sheet shows and what is sent are one thing: a tip under way
+  // keeps its own line and amount; otherwise this press.
+  const intent = pressed ? flow.shown(pressed) : null
   // Closed by the reader (Close, Escape, the scrim, a drag): the flow
   // learns it; closed by the flow itself, this does nothing.
   useEffect(() => () => flow.dismiss(), [flow])
+  // Signed in from another tab while this sheet waits (that tab made the
+  // account): nothing is left to do here. The sheet closes, and the line
+  // stays chosen for this tab's own next press.
+  const auth = useBalanceReading().auth
+  const waiting =
+    view.name === 'start' ||
+    view.name === 'other-tab' ||
+    view.name === 'preparing' ||
+    view.name === 'no-gift'
+  useEffect(() => {
+    if (auth === 'signed-in' && waiting) close()
+  }, [auth, waiting, close])
 
   if (!intent) {
     // Built by hand, or lost: the reader still has a way in.
@@ -133,6 +149,50 @@ export default function FirstTipBody({
   )
 
   switch (view.name) {
+    case 'still-opening':
+      return (
+        <div className="qt-newcomer" data-view="still-opening">
+          <p className="qt-newcomer__notice" role="status">
+            <strong>{words.stillOpeningLead}</strong>
+            {words.stillOpeningRest}
+          </p>
+          <div className="qt-newcomer__actions">
+            <Button
+              variant="primary"
+              size="l"
+              block
+              data-autofocus
+              onClick={close}
+            >
+              {words.keepReading}
+            </Button>
+          </div>
+        </div>
+      )
+
+    case 'other-tab':
+      return (
+        <div className="qt-newcomer" data-view="other-tab">
+          {to}
+          {line}
+          <p className="qt-newcomer__notice" role="status">
+            <strong>{words.otherTabLead}</strong>
+            {words.otherTabRest}
+          </p>
+          <div className="qt-newcomer__actions">
+            <Button
+              variant="primary"
+              size="l"
+              block
+              data-autofocus
+              onClick={close}
+            >
+              {words.keepReading}
+            </Button>
+          </div>
+        </div>
+      )
+
     case 'unsupported':
       return (
         <div className="qt-newcomer" data-view="unsupported">
@@ -183,6 +243,20 @@ export default function FirstTipBody({
       )
 
     case 'refused': {
+      if (view.reason === 'device')
+        return (
+          <div className="qt-newcomer" data-view="refused">
+            <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
+              {words.readyTitle}
+            </h3>
+            <p className="qt-newcomer__notice">{words.refused.device}</p>
+            <div className="qt-newcomer__actions">
+              <Button variant="primary" size="l" block onClick={close}>
+                {words.keepReading}
+              </Button>
+            </div>
+          </div>
+        )
       const network = view.reason === 'network'
       const tomorrow = view.reason === 'run-out' || view.reason === 'had-today'
       return (
@@ -236,8 +310,22 @@ export default function FirstTipBody({
           <p className="qt-newcomer__head">{words.approves}</p>
           <ul className="qt-newcomer__does">
             <li>
-              <b>{words.approveTip(tip, firstName(intent.writer))[0]}</b>
-              {words.approveTip(tip, firstName(intent.writer))[1]}
+              <b>
+                {
+                  words.approveTip(
+                    tip,
+                    firstName(intent.writer),
+                    Boolean(intent.passage)
+                  )[0]
+                }
+              </b>
+              {
+                words.approveTip(
+                  tip,
+                  firstName(intent.writer),
+                  Boolean(intent.passage)
+                )[1]
+              }
             </li>
             <li>
               {words.approveGift(gift ?? '')[0]}
@@ -346,9 +434,7 @@ export default function FirstTipBody({
                         ? 'createFailed'
                         : note === 'exists'
                           ? 'exists'
-                          : note === 'offline'
-                            ? 'offline'
-                            : 'secondTab'
+                          : 'offline'
                   ]
                 : ''}
             </p>

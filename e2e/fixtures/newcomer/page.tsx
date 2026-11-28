@@ -19,9 +19,10 @@ import {
   openFirstTip,
   useFirstTip,
 } from '../../../shell/firstTip'
+// (the caption hides its figure until the first tip settles, as the
+// shell's balance does)
 import { tipIntent } from '../../../lib/auth/intent'
 import { installNewcomerServices } from '../../../components/newcomer/services'
-import { EmailOffer } from '../../../components/newcomer/EmailOffer'
 import { Heading } from '../../../system/components/Heading'
 import { PassageMark } from '../../../system/components/PassageMark'
 import { Prose } from '../../../system/components/Prose'
@@ -45,6 +46,9 @@ import { session, useSession } from './session'
 
 const params = new URLSearchParams(location.search)
 installNewcomerServices(fixtureServices)
+// The other tab finishing its account, for the second-tab test.
+;(window as unknown as { __fixtureSignIn: () => void }).__fixtureSignIn = () =>
+  session.signIn()
 firstTip.setEnabled(params.get('path') !== 'off')
 
 const ARTICLE = 'a-ledger'
@@ -60,7 +64,10 @@ const LINES = [
   'It was not a budget.',
   'There were no columns for rent or groceries, and the totals never added up to anything.',
   'She set down each coin she gave, the name by it, in ink.',
-  'You cannot write a person next to a tap at a gate.',
+  params.get('long') === '1'
+    ? // 300 characters, one sentence: what a seeded article can hold.
+      'You cannot write a person next to a tap at a gate, not the woman who kept the key on a string round her neck, not the boy who opened it for the cows every evening at six, not the dog that slept across the threshold all winter and would not move for anyone but her, and not the rain that came each March.'
+    : 'You cannot write a person next to a tap at a gate.',
   'What I miss is not the bookkeeping.',
   'It is the line.',
   'The single sentence that says: this went to someone, and here is why.',
@@ -94,7 +101,10 @@ function Article() {
   const [amount, setAmount] = useState<MoneyValue>(ONE)
   const [count, setCount] = useState(132)
   const [peek, setPeek] = useState<Peek>(null)
-  const [emailOffered, setEmailOffered] = useState(false)
+  const [firstSending, setFirstSending] = useState<number | null>(null)
+  const [dropped, setDropped] = useState(false)
+  /** What the bar's status region says, once per change. */
+  const [said, setSaid] = useState('')
   const first = useFirstTip(ARTICLE)
   const signedIn = s.auth === 'signed-in'
   /** The line the opening tip was pressed on. */
@@ -104,7 +114,12 @@ function Article() {
       : -1
 
   /** The fixture server: accepts a tip after `acceptMs`. */
-  const send = (line: number | null, value: MoneyValue, isFirst: boolean) => {
+  const send = (
+    line: number | null,
+    value: MoneyValue,
+    firstId: string | null = null
+  ) => {
+    setDropped(false)
     setSending(line)
     setPhase({ phase: 'sending', amount: value })
     window.setTimeout(() => {
@@ -117,7 +132,13 @@ function Article() {
         setTipped((t) => [...t, line])
         setFresh(line)
       }
-      setPeek({ first: isFirst })
+      setPeek({ first: firstId !== null })
+      setSaid(`Sent ${value.short ?? value.display} to ${WRITER}`)
+      if (firstId) {
+        // Accepted: the figures may move now (they did, on this frame).
+        firstTip.settled(firstId)
+        setFirstSending(null)
+      }
       performance.mark('qt:first-tip:sent')
       if (params.get('timing') === '1') window.setTimeout(showTiming, 50)
       window.setTimeout(() => setPhase({ phase: 'idle' }), 1600)
@@ -129,23 +150,42 @@ function Article() {
   useEffect(() => {
     if (first.phase !== 'ready' || handed.current === first.id) return
     if (!signedIn) {
-      const drop = window.setTimeout(
-        () => firstTip.dropped(first.id),
-        READY_WAIT_MS
-      )
+      const drop = window.setTimeout(() => {
+        // Never sent: the bar says so in its own words.
+        firstTip.dropped(first.id)
+        setDropped(true)
+      }, READY_WAIT_MS)
       return () => window.clearTimeout(drop)
     }
     handed.current = first.id
-    const line = first.passage
+    const found = first.passage
       ? LINES.findIndex((l) => l === first.passage!.text)
-      : null
+      : -1
+    const line = found === -1 ? null : found
+    // Exactly what the press stated: its amount and its line.
+    const value: MoneyValue = {
+      cents: first.amount.cents,
+      display: first.amount.display,
+      short: first.amount.short,
+    }
     firstTip.handed(first.id)
-    send(line === -1 ? null : line, ONE, true)
+    setFirstSending(line)
+    send(line, value, first.id)
   }, [first, signedIn])
+
+  // The wait is said once, and focus goes to the bar's status.
+  const opening = first.phase === 'opening'
+  useEffect(() => {
+    if (!opening) return
+    setSaid(`${first.phase === 'opening' ? first.detail : ''}`)
+    const status = document.querySelector<HTMLElement>('.qt-tip [data-status]')
+    status?.focus({ preventScroll: true })
+    // Once per opening, not per word change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opening])
 
   useEffect(() => {
     if (!peek) return
-    if (peek.first) setEmailOffered(true)
     const hide = window.setTimeout(() => setPeek(null), 6000)
     return () => window.clearTimeout(hide)
   }, [peek])
@@ -186,7 +226,7 @@ function Article() {
       })
       return
     }
-    send(chosen, value, false)
+    send(chosen, value)
   }
 
   // The bar's state: the first tip, taken and not sent, while it opens.
@@ -203,12 +243,19 @@ function Article() {
           busy: true,
           detail: first.detail,
         }
-      : signedIn &&
-          phase.phase === 'idle' &&
-          s.balanceCents < amount.cents &&
-          tipped.length > 0
-        ? { phase: 'needs-funds', amount, available: dollars(s.balanceCents) }
-        : phase
+      : dropped && phase.phase === 'idle'
+        ? {
+            phase: 'other',
+            words: 'Nothing sent. Tap to tip',
+            amount,
+            busy: false,
+          }
+        : signedIn &&
+            phase.phase === 'idle' &&
+            s.balanceCents < amount.cents &&
+            tipped.length > 0
+          ? { phase: 'needs-funds', amount, available: dollars(s.balanceCents) }
+          : phase
 
   return (
     <article className="qt-page qt-newcomer-fixture" data-width="read">
@@ -245,7 +292,9 @@ function Article() {
                         state={states}
                         fresh={mine && fresh === index}
                         bandMs={
-                          index === openingLine ? OPENING_BAND_MS : acceptMs
+                          index === openingLine || index === firstSending
+                            ? OPENING_BAND_MS
+                            : acceptMs
                         }
                       >
                         {line}
@@ -275,15 +324,15 @@ function Article() {
           </button>
         </div>
       ) : null}
-      {emailOffered && !peek ? (
-        <EmailOffer onAdd={() => openSignIn(null)} />
-      ) : null}
       <Dock className="qt-newcomer-fixture__dock">
         <span className="qt-newcomer-fixture__caption" data-fixture="caption">
           {count} tips
-          {signedIn && first.phase !== 'opening' && first.phase !== 'ready'
+          {signedIn && first.phase === 'idle'
             ? ` · ≈ ${dollars(s.balanceCents).display} ready to tip`
             : ''}
+        </span>
+        <span className="qt-visually-hidden" role="status">
+          {said}
         </span>
         <TipControl
           state={shown}

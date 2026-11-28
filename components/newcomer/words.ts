@@ -5,6 +5,9 @@
  */
 import type { GiftRefusal } from './services'
 
+/** Why the account is ready but the tip was not sent. */
+export type Refusal = GiftRefusal | 'device'
+
 export const words = {
   to: (writer: string) => `to ${writer}`,
 
@@ -35,7 +38,11 @@ export const words = {
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
-  secondTab: 'Opening in another tab. Nothing was sent.',
+  otherTabLead: 'Your account is opening in another tab.',
+  otherTabRest: ' Nothing is sent from this one.',
+  stillOpeningLead: 'Your account is still opening.',
+  stillOpeningRest: ' Nothing is sent from this press.',
+  keepReading: 'Keep reading',
   useEmail: 'Use email instead',
   tryAgain: 'Try again',
 
@@ -67,8 +74,8 @@ export const words = {
   haveOnItsWay: 'of practice money, on its way to you',
   haveYours: 'of practice money, yours to tip with',
   approves: 'Your passkey approves:',
-  approveTip: (tip: string, writerFirst: string) =>
-    [`${tip} to ${writerFirst}`, ' for this line'] as const,
+  approveTip: (tip: string, writerFirst: string, line: boolean) =>
+    [`${tip} to ${writerFirst}`, line ? ' for this line' : ''] as const,
   approveGift: (gift: string) => ['Your ', gift, ' into your balance'] as const,
   gettingReady: (gift: string) => `Getting your ${gift} ready`,
   slower: 'Stellar testnet is slower than usual',
@@ -91,17 +98,12 @@ export const words = {
       "This account already had today's practice money, so the tip was not sent.",
     network: 'Stellar testnet did not answer, so the tip was not sent.',
     paused: 'Practice money is paused right now, so the tip was not sent.',
-  } satisfies Record<GiftRefusal, string>,
+    device:
+      'This browser cannot keep a key for tips, which some private windows do, so the tip was not sent.',
+  } satisfies Record<Refusal, string>,
   comesTomorrow: 'Practice money comes again tomorrow.',
   addMoney: 'Add money',
   comeBackTomorrow: 'Come back tomorrow',
   comeBackLater: 'Come back later',
   tryTip: (tip: string) => `Try again: tip ${tip}`,
-
-  // After the first tip, once.
-  emailTitle: 'Add your email',
-  emailBody:
-    'It brings back your profile if you lose this phone. It cannot bring back money.',
-  emailAction: 'Add email',
-  emailClose: 'Not now',
 } as const

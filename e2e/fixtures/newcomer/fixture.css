@@ -3,9 +3,6 @@
 .qt-newcomer-fixture {
   padding-block: var(--qt-space-6) calc(var(--qt-space-14) * 2);
 }
-.qt-newcomer-fixture .qt-newcomer-email {
-  margin-block: var(--qt-space-6);
-}
 .qt-newcomer-fixture__dock {
   position: sticky;
   inset-block-end: var(--qt-safe-bottom);
