@@ -208,6 +208,14 @@ const queries = {
     return isAuthor ? { ...rest, writerNotes } : rest
   },
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
+  // Public tip terms, as on testnet today: a tip opens at $1.
+  'balance:publicTipTerms': () => ({
+    perTipCents: 500,
+    minTipCents: 10,
+    quickTipMaxCents: 500,
+    defaultTipCents: 100,
+    priceUsd: 0.1,
+  }),
   'walletLink:getMyWalletLink': (s, user) => {
     const u = user && s.users.get(user)
     if (!u) return null

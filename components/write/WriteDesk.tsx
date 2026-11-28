@@ -9,6 +9,8 @@ import { TestnetNote } from '@/system/components/TestnetNote'
 import { AddIcon, WriteIcon } from '@/system/icons'
 import { useDrafts } from '@/hooks/write/useDrafts'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
+import { useOpeningTip } from '@/hooks/write/useOpeningTip'
+import { worthLine } from '@/lib/drafts/deskWords'
 import { DeskCurrent } from './DeskCurrent'
 import { DeskDeleted } from './DeskDeleted'
 import { DeskDraftRow } from './DeskDraftRow'
@@ -25,12 +27,16 @@ const NEW_ARTICLE = '/write/new'
 export function WriteDesk() {
   const auth = useWriterAuth()
   const desk = useDrafts(auth)
+  // The empty desk names the amount a reader's tip opens at: it waits for
+  // it, so the words never change under the writer.
+  const opening = useOpeningTip()
   const [current, ...rest] = desk.drafts
   const empty =
     !desk.loading &&
     desk.drafts.length === 0 &&
     desk.published.length === 0 &&
     desk.deleting.length === 0
+  const waiting = desk.loading || (empty && opening === undefined)
 
   return (
     <div className="qt-page qt-write-desk">
@@ -43,7 +49,7 @@ export function WriteDesk() {
         )}
       </div>
 
-      {desk.loading ? (
+      {waiting ? (
         <div
           className="qt-write-desk__loading"
           aria-busy="true"
@@ -55,7 +61,7 @@ export function WriteDesk() {
       ) : empty ? (
         <div className="qt-write-desk__empty">
           <p className="qt-write-desk__empty-line">
-            Write something worth a dollar.
+            {worthLine(opening ?? null)}
           </p>
           <p className="qt-write-desk__empty-body">
             Readers tip the exact line that got them. You keep 97.5% of every
