@@ -439,7 +439,7 @@ export function TipBar({
       }}
     >
       <span className="qt-read__signin-nib" aria-hidden="true">
-        <span className="qt-read__signin-glyph" />
+        <Icon icon={TipIcon} size={20} />
       </span>
       <span className="qt-read__signin-words">
         {passage ? 'Tip this line' : `Tip ${article.writer.firstName}`}

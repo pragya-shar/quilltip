@@ -47,6 +47,9 @@ const TERMS = {
   quickTipMaxCents: 500,
   defaultTipCents: 100,
   priceUsd: 0.1,
+  // A price read just now, within the money layer's age limit (30 min).
+  priceAt: Date.now(),
+  priceMaxAgeMs: 30 * 60 * 1000,
 }
 const LOW_TERMS = { ...TERMS, perTipCents: 64 }
 const termsSetting =

@@ -8,6 +8,7 @@
 // parallel do not see each other. No backend, no secrets.
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 
 const PORT = Number(process.env.READ_FIXTURE_PORT ?? 4220)
 const here = import.meta.dirname
@@ -114,12 +115,19 @@ const json = (value, status = 200) =>
     headers: { 'Content-Type': 'application/json' },
   })
 
+const sprite = buildIconSprite()
+
 Bun.serve({
   hostname: '127.0.0.1',
   port: PORT,
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    // The icon sprite, as the app serves it (app/icons.svg/route.ts).
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     const state = stateOf(url)
     if (url.pathname === '/api/tips' && request.method === 'POST') {
       const entry = await request.json()
