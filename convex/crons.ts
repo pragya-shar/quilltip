@@ -1,5 +1,6 @@
 import { cronJobs } from 'convex/server'
 import { internal } from './_generated/api'
+import { TAB_UNACCEPTED_SWEEP } from './lib/chain/tabLedger'
 
 const crons = cronJobs()
 
@@ -106,6 +107,16 @@ crons.interval(
   { minutes: 10 },
   internal.tabs.expireUnacceptedTips,
   {}
+)
+
+// The same job once a day over every PREPARED row older than the cutoff, so
+// rows left behind while the 10-minute job did not run are still expired
+// (#706). The same pages of 100; at most 50 pages per table.
+crons.interval(
+  'sweep unaccepted tab tips',
+  { hours: 24 },
+  internal.tabs.expireUnacceptedTips,
+  { ...TAB_UNACCEPTED_SWEEP }
 )
 
 // Payments v2: credit CONFIRMED and MISMATCH direct and batch tips to

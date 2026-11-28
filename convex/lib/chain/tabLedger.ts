@@ -1186,6 +1186,18 @@ export const TAB_UNACCEPTED_PAGE = 100
 export const TAB_UNACCEPTED_LOOKBACK_MS = 24 * 60 * 60 * 1000
 /** Pages read per table in one pass: 5 × 100 = 500 index rows at most. */
 export const TAB_UNACCEPTED_MAX_PAGES = 5
+/**
+ * The daily catch-up pass: no lower bound on the window (every `PREPARED`
+ * row older than the cutoff, back to the first one), so a row left behind
+ * while the 10-minute job did not run (a paused deployment, an outage, a
+ * broken deploy) is expired within a day of the job running again. Its
+ * calls read the same pages of 100; only the number of pages per table is
+ * larger: 50 × 100 = 5,000 index rows per table per day at most.
+ */
+export const TAB_UNACCEPTED_SWEEP = {
+  lookbackMs: Number.MAX_SAFE_INTEGER,
+  maxPages: 50,
+} as const
 
 /** Rows created before this can no longer be accepted (`createdAt < cutoff`). */
 export function unacceptedTabTipCutoff(now: number): number {
@@ -1193,6 +1205,8 @@ export function unacceptedTabTipCutoff(now: number): number {
 }
 
 export type UnacceptedTabTipsPage = {
+  /** Index rows this page read (at most `numItems`). */
+  read: number
   expired: number
   /** Tab rows still `PREPARED` that have a receipt: left alone, and logged. */
   kept: Array<Id<'tips'> | Id<'highlightTips'>>
@@ -1266,6 +1280,7 @@ export async function expireUnacceptedTabTipsPage(
     expired += 1
   }
   return {
+    read: page.page.length,
     expired,
     kept,
     continueCursor: page.isDone ? null : page.continueCursor,

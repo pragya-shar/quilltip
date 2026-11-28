@@ -493,10 +493,12 @@ export const sweepUnpaid = internalMutation({
  * per tab row, and a pass at most 500 index rows per table, however large
  * the tables are.
  *
- * Operators: rows older than the window are left alone by the cron. To
- * expire an older backlog once, run it with a wider `lookbackMs` (and a
- * larger `maxPages` if the warning below says the cap was hit), for example
- * `{"lookbackMs": 2592000000, "maxPages": 50}` for 30 days.
+ * The `sweep unaccepted tab tips` cron runs the same pass once a day with
+ * `TAB_UNACCEPTED_SWEEP`: no lower bound on the window and up to 50 pages
+ * per table, so rows left behind by a gap in the 10-minute job (or older
+ * than the feature's first deploy) are expired without an operator. Only if
+ * the page-cap warning fires does an operator need to run it with a larger
+ * `maxPages`.
  */
 export const expireUnacceptedTips = internalMutation({
   args: {
@@ -515,6 +517,7 @@ export const expireUnacceptedTips = internalMutation({
     table: 'tips' | 'highlightTips'
     cutoff: number
     lookbackMs: number
+    read: number
     expired: number
     kept: number
     capped: boolean
@@ -526,7 +529,13 @@ export const expireUnacceptedTips = internalMutation({
   }> => {
     const now = Date.now()
     const table = args.table ?? 'tips'
-    const cutoff = args.cutoff ?? unacceptedTabTipCutoff(now)
+    // One pass has one cutoff: the first call sets it and passes it to the
+    // pages it schedules. It is never later than `now` minus the prepare
+    // lifetime and the margin, so no argument can reach a tip that a
+    // submit could still accept: a later value is clamped, not refused, so a
+    // pass whose clock runs slightly ahead still finishes.
+    const latest = unacceptedTabTipCutoff(now)
+    const cutoff = Math.min(args.cutoff ?? latest, latest)
     const whole = (value: number | undefined, fallback: number, max: number) =>
       Math.min(Math.max(1, Math.floor(value ?? fallback)), max)
     const lookbackMs = whole(
@@ -555,7 +564,7 @@ export const expireUnacceptedTips = internalMutation({
     const capped = page.continueCursor !== null && pageIndex + 1 >= maxPages
     if (capped) {
       console.warn(
-        '[tabs] the unaccepted tab tip expiry reached its page cap; older PREPARED rows in the window were not read',
+        '[tabs] the unaccepted tab tip expiry reached its page cap; newer PREPARED rows in the window were not read this pass',
         { table, pages: maxPages, limit, cutoff, lookbackMs }
       )
     }
@@ -578,6 +587,7 @@ export const expireUnacceptedTips = internalMutation({
       table,
       cutoff,
       lookbackMs,
+      read: page.read,
       expired: page.expired,
       kept: page.kept.length,
       capped,

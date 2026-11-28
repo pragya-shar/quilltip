@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Buffer } from 'buffer'
 import { Address, Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
+import crons from '../../convex/crons'
 import { api, internal } from '../../convex/_generated/api'
 import type { Doc, Id, TableNames } from '../../convex/_generated/dataModel'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
@@ -17,6 +18,7 @@ import {
   DAY_LEDGERS,
   SETTLE_GRACE_LEDGERS,
   TAB_NOT_ACCEPTED,
+  TAB_UNACCEPTED_SWEEP,
   netOf,
   receiptPaidNet,
 } from '../../convex/lib/chain/tabLedger'
@@ -9195,5 +9197,155 @@ describe('tab tips that were never accepted (#706)', () => {
     for (const p of prepared) {
       expect((await tipRow(t, p.prepareId)).status).toBe('EXPIRED')
     }
+  })
+
+  it('the daily sweep expires rows a gap in the 10-minute job left behind (26 h, 48 h, 20 days), keeps a row with a receipt, and reads pages of 100', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const accepted = await prepare(t, s)
+    await submit(t, s, accepted)
+    const stale = [
+      await prepare(t, s),
+      await prepare(t, s),
+      await prepare(t, s),
+    ]
+    const now = T0 + 30 * 24 * 60 * 60 * 1000
+    const hour = 60 * 60 * 1000
+    const ages = [26 * hour, 48 * hour, 20 * 24 * hour]
+    const keptId = await t.run(async (ctx) => {
+      for (const [i, p] of stale.entries()) {
+        await ctx.db.patch(p.prepareId as Id<'tips'>, {
+          createdAt: now - ages[i]!,
+        })
+      }
+      const row = (await ctx.db.get(accepted.prepareId as Id<'tips'>))!
+      const { _id, _creationTime, ...rest } = row
+      void _id
+      void _creationTime
+      return ctx.db.insert('tips', {
+        ...rest,
+        status: 'PREPARED',
+        requestId: 'kept-old',
+        clientRef: 'cd'.repeat(16),
+        createdAt: now - 48 * hour - 1,
+      })
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.setSystemTime(now)
+    // The 10-minute job alone: all four are older than its 24-hour window.
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
+    for (const p of stale) {
+      expect((await tipRow(t, p.prepareId)).status).toBe('PREPARED')
+    }
+    // The daily sweep.
+    const sweep = await pass(t, { ...TAB_UNACCEPTED_SWEEP })
+    expect(sweep).toMatchObject({ expired: 3, kept: 1 })
+    expect(sweep.steps.every((s) => s.read <= 100)).toBe(true)
+    for (const p of stale) {
+      const row = await tipRow(t, p.prepareId)
+      expect(row.status).toBe('EXPIRED')
+      expect(row.failureReason).toBe(TAB_NOT_ACCEPTED)
+    }
+    expect((await tipRow(t, keptId)).status).toBe('PREPARED')
+    // A second sweep changes nothing.
+    expect(await pass(t, { ...TAB_UNACCEPTED_SWEEP })).toMatchObject({
+      expired: 0,
+      kept: 1,
+    })
+  })
+
+  it('a sweep over 150 kept rows still reads at most 100 rows per call', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const accepted = await prepare(t, s)
+    await submit(t, s, accepted)
+    const stale = await prepare(t, s)
+    const now = T0 + 3 * 24 * 60 * 60 * 1000
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.get(accepted.prepareId as Id<'tips'>))!
+      const { _id, _creationTime, ...rest } = row
+      void _id
+      void _creationTime
+      for (let i = 0; i < 150; i += 1) {
+        await ctx.db.insert('tips', {
+          ...rest,
+          status: 'PREPARED',
+          requestId: `kept-${i}`,
+          clientRef: i.toString(16).padStart(32, '0'),
+          createdAt: now - 2 * 24 * 60 * 60 * 1000 - i,
+        })
+      }
+      await ctx.db.patch(stale.prepareId as Id<'tips'>, {
+        createdAt: now - 36 * 60 * 60 * 1000,
+      })
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.setSystemTime(now)
+    const sweep = await pass(t, { ...TAB_UNACCEPTED_SWEEP })
+    expect(sweep.steps.map((s) => [s.table, s.read])).toEqual([
+      ['tips', 100],
+      ['tips', 51],
+      ['highlightTips', 0],
+    ])
+    expect(sweep).toMatchObject({ expired: 1, kept: 150 })
+  })
+
+  it('schedules the 10-minute job with the defaults and the daily sweep with no lower bound', () => {
+    const jobs = (
+      crons as unknown as {
+        crons: Record<string, { args: unknown[]; schedule: unknown }>
+      }
+    ).crons
+    expect(jobs['expire unaccepted tab tips']).toMatchObject({
+      args: [{}],
+      schedule: { type: 'interval', minutes: 10 },
+    })
+    expect(jobs['sweep unaccepted tab tips']).toMatchObject({
+      args: [{ lookbackMs: Number.MAX_SAFE_INTEGER, maxPages: 50 }],
+      schedule: { type: 'interval', hours: 24 },
+    })
+  })
+
+  it('a later cutoff from an operator is clamped: a 60-second-old tab tip is left and then accepted', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s)
+    const { createdAt } = await tipRow(t, p.prepareId)
+    vi.setSystemTime(createdAt + 60_000)
+    const run = await step(t, { cutoff: Date.now(), lookbackMs: 60 * 60_000 })
+    expect(run).toMatchObject({ expired: 0, kept: 0 })
+    expect(run.cutoff).toBe(Date.now() - LIFETIME_AND_MARGIN)
+    expect((await tipRow(t, p.prepareId)).status).toBe('PREPARED')
+    const accepted = await submit(t, s, p)
+    expect(accepted.status).toBe('ACCEPTED')
+    expect((await tipRow(t, p.prepareId)).status).toBe('ACCEPTED')
+  })
+
+  it('a scheduled page keeps the cutoff of its pass, and the warning names the newer rows left', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s)
+    const others = [await prepare(t, s), await prepare(t, s)]
+    const { createdAt } = await tipRow(t, p.prepareId)
+    vi.setSystemTime(createdAt + 60 * 60_000)
+    // A page whose pass began before the rows were stale: they stay.
+    const page = await step(t, { cutoff: createdAt, page: 1 })
+    expect(page).toMatchObject({ cutoff: createdAt, expired: 0 })
+    for (const row of [p, ...others]) {
+      expect((await tipRow(t, row.prepareId)).status).toBe('PREPARED')
+    }
+    // A pass of its own, one row and one page per table: it expires the
+    // oldest and warns that newer rows were left (the scan is oldest first).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await pass(t, { limit: 1, maxPages: 1 })).toMatchObject({
+      expired: 1,
+    })
+    expect((await tipRow(t, p.prepareId)).status).toBe('EXPIRED')
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'newer PREPARED rows in the window were not read'
+      ),
+      expect.anything()
+    )
   })
 })
