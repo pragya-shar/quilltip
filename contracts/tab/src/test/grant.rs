@@ -625,7 +625,7 @@ fn g8_an_own_key_after_the_granted_key_ends_spends_own_money() {
 
 #[test]
 fn g8_an_own_key_after_the_granted_key_is_revoked_spends_own_money() {
-    own_key_after(&Fixture::quiet(), |f, reader, id| revoke(f, reader, id));
+    own_key_after(&Fixture::quiet(), revoke);
 }
 
 #[test]
