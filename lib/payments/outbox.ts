@@ -57,7 +57,11 @@ type Store = Pick<Storage, 'getItem' | 'setItem'>
 export type Outbox = {
   list(userId: string): OutboxEntry[]
   put(entry: OutboxEntry): void
-  update(requestId: string, patch: Partial<OutboxEntry>): void
+  /**
+   * False when the browser kept the change in memory only (storage refused
+   * the write): a reload would not see it.
+   */
+  update(requestId: string, patch: Partial<OutboxEntry>): boolean
   remove(requestId: string): void
   subscribe(listener: () => void): () => void
   /** A stable value per change, for `useSyncExternalStore`. */
@@ -103,15 +107,19 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
       return memory
     }
   }
-  const write = (entries: OutboxEntry[]) => {
+  /** True when storage holds the entries (or there is no storage). */
+  const write = (entries: OutboxEntry[]): boolean => {
     memory = entries
+    let kept = true
     try {
       store?.setItem(KEY, JSON.stringify(entries))
     } catch {
       // Quota or a blocked store: memory still holds the entries.
+      kept = false
     }
     version++
     for (const listener of listeners) listener()
+    return kept
   }
 
   if (typeof window !== 'undefined') {
@@ -137,8 +145,9 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
       write(
         read().map((e) => (e.requestId === requestId ? { ...e, ...patch } : e))
       ),
-    remove: (requestId) =>
-      write(read().filter((e) => e.requestId !== requestId)),
+    remove: (requestId) => {
+      write(read().filter((e) => e.requestId !== requestId))
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)

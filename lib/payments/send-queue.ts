@@ -9,10 +9,13 @@
  *    the same pair at once.
  * 2. **An error ends one job only.** Every job catches its own errors and
  *    the chain link always resolves, so a throw never stops later tips.
- *    A job that throws after its signed submit was saved is left in the
- *    outbox for resume (it may have reached the server); one that throws
- *    before is removed and reported failed (nothing was signed, so nothing
- *    can be accepted). A tip whose job keeps throwing is not run again in
+ *    A signed submit is sent only after its save to storage held
+ *    (`sendBalanceTip`). A job that throws after a submit was saved (by
+ *    this job, as it recorded, or by an earlier page) is left in the outbox
+ *    for resume: it may have reached the server. One that throws with no
+ *    saved submit is removed and reported `NOT_SENT`: nothing left the
+ *    device. The job decides from what it recorded, never by reading
+ *    storage back. A tip whose job keeps throwing is not run again in
  *    this page after `maxErrors` attempts; it stays in the outbox until the
  *    server lists it or its prepare window ends.
  * 3. **Bound to one reader.** A queue is created for one user id and reader
@@ -33,7 +36,7 @@
  */
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import type { Outbox, OutboxEntry } from './outbox'
-import type { BalanceTipDeps } from './tip'
+import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
 
 export type QueueBinding = { userId: string; readerAddress: string }
@@ -133,6 +136,10 @@ export function createSendQueue(
     const fresh = find(entry.requestId)
     if (!fresh) return
     let current = fresh.requestId
+    // Whether a signed submit of this tip may have left the device: one
+    // saved by an earlier page, or one this job saved (a submit is sent only
+    // after its save held). Known here, never read back from storage.
+    let saved = !!fresh.submit
     // The control waits on the id it sent; a fresh prepare renames the entry.
     const report = (job: JobStatus) => {
       deps.report(fresh.requestId, job)
@@ -145,8 +152,11 @@ export function createSendQueue(
         prepareTip: guard(deps.convex.prepareTip),
         submitTip: guard(deps.convex.submitTip),
         newRequestId: deps.newRequestId,
-        saveSubmit: (requestId, submit) =>
-          deps.outbox.update(requestId, { submit }),
+        saveSubmit: (requestId, submit) => {
+          const kept = deps.outbox.update(requestId, { submit })
+          if (kept) saved = true
+          return kept
+        },
         renameRequest: (from, to) => {
           deps.outbox.update(from, { requestId: to })
           current = to
@@ -160,13 +170,7 @@ export function createSendQueue(
       errors.set(fresh.requestId, n)
       if (current !== fresh.requestId) errors.set(current, n)
       if (!bound()) return
-      let saved: OutboxEntry | undefined
-      try {
-        saved = find(current)
-      } catch {
-        saved = undefined
-      }
-      if (saved?.submit) {
+      if (saved) {
         // It may have reached the server: leave it for resume.
         report(
           n >= maxErrors
@@ -175,8 +179,10 @@ export function createSendQueue(
         )
         return
       }
+      // No signed submit was saved, so none was sent: nothing left the
+      // device.
       deps.outbox.remove(current)
-      report({ status: 'failed', code: 'ERROR' })
+      report({ status: 'failed', code: NOT_SENT })
       return
     }
     if (!bound()) return
