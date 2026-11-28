@@ -116,6 +116,16 @@ export function servedByShellHere(href: string): boolean {
 }
 
 /**
+ * Whether a legacy page serves `href` in this build: a link to it from the
+ * shell crosses root layouts, so it is a full page load whatever the link
+ * does. AppLink then draws a plain link, so the click is one document
+ * request and not a client navigation that Next.js turns into one.
+ */
+export function crossesRootLayout(href: string): boolean {
+  return servedByLegacy(href, TREE)
+}
+
+/**
  * How a link from the shell prefetches its target (system/components/AppLink):
  * - `never`: a legacy page. Crossing root layouts is a full page load, and a
  *   prefetch would only pull the legacy layout's fonts and scripts here.

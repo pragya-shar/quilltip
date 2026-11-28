@@ -52,8 +52,14 @@ export type PaymentNoticeProps = {
    * The notice appears because of something the user just did (a refused
    * prepare, a pause hit while starting). Announced once after mount. Leave
    * it off for a condition that is there when the page loads.
+   *
+   * An announced notice's title is a heading (`headingLevel`). It takes focus
+   * when nothing more specific holds it (`focusLost`); then the focused title
+   * reads the notice and the live region stays empty.
    */
   announce?: boolean
+  /** The announced title's heading level, as on `TransactionProgress`. */
+  headingLevel?: 2 | 3 | 4 | 5 | 6
 } & (
   | {
       kind: 'paused'
@@ -75,6 +81,11 @@ export type PaymentNoticeProps = {
       source: 'tab'
       /** Confirmed balance minus tips still settling. */
       available?: BaseUnits
+      /**
+       * Tips still settling exceed the tab balance by this much (#617): the
+       * notice says the tab is short instead of "not enough".
+       */
+      short?: BaseUnits
       action?: NoticeAction
     }
   | { kind: 'session-key-none'; action?: NoticeAction }

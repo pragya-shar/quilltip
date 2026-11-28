@@ -284,6 +284,44 @@ describe('write.saveDraft refusals', () => {
 })
 
 describe('write.saveDraft saves', () => {
+  test('a link is stored with its address only', async () => {
+    const w = await setup()
+    const linked = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'a timetable',
+              marks: [
+                {
+                  type: 'link',
+                  attrs: {
+                    href: 'https://example.test/times',
+                    target: '_self',
+                    rel: 'opener',
+                    class: 'x',
+                    onclick: 'steal()',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const { id } = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Links',
+      content: linked,
+    })
+    const stored = (await row(w, id))!.content as typeof linked
+    expect(stored.content[0]!.content[0]!.marks).toEqual([
+      { type: 'link', attrs: { href: 'https://example.test/times' } },
+    ])
+  })
+
   test('the article’s other fields are never cleared', async () => {
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
@@ -649,6 +687,41 @@ describe('write.publish', () => {
     )
     return { id: d.id, updatedAt: (await row(w, d.id))!.updatedAt }
   }
+
+  test('an image from another host is refused, typed, with its text; own storage is not', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', 'https://own-deployment-123.convex.cloud')
+    const w = await setup()
+    const image = (src: string) => ({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'The ferry leaves at seven.' }],
+        },
+        { type: 'image', attrs: { src } },
+      ],
+    })
+    const foreign = await draft(w, image('https://tracker.example/pixel.png'))
+    const data = await errorData(
+      w.writer.mutation(api.write.publish, {
+        id: foreign.id,
+        baseUpdatedAt: foreign.updatedAt,
+      })
+    )
+    expect(data).toMatchObject({ code: 'image-host' })
+    expect(String(data.message)).toContain('tracker.example')
+    expect((await row(w, foreign.id))!.published).toBe(false)
+    const own = await draft(
+      w,
+      image('https://own-deployment-123.convex.cloud/api/storage/5c1e2f0a')
+    )
+    await expect(
+      w.writer.mutation(api.write.publish, {
+        id: own.id,
+        baseUpdatedAt: own.updatedAt,
+      })
+    ).resolves.toMatchObject({ id: own.id })
+  })
 
   test('a stale base is refused and nothing is published', async () => {
     const w = await setup()
