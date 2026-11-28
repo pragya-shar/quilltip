@@ -280,7 +280,7 @@ describe('true words on every view', () => {
     await act(async () => flow.create())
     await settle()
     expect(notice(el)).toBe(
-      'No account was made: new accounts are paused right now. Nothing was sent.'
+      'New accounts are paused right now, so no account was made. Nothing was sent.'
     )
     expect(buttons(el)).toEqual(['Use a Stellar wallet', 'Keep reading'])
   })
