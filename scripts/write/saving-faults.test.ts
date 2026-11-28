@@ -218,6 +218,27 @@ describe('the emergency slot', () => {
 })
 
 describe('saves that wait', () => {
+  it('a copy of the account older than a save already answered arrives late: the words stay', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'Before the train.')
+    // The account's copy as it was, kept by a late delivery.
+    const before = s.account.row(id)!
+    session.change({ doc: doc('Before the train. In the tunnel.') })
+    await tick(2_000)
+    expect(session.status.kind).toBe('saved')
+    expect(s.account.row(id)!.updatedAt).toBeGreaterThan(before.updatedAt)
+    // The older copy now: never taken for a change made elsewhere.
+    await session.applyAccountRow(before)
+    await tick(2_000)
+    expect(documentWords(session.editorDoc)).toBe(
+      'Before the train. In the tunnel.'
+    )
+    expect(session.notice).toBeNull()
+    expect(accountTexts(s.account)).toEqual([
+      'River|Before the train. In the tunnel.',
+    ])
+  })
+
   it('a save queued offline past its timeout cannot overwrite what another device saved since', async () => {
     const s = await setup()
     const { id, session: d1 } = await accountDraft(s, 'start')

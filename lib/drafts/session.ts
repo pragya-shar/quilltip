@@ -448,6 +448,13 @@ export class DraftSession {
     for (const fp of record.sentFingerprints ?? []) this.sent.add(fp)
   }
 
+  /** Whether the account's copy is older than the one this editor's base
+   * comes from (a late answer, not a change). */
+  private olderThanBase(row: AccountRow): boolean {
+    const base = this.record.baseUpdatedAt
+    return base !== null && row.updatedAt < base
+  }
+
   /**
    * Whether the account's copy holds nothing made elsewhere: the text on
    * the way, one this device sent since the last confirmed one, or the
@@ -1082,6 +1089,11 @@ export class DraftSession {
       await this.publishedElsewhere()
       return false
     }
+    // An answer older than the base this editor holds: read again later.
+    if (this.olderThanBase(row)) {
+      this.scheduleRetry()
+      return false
+    }
     const fp = fingerprint(row.title, row.content)
     if (!this.ownRow(row, fp)) {
       // Changed somewhere else. When the only text this device ever sent
@@ -1284,6 +1296,11 @@ export class DraftSession {
       await this.publishedElsewhere()
       return
     }
+    // A copy older than one this editor has already heard or been answered
+    // with arrived late: the account's time for a draft only moves forward,
+    // so it is never a change made somewhere else, and never shown over the
+    // writer's words.
+    if (this.olderThanBase(row)) return
     const fp = fingerprint(row.title, row.content)
     const pending = this.pending
     if (pending && fp === pending.fingerprint && !pending.create) {
