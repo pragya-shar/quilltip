@@ -13,8 +13,6 @@ import {
   type OpenedAccount,
   type PasskeySupport,
   type Prepared,
-  type PreparedDeposit,
-  type SignedDeposit,
 } from './services'
 import { giftMark } from './giftMark'
 import { words, type Refusal } from './words'
@@ -37,8 +35,6 @@ export type View =
   | { name: 'no-gift' }
   /** The system's passkey sheet is up. */
   | { name: 'prompting' }
-  /** The two-step path's second screen. */
-  | { name: 'have'; ready: boolean; slow: boolean; approving: boolean }
   | { name: 'account-failed' }
   /** Another tab of this browser is making the account: nothing here. */
   | { name: 'other-tab' }
@@ -53,7 +49,6 @@ export type FlowUi = {
   /** Opens the first-tip sheet again over the page (after a refusal). */
   open(intent: TipIntent): void
   close(): void
-  toast(input: { title: string; body?: string }): void
 }
 
 export type TabLock = {
@@ -70,9 +65,6 @@ type Deps = {
   /** Marks for timing the first minute (performance.mark in a browser). */
   mark?: (name: string) => void
 }
-
-/** Past this, the two-step button says the wait is long. */
-export const SLOWER_AFTER_MS = 10_000
 
 /** The longest a first tip may wait for its account and gift after the
  * passkey. Past it the tip is not sent, and the sheet says where the
@@ -111,13 +103,12 @@ export function createFlow(deps: Deps) {
   let preparing: Promise<void> | null = null
   let passkey: CreatedPasskey | null = null
   let account: OpenedAccount | null = null
-  let deposit: PreparedDeposit | null = null
   let runId = 0
   let stopTimer: (() => void) | null = null
   let stopLimit: (() => void) | null = null
   /** Whether the bar shows the opening wait now. */
   let barWaiting = false
-  /** An account is being opened (any mode), not yet answered. */
+  /** An account is being opened, not yet answered. */
   let accountOpening = false
   const listeners = new Set<Listener>()
 
@@ -216,8 +207,7 @@ export function createFlow(deps: Deps) {
   const inFlight = () =>
     view.name === 'prompting' ||
     view.name === 'away' ||
-    view.name === 'still-opening' ||
-    (view.name === 'have' && view.approving)
+    view.name === 'still-opening'
 
   const openTheAccount = async () => {
     if (account) return account
@@ -243,7 +233,7 @@ export function createFlow(deps: Deps) {
       ? 'device'
       : 'network'
 
-  /** After the passkey (one prompt): the account, then the gift. */
+  /** After the passkey: the account, then the gift. */
   const runGrant = async (id: number) => {
     try {
       await openTheAccount()
@@ -269,7 +259,6 @@ export function createFlow(deps: Deps) {
       if (gift.ok === true) {
         // This browser now holds the practice money's key.
         giftMark.set()
-        firstTipWriter.setResumable(false)
         barReady()
         return
       }
@@ -288,40 +277,6 @@ export function createFlow(deps: Deps) {
         set({ name: 'account-failed' })
       }
       ui.open(intent!)
-    }
-  }
-
-  /** After the passkey (two prompts): the account, the gift on its way,
-   * and the second approval prepared while the reader reads. */
-  const runTwoStep = async (id: number) => {
-    stopTimer?.()
-    stopTimer = after(SLOWER_AFTER_MS, () => {
-      if (view.name === 'have' && !view.ready) set({ ...view, slow: true })
-    })
-    try {
-      await openTheAccount()
-      if (id !== runId) return
-      const key = await keyOrRefuse()
-      if (id !== runId) return
-      deposit ??= await services.prepareDeposit({
-        devicePublicKey: key.publicKey,
-      })
-      if (id !== runId) return
-      stopTimer?.()
-      mark('qt:first-tip:deposit-ready')
-      if (view.name === 'have')
-        set({ name: 'have', ready: true, slow: false, approving: false })
-    } catch (error) {
-      if (id !== runId) return
-      stopTimer?.()
-      lock.release()
-      // The account opened: what failed is the gift or the key, and the
-      // words say that, never that the account did not open.
-      set(
-        account
-          ? { name: 'refused', reason: refusalOf(error) }
-          : { name: 'account-failed' }
-      )
     }
   }
 
@@ -363,19 +318,17 @@ export function createFlow(deps: Deps) {
 
     /** The sheet opened with this intent. */
     open(next: TipIntent) {
-      // A first tip that finished (handed to the bar, nothing left to
-      // resume): a later signed-out press starts afresh, with a new
-      // account, never on the old one's state.
+      // A first tip that finished (handed to the bar): a later signed-out
+      // press starts afresh, with a new account, never on the old one's
+      // state.
       if (
         passkey &&
         view.name === 'away' &&
         !accountOpening &&
-        firstTip.get().phase === 'idle' &&
-        !firstTip.resumable()
+        firstTip.get().phase === 'idle'
       ) {
         passkey = null
         account = null
-        deposit = null
         run = null
         runId += 1
         view = { name: 'preparing' }
@@ -388,11 +341,8 @@ export function createFlow(deps: Deps) {
           // A press elsewhere while this page's first tip opens.
           if (accountOpening || firstTipUnderWay())
             set({ name: 'still-opening' })
-          return
         }
-        // An account was started: show where it stopped.
-        if (deposit && view.name !== 'have')
-          set({ name: 'have', ready: true, slow: false, approving: false })
+        // An account was started: the sheet shows where it stopped.
         return
       }
       const support = services.support()
@@ -447,6 +397,8 @@ export function createFlow(deps: Deps) {
           Math.min(prepared.gift.cents, prepared.perTip.cents)
       )
         return
+      // No practice money now: the sheet offers the other ways in.
+      if (prepared.mode !== 'grant') return
       if (!lock.take()) {
         set({ name: 'other-tab' })
         return
@@ -464,17 +416,12 @@ export function createFlow(deps: Deps) {
           prepared = null
           mark('qt:first-tip:passkey')
           runId += 1
-          if (mode === 'grant') {
-            set({ name: 'away' })
-            barOpening()
-            barSlowAfter(SLOW_AFTER_MS)
-            limitAfter()
-            ui.close()
-            void runGrant(runId)
-          } else if (mode === 'two-step') {
-            set({ name: 'have', ready: false, slow: false, approving: false })
-            void runTwoStep(runId)
-          }
+          set({ name: 'away' })
+          barOpening()
+          barSlowAfter(SLOW_AFTER_MS)
+          limitAfter()
+          ui.close()
+          void runGrant(runId)
         },
         (error) => {
           lock.release()
@@ -507,57 +454,6 @@ export function createFlow(deps: Deps) {
     },
 
     /**
-     * The two-step path's "Tip this line $1": the second prompt. Call it
-     * from the tap handler, directly.
-     */
-    approve() {
-      if (view.name !== 'have' || !view.ready || view.approving || !deposit)
-        return
-      const signing = services.approveDeposit(deposit)
-      set({ ...view, approving: true })
-      signing.then(
-        (signed: SignedDeposit) => {
-          mark('qt:first-tip:approved')
-          runId += 1
-          const id = runId
-          set({ name: 'away' })
-          barOpening()
-          barSlowAfter(SLOW_AFTER_MS)
-          limitAfter()
-          ui.close()
-          services.submitDeposit(signed).then(
-            () => {
-              if (id !== runId) return
-              lock.release()
-              deposit = null
-              firstTipWriter.setResumable(false)
-              barReady()
-            },
-            () => {
-              if (id !== runId) return
-              // The approval did not land: nothing moved and nothing was
-              // sent. A fresh request is prepared for the next press.
-              lock.release()
-              deposit = null
-              barRefused()
-              set({ name: 'refused', reason: 'network' })
-              ui.open(intent!)
-            }
-          )
-        },
-        (error) => {
-          if (view.name !== 'have') return
-          set({ ...view, approving: false })
-          if (failureOf(error) === 'cancelled' && run)
-            ui.toast({
-              title: words.nothingSentTitle,
-              body: words.giftWaits(run.gift.short ?? run.gift.display),
-            })
-        }
-      )
-    },
-
-    /**
      * A signed-in press whose practice money's key was refused here (spent,
      * or today's is out): the same refusal as a first tip's, with its way
      * on. Nothing of a first tip under way is touched.
@@ -577,11 +473,6 @@ export function createFlow(deps: Deps) {
         return
       }
       runId += 1
-      if (run?.mode === 'two-step' && !deposit) {
-        set({ name: 'have', ready: false, slow: false, approving: false })
-        void runTwoStep(runId)
-        return
-      }
       set({ name: 'away' })
       barOpening()
       barSlowAfter(SLOW_AFTER_MS)
@@ -592,20 +483,6 @@ export function createFlow(deps: Deps) {
 
     /** "Not now", or the sheet closed by the reader. */
     dismiss() {
-      if (view.name === 'have' && run) {
-        // The two-step path stopped before its approval (the account may
-        // still be opening): the next tip press brings this screen back.
-        firstTipWriter.setResumable(true)
-        lock.release()
-        ui.toast(
-          deposit
-            ? {
-                title: words.nothingSentTitle,
-                body: words.giftWaitsLater(run.gift.short ?? run.gift.display),
-              }
-            : { title: words.nothingSentTitle }
-        )
-      }
       if (view.name === 'still-opening') set({ name: 'away' })
       if (view.name === 'refused' || view.name === 'account-failed') {
         firstTipWriter.set({ phase: 'idle' })

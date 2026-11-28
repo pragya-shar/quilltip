@@ -11,7 +11,6 @@ import {
   createFlow,
   FLOW_LIMIT_MS,
   PENDING_RETRY_MS,
-  SLOWER_AFTER_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
 import {
@@ -72,17 +71,11 @@ function setup(
       calls.push('grantGift')
       return { ok: true }
     }),
-    prepareDeposit: vi.fn(async () => ({ request: 'req' })),
-    approveDeposit: vi.fn(() => {
-      calls.push('approveDeposit')
-      return Promise.resolve({ signed: 'sig' })
-    }),
-    submitDeposit: vi.fn(async () => {}),
     registerGiftKey: vi.fn(async () => ({ ok: true }) as const),
     giftKeyEnds: vi.fn(async () => null),
     ...over,
   }
-  const ui = { open: vi.fn(), close: vi.fn(), toast: vi.fn() }
+  const ui = { open: vi.fn(), close: vi.fn() }
   const timers: { ms: number; run: () => void }[] = []
   const store = new Map<string, string>()
   const storage = {
@@ -115,7 +108,6 @@ async function opened(s: ReturnType<typeof setup>) {
 
 beforeEach(() => {
   firstTipWriter.set({ phase: 'idle' })
-  firstTipWriter.setResumable(false)
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -378,131 +370,8 @@ describe('one prompt: the gift', () => {
     await tick()
     await tick()
     expect(firstTip.get().phase).toBe('ready')
-    const prompts = s.calls.filter(
-      (c) => c === 'createPasskey' || c === 'approveDeposit'
-    )
+    const prompts = s.calls.filter((c) => c === 'createPasskey')
     expect(prompts).toEqual(['createPasskey'])
-  })
-})
-
-describe('two prompts: the fallback', () => {
-  it('shows the second screen at once, readies it, then the second prompt sends', async () => {
-    const deposit = later<{ request: string }>()
-    const s = await opened(
-      setup({ prepareDeposit: vi.fn(() => deposit.promise) }, 'two-step')
-    )
-    s.flow.create()
-    await tick()
-    expect(s.ui.close).not.toHaveBeenCalled()
-    expect(s.flow.get()).toEqual({
-      name: 'have',
-      ready: false,
-      slow: false,
-      approving: false,
-    })
-    // Pressing before it is ready does nothing.
-    s.flow.approve()
-    expect(s.services.approveDeposit).not.toHaveBeenCalled()
-    deposit.resolve({ request: 'req' })
-    await tick()
-    await tick()
-    await tick()
-    expect(s.flow.get()).toEqual({
-      name: 'have',
-      ready: true,
-      slow: false,
-      approving: false,
-    })
-    s.flow.approve()
-    // The second prompt, synchronously inside the tap.
-    expect(s.services.approveDeposit).toHaveBeenCalledWith({ request: 'req' })
-    await tick()
-    expect(s.ui.close).toHaveBeenCalledTimes(1)
-    await tick()
-    expect(firstTip.get().phase).toBe('ready')
-    const prompts = s.calls.filter(
-      (c) => c === 'createPasskey' || c === 'approveDeposit'
-    )
-    expect(prompts).toEqual(['createPasskey', 'approveDeposit'])
-  })
-
-  it('says the wait is long past 10 s, inside the button', async () => {
-    const s = await opened(
-      setup(
-        { prepareDeposit: vi.fn(() => new Promise<never>(() => {})) },
-        'two-step'
-      )
-    )
-    s.flow.create()
-    await tick()
-    await tick()
-    s.timers.find((t) => t.ms === SLOWER_AFTER_MS)!.run()
-    expect(s.flow.get()).toMatchObject({ name: 'have', slow: true })
-  })
-
-  it('cancel at the second prompt: stays, and says nothing was sent', async () => {
-    const s = await opened(
-      setup(
-        {
-          approveDeposit: vi.fn(() =>
-            Promise.reject(new NewcomerError('cancelled'))
-          ),
-        },
-        'two-step'
-      )
-    )
-    s.flow.create()
-    for (let i = 0; i < 5; i++) await tick()
-    s.flow.approve()
-    await tick()
-    expect(s.flow.get()).toEqual({
-      name: 'have',
-      ready: true,
-      slow: false,
-      approving: false,
-    })
-    expect(s.ui.toast).toHaveBeenCalledWith({
-      title: words.nothingSentTitle,
-      body: words.giftWaits('$5'),
-    })
-    expect(firstTip.get().phase).toBe('idle')
-  })
-
-  it('Not now on the second screen: the next tip press comes back here', async () => {
-    const s = await opened(setup({}, 'two-step'))
-    s.flow.create()
-    for (let i = 0; i < 5; i++) await tick()
-    s.flow.dismiss()
-    expect(firstTip.resumable()).toBe(true)
-    expect(s.ui.toast).toHaveBeenCalledWith({
-      title: words.nothingSentTitle,
-      body: words.giftWaitsLater('$5'),
-    })
-    s.flow.open(intent)
-    expect(s.flow.get()).toMatchObject({ name: 'have', ready: true })
-  })
-
-  it('the approval did not land: nothing sent, a fresh request for the next press', async () => {
-    const s = await opened(
-      setup(
-        {
-          submitDeposit: vi.fn(() =>
-            Promise.reject(new NewcomerError('network'))
-          ),
-        },
-        'two-step'
-      )
-    )
-    s.flow.create()
-    for (let i = 0; i < 5; i++) await tick()
-    s.flow.approve()
-    for (let i = 0; i < 3; i++) await tick()
-    expect(firstTip.get().phase).toBe('refused')
-    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
-    s.flow.retry()
-    expect(s.flow.get()).toMatchObject({ name: 'have', ready: false })
-    for (let i = 0; i < 5; i++) await tick()
-    expect(s.services.prepareDeposit).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -574,22 +443,6 @@ describe('what the independent read found', () => {
     writer: 'Tomás Reyes',
   }) as TipIntent
 
-  it('a press after the two-step "Not now" sends what that press showed', async () => {
-    const s = await opened(setup({}, 'two-step'))
-    s.flow.create()
-    for (let i = 0; i < 5; i++) await tick()
-    s.flow.dismiss()
-    s.flow.open(other)
-    expect(s.flow.shown(other)).toBe(other)
-    s.flow.approve()
-    for (let i = 0; i < 3; i++) await tick()
-    expect(firstTip.get()).toMatchObject({
-      phase: 'ready',
-      amount: other.amount,
-      passage: other.passage,
-    })
-  })
-
   it('a press elsewhere while the account opens says so, with no dead button', async () => {
     const s = await opened(
       setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
@@ -604,28 +457,11 @@ describe('what the independent read found', () => {
     expect(s.flow.get()).toEqual({ name: 'away' })
   })
 
-  it('"Not now" on the two-step screen before the account opens still comes back', async () => {
-    const account = later<{ account: string }>()
-    const s = await opened(
-      setup({ openAccount: vi.fn(() => account.promise) }, 'two-step')
-    )
-    s.flow.create()
-    await tick()
-    s.flow.dismiss()
-    expect(firstTip.resumable()).toBe(true)
-    expect(s.store.has(LOCK_KEY)).toBe(false)
-  })
-
   it('a gift that fails after the account opened never says the account did not open', async () => {
     const s = await opened(
-      setup(
-        {
-          prepareDeposit: vi.fn(() =>
-            Promise.reject(new NewcomerError('network'))
-          ),
-        },
-        'two-step'
-      )
+      setup({
+        grantGift: vi.fn(() => Promise.reject(new NewcomerError('network'))),
+      })
     )
     s.flow.create()
     for (let i = 0; i < 5; i++) await tick()
@@ -653,13 +489,6 @@ describe('what the independent read found', () => {
     expect(firstTipUnderWay()).toBe(true)
     firstTip.settled('x')
     expect(firstTipUnderWay()).toBe(false)
-  })
-
-  it('a writer tip with no line never says "for this line"', () => {
-    expect(words.approveTip('$1', 'Tomás', false).join('')).toBe('$1 to Tomás')
-    expect(words.approveTip('$1', 'Tomás', true).join('')).toBe(
-      '$1 to Tomás for this line'
-    )
   })
 })
 

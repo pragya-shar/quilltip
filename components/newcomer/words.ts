@@ -18,16 +18,9 @@ export const words = {
       `${gift} of practice money`,
       `. This ${tip} comes out of it, and the rest is ready to tip from this phone.`,
     ] as const,
-  noticeTwoStep: (gift: string) =>
-    [
-      'A passkey gives you a Quilltip account and ',
-      `${gift} of practice money`,
-      ' to tip with.',
-    ] as const,
   create: (tip: string) => `Create a passkey and tip ${tip}`,
   overLimit: (limit: string) => `A first tip can be up to ${limit}.`,
   changeAmount: 'Change the amount',
-  createOnly: 'Create a passkey',
   waitingForPasskey: 'Waiting for your passkey',
   haveAccount: 'I have an account',
   wallet: 'Use a Stellar wallet instead',
@@ -63,30 +56,13 @@ export const words = {
   noGiftLead: 'Practice money is not available right now.',
   noGiftRest:
     ' You can create an account with email, and add money from a Stellar wallet.',
-  createAccountOnly: 'Create a passkey',
 
   // On the bar while the account opens (the tip is taken, not sent).
   sending: (tip: string) => `Sending ${tip}`,
   opening: 'Opening your account',
   slow: 'Still sending. You can keep reading.',
 
-  // The two-step path's second screen.
-  haveFigureLead: (gift: string) => gift,
-  haveOnItsWay: 'of practice money, on its way to you',
-  haveYours: 'of practice money, yours to tip with',
-  approves: 'Your passkey approves:',
-  approveTip: (tip: string, writerFirst: string, line: boolean) =>
-    [`${tip} to ${writerFirst}`, line ? ' for this line' : ''] as const,
-  approveGift: (gift: string) => ['Your ', gift, ' into your balance'] as const,
-  gettingReady: (gift: string) => `Getting your ${gift} ready`,
-  slower: 'Stellar testnet is slower than usual',
-  tipThisLine: (tip: string) => `Tip this line ${tip}`,
-  tipWriter: (writerFirst: string, tip: string) => `Tip ${writerFirst} ${tip}`,
   notNow: 'Not now',
-  nothingSentTitle: 'Nothing was sent',
-  giftWaits: (gift: string) => `Your ${gift} waits in your account.`,
-  giftWaitsLater: (gift: string) =>
-    `Your ${gift} waits in your account. Tip again when you like.`,
 
   // When the account or the gift did not come through.
   accountFailedTitle: 'Your account did not open',

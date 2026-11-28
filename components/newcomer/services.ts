@@ -2,27 +2,24 @@
  * What the first-tip sheet needs from the pieces under it. Each part has
  * one owner; the sheet calls these and never reaches past them:
  * - the passkey and the account: the passkey account and sign-in package;
- * - the gift (practice money with this browser's key) and the two-step
- *   deposit: the gift and sponsor package (PR 678's `BalanceSigner` seam);
+ * - the gift (practice money with this browser's key): the gift and
+ *   sponsor package;
  * - this browser's device key: the money layer's key store.
  *
  * `prepare()` runs when the sheet opens, so the tap that creates the
  * passkey awaits nothing of ours before the system prompt (Safari keeps the
- * tap's permission only for the call it makes at once). The server's
- * `giftMode` decides one prompt or two: switching is an answer, not a
- * rewrite.
+ * tap's permission only for the call it makes at once). No passkey signs
+ * a balance call here: the gift needs only the passkey's creation.
  */
 
 /** Never decided from the platform-authenticator check: Safari says no
  * and makes passkeys anyway. */
 export type PasskeySupport = 'yes' | 'in-app' | 'no'
 
-/** 'grant': the gift registers this browser's key; one prompt.
- * 'two-step': the reader's passkey approves the gift into the balance;
- * two prompts (no server path builds it yet: kept so the switch is
- * configuration). 'none': no first tip with a passkey now; no reason is
- * given, and the sheet asks for no passkey. */
-export type GiftMode = 'grant' | 'two-step' | 'none'
+/** 'grant': the gift registers this browser's key; one prompt. 'none':
+ * no first tip with a passkey now; no reason is given, and the sheet asks
+ * for no passkey. */
+export type GiftMode = 'grant' | 'none'
 
 export type Money = { cents: number; display: string; short?: string }
 
@@ -68,12 +65,6 @@ export type GiftResult =
  * unspent practice money, so no key was registered. */
 export type GiftKeyResult = GiftResult | { ok: 'none' }
 
-/** The two-step path's second approval, prepared before its tap. */
-export type PreparedDeposit = { readonly request: unknown }
-
-/** The approval, signed by the passkey, not yet submitted. */
-export type SignedDeposit = { readonly signed: unknown }
-
 /** Thrown by the services, with what happened. */
 export type NewcomerFailure =
   | 'cancelled' // the reader closed the system sheet: their choice
@@ -109,16 +100,8 @@ export interface NewcomerServices extends PracticeKeyServices {
   openAccount(passkey: CreatedPasskey): Promise<OpenedAccount>
   /** This browser's key, from the store the money layer signs with. */
   deviceKey(): Promise<DeviceKey>
-  /** 'grant': the practice money, with this key registered for it. */
+  /** The practice money, with this key registered for it. */
   grantGift(input: { devicePublicKey: string }): Promise<GiftResult>
-  /** 'two-step': the practice money sent and the deposit prepared. */
-  prepareDeposit(input: { devicePublicKey: string }): Promise<PreparedDeposit>
-  /** 'two-step': the second prompt, called inside its tap, at once.
-   * Rejects with 'cancelled' when the reader closes the system sheet. */
-  approveDeposit(prepared: PreparedDeposit): Promise<SignedDeposit>
-  /** Submits it (the sponsor pays). Resolves when the balance can tip
-   * from this browser. */
-  submitDeposit(signed: SignedDeposit): Promise<void>
 }
 
 /**

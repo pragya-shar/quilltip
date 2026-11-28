@@ -29,9 +29,6 @@ import { knownSheet, sheetStack } from './sheetStack'
  *      Then `handed` until the bar calls `firstTip.settled(id)` on Sent or
  *      a refusal: the account's figures stay hidden until then.
  *    - `refused`: nothing was sent; the sheet says why.
- * 3. `resumable`: an account was made but the reader stopped before the
- *    tip (the two-step path's "Not now"). The bar's next tip press calls
- *    `openFirstTip` first, which opens the sheet where they stopped.
  *
  * The flow itself (components/newcomer/flow.ts) loads with the sheet and
  * writes here; nothing else does.
@@ -78,7 +75,6 @@ type Listener = () => void
 
 const IDLE: FirstTipState = { phase: 'idle' }
 let state: FirstTipState = IDLE
-let resumable = false
 let handedTimer: ReturnType<typeof setTimeout> | null = null
 const listeners = new Set<Listener>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -102,7 +98,6 @@ export const firstTip = {
   handed(id: string) {
     if (state.phase !== 'ready' || state.id !== id) return
     state = { phase: 'handed', id, articleId: state.articleId }
-    resumable = false
     emit()
     if (handedTimer) clearTimeout(handedTimer)
     handedTimer = setTimeout(() => firstTip.settled(id), HANDED_LIMIT_MS)
@@ -122,8 +117,6 @@ export const firstTip = {
     state = IDLE
     emit()
   },
-  /** Whether the next tip press should go to the sheet first. */
-  resumable: () => resumable,
   /** For pages and fixtures: switch the path on or off. */
   setEnabled(on: boolean) {
     enabled = on
@@ -142,9 +135,6 @@ export const firstTipWriter = {
   set(next: FirstTipState) {
     state = next
     emit()
-  },
-  setResumable(on: boolean) {
-    resumable = on
   },
 }
 

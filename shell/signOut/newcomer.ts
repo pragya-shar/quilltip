@@ -7,10 +7,9 @@ export const cleanups: readonly SignOutCleanup[] = [
     // figures' hold ends, and nothing of it reaches the next person.
     name: 'first tip',
     run: () =>
-      import('@/shell/firstTip').then((m) => {
+      import('@/shell/firstTip').then((m) =>
         m.firstTipWriter.set({ phase: 'idle' })
-        m.firstTipWriter.setResumable(false)
-      }),
+      ),
   },
   {
     // Whether this browser held the practice money's key speaks only for

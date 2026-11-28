@@ -22,9 +22,6 @@ export function liveServices(): NewcomerServices {
     openAccount: notJoined('The passkey account'),
     deviceKey: notJoined('The device key'),
     grantGift: notJoined('The gift'),
-    prepareDeposit: notJoined('The gift'),
-    approveDeposit: notJoined('The gift'),
-    submitDeposit: notJoined('The gift'),
     registerGiftKey: notJoined('The gift'),
     giftKeyEnds: notJoined('The gift'),
   }

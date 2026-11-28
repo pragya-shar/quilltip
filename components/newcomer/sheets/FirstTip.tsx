@@ -13,7 +13,6 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
 import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
-import { firstName } from '@/system/money/tip'
 import type { TipIntent, View } from '../flow'
 import { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
@@ -340,73 +339,6 @@ export default function FirstTipBody({
       )
     }
 
-    case 'have': {
-      const busy = !view.ready
-      return (
-        <div className="qt-newcomer" data-view="have">
-          {line}
-          <p className="qt-newcomer__have">
-            <span className="qt-newcomer__figure">{gift}</span>
-            <span>{busy ? words.haveOnItsWay : words.haveYours}</span>
-          </p>
-          <p className="qt-newcomer__head">{words.approves}</p>
-          <ul className="qt-newcomer__does">
-            <li>
-              <b>
-                {
-                  words.approveTip(
-                    tip,
-                    firstName(intent.writer),
-                    Boolean(intent.passage)
-                  )[0]
-                }
-              </b>
-              {
-                words.approveTip(
-                  tip,
-                  firstName(intent.writer),
-                  Boolean(intent.passage)
-                )[1]
-              }
-            </li>
-            <li>
-              {words.approveGift(gift ?? '')[0]}
-              <b>{words.approveGift(gift ?? '')[1]}</b>
-              {words.approveGift(gift ?? '')[2]}
-            </li>
-          </ul>
-          <div className="qt-newcomer__actions">
-            <button
-              type="button"
-              className="qt-newcomer__primary"
-              data-waiting={busy || undefined}
-              data-approving={view.approving || undefined}
-              aria-disabled={busy || view.approving || undefined}
-              aria-busy={busy || view.approving || undefined}
-              onClick={() => flow.approve()}
-            >
-              {busy ? (
-                <span className="qt-newcomer__fill" aria-hidden="true" />
-              ) : null}
-              <span className="qt-newcomer__primary-words">
-                <span>
-                  {busy
-                    ? words.gettingReady(gift ?? '')
-                    : intent.passage
-                      ? words.tipThisLine(tip)
-                      : words.tipWriter(firstName(intent.writer), tip)}
-                </span>
-                {busy && view.slow ? <small>{words.slower}</small> : null}
-              </span>
-            </button>
-            <button type="button" className="qt-newcomer__link" onClick={close}>
-              {words.notNow}
-            </button>
-          </div>
-        </div>
-      )
-    }
-
     case 'no-gift':
       // No first tip with a passkey now: no passkey is asked for; the
       // other ways in remain.
@@ -439,7 +371,6 @@ export default function FirstTipBody({
     case 'prompting':
     case 'away':
     default: {
-      const twoStep = offer?.mode === 'two-step'
       const note = view.name === 'start' ? view.note : null
       const offlineFirst = note === 'offline' && !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
@@ -454,19 +385,9 @@ export default function FirstTipBody({
           {to}
           {line}
           <p className="qt-newcomer__notice">
-            {twoStep ? (
-              <>
-                {words.noticeTwoStep(gift ?? '')[0]}
-                <strong>{words.noticeTwoStep(gift ?? '')[1]}</strong>
-                {words.noticeTwoStep(gift ?? '')[2]}
-              </>
-            ) : (
-              <>
-                {words.notice(gift ?? '', tip)[0]}
-                <strong>{words.notice(gift ?? '', tip)[1]}</strong>
-                {words.notice(gift ?? '', tip)[2]}
-              </>
-            )}
+            {words.notice(gift ?? '', tip)[0]}
+            <strong>{words.notice(gift ?? '', tip)[1]}</strong>
+            {words.notice(gift ?? '', tip)[2]}
           </p>
           <div className="qt-newcomer__actions">
             {over ? (
@@ -514,9 +435,7 @@ export default function FirstTipBody({
                 ? words.tryAgain
                 : view.name === 'prompting'
                   ? words.waitingForPasskey
-                  : twoStep
-                    ? words.createOnly
-                    : words.create(tip)}
+                  : words.create(tip)}
             </Button>
 
             {over ? (

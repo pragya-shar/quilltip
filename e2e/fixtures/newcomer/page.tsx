@@ -281,7 +281,7 @@ function Article() {
         return
       }
     }
-    if (!signedIn || firstTip.resumable()) {
+    if (!signedIn) {
       const intent = tipIntent({
         path: location.pathname,
         articleId: ARTICLE,
@@ -294,10 +294,8 @@ function Article() {
         writer: WRITER,
       })
       if (openFirstTip(intent)) return
-      if (!signedIn) {
-        openSignIn(intent)
-        return
-      }
+      openSignIn(intent)
+      return
     }
     if (s.balanceCents < value.cents) {
       setPhase({

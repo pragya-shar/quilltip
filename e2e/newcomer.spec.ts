@@ -573,60 +573,6 @@ test.describe('above what a first tip can be', () => {
   })
 })
 
-test.describe('the two-prompt fallback', () => {
-  test('two prompts: the passkey, then this tip and the $5', async ({
-    page,
-    context,
-    browserName,
-  }) => {
-    await authenticator(page, context, browserName)
-    await open(page, '?mode=two-step&openMs=300&depositMs=1500&submitMs=800')
-    await pressTip(page)
-    await expect(sheet(page)).toContainText(
-      'A passkey gives you a Quilltip account and $5 of practice money to tip with.'
-    )
-    await createPasskey(page, /^Create a passkey$/)
-    await expect(sheet(page)).toContainText('$5')
-    await expect(
-      sheet(page).getByRole('button', { name: /Getting your \$5 ready/ })
-    ).toBeVisible()
-    await expect(sheet(page)).toContainText('Your passkey approves:')
-    await expect(sheet(page)).toContainText('$1 to Tomás for this line')
-    await expect(sheet(page)).toContainText('Your $5 into your balance')
-    const approve = sheet(page).getByRole('button', {
-      name: 'Tip this line $1',
-    })
-    await expect(approve).toBeVisible({ timeout: 10_000 })
-    await approve.tap()
-    await expect(sheet(page)).toBeHidden()
-    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
-    expect(await prompts(page)).toEqual(['create', 'get'])
-  })
-
-  test('cancelled at the second prompt: stays, and nothing was sent', async ({
-    page,
-    context,
-    browserName,
-  }) => {
-    const auth = await authenticator(page, context, browserName)
-    await open(page, '?mode=two-step&openMs=300&depositMs=300')
-    await pressTip(page)
-    await createPasskey(page, /^Create a passkey$/)
-    const approve = sheet(page).getByRole('button', {
-      name: 'Tip this line $1',
-    })
-    await expect(approve).toBeVisible({ timeout: 10_000 })
-    await auth.cancelNext()
-    await approve.tap()
-    await expect(
-      page.getByText('Nothing was sent', { exact: true })
-    ).toBeVisible()
-    await expect(page.getByText('Your $5 waits in your account.')).toBeVisible()
-    await expect(approve).toBeVisible()
-    await expect(caption(page)).toContainText('132 tips')
-  })
-})
-
 test.describe('the other ways in', () => {
   test('"I have an account" opens sign-in, with the tip kept', async ({
     page,

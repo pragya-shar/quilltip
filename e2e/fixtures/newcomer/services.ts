@@ -11,21 +11,20 @@ import { session } from './session'
 // The services under the first-tip sheet, answering as the passkey
 // account, the gift and the money layer will (shared notes:
 // newcomer-sheet-interfaces.md), with times and refusals set by the
-// address. The passkey and the second approval are the browser's own
-// WebAuthn calls, so a virtual authenticator (or a test's stand-in for
-// the system sheet) answers them and a test can count the prompts.
+// address. The passkey is the browser's own WebAuthn call, so a virtual
+// authenticator (or a test's stand-in for the system sheet) answers it and
+// a test can count the prompts.
 //
-//   ?mode=       grant (default), two-step, none
+//   ?mode=       grant (default), none
 //   ?support=    yes, in-app, no (default: what the browser says)
 //   ?prepare=    offline: the sheet opens with no answer (then answers)
 //   ?account=    fail, fail-once
 //   ?gift=       run-out, had-today, paused, network, network-once,
 //                pending-once (sent, confirmed on the second ask)
-//   ?deposit=    fail-once (the two-step submit)
 //   ?key=        fail-once, pending-once, run-out, had-today, phones-today,
 //                paused (the
 //                practice money's key, no prompt); ?keyMs= its wait
-//   ?openMs= ?giftMs= ?depositMs=   waits, in ms
+//   ?openMs= ?giftMs=   waits, in ms
 
 const params = new URLSearchParams(location.search)
 const ms = (name: string, fallback: number) => {
@@ -37,7 +36,6 @@ const wait = (time: number) => new Promise((r) => setTimeout(r, time))
 let accountFailures = params.get('account') === 'fail-once' ? 1 : 0
 let pendingOnce = 1
 let giftFailures = params.get('gift') === 'network-once' ? 1 : 0
-let depositFailures = params.get('deposit') === 'fail-once' ? 1 : 0
 let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
 let keyFailures = params.get('key') === 'fail-once' ? 1 : 0
 let keyPending = params.get('key') === 'pending-once' ? 1 : 0
@@ -59,8 +57,6 @@ function fromWebAuthn(error: unknown): NewcomerError {
     return new NewcomerError('unsupported', error)
   return new NewcomerError('failed', error)
 }
-
-let credentialId: ArrayBuffer | null = null
 
 export const fixtureServices: NewcomerServices = {
   support: () =>
@@ -108,7 +104,6 @@ export const fixtureServices: NewcomerServices = {
       .then(
         (credential) => {
           if (!credential) throw new NewcomerError('failed')
-          credentialId = (credential as PublicKeyCredential).rawId
           return { passkey: credential.id }
         },
         (error) => {
@@ -153,32 +148,6 @@ export const fixtureServices: NewcomerServices = {
     return { ok: true }
   },
 
-  async prepareDeposit() {
-    await wait(ms('depositMs', 2500))
-    return { request: 'fixture-open-session' }
-  },
-
-  approveDeposit() {
-    return navigator.credentials
-      .get({
-        publicKey: {
-          challenge: random(32) as BufferSource,
-          rpId: location.hostname,
-          allowCredentials: credentialId
-            ? [{ type: 'public-key', id: credentialId }]
-            : [],
-          userVerification: 'required',
-          timeout: 60_000,
-        },
-      })
-      .then(
-        () => ({ signed: 'fixture-signed' }),
-        (error) => {
-          throw fromWebAuthn(error)
-        }
-      )
-  },
-
   // Practice money on a new phone: the grantor's key, with no prompt.
   async registerGiftKey() {
     // Counted, for the tests: each ask is one call to the server.
@@ -205,14 +174,5 @@ export const fixtureServices: NewcomerServices = {
     await wait(ms('keyEndsMs', 50))
     const now = session.get()
     return now.giftKey === 'ready' ? Date.now() + now.keyLeftMs : null
-  },
-
-  async submitDeposit() {
-    await wait(ms('submitMs', 2000))
-    if (depositFailures > 0) {
-      depositFailures -= 1
-      throw new NewcomerError('network')
-    }
-    session.fund(500)
   },
 }

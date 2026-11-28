@@ -1,6 +1,5 @@
 import { FIRST_TIP_SHEET } from '@/shell/firstTip'
 import { sheetStack } from '@/shell/sheetStack'
-import { showToast } from '@/system/toast'
 import { createFlow, type Flow } from './flow'
 import type { NewcomerServices } from './services'
 import { tabLock } from './tabLock'
@@ -28,9 +27,6 @@ export function pageFlow(services: NewcomerServices): Flow {
         sheetStack.open(FIRST_TIP_SHEET, { intent })
       },
       close: () => sheetStack.close(FIRST_TIP_SHEET),
-      toast: ({ title, body }) => {
-        showToast(body ? { title, description: body } : { title })
-      },
     },
     mark: (name) => {
       try {
