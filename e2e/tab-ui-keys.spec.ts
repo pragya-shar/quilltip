@@ -209,8 +209,9 @@ const backendKeys = (page: Page) => backend(page) as unknown as Promise<Keys>
 /**
  * The key step's state for a failed wait (#700): the payment panel's phase
  * and screen reader tree, the key store's log and the key calls after setup
- * (`traceKeyCalls`), each with when it started and settled. Public keys and
- * counts only: every 64-hex value in it must be a public key the store gave.
+ * (`traceKeyCalls`), each with when it started and settled. Public keys,
+ * ids and counts only: every 64-hex value in it must be a public key the
+ * store gave or a transaction hash in an explorer link.
  */
 async function keyStepReport(page: Page): Promise<string> {
   const progress = page.locator('.tab-ui .pay-progress').first()
@@ -234,10 +235,17 @@ async function keyStepReport(page: Page): Promise<string> {
   const publicKeys = new Set(
     [...log.given, ...log.removed, log.late, log.retry].filter(Boolean)
   )
-  const other = (report.match(/\b[0-9a-f]{64}\b/g) ?? []).filter(
-    (hex) => !publicKeys.has(hex)
+  // Transaction hashes are ids too: the explorer link carries them in its URL.
+  const transactions = new Set(
+    [...report.matchAll(/\/tx\/([0-9a-f]{64})\b/g)].map((m) => m[1])
   )
-  expect(other, 'the key-step report holds only public keys').toEqual([])
+  const other = (report.match(/\b[0-9a-f]{64}\b/g) ?? []).filter(
+    (hex) => !publicKeys.has(hex) && !transactions.has(hex)
+  )
+  expect(
+    other,
+    `the key-step report holds only public keys and transaction ids:\n${report}`
+  ).toEqual([])
   return report
 }
 
