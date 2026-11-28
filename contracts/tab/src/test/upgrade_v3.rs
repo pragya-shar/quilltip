@@ -178,6 +178,20 @@ fn a_gift_left_stale_by_a_rollback_never_exceeds_the_balance_after_upgrading_aga
     assert_eq!(f.withdraw(&r3), gift);
 
     upgrade_to(&f, &new_hash);
+    // The gift view never reads above the balance (r1: stored 5, balance 2).
+    assert_eq!(f.client().gift(&r1), 2 * XLM);
+    // r3 holds no balance: a new key for its stored gift has nothing to key.
+    let pk = public_key(&f.e, &signing_key("stale-3-new"));
+    let key = crate::GiftKey::New(pk, f.now() + DAY);
+    f.auth(
+        &funder,
+        "grant_gift",
+        (funder.clone(), r3.clone(), 0i128, key.clone()).into_val(&f.e),
+    );
+    assert_tab_err!(
+        f.client().try_grant_gift(&funder, &r3, &0, &key),
+        TabError::GrantNothingToKey
+    );
     // r1: the 2 left were gift; the withdrawal pays nothing and keeps them.
     assert_eq!(f.withdraw(&r1), 0);
     assert_eq!(f.client().account(&r1).unwrap().balance, 2 * XLM);
@@ -188,11 +202,30 @@ fn a_gift_left_stale_by_a_rollback_never_exceeds_the_balance_after_upgrading_aga
     f.withdraw_start(&r3);
     f.advance(crate::WITHDRAW_DELAY);
     assert_eq!(f.withdraw(&r3), 10 * XLM);
+    // r4: granted 5, deposited 10, the older code paid out all 15, so the
+    // stored gift is 5 on a balance of 0. Its live granted key then settles
+    // nothing, and no writer is credited money that is not there.
+    let r4 = Address::generate(&f.e);
+    f.mint(&r4, MAX_BALANCE);
+    let k4 = signing_key("stale-4");
+    let id4 = grant(&r4, &k4);
+    f.deposit(&r4, 10 * XLM);
+    upgrade_to(&f, &old_hash);
+    f.withdraw_start(&r4);
+    f.advance(crate::WITHDRAW_DELAY);
+    assert_eq!(f.withdraw(&r4), 15 * XLM);
+    upgrade_to(&f, &new_hash);
+    let writer4 = Address::generate(&f.e);
+    let s = f.settle(&vec1(&f.e, f.voucher(&r4, &writer4, id4, &k4, gift)));
+    assert_eq!((s.settled, s.gross), (0, 0));
+    assert_eq!(f.client().claimable(&writer4), 0);
+    assert_eq!(f.client().account(&r4).unwrap().balance, 0);
+    assert_eq!(f.client().gift(&r4), 0);
     assert_eq!(
         f.balance(&f.tab),
         f.ledger_sum(
-            &[r1.clone(), r3.clone()],
-            &[writer.clone(), f.treasury.clone()]
+            &[r1.clone(), r3.clone(), r4.clone()],
+            &[writer.clone(), writer4.clone(), f.treasury.clone()]
         )
     );
 }

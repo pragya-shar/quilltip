@@ -369,7 +369,163 @@ fn g4_pause_blocks_grants() {
     .is_err());
     assert!(try_gift(&f, &funder, &reader, GIFT).is_err());
     f.unpause();
-    grant(&f, &funder, &reader, GIFT, &signing_key("p"), TIP);
+    let key = grant(&f, &funder, &reader, GIFT, &signing_key("p"), TIP);
+    // On a reader granted before: pause refuses both kinds of gift, and
+    // nothing else does.
+    f.pause();
+    assert!(try_gift_key(&f, &funder, &reader, TIP, GiftKey::Raise(key)).is_err());
+    assert!(try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        0,
+        new_key(&f, &signing_key("p2"), DAY)
+    )
+    .is_err());
+    assert_eq!(f.client().gift(&reader), GIFT);
+    f.unpause();
+    try_gift_key(&f, &funder, &reader, TIP, GiftKey::Raise(key))
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.client().gift(&reader), GIFT + TIP);
+}
+
+#[test]
+fn g1_a_second_granted_key_never_spends_own_money_after_the_gift_is_spent() {
+    // Two granted keys whose caps add up past the gift: once one has spent
+    // the gift, the other spends nothing, though own money is there. The
+    // second key here is another grantor's, so this is also what a stolen
+    // grantor key can do.
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let other = grantor(&f);
+    let reader = Address::generate(&f.e);
+    f.mint(&reader, MAX_BALANCE);
+    let writer = Address::generate(&f.e);
+    let k0 = signing_key("two-g0");
+    let k1 = signing_key("two-g1");
+    let g0 = grant(&f, &funder, &reader, GIFT, &k0, GIFT);
+    let g1 = try_gift_key(&f, &other, &reader, 0, new_key(&f, &k1, DAY))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        f.client().session_key(&reader, &g1).unwrap().spend_limit,
+        GIFT
+    );
+    f.deposit(&reader, 10 * XLM);
+    assert_eq!(tip(&f, &reader, &writer, g0, &k0, GIFT).gross, GIFT);
+    let s = tip(&f, &reader, &writer, g1, &k1, GIFT);
+    assert_eq!((s.settled, s.gross), (0, 0));
+    assert_eq!(f.client().account(&reader).unwrap().balance, 10 * XLM);
+    assert_eq!(f.client().gift(&reader), 0);
+}
+
+#[test]
+fn g7_a_raise_is_taken_at_the_last_valid_ledger_and_not_after() {
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    let key = grant(&f, &funder, &reader, GIFT, &signing_key("edge"), GIFT);
+    let until = f.client().session_key(&reader, &key).unwrap().valid_until;
+    f.e.ledger().set_sequence_number(until);
+    try_gift_key(&f, &funder, &reader, TIP, GiftKey::Raise(key))
+        .unwrap()
+        .unwrap();
+    f.advance(1);
+    assert_tab_err!(
+        try_gift_key(&f, &funder, &reader, TIP, GiftKey::Raise(key)),
+        TabError::GrantKeyNotLive
+    );
+}
+
+/// The data fields of the last event named `name` in the last invocation.
+fn event_fields(
+    f: &Fixture,
+    name: &str,
+) -> std::collections::BTreeMap<std::string::String, soroban_sdk::xdr::ScVal> {
+    use soroban_sdk::xdr::{ContractEventBody, ScVal};
+    let event = f
+        .tab_events()
+        .into_iter()
+        .rev()
+        .find(|e| {
+            let ContractEventBody::V0(body) = &e.body;
+            matches!(body.topics.first(), Some(ScVal::Symbol(s)) if s.0.as_slice() == name.as_bytes())
+        })
+        .unwrap_or_else(|| panic!("no {name} event"));
+    let ContractEventBody::V0(body) = event.body;
+    let ScVal::Map(Some(map)) = body.data else {
+        panic!("{name}: data is not a map")
+    };
+    map.0
+        .iter()
+        .map(|entry| {
+            let ScVal::Symbol(key) = &entry.key else {
+                panic!("{name}: key is not a symbol")
+            };
+            (
+                std::string::String::from_utf8(key.0.to_vec()).unwrap(),
+                entry.val.clone(),
+            )
+        })
+        .collect()
+}
+
+fn i128_of(v: &soroban_sdk::xdr::ScVal) -> i128 {
+    match v {
+        soroban_sdk::xdr::ScVal::I128(p) => ((p.hi as i128) << 64) | p.lo as i128,
+        other => panic!("not an i128: {other:?}"),
+    }
+}
+
+fn u32_of(v: &soroban_sdk::xdr::ScVal) -> u32 {
+    match v {
+        soroban_sdk::xdr::ScVal::U32(n) => *n,
+        other => panic!("not a u32: {other:?}"),
+    }
+}
+
+#[test]
+fn g7_grant_events_carry_the_gift_after_and_the_key() {
+    // The index sets the gift from `gift_after` as an absolute value.
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    let writer = Address::generate(&f.e);
+    let gk = signing_key("events");
+    let key = grant(&f, &funder, &reader, GIFT, &gk, GIFT);
+    let e = event_fields(&f, "session_granted");
+    assert_eq!(u32_of(&e["key_id"]), key);
+    assert_eq!(i128_of(&e["amount"]), GIFT);
+    assert_eq!(i128_of(&e["spend_limit"]), GIFT);
+    assert_eq!(i128_of(&e["gift_after"]), GIFT);
+    // A tip spends 1 of the gift: gift 4.
+    assert_eq!(tip(&f, &reader, &writer, key, &gk, TIP).gross, TIP);
+    // Raise by 5: gift_after 9, the key's new cap 10.
+    try_gift_key(&f, &funder, &reader, GIFT, GiftKey::Raise(key))
+        .unwrap()
+        .unwrap();
+    let raised = event_fields(&f, "grant_key_raised");
+    assert_eq!(u32_of(&raised["key_id"]), key);
+    assert_eq!(i128_of(&raised["spend_limit"]), 2 * GIFT);
+    let gift = event_fields(&f, "gift_granted");
+    assert_eq!(i128_of(&gift["amount"]), GIFT);
+    assert_eq!(i128_of(&gift["gift_after"]), 2 * GIFT - TIP);
+    // New with no money: gift_after is the gift as it is, the cap the same.
+    let id = try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        0,
+        new_key(&f, &signing_key("ev2"), DAY),
+    )
+    .unwrap()
+    .unwrap();
+    let keyed = event_fields(&f, "session_granted");
+    assert_eq!(u32_of(&keyed["key_id"]), id);
+    assert_eq!(i128_of(&keyed["amount"]), 0);
+    assert_eq!(i128_of(&keyed["spend_limit"]), 2 * GIFT - TIP);
+    assert_eq!(i128_of(&keyed["gift_after"]), 2 * GIFT - TIP);
 }
 
 #[test]
