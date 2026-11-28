@@ -65,6 +65,10 @@ import {
   stellarCliNetworkArgs,
 } from '../lib/stellar-cli'
 
+// Git repositories in the window tests: 5.8 s at load 19 timed out at the
+// 5 s default (2026-11-28).
+vi.setConfig({ testTimeout: 30_000 })
+
 const LIVE = 'upbeat-mockingbird-579'
 const ALLOWED = 'efficient-tern-39'
 const OTHER = 'quiet-test-123'

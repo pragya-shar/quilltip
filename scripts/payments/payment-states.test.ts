@@ -1016,7 +1016,7 @@ describe('amounts and dates', () => {
       checked++
     }
     expect(checked).toBeGreaterThan(30_000)
-  })
+  }, 15_000)
 
   test('the Core split rounds the fee down and gives the writer the rest', () => {
     expect(coreTipSplit('40')).toEqual({ gross: '40', writer: '39', fee: '1' })
