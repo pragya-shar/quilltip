@@ -365,6 +365,39 @@ test.describe('fault journeys', () => {
       .toEqual([typed])
   })
 
+  test('9b. signing out from another surface after a fresh load: told about the words kept here, never about another account', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Private words')
+    await typeInBody(page, 'Not yet in the account.')
+    await expect(status(page)).toHaveText('On this device')
+    // A fresh load on another surface: no Write code has run here.
+    await page.goto('/you')
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    const asked = page.getByRole('alertdialog', { name: 'Sign out?' })
+    await expect(asked).toContainText(
+      'One draft has words saved only on this device, not yet in your account.'
+    )
+    await asked.getByRole('button', { name: 'Stay' }).click()
+    await expect(asked).toHaveCount(0)
+    // Another writer on this browser: the first writer's words never count.
+    await signIn(context, 'u2')
+    await page.goto('/you')
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect
+      .poll(() =>
+        context
+          .cookies(BASE)
+          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
+      )
+      .toBe(false)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  })
+
   test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
     context,
     page,

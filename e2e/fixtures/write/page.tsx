@@ -15,7 +15,9 @@ import { EditorScreen } from '../../../components/write/EditorScreen'
 import { NeedsScript } from '../../../components/write/NeedsScript'
 import { isLocalId, isServerId } from '../../../lib/drafts/record'
 import type { DraftAddress } from '../../../hooks/write/useDraft'
-import { useConvexAuth } from './convex-react'
+import { signInAs, useConvexAuth } from './convex-react'
+import { SignOutControl } from '../../../shell/signOut/SignOutControl'
+import { LiveSignOutViewer } from '../../../shell/signOut/liveViewer'
 import { FixtureArticle } from './FixtureArticle'
 import { FixtureSignInSheet } from './FixtureSignInSheet'
 import { useShownPath } from './navigation'
@@ -61,6 +63,16 @@ function route(pathname: string) {
     )
   }
   if (parts.length === 2) return <FixtureArticle path={pathname} />
+  // Another surface with the shell's sign-out (You): Write's code has not
+  // run on this page when it loads here.
+  if (parts[0] === 'you' && parts.length === 1)
+    return (
+      <main id="content">
+        <LiveSignOutViewer>
+          <SignOutControl signOut={async () => signInAs(null)} />
+        </LiveSignOutViewer>
+      </main>
+    )
   return <p>This page is not here.</p>
 }
 

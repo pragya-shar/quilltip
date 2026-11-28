@@ -25,9 +25,7 @@ export const warnings: readonly SignOutWarning[] = [
     name: 'words saved only on this device',
     // The shell says who is signing out, so the warning holds after a
     // fresh load on another surface, where Write's own code never ran.
-    check: (who?: { userId: string | null }) =>
-      import('@/lib/drafts/signOut').then((m) =>
-        m.signOutWarning(who?.userId ?? null)
-      ),
+    check: ({ userId }) =>
+      import('@/lib/drafts/signOut').then((m) => m.signOutWarning(userId)),
   },
 ]

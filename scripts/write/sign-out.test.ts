@@ -75,6 +75,22 @@ describe('the warning before sign-out', () => {
     expect(await signOutWarning('u1')).toBe(ONE)
   })
 
+  it('through the shell, which names who signs out: told after a fresh load, never for another account, silent with nothing unsent', async () => {
+    // A fresh load on another surface: Write never ran, it knows no writer.
+    await store.write(record(), null)
+    expect(await signOutWarnings(warnings, 800, { userId: 'u1' })).toEqual([
+      ONE,
+    ])
+    // Another account signing out: the first writer's drafts never count.
+    expect(await signOutWarnings(warnings, 800, { userId: 'u2' })).toEqual([])
+    // Not known in time: Write's own last writer, if any.
+    expect(await signOutWarnings(warnings, 800, { userId: null })).toEqual([])
+    // Everything in the account: nothing to say.
+    store = (await freshStore(null)).store
+    await store.write(record({ rev: 2, syncedRev: 2 }), null)
+    expect(await signOutWarnings(warnings, 800, { userId: 'u1' })).toEqual([])
+  })
+
   it('reaches the shell: its registered check returns the sentence', async () => {
     await store.write(record(), null)
     setCurrentWriter('u1')
