@@ -36,6 +36,12 @@ export type DeviceSetup =
   /** IndexedDB blocked (some private modes). */
   | 'storage-blocked'
 
+export type KeyStepPlan = {
+  generate: 'hang' | 'late'
+  limitMs: number
+  lateMs?: number
+}
+
 export type Scenario = {
   id: string
   title: string
@@ -48,6 +54,12 @@ export type Scenario = {
    * The writer's stats panel (#552), with what `tips.getMyEarningsSummary`
    * returns for the writer (convex-test checks the summary itself).
    */
+  /**
+   * The device key step (#700): the operation's first `generate` never
+   * settles (`hang`), or stores its key `lateMs` after it started (`late`).
+   * The step's limit is `limitMs`.
+   */
+  keyStep?: KeyStepPlan
   stats?: {
     tipCount: number
     earnedStroops: string
@@ -728,6 +740,22 @@ const S: Scenario[] = [
       open(s)
       s.indexDelayMs = 8_000
     },
+  },
+  {
+    id: 'op-key-stall',
+    title: 'Opening a tab: the device key step never finishes',
+    view: 'home',
+    device: 'none',
+    seed: () => {},
+    keyStep: { generate: 'hang', limitMs: 1_500 },
+  },
+  {
+    id: 'op-key-late',
+    title: 'Setting up quick tips: the first key arrives after the limit',
+    view: 'home',
+    device: 'none',
+    seed: (s) => open(s),
+    keyStep: { generate: 'late', limitMs: 1_500, lateMs: 3_500 },
   },
   {
     id: 'op-opening',

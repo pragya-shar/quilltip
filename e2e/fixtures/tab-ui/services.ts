@@ -7,6 +7,7 @@ import { useSyncExternalStore } from 'react'
 import {
   createLocalLedger,
   createSessionKeyStore,
+  type SessionKey,
   type SessionKeyStore,
 } from '../../../lib/stellar/v2/tab'
 import type { WalletGateState } from '../../../lib/payments/ui-state'
@@ -23,6 +24,7 @@ import type {
   WalletFunds,
 } from '../../../lib/tab-ui/types'
 import { FIXTURE_PASSPHRASE, FIXTURE_TAB } from './constants'
+import type { KeyStepPlan } from './scenarios'
 
 type Snapshot = {
   loading?: boolean
@@ -49,10 +51,49 @@ class ConvexLikeError extends Error {
   }
 }
 
+/** What the key store did for the operations, read by the tests (#700). */
+export type KeyStepLog = {
+  generateCalls: number
+  /** The public key the first, late `generate` stored. */
+  late: string | null
+  /** Public keys deleted from the store. */
+  removed: string[]
+}
+
+/**
+ * The real key store, with the operation's first `generate` replaced as the
+ * scenario's key step plan says (#700).
+ */
+function withKeyStep(
+  real: SessionKeyStore,
+  plan: KeyStepPlan,
+  log: KeyStepLog
+): SessionKeyStore {
+  return {
+    ...real,
+    generate: (scope) => {
+      log.generateCalls += 1
+      if (log.generateCalls > 1) return real.generate(scope)
+      if (plan.generate === 'hang') return new Promise<SessionKey>(() => {})
+      return new Promise((r) => setTimeout(r, plan.lateMs ?? 0))
+        .then(() => real.generate(scope))
+        .then((key) => {
+          log.late = key.info.publicKey
+          return key
+        })
+    },
+    forget: async (scope, publicKey) => {
+      await real.forget(scope, publicKey)
+      log.removed.push(publicKey)
+    },
+  }
+}
+
 export function createFixtureServices(params: {
   session: string
   state: string
-}): TabServices & { snapshot(): Snapshot | null } {
+  keyStep?: KeyStepPlan
+}): TabServices & { snapshot(): Snapshot | null; keyStepLog: KeyStepLog } {
   const query = `session=${encodeURIComponent(params.session)}&state=${encodeURIComponent(params.state)}`
   async function post<T>(path: string, body: unknown): Promise<T> {
     const res = await fetch(`/api/${path}?${query}`, {
@@ -107,13 +148,19 @@ export function createFixtureServices(params: {
     )
   const ready = (s: Snapshot | null) => (s && !s.loading ? s : undefined)
 
+  const keyStepLog: KeyStepLog = { generateCalls: 0, late: null, removed: [] }
   let store: SessionKeyStore | null = null
-  const keyStore = () => (store ??= createSessionKeyStore())
+  const keyStore = () =>
+    (store ??= params.keyStep
+      ? withKeyStep(createSessionKeyStore(), params.keyStep, keyStepLog)
+      : createSessionKeyStore())
 
   const signer = { current: null as string | null }
 
   return {
     snapshot: () => snapshot,
+    keyStepLog,
+    keyStepLimitMs: params.keyStep?.limitMs,
     config: () => ({
       networkPassphrase: FIXTURE_PASSPHRASE,
       tabContractId: FIXTURE_TAB,

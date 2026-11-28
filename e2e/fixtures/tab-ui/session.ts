@@ -107,9 +107,17 @@ async function setUpDevice(kind: DeviceSetup) {
     await store.markUnusable(scope, key.info.publicKey, 'ledger_mismatch')
 }
 
-export const services = createFixtureServices({ session, state: stateId })
+export const services = createFixtureServices({
+  session,
+  state: stateId,
+  keyStep: scenario?.keyStep,
+})
 ;(window as unknown as { tabFixture: unknown }).tabFixture = {
   snapshot: services.snapshot,
+  /** The operations' key store calls, and the keys this browser holds (#700). */
+  keyStepLog: () => services.keyStepLog,
+  localKeys: async () =>
+    (await services.keyStore().list(scope)).map((k) => k.info.publicKey),
   control: (patch: Record<string, unknown>) =>
     fetch(`/api/control?session=${encodeURIComponent(session!)}`, {
       method: 'POST',
