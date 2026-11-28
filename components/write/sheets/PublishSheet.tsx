@@ -47,6 +47,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       <TipsStep
         articleId={publish.published.articleId}
         title={publish.published.title}
+        path={publish.published.path}
         onGo={publish.goToArticle}
       />
     )

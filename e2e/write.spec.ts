@@ -1373,6 +1373,18 @@ test.describe('publishing', () => {
     ).toBe(false)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published.')).toBeVisible()
+    // The article's address, then Share, then the way to it.
+    await expect(
+      sheet.getByText('127.0.0.1:4300/noor_writes/the-shelf')
+    ).toBeVisible()
+    const order = await sheet
+      .getByRole('button')
+      .evaluateAll((buttons) =>
+        buttons.map((b) => (b.textContent ?? '').trim()).filter(Boolean)
+      )
+    expect(order.indexOf('Share')).toBeLessThan(
+      order.indexOf('Go to your article')
+    )
     await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
     await expect(page).toHaveURL(/\/noor_writes\/the-shelf$/)
     await expect(page.getByText('It’s live')).toBeVisible()
@@ -1651,6 +1663,12 @@ test.describe('publishing', () => {
     await title(page).fill('The shelf')
     await typeInBody(page, 'Written signed out. Then published.')
     await expect(status(page)).toHaveText('On this device')
+    // Where the words are, and what Publish does with them.
+    await expect(
+      page.getByText(
+        'Saved on this device. Publishing signs you in and keeps it in your account.'
+      )
+    ).toBeVisible()
     await page.getByRole('button', { name: 'Publish' }).click()
     // The sheet is told it is for publishing this draft, in the sign-in
     // package's own shape.

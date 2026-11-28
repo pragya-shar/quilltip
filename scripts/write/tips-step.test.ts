@@ -61,6 +61,7 @@ vi.mock('@/components/write/sheets/tips/registerTips', () => ({
   },
 }))
 
+import { shareArticle, shownAddress } from '@/lib/drafts/shareArticle'
 import { TipsStep } from '@/components/write/sheets/TipsStep'
 
 const record = (status: string | null, registered = false) => ({
@@ -83,6 +84,7 @@ const draw = () =>
       createElement(TipsStep, {
         articleId: 'a1',
         title: 'The shelf',
+        path: '/kim/the-shelf',
         onGo: () => {},
       })
     )
@@ -176,5 +178,51 @@ describe('the Tips step', () => {
     h.registration = record('CONFIRMED', true)
     await draw()
     expect(text()).toContain('On. You keep 97.5% of every tip.')
+  })
+
+  it('published: the address first, then Share and the way to the article, then tips', async () => {
+    h.registration = record(null)
+    await draw()
+    const address = host.querySelector('.qt-write-publish__address')
+    expect(address?.textContent).toBe(`${location.host}/kim/the-shelf`)
+    const names = [...host.querySelectorAll('button')].map((b) =>
+      (b.textContent ?? '').trim()
+    )
+    expect(names.indexOf('Share')).toBe(0)
+    expect(names.indexOf('Go to your article')).toBe(1)
+    expect(names.indexOf('Turn on tips')).toBeGreaterThan(1)
+  })
+})
+
+describe('sharing the published article', () => {
+  const url = 'https://quilltip.example/kim/the-shelf'
+
+  it('the system share sheet where there is one; closing it is no failure', async () => {
+    const shared: unknown[] = []
+    expect(
+      await shareArticle(url, 'The shelf', {
+        share: async (data) => void shared.push(data),
+      })
+    ).toBe('shared')
+    expect(shared).toEqual([{ title: 'The shelf', url }])
+    const closed = Object.assign(new Error('closed'), { name: 'AbortError' })
+    expect(
+      await shareArticle(url, 'The shelf', {
+        share: () => Promise.reject(closed),
+        clipboard: { writeText: () => Promise.reject(new Error('no')) },
+      })
+    ).toBe('closed')
+  })
+
+  it('otherwise the address copied; with neither, said so', async () => {
+    const copied: string[] = []
+    expect(
+      await shareArticle(url, 'The shelf', {
+        clipboard: { writeText: async (text) => void copied.push(text) },
+      })
+    ).toBe('copied')
+    expect(copied).toEqual([url])
+    expect(await shareArticle(url, 'The shelf', {})).toBe('failed')
+    expect(shownAddress(url)).toBe('quilltip.example/kim/the-shelf')
   })
 })

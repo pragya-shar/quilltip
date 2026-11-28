@@ -50,6 +50,7 @@ export function PublishedNotice({
         <TipsStep
           articleId={articleId}
           title={title}
+          path={path}
           onGo={() => {
             if (path) router.push(path)
           }}

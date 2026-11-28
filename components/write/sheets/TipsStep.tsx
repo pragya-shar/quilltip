@@ -5,7 +5,7 @@ import { useConvex, useQuery } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
-import { DoneIcon } from '@/system/icons'
+import { DoneIcon, ShareIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -17,6 +17,8 @@ import {
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
+import { shareArticle, shownAddress } from '@/lib/drafts/shareArticle'
+import { showToast } from '@/system/toast'
 
 const shorten = (address: string) =>
   `${address.slice(0, 4)}…${address.slice(-4)}`
@@ -33,10 +35,13 @@ const shorten = (address: string) =>
 export function TipsStep({
   articleId,
   title,
+  path,
   onGo,
 }: {
   articleId: string
   title: string
+  /** The article's address on this site, once known. */
+  path: string | null
   onGo: () => void
 }) {
   const convex = useConvex()
@@ -127,12 +132,43 @@ export function TipsStep({
     }
   }
 
+  const url = path ? new URL(path, window.location.origin).href : null
+  const share = async () => {
+    if (!url) return
+    const outcome = await shareArticle(url, title)
+    if (outcome === 'copied') showToast({ title: 'Link copied.' })
+    else if (outcome === 'failed')
+      showToast({
+        title: 'The link could not be copied. Copy the address above.',
+        tone: 'info',
+      })
+  }
+
   return (
     <div className="qt-write-publish" ref={settle}>
       <p className="qt-write-live__title" ref={heading} tabIndex={-1}>
         <Icon icon={DoneIcon} size={20} />
         Published.
       </p>
+      {url ? (
+        <>
+          <p className="qt-write-publish__address">{shownAddress(url)}</p>
+          <div className="qt-write-publish__actions">
+            <Button
+              variant="primary"
+              size="l"
+              block
+              icon={ShareIcon}
+              onClick={() => void share()}
+            >
+              Share
+            </Button>
+            <Button variant="secondary" size="l" block onClick={onGo}>
+              Go to your article
+            </Button>
+          </div>
+        </>
+      ) : null}
       <div className="qt-write-publish__rows">
         <div className="qt-write-publish__row" aria-live="polite">
           <span className="qt-write-publish__row-title">Tips</span>
@@ -152,12 +188,12 @@ export function TipsStep({
           {view.fix.label}
         </Button>
       ) : null}
-      <div className="qt-write-publish__actions">
-        {view.action ? (
-          // The button stays while the wallet is asked (busy, ignoring
-          // presses), so focus has somewhere to come back to.
+      {view.action ? (
+        <div className="qt-write-publish__actions">
+          {/* The button stays while the wallet is asked (busy, ignoring
+              presses), so focus has somewhere to come back to. */}
           <Button
-            variant="primary"
+            variant="secondary"
             size="l"
             block
             loading={view.busy}
@@ -167,16 +203,14 @@ export function TipsStep({
               ? 'Try again: turn on tips'
               : 'Turn on tips'}
           </Button>
-        ) : null}
-        <Button
-          variant={view.action ? 'secondary' : 'primary'}
-          size="l"
-          block
-          onClick={onGo}
-        >
+        </div>
+      ) : null}
+      {url ? null : (
+        // The address is not known yet: the way to the article still is.
+        <Button variant="secondary" size="l" block onClick={onGo}>
           Go to your article
         </Button>
-      </div>
+      )}
     </div>
   )
 }

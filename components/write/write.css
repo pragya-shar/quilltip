@@ -526,6 +526,15 @@
   .qt-write-publish__link .qt-field__error:not([data-empty]) {
     min-height: calc(2em * var(--qt-lh-ui-s));
   }
+  /* The published article's address, readable and selectable to copy. */
+  .qt-write-publish__address {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
   .qt-write-publish__form {
     display: grid;
     gap: var(--qt-space-3);
