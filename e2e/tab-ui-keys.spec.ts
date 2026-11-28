@@ -212,11 +212,15 @@ async function axe(page: Page) {
 
 /**
  * The kit's failed state at the limit, as assistive technology gets it: the
- * title takes focus and reads the detail as its description, so the live
+ * title takes focus and reads the rest as its description, so the live
  * regions stay empty, and "Try again" is the next stop. A tab open shows its
- * amount with the testnet label; a new key has no amount and no label.
+ * amount with the testnet label before the detail; a new key has no amount
+ * and no label.
  */
-async function expectKeyTimedOut(page: Page, { amount }: { amount: boolean }) {
+async function expectKeyTimedOut(
+  page: Page,
+  { amount }: { amount: string | null }
+) {
   const progress = page.locator('.tab-ui .pay-progress')
   const title = progress.getByRole('heading', {
     name: KEY_TIMED_OUT.title,
@@ -225,7 +229,11 @@ async function expectKeyTimedOut(page: Page, { amount }: { amount: boolean }) {
   await expect(title).toBeVisible({ timeout: 10_000 })
   await expect(progress).toHaveAttribute('data-phase', 'failed')
   await expect(title).toBeFocused()
-  await expect(title).toHaveAccessibleDescription(KEY_TIMED_OUT.detail)
+  await expect(title).toHaveAccessibleDescription(
+    amount
+      ? `${amount} Stellar testnet ${KEY_TIMED_OUT.detail}`
+      : KEY_TIMED_OUT.detail
+  )
   const tree = await progress.ariaSnapshot()
   console.log(`aria tree, ${test.info().project.name}:\n${tree}`)
   expect(tree).toContain(`- heading "${KEY_TIMED_OUT.title}" [level=3]`)
@@ -237,7 +245,10 @@ async function expectKeyTimedOut(page: Page, { amount }: { amount: boolean }) {
   await page.waitForTimeout(400)
   await expect(progress.getByRole('alert')).toHaveText('')
   await expect(progress.getByRole('status')).toHaveText('')
-  await page.keyboard.press('Tab')
+  // Safari's Tab skips buttons and links with default settings; Option+Tab
+  // reaches them.
+  const webkit = page.context().browser()?.browserType().name() === 'webkit'
+  await page.keyboard.press(webkit ? 'Alt+Tab' : 'Tab')
   await expect(
     progress.getByRole('button', { name: 'Try again' })
   ).toBeFocused()
@@ -252,7 +263,7 @@ for (const width of [375, 1440]) {
     await page.getByRole('button', { name: 'Open a tab' }).click()
     await page.getByRole('button', { name: 'Open tab with 10 XLM' }).click()
     await expect(text(page, 'Checking the details…')).toBeVisible()
-    await expectKeyTimedOut(page, { amount: true })
+    await expectKeyTimedOut(page, { amount: '10 XLM' })
     if (width === 375) await shot(page, 'op-key-stall')
     expect(await axe(page)).toEqual([])
     // Nothing was prepared, signed or sent, and no key is stored.
@@ -283,7 +294,7 @@ for (const width of [375, 1440]) {
       .getByRole('button', { name: 'Set up quick tips' })
       .first()
       .click()
-    await expectKeyTimedOut(page, { amount: false })
+    await expectKeyTimedOut(page, { amount: null })
     expect((await backendKeys(page)).calls).toEqual([])
     // The retry starts before the first key arrives.
     expect((await keyStepLog(page)).late).toBeNull()
@@ -320,7 +331,7 @@ for (const width of [375, 1440]) {
       .getByRole('button', { name: 'Set up quick tips' })
       .first()
       .click()
-    await expectKeyTimedOut(page, { amount: false })
+    await expectKeyTimedOut(page, { amount: null })
     expect((await backendKeys(page)).calls).toEqual([])
     expect(await localKeys(page)).toEqual([])
     // No reload: the retry's own support check and key.
