@@ -25,4 +25,16 @@ export const checks: readonly AppCheck[] = [
       'e2e/fixtures/system/crossing.config.ts',
     ],
   },
+  {
+    // No console error and no /_vercel request off Vercel: Today, an
+    // article and the Shelf, Chromium and WebKit.
+    name: 'no console errors',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/system/console.config.ts',
+    ],
+  },
 ]

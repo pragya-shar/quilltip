@@ -40,11 +40,12 @@ describe('production-build checks (scripts/app-checks)', () => {
           ).toBe(true)
   })
 
-  it('keeps the shell reading without scripts and crossing in', () => {
+  it('keeps the shell reading without scripts, crossing in and quiet', () => {
     expect(APP_CHECKS.map((c) => c.name)).toEqual(
       expect.arrayContaining([
         'reading without scripts',
         'crossing into the shell',
+        'no console errors',
       ])
     )
   })
