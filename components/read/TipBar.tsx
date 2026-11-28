@@ -126,8 +126,13 @@ const MISSED_WORDS = 'Nothing sent. Tap to tip'
  * The controller the bar draws before the money layer has loaded: the
  * server's amount, nothing to choose and nothing sent. A press is recorded
  * and handed to the real controller once it is ready (`useEarlyPress`).
+ * `missed`, as in the layer: a press recorded early and dropped, so nothing
+ * was sent (the early press's own record).
  */
-function firstPaintTip(firstPaint: TipFirstPaint): TipController {
+function firstPaintTip(
+  firstPaint: TipFirstPaint,
+  missed: boolean
+): TipController {
   const offer = firstPaint.offer?.amount ?? null
   return {
     state: { phase: 'idle' },
@@ -141,7 +146,7 @@ function firstPaintTip(firstPaint: TipFirstPaint): TipController {
     ready: false,
     warming: false,
     queued: false,
-    missed: false,
+    missed,
     unavailable: null,
     signedOut: null,
   }
@@ -191,8 +196,14 @@ export function TipBar({
   onArrivalDone = () => {},
   resumeCeiling = null,
 }: TipBarProps) {
+  // A press before the controller is ready is recorded and shown as taken,
+  // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
+  const early = useEarlyPress<ChosenLine | null>()
   // Until the money layer's code has loaded, the server's first paint.
-  const firstTip = useMemo(() => firstPaintTip(firstPaint), [firstPaint])
+  const firstTip = useMemo(
+    () => firstPaintTip(firstPaint, early.missed),
+    [firstPaint, early.missed]
+  )
   const tip = live?.tip ?? firstTip
   const balance = live?.balance ?? null
   // Before the layer loads the one amount is the server's, in short form.
@@ -204,9 +215,6 @@ export function TipBar({
   const reading = useBalanceReading()
   const auth = reading.auth
 
-  // A press before the controller is ready is recorded and shown as taken,
-  // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
-  const early = useEarlyPress<ChosenLine | null>()
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
   const [handedOver, setHandedOver] = useState(false)
