@@ -9,7 +9,6 @@ import { describe, expect, it } from 'vitest'
  */
 const CLIENT_ENTRIES = [
   'components/articles/ArticlePageClient.tsx',
-  'components/articles/ReadingRoomPage.tsx',
   'components/profile/ProfilePageClient.tsx',
 ]
 const SERVER_ONLY = [

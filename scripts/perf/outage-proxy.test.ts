@@ -112,6 +112,13 @@ function stubBackend(input: RequestInfo | URL, init?: RequestInit) {
   )
 }
 
+/**
+ * The path that declares an outage here: an article the legacy page serves.
+ * On this line the old article list (`/articles`) redirects before any
+ * check, so an article takes its place.
+ */
+const CHECKED = '/fixture-writer/the-ferry'
+
 let proxy: (request: NextRequest) => Promise<Response>
 const request = (
   path: string,
@@ -153,8 +160,8 @@ afterEach(() => {
 })
 
 describe('a healthy backend', () => {
-  it('checks /articles with one read and passes the deadline to the page', async () => {
-    const response = await request('/articles')
+  it('checks an article with one read and passes the deadline to the page', async () => {
+    const response = await request(CHECKED)
     expect(response.status).toBe(200)
     expect(backend.reads).toBe(1)
     expect(forwarded(response, READ_DEADLINE_HEADER)).toBe(
@@ -210,7 +217,7 @@ describe('a backend that answers wrongly', () => {
     '%s: no outage, no retry; the page renders and reads for itself',
     async (mode) => {
       backend.mode = mode
-      const list = await request('/articles')
+      const list = await request(CHECKED)
       expect(list.status).toBe(200)
       const article = await request('/fixture-writer/the-lamp')
       expect(article.status).toBe(200)
@@ -218,7 +225,7 @@ describe('a backend that answers wrongly', () => {
       // One read each, no retry, and no outage declared.
       expect(backend.reads).toBe(2)
       backend.mode = 'answering'
-      expect((await request('/articles')).status).toBe(200)
+      expect((await request(CHECKED)).status).toBe(200)
     }
   )
 })
@@ -226,7 +233,7 @@ describe('a backend that answers wrongly', () => {
 describe('a paused deployment', () => {
   it('answers 503 with Retry-After, as an unreachable backend does', async () => {
     backend.mode = 'paused'
-    const { response, ms } = await timed('/articles')
+    const { response, ms } = await timed(CHECKED)
     expect(response.status).toBe(503)
     expect(response.headers.get('retry-after')).toBe('30')
     expect(response.headers.get('cache-control')).toBe('no-store')
@@ -249,7 +256,7 @@ describe('a paused deployment', () => {
 
   it('a near miss (the same body shape and status, another message) is not an outage', async () => {
     backend.mode = 'near-miss'
-    expect((await request('/articles')).status).toBe(200)
+    expect((await request(CHECKED)).status).toBe(200)
     const article = await request('/fixture-writer/the-lamp')
     expect(article.status).toBe(200)
     expect(forwarded(article, ARTICLE_ROUTE_HEADER)).toBe('unknown')
@@ -294,7 +301,7 @@ describe('route checks for one path, one at a time (#630)', () => {
     expect(backend.reads).toBe(2)
     expect(backend.maxInFlight).toBe(1)
     backend.mode = 'answering'
-    expect((await request('/articles')).status).toBe(200)
+    expect((await request(CHECKED)).status).toBe(200)
   }, 15_000)
 
   it('a requester going away does not stop the read its waiters share', async () => {
@@ -336,7 +343,7 @@ describe('route checks for one path, one at a time (#630)', () => {
     expect(backend.reads).toBe(2)
     // Not an outage: the next request is checked as usual.
     backend.mode = 'answering'
-    expect((await request('/articles')).status).toBe(200)
+    expect((await request(CHECKED)).status).toBe(200)
   }, 15_000)
 
   it(`the worst case (running read slow, queued read slow, one retry) stays within ${2 * PUBLIC_READ_TIMEOUT_MS + 50} ms`, async () => {
@@ -412,7 +419,7 @@ describe('an outage', () => {
     '%s backend: 503 within two limits, with Retry-After, no-store and the readable body',
     async (mode) => {
       backend.mode = mode
-      const { response, ms } = await timed('/articles')
+      const { response, ms } = await timed(CHECKED)
       expect(response.status).toBe(503)
       expect(response.headers.get('retry-after')).toBe('30')
       expect(response.headers.get('cache-control')).toBe('no-store')
@@ -422,7 +429,7 @@ describe('an outage', () => {
       expect(policy).not.toContain('unsafe-inline')
       const html = await response.text()
       expect(html).toContain(
-        '<h1>The articles could not be loaded right now.</h1>'
+        '<h1>This article could not be loaded right now.</h1>'
       )
       expect(policy).toContain(html.match(/nonce="([^"]+)"/)![1]!)
       expect(backend.reads).toBe(2)
@@ -434,10 +441,10 @@ describe('an outage', () => {
 
   it('remembers the outage for 5 s: 100 requests make no read, and the memory does not renew itself', async () => {
     backend.mode = 'failing'
-    expect((await request('/articles')).status).toBe(503)
+    expect((await request(CHECKED)).status).toBe(503)
     const declaredAt = Date.now()
     const readsAfterDeclaring = backend.reads
-    const paths = ['/articles', '/fixture-writer', '/fixture-writer/the-lamp']
+    const paths = [CHECKED, '/fixture-writer', '/fixture-writer/the-lamp']
     for (let i = 0; i < 100; i++) {
       vi.setSystemTime(declaredAt + i * 40) // 0 to 3.96 s, inside the memory
       expect((await request(paths[i % 3]!)).status).toBe(503)
@@ -448,9 +455,9 @@ describe('an outage', () => {
     // 503; the first after it checks again and gets the page.
     backend.mode = 'answering'
     vi.setSystemTime(declaredAt + 4999)
-    expect((await request('/articles')).status).toBe(503)
+    expect((await request(CHECKED)).status).toBe(503)
     vi.setSystemTime(declaredAt + 5001)
-    expect((await request('/articles')).status).toBe(200)
+    expect((await request(CHECKED)).status).toBe(200)
     expect(backend.reads).toBe(readsAfterDeclaring + 1)
   })
 
@@ -462,6 +469,25 @@ describe('an outage', () => {
     expect(response.status).toBe(503)
     expect(response.headers.get('retry-after')).toBe('30')
     expect(await response.text()).toBe('')
+  })
+
+  it('redirects the old article list before any read', async () => {
+    backend.mode = 'silent'
+    const response = await request('/articles')
+    expect(response.status).toBe(308)
+    expect(new URL(response.headers.get('location')!).pathname).toBe('/')
+    expect(backend.reads).toBe(0)
+  })
+
+  it('leaves a path the shell serves to its page: no 503, the page reads', async () => {
+    vi.stubEnv('QUILLTIP_LEGACY_ARTICLE_PAGE', '0')
+    backend.mode = 'failing'
+    const article = await request(CHECKED)
+    expect(article.status).toBe(200)
+    expect(forwarded(article, ARTICLE_ROUTE_HEADER)).toBe('unknown')
+    expect(forwarded(article, READ_DEADLINE_HEADER)).not.toBeNull()
+    // The writer page is still the legacy one: the outage response.
+    expect((await request('/fixture-writer')).status).toBe(503)
   })
 
   it('keeps / at 200 with no read', async () => {
@@ -479,7 +505,7 @@ describe('an outage', () => {
     expect(reused.status).toBe(200)
     expect(backend.reads).toBe(1)
     // A checked path declares the outage; then the writer page answers 503.
-    expect((await request('/articles')).status).toBe(503)
+    expect((await request(CHECKED)).status).toBe(503)
     expect((await request('/fixture-writer')).status).toBe(503)
   })
 })

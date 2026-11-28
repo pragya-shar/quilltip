@@ -32,6 +32,7 @@
 
 import { readdirSync, readFileSync, statSync } from 'fs'
 import { join, relative } from 'path'
+import { APP_ROUTE_SEGMENTS } from '../../lib/routing/publicContentPath'
 
 export type LinkFinding = { file: string; line: number; href: string }
 
@@ -107,8 +108,6 @@ const PUBLIC_NAME = /^(?:articleHref|buildArticleHref|publicPath|writerHref)$/
  * Link with a non-literal href must carry the flag.
  */
 export const HREF_PROP_FILES: Record<string, string> = {
-  'components/articles/ArticleListingThumbnail.tsx':
-    'the card thumbnail: href is the article path',
   'components/articles/Pagination.tsx':
     'pages of /articles and of a writer page, both checked by the proxy',
   'components/profile/ProfileTabBar.tsx': "a writer page's tabs",
@@ -421,9 +420,13 @@ export function findUnflaggedLinks(
   return findings
 }
 
-/** The app's own first path segments, from app/ (route groups included). */
+/**
+ * The app's own first path segments, from app/ (route groups included), and
+ * every segment the route registry reserves (lib/routing/segments), so a
+ * path that now redirects, such as `/articles`, is never read as a writer.
+ */
 export function appRoutes(appDir: string): Set<string> {
-  const routes = new Set(['api', '_next'])
+  const routes = new Set(['api', '_next', ...APP_ROUTE_SEGMENTS])
   const visit = (dir: string) => {
     for (const name of readdirSync(dir)) {
       if (!statSync(join(dir, name)).isDirectory()) continue
