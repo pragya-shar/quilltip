@@ -37,6 +37,8 @@ import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
+import { tipOutcome } from './tipOutcome'
+import { amountWithin } from './amountWithin'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = dynamic(
@@ -46,14 +48,6 @@ const LiveArrivalSlot = dynamic(
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
-
-/** The largest choice within the ceiling, or null: never raised. */
-function amountWithin(ceiling: number, choices: readonly number[]) {
-  let best: number | null = null
-  for (const cents of choices)
-    if (cents <= ceiling && (best === null || cents > best)) best = cents
-  return best
-}
 
 /** What a tip that the server accepted was for. */
 export type SentTip = {
@@ -159,6 +153,17 @@ function firstPaintTip(
   }
 }
 
+/** The controller's phase as the bar draws it, from a failure's outcome. */
+function shownPhase(
+  phase: TipController['state'],
+  inFlight: string | null
+): TipController['state'] {
+  if (phase.phase !== 'failed' || tipOutcome(phase.code) === 'refused')
+    return phase
+  const requestId = inFlight ?? `${phase.code}:${phase.amount.cents}`
+  return { phase: 'sending', requestId, amount: phase.amount }
+}
+
 /** A button with no amount yet: the public terms were not read in time. */
 const NO_AMOUNT: Money = { cents: 0, display: '' }
 
@@ -226,7 +231,20 @@ export function TipBar({
   // Before the layer loads the one amount is the server's, in short form.
   const short =
     live?.short ?? ((amount: Money) => firstPaint.offer?.short ?? amount)
-  const state = tip.state
+  // The tip in flight, for a failure whose code says what became of it.
+  const [inFlight, setInFlight] = useState<string | null>(null)
+  useEffect(() => {
+    if (tip.state.phase === 'sending') setInFlight(tip.state.requestId)
+  }, [tip.state])
+  // A failure is drawn by its outcome (`tipOutcome`): only a confirmed
+  // refusal stays failed, with Try again (a new tip). Anything else is not
+  // known yet and is held as sending: no Try again, no "not charged"; the
+  // money layer reconciles the same request, and reports Sent from what the
+  // server accepted.
+  const state = useMemo(
+    () => shownPhase(tip.state, inFlight),
+    [tip.state, inFlight]
+  )
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
@@ -417,7 +435,10 @@ export function TipBar({
       resumeCeiling,
       tip.amounts.map((a) => a.cents)
     )
-    if (cents !== null) tip.setAmount(cents)
+    // No choice fits under the ceiling: the ceiling itself, which the money
+    // layer never raises, so none is chosen and the amount tray asks. The
+    // button never states more than the reader meant.
+    tip.setAmount(cents ?? resumeCeiling)
     // Once, when the controller has its amounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeCeiling, tip.ready, signedOut, tip.amounts.length])

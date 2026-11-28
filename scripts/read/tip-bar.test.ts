@@ -295,12 +295,11 @@ describe('rule 2: after sign-in, nothing is sent without a press', () => {
     expect(tip.tip).not.toHaveBeenCalled()
   })
 
-  it('a ceiling below every choice leaves the default, above the ceiling', () => {
+  it('a ceiling below every choice is handed over as is, never the default', () => {
     const tip = controller()
     render({ live: live(tip), resumeCeiling: 50 })
-    expect(tip.setAmount).not.toHaveBeenCalled()
-    // The button states $1 after an intent whose ceiling was $0.50.
-    expect(text()).toContain('$1')
+    // The money layer never raises a choice: none fits, so the tray asks.
+    expect(tip.setAmount).toHaveBeenCalledWith(50)
     expect(tip.tip).not.toHaveBeenCalled()
   })
 })
@@ -316,21 +315,56 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(sent).toHaveLength(0)
   })
 
+  // A press, the tip in flight, then the failure its job reported.
+  const failedAfter = (code: string, requestId = 'r9') => {
+    render({ live: live(controller()), passage: LINE })
+    press()
+    const sending = controller({
+      state: { phase: 'sending', requestId, amount: money(100) },
+    })
+    render({ live: live(sending), passage: LINE })
+    const failed = controller({
+      state: { phase: 'failed', code, amount: money(100) },
+    })
+    render({ live: live(failed), passage: LINE })
+    return failed
+  }
+
   for (const code of [
-    'TAB_DUPLICATE_REFERENCE',
     'UNCONFIRMED',
+    'TAB_DUPLICATE_REFERENCE',
+    'TAB_A_CODE_NOBODY_LISTED',
+  ])
+    it(`${code} is not known yet: no "not charged", no new tip, the line held`, () => {
+      const locks: boolean[] = []
+      render({ onLockChange: (on) => void locks.push(on) })
+      const failed = failedAfter(code)
+      expect(text()).not.toContain('not charged')
+      expect(text()).not.toContain('Try again')
+      expect(text()).toContain('Sending')
+      press()
+      expect(failed.tip).not.toHaveBeenCalled()
+      expect(locks.at(-1)).toBe(true)
+      expect(sent).toHaveLength(0)
+    })
+
+  for (const code of [
     'TAB_DAILY_LIMIT',
     'TAB_KEY_EXPIRED',
     'TAB_PRICE_UNAVAILABLE',
     'TAB_CLOSING',
+    'STOPPED_key_missing',
+    'ERROR',
+    'UNREACHABLE',
+    'EXPIRED',
   ])
-    it(`a failure with ${code} reads "not charged" and offers Try again`, () => {
-      const tip = controller({
-        state: { phase: 'failed', code, amount: money(100) },
-      })
-      render({ live: live(tip) })
+    it(`${code} is a refusal: "not charged", and Try again is a new tip`, () => {
+      const failed = failedAfter(code)
       expect(text()).toContain('You were not charged.')
       expect(text()).toContain('Try again: tip')
+      act(() => vi.advanceTimersByTime(500))
+      press()
+      expect(failed.tip).toHaveBeenCalledTimes(1)
       expect(sent).toHaveLength(0)
     })
 })
