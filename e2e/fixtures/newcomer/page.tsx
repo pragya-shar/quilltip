@@ -55,15 +55,20 @@ firstTip.setEnabled(params.get('path') !== 'off')
 
 const ARTICLE = 'a-ledger'
 // ?data=worst (dev only, this fixture): the worst realistic values at the
-// data boundary. ?writer=rtl: a right-to-left name.
+// data boundary. ?writer=rtl: a right-to-left name. ?writer=unbroken: a
+// name with no space in it. ?writer=emoji: a name that starts with one.
 const worst = params.get('data') === 'worst'
+const WRITERS: Record<string, string> = {
+  rtl: 'محمد بن عبد الرحمن الحسيني',
+  unbroken: 'bartholomew.fitzgerald@northwind-industries-holdings.example.com',
+  emoji: '🌿 Mara Ito',
+}
 const WRITER =
-  params.get('writer') === 'rtl'
-    ? 'محمد بن عبد الرحمن الحسيني'
-    : worst
-      ? // 120 characters: the sign-in intent's limit for a name.
-        'Aleksandra Wiśniewska-Kowalczyk, for the Northwind Industries Holdings reading circle and its long-running weekly letter'
-      : 'Tomás Reyes'
+  WRITERS[params.get('writer') ?? ''] ??
+  (worst
+    ? // 120 characters: the sign-in intent's limit for a name.
+      'Aleksandra Wiśniewska-Kowalczyk, for the Northwind Industries Holdings reading circle and its long-running weekly letter'
+    : 'Tomás Reyes')
 const ONE: MoneyValue = { cents: 100, display: '$1.00', short: '$1' }
 const AMOUNTS: MoneyValue[] = [
   ...(worst

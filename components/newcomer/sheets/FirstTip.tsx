@@ -13,6 +13,7 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
 import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
+import { firstName } from '@/system/money/tip'
 import type { TipIntent, View } from '../flow'
 import { pageFlow } from '../pageFlow'
 import { InAppBrowser } from '../InAppBrowser'
@@ -30,9 +31,6 @@ const IDLE_VIEW: View = { name: 'preparing' }
 /** The amount as the button states it ("$1"). */
 const short = (amount: { display: string; short?: string }) =>
   amount.short ?? amount.display
-
-/** The first name, for "$1 to Tomás". */
-const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name
 
 /**
  * A newcomer's first tip (declared in shell/sheets/newcomer.ts; the tip

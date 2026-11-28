@@ -36,7 +36,7 @@ export const words = {
 
   // Back on the start sheet, under the primary.
   cancelled: 'No passkey was made. Nothing was sent.',
-  // Each note fits one line at 360 px: it has a line kept for it.
+  // Notes sit above the primary and take no space until they have words.
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',

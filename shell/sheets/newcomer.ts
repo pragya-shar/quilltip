@@ -20,10 +20,10 @@ function title(props: Props): string {
     const shown = text(amount?.short, 16) ?? text(amount?.display, 16)
     if (intent?.kind === 'tip' && shown) {
       if (intent.passage) return `Tip this line ${shown}`
-      // The first name, as the tip bar's own button says it.
-      const writer = text(intent.writer, 120)
-        ?.trim()
-        .split(/[\s,]+/)[0]
+      // The first name, as the tip bar's own button says it (the same
+      // rule as firstName in system/money/tip, not imported: this file is
+      // in every page's first load).
+      const writer = text(intent.writer, 120)?.trim().split(/\s+/u)[0]
       if (writer) return `Tip ${writer} ${shown}`
     }
   } catch {

@@ -82,8 +82,6 @@
     flex-direction: column;
     gap: var(--qt-space-2);
   }
-  /* A neutral line under the primary: what stopped the try, and that
-   * nothing was sent. Never the danger colour. */
   /* What stopped the last try, and that nothing was sent: neutral, never
    * the danger colour. It sits above the primary and takes no space until
    * it has words, so nothing moves under the reader's finger. */
