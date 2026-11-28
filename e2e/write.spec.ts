@@ -1361,7 +1361,16 @@ test.describe('publishing', () => {
       'Oak, put up by someone who meant it.'
     )
     await sheet.getByLabel('Name').fill('Noor Haddad')
+    // The link follows the name until the writer types one, with the same
+    // check; nothing is taken before Publish.
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    expect(
+      (await account()).calls.some((c) => c.name === 'handles:changeHandle')
+    ).toBe(false)
     await sheet.getByLabel('Your link').fill('noor_writes')
+    await sheet.getByLabel('Name').fill('Noor A. Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_writes')
     await expect(sheet.getByText('That link is free.')).toBeVisible()
     // Enter in a field never publishes: only the button does.
     await sheet.getByLabel('Your link').press('Enter')
@@ -1987,6 +1996,11 @@ test.describe('turning tips on after publishing', () => {
     ).toHaveCount(1)
     await expect(
       page.getByRole('button', { name: 'Turn on tips' })
+    ).toBeVisible()
+    // The desk says the same of the published article.
+    await page.goto('/write')
+    await expect(
+      page.getByText(/^Published .* · Tips not on yet$/)
     ).toBeVisible()
   })
 
