@@ -22,15 +22,14 @@ import path from 'path'
 import { gzipSync } from 'zlib'
 import { FIXTURE_ARTICLE_PATH } from './convex-fixture'
 import { startFixtureBackend } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = process.env.PERF_BASE_URL ?? `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 const RUNS = Number(process.env.PERF_RUNS ?? 3)
 const OUTPUT = process.env.PERF_OUTPUT ?? 'perf-budget-results.json'
 
@@ -334,7 +333,8 @@ function warn(message: string) {
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+  const app = await startProductionApp({ portVar: 'PERF_APP_PORT', backend })
+  if (app) BASE_URL = app.baseUrl
   const browser = await chromium.launch()
   const failures: string[] = []
   const report: Record<string, unknown>[] = []
