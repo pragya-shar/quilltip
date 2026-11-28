@@ -87,6 +87,38 @@ export function useDrafts(auth: Auth) {
     }
   }, [auth.loading, auth.userId, convex])
 
+  // The earlier editor's backup shows once the account lists its article
+  // as this writer's (a draft or a published article); until then nobody
+  // sees it.
+  useEffect(() => {
+    const userId = auth.userId
+    if (!signedIn || !desk || !records || !userId) return
+    const ids = new Set([
+      ...desk.drafts.map((d) => d._id as string),
+      ...desk.published.map((a) => a._id as string),
+    ])
+    if (
+      !records.some(
+        (r) => r.awaitsOwner !== undefined && ids.has(r.awaitsOwner)
+      )
+    )
+      return
+    let cancelled = false
+    void (async () => {
+      const [{ writeStore }, { claimBackups }] = await Promise.all([
+        import('@/lib/drafts/openStore'),
+        import('@/lib/drafts/maintenance'),
+      ])
+      await claimBackups(await writeStore(), userId, ids)
+      // Read again even if another read already claimed them: this list
+      // still shows them waiting.
+      if (!cancelled) await reload()
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [signedIn, desk, records, auth.userId, reload])
+
   /** Deletes for good: the account first; the words leave this device
    * only once the account has deleted. */
   const finishDelete = useCallback(

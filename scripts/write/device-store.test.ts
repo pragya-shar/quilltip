@@ -19,10 +19,14 @@ import {
   parseLegacyBackup,
 } from '../../lib/drafts/legacyBackup'
 import {
+  claimBackups,
   clearSyncedRecords,
   pruneRecords,
   removable,
+  visibleRecords,
 } from '../../lib/drafts/maintenance'
+import { deskDrafts } from '../../lib/drafts/desk'
+import { draftsOnDeviceSentence } from '../../lib/drafts/afterSignIn'
 import { MemoryStorage, doc, freshStore } from './helpers'
 
 const record = (over: Partial<DraftRecord> = {}): DraftRecord => ({
@@ -264,26 +268,86 @@ describe('the earlier editor backup', () => {
       ...over,
     })
 
-  it('moves into the device store as a draft of this browser only, and removes the old key', async () => {
+  it('with an article id: moves in waiting for its writer, and nobody sees it, signed in or out', async () => {
     const { store, storage } = await freshStore()
     storage!.setItem(LEGACY_BACKUP_KEY, backup({ articleId: 'a00042' }))
     const moved = await migrateLegacyBackup(store, storage)
     expect(moved).toMatchObject({
       serverId: 'a00042',
-      // Which account wrote it is not known: no account, until added.
       ownerId: null,
+      awaitsOwner: 'a00042',
       title: 'Kettle',
       baseFingerprint: LEGACY_BASE,
       kept: { writerNotes: 'check the ending', tags: ['home'] },
       syncedRev: null,
     })
     expect(storage!.getItem(LEGACY_BACKUP_KEY)).toBeNull()
-    expect((await store.findByServerId('a00042'))?.title).toBe('Kettle')
+    const records = await store.list()
+    for (const userId of ['uB', 'uA', null]) {
+      expect(deskDrafts([], records, userId)).toEqual([])
+      expect(deskDrafts(undefined, records, userId)).toEqual([])
+      expect(visibleRecords(records, userId)).toEqual([])
+    }
+    // Sign-out keeps it, still hidden; nobody is told of it after sign-in.
+    await clearSyncedRecords(store, storage)
+    expect(await store.list()).toHaveLength(1)
+    expect(draftsOnDeviceSentence(await store.list())).toBeNull()
+  })
+
+  it('shows to the writer whose account lists its article, and never to another', async () => {
+    const { store, storage } = await freshStore()
+    storage!.setItem(LEGACY_BACKUP_KEY, backup({ articleId: 'a00042' }))
+    await migrateLegacyBackup(store, storage)
+    // Writer B's account lists other drafts: nothing is claimed.
+    expect(await claimBackups(store, 'uB', new Set(['a00007']))).toBe(0)
+    expect(deskDrafts([], await store.list(), 'uB')).toEqual([])
+    // Writer A's account lists the article: it is A's now.
+    expect(await claimBackups(store, 'uA', new Set(['a00042']))).toBe(1)
+    const [record] = await store.list()
+    expect(record).toMatchObject({ ownerId: 'uA', serverId: 'a00042' })
+    expect(record?.awaitsOwner).toBeUndefined()
+    const listed = {
+      _id: 'a00042',
+      title: 'Kettle',
+      firstLine: 'The kettle',
+      words: 2,
+      updatedAt: 100,
+    }
+    expect(
+      deskDrafts([listed], await store.list(), 'uA').map((d) => d.firstLine)
+    ).toEqual(['The kettle knows before I do.'])
+    expect(deskDrafts([], await store.list(), 'uB')).toEqual([])
+    expect(deskDrafts([], await store.list(), null)).toEqual([])
+  })
+
+  it('words written signed out are offered to whoever signs in next, labelled, never as one of their own', () => {
+    const signedOut = record({ ownerId: null, rev: 2, syncedRev: null })
+    const mine = record({ ownerId: 'u1', rev: 2, syncedRev: 2, savedAt: 1 })
+    const rows = deskDrafts([], [signedOut, mine], 'u1')
+    expect(rows.find((d) => d.localId === signedOut.localId)).toMatchObject({
+      ownerless: true,
+      offered: true,
+    })
+    expect(rows.find((d) => d.localId === mine.localId)?.offered).toBe(false)
+    // Signed out, every draft here is this browser's: nothing is offered.
+    expect(deskDrafts([], [signedOut], null)[0]?.offered).toBe(false)
+  })
+
+  it('with no article id: not moved and not removed; the old key keeps it, and nobody sees it', async () => {
+    const { store, storage } = await freshStore()
+    const raw = backup()
+    storage!.setItem(LEGACY_BACKUP_KEY, raw)
+    expect(await migrateLegacyBackup(store, storage)).toBeNull()
+    expect(storage!.getItem(LEGACY_BACKUP_KEY)).toBe(raw)
+    expect(await store.list()).toEqual([])
+    // Asked again (every page load): the same.
+    expect(await migrateLegacyBackup(store, storage)).toBeNull()
+    expect(storage!.getItem(LEGACY_BACKUP_KEY)).toBe(raw)
   })
 
   it('keeps the old key when the device store refuses the write', async () => {
     const { store, storage } = await freshStore()
-    storage!.setItem(LEGACY_BACKUP_KEY, backup())
+    storage!.setItem(LEGACY_BACKUP_KEY, backup({ articleId: 'a00042' }))
     vi.spyOn(store, 'write').mockResolvedValue({
       ok: false,
       reason: 'failed',
@@ -319,7 +383,12 @@ describe('the earlier editor backup', () => {
     const moved = await migrateLegacyBackup(store, storage)
     expect(moved?.localId.startsWith('l-')).toBe(true)
     expect(moved?.serverId).toBeNull()
+    expect(moved?.awaitsOwner).toBe('a00042')
     expect(await store.list()).toHaveLength(2)
+    expect(visibleRecords(await store.list(), 'u1')).toHaveLength(1)
+    // Claimed by the article's writer: their own draft beside the other.
+    expect(await claimBackups(store, 'u1', new Set(['a00042']))).toBe(1)
+    expect((await store.get(moved!.localId))?.ownerId).toBe('u1')
   })
 
   // The earlier editor's recovery rule, ported with its cases.

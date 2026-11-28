@@ -41,6 +41,7 @@ import {
   keptOnlyHere,
 } from './legacyBackup'
 import { checkLimits, type LimitName } from './limits'
+import { publishedAs, rememberPublished } from './publishedDrafts'
 import {
   EMERGENCY_KEY,
   EMPTY_DOC,
@@ -52,142 +53,48 @@ import {
   localIdForServer,
   newLocalId,
   type DraftRecord,
-  type KeptFields,
 } from './record'
 
 // ---------------------------------------------------------------------------
-// The account, as the session needs it
+// The account, as the session needs it (lib/drafts/accountErrors.ts)
 
-export type SaveRequest = {
-  localId: string
-  /** null: create a draft. */
-  id: string | null
-  /** For an update, the account's `updatedAt` this text started from: the
-   * account refuses the update when its copy has moved on. Never null for
-   * an update. */
-  baseUpdatedAt: number | null
-  /** For a create, this device's id for the draft: a create sent again
-   * returns the draft the first one made. */
-  clientId: string | null
-  title: string
-  content: JSONContent
-}
-
-/** The draft's id and the account's `updatedAt` after the save (the base
- * for the next update), and whether this call made the draft: false for an
- * update, and for a create whose client id the account already knew, when
- * the draft may hold an earlier create's words or a change made since. */
-export type SaveResult = { id: string; updatedAt: number; created: boolean }
-
-export type AccountPort = {
-  save(request: SaveRequest): Promise<SaveResult>
-  /** The account's copy now (null: not this writer's draft), read when the
-   * base for an update is not known. Throws when it cannot be read. */
-  readRow?(serverId: string): Promise<AccountRow | null>
-}
-
-/** The account refused: the draft changed since this text's base. */
-export class DraftChangedError extends Error {
-  constructor(readonly updatedAt: number | null = null) {
-    super('The draft changed somewhere else')
-  }
-}
-/** The account has no such draft for this writer. */
-export class DraftGoneError extends Error {
-  constructor() {
-    super('The draft is not in this account')
-  }
-}
-/** The article is published and cannot be saved as a draft. */
-export class DraftLockedError extends Error {
-  constructor() {
-    super('The article is published')
-  }
-}
-/** The account refused these words as they are (too large, a title too
- * long): sending them again cannot work until they change. */
-export class DraftRefusedError extends Error {
-  constructor(readonly limit: LimitName) {
-    super(`The account refused the draft (${limit})`)
-  }
-}
-
-/** The account's copy of a draft, as a subscription delivers it. */
-export type AccountRow = {
-  id: string
-  authorId: string
-  title: string
-  content: JSONContent | null
-  updatedAt: number
-  published: boolean
-  /** Compared with the earlier editor's backup only. */
-  kept: KeptFields
+import {
+  DraftChangedError,
+  DraftGoneError,
+  DraftLockedError,
+  DraftRefusedError,
+  SaveFaultError,
+  SignedOutError,
+  type AccountPort,
+  type AccountRow,
+  type SaveRequest,
+  type SaveResult,
+} from './accountErrors'
+export {
+  DraftChangedError,
+  DraftGoneError,
+  DraftLockedError,
+  DraftRefusedError,
+  SaveFaultError,
+  SignedOutError,
+  type AccountPort,
+  type AccountRow,
+  type SaveRequest,
+  type SaveResult,
 }
 
 // ---------------------------------------------------------------------------
-// Status
+// Status (lib/drafts/status.ts)
 
-export type DraftStatus =
-  | { kind: 'loading' }
-  | { kind: 'new' }
-  | { kind: 'saving' }
-  | { kind: 'saved' }
-  /** On this device only, by design: signed out, or not yet added. */
-  | { kind: 'device' }
-  /** On this device; the account does not have it yet. */
-  | {
-      kind: 'device-only'
-      /** `waiting`: nothing goes from here yet (another tab sends these
-       * words, or the account's copy has not been heard of). */
-      reason: 'offline' | 'failed' | 'too-large' | 'held' | 'waiting'
-      limit?: LimitName
-    }
-  /** Neither this device nor the account holds the latest words.
-   * `oneSlot`: this browser keeps one draft when its storage refuses, and
-   * another draft's unsaved words hold that place. */
-  | { kind: 'not-saved'; oneSlot?: boolean }
-  /** Published: not edited here. */
-  | { kind: 'locked' }
-  /** Not on this device and not in this account. */
-  | { kind: 'gone' }
-
-export const STATUS_WORDS = {
-  loading: '',
-  new: 'New draft',
-  saving: 'Saving…',
-  saved: 'Saved',
-  device: 'Saved on this device',
-  'device-only': 'Saved on this device. Not yet saved to your account.',
-  'not-saved': 'Not saved. Keep this page open and try again.',
-  locked: 'Published',
-  gone: '',
-} as const satisfies Record<DraftStatus['kind'], string>
-
-export function statusWords(status: DraftStatus): string {
-  return STATUS_WORDS[status.kind]
-}
-
-/** The kinds a screen reader hears when they change (never each save). */
-export function announcedKind(
-  status: DraftStatus
-): 'saved' | 'device' | 'device-only' | 'not-saved' | null {
-  switch (status.kind) {
-    case 'saved':
-    case 'device':
-    case 'device-only':
-    case 'not-saved':
-      return status.kind
-    default:
-      return null
-  }
-}
-
-export type DraftNotice =
-  | { kind: 'kept-both'; title: string }
-  | { kind: 'held' }
-  | { kind: 'account-gone' }
-  /** Published somewhere else while this device held words it lacks. */
-  | { kind: 'published-elsewhere'; title: string }
+import type { DraftNotice, DraftStatus } from './status'
+export {
+  STATUS_WORDS,
+  announcedKind,
+  statusSentence,
+  statusWords,
+  type DraftNotice,
+  type DraftStatus,
+} from './status'
 
 // ---------------------------------------------------------------------------
 
@@ -369,6 +276,15 @@ export class DraftSession {
   /** Closed with words not yet sent: one more save goes. */
   private finalPush = false
   /** Published and removed from this device: nothing is written again. */
+  /** The earlier editor's backup, not this writer's (or not known to be):
+   * nothing of it is shown, written or sent. */
+  /** The account said no one is signed in; nothing is sent until a
+   * sign-in. */
+  private accountSignedOut = false
+  /** The account refused a save as malformed (its code); nothing is sent
+   * again from this page. */
+  private fault: string | null = null
+  private backupHidden = false
   private forgotten = false
   /** The writer's latest change here that the device has not stored yet
    * (0: none). */
@@ -465,11 +381,32 @@ export class DraftSession {
       session.checkOpening(slot.doc)
       return session
     }
+    if (found?.awaitsOwner !== undefined) {
+      // The earlier editor's backup: nothing of it shows until the account
+      // says the article is the signed-in writer's. Without an article to
+      // ask about, only the desk can tell.
+      const session = new DraftSession(
+        options,
+        found,
+        found.rev,
+        true,
+        found.serverId !== null
+      )
+      session.editorDoc = EMPTY_DOC
+      if (found.serverId === null) session.backupHidden = true
+      return session
+    }
     if (found) {
       const session = new DraftSession(options, found, found.rev, true, false)
       session.checkOpening(found.doc)
       return session
     }
+    // A draft this browser published: its article, from the account.
+    const published =
+      target.kind === 'local'
+        ? publishedAs(target.localId, options.storage ?? null)
+        : null
+    if (published) target = { kind: 'account', serverId: published }
     const fresh: DraftRecord = {
       localId:
         target.kind === 'local'
@@ -550,10 +487,22 @@ export class DraftSession {
     )
   }
 
+  /** The draft is a writer's, and no one is signed in now (the session
+   * ended while it was open): its words stay on this device, not shown,
+   * until that writer signs in again. */
+  get ownerSignedOut(): boolean {
+    return (
+      !this.backupHidden && this.record.ownerId !== null && this.userId === null
+    )
+  }
+
   /** Whether the draft belongs to someone other than who is signed in
    * (or to an account while no one is): it is not shown. */
   get foreign(): boolean {
-    return this.record.ownerId !== null && this.record.ownerId !== this.userId
+    return (
+      this.backupHidden ||
+      (this.record.ownerId !== null && this.record.ownerId !== this.userId)
+    )
   }
 
   get status(): DraftStatus {
@@ -572,6 +521,9 @@ export class DraftSession {
     if (this.limitOver)
       return { kind: 'device-only', reason: 'too-large', limit: this.limitOver }
     if (accountHas) return { kind: 'saved' }
+    if (this.accountSignedOut)
+      return { kind: 'device-only', reason: 'signed-out' }
+    if (this.fault) return { kind: 'device-only', reason: 'fault' }
     if (this.accountTrouble)
       return { kind: 'device-only', reason: this.accountTrouble }
     // Nothing goes from here yet: another tab sends these words, or the
@@ -617,6 +569,7 @@ export class DraftSession {
   change(next: { title?: string; doc?: JSONContent }) {
     if (this.closed || this.held || this.locked || this.gone || this.loading)
       return
+    if (this.record.awaitsOwner !== undefined) return
     if (next.title !== undefined) this.record.title = next.title
     if (next.doc !== undefined) {
       this.record.doc = next.doc
@@ -678,6 +631,8 @@ export class DraftSession {
   setAccount(userId: string | null, account: AccountPort | null) {
     this.userId = userId
     this.account = account
+    // A new sign-in: the account is asked again.
+    this.accountSignedOut = false
     if (!account) this.cancelAccountTimers()
     this.onChange()
     if (this.syncs) this.scheduleAccount(0)
@@ -710,6 +665,8 @@ export class DraftSession {
 
   private async writeDevice(): Promise<void> {
     if (this.forgotten) return
+    // A backup waiting for its writer is never written over.
+    if (this.record.awaitsOwner !== undefined) return
     if (this.held && this.storedRev !== null) return
     const snapshot: DraftRecord = {
       ...this.record,
@@ -801,6 +758,7 @@ export class DraftSession {
   pageHidden(): boolean {
     if (this.held || this.locked || this.gone || this.loading || this.forgotten)
       return true
+    if (this.record.awaitsOwner !== undefined) return true
     const latest = this.record.rev
     if (latest === 0 && !this.record.serverId) return true
     let safe = this.safeRev >= latest
@@ -849,6 +807,8 @@ export class DraftSession {
 
   /** Back online, or the writer asked: try the account now. */
   retryNow() {
+    // After a sign-in, a session the account said had ended is asked again.
+    this.accountSignedOut = false
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.retryIndex = 0
@@ -893,6 +853,7 @@ export class DraftSession {
       if (this.closed && !this.pending && !this.finalPush) return
       if (!this.syncs || this.held || this.locked || this.gone) return
       if (this.loading) return
+      if (this.accountSignedOut || this.fault) return
       await this.flushDevice()
       // What the account may be sent: what the device holds, or memory
       // when the device refuses every write.
@@ -1214,6 +1175,25 @@ export class DraftSession {
       this.onChange()
       return
     }
+    if (error instanceof SignedOutError) {
+      // Nothing is sent until the writer signs in again; the editor says so.
+      this.accountSignedOut = true
+      this.cancelAccountTimers()
+      this.onChange()
+      return
+    }
+    if (error instanceof SaveFaultError) {
+      // A fault in this code: never sent again from this page. The words
+      // stay on this device; one line for whoever looks, with no words.
+      if (!this.fault)
+        console.error(
+          `Write: the account refused a save as malformed (${error.code}). The draft is kept on this device.`
+        )
+      this.fault = error.code
+      this.cancelAccountTimers()
+      this.onChange()
+      return
+    }
     this.accountTrouble = 'failed'
     this.failures++
     if (this.failures >= MAX_FAILURES) this.stopped = true
@@ -1341,6 +1321,8 @@ export class DraftSession {
   accountUnknown() {
     if (this.reconciled) return
     this.reconciled = true
+    // Signed out, whose backup it is cannot be known.
+    if (this.record.awaitsOwner !== undefined) this.backupHidden = true
     if (this.storedRev === null && this.safeRev === 0 && this.record.serverId)
       this.gone = true
     this.loading = false
@@ -1358,6 +1340,14 @@ export class DraftSession {
   }
 
   private async reconcile(row: AccountRow | null) {
+    if (this.record.awaitsOwner !== undefined) {
+      // The earlier editor's backup is shown only to the article's writer.
+      if (!row || !this.userId || row.authorId !== this.userId) {
+        this.backupHidden = true
+        return
+      }
+      await this.claimBackup(this.userId)
+    }
     const stored = this.storedRev !== null || this.safeRev > 0
     if (!row) {
       if (stored && this.record.serverId && hasWords(this.record)) {
@@ -1513,6 +1503,19 @@ export class DraftSession {
    * reader's sanitiser shows what the editor keeps; past the reading limits
    * it cannot say, and the editor's own parse decides (`editorParsed`).
    */
+  /** The account says the backup's article is this writer's: theirs now. */
+  private async claimBackup(userId: string) {
+    this.record.ownerId = userId
+    delete this.record.awaitsOwner
+    await this.store.update(this.record.localId, (stored) => {
+      const mine: DraftRecord = { ...stored, ownerId: userId }
+      delete mine.awaitsOwner
+      return mine
+    })
+    this.editorDoc = this.record.doc
+    this.checkOpening(this.record.doc)
+  }
+
   private checkOpening(stored: JSONContent) {
     const version = editorVersion(stored, this.sources)
     if (version === null) {
@@ -1634,6 +1637,10 @@ export class DraftSession {
     this.closed = true
     this.forgotten = true
     this.locked = true
+    // Its address may be opened again (Back, a reload): it shows the
+    // published article, never a new empty draft.
+    if (this.record.serverId)
+      rememberPublished(this.record.localId, this.record.serverId, this.storage)
     this.cancelAccountTimers()
     if (this.deviceTimer !== null) this.timers.clearTimeout(this.deviceTimer)
     if ((this.record.syncedRev ?? -1) < this.record.rev) {

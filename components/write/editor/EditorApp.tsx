@@ -9,12 +9,14 @@ import { Notice } from '@/system/components/Notice'
 import { EditIcon, ReadItIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 import { firstPage } from '@/shell/firstPage'
-import { openSignIn } from '@/shell/signIn'
+import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
-import { getSafeReturnPath } from '@/lib/auth/safeReturnPath'
 import { rememberPublish, takePublishIntent } from '@/lib/drafts/publishIntent'
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
+import type { AccountRow } from '@/lib/drafts/accountErrors'
+import { SETTLE_DOC_MS } from '@/hooks/write/useSettledDoc'
+import { watchPointer } from '@/hooks/write/useSettlingPresses'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
 import { hasSentence } from '@/lib/drafts/shareLine'
 import { EditorFrame } from '../EditorFrame'
@@ -24,14 +26,20 @@ import { EditorStatus } from './EditorStatus'
 import { LinkSheet } from './LinkSheet'
 import { ReadIt } from './ReadIt'
 import { RowBoundary } from './RowBoundary'
+import { SignedOutNotice } from './SignedOutNotice'
 import { TitleField } from './TitleField'
 import { WritingSurface } from './WritingSurface'
 import { WritingToolbar } from './WritingToolbar'
 
 const ROW_RETRY_MS = 5_000
+/** Reads of the account's copy tried before the editor stops and says so
+ * (a wrong address fails every time; its error text may be withheld). */
+const ROW_ATTEMPTS = 4
 const SIGN_IN_FOR_PICTURES = 'Sign in to add pictures to a draft.'
 
-/** The account refused the address itself: it is not a draft id. */
+/** The account refused the address itself: it is not a draft id. Where
+ * the error's text is withheld this says no, and the bounded retries
+ * stop instead. */
 function isNotADraftId(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
   return /ArgumentValidationError|does not match validator/i.test(message)
@@ -59,6 +67,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   /** The chosen share line went with an edit (the Publish sheet says so). */
   const [shareLineLost, setShareLineLost] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  // So the press that opens Publish is known to the sheets' press guard.
+  useEffect(() => watchPointer(), [])
   const upload = useBodyImageUpload(editor)
 
   // The title shows what the session opened, and any newer version.
@@ -84,9 +94,13 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       session.accountUnknown()
   }, [session, auth.loading, auth.userId])
 
-  // A failed read of the account's copy is tried again; it never reads as
-  // "the draft is gone". An address that is not a draft id is not here.
+  // A failed read of the account's copy is tried again a few times; it
+  // never reads as "the draft is gone". An address the account says is not
+  // a draft id is not here.
   const [rowAttempt, setRowAttempt] = useState(0)
+  const [rowGaveUp, setRowGaveUp] = useState(false)
+  /** Failed reads since the last success or Try again. */
+  const rowFailures = useRef(0)
   const rowError = useCallback(
     (error: unknown) => {
       if (isNotADraftId(error)) {
@@ -94,24 +108,71 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         return
       }
       session?.accountUnreadable()
+      rowFailures.current += 1
+      if (rowFailures.current >= ROW_ATTEMPTS) {
+        setRowGaveUp(true)
+        return
+      }
       window.setTimeout(() => setRowAttempt((n) => n + 1), ROW_RETRY_MS)
     },
     [draft, session]
   )
+  const accountRow = draft.accountRow
+  const onRow = useCallback(
+    (row: AccountRow | null) => {
+      rowFailures.current = 0
+      accountRow(row)
+    },
+    [accountRow]
+  )
+  const readAgain = useCallback(() => {
+    rowFailures.current = 0
+    setRowGaveUp(false)
+    setRowAttempt((n) => n + 1)
+  }, [])
+
+  /** Signs in over this page, or on the sign-in page, back to this draft.
+   * When the sheet closes the account is asked again (the writer may be
+   * the same as before, whose session the account said had ended). */
+  const signIn = useCallback(() => {
+    const path = window.location.pathname
+    if (!openSignIn({ kind: 'draft', draft: session?.localId ?? null })) {
+      window.location.assign(signInHref(path))
+      return
+    }
+    const off = sheetStack.subscribe(() => {
+      if (sheetStack.get().some((e) => e.id === SIGN_IN_SHEET && e.open)) return
+      off()
+      session?.retryNow()
+    })
+  }, [session])
 
   useEffect(() => {
     editor?.commands.setFocusMode(focus)
   }, [editor, focus])
 
-  // After every edit the share line is looked up again by its words.
+  // After edits the share line is looked up again by its words: when
+  // typing pauses, and at once before Publish.
   const shareLine = session?.record.shareLine?.text ?? null
-  const currentDoc = session?.editorDoc
-  useEffect(() => {
+  const checkShareLine = useCallback(() => {
     if (!session || !shareLine || session.held || session.locked) return
-    if (hasSentence(currentDoc, shareLine)) return
+    if (hasSentence(session.editorDoc, shareLine)) return
     session.setShareLine(null)
     setShareLineLost(true)
-  }, [session, shareLine, currentDoc])
+  }, [session, shareLine])
+  useEffect(() => {
+    if (!session || !shareLine) return
+    checkShareLine()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const off = session.subscribe(() => {
+      clearTimeout(timer)
+      timer = setTimeout(checkShareLine, SETTLE_DOC_MS)
+    })
+    return () => {
+      clearTimeout(timer)
+      off()
+    }
+  }, [session, shareLine, checkShareLine])
 
   const close = useCallback(async () => {
     await draft.close()
@@ -119,14 +180,41 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     else router.push('/write')
   }, [draft, router])
 
+  // Read when called: the link shortcut is bound once, when the editor is
+  // built, before the editor exists.
+  const editorRef = useRef<Editor | null>(null)
+  useEffect(() => {
+    editorRef.current = editor
+  }, [editor])
   const openLink = useCallback(() => {
-    if (!editor) return
+    const current = editorRef.current
+    if (!current) return
     setLink({
       open: true,
       current:
-        (editor.getAttributes('link').href as string | undefined) ?? null,
+        (current.getAttributes('link').href as string | undefined) ?? null,
     })
-  }, [editor])
+  }, [])
+
+  // The body's handlers keep their identity, so typing never re-renders
+  // the writing surface.
+  const onBodyChange = useCallback(
+    (next: JSONContent) => session?.change({ doc: next }),
+    [session]
+  )
+  const onBodyParsed = useCallback(
+    (parsed: JSONContent) => session?.editorParsed(parsed),
+    [session]
+  )
+  const picture = useRef({ signedIn: false, upload })
+  useEffect(() => {
+    picture.current = { signedIn: !!auth.userId, upload }
+  })
+  const onImageFile = useCallback((file: File) => {
+    const { signedIn, upload: current } = picture.current
+    if (signedIn) void current.upload(file)
+    else current.refuse(SIGN_IN_FOR_PICTURES)
+  }, [])
 
   /** Publish: signed out, sign in first (the draft waits here); signed in,
    * the draft goes to the account and the sheet opens. */
@@ -136,15 +224,21 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       rememberPublish(session.localId)
       const path = window.location.pathname
       if (!openSignIn({ kind: 'publish', draft: session.localId }))
-        window.location.assign(
-          `/login?next=${encodeURIComponent(getSafeReturnPath(path, '/write'))}`
-        )
+        window.location.assign(signInHref(path))
       return
     }
     if (session.record.ownerId === null) await session.addToAccount()
+    // The line chosen in Read it, looked up now: typing may not have paused.
+    const lost =
+      shareLineLost ||
+      (shareLine !== null &&
+        !session.held &&
+        !session.locked &&
+        !hasSentence(session.editorDoc, shareLine))
+    checkShareLine()
     void session.saveNow()
-    sheetStack.open('write-publish', { session, shareLineLost })
-  }, [auth.userId, session, shareLineLost])
+    sheetStack.open('write-publish', { session, shareLineLost: lost })
+  }, [auth.userId, session, shareLineLost, shareLine, checkShareLine])
 
   // Back from signing in after pressing Publish: the sheet opens again.
   useEffect(() => {
@@ -163,7 +257,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         <AccountRowWatch
           serverId={session.serverId}
           userId={auth.userId}
-          onRow={draft.accountRow}
+          onRow={onRow}
         />
       </RowBoundary>
     ) : null
@@ -173,7 +267,27 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       <>
         {rowWatch}
         <EditorFrame onClose={storeAndLeave}>
-          {session?.rowTrouble ? (
+          {rowGaveUp ? (
+            <div className="qt-write__column">
+              <Notice
+                tone="info"
+                title="This draft could not be opened."
+                action={
+                  <div className="qt-write__notice-actions">
+                    <Button variant="primary" onClick={readAgain}>
+                      Try again
+                    </Button>
+                    <Button variant="secondary" href="/write">
+                      Go to your desk
+                    </Button>
+                  </div>
+                }
+              >
+                Your account did not give it: the address may not be one of your
+                drafts, or your account is not answering.
+              </Notice>
+            </div>
+          ) : session?.rowTrouble ? (
             <div className="qt-write__column">
               <Notice tone="info" title="Your draft could not be read.">
                 Your account did not answer. Trying again in a moment.
@@ -185,6 +299,15 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     )
 
   const status = session.status
+  // The writer's draft, and the session ended: say so, and the way back.
+  if (session.ownerSignedOut)
+    return (
+      <EditorFrame onClose={storeAndLeave}>
+        <div className="qt-write__column">
+          <SignedOutNotice onSignIn={signIn} />
+        </div>
+      </EditorFrame>
+    )
   if (draft.hidden || status.kind === 'gone')
     return (
       <EditorFrame onClose={storeAndLeave}>
@@ -217,7 +340,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         }}
       >
         <Icon icon={reading ? EditIcon : ReadItIcon} size={20} />
-        {reading ? 'Edit' : 'Read it'}
+        <span className="qt-write__chip-label">
+          {reading ? 'Edit' : 'Read it'}
+        </span>
       </button>
       {session.locked ? null : (
         <button
@@ -243,6 +368,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           notice={session.notice}
           status={status}
           rowTrouble={session.rowTrouble}
+          rowStopped={rowGaveUp}
+          onReadAgain={readAgain}
           published={
             session.locked && session.serverId
               ? { articleId: session.serverId, title }
@@ -251,6 +378,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           upload={upload.state}
           onKeepEditing={() => void session.keepEditing()}
           onClose={() => void close()}
+          onSignIn={signIn}
           onStopUpload={upload.stop}
           onDismissUpload={upload.dismiss}
         />
@@ -284,22 +412,18 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             key={session.localId}
             initial={doc}
             editable={editable}
-            onChange={(next) => session.change({ doc: next })}
-            onParsed={(parsed) => session.editorParsed(parsed)}
+            onChange={onBodyChange}
+            onParsed={onBodyParsed}
             onReady={setEditor}
             onLink={openLink}
-            onImageFile={(file) =>
-              auth.userId
-                ? void upload.upload(file)
-                : upload.refuse(SIGN_IN_FOR_PICTURES)
-            }
+            onImageFile={onImageFile}
           />
         </div>
       </div>
       {reading ? null : (
         <WritingToolbar
           editor={editor}
-          doc={doc}
+          session={session}
           editable={editable}
           focus={focus}
           onFocus={setFocus}

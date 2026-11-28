@@ -39,6 +39,11 @@ export type DraftRecord = {
    * it confirmed. After a reload they tell this device's own saves (any of
    * them may have landed) from a change made elsewhere. */
   sentFingerprints?: string[]
+  /** The earlier editor's backup, whose writer is not known (its key
+   * outlived sign-out): the article it was written for. Shown to nobody,
+   * and never sent, until the signed-in writer's account shows that article
+   * as theirs; it is then theirs (`ownerId`) and this mark goes. */
+  awaitsOwner?: string
 }
 
 export type KeptFields = {
@@ -89,6 +94,14 @@ export function isRecordId(value: string): boolean {
 }
 
 /** Whether the account lacks a change this record holds. */
+/** Whether the signed-in writer (`userId`, null signed out) may see this
+ * record: their own, or one written on this browser signed out. An earlier
+ * editor's backup waits for its writer and is shown to nobody. */
+export function visibleTo(record: DraftRecord, userId: string | null): boolean {
+  if (record.awaitsOwner !== undefined) return false
+  return record.ownerId === null || record.ownerId === userId
+}
+
 export function hasUnsyncedWords(record: DraftRecord): boolean {
   return record.syncedRev === null || record.syncedRev < record.rev
 }
@@ -167,6 +180,11 @@ export function parseRecord(value: unknown): DraftRecord | null {
     shareLine = { text: v.shareLine.text }
   }
   if (v.original !== undefined && !isObject(v.original)) return null
+  if (
+    v.awaitsOwner !== undefined &&
+    !(typeof v.awaitsOwner === 'string' && isServerId(v.awaitsOwner))
+  )
+    return null
   const kept = parseKept(v.kept)
   if (kept === false) return null
   // One fingerprint (`sentFingerprint`, first `createFingerprint`): the
@@ -202,6 +220,7 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (v.original !== undefined) record.original = v.original as JSONContent
   if (kept) record.kept = kept
   if (sent.length) record.sentFingerprints = [...new Set(sent)]
+  if (typeof v.awaitsOwner === 'string') record.awaitsOwner = v.awaitsOwner
   return record
 }
 

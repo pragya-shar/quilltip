@@ -1,12 +1,13 @@
 /**
- * The saving model under the faults a review found: each test drives one
- * way words could be lost or a change made elsewhere overwritten, and
- * asserts the outcome that keeps them.
+ * The saving model under faults: each test drives one way words could be
+ * lost or a change made elsewhere overwritten, and asserts the outcome
+ * that keeps them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DraftSession,
   sendWaitingDrafts,
+  statusSentence,
   statusWords,
   type AccountRow,
   type SessionOptions,
@@ -154,9 +155,9 @@ describe('the emergency slot', () => {
     await tick(300)
     expect(readEmergency(s.storage)?.title).toBe('X')
     expect(y.status).toEqual({ kind: 'not-saved', oneSlot: true })
-    expect(statusWords(y.status)).toBe(
-      'Not saved. Keep this page open and try again.'
-    )
+    expect(statusWords(y.status)).toBe('Not saved')
+    // The one-slot notice says the whole of it.
+    expect(statusSentence(y.status)).toBeNull()
     expect(y.needsLeaveGuard).toBe(true)
     // The first draft is still listed and opens with its words.
     expect(
@@ -479,43 +480,102 @@ describe('the earlier editor’s backup', () => {
   const backup = (over: Record<string, unknown>) =>
     JSON.stringify({ savedAt: 500, ...over })
 
-  it('belongs to no account: it is never sent to whoever signs in next', async () => {
+  it('writer B never sees writer A’s backup, signed in or out, and nothing of it is sent or changed', async () => {
+    // Writer A's draft on the account; A wrote the backup in the earlier
+    // editor and signed out (the old key stays).
+    const a = new FakeAccount('uA')
+    const { id } = await a.save({
+      localId: newLocalId(),
+      id: null,
+      baseUpdatedAt: null,
+      clientId: null,
+      title: 'Private',
+      content: doc('saved words of writer A'),
+    })
     const s = await setup(new FakeAccount('uB'))
-    // Written by writer A in the earlier editor; A signed out (the key stays).
     s.storage.setItem(
       LEGACY_BACKUP_KEY,
       backup({
         title: 'Private',
-        content: doc('words of writer A'),
-        articleId: 'a00042',
+        content: doc('unsaved words of writer A'),
+        articleId: id,
       })
     )
-    // Writer B signs in and opens Write.
     await migrateLegacyBackup(s.store, s.storage)
+    const before = await s.store.list()
+    // Writer B signs in: nothing waits to be sent.
     const sent = await sendWaitingDrafts({
       store: s.store,
       userId: 'uB',
       account: s.account,
-      readRow: async (id) => s.account.row(id),
+      readRow: async (row) => s.account.row(row),
       open: new Set(),
       storage: s.storage,
     })
     expect(sent).toBe(0)
-    expect(s.account.rows.size).toBe(0)
-    expect((await s.store.list())[0]?.ownerId).toBeNull()
-    // Opening its article id as B: not B's article; the words stay on this
-    // device as a draft of this browser.
-    const opened = await DraftSession.open(
+    // B opens A's article address: the account says it is A's.
+    const asB = await DraftSession.open(
       s.options({ userId: 'uB', account: s.account }),
-      { kind: 'account', serverId: 'a00042' }
+      { kind: 'account', serverId: id }
     )
-    await opened.applyAccountRow(null)
+    expect(documentWords(asB.editorDoc)).not.toContain('writer A')
+    await asB.applyAccountRow(a.row(id))
     await tick(2_000)
-    expect(s.account.rows.size).toBe(0)
-    expect(await deviceTexts(s.store)).toEqual([
-      'Private (this device)|words of writer A',
-    ])
-    expect((await s.store.list())[0]?.ownerId).toBeNull()
+    expect(asB.foreign).toBe(true)
+    expect(documentWords(asB.editorDoc)).not.toContain('writer A')
+    await asB.close()
+    // Signed out, the same address: nothing shown.
+    const out = await DraftSession.open(
+      s.options({ userId: null, account: null }),
+      {
+        kind: 'account',
+        serverId: id,
+      }
+    )
+    out.accountUnknown()
+    expect(out.foreign || out.status.kind === 'gone').toBe(true)
+    expect(documentWords(out.editorDoc)).not.toContain('writer A')
+    out.pageHidden()
+    await out.close()
+    // Nothing sent anywhere; the backup is as it was, still waiting.
+    expect(s.account.calls).toEqual([])
+    expect(a.calls).toHaveLength(1)
+    expect(await s.store.list()).toEqual(before)
+    expect(readEmergency(s.storage)).toBeNull()
+  })
+
+  it('writer A sees their backup once their account copy arrives', async () => {
+    const s = await setup(new FakeAccount('uA'))
+    const { id } = await s.account.save({
+      localId: newLocalId(),
+      id: null,
+      baseUpdatedAt: null,
+      clientId: null,
+      title: 'Kettle',
+      content: doc('saved words'),
+    })
+    s.storage.setItem(
+      LEGACY_BACKUP_KEY,
+      backup({
+        title: 'Kettle',
+        content: doc('saved words and the unsaved end'),
+        articleId: id,
+        savedAt: 9_999_999,
+      })
+    )
+    await migrateLegacyBackup(s.store, s.storage)
+    const session = await DraftSession.open(
+      s.options({ userId: 'uA', account: s.account }),
+      { kind: 'account', serverId: id }
+    )
+    // Not shown before the account says whose article it is.
+    expect(documentWords(session.editorDoc)).not.toContain('unsaved end')
+    await session.applyAccountRow(s.account.row(id))
+    await tick(0)
+    expect(session.foreign).toBe(false)
+    expect(session.record.ownerId).toBe('uA')
+    expect(session.record.awaitsOwner).toBeUndefined()
+    expect(documentWords(session.editorDoc)).toContain('unsaved end')
   })
 
   it('joins the writer’s account when its article is theirs and holds every word', async () => {
@@ -669,7 +729,7 @@ describe('small ones', () => {
     expect(accountTexts(s.account)).toEqual(['River|mine and more'])
   })
 
-  it('signed out, an account draft with no copy here is not here; one with a copy shows it', async () => {
+  it('signed out, an account draft is not here, with or without an earlier editor’s backup of it', async () => {
     const s = await setup()
     const out = { account: null, userId: null }
     const none = await DraftSession.open(s.options(out), {
@@ -688,18 +748,19 @@ describe('small ones', () => {
       })
     )
     await migrateLegacyBackup(s.store, s.storage)
+    // The earlier editor's backup: whose it is cannot be known signed out.
     const kept = await DraftSession.open(s.options(out), {
       kind: 'account',
       serverId: 'a00042',
     })
     kept.accountUnknown()
-    expect(kept.status.kind).toBe('device')
-    expect(documentWords(kept.editorDoc)).toBe('from the old editor')
+    expect(kept.foreign || kept.status.kind === 'gone').toBe(true)
+    expect(documentWords(kept.editorDoc)).toBe('')
     expect(await s.store.list()).toHaveLength(1)
   })
 })
 
-describe('a second review', () => {
+describe('lost answers, several tabs and desks, other devices', () => {
   it('two create answers lost with typing between, then a create that finds the draft: the later words are saved, never replaced', async () => {
     const s = await setup()
     s.account.mode = 'drop'
@@ -1097,7 +1158,7 @@ describe('a second review', () => {
   })
 })
 
-describe('a third review', () => {
+describe('closing, hiding and reopening while saves are on their way', () => {
   it('the desk sending a closed tab’s words while the editor opens the draft and types: one article, no copy', async () => {
     const s = await setup()
     const { id, session } = await accountDraft(s, 'start')
@@ -1313,7 +1374,78 @@ describe('a third review', () => {
   })
 })
 
-describe('the merged account', () => {
+describe('the account says no, for reasons that are not the words', () => {
+  const refusing = (s: Setup, code: string) => ({
+    save: async () => {
+      s.account.calls.push({} as never)
+      throw accountRefusal(new ConvexError({ code }))
+    },
+    readRow: s.account.readRow,
+  })
+
+  it('not signed in: said, the words stay here, and nothing is tried again until a sign-in', async () => {
+    const s = await setup()
+    const session = await newDraft(s, { account: refusing(s, 'not-signed-in') })
+    session.change({ title: 'Late', doc: doc('words after the session ended') })
+    await tick(2_000)
+    expect(session.status).toEqual({
+      kind: 'device-only',
+      reason: 'signed-out',
+    })
+    for (let i = 0; i < 6; i++) await tick(30_000)
+    session.change({ doc: doc('words after the session ended, and more') })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(1)
+    expect((await s.store.get(session.localId))?.doc).toEqual(
+      doc('words after the session ended, and more')
+    )
+    // Signed in again: the words go.
+    session.setAccount('u1', s.account)
+    await tick(2_000)
+    expect(session.status.kind).toBe('saved')
+    expect(accountTexts(s.account)).toEqual([
+      'Late|words after the session ended, and more',
+    ])
+  })
+
+  for (const code of ['base-required', 'invalid-client-id'])
+    it(`${code}: stopped at once, the words stay here, said, and one console line with the code and no words`, async () => {
+      const s = await setup()
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const session = await newDraft(s, { account: refusing(s, code) })
+      session.change({ title: 'Secret title', doc: doc('secret words') })
+      await tick(2_000)
+      for (let i = 0; i < 6; i++) await tick(30_000)
+      session.change({ doc: doc('secret words, more') })
+      await tick(2_000)
+      for (let i = 0; i < 6; i++) await tick(30_000)
+      expect(s.account.calls).toHaveLength(1)
+      expect(session.status).toEqual({ kind: 'device-only', reason: 'fault' })
+      expect((await s.store.get(session.localId))?.doc).toEqual(
+        doc('secret words, more')
+      )
+      expect(logged).toHaveBeenCalledTimes(1)
+      const line = String(logged.mock.calls[0]?.[0])
+      expect(line).toContain(code)
+      expect(line).not.toMatch(/secret/i)
+      logged.mockRestore()
+    })
+
+  it('the session ends while the editor is open: the draft says whose it is, and that no one is signed in', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Mine', doc: doc('my words') })
+    await tick(2_000)
+    session.setAccount(null, null)
+    expect(session.ownerSignedOut).toBe(true)
+    expect(session.foreign).toBe(true)
+    session.setAccount('u1', s.account)
+    expect(session.ownerSignedOut).toBe(false)
+    expect(session.foreign).toBe(false)
+  })
+})
+
+describe('published or deleted elsewhere', () => {
   it('a create whose id made a draft that is published now: the words are kept as a new draft, the writer is told, nothing loops', async () => {
     const s = await setup()
     // The create lands; its answer is lost. The draft is then published
@@ -1394,6 +1526,42 @@ describe('the merged account', () => {
     expect(await s.store.list()).toEqual([])
     expect(s.account.calls).toHaveLength(calls)
     expect(accountTexts(s.account)).toEqual(['River|start'])
+  })
+
+  it('after publishing from a device address, opening that address again shows the article published, never a new empty draft', async () => {
+    const s = await setup()
+    const a = await newDraft(s)
+    a.change({ title: 'Shelf', doc: doc('words') })
+    await tick(2_000)
+    const id = a.serverId!
+    s.account.publish(id)
+    await a.forget()
+    expect(await s.store.list()).toEqual([])
+    // Back, or a reload, at /write/l-…
+    const again = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    expect(again.serverId).toBe(id)
+    expect(again.status.kind).toBe('loading')
+    again.change({ doc: doc('typed into nothing') })
+    await again.applyAccountRow(s.account.row(id))
+    expect(again.status.kind).toBe('locked')
+    expect(again.notice).toBeNull()
+    await tick(30_000)
+    expect(await s.store.list()).toEqual([])
+    expect(accountTexts(s.account)).toEqual(['Shelf|words'])
+    // Signed out, the same address: not here, never an empty draft.
+    const out = await DraftSession.open(
+      s.options({ userId: null, account: null }),
+      {
+        kind: 'local',
+        localId: a.localId,
+      }
+    )
+    out.accountUnknown()
+    expect(out.status.kind).toBe('gone')
+    expect(await s.store.list()).toEqual([])
   })
 
   it('a draft deleted elsewhere, then a create with its id: a new draft with the latest words', async () => {

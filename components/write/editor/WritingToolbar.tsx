@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import type { Editor, JSONContent } from '@tiptap/core'
+import { useEffect, useMemo, useState } from 'react'
+import type { Editor } from '@tiptap/core'
 import { IconButton } from '@/system/components/IconButton'
 import { AddImageIcon, LinkIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
@@ -13,6 +13,8 @@ import {
 } from '@/lib/drafts/limits'
 import { estimateArticleReadingMinutes } from '@/lib/reading-time'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
+import type { DraftSession } from '@/lib/drafts/session'
+import { useSettledDoc } from '@/hooks/write/useSettledDoc'
 import { TextStyleMenu } from './TextStyleMenu'
 
 const LIMIT_WORDS: Record<LimitName, string> = {
@@ -55,7 +57,7 @@ function useKeyboardLift() {
 /** The writing tools, above the keyboard, with the word and minute count. */
 export function WritingToolbar({
   editor,
-  doc,
+  session,
   editable,
   focus,
   onFocus,
@@ -64,7 +66,8 @@ export function WritingToolbar({
   imageBlocked,
 }: {
   editor: Editor | null
-  doc: JSONContent
+  /** Counted a moment after typing pauses, never at every keystroke. */
+  session: DraftSession
   editable: boolean
   focus: boolean
   onFocus: (on: boolean) => void
@@ -74,20 +77,15 @@ export function WritingToolbar({
   imageBlocked: string | null
 }) {
   const lift = useKeyboardLift()
-  const words = wordCount(doc)
-  const minutes = estimateArticleReadingMinutes(doc)
-  // How close the draft is to a limit, measured a moment after typing.
-  const [limit, setLimit] = useState<{ name: LimitName; share: number } | null>(
-    null
-  )
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => {
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
-      const report = checkLimits('', doc, deploymentSources())
-      setLimit(report.closest.share >= SHOW_LIMIT_FROM ? report.closest : null)
-    }, 400)
-    return () => clearTimeout(timer.current)
+  const doc = useSettledDoc(session) ?? session.editorDoc
+  const { words, minutes, limit } = useMemo(() => {
+    // How close the draft is to a limit, and the count.
+    const report = checkLimits('', doc, deploymentSources())
+    return {
+      words: wordCount(doc),
+      minutes: estimateArticleReadingMinutes(doc),
+      limit: report.closest.share >= SHOW_LIMIT_FROM ? report.closest : null,
+    }
   }, [doc])
 
   return (

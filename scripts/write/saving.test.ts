@@ -4,6 +4,7 @@ import {
   DraftSession,
   announcedKind,
   sendWaitingDrafts,
+  statusSentence,
   statusWords,
   type AccountRow,
   type SessionOptions,
@@ -272,8 +273,9 @@ describe('the account fails', () => {
       kind: 'device-only',
       reason: 'failed',
     })
-    expect(statusWords(session.status)).toBe(
-      'Saved on this device. Not yet saved to your account.'
+    expect(statusWords(session.status)).toBe('On this device')
+    expect(statusSentence(session.status)).toBe(
+      'Saved on this device. Not yet saved to your account. Trying again.'
     )
     expect((await s.store.get(session.localId))?.doc).toEqual(doc('kept here'))
     s.account.mode = 'ok'
@@ -505,7 +507,8 @@ describe('signed out', () => {
     session.change({ title: 'Morning', doc: doc('signed out words') })
     await tick(2_000)
     expect(session.status.kind).toBe('device')
-    expect(statusWords(session.status)).toBe('Saved on this device')
+    expect(statusWords(session.status)).toBe('On this device')
+    expect(statusSentence(session.status)).toBe('Saved on this device.')
     const stored = await s.store.get(session.localId)
     expect(stored?.ownerId).toBeNull()
     // Signing in alone moves nothing (a shared computer).
@@ -600,7 +603,8 @@ describe('the device refuses', () => {
     const session = await newDraft(s)
     session.change({ title: 'Q', doc: doc('nowhere yet') })
     await tick(2_000)
-    expect(statusWords(session.status)).toBe(
+    expect(statusWords(session.status)).toBe('Not saved')
+    expect(statusSentence(session.status)).toBe(
       'Not saved. Keep this page open and try again.'
     )
     expect(announcedKind(session.status)).toBe('not-saved')

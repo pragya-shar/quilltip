@@ -75,6 +75,24 @@ function openTarget(address: DraftAddress, newId: string): OpenTarget {
   }
 }
 
+/** What the editor screen shows of a session, as one value. */
+export function screenKey(session: DraftSession | null): string {
+  if (!session) return ''
+  return JSON.stringify([
+    session.status,
+    session.notice,
+    session.held,
+    session.locked,
+    session.foreign,
+    session.loading,
+    session.rowTrouble,
+    session.localId,
+    session.serverId,
+    session.record.ownerId,
+    session.record.shareLine?.text ?? null,
+  ])
+}
+
 export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   const convex = useConvex()
   const account = useMemo(
@@ -89,7 +107,16 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   const newId = useRef<string>('')
   if (!newId.current) newId.current = newLocalId()
 
-  const bump = useCallback(() => setVersion((v) => v + 1), [])
+  // The screen re-renders when what it shows changes (the status, a
+  // notice, the draft's id), not at every keystroke: the words are in the
+  // editor, and what counts them listens for themselves.
+  const shown = useRef('')
+  const bump = useCallback(() => {
+    const key = screenKey(sessionRef.current)
+    if (key === shown.current) return
+    shown.current = key
+    setVersion((v) => v + 1)
+  }, [])
   const addressKey =
     address.kind === 'account'
       ? `a:${address.serverId}`

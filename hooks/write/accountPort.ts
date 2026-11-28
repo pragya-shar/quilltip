@@ -15,9 +15,11 @@ import {
   DraftGoneError,
   DraftLockedError,
   DraftRefusedError,
+  SaveFaultError,
+  SignedOutError,
   type AccountPort,
   type AccountRow,
-} from '@/lib/drafts/session'
+} from '@/lib/drafts/accountErrors'
 import type { JSONContent } from '@tiptap/core'
 
 /** An account refusal (`ConvexError({ code, ... })`): its code and the
@@ -74,9 +76,14 @@ export function accountRefusal(error: unknown): unknown {
       return new DraftRefusedError(
         refusal.reason === 'array-too-long' ? 'list' : 'shape'
       )
+    case 'not-signed-in':
+      return new SignedOutError()
+    case 'base-required':
+    case 'invalid-client-id':
+      return new SaveFaultError(refusal.code)
     default:
-      // not-signed-in, base-required, invalid-client-id, or not a refusal:
-      // tried again a few times, then the writer is told.
+      // Not a refusal (offline, a timeout, a server error): tried again a
+      // few times, then the writer is told.
       return error
   }
 }

@@ -124,6 +124,12 @@ const NONE = { listeners: new Set<() => void>(), version: 0 }
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   const skip = args === 'skip'
   const entry = skip ? null : entryFor(getFunctionName(ref), args ?? {})
+  // A failed query nobody is watching is asked again when watched again,
+  // as the real client subscribes afresh.
+  if (entry?.error && entry.listeners.size === 0) {
+    entry.error = null
+    entry.loaded = false
+  }
   useSyncExternalStore(
     (listener) => {
       const target = entry ?? NONE

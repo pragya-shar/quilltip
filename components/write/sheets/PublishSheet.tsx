@@ -12,7 +12,7 @@ import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
 import { profileNameError } from '@/lib/profile/profileRules'
 import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
-import { useSettlingPresses } from './settlePresses'
+import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { TipsStep } from './TipsStep'
 
 /**

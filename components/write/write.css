@@ -210,6 +210,21 @@
     gap: var(--qt-space-2);
     flex-shrink: 0;
   }
+  /* On the narrowest phones Read it is its icon (its name stays for screen
+   * readers), so the save status is read in full beside it. */
+  @media (max-width: 23.99rem) {
+    .qt-write__actions .qt-write__chip {
+      padding-inline: var(--qt-space-3);
+    }
+    .qt-write__actions .qt-write__chip-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
   .qt-write__chip {
     display: inline-flex;
     align-items: center;
@@ -249,6 +264,12 @@
   }
   .qt-write__notices:empty {
     display: none;
+  }
+  /* The whole save status, under the bar, while it holds. */
+  .qt-write__status-line {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    color: var(--qt-ink-2);
   }
   .qt-write__notice-actions {
     display: flex;

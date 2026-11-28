@@ -32,6 +32,9 @@ export type UploadState =
   | { kind: 'uploading'; percent: number }
   | { kind: 'failed'; message: string }
 
+/** Said when a picture does not upload, whatever the server said. */
+export const UPLOAD_FAILED = 'The picture did not upload. Try again.'
+
 export const ONE_AT_A_TIME =
   'One picture at a time. Add the next one when this one is in.'
 
@@ -99,10 +102,8 @@ export function useBodyImageUpload(editor: Editor | null) {
           controller.signal
         )
         if (!result.success || !result.url) {
-          setState({
-            kind: 'failed',
-            message: result.error ?? 'The picture did not upload. Try again.',
-          })
+          // Our own sentence: the server's text is not for the writer.
+          setState({ kind: 'failed', message: UPLOAD_FAILED })
           return
         }
         const attrs = checkedImageAttrs(
@@ -133,10 +134,7 @@ export function useBodyImageUpload(editor: Editor | null) {
           setState({ kind: 'idle' })
           return
         }
-        setState({
-          kind: 'failed',
-          message: 'The picture did not upload. Try again.',
-        })
+        setState({ kind: 'failed', message: UPLOAD_FAILED })
       } finally {
         unmark(place)
         if (current.current?.place === place) current.current = null

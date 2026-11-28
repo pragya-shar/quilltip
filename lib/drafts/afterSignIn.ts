@@ -7,16 +7,26 @@
  * registry is in this tree.
  */
 import { deviceStore } from './openStore'
+import type { DraftRecord } from './record'
+
+/** The sentence for drafts written here signed out, or null. An earlier
+ * editor's backup waiting for its writer is not one of them. */
+export function draftsOnDeviceSentence(
+  records: readonly DraftRecord[]
+): string | null {
+  const count = records.filter(
+    (r) => r.ownerId === null && r.awaitsOwner === undefined && r.rev > 0
+  ).length
+  if (!count) return null
+  return count === 1
+    ? 'You have a draft on this device. Add it to your account from Write.'
+    : `You have ${count} drafts on this device. Add them to your account from Write.`
+}
 
 export const draftsOnDeviceStep = {
   name: 'drafts on this device',
   timeoutMs: 1_500,
   async run(): Promise<string | null> {
-    const records = await (await deviceStore()).list()
-    const count = records.filter((r) => r.ownerId === null && r.rev > 0).length
-    if (!count) return null
-    return count === 1
-      ? 'You have a draft on this device. Add it to your account from Write.'
-      : `You have ${count} drafts on this device. Add them to your account from Write.`
+    return draftsOnDeviceSentence(await (await deviceStore()).list())
   },
 }

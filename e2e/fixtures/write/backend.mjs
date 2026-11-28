@@ -69,6 +69,7 @@ function makeState() {
     clientIds: new Map(),
     delays: new Map(),
     fails: new Map(),
+    refusals: new Map(),
     calls: [],
     permanentStorage: false,
     uploads: new Map(),
@@ -542,6 +543,9 @@ export async function call(kind, run, user, name, args, origin) {
   if (kind !== 'query') s.calls.push({ name, args, at: Date.now() })
   const delay = s.delays.get(name) ?? s.delays.get('*') ?? 0
   if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+  // A refusal by code, as the account gives it (`/__refuse`).
+  const code = s.refusals.get(name)
+  if (code) return { status: 400, body: { error: code, data: { code } } }
   if (s.fails.get(name) || (kind !== 'query' && s.fails.get('*')))
     return {
       status: 503,

@@ -205,6 +205,13 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     } catch {
       // Blocked storage: the article opens without the arrival.
     }
+    // Back from the article comes to the article's own address (the
+    // published article), never to the draft's device address.
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `/write/${published.articleId}`
+    )
     router.push(`${path}?live=1`)
   }, [published, router])
 

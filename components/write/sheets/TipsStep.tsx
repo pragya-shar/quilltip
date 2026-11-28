@@ -17,7 +17,7 @@ import {
   type RegistrarPhase,
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
-import { useSettlingPresses } from './settlePresses'
+import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 
 const shorten = (address: string) =>
   `${address.slice(0, 4)}…${address.slice(-4)}`

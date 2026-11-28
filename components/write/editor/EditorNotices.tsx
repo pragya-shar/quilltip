@@ -3,19 +3,27 @@
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { limitReason } from '@/lib/drafts/limits'
-import type { DraftNotice, DraftStatus } from '@/lib/drafts/session'
+import {
+  statusSentence,
+  type DraftNotice,
+  type DraftStatus,
+} from '@/lib/drafts/status'
 import type { UploadState } from '@/hooks/write/useBodyImageUpload'
 import { PublishedNotice } from './PublishedNotice'
+import { SignedOutNotice } from './SignedOutNotice'
 
 /** What the writer needs to know about this draft, next to it. */
 export function EditorNotices({
   notice,
   status,
   rowTrouble,
+  rowStopped,
+  onReadAgain,
   published,
   upload,
   onKeepEditing,
   onClose,
+  onSignIn,
   onStopUpload,
   onDismissUpload,
 }: {
@@ -23,16 +31,32 @@ export function EditorNotices({
   status: DraftStatus
   /** The account's copy could not be read just now. */
   rowTrouble: boolean
+  /** Reading it was tried a few times and stopped. */
+  rowStopped: boolean
+  onReadAgain: () => void
   /** The article, when this draft is published. */
   published: { articleId: string; title: string } | null
   upload: UploadState
   onKeepEditing: () => void
   onClose: () => void
+  /** Signs in and comes back to this draft. */
+  onSignIn: () => void
   onStopUpload: () => void
   onDismissUpload: () => void
 }) {
+  const line = statusSentence(status)
   return (
     <div className="qt-write__notices">
+      {line && status.kind !== 'device' ? (
+        <Notice tone={status.kind === 'not-saved' ? 'failure' : 'pending'}>
+          {line}
+        </Notice>
+      ) : line ? (
+        <p className="qt-write__status-line">{line}</p>
+      ) : null}
+      {status.kind === 'device-only' && status.reason === 'signed-out' ? (
+        <SignedOutNotice onSignIn={onSignIn} />
+      ) : null}
       {notice?.kind === 'held' ? (
         <Notice
           tone="info"
@@ -86,8 +110,20 @@ export function EditorNotices({
         </Notice>
       ) : null}
       {rowTrouble ? (
-        <Notice tone="info" title="Your account did not answer">
-          Your words are on this device. Trying your account again in a moment.
+        <Notice
+          tone="info"
+          title="Your account did not answer"
+          action={
+            rowStopped ? (
+              <Button variant="secondary" onClick={onReadAgain}>
+                Try again
+              </Button>
+            ) : undefined
+          }
+        >
+          {rowStopped
+            ? 'Your words are on this device.'
+            : 'Your words are on this device. Trying your account again in a moment.'}
         </Notice>
       ) : null}
       {status.kind === 'locked' && published ? (

@@ -159,6 +159,8 @@ describe('the account’s publish refusals, in words', () => {
       'already-published',
       'draft-changed',
       'document-too-large',
+      // Refused by the account once its readability check is wired.
+      'document-not-readable',
       'wallet-not-verified',
       'title-required',
       'body-empty',
@@ -172,6 +174,9 @@ describe('the account’s publish refusals, in words', () => {
     }
     expect(publishRefusalWords({ code: 'title-required', minLength: 3 })).toBe(
       'Add a title of at least 3 characters. Nothing was published.'
+    )
+    expect(publishRefusalWords({ code: 'document-not-readable' })).toBe(
+      'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
     )
     expect(publishRefusalWords({ code: 'something-else' })).toBeNull()
     expect(publishRefusalWords(null)).toBeNull()

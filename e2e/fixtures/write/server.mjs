@@ -11,6 +11,7 @@
 //   /__state                                  the run's drafts and calls
 //   /__seed (POST JSON article)               add an article to the run
 //   /__permanent?on=1                         permanent storage on
+//   /__refuse?name=write:saveDraft&code=X     refuse one function by code
 //   /__chain?v2=0&confirmMs=1500              tips on chain off; confirm delay
 //   /__chain?outcome=failed|expired           how a sent request ends
 //   /__chain?payoutOutdated=1                 tips go to an unconfirmed address
@@ -118,6 +119,11 @@ Bun.serve({
       const bytes = await request.arrayBuffer()
       const wait = s.delays.get('upload') ?? 0
       if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+      // Storage refusing, in its own words.
+      if (s.fails.get('upload'))
+        return new Response('Internal: storage bucket q-77 refused the write', {
+          status: 500,
+        })
       const storageId = newId('s')
       s.uploads.set(storageId, {
         bytes,
@@ -138,6 +144,13 @@ Bun.serve({
         url.searchParams.get('name') ?? '*',
         Number(url.searchParams.get('ms') ?? 0)
       )
+      return json({ ok: true })
+    }
+    if (url.pathname === '/__refuse') {
+      const code = url.searchParams.get('code')
+      const name = url.searchParams.get('name') ?? ''
+      if (code) s.refusals.set(name, code)
+      else s.refusals.delete(name)
       return json({ ok: true })
     }
     if (url.pathname === '/__fail') {

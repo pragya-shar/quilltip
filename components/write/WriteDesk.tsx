@@ -5,6 +5,7 @@ import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
 import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { AddIcon, WriteIcon } from '@/system/icons'
 import { useDrafts } from '@/hooks/write/useDrafts'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
@@ -60,6 +61,7 @@ export function WriteDesk() {
             Readers tip the exact line that got them. You keep 97.5% of every
             tip. No setup: you sign in when you publish.
           </p>
+          <TestnetNote />
           <Button
             variant="primary"
             size="l"

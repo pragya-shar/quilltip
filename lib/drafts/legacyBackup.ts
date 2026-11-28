@@ -175,10 +175,12 @@ export const LEGACY_BASE = 'legacy-backup'
 /**
  * Moves the old backup into the device store, then removes the old key.
  * Which account wrote it is not known (the old key outlived sign-out), so
- * it becomes a draft of this browser only: it reaches an account only when
- * the writer taps "Add to your account", or when the account's copy of its
- * article is the signed-in writer's and holds all its words. Returns the
- * new record, or null when there was nothing to move.
+ * it waits for its writer (`awaitsOwner`): shown to nobody, and never sent,
+ * until the signed-in writer's account shows its article as theirs (the
+ * desk's list, or the account's copy when the editor opens it). A backup
+ * with no article cannot be told whose it is: it is neither moved nor
+ * removed, and nobody is shown it. Returns the new record, or null when
+ * nothing was moved.
  */
 export async function migrateLegacyBackup(
   store: DeviceStore,
@@ -213,18 +215,21 @@ export async function migrateLegacyBackup(
   }
   const serverId =
     backup.articleId && isServerId(backup.articleId) ? backup.articleId : null
+  // Whose words these are cannot be known: they stay where they are.
+  if (!serverId) return null
   // One record per article: when this device already holds one for it,
   // the backup becomes a draft of its own rather than replacing it.
-  const taken = serverId ? await store.get(localIdForServer(serverId)) : null
+  const taken = await store.get(localIdForServer(serverId))
   const record: DraftRecord = {
-    localId: serverId && !taken ? localIdForServer(serverId) : newLocalId(),
+    localId: taken ? newLocalId() : localIdForServer(serverId),
     serverId: taken ? null : serverId,
     ownerId: null,
+    awaitsOwner: serverId,
     title: editorTitle(backup.title),
     doc: backup.content,
     rev: 1,
     baseUpdatedAt: null,
-    baseFingerprint: serverId && !taken ? LEGACY_BASE : null,
+    baseFingerprint: taken ? null : LEGACY_BASE,
     shareLine: null,
     savedAt: Number.isFinite(backup.savedAt) ? backup.savedAt : now,
     syncedRev: null,

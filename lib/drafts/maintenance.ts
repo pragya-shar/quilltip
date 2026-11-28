@@ -6,7 +6,12 @@
  * fields of the earlier editor's backup).
  */
 import { clearEmergency, readEmergency, type DeviceStore } from './deviceStore'
-import { hasUnsyncedWords, holdsDeviceOnly, type DraftRecord } from './record'
+import {
+  hasUnsyncedWords,
+  holdsDeviceOnly,
+  visibleTo,
+  type DraftRecord,
+} from './record'
 
 const LOCK_PREFIX = 'quilltip-draft:'
 
@@ -150,10 +155,35 @@ export async function unsyncedRecordsOf(
   )
 }
 
+/**
+ * The earlier editor's backups whose article the signed-in writer's account
+ * lists as theirs (`articleIds`): theirs now, shown and saved like any of
+ * their drafts. Returns how many.
+ */
+export async function claimBackups(
+  store: DeviceStore,
+  userId: string,
+  articleIds: ReadonlySet<string>
+): Promise<number> {
+  let claimed = 0
+  for (const record of await store.list()) {
+    const articleId = record.awaitsOwner
+    if (articleId === undefined || !articleIds.has(articleId)) continue
+    const next = await store.update(record.localId, (stored) => {
+      if (stored.awaitsOwner !== articleId) return null
+      const mine: DraftRecord = { ...stored, ownerId: userId }
+      delete mine.awaitsOwner
+      return mine
+    })
+    if (next) claimed++
+  }
+  return claimed
+}
+
 /** The drafts the desk may show: the writer's own and this browser's. */
 export function visibleRecords(
   records: DraftRecord[],
   userId: string | null
 ): DraftRecord[] {
-  return records.filter((r) => r.ownerId === null || r.ownerId === userId)
+  return records.filter((r) => visibleTo(r, userId))
 }

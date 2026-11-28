@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import { pointerJustUsed } from '@/system/inputModality'
 import { holdPresses } from '@/system/pressGuard'
 
 /** How long pointer presses are held: inside a sheet after it opens or
@@ -12,6 +11,21 @@ export const SETTLE_MS = 400
  * opening or changing (a press anywhere), or closing (a press inside it,
  * whoever closed it). */
 export const AFTER_PRESS_MS = 1000
+
+/** The last pointer press or release anywhere on the page. */
+let lastPointerAt = -Infinity
+let watching = false
+/** Starts noting presses; the editor calls it on load, so the press that
+ * opens the first sheet is known. */
+export function watchPointer() {
+  if (watching || typeof window === 'undefined') return
+  watching = true
+  const note = () => {
+    lastPointerAt = performance.now()
+  }
+  window.addEventListener('pointerdown', note, true)
+  window.addEventListener('pointerup', note, true)
+}
 
 /**
  * Write's guard against a doubled press in its sheets. A double tap is
@@ -28,7 +42,7 @@ export const AFTER_PRESS_MS = 1000
  * closed it, pointer presses anywhere are held. A change with no press
  * before it (the account confirming, a minute later) holds nothing. A key
  * press (`detail === 0`) always passes, and so does every press after
- * `SETTLE_MS`.
+ * `SETTLE_MS`; a held key's repeats never press anything in the sheet.
  */
 export function useSettlingPresses<T extends HTMLElement>(
   step: string
@@ -36,10 +50,11 @@ export function useSettlingPresses<T extends HTMLElement>(
   const ref = useRef<T>(null)
   const until = useRef(0)
   const pressedAt = useRef(-Infinity)
+  watchPointer()
 
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
-    if (pointerJustUsed(AFTER_PRESS_MS))
+    if (performance.now() - lastPointerAt <= AFTER_PRESS_MS)
       until.current = performance.now() + SETTLE_MS
   }, [step])
 
@@ -58,8 +73,17 @@ export function useSettlingPresses<T extends HTMLElement>(
       event.preventDefault()
       event.stopImmediatePropagation()
     }
+    // A held Enter or Space repeats: the repeats never press a control
+    // here (the wallet row focused when the picker opens under it).
+    const held = (event: KeyboardEvent) => {
+      if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+      if (!inside(event)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
     window.addEventListener('pointerdown', pressed, true)
     window.addEventListener('click', swallow, true)
+    window.addEventListener('keydown', held, true)
     // The sheet starts to close (the system modal marks its dialog).
     const dialog = ref.current?.closest('dialog')
     const closing = new MutationObserver(() => {
@@ -75,6 +99,7 @@ export function useSettlingPresses<T extends HTMLElement>(
     return () => {
       window.removeEventListener('pointerdown', pressed, true)
       window.removeEventListener('click', swallow, true)
+      window.removeEventListener('keydown', held, true)
       closing.disconnect()
     }
   }, [])

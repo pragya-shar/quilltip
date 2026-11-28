@@ -19,7 +19,9 @@ export function DeskDraftRow({
       <AppLink href={draft.href} className="qt-write-desk__row-link">
         <span className="qt-write-desk__row-title">{title}</span>
         <span className="qt-write-desk__meta">
-          {draft.onDevice ? (
+          {draft.offered ? (
+            <span className="qt-write-desk__tag">Written signed out</span>
+          ) : draft.onDevice ? (
             <span className="qt-write-desk__tag">On this device</span>
           ) : null}
           {wordsLabel(draft.words)} · {editedAgo(draft.editedAt)}

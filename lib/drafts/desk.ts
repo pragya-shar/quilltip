@@ -1,5 +1,10 @@
 import { firstLine, wordCount } from './documentText'
-import { editorTitle, hasUnsyncedWords, type DraftRecord } from './record'
+import {
+  editorTitle,
+  hasUnsyncedWords,
+  visibleTo,
+  type DraftRecord,
+} from './record'
 
 /** A draft as the account's desk lists it (`write.desk`: no body). */
 export type AccountDraft = {
@@ -25,6 +30,9 @@ export type DeskDraft = {
   onDevice: boolean
   /** Written signed out: on no account yet. */
   ownerless: boolean
+  /** Written signed out, offered to the writer signed in now: labelled so
+   * it is never taken for one of their own. */
+  offered: boolean
   /** This device has words the account lacks. */
   unsynced: boolean
 }
@@ -41,6 +49,7 @@ function fromRecord(record: DraftRecord): DeskDraft {
     localId: record.localId,
     onDevice: !record.serverId,
     ownerless: record.ownerId === null,
+    offered: false,
     unsynced: hasUnsyncedWords(record),
   }
 }
@@ -57,9 +66,7 @@ export function deskDrafts(
   records: readonly DraftRecord[],
   userId: string | null
 ): DeskDraft[] {
-  const visible = records.filter(
-    (r) => r.ownerId === null || r.ownerId === userId
-  )
+  const visible = records.filter((r) => visibleTo(r, userId))
   const byServer = new Map(
     visible.filter((r) => r.serverId).map((r) => [r.serverId!, r])
   )
@@ -83,6 +90,7 @@ export function deskDrafts(
       localId: record?.localId ?? null,
       onDevice: false,
       ownerless: false,
+      offered: false,
       unsynced: false,
     })
   }
@@ -99,6 +107,8 @@ export function deskDrafts(
     if (record.rev === 0) continue
     rows.push({ ...fromRecord(record), onDevice: true })
   }
+  if (userId !== null)
+    for (const row of rows) if (row.ownerless) row.offered = true
   const newest = (a: DeskDraft, b: DeskDraft) => b.editedAt - a.editedAt
   rows.sort(newest)
   const [first, ...rest] = rows

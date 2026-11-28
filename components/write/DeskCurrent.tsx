@@ -18,8 +18,12 @@ export function DeskCurrent({
     <article className="qt-write-desk__current" aria-label={title}>
       <AppLink href={draft.href} className="qt-write-desk__current-link">
         <span className="qt-write-desk__meta">
-          {draft.onDevice ? 'On this device · ' : ''}Last edited{' '}
-          {editedAgo(draft.editedAt)}
+          {draft.offered
+            ? 'Written signed out · '
+            : draft.onDevice
+              ? 'On this device · '
+              : ''}
+          Last edited {editedAgo(draft.editedAt)}
         </span>
         <span className="qt-write-desk__current-title">{title}</span>
         {draft.firstLine ? (
