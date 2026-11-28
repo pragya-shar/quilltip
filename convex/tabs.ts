@@ -494,10 +494,10 @@ export const sweepUnpaid = internalMutation({
  * the tables are.
  *
  * The `sweep unaccepted tab tips` cron runs the same pass once a day with
- * `TAB_UNACCEPTED_SWEEP`: no lower bound on the window and up to 50 pages
- * per table, so rows left behind by a gap in the 10-minute job (or older
- * than the feature's first deploy) are expired without an operator. Only if
- * the page-cap warning fires does an operator need to run it with a larger
+ * `TAB_UNACCEPTED_SWEEP`: no lower bound on the window, newest first, up to
+ * 50 pages per table, so rows left behind by a gap in the 10-minute job (or
+ * older than the feature's first deploy) are expired without an operator.
+ * If the page-cap warning fires, an operator runs it once with a larger
  * `maxPages`.
  */
 export const expireUnacceptedTips = internalMutation({
@@ -508,6 +508,7 @@ export const expireUnacceptedTips = internalMutation({
     lookbackMs: v.optional(v.number()),
     limit: v.optional(v.number()),
     maxPages: v.optional(v.number()),
+    order: v.optional(v.union(v.literal('asc'), v.literal('desc'))),
     page: v.optional(v.number()),
   },
   handler: async (
@@ -536,6 +537,7 @@ export const expireUnacceptedTips = internalMutation({
     // pass whose clock runs slightly ahead still finishes.
     const latest = unacceptedTabTipCutoff(now)
     const cutoff = Math.min(args.cutoff ?? latest, latest)
+    const order = args.order ?? 'asc'
     const whole = (value: number | undefined, fallback: number, max: number) =>
       Math.min(Math.max(1, Math.floor(value ?? fallback)), max)
     const lookbackMs = whole(
@@ -546,14 +548,29 @@ export const expireUnacceptedTips = internalMutation({
     const limit = whole(args.limit, TAB_UNACCEPTED_PAGE, 500)
     const maxPages = whole(args.maxPages, TAB_UNACCEPTED_MAX_PAGES, 1000)
     const pageIndex = Math.max(0, Math.floor(args.page ?? 0))
-    const page = await expireUnacceptedTabTipsPage(ctx, {
-      table,
-      from: cutoff - lookbackMs,
-      cutoff,
-      cursor: args.cursor ?? null,
-      numItems: limit,
-      now,
-    })
+    // A later page whose clock is behind its pass would have to clamp the
+    // pass's cutoff, and its cursor belongs to the wider range: it reads
+    // nothing and ends this table's part of the pass. The next run covers
+    // the rest.
+    const behind =
+      args.cursor != null && args.cutoff !== undefined && args.cutoff > latest
+    if (behind) {
+      console.warn(
+        '[tabs] an unaccepted tab tip expiry page ran with its clock behind its pass; this table is left to the next run',
+        { table, cutoff: args.cutoff, latest }
+      )
+    }
+    const page = behind
+      ? { read: 0, expired: 0, kept: [], continueCursor: null }
+      : await expireUnacceptedTabTipsPage(ctx, {
+          table,
+          from: cutoff - lookbackMs,
+          cutoff,
+          cursor: args.cursor ?? null,
+          numItems: limit,
+          now,
+          order,
+        })
     // Either case means an operator should look; no value moves in either.
     if (page.kept.length > 0) {
       console.warn(
@@ -564,8 +581,8 @@ export const expireUnacceptedTips = internalMutation({
     const capped = page.continueCursor !== null && pageIndex + 1 >= maxPages
     if (capped) {
       console.warn(
-        '[tabs] the unaccepted tab tip expiry reached its page cap; newer PREPARED rows in the window were not read this pass',
-        { table, pages: maxPages, limit, cutoff, lookbackMs }
+        `[tabs] the unaccepted tab tip expiry reached its page cap; ${order === 'asc' ? 'newer' : 'older'} PREPARED rows in the window were not read this pass`,
+        { table, pages: maxPages, limit, cutoff, lookbackMs, order }
       )
     }
     const next =
@@ -581,6 +598,7 @@ export const expireUnacceptedTips = internalMutation({
         lookbackMs,
         limit,
         maxPages,
+        order,
       })
     }
     return {

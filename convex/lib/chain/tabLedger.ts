@@ -1190,13 +1190,20 @@ export const TAB_UNACCEPTED_MAX_PAGES = 5
  * The daily catch-up pass: no lower bound on the window (every `PREPARED`
  * row older than the cutoff, back to the first one), so a row left behind
  * while the 10-minute job did not run (a paused deployment, an outage, a
- * broken deploy) is expired within a day of the job running again. Its
- * calls read the same pages of 100; only the number of pages per table is
- * larger: 50 × 100 = 5,000 index rows per table per day at most.
+ * broken deploy) is expired within a day of the job running again. It reads
+ * newest first, so the rows of the latest gap come first and rows that stay
+ * `PREPARED` for good (kept rows, wallet rows the recheck flags) sit at the
+ * old end. Its calls read the same pages of 100, at most 50 pages (5,000
+ * index rows) per table per day. Rows that stay `PREPARED` are re-read every
+ * day, so the cap sets the daily cost however large that pile grows; with
+ * newest first it does not limit which stale rows are reached. The cap
+ * warning fires on any day it is reached; a larger backlog is the operator
+ * run's job (`maxPages` as an argument).
  */
 export const TAB_UNACCEPTED_SWEEP = {
   lookbackMs: Number.MAX_SAFE_INTEGER,
   maxPages: 50,
+  order: 'desc',
 } as const
 
 /** Rows created before this can no longer be accepted (`createdAt < cutoff`). */
@@ -1241,6 +1248,8 @@ export async function expireUnacceptedTabTipsPage(
     cursor: string | null
     numItems: number
     now: number
+    /** `asc` (oldest first) for the 10-minute job, `desc` for the sweep. */
+    order: 'asc' | 'desc'
   }
 ): Promise<UnacceptedTabTipsPage> {
   const page = await ctx.db
@@ -1251,7 +1260,7 @@ export async function expireUnacceptedTabTipsPage(
         .gte('createdAt', args.from)
         .lt('createdAt', args.cutoff)
     )
-    .order('asc')
+    .order(args.order)
     .paginate({ cursor: args.cursor, numItems: args.numItems })
   let expired = 0
   const kept: UnacceptedTabTipsPage['kept'] = []

@@ -109,9 +109,9 @@ crons.interval(
   {}
 )
 
-// The same job once a day over every PREPARED row older than the cutoff, so
-// rows left behind while the 10-minute job did not run are still expired
-// (#706). The same pages of 100; at most 50 pages per table.
+// The same job once a day over every PREPARED row older than the cutoff,
+// newest first, so rows left behind while the 10-minute job did not run are
+// still expired (#706). The same pages of 100; at most 50 pages per table.
 crons.interval(
   'sweep unaccepted tab tips',
   { hours: 24 },
