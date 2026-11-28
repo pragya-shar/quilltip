@@ -133,7 +133,7 @@ function resolvedTarget(file: string, target: string) {
   if (here) return path.join(path.dirname(file), here[1]!)
   const fromRoot = target.match(/\(root,\s*['"]([^'"]+)['"]/)
   if (fromRoot) return path.normalize(fromRoot[1]!)
-  const imported = target.match(/import\(\s*['"]([^'"]+)['"]\s*\)/)
+  const imported = target.match(/import\(\s*['"]([^'"]+)['"]/)
   if (imported) {
     const resolved = path.join(path.dirname(file), imported[1]!)
     return /\.[jt]sx?$/.test(resolved) ? resolved : `${resolved}.tsx`
@@ -141,39 +141,118 @@ function resolvedTarget(file: string, target: string) {
   return `(not a path: ${target.trim()})`
 }
 
-const standIns = [...sources('e2e'), ...sources('scripts')].flatMap((file) => {
-  const source = readFileSync(path.join(repo, file), 'utf8')
-  const found: [string, string][] = []
-  // A Bun.build resolve hook for next/link in a fixture server.
+/** `next/link`, also as a regular expression writes it (`next\/link`). */
+const MENTION = /next\\?\/link/
+
+/** Files that mention next/link without standing in for it, and why. */
+const NOT_STAND_INS: Record<string, string> = {
+  [STUB]: 'the shared stub itself',
+  'scripts/ui/fixture-link.test.ts': 'this test',
+  'scripts/perf/link-prefetch-guard.ts':
+    "the #630 source guard: it reads the app's own next/link imports",
+  'scripts/perf/link-prefetch-guard.test.ts':
+    'app source text that the #630 guard reads',
+}
+
+/** What a file wires next/link to: one target per resolve hook or mock. */
+function wiredTargets(file: string, source: string) {
+  const targets: string[] = []
+  // A Bun.build resolve hook whose filter matches next/link, in any form
+  // (`/^next\/link$/`, `/^(next\/link)$/`), over any line breaks.
   for (const match of source.matchAll(
-    /filter:\s*\/\^next\\\/link\$\/\s*\}\s*,\s*\(\)\s*=>\s*\(\{\s*path:\s*([^\n]+)/g
+    /filter:\s*\/((?:\\.|[^/\\\n])*)\/[a-z]*\s*\}\s*,\s*\(\)\s*=>\s*\(\{\s*path:\s*([^\n]+)/g
   ))
-    found.push([file, resolvedTarget(file, match[1]!)])
-  // A vitest module mock of next/link.
+    if (MENTION.test(match[1]!)) targets.push(resolvedTarget(file, match[2]!))
+  // A vitest module mock of next/link, on one line or over several.
   for (const match of source.matchAll(
-    /vi\.mock\(\s*['"]next\/link['"]\s*,([^\n]+)/g
+    /vi\.(?:do)?[mM]ock\(\s*['"]next\/link['"]\s*,\s*([\s\S]*?)\)\s*(?:\n|$)/g
   ))
-    found.push([file, resolvedTarget(file, match[1]!)])
-  return found
-})
+    targets.push(resolvedTarget(file, match[1]!))
+  return targets
+}
+
+/**
+ * Why a file breaks the rule, or undefined. A file that mentions next/link
+ * must wire it to the shared stub, in a form this test reads, or be listed
+ * in NOT_STAND_INS. A wiring it cannot read fails, so a new form is caught.
+ */
+function problem(file: string, source: string) {
+  if (!MENTION.test(source) || file in NOT_STAND_INS) return undefined
+  const targets = wiredTargets(file, source)
+  if (targets.length === 0)
+    return `${file} mentions next/link, but no resolve hook or vi.mock in it points at ${STUB}`
+  const wrong = targets.filter((target) => target !== STUB)
+  if (wrong.length)
+    return `${file} resolves next/link to ${wrong.join(', ')}, not ${STUB}`
+  return undefined
+}
+
+const files = [...sources('e2e'), ...sources('scripts')]
+const text = (file: string) => readFileSync(path.join(repo, file), 'utf8')
 
 describe('every next/link stand-in', () => {
   it('finds the fixture servers and unit mocks', () => {
-    const files = new Set(standIns.map(([file]) => file))
-    expect(files).toContain('e2e/fixtures/nft/server.mjs')
-    expect(files).toContain('e2e/fixtures/recovery/server.mjs')
-    expect(files).toContain('scripts/article-content/article-covers.test.tsx')
+    const wired = files.filter((file) => wiredTargets(file, text(file)).length)
+    expect(wired).toContain('e2e/fixtures/nft/server.mjs')
+    expect(wired).toContain('e2e/fixtures/recovery/server.mjs')
+    expect(wired).toContain('scripts/article-content/article-covers.test.tsx')
+    expect(wired).toContain('scripts/beta/analytics-consent.test.ts')
   })
 
-  it.each(standIns)('%s resolves next/link to the shared stub', (_, target) => {
-    expect(target).toBe(STUB)
+  it('every file that mentions next/link resolves it to the shared stub', () => {
+    const problems = files
+      .map((file) => problem(file, text(file)))
+      .filter(Boolean)
+    expect(problems).toEqual([])
+  })
+
+  it('lists only files that still mention next/link', () => {
+    for (const file of Object.keys(NOT_STAND_INS))
+      expect(MENTION.test(text(file)), file).toBe(true)
+  })
+
+  it('catches a grouped resolve filter that points at another stub', () => {
+    const server = `build.onResolve({ filter: /^(next\\/link)$/ }, () => ({
+      path: path.join(import.meta.dirname, 'anchor.tsx'),
+    }))`
+    expect(problem('e2e/fixtures/new/server.mjs', server)).toContain(
+      'e2e/fixtures/new/anchor.tsx'
+    )
+  })
+
+  it('catches a vi.mock over several lines that is not the stub', () => {
+    const test = `vi.mock(
+  'next/link',
+  () => ({ default: (props) => createElement('a', props) })
+)
+`
+    expect(problem('scripts/new/card.test.ts', test)).toContain(
+      'resolves next/link to (not a path'
+    )
+  })
+
+  it('accepts a vi.mock over several lines that is the stub', () => {
+    const test = `vi.mock(
+  'next/link',
+  () => import('../../e2e/fixtures/nft/link')
+)
+`
+    expect(problem('scripts/new/card.test.ts', test)).toBeUndefined()
+  })
+
+  it('catches a mention with no wiring this test can read', () => {
+    const server = `build.onResolve({ filter: /^next\\/link$/ }, (args) => {
+      return { path: anchorFor(args) }
+    })`
+    expect(problem('e2e/fixtures/new/server.mjs', server)).toContain(
+      'no resolve hook or vi.mock in it points at'
+    )
   })
 
   it('finds no other next/link stub file', () => {
     const stubs = sources('e2e').filter((file) => {
       if (file === STUB) return false
-      const source = readFileSync(path.join(repo, file), 'utf8')
-      return /export default function \w*Link\b/.test(source)
+      return /export default function \w*Link\b/.test(text(file))
     })
     expect(stubs).toEqual([])
   })
