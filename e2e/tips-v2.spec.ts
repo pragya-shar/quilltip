@@ -2130,3 +2130,57 @@ test.describe('the estimate keeps its shape (#701)', () => {
     })
   }
 })
+
+test.describe("the tip dialog's top stays put (#701)", () => {
+  const SHOTS_701 = process.env.TIP_DIALOG_701_SHOTS
+  for (const [width, height] of [
+    [768, 1024],
+    [1440, 900],
+    [1920, 1080],
+  ] as const) {
+    test.describe(`at ${width} x ${height}`, () => {
+      test.use({ viewport: { width, height } })
+
+      test('a part that grows moves only what is below it (#701)', async ({
+        page,
+      }) => {
+        const errors = await open(page)
+        const dialog = await openArticleTip(page)
+        await connect(dialog)
+        const send = dialog.getByRole('button', { name: SEND_TIP })
+        await expect(send).toBeVisible()
+        // Let the entry animation finish before reading positions.
+        await dialog.evaluate((node) =>
+          Promise.all(node.getAnimations().map((a) => a.finished))
+        )
+        if (SHOTS_701) {
+          await page.screenshot({
+            path: `${SHOTS_701}/tip-dialog-${width}x${height}.png`,
+          })
+        }
+        const tops = () =>
+          dialog.evaluate((node) => {
+            const round = (value: number) => Math.round(value * 10) / 10
+            const top = (el: Element | null) =>
+              el ? round(el.getBoundingClientRect().top) : null
+            return {
+              dialog: top(node),
+              title: top(node.querySelector('h2')),
+              field: top(node.querySelector('.tip-input')),
+              presets: top(node.querySelector('.tip-presets')),
+              estimate: top(node.querySelector('.pay-amount')),
+            }
+          })
+        const before = await tops()
+        // A part at the end of the form grows by 200 px, as a tab notice can.
+        await dialog.evaluate((node) => {
+          const grow = document.createElement('div')
+          grow.style.height = '200px'
+          node.querySelector('.tip-v2-body')!.append(grow)
+        })
+        expect(await tops()).toEqual(before)
+        expect(errors).toEqual([])
+      })
+    })
+  }
+})
