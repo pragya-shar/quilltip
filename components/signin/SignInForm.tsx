@@ -18,8 +18,8 @@ import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
 import {
-  PASSWORD_MIN_LENGTH,
-  PASSWORD_REGEX,
+  PASSWORD_RULES_ATTRIBUTE,
+  passwordRuleMessage,
 } from '@/lib/validations/password-rules'
 
 type FieldErrors = { email?: string; password?: string }
@@ -28,7 +28,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /** The server's password rule, for password managers that generate one. */
 const PASSWORD_RULES: Record<string, string> = {
-  passwordrules: `minlength: ${PASSWORD_MIN_LENGTH}; required: lower; required: upper; required: digit;`,
+  passwordrules: PASSWORD_RULES_ATTRIBUTE,
 }
 
 function check(mode: AuthMode, email: string, password: string): FieldErrors {
@@ -37,11 +37,8 @@ function check(mode: AuthMode, email: string, password: string): FieldErrors {
   else if (!EMAIL.test(email.trim()))
     errors.email = 'Enter an email like name@example.com.'
   if (!password) errors.password = 'Enter your password.'
-  else if (
-    mode === 'create' &&
-    (password.length < PASSWORD_MIN_LENGTH || !PASSWORD_REGEX.test(password))
-  )
-    errors.password = AUTH_MESSAGES.weakPassword
+  else if (mode === 'create')
+    errors.password = passwordRuleMessage(password) ?? undefined
   return errors
 }
 
@@ -142,6 +139,24 @@ export function SignInForm({
       setWaiting(true)
       return
     }
+    // Creating an account with an email that has one: the password typed
+    // may be that account's (a returning reader who did not switch), so
+    // it signs in with it. If not, the form becomes the sign-in form with
+    // the email kept. Sign-up already says an email is taken, so this
+    // tells nobody more than that.
+    if (result.failure.code === 'email-in-use') {
+      setMode('sign-in')
+      onModeChange?.('sign-in')
+      const again = await submit('sign-in', values)
+      if (again?.ok) {
+        setWaiting(true)
+        return
+      }
+      if (password.current) password.current.value = ''
+      setErrors({ password: AUTH_MESSAGES.accountExists })
+      password.current?.focus()
+      return
+    }
     const { field, message } = result.failure
     if (field) {
       setErrors({ [field]: message })
@@ -213,7 +228,7 @@ export function SignInForm({
           // The rule shows once: an error about it takes the hint's place.
           hint={
             mode === 'create' && !errors.password
-              ? 'At least 8 characters, with an uppercase letter, a lowercase letter and a number.'
+              ? 'At least 8 characters. A few words make a good one.'
               : undefined
           }
           error={errors.password}
@@ -266,16 +281,11 @@ export function SignInForm({
       </form>
       {waiting ? null : (
         <>
-          <p className="qt-signin__switch">
-            {mode === 'sign-in' ? 'New here?' : 'Have an account?'}{' '}
-            <button
-              type="button"
-              className="qt-signin__text-button"
-              onClick={switchMode}
-            >
-              {mode === 'sign-in' ? 'Create an account' : 'Sign in'}
-            </button>
-          </p>
+          {/* The other way in is as easy to find as this one: most people
+              who meet the sheet from a first tip are new. */}
+          <Button variant="secondary" size="l" block onClick={switchMode}>
+            {mode === 'sign-in' ? 'Create an account' : 'I have an account'}
+          </Button>
           <p className="qt-signin__terms">
             By continuing you agree to the{' '}
             <TextLink href="/terms">Terms</TextLink>.
