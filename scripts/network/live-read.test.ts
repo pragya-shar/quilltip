@@ -674,9 +674,16 @@ describe('read-only path: helpers', () => {
       write('.env.dev', `CONVEX_DEPLOY_KEY=dev:${INTEGRATION}|abc\n`)
       write('.env.note', `# CONVEX_DEPLOY_KEY=${DEPLOY_KEY}\n`)
       write('.env.prefix', `CONVEX_DEPLOY_KEY=dev:${LIVE}-copy|abc\n`)
+      // The shared guard trims and lower-cases a key, so these name live too.
+      write('.env.upper', `CONVEX_DEPLOY_KEY=DEV:${LIVE.toUpperCase()}|abc\n`)
+      write('.env.mixed', `CONVEX_DEPLOY_KEY=dev:Upbeat-Mockingbird-579|abc\n`)
+      write('.env.spaced', `CONVEX_DEPLOY_KEY=" dev:${LIVE}|abc"\n`)
       expect(envFilesWithLiveAccess([dir])).toEqual([
         real('.env.live'),
         real('.env.local'),
+        real('.env.mixed'),
+        real('.env.spaced'),
+        real('.env.upper'),
       ])
       // The refusal names the file, never the key.
       const message = (() => {

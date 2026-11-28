@@ -268,8 +268,13 @@ const APPROVAL_ASSIGNMENT = new RegExp(
  * further, printed or logged.
  */
 const LIVE_KEY_ASSIGNMENT = new RegExp(
-  `^\\s*(export\\s+)?CONVEX_DEPLOY_KEY\\s*[=:]\\s*["']?[a-z]+:(${LIVE_CONVEX_DEPLOYMENTS.map(
-    (name) => name.replace(/[^a-z0-9]/g, (c) => `\\${c}`)
+  // Type and name in any case, and spaces inside quotes: the shared guard
+  // trims and lower-cases the key before it reads them.
+  `^\\s*(export\\s+)?CONVEX_DEPLOY_KEY\\s*[=:]\\s*["']?\\s*[a-zA-Z]+:(${LIVE_CONVEX_DEPLOYMENTS.map(
+    (name) =>
+      name
+        .replace(/[^a-z0-9]/g, (c) => `\\${c}`)
+        .replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`)
   ).join('|')})\\|`,
   'm'
 )
