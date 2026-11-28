@@ -11,8 +11,10 @@ import { v } from 'convex/values'
  * status change, never a scan. A reader figure (`distinctTippers`) counts
  * signed-in tippers only; tips without a known tipper are counted apart in
  * `unidentifiedTipCount`, so copy can say "N tips" whenever that is above 0.
- * No table keeps when a tip was made: a public figure moves once a day, so
- * nothing public tells who tipped or when.
+ * No table keeps when a tip was made, and a public figure moves once a day,
+ * so nothing public gives a tip a time finer than its day. What the change
+ * between two daily copies still shows is listed in
+ * `convex/lib/counts/public.ts`.
  */
 const figures = {
   /** Counted tips. */
@@ -110,7 +112,10 @@ export const countsTables = {
     liveTips: v.number(),
   }).index('by_key', ['sharerId', 'articleId', 'passageId', 'readerKey']),
 
-  /** The sharer's copy of `shareLineStats`, as of the last daily copy. */
+  /**
+   * The sharer's copy of `shareLineStats`, as of the last daily copy: a row
+   * only from two readers, removed when the line falls below two.
+   */
   shareLineSnapshots: defineTable({
     sharerId: v.id('users'),
     articleId: v.id('articles'),

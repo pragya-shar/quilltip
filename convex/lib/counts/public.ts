@@ -15,10 +15,18 @@
  *   Below that it has no figure at all, not a count of 0 or 1.
  * - No cents are public.
  *
- * So the change between two daily copies never isolates one person's tip:
- * a figure first appears with two contributors in it, and after that a
- * day's change shows a count and whole dollars of a figure that already
- * has two contributors.
+ * What the change between two daily copies shows:
+ * - Below the floor, nothing: a line or an article under two contributors
+ *   has no public figure, so two copies never name it. A figure first
+ *   appears with two contributors in it.
+ * - Above the floor, the change can still tell about one person, because
+ *   whole dollars are public from two contributors:
+ *   - when a figure with two or more contributors gains one tip between
+ *     copies, the change shows that tip's amount to the dollar;
+ *   - a lone earlier tip on a line is shown to be on that line once a
+ *     second person tips it;
+ *   - with two readers on an article, the one who did not tip can see
+ *     about what the other added.
  */
 export const MIN_CONTRIBUTORS = 2
 

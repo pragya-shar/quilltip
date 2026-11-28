@@ -415,8 +415,8 @@ describe('tippers no longer known', () => {
   })
 })
 
-describe('two daily copies isolate no one', () => {
-  test('a day of tips changes only a count and whole dollars, never cents', async () => {
+describe('two daily copies', () => {
+  test('below two contributors no figure, then one that already holds two; no cents', async () => {
     const w = await world()
     await tipLine(w, w.readers[0]!, 1, w.articles[0]!, 120)
     await publish(w)
@@ -483,10 +483,30 @@ describe('a copy run that stops', () => {
         updatedAt: 1,
       })
     )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(await publish(w)).toBe('started')
     expect((await lines(w)).lines).toEqual([
       expect.objectContaining({ count: 2 }),
     ])
+    // The replacement is said once, with the stopped run's day.
+    const said = warn.mock.calls.filter((c) =>
+      String(c[0]).startsWith('counts: the daily copy')
+    )
+    expect(said).toEqual([
+      [
+        'counts: the daily copy of 2026-11-27 stopped in phase passages; replaced by 2026-11-28',
+      ],
+    ])
+    // A finished run is replaced the next day without a word.
+    warn.mockClear()
+    nextDay()
+    expect(await publish(w)).toBe('started')
+    expect(
+      warn.mock.calls.filter((c) =>
+        String(c[0]).startsWith('counts: the daily copy')
+      )
+    ).toEqual([])
+    warn.mockRestore()
     // A run started today and still going is left to finish.
     await w.t.run(async (ctx) => {
       const run = (await ctx.db.query('countsSnapshotRuns').unique())!
@@ -495,5 +515,165 @@ describe('a copy run that stops', () => {
     expect(await w.t.mutation(internal.counts.startSnapshot, {})).toBe(
       'running'
     )
+  })
+})
+
+describe('the copy follows every public change', () => {
+  test('a dollars-only change reaches the article copy', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, null, w.articles[0]!, 100)
+    await tipLine(w, w.readers[1]!, null, w.articles[0]!, 100)
+    await publish(w)
+    expect(await articleFigures(w)).toEqual({
+      label: 'readers',
+      count: 2,
+      dollars: 2,
+    })
+    // A returning reader: the count stays, the dollars move.
+    nextDay()
+    await tipLine(w, w.readers[0]!, null, w.articles[0]!, 500)
+    await publish(w)
+    expect(await articleFigures(w)).toEqual({
+      label: 'readers',
+      count: 2,
+      dollars: 7,
+    })
+  })
+
+  test('a line counts readers, not tips, in readers mode', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, 1)
+    await tipLine(w, w.readers[0]!, 1)
+    await tipLine(w, w.readers[1]!, 1)
+    await publish(w)
+    expect((await lines(w)).lines.map((l) => [l.label, l.count])).toEqual([
+      ['readers', 2],
+    ])
+  })
+
+  test('a label change at an equal count reaches the line copy', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, 1)
+    const b = await tipLine(w, w.readers[1]!, 1)
+    await publish(w)
+    expect((await lines(w)).lines.map((l) => [l.label, l.count])).toEqual([
+      ['readers', 2],
+    ])
+    await setState(w, b, 'UNPAID')
+    await tipLine(w, w.gone, 1)
+    nextDay()
+    await publish(w)
+    expect((await lines(w)).lines.map((l) => [l.label, l.count])).toEqual([
+      ['tips', 2],
+    ])
+  })
+})
+
+describe("a sharer's lines", () => {
+  async function sharing(w: World, passageIds: string[]) {
+    const sharer = await w.t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'sharer',
+        email: 'sharer@example.test',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    )
+    const links = new Map<string, Id<'shares'>>()
+    for (const [i, passageId] of passageIds.entries())
+      links.set(
+        passageId,
+        await w.t.run((ctx) =>
+          ctx.db.insert('shares', {
+            code: `abcdefg${'hjkmn'[i]}`,
+            kind: 'personal',
+            articleId: w.articles[0]!,
+            passageId,
+            sentenceStart: 0,
+            sentenceEnd: 0,
+            quote: 'A shared line.',
+            contentVersion: 1,
+            createdBy: sharer,
+            createdAt: 1,
+            checkedAt: 1,
+          } as never)
+        )
+      )
+    /** A whole-article tip opened from the sharer's link to `passageId`. */
+    const through = async (tipper: Id<'users'>, passageId: string) => {
+      const tip = await addTip(w, {
+        kind: 'tab',
+        tipper,
+        articleId: w.articles[0]!,
+        sentence: null,
+        cents: 50,
+        at: nextAt++,
+      })
+      await w.t.run((ctx) =>
+        ctx.db.patch(tip.rowId, {
+          sourceShareId: links.get(passageId)!,
+        } as never)
+      )
+      await replay(w, tip)
+      return tip
+    }
+    const shown = () =>
+      w.t
+        .withIdentity({ subject: `${sharer}|session` })
+        .query(api.counts.mySharedLines, {})
+    const stored = () =>
+      w.t.run(async (ctx) =>
+        (await ctx.db.query('shareLineSnapshots').collect()).map((r) => [
+          r.passageId,
+          r.readers,
+        ])
+      )
+    const running = () =>
+      w.t.run(async (ctx) =>
+        (await ctx.db.query('shareLineStats').collect()).map((r) => r.readers)
+      )
+    return { through, shown, stored, running }
+  }
+
+  test('the copy holds a line only from two readers, and drops one that falls below', async () => {
+    const w = await world()
+    const s = await sharing(w, ['p-shared-line'])
+    // One reader, twice: no row.
+    const first = await s.through(w.readers[0]!, 'p-shared-line')
+    await s.through(w.readers[0]!, 'p-shared-line')
+    await publish(w)
+    expect(await s.stored()).toEqual([])
+    // A second reader: a row with two.
+    const second = await s.through(w.readers[1]!, 'p-shared-line')
+    nextDay()
+    await publish(w)
+    expect(await s.stored()).toEqual([['p-shared-line', 2]])
+    expect((await s.shown()).map((l) => l.readers)).toEqual([2])
+    // A reversed tip takes its reader back only with the reader's last tip.
+    await setState(w, first, 'UNPAID')
+    expect(await s.running()).toEqual([2])
+    await setState(w, second, 'REJECTED')
+    expect(await s.running()).toEqual([1])
+    nextDay()
+    await publish(w)
+    expect(await s.stored()).toEqual([])
+    expect(await s.shown()).toEqual([])
+  })
+
+  test.each([
+    ['the earlier line shared first', ['p-aaaa', 'p-bbbb']],
+    ['the later line shared first', ['p-bbbb', 'p-aaaa']],
+  ] as const)('equal counts are ordered by passage: %s', async (_, order) => {
+    const w = await world()
+    const s = await sharing(w, [...order])
+    for (const passageId of order) {
+      await s.through(w.readers[0]!, passageId)
+      await s.through(w.readers[1]!, passageId)
+    }
+    await publish(w)
+    expect((await s.shown()).map((l) => [l.passageId, l.readers])).toEqual([
+      ['p-bbbb', 2],
+      ['p-aaaa', 2],
+    ])
   })
 })

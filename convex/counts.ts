@@ -7,9 +7,10 @@
  * Public reads read only the copy tables, which change once a day and hold
  * only public figures (`convex/lib/counts/public.ts`): a count with its
  * label, a line or an article only from two contributors, an article's
- * whole dollars, and no cents. A tip never changes anything a
- * public read returns at the moment it is made, and the change between two
- * copies never isolates one person's tip.
+ * whole dollars, and no cents. A tip never changes anything a public read
+ * returns at the moment it is made. Two copies never name a figure below two
+ * contributors; above that, their change can still show one tip's amount to
+ * the dollar (`convex/lib/counts/public.ts` lists what it shows).
  */
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
@@ -240,7 +241,11 @@ async function snapshotPassage(
   return true
 }
 
-/** Copies one (sharer, line) reader count to the sharer's copy. */
+/**
+ * Copies one (sharer, line) reader count to the sharer's copy; true if it
+ * changed. Below two readers the copy holds no row, and one that falls below
+ * two is removed.
+ */
 async function snapshotShareLine(
   ctx: MutationCtx,
   stats: Doc<'shareLineStats'>,
@@ -255,7 +260,12 @@ async function snapshotShareLine(
         .eq('passageId', stats.passageId)
     )
     .unique()
-  if (copy ? copy.readers === stats.readers : stats.readers === 0) return false
+  if (stats.readers < MIN_CONTRIBUTORS) {
+    if (!copy) return false
+    await ctx.db.delete(copy._id)
+    return true
+  }
+  if (copy && copy.readers === stats.readers) return false
   if (copy) await ctx.db.patch(copy._id, { readers: stats.readers, day })
   else
     await ctx.db.insert('shareLineSnapshots', {
@@ -340,6 +350,12 @@ export const startSnapshot = internalMutation({
       startedAt: now,
       updatedAt: now,
     }
+    // A run that stopped on an earlier day is replaced, and said once, so a
+    // run that stops every day is seen in the logs.
+    if (run && run.finishedAt === undefined)
+      console.warn(
+        `counts: the daily copy of ${run.day} stopped in phase ${run.phase}; replaced by ${day}`
+      )
     if (run) await ctx.db.replace(run._id, fresh)
     else await ctx.db.insert('countsSnapshotRuns', fresh)
     await ctx.scheduler.runAfter(0, internal.counts.snapshotStep, {})
