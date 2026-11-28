@@ -64,6 +64,17 @@ describe('the warning before sign-out', () => {
     expect(await signOutWarning()).toBe(ONE)
   })
 
+  it('after a fresh load on another surface: the writer the shell names is warned', async () => {
+    await store.write(record(), null)
+    // Write never ran on this page: it knows no writer.
+    expect(await signOutWarning()).toBeNull()
+    expect(await signOutWarning('u1')).toBe(ONE)
+    expect(await signOutWarning('u2')).toBeNull()
+    // The shell's answer wins over the writer Write last saw.
+    setCurrentWriter('u2')
+    expect(await signOutWarning('u1')).toBe(ONE)
+  })
+
   it('reaches the shell: its registered check returns the sentence', async () => {
     await store.write(record(), null)
     setCurrentWriter('u1')

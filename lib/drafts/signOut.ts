@@ -38,8 +38,11 @@ export function unsavedWordsSentence(count: number): string | null {
 }
 
 /** The shell's sign-out warning (shell/signOut/write.ts): for the writer
- * signed in now, as Write last saw them; nothing when Write never did. */
-export async function signOutWarning(): Promise<string | null> {
-  const userId = currentWriter()
+ * the shell says is signing out, or, when it does not know, the writer
+ * Write last saw on this page; nothing when neither is known. */
+export async function signOutWarning(
+  signingOut: string | null = null
+): Promise<string | null> {
+  const userId = signingOut ?? currentWriter()
   return userId ? unsavedWordsWarning(userId) : null
 }
