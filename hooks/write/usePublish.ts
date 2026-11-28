@@ -19,12 +19,11 @@ import {
 import { useConvex, useMutation, useQuery } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { refusalCode } from './accountPort'
-import { limitReason } from '@/lib/drafts/limits'
 import { useRouter } from 'next/navigation'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
-import { publishCheck } from '@/lib/drafts/publishChecks'
+import { publishCheck, publishRefusalWords } from '@/lib/drafts/publishChecks'
 import {
   JUST_PUBLISHED_KEY,
   JUST_PUBLISHED_LINE_KEY,
@@ -42,32 +41,11 @@ export type PublishProps = {
 }
 
 function plainError(error: unknown): string {
-  switch (refusalCode(error)?.code) {
-    case 'draft-changed':
-      return 'Your latest words were still being saved. Nothing was published. Try again in a moment.'
-    case 'already-published':
-      return 'This article is already published.'
-    case 'draft-not-found':
-      return 'This draft is not in your account. Nothing was published.'
-    case 'document-too-large':
-      return `${limitReason('size')} Nothing was published.`
-    case 'document-not-readable':
-      return 'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
-  }
-  const text =
-    error instanceof ConvexError && typeof error.data === 'string'
-      ? error.data
-      : error instanceof Error
-        ? error.message
-        : ''
-  if (/receiving wallet|receive tips|verified/i.test(text))
-    return 'Publishing needs a receiving address for your tips that you have confirmed. Nothing was published.'
-  if (/title/i.test(text))
-    return 'Add a real title, then publish. Nothing was published.'
-  if (/empty|content is required/i.test(text))
-    return 'Write something first. Nothing was published.'
-  if (/username/i.test(text))
-    return 'Choose your link, then publish. Nothing was published.'
+  const words = publishRefusalWords(refusalCode(error))
+  if (words) return words
+  // The profile's own refusals (name, link) are already sentences.
+  if (error instanceof ConvexError && typeof error.data === 'string')
+    return `${error.data} Nothing was published.`
   return 'Publishing did not work. Nothing was published. Try again.'
 }
 

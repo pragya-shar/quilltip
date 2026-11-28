@@ -24,7 +24,10 @@ import {
   deviceRecords,
   pruneRecords,
 } from '../../lib/drafts/maintenance'
+import { ConvexError } from 'convex/values'
 import { accountRefusal } from '../../hooks/write/accountPort'
+import { documentShapeProblem } from '../../convex/lib/write/document'
+import { checkLimits, measureDocument } from '../../lib/drafts/limits'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
 async function settle() {
@@ -1003,38 +1006,94 @@ describe('a second review', () => {
     ])
   })
 
-  it('a document nested deeper than the account stores: the reason is said, and it is not tried again', async () => {
+  it('a list nested three deep with a link: the editor says why before the account is asked, and nothing is sent', async () => {
     const s = await setup()
-    s.account.maxDepth = 16
-    // Through the app's own mapping of the account's refusals.
-    const session = await newDraft(s, {
-      account: {
-        save: (request) =>
-          s.account.save(request).catch((error: unknown) => {
-            throw accountRefusal(error)
-          }),
-        readRow: s.account.readRow,
-      },
-    })
+    const session = await newDraft(s)
+    const linked = {
+      type: 'paragraph',
+      content: [
+        {
+          type: 'text',
+          text: 'deep',
+          marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+        },
+      ],
+    }
     const nest = (depth: number): Record<string, unknown> =>
       depth === 0
-        ? { type: 'paragraph', content: [{ type: 'text', text: 'deep' }] }
+        ? linked
         : {
             type: 'bulletList',
             content: [{ type: 'listItem', content: [nest(depth - 1)] }],
           }
-    session.change({
-      title: 'Nested',
-      doc: { type: 'doc', content: [nest(3)] } as never,
+    const three = { type: 'doc', content: [nest(3)] }
+    // Counted as the account counts: the doc 1, then two per node level, and
+    // the text's marks, mark and attrs: 20, past its 15.
+    expect(measureDocument('Nested', three as never).valueDepth).toBe(20)
+    expect(documentShapeProblem(three)).toEqual({
+      code: 'document-too-nested',
+      maxValueDepth: 15,
     })
+    session.change({ title: 'Nested', doc: three as never })
     await tick(2_000)
-    for (let i = 0; i < 6; i++) await tick(30_000)
-    expect(s.account.calls).toHaveLength(1)
+    for (let i = 0; i < 3; i++) await tick(30_000)
+    expect(s.account.calls).toHaveLength(0)
     expect(session.status).toMatchObject({
       kind: 'device-only',
       reason: 'too-large',
       limit: 'depth',
     })
+    // A list nested twice with a link is past it too (16); once is not (12).
+    const two = { type: 'doc', content: [nest(2)] }
+    const one = { type: 'doc', content: [nest(1)] }
+    expect(measureDocument('', two as never).valueDepth).toBe(16)
+    expect(checkLimits('T', two as never, { storageOrigin: null }).over).toBe(
+      'depth'
+    )
+    expect(measureDocument('', one as never).valueDepth).toBe(12)
+    expect(
+      checkLimits('T', one as never, { storageOrigin: null }).over
+    ).toBeNull()
+  })
+
+  it('the account refusing a document it will not store, for any reason: the reason is said, and it is not tried again', async () => {
+    const s = await setup()
+    // Through the app's own mapping of the account's typed refusals.
+    let refusal: unknown = new ConvexError({
+      code: 'document-too-nested',
+      maxValueDepth: 15,
+    })
+    const session = await newDraft(s, {
+      account: {
+        save: async () => {
+          s.account.calls.push({} as never)
+          throw accountRefusal(refusal)
+        },
+        readRow: s.account.readRow,
+      },
+    })
+    session.change({ title: 'Refused', doc: doc('words') })
+    await tick(2_000)
+    for (let i = 0; i < 6; i++) await tick(30_000)
+    expect(s.account.calls).toHaveLength(1)
+    expect(session.status).toMatchObject({
+      reason: 'too-large',
+      limit: 'depth',
+    })
+    for (const [data, limit] of [
+      [
+        { code: 'document-invalid', reason: 'array-too-long', maxItems: 8192 },
+        'list',
+      ],
+      [{ code: 'document-invalid', reason: 'key' }, 'shape'],
+      [{ code: 'draft-too-large' }, 'size'],
+      [{ code: 'title-too-long', max: 200 }, 'title'],
+    ] as const) {
+      refusal = new ConvexError(data)
+      session.change({ doc: doc(`words ${limit}`) })
+      await tick(2_000)
+      expect(session.status, limit).toMatchObject({ limit })
+    }
   })
 })
 
@@ -1251,5 +1310,87 @@ describe('a third review', () => {
     }
     const record = await s.store.get(localId)
     expect(record?.sentFingerprints?.length).toBe(50)
+  })
+})
+
+describe('the merged account', () => {
+  it('a create whose id made a draft that is published now: the words are kept as a new draft, the writer is told, nothing loops', async () => {
+    const s = await setup()
+    // The create lands; its answer is lost. The draft is then published
+    // (from another tab or device), without the words typed here since.
+    s.account.mode = 'drop'
+    const a = await newDraft(s)
+    a.change({ title: 'Trip', doc: doc('first words') })
+    await tick(2_000)
+    const [id] = [...s.account.rows.keys()]
+    s.account.publish(id!)
+    s.account.mode = 'ok'
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    b.change({ doc: doc('first words and more from here') })
+    await tick(2_000)
+    await tick(0)
+    expect(b.notice).toEqual({
+      kind: 'published-elsewhere',
+      title: 'Trip (this device)',
+    })
+    expect(accountTexts(s.account).sort()).toEqual([
+      'Trip (this device)|first words and more from here',
+      'Trip|first words',
+    ])
+    expect(s.account.row(id!)!.published).toBe(true)
+    const calls = s.account.calls.length
+    for (let i = 0; i < 4; i++) await tick(30_000)
+    expect(s.account.calls).toHaveLength(calls)
+    expect(b.status.kind).toBe('saved')
+  })
+
+  it('an update to a draft published elsewhere, with words here it lacks: the same', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'start')
+    s.account.publish(id)
+    session.change({ doc: doc('start and words from here') })
+    await tick(2_000)
+    await tick(0)
+    expect(session.notice?.kind).toBe('published-elsewhere')
+    expect(accountTexts(s.account).sort()).toEqual([
+      'River (this device)|start and words from here',
+      'River|start',
+    ])
+  })
+
+  it('published elsewhere with nothing new here: shown as published, nothing sent', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'start')
+    s.account.publish(id)
+    await session.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    expect(session.status.kind).toBe('locked')
+    expect(session.notice).toBeNull()
+    expect(s.account.calls).toHaveLength(0)
+  })
+
+  it('a draft deleted elsewhere, then a create with its id: a new draft with the latest words', async () => {
+    const s = await setup()
+    s.account.mode = 'drop'
+    const a = await newDraft(s)
+    a.change({ title: 'Trip', doc: doc('first words') })
+    await tick(2_000)
+    const [id] = [...s.account.rows.keys()]
+    s.account.deleteRow(id!)
+    s.account.mode = 'ok'
+    const b = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: a.localId,
+    })
+    b.change({ doc: doc('first words, then more') })
+    await tick(2_000)
+    await tick(0)
+    expect(accountTexts(s.account)).toEqual(['Trip|first words, then more'])
+    expect(b.serverId).not.toBe(id)
+    expect(b.status.kind).toBe('saved')
+    expect(b.notice).toBeNull()
   })
 })

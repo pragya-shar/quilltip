@@ -20,24 +20,41 @@ import {
 } from '@/lib/drafts/session'
 import type { JSONContent } from '@tiptap/core'
 
-/** The code of an account refusal (`ConvexError({ code })`), if it is one. */
-export function refusalCode(
-  error: unknown
-): { code: string; updatedAt?: number } | null {
-  if (!(error instanceof ConvexError)) return null
-  const data = error.data as unknown
-  if (data && typeof data === 'object' && 'code' in data) {
-    const { code, updatedAt } = data as { code: unknown; updatedAt?: unknown }
-    if (typeof code === 'string')
-      return {
-        code,
-        ...(typeof updatedAt === 'number' ? { updatedAt } : {}),
-      }
-  }
-  return null
+/** An account refusal (`ConvexError({ code, ... })`): its code and the
+ * figures it gives, if it is one. */
+export type Refusal = {
+  code: string
+  updatedAt?: number
+  minLength?: number
+  maxValueDepth?: number
+  maxItems?: number
+  reason?: string
 }
 
-/** Maps the account's refusals to the saving model's. */
+export function refusalCode(error: unknown): Refusal | null {
+  if (!(error instanceof ConvexError)) return null
+  const data = error.data as unknown
+  if (!data || typeof data !== 'object' || !('code' in data)) return null
+  const d = data as Record<string, unknown>
+  if (typeof d.code !== 'string') return null
+  const number = (key: string) =>
+    typeof d[key] === 'number' ? { [key]: d[key] as number } : {}
+  return {
+    code: d.code,
+    ...number('updatedAt'),
+    ...number('minLength'),
+    ...number('maxValueDepth'),
+    ...number('maxItems'),
+    ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
+  }
+}
+
+/**
+ * Maps `write.saveDraft`'s refusals to the saving model's. A document the
+ * account will not store (too large, too nested, a list too long, a value
+ * or key it cannot hold, a title too long) is refused the same way every
+ * time: a refusal with its reason, never a failure to try again.
+ */
 export function accountRefusal(error: unknown): unknown {
   const refusal = refusalCode(error)
   switch (refusal?.code) {
@@ -46,26 +63,22 @@ export function accountRefusal(error: unknown): unknown {
     case 'draft-not-found':
       return new DraftGoneError()
     case 'draft-published':
-    case 'already-published':
       return new DraftLockedError()
     case 'draft-too-large':
       return new DraftRefusedError('size')
     case 'title-too-long':
       return new DraftRefusedError('title')
+    case 'document-too-nested':
+      return new DraftRefusedError('depth')
+    case 'document-invalid':
+      return new DraftRefusedError(
+        refusal.reason === 'array-too-long' ? 'list' : 'shape'
+      )
+    default:
+      // not-signed-in, base-required, invalid-client-id, or not a refusal:
+      // tried again a few times, then the writer is told.
+      return error
   }
-  // The account's own limits on a stored value (nesting, size): the same
-  // document is refused every time, so it is a refusal with its reason,
-  // never a failure to try again.
-  const message = error instanceof Error ? error.message : String(error)
-  if (/nest(ed|ing)[^.]*(too )?deep|too deeply|max(imum)? depth/i.test(message))
-    return new DraftRefusedError('depth')
-  if (
-    /too large|too long|exceeds? the maximum|maximum (size|length)/i.test(
-      message
-    )
-  )
-    return new DraftRefusedError('size')
-  return error
 }
 
 type ArticleRow = {

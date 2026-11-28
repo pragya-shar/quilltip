@@ -5,14 +5,26 @@ import {
   sanitizeReadingDoc,
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
+import {
+  MAX_ARRAY_ITEMS,
+  MAX_CONTENT_VALUE_DEPTH,
+  MAX_DOCUMENT_JSON_BYTES,
+  documentJsonBytes,
+  documentShapeProblem,
+} from '@/convex/lib/write/document'
 
-/** Below the account's 1 MiB document limit, with room for the row. */
-export const ACCOUNT_DOCUMENT_BYTES = 800_000
+/** The account's document size limit: its JSON, in UTF-8 bytes. */
+export const ACCOUNT_DOCUMENT_BYTES = MAX_DOCUMENT_JSON_BYTES
 
 /** The most entries one list of a stored value may have in the account
  * (its limit for any array): a document with a longer content list is
  * refused whole. */
-export const ACCOUNT_LIST_ENTRIES = 8_192
+export const ACCOUNT_LIST_ENTRIES = MAX_ARRAY_ITEMS
+
+/** How deep the account stores a document, in values: an object or an
+ * array is one level, so each node level is two. A list nested twice with
+ * a link already reaches 16. */
+export const ACCOUNT_VALUE_DEPTH = MAX_CONTENT_VALUE_DEPTH
 
 /** The longest title the account stores. */
 export const ACCOUNT_TITLE_CHARS = 200
@@ -29,6 +41,8 @@ export type LimitName =
   | 'images'
   | 'embeds'
   | 'title'
+  /** Something the account cannot store as it is (a value or a key). */
+  | 'shape'
 
 export type DocumentMeasure = {
   bytes: number
@@ -40,6 +54,24 @@ export type DocumentMeasure = {
   images: number
   embeds: number
   titleChars: number
+  /** Nesting in values, as the account counts it. */
+  valueDepth: number
+}
+
+/** The document's nesting in values (objects and arrays), the doc itself
+ * being 1, as the account measures it; stops counting past `cap`. */
+function valueDepthOf(doc: JSONContent, cap: number): number {
+  let deepest = 0
+  const stack: [unknown, number][] = [[doc, 1]]
+  while (stack.length) {
+    const [value, depth] = stack.pop()!
+    if (value === null || typeof value !== 'object') continue
+    if (depth > deepest) deepest = depth
+    if (deepest > cap) return deepest
+    for (const child of Array.isArray(value) ? value : Object.values(value))
+      stack.push([child, depth + 1])
+  }
+  return deepest
 }
 
 export type LimitReport = {
@@ -49,8 +81,6 @@ export type LimitReport = {
   /** The limit passed, if any: the draft stays on this device. */
   over: LimitName | null
 }
-
-const encoder = new TextEncoder()
 
 /** Sizes of a document in one pass, stopping early once past every limit. */
 export function measureDocument(
@@ -76,7 +106,7 @@ export function measureDocument(
     }
   }
   for (const child of doc.content ?? []) walk(child, 2)
-  const bytes = encoder.encode(JSON.stringify({ title, content: doc })).length
+  const bytes = documentJsonBytes(doc)
   return {
     bytes,
     nodes,
@@ -86,14 +116,15 @@ export function measureDocument(
     images,
     embeds,
     titleChars: title.length,
+    valueDepth: valueDepthOf(doc, 64),
   }
 }
 
 /**
- * Whether the account may be sent this document. Past a reading limit the
- * reader would refuse to show it, and past the size the account would
- * refuse to store it; either way it stays on this device, and the editor
- * says why.
+ * Whether the account may be sent this document: the account's own checks
+ * (`documentShapeProblem`, the size), so it never refuses what this sends,
+ * and the reading limits, past which the reader would refuse to show it.
+ * Past either, the draft stays on this device and the editor says why.
  */
 export function checkLimits(
   title: string,
@@ -106,20 +137,31 @@ export function checkLimits(
     ['nodes', measure.nodes / READING_LIMITS.nodes],
     ['list', measure.widest / ACCOUNT_LIST_ENTRIES],
     ['title', measure.titleChars / ACCOUNT_TITLE_CHARS],
-    ['depth', measure.depth / READING_LIMITS.depth],
+    [
+      'depth',
+      Math.max(
+        measure.depth / READING_LIMITS.depth,
+        measure.valueDepth / ACCOUNT_VALUE_DEPTH
+      ),
+    ],
     ['text', measure.longestText / READING_LIMITS.textLength],
     ['images', measure.images / READING_LIMITS.images],
     ['embeds', measure.embeds / READING_LIMITS.embeds],
   ]
   const [name, share] = shares.reduce((a, b) => (b[1] > a[1] ? b : a))
+  const shape = documentShapeProblem(doc)
   let over: LimitName | null =
     measure.titleChars > ACCOUNT_TITLE_CHARS
       ? 'title'
-      : measure.bytes > ACCOUNT_DOCUMENT_BYTES
-        ? 'size'
-        : measure.widest > ACCOUNT_LIST_ENTRIES
-          ? 'list'
-          : null
+      : shape?.code === 'document-too-nested'
+        ? 'depth'
+        : shape?.code === 'document-invalid'
+          ? shape.reason === 'array-too-long'
+            ? 'list'
+            : 'shape'
+          : measure.bytes > ACCOUNT_DOCUMENT_BYTES
+            ? 'size'
+            : null
   if (!over) {
     try {
       sanitizeReadingDoc(doc, sources)
@@ -151,6 +193,8 @@ export function limitReason(name: LimitName): string {
       return `One list or the body holds more than ${ACCOUNT_LIST_ENTRIES.toLocaleString('en-GB')} paragraphs or items, too many to save to your account. Split it into two articles.`
     case 'title':
       return `The title is longer than ${ACCOUNT_TITLE_CHARS} characters, too long to save to your account. Shorten it.`
+    case 'shape':
+      return 'Part of this draft cannot be saved to your account as it is. Remove the part you pasted last, or start it again.'
     case 'depth':
       return 'Lists and quotes are nested too deeply to save to your account. Flatten some of them.'
     case 'text':

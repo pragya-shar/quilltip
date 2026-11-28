@@ -17,6 +17,8 @@ import {
   type SaveResult,
 } from '../../lib/drafts/session'
 import type { KeptFields } from '../../lib/drafts/record'
+import { ConvexError } from 'convex/values'
+import { documentShapeProblem } from '../../convex/lib/write/document'
 
 export class MemoryStorage implements Storage {
   private map = new Map<string, string>()
@@ -89,16 +91,6 @@ export type StoredDraft = {
   kept: KeptFields
 }
 
-/** How deep the account nests a stored value before refusing it, when a
- * test sets it (the account's real limit is being measured). */
-function valueDepth(value: unknown, level = 1): number {
-  if (!value || typeof value !== 'object') return level - 1
-  let deepest = level
-  for (const child of Object.values(value as object))
-    deepest = Math.max(deepest, valueDepth(child, level + 1))
-  return deepest
-}
-
 const CLIENT_ID = /^l-[0-9a-f-]{36}$/
 const encoder = new TextEncoder()
 
@@ -125,9 +117,6 @@ export class FakeAccount implements AccountPort {
   rows = new Map<string, StoredDraft>()
   calls: SaveRequest[] = []
   mode: 'ok' | 'offline' | 'hang' | 'refuse' | 'drop' = 'ok'
-  /** When set, a document nested deeper than this many levels of values
-   * is refused as the account refuses it. */
-  maxDepth = Infinity
   private held: { request: SaveRequest; answer: Deferred<SaveResult> }[] = []
   /** `${author}:${clientId}` to the draft a create made. */
   private clients = new Map<string, string>()
@@ -186,8 +175,9 @@ export class FakeAccount implements AccountPort {
       800 * 1024
     )
       throw new DraftRefusedError('size')
-    if (valueDepth(request.content) > this.maxDepth)
-      throw new Error('Value nested too deeply')
+    // The account's own check of what it stores (nesting, lists, shape).
+    const shape = documentShapeProblem(request.content)
+    if (shape) throw new ConvexError(shape)
     if (request.id) {
       const row = this.rows.get(request.id)
       if (!row || row.authorId !== this.authorId) throw new DraftGoneError()
@@ -211,12 +201,15 @@ export class FakeAccount implements AccountPort {
     if (clientKey) {
       const known = this.clients.get(clientKey)
       const existing = known ? this.rows.get(known) : undefined
-      if (existing && existing.authorId === this.authorId)
+      if (existing && existing.authorId === this.authorId) {
+        // The draft this id made was published since.
+        if (existing.published) throw new DraftLockedError()
         return {
           id: existing.id,
           updatedAt: existing.updatedAt,
           created: false,
         }
+      }
     }
     this.clock += 10
     const id = `a${String(this.next++).padStart(5, '0')}`
@@ -254,6 +247,14 @@ export class FakeAccount implements AccountPort {
   setKept(id: string, kept: KeptFields) {
     const row = this.rows.get(id)!
     this.rows.set(id, { ...row, kept })
+  }
+
+  /** The draft is deleted (on another device): its id record goes too, so
+   * a later create with that client id makes a new draft. */
+  deleteRow(id: string) {
+    this.rows.delete(id)
+    for (const [key, value] of this.clients)
+      if (value === id) this.clients.delete(key)
   }
 
   publish(id: string) {

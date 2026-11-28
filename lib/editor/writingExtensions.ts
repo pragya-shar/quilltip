@@ -15,6 +15,7 @@ import {
   READING_HEADING_LEVELS,
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
+import { AccountDepth } from './extensions/AccountDepth'
 import { EditorKeymap } from './extensions/EditorKeymap'
 import { PicturePlace } from './extensions/PicturePlace'
 import { ResizableImage } from './extensions/ResizableImage'
@@ -39,6 +40,9 @@ export type WritingOptions = {
   placeholder?: string
   /** Mod-K: opens Add a link. */
   onLink?: () => void
+  /** An edit was refused: it would nest text deeper than the account
+   * stores. */
+  onTooDeep?: () => void
 }
 
 /** The nodes and marks only: the schema, with no behaviour beyond parsing. */
@@ -74,6 +78,7 @@ export function writingExtensions(options: WritingOptions): Extensions {
     }),
     FocusMode,
     PicturePlace,
+    AccountDepth.configure({ onTooDeep: options.onTooDeep ?? null }),
     EditorKeymap.configure({ onLink: options.onLink ?? null }),
   ]
 }

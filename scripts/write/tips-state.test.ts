@@ -3,10 +3,12 @@ import {
   FEE_CEILING_STROOPS,
   feeRefusal,
   formatXlm,
+  needsRequestDetail,
   stellarNetworkName,
   tipsState,
   tipsStepView,
   type Registration,
+  type RegistrationState,
   type RegistrarResult,
   type TipsState,
 } from '../../lib/drafts/tipsRegistrar'
@@ -26,6 +28,35 @@ const reg = (
   submission: submission ? { needsReview: false, ...submission } : null,
   ...extra,
 })
+/** The account's state of the step, as `publishing.registrationState`
+ * derives it from the same record. */
+function fromRecord(
+  r: Registration | undefined
+): RegistrationState | null | undefined {
+  if (r === undefined) return undefined
+  if (r === null) return null
+  if (!r.v2Enabled) return { state: 'unavailable', published: true }
+  if (r.registration?.status === 'REGISTERED')
+    return {
+      state: 'registered',
+      published: true,
+      payoutOutdated: r.payoutOutdated === true,
+    }
+  if (r.submission?.needsReview)
+    return { state: 'held_for_review', published: true }
+  if (r.submission && ['PREPARED', 'SUBMITTED'].includes(r.submission.status))
+    return { state: 'pending', published: true }
+  return {
+    state: 'not_registered',
+    published: true,
+    next: r.submission ? 'retry' : 'turn_on',
+  }
+}
+/** The step's state from one record: the account's state, and the record
+ * as the second read. */
+const stateOf = (r: Registration | undefined, now: number) =>
+  tipsState(fromRecord(r), r ?? undefined, now)
+
 const view = (
   recorded: TipsState,
   result: RegistrarResult | null = null,
@@ -43,44 +74,46 @@ const view = (
 
 describe('the tips state, from the account’s record', () => {
   it('reads every state', () => {
-    expect(tipsState(undefined, NOW)).toEqual({ kind: 'loading' })
-    expect(tipsState(null, NOW)).toEqual({ kind: 'off' })
-    expect(tipsState(reg(null), NOW)).toEqual({ kind: 'off' })
-    expect(tipsState({ ...reg(null)!, v2Enabled: false }, NOW)).toEqual({
+    expect(stateOf(undefined, NOW)).toEqual({ kind: 'loading' })
+    expect(stateOf(null, NOW)).toEqual({ kind: 'off' })
+    expect(stateOf(reg(null), NOW)).toEqual({ kind: 'off' })
+    expect(
+      stateOf({ ...reg(null)!, v2Enabled: false } as Registration, NOW)
+    ).toEqual({
       kind: 'not-here',
     })
     expect(
-      tipsState(reg({ status: 'CONFIRMED' }, { status: 'REGISTERED' }), NOW)
+      stateOf(reg({ status: 'CONFIRMED' }, { status: 'REGISTERED' }), NOW)
     ).toEqual({ kind: 'on' })
-    expect(tipsState(reg({ status: 'SUBMITTED' }), NOW)).toEqual({
+    expect(stateOf(reg({ status: 'SUBMITTED' }), NOW)).toEqual({
       kind: 'confirming',
     })
     expect(
-      tipsState(reg({ status: 'SUBMITTED', needsReview: true }), NOW)
+      stateOf(reg({ status: 'SUBMITTED', needsReview: true }), NOW)
     ).toEqual({ kind: 'review' })
-    expect(tipsState(reg({ status: 'FAILED' }), NOW)).toEqual({
+    expect(stateOf(reg({ status: 'FAILED' }), NOW)).toEqual({
       kind: 'failed',
     })
-    expect(tipsState(reg({ status: 'EXPIRED' }), NOW)).toEqual({
+    expect(stateOf(reg({ status: 'EXPIRED' }), NOW)).toEqual({
       kind: 'failed',
     })
   })
 
   it('a request prepared and not sent is not a submission: unfinished until its time bound, then off', () => {
     const maxTime = Math.floor(NOW / 1000) + 240
-    expect(tipsState(reg({ status: 'PREPARED', maxTime }), NOW)).toEqual({
+    expect(stateOf(reg({ status: 'PREPARED', maxTime }), NOW)).toEqual({
       kind: 'unfinished',
       until: maxTime * 1000,
     })
     expect(
-      tipsState(reg({ status: 'PREPARED', maxTime }), maxTime * 1000 + 1)
+      stateOf(reg({ status: 'PREPARED', maxTime }), maxTime * 1000 + 1)
     ).toEqual({ kind: 'off' })
   })
 
   it('registered but paying an address no longer confirmed is paused, not on', () => {
     const address = `G${'A'.repeat(51)}WXYZ`
     expect(
-      tipsState(
+      stateOf(
         reg(
           { status: 'CONFIRMED' },
           { status: 'REGISTERED', authorAddress: address },
@@ -92,11 +125,71 @@ describe('the tips state, from the account’s record', () => {
   })
 })
 
+describe('the account’s state of the step', () => {
+  it('reads publishing.registrationState, with the request’s record only where needed', () => {
+    const published = true
+    expect(tipsState({ state: 'unavailable', published })).toEqual({
+      kind: 'not-here',
+    })
+    expect(
+      tipsState({ state: 'not_registered', published, next: 'turn_on' })
+    ).toEqual({ kind: 'off' })
+    expect(
+      tipsState({ state: 'not_registered', published, next: 'retry' })
+    ).toEqual({ kind: 'failed' })
+    expect(
+      tipsState({ state: 'not_registered', published, next: 'verify_wallet' })
+    ).toEqual({ kind: 'no-address' })
+    expect(tipsState({ state: 'held_for_review', published })).toEqual({
+      kind: 'review',
+    })
+    expect(
+      tipsState({ state: 'registered', published, payoutOutdated: false })
+    ).toEqual({ kind: 'on' })
+    // Paused with no second read yet: no address, and words without one.
+    const paused = tipsState({
+      state: 'registered',
+      published,
+      payoutOutdated: true,
+    })
+    expect(paused).toEqual({ kind: 'paused', address: null })
+    expect(view(paused).words).toMatch(
+      /^Paused\. Tips for this article go to the address you confirmed when you turned them on, which is no longer your confirmed receiving address\./
+    )
+    // Pending before its record arrives: checking.
+    expect(tipsState({ state: 'pending', published })).toEqual({
+      kind: 'confirming',
+    })
+    // The second read only for a request in progress and for paused tips.
+    expect(needsRequestDetail({ state: 'pending', published })).toBe(true)
+    expect(
+      needsRequestDetail({
+        state: 'registered',
+        published,
+        payoutOutdated: true,
+      })
+    ).toBe(true)
+    expect(
+      needsRequestDetail({
+        state: 'registered',
+        published,
+        payoutOutdated: false,
+      })
+    ).toBe(false)
+    expect(
+      needsRequestDetail({ state: 'not_registered', published, next: 'retry' })
+    ).toBe(false)
+    expect(needsRequestDetail(undefined)).toBe(false)
+    // No receiving address: says so, with the way to confirm one.
+    expect(view({ kind: 'no-address' }).fix?.href).toBe('/dashboard/wallet')
+  })
+})
+
 describe('what the step says and offers', () => {
   it('sent from here and then failed or expired: says tips are off and offers the action again', () => {
     const submitted: RegistrarResult = { status: 'submitted' }
     for (const status of ['FAILED', 'EXPIRED']) {
-      const shown = view(tipsState(reg({ status }), NOW), submitted)
+      const shown = view(stateOf(reg({ status }), NOW), submitted)
       expect(shown.words, status).toBe(
         'Tips are off: the request was sent but not confirmed.'
       )
@@ -108,12 +201,12 @@ describe('what the step says and offers', () => {
   it('sent from here: checking while the account has not recorded how it ended', () => {
     const submitted: RegistrarResult = { status: 'submitted' }
     for (const recorded of [
-      tipsState(reg(null), NOW),
-      tipsState(
+      stateOf(reg(null), NOW),
+      stateOf(
         reg({ status: 'PREPARED', maxTime: Math.floor(NOW / 1000) + 60 }),
         NOW
       ),
-      tipsState(reg({ status: 'SUBMITTED' }), NOW),
+      stateOf(reg({ status: 'SUBMITTED' }), NOW),
     ]) {
       const shown = view(recorded, submitted)
       expect(shown.words).toBe(
@@ -124,7 +217,7 @@ describe('what the step says and offers', () => {
   })
 
   it('cancelled here, then another tab sent a request: checking, never "off"', () => {
-    const shown = view(tipsState(reg({ status: 'SUBMITTED' }), NOW), {
+    const shown = view(stateOf(reg({ status: 'SUBMITTED' }), NOW), {
       status: 'cancelled',
     })
     expect(shown.words).toBe(
@@ -136,12 +229,12 @@ describe('what the step says and offers', () => {
 
   it('after a reload before signing: says the wallet step was not finished and offers the action', () => {
     const maxTime = Math.floor(NOW / 1000) + 240
-    const shown = view(tipsState(reg({ status: 'PREPARED', maxTime }), NOW))
+    const shown = view(stateOf(reg({ status: 'PREPARED', maxTime }), NOW))
     expect(shown.words).toMatch(/^The wallet step was not finished/)
     expect(shown.words).toMatch(/A new request can start after \d\d:\d\d\./)
     expect(shown.action).toBe('try-again')
     // Pressed too soon: the account refuses, and the step says when.
-    const refused = view(tipsState(reg({ status: 'PREPARED', maxTime }), NOW), {
+    const refused = view(stateOf(reg({ status: 'PREPARED', maxTime }), NOW), {
       status: 'failed',
       code: 'PENDING',
       title: 'Quilltip could not prepare this',
@@ -154,7 +247,7 @@ describe('what the step says and offers', () => {
   })
 
   it('refused while an earlier request is open and this device’s clock runs ahead: says to try again in a few minutes', () => {
-    const refused = view(tipsState(reg(null), NOW), {
+    const refused = view(stateOf(reg(null), NOW), {
       status: 'failed',
       code: 'PENDING',
       title: 'Quilltip could not prepare this',

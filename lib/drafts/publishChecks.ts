@@ -10,6 +10,7 @@
  */
 import type { JSONContent } from '@tiptap/core'
 import {
+  MIN_PUBLISHABLE_TITLE_LENGTH,
   isPlaceholderArticleTitle,
   isPublishBlockedArticleTitle,
 } from '@/convex/lib/articleTitle'
@@ -88,7 +89,7 @@ export function publishCheck(input: PublishInput): PublishCheck {
       'title',
       isPlaceholderArticleTitle(input.title)
         ? 'Add a title. It is the first thing readers see.'
-        : 'Make the title at least 3 characters long. It is the first thing readers see.'
+        : `Make the title at least ${MIN_PUBLISHABLE_TITLE_LENGTH} characters long. It is the first thing readers see.`
     )
   if (!tiptapJsonHasNonEmptyText(input.doc))
     say('body', 'Write something first. The article has no words yet.')
@@ -121,5 +122,39 @@ export function publishCheck(input: PublishInput): PublishCheck {
   return {
     refusals,
     needsNameAndLink: !name || !handle || isGeneratedHandle(handle),
+  }
+}
+
+/**
+ * `write.publish`'s refusals, each in the writer's words (null for a code
+ * it does not give). The checks above say the same before the tap; these
+ * are for when the account refuses anyway (a change made elsewhere since).
+ */
+export function publishRefusalWords(
+  refusal: { code: string; minLength?: number } | null
+): string | null {
+  switch (refusal?.code) {
+    case 'not-signed-in':
+      return 'You are signed out. Sign in, then publish. Nothing was published.'
+    case 'draft-not-found':
+      return 'This draft is not in your account. Nothing was published.'
+    case 'already-published':
+      return 'This article is already published.'
+    case 'draft-changed':
+      return 'Your latest words were still being saved. Nothing was published. Try again in a moment.'
+    case 'document-too-large':
+      return `${limitReason('size')} Nothing was published.`
+    case 'document-not-readable':
+      return 'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
+    case 'wallet-not-verified':
+      return 'Publishing needs a receiving address for your tips that you have confirmed. Nothing was published.'
+    case 'title-required':
+      return `Add a title of at least ${refusal.minLength ?? MIN_PUBLISHABLE_TITLE_LENGTH} characters. Nothing was published.`
+    case 'body-empty':
+      return 'Write something first. Nothing was published.'
+    case 'username-required':
+      return 'Choose your link, then publish. Nothing was published.'
+    default:
+      return null
   }
 }

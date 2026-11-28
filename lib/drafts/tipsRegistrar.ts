@@ -108,6 +108,35 @@ export type TipsState =
   /** Registered, but tips are refused: the article pays `address`, which
    * is no longer the writer's confirmed receiving address. */
   | { kind: 'paused'; address: string | null }
+  /** The writer has no confirmed receiving address yet. */
+  | { kind: 'no-address' }
+
+/** The account's state of the step (`publishing.registrationState`). */
+export type RegistrationState =
+  | { state: 'unavailable'; published: boolean }
+  | {
+      state: 'not_registered'
+      published: boolean
+      next: 'publish' | 'verify_wallet' | 'turn_on' | 'retry'
+    }
+  | { state: 'pending'; published: boolean }
+  | { state: 'held_for_review'; published: boolean }
+  | { state: 'registered'; published: boolean; payoutOutdated: boolean }
+
+/**
+ * Whether the step needs the request's own record as well (the second
+ * read, `chain.articles.getRegistration`): only for a request in progress
+ * (prepared and not sent, or sent: and until when a new one is refused)
+ * and for tips paused (the address they go to).
+ */
+export function needsRequestDetail(
+  state: RegistrationState | null | undefined
+): boolean {
+  return (
+    state?.state === 'pending' ||
+    (state?.state === 'registered' && state.payoutOutdated)
+  )
+}
 
 /** The account's record (`chain.articles.getRegistration`), as read here. */
 export type Registration = {
@@ -122,33 +151,44 @@ export type Registration = {
   payoutOutdated?: boolean
 } | null
 
-/** The tips state of a published article, from the account's record. */
+/**
+ * The tips state of a published article: the account's state of the step,
+ * and, where it needs one (`needsRequestDetail`), the request's record.
+ */
 export function tipsState(
-  registration: Registration | undefined,
+  state: RegistrationState | null | undefined,
+  detail?: Registration | undefined,
   now: number = Date.now()
 ): TipsState {
-  if (registration === undefined) return { kind: 'loading' }
-  if (registration === null) return { kind: 'off' }
-  if (registration.registration?.status === 'REGISTERED')
-    return registration.payoutOutdated
-      ? {
-          kind: 'paused',
-          address: registration.registration.authorAddress ?? null,
-        }
-      : { kind: 'on' }
-  if (!registration.v2Enabled) return { kind: 'not-here' }
-  const submission = registration.submission
-  if (!submission) return { kind: 'off' }
-  if (submission.needsReview) return { kind: 'review' }
-  if (submission.status === 'SUBMITTED') return { kind: 'confirming' }
-  if (submission.status === 'PREPARED') {
-    // Prepared is not sent. Until its time bound a new request is refused.
-    const until = (submission.maxTime ?? 0) * 1000
-    return until > now ? { kind: 'unfinished', until } : { kind: 'off' }
+  if (state === undefined) return { kind: 'loading' }
+  if (state === null) return { kind: 'off' }
+  switch (state.state) {
+    case 'unavailable':
+      return { kind: 'not-here' }
+    case 'held_for_review':
+      return { kind: 'review' }
+    case 'registered':
+      return state.payoutOutdated
+        ? {
+            kind: 'paused',
+            address: detail?.registration?.authorAddress ?? null,
+          }
+        : { kind: 'on' }
+    case 'not_registered':
+      if (state.next === 'retry') return { kind: 'failed' }
+      if (state.next === 'verify_wallet') return { kind: 'no-address' }
+      return { kind: 'off' }
+    case 'pending': {
+      // Prepared is not sent; until its time bound a new request is
+      // refused. Without the request's record yet: checking.
+      const submission = detail?.submission
+      if (submission?.status === 'PREPARED') {
+        const until = (submission.maxTime ?? 0) * 1000
+        return until > now ? { kind: 'unfinished', until } : { kind: 'off' }
+      }
+      return { kind: 'confirming' }
+    }
   }
-  if (submission.status === 'FAILED' || submission.status === 'EXPIRED')
-    return { kind: 'failed' }
-  return { kind: 'off' }
 }
 
 export type StepView = {
@@ -222,7 +262,18 @@ export function tipsStepView(input: {
       return view({ words: 'On. You keep 97.5% of every tip.' })
     case 'paused':
       return view({
-        words: `Paused. Tips for this article go to ${recorded.address ? short(recorded.address) : 'an address'} that is no longer your confirmed receiving address. Confirm it again to resume them.`,
+        words: recorded.address
+          ? `Paused. Tips for this article go to ${short(recorded.address)}, which is no longer your confirmed receiving address. Confirm it again to resume them.`
+          : 'Paused. Tips for this article go to the address you confirmed when you turned them on, which is no longer your confirmed receiving address. Confirm it again to resume them.',
+        fix: {
+          label: 'Confirm your receiving address',
+          href: '/dashboard/wallet',
+        },
+      })
+    case 'no-address':
+      return view({
+        words:
+          'Tips need a receiving address that you have confirmed. Confirm one, then turn them on.',
         fix: {
           label: 'Confirm your receiving address',
           href: '/dashboard/wallet',

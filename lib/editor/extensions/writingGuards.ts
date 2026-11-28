@@ -4,8 +4,8 @@
  * - linked text carries no direction-override characters (the reader
  *   strips them, so a link cannot pretend to point elsewhere);
  * - pasted content is nested at most `MAX_PASTE_NESTING` containers deep
- *   (deeper quotes and lists are lifted out), so a paste cannot push the
- *   draft past the reading depth.
+ *   (deeper quotes and lists are lifted out), so linked text in a paste
+ *   stays within what the account stores (`AccountDepth` refuses the rest).
  */
 import { Extension } from '@tiptap/core'
 import {
@@ -18,8 +18,10 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
 const BIDI_CONTROLS = /[‪-‮⁦-⁩]/g
-/** Quotes and lists nested inside each other, at most, from a paste. */
-export const MAX_PASTE_NESTING = 8
+/** Quotes and lists nested inside each other, at most, from a paste: a
+ * list in a quote, or a quote in a list item. Linked text inside them is
+ * then 6 node levels deep, as deep as the account stores it. */
+export const MAX_PASTE_NESTING = 3
 
 const CONTAINERS = new Set([
   'blockquote',

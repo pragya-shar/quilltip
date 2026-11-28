@@ -20,6 +20,7 @@ import {
   picturePlace,
 } from '@/lib/editor/extensions/PicturePlace'
 import { documentWords } from '@/lib/drafts/documentText'
+import { checkLimits } from '@/lib/drafts/limits'
 import { newLocalId } from '@/lib/drafts/record'
 import { MemoryStorage, freshStore } from './helpers'
 
@@ -430,5 +431,112 @@ describe('links the reader would refuse', () => {
         .run()
     ).toBe(true)
     expectReaderShowsExactly(e)
+  })
+})
+
+describe('nesting the account stores', () => {
+  const list = (inner: JSONContent): JSONContent => ({
+    type: 'bulletList',
+    content: [{ type: 'listItem', content: [inner] }],
+  })
+  const para = (text: string): JSONContent => ({
+    type: 'paragraph',
+    content: [{ type: 'text', text }],
+  })
+  function guarded(content: JSONContent) {
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const said: string[] = []
+    const e = new Editor({
+      element,
+      extensions: writingExtensions({
+        sources,
+        onTooDeep: () => said.push('too deep'),
+      }),
+      content,
+    })
+    editors.push(e)
+    return { e, said }
+  }
+  const textEnd = (e: Editor, word: string) => {
+    let at = -1
+    e.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === word) at = pos + word.length
+    })
+    return at
+  }
+
+  it('a link in a list nested twice is refused, and the writer is told; plain text there is kept', () => {
+    const { e, said } = guarded({
+      type: 'doc',
+      content: [list(list(para('deep')))],
+    })
+    const before = storedDoc(e.getJSON())
+    const end = textEnd(e, 'deep')
+    e.commands.setTextSelection({ from: end - 4, to: end })
+    e.chain().setLink({ href: 'https://example.com' }).run()
+    expect(storedDoc(e.getJSON())).toEqual(before)
+    expect(said).toEqual(['too deep'])
+    // Bold there is within the limit (15).
+    e.commands.setTextSelection({ from: end - 4, to: end })
+    e.chain().toggleBold().run()
+    expect(JSON.stringify(storedDoc(e.getJSON()))).toContain('"bold"')
+    expect(checkLimits('T', storedDoc(e.getJSON()), sources).over).toBeNull()
+  })
+
+  it('indenting a list a third level is refused; two levels are fine', () => {
+    const { e, said } = guarded({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                para('one'),
+                {
+                  type: 'bulletList',
+                  content: [
+                    { type: 'listItem', content: [para('two')] },
+                    { type: 'listItem', content: [para('three')] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    e.commands.setTextSelection(textEnd(e, 'three'))
+    const before = storedDoc(e.getJSON())
+    e.chain().sinkListItem('listItem').run()
+    expect(storedDoc(e.getJSON())).toEqual(before)
+    expect(said).toEqual(['too deep'])
+    expect(checkLimits('T', before, sources).over).toBeNull()
+  })
+
+  it('a document loaded or replaced as a whole is never refused', () => {
+    const deep = { type: 'doc', content: [list(list(list(para('deep'))))] }
+    const { e, said } = guarded(deep)
+    expect(documentWords(storedDoc(e.getJSON()))).toBe('deep')
+    e.commands.setContent(
+      { type: 'doc', content: [list(list(list(para('again'))))] },
+      { emitUpdate: false }
+    )
+    expect(documentWords(storedDoc(e.getJSON()))).toBe('again')
+    expect(said).toEqual([])
+  })
+
+  it('a deep paste is lifted to what the account stores, its words kept', () => {
+    const { e } = guarded({ type: 'doc', content: [para('')] })
+    const nested =
+      '<ul><li><ul><li><ul><li><ul><li><p><a href="https://example.com">linked</a> words</p></li></ul></li></ul></li></ul></li></ul>'
+    ;(e.view as unknown as { pasteHTML: (h: string) => boolean }).pasteHTML(
+      nested
+    )
+    const stored = storedDoc(e.getJSON())
+    expect(documentWords(stored)).toContain('linked words')
+    expect(checkLimits('T', stored, sources).over).toBeNull()
   })
 })

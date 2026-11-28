@@ -17,13 +17,42 @@ const h = vi.hoisted(() => ({
   outcome: null as unknown,
   signal: null as AbortSignal | null,
 }))
-vi.mock('convex/react', () => ({
-  useConvex: () => ({}),
-  useQuery: (_ref: unknown, args?: unknown) =>
-    args && typeof args === 'object' && 'articleId' in (args as object)
-      ? h.registration
-      : { state: 'verified', address: `G${'A'.repeat(51)}WXYZ` },
-}))
+vi.mock('convex/react', async () => {
+  const { getFunctionName } = await import('convex/server')
+  type Record = {
+    v2Enabled: boolean
+    registration: { status: string } | null
+    submission: { status: string; needsReview: boolean } | null
+  }
+  // As publishing.registrationState derives it from the same record.
+  const stateOf = (r: Record | undefined | null) => {
+    if (r === undefined) return undefined
+    if (r === null) return null
+    if (!r.v2Enabled) return { state: 'unavailable', published: true }
+    if (r.registration?.status === 'REGISTERED')
+      return { state: 'registered', published: true, payoutOutdated: false }
+    if (r.submission?.needsReview)
+      return { state: 'held_for_review', published: true }
+    if (r.submission && ['PREPARED', 'SUBMITTED'].includes(r.submission.status))
+      return { state: 'pending', published: true }
+    return {
+      state: 'not_registered',
+      published: true,
+      next: r.submission ? 'retry' : 'turn_on',
+    }
+  }
+  return {
+    useConvex: () => ({}),
+    useQuery: (ref: never, args?: unknown) => {
+      const name = getFunctionName(ref)
+      if (name === 'publishing:registrationState')
+        return stateOf(h.registration as Record)
+      if (name === 'chain/articles:getRegistration')
+        return args === 'skip' ? undefined : h.registration
+      return { state: 'verified', address: `G${'A'.repeat(51)}WXYZ` }
+    },
+  }
+})
 vi.mock('@/components/write/sheets/tips/registerTips', () => ({
   default: async (input: { signal?: AbortSignal }) => {
     h.calls++

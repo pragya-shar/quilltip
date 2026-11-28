@@ -59,6 +59,12 @@ export function EditorNotices({
           separate draft, “{notice.title}”. Both are on your desk.
         </Notice>
       ) : null}
+      {notice?.kind === 'published-elsewhere' ? (
+        <Notice tone="info" live title="Your words are kept">
+          This article was published from somewhere else, without the words you
+          wrote here. They are kept as a new draft, “{notice.title}”.
+        </Notice>
+      ) : null}
       {notice?.kind === 'account-gone' ? (
         <Notice tone="info" live title="Your text is kept">
           This draft is no longer in your account. Your text from here is kept

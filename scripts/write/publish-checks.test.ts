@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { JSONContent } from '@tiptap/core'
 import {
   publishCheck,
+  publishRefusalWords,
   realTitle,
   type PublishInput,
 } from '../../lib/drafts/publishChecks'
@@ -147,5 +148,37 @@ describe('the checks before Publish mirror the account’s', () => {
         user: { name: 'Kim', username: 'q0123456789abcdef012' },
       }).needsNameAndLink
     ).toBe(true)
+  })
+})
+
+describe('the account’s publish refusals, in words', () => {
+  it('says each refusal write.publish gives', () => {
+    const codes = [
+      'not-signed-in',
+      'draft-not-found',
+      'already-published',
+      'draft-changed',
+      'document-too-large',
+      'wallet-not-verified',
+      'title-required',
+      'body-empty',
+      'username-required',
+    ]
+    for (const code of codes) {
+      const words = publishRefusalWords({ code })
+      expect(words, code).toBeTruthy()
+      if (code !== 'already-published')
+        expect(words, code).toMatch(/Nothing was published\./)
+    }
+    expect(publishRefusalWords({ code: 'title-required', minLength: 3 })).toBe(
+      'Add a title of at least 3 characters. Nothing was published.'
+    )
+    expect(publishRefusalWords({ code: 'something-else' })).toBeNull()
+    expect(publishRefusalWords(null)).toBeNull()
+  })
+
+  it('asks for no excerpt and no preview', () => {
+    const check = publishCheck({ ...ready, doc: doc('One sentence only.') })
+    expect(check.refusals).toEqual([])
   })
 })

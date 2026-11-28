@@ -11,6 +11,7 @@ import { focusDestination } from '@/system/inputModality'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import {
+  needsRequestDetail,
   tipsState,
   tipsStepView,
   type RegistrarPhase,
@@ -39,9 +40,16 @@ export function TipsStep({
   onGo: () => void
 }) {
   const convex = useConvex()
-  const registration = useQuery(api.chain.articles.getRegistration, {
-    articleId: articleId as Id<'articles'>,
+  const id = articleId as Id<'articles'>
+  const registration = useQuery(api.publishing.registrationState, {
+    articleId: id,
   })
+  // The request's own record, only where the step needs it (a request in
+  // progress: was it sent, and until when; tips paused: where they go).
+  const detail = useQuery(
+    api.chain.articles.getRegistration,
+    needsRequestDetail(registration) ? { articleId: id } : 'skip'
+  )
   const link = useQuery(api.walletLink.getMyWalletLink)
   const [phase, setPhase] = useState<RegistrarPhase | null>(null)
   const [fee, setFee] = useState<string | null>(null)
@@ -55,7 +63,7 @@ export function TipsStep({
   // still open closes, and the wallet is never asked to sign.
   useEffect(() => () => request.current?.abort(), [])
 
-  const recorded = tipsState(registration, now)
+  const recorded = tipsState(registration, detail ?? undefined, now)
   // A request prepared but not sent stops blocking at its time bound.
   const until = recorded.kind === 'unfinished' ? recorded.until : null
   useEffect(() => {

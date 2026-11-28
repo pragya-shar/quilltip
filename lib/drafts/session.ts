@@ -186,6 +186,8 @@ export type DraftNotice =
   | { kind: 'kept-both'; title: string }
   | { kind: 'held' }
   | { kind: 'account-gone' }
+  /** Published somewhere else while this device held words it lacks. */
+  | { kind: 'published-elsewhere'; title: string }
 
 // ---------------------------------------------------------------------------
 
@@ -1062,8 +1064,7 @@ export class DraftSession {
       return false
     }
     if (row.published) {
-      this.locked = true
-      this.onChange()
+      await this.publishedElsewhere()
       return false
     }
     const fp = fingerprint(row.title, row.content)
@@ -1186,8 +1187,7 @@ export class DraftSession {
       }
     }
     if (row?.published) {
-      this.locked = true
-      this.onChange()
+      await this.publishedElsewhere()
       return
     }
     await this.fork(row ? 'account-changed' : 'account-gone')
@@ -1203,8 +1203,9 @@ export class DraftSession {
       return
     }
     if (error instanceof DraftLockedError) {
-      this.locked = true
-      this.onChange()
+      // A save, or a create whose device id made a draft that is
+      // published now.
+      await this.publishedElsewhere()
       return
     }
     if (error instanceof DraftRefusedError) {
@@ -1246,8 +1247,7 @@ export class DraftSession {
     }
     if (row.id !== this.record.serverId) return
     if (row.published) {
-      this.locked = true
-      this.onChange()
+      await this.publishedElsewhere()
       return
     }
     const fp = fingerprint(row.title, row.content)
@@ -1307,6 +1307,21 @@ export class DraftSession {
   }
 
   /**
+   * The account says the article is published (in another tab, on another
+   * device, or here before a reload). Words this device holds that it
+   * lacks become a draft of their own, and the writer is told; otherwise
+   * the editor shows it published. Either way nothing is sent again.
+   */
+  private async publishedElsewhere() {
+    if (this.pending === null && !hasUnsyncedWords(this.record)) {
+      this.locked = true
+      this.onChange()
+      return
+    }
+    await this.fork('published')
+  }
+
+  /**
    * The account's copy could not be read (an account error). Not the same
    * as "the account has no such draft": nothing is forked or hidden, and
    * the screen says the copy could not be read.
@@ -1351,6 +1366,11 @@ export class DraftSession {
       return
     }
     if (row.published) {
+      if (stored && hasUnsyncedWords(this.record)) {
+        this.loading = false
+        await this.publishedElsewhere()
+        return
+      }
       this.locked = true
       this.record.title = editorTitle(row.title)
       this.editorDoc =
@@ -1529,7 +1549,7 @@ export class DraftSession {
    * reasons keep whatever is stored.
    */
   private async fork(
-    reason: 'account-changed' | 'device-changed' | 'account-gone'
+    reason: 'account-changed' | 'device-changed' | 'account-gone' | 'published'
   ) {
     const old = this.record
     const copy: DraftRecord = {
@@ -1580,7 +1600,9 @@ export class DraftSession {
     this.notice =
       reason === 'account-gone'
         ? { kind: 'account-gone' }
-        : { kind: 'kept-both', title: copy.title }
+        : reason === 'published'
+          ? { kind: 'published-elsewhere', title: copy.title }
+          : { kind: 'kept-both', title: copy.title }
     this.onChange()
     this.scheduleAccount(0)
   }

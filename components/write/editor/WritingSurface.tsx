@@ -7,6 +7,20 @@ import { pictureFile } from '@/lib/editor/pictureFile'
 import { storedDoc } from '@/lib/editor/storedDoc'
 import { writingExtensions } from '@/lib/editor/writingExtensions'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
+import { showToast } from '@/system/toast'
+
+/** Said when an edit would nest text deeper than the account stores. */
+export const TOO_DEEP =
+  'That would nest the text too deeply to save to your account. Take it out of a list or quote first.'
+
+let saidAt = 0
+/** Once in a while, not on every key. */
+function sayTooDeep() {
+  const now = Date.now()
+  if (now - saidAt < 4_000) return
+  saidAt = now
+  showToast({ title: TOO_DEEP, tone: 'info' })
+}
 
 /**
  * The body, in the reading face (the first line is not set in small caps
@@ -38,6 +52,7 @@ export function WritingSurface({
     extensions: writingExtensions({
       sources: deploymentSources(),
       onLink,
+      onTooDeep: sayTooDeep,
     }),
     content: initial,
     editable,

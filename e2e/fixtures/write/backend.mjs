@@ -11,6 +11,11 @@ import {
   articleRef,
 } from '../../../lib/stellar/v2/ids.ts'
 import { bytesToHex } from '../../../convex/lib/chain/ids.ts'
+import {
+  MIN_PUBLISHABLE_TITLE_LENGTH,
+  isPublishBlockedArticleTitle,
+} from '../../../convex/lib/articleTitle.ts'
+import { documentShapeProblem } from '../../../convex/lib/write/document.ts'
 import { FIXTURE_CORE, PASSPHRASE, WRITER } from './fake-stellar.ts'
 
 let counter = 0
@@ -220,6 +225,31 @@ const queries = {
     )
     return { status: taken ? 'taken' : 'available' }
   },
+  'publishing:registrationState': (s, user, { articleId }) => {
+    const a = s.articles.get(articleArg(articleId))
+    if (!user || !a || a.authorId !== user) return null
+    const published = a.published
+    if (!s.chainV2) return { state: 'unavailable', published }
+    const c = s.chain.get(articleId)
+    if (c?.registration?.status === 'REGISTERED')
+      return {
+        state: 'registered',
+        published,
+        payoutOutdated: s.payoutOutdated === true,
+      }
+    const last = c?.submissions.at(-1) ?? null
+    if (last && ['PREPARED', 'SUBMITTED'].includes(last.status))
+      return { state: 'pending', published }
+    const verified = s.users.get(user)?.verified
+    const next = !published
+      ? 'publish'
+      : !verified
+        ? 'verify_wallet'
+        : last && ['FAILED', 'EXPIRED'].includes(last.status)
+          ? 'retry'
+          : 'turn_on'
+    return { state: 'not_registered', published, next }
+  },
   'chain/articles:getRegistration': (s, user, { articleId }) => {
     const a = s.articles.get(articleId)
     if (!a || a.authorId !== user) return null
@@ -255,18 +285,19 @@ const mutations = {
     if (title.length > 200) refuse('title-too-long', { max: 200 })
     if (args.clientId !== undefined && !CLIENT_ID.test(args.clientId))
       refuse('invalid-client-id')
+    // The account's own check of what it stores (nesting, lists, shape).
+    const shape = documentShapeProblem(args.content)
+    if (shape) refuse(shape.code, shape)
     const bytes = new TextEncoder().encode(
       JSON.stringify(args.content ?? null)
     ).length
     if (bytes > MAX_DOCUMENT_JSON_BYTES) refuse('draft-too-large')
     if (args.id) {
+      if (args.baseUpdatedAt === undefined) refuse('base-required')
       const a = s.articles.get(articleArg(args.id))
       if (!a || a.authorId !== user) refuse('draft-not-found')
       if (a.published) refuse('draft-published')
-      if (
-        args.baseUpdatedAt !== undefined &&
-        args.baseUpdatedAt !== a.updatedAt
-      )
+      if (args.baseUpdatedAt !== a.updatedAt)
         refuse('draft-changed', { updatedAt: a.updatedAt })
       const updatedAt = nextUpdatedAt(s, a.updatedAt)
       Object.assign(a, {
@@ -280,12 +311,16 @@ const mutations = {
     if (args.clientId !== undefined) {
       const known = s.clientIds.get(`${user}:${args.clientId}`)
       const existing = known && s.articles.get(known)
-      if (existing && existing.authorId === user)
+      if (existing && existing.authorId === user) {
+        // The draft this id made was published since.
+        if (existing.published) refuse('draft-published')
         return {
           id: existing._id,
           updatedAt: existing.updatedAt,
           created: false,
         }
+      }
+      if (known) s.clientIds.delete(`${user}:${args.clientId}`)
     }
     const u = s.users.get(user)
     const id = newId()
@@ -320,15 +355,12 @@ const mutations = {
       JSON.stringify(a.content ?? null)
     ).length
     if (bytes > MAX_DOCUMENT_JSON_BYTES) refuse('document-too-large')
-    if (!u.verified)
-      throw new AccountError('Set up a receiving wallet before publishing')
-    const t = a.title.trim()
-    if (t.length < 3 || t.toLowerCase() === 'untitled')
-      throw new AccountError('Cannot publish: add a title before publishing')
-    if (!hasText(a.content))
-      throw new AccountError('Cannot publish: article body is empty')
-    if (!a.authorUsername?.trim())
-      throw new AccountError('Cannot publish: author username is required')
+    // The publish rules, as the account's typed refusals.
+    if (!u.verified) refuse('wallet-not-verified')
+    if (isPublishBlockedArticleTitle(a.title))
+      refuse('title-required', { minLength: MIN_PUBLISHABLE_TITLE_LENGTH })
+    if (!hasText(a.content)) refuse('body-empty')
+    if (!a.authorUsername?.trim()) refuse('username-required')
     const updatedAt = nextUpdatedAt(s, a.updatedAt)
     a.published = true
     a.publishedAt = updatedAt
@@ -355,6 +387,9 @@ const mutations = {
         'Published articles cannot be deleted from Quilltip'
       )
     s.articles.delete(id)
+    // Its id record goes too: a later create with that id makes a new one.
+    for (const [key, value] of s.clientIds)
+      if (value === id) s.clientIds.delete(key)
     return { success: true }
   },
   'users:updateProfile': (s, user, { name }) => {
