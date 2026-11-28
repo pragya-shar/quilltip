@@ -250,6 +250,8 @@ describe('live run lock', () => {
     expect(
       (JSON.parse(fs.readFileSync(lockFile(), 'utf8')) as LockHolder).pid
     ).toBe(6)
+    // The rename spy fires only on an earlier version, which moved the lock
+    // aside; there it let D take the path and B's lock was lost.
     expect(dCodes.every((c) => c[0] === 'LIVE_LOCK_BUSY')).toBe(true)
     expect(
       codes(() =>
@@ -259,6 +261,55 @@ describe('live run lock', () => {
         )
       )
     ).toEqual(['LIVE_LOCK_BUSY'])
+  })
+
+  it('a run that takes the free path during a takeover keeps it; the taker stands down', () => {
+    // C takes over a stale lock. Right after C removes it, a normal run D
+    // links into the free path. C's own link then fails: D holds the lock,
+    // C is refused, and nothing is left behind.
+    acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
+    const realRm = fs.rmSync
+    let d: ReturnType<typeof acquireLiveLock> | null = null
+    const rm = vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+      realRm(target, options)
+      if (target === lockFile() && !d) {
+        d = acquireLiveLock(read('live-read'), lockEnv({ pid: 8 }))
+      }
+    })
+    let cCodes: string[] = []
+    try {
+      cCodes = codes(() =>
+        acquireLiveLock(
+          read('live-read'),
+          lockEnv({ pid: 7, isAlive: (pid) => pid !== 5 })
+        )
+      )
+    } finally {
+      rm.mockRestore()
+    }
+    expect(d).not.toBeNull()
+    expect(cCodes).toEqual(['LIVE_LOCK_BUSY'])
+    expect(
+      (JSON.parse(fs.readFileSync(lockFile(), 'utf8')) as LockHolder).pid
+    ).toBe(8)
+    expect(
+      fs
+        .readdirSync(path.join(dir, 'locks'))
+        .filter((n) => n.includes('takeover') || n.includes('draft'))
+    ).toEqual([])
+  })
+
+  it('a leftover takeover file is named for removal in every case', () => {
+    acquireLiveLock(read('live-window'), lockEnv({ pid: 5 }))
+    const takeover = `${lockFile()}.takeover`
+    fs.writeFileSync(takeover, 'not json')
+    const text = message(() =>
+      acquireLiveLock(
+        read('live-read'),
+        lockEnv({ pid: 7, isAlive: () => false })
+      )
+    )
+    expect(text).toContain(`remove ${takeover} by hand`)
   })
 
   it('one takeover at a time; a stopped one is left for a person', () => {

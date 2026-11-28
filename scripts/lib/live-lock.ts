@@ -280,7 +280,7 @@ function take(
       'LIVE_LOCK_BUSY',
       other && other.host === env.host && !env.isAlive(other.pid)
         ? `A takeover of ${request.deployment} by pid ${other.pid} stopped part-way. Check that no live run is going on, then remove ${takeover} by hand.`
-        : `Another run is taking over the lock for ${request.deployment}${other ? ` (${describeHolder(other)})` : ''}. Run again.`
+        : `Another run is taking over the lock for ${request.deployment}${other ? ` (${describeHolder(other)})` : ''}. Run again. If this repeats and no live run is going, remove ${takeover} by hand.`
     )
   }
   try {
