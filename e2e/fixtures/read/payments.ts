@@ -205,6 +205,8 @@ function controller(target: TipTarget): TipController {
     ready: scenario !== 'loading',
     warming: false,
     queued: false,
+    // A tap is never dropped here (the money layer's wait is not modelled).
+    missed: false,
     unavailable: unavailable(),
     // Always present: the layer's public offer while signed out, else null.
     signedOut: scenario === 'signed-out' ? base.tip.signedOut : null,
@@ -241,6 +243,8 @@ export const fakeRuntime: PaymentsRuntime = {
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
   useEarnings: () => base.earnings,
+  // The reader's own tips on the article: none in this fixture.
+  useOwnTips: () => ({ status: 'ready', tips: [], complete: true }),
   useBalance() {
     const s = useSyncExternalStore(subscribe, () => state)
     if (cachedBalance?.key !== s)
