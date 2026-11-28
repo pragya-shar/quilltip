@@ -1011,8 +1011,14 @@ test.describe('the editor', () => {
       w.__selected = null
       document.addEventListener('selectionchange', () => {
         const s = getSelection()
-        const inLink = !!s?.anchorNode?.parentElement?.closest('a')
-        w.__selected = s ? `${s.toString()}|${inLink ? 'in a link' : ''}` : null
+        // Strictly inside the link's text: at its end the caret is after
+        // the link to the editor (a link does not grow at its end).
+        const node = s?.anchorNode
+        const inside =
+          !!node?.parentElement?.closest('a') &&
+          s!.anchorOffset > 0 &&
+          s!.anchorOffset < (node.textContent ?? '').length
+        w.__selected = s ? `${s.toString()}|${inside ? 'in a link' : ''}` : null
       })
     })
     const heard = () =>
@@ -1033,8 +1039,9 @@ test.describe('the editor', () => {
     // The caret back inside the linked word, with nothing selected.
     await expect(body(page)).toBeFocused()
     await afterFocusCheck(page)
-    await page.keyboard.press('ArrowLeft')
-    await page.keyboard.press('ArrowLeft')
+    // Three letters back: inside the word, whichever side of the link's end
+    // the caret came back on.
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft')
     await expect.poll(heard).toBe('|in a link')
     await page.keyboard.press('ControlOrMeta+k')
     sheet = page.getByRole('dialog', { name: 'Change the link' })
