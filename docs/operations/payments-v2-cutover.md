@@ -61,7 +61,7 @@ later work.
    load only from that origin (stage 1, step 4). The Vercel owner sets the
    site variable.
 8. Before the window closes, `SETTLEMENT_ENABLED` is `true` on the live
-   deployment and the `settle due tab vouchers` cron has run in the last 10
+   deployment and the `settle due tab vouchers` cron has run in the last 2
    minutes (Convex dashboard, **Schedules**, cron jobs). A healthy settler
    run is recorded (stage 3, **Check**: `nothing_due` with `rejected` 0, or a
    verified `confirmed` settlement), and the acceptor check returned
@@ -1694,7 +1694,7 @@ record the transaction hash and confirm the record in Convex and the event in
 | Batch tip             | One `chainSubmissions` row, several tip rows sharing the transaction hash                     |
 | Open tab and deposit  | `tabAccounts.status` is `OPEN`, balance matches the deposit                                   |
 | Tab tip               | `tabReceipts` row accepted, no wallet prompt                                                  |
-| Settlement            | Within 10 minutes of the receipt becoming due, a `tabSettlements` row with a transaction hash |
+| Settlement            | Usually within a minute of the tip, 10 minutes at most: a `tabSettlements` row with a tx hash |
 | Writer claim          | `authorEarnings.collectedBaseUnits` grows by the claimed amount                               |
 | Withdraw start        | `tabAccounts.status` is `CLOSING`                                                             |
 | NFT mint and transfer | `articleNFTs` row `contractVersion: 'v2'` with `ownerAddress`; an `nftTransfers` row          |
@@ -1736,8 +1736,9 @@ stay at the front. If `checked` equals the limit, run again with
 
 ### 7.3 Settler run
 
-After the tab tip in 7.1, the next `settle due tab vouchers` run (every 10
-minutes) submits a settlement. Check the Convex logs for the cron: no
+After the tab tip in 7.1, a settler run submits a settlement: the run that
+starts 15 seconds after the tip, or the next `settle due tab vouchers` cron
+run (every minute). Check the Convex logs for the cron: no
 `TAB_SETTLER_UNAVAILABLE`, `TAB_SETTLER_RUN_FAILED`, `TAB_SETTLER_REJECTED` or
 `TAB_SETTLER_BALANCE_LOW`.
 The settler account holds more than 50 testnet XLM.

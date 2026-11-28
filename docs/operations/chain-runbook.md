@@ -472,7 +472,7 @@ With `SETTLEMENT_ENABLED=true`, "None recorded" is a warning at once: a
 settler that fails from its first run (for example with
 `TAB_SETTLER_UNAVAILABLE`, a saved secret that is not a seed) never records
 a run. Right after settlement is switched on, the warning stays until the
-first run, within 10 minutes.
+first run, which the fallback cron starts within a minute.
 
 The page is checked, not pushed: nobody is told unless someone opens it.
 The failing runs themselves show only as failed function runs in the

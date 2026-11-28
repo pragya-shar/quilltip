@@ -499,10 +499,11 @@ When to show:
   `TAB_KEY_REVOKED`. **Session key missing** is for a key this browser had
   and lost, or the Tab contract's `KeyNotFound`.
 - **Settlement delayed:** `isSettlementDelayed(oldestAcceptedAt, now)`, true
-  when the oldest accepted, unsettled tab tip is older than 8 hours. A small
-  pair is due at 6 hours and the settler runs every 10 minutes
+  when the oldest accepted, unsettled tab tip is older than 8 hours. The
+  threshold was set when a small pair was due at 6 hours. A tip now settles
+  about a minute after it is accepted
   ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)),
-  so 8 hours leaves room for two runs and the transaction.
+  so on these screens the notice comes hours after a settlement is late.
 - **Withdrawal pending:** the date comes from
   `formatDay(estimateLedgerTime(withdrawUnlockLedger, latest))`; ledger times
   vary, so the copy says "around".
