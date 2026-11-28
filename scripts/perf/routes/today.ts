@@ -21,7 +21,7 @@ export const routes: PerfRoutes = {
       path: '/',
       // Measured 62.3 KB of server HTML on the fixture backend, with the
       // full 12 "More to read" items that a live page shows: the shell's own
-      // page is 33 KB, and Today adds its opening (up to 220 words) and the
+      // page is 33 KB, and Today adds its opening (up to 90 words) and the
       // items, each once in the HTML and once in the page's
       // server-component payload (about 2 KB an item; each link is the
       // shell's AppLink, a client component, so it adds a reference and its
@@ -37,4 +37,12 @@ export const routes: PerfRoutes = {
     },
   ],
   fontFallback: [{ name: 'today', path: '/', gateMovement: true }],
+  // Today is in the application shell: its way home is the Today link in
+  // the navigation, not the legacy header's wordmark.
+  wayHome: [
+    {
+      path: '/',
+      wayHome: { within: 'navigation', role: 'link', name: 'Today' },
+    },
+  ],
 }

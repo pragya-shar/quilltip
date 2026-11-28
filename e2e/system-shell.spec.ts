@@ -98,6 +98,200 @@ test('the balance opens the Pocket over the page and gives focus back', async ({
   await expect(item).toHaveAttribute('aria-expanded', 'false')
 })
 
+/** The first family of the reading variable on <html>. */
+const readingLead = (page: Page) =>
+  page.evaluate(() =>
+    getComputedStyle(document.documentElement)
+      .getPropertyValue('--qt-face-read')
+      .split(',')[0]!
+      .trim()
+      .replace(/["']/g, '')
+  )
+
+/** A client change of path, as a link makes. */
+const goTo = (page: Page, path: string) =>
+  page.evaluate((to) => {
+    history.pushState({}, '', to)
+    dispatchEvent(new PopStateEvent('popstate'))
+  }, path)
+
+// Loaded when the page is idle, after late fonts on a slow runner too.
+const secondNameLoaded = (page: Page) =>
+  expect(page.locator('html')).toHaveAttribute(
+    'data-reading-faces-loaded',
+    /\blatin\b/,
+    { timeout: 15_000 }
+  )
+
+test('the next page reads in the loaded face under its second name', async ({
+  page,
+}) => {
+  await page.goto('/reading')
+  await secondNameLoaded(page)
+  // Inside the page view nothing changes.
+  expect(await readingLead(page)).toBe('Literata Fixture')
+  await goTo(page, '/shelf')
+  await expect.poll(() => readingLead(page)).toBe('Literata Fixture Next')
+})
+
+test('no face changes at a change of page while a sheet or panel is up', async ({
+  page,
+}) => {
+  test.skip(!wide(), 'The rail, with its balance item, shows from 1024 px')
+  await page.goto('/reading')
+  await secondNameLoaded(page)
+  await press(nav(page).getByRole('link', { name: /^Balance/ }))
+  const pocket = page.getByRole('complementary', { name: 'Balance' })
+  await expect(pocket).toBeVisible()
+  await goTo(page, '/shelf')
+  await expect(pocket).toBeHidden()
+  expect(await readingLead(page)).toBe('Literata Fixture')
+  // The next change, with nothing up.
+  await goTo(page, '/reading')
+  await expect.poll(() => readingLead(page)).toBe('Literata Fixture Next')
+})
+
+/** The first family of a reading variable on <html>. */
+const lead = (page: Page, variable: string) =>
+  page.evaluate(
+    (name) =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue(name)
+        .split(',')[0]!
+        .trim()
+        .replace(/["']/g, ''),
+    variable
+  )
+
+test('a face not yet loaded under its second name keeps its first name', async ({
+  page,
+}) => {
+  // The italic file answers late: its second name is not loaded at the
+  // first change of page, the roman's is.
+  await page.route('**/fonts/literata-latin-italic.woff2', async (route) => {
+    await new Promise((done) => setTimeout(done, 4000))
+    await route.continue().catch(() => {})
+  })
+  await page.goto('/reading', { waitUntil: 'domcontentloaded' })
+  await secondNameLoaded(page)
+  await expect(page.locator('html')).not.toHaveAttribute(
+    'data-reading-faces-loaded',
+    /latinItalic/
+  )
+  await goTo(page, '/shelf')
+  await expect
+    .poll(() => lead(page, '--qt-face-read'))
+    .toBe('Literata Fixture Next')
+  expect(await lead(page, '--qt-face-read-italic')).toBe(
+    'Literata Fixture Italic'
+  )
+  // Once it loads, a later change of page switches it.
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-reading-faces-loaded',
+    /latinItalic/,
+    { timeout: 15_000 }
+  )
+  await goTo(page, '/reading')
+  await expect
+    .poll(() => lead(page, '--qt-face-read-italic'))
+    .toBe('Literata Fixture Italic Next')
+})
+
+test('the balance figure changing face at a change of page moves no nav item', async ({
+  page,
+}) => {
+  // Every font late: the first view stays in the fallback, the next page
+  // reads in Literata.
+  await page.route('**/fonts/*.woff2', async (route) => {
+    await new Promise((done) => setTimeout(done, 1500))
+    await route.continue().catch(() => {})
+  })
+  await page.goto('/shelf', { waitUntil: 'domcontentloaded' })
+  const figure = nav(page).locator('[data-balance]:visible .qt-money')
+  await expect(figure).toBeVisible()
+  await secondNameLoaded(page)
+  const items = () =>
+    nav(page)
+      .locator('a:visible')
+      .evaluateAll((links) =>
+        links.map((a) => {
+          const r = a.getBoundingClientRect()
+          return [r.x, r.y, r.width, r.height].map(Math.round).join(',')
+        })
+      )
+  const before = await items()
+  const width = () => figure.evaluate((el) => el.getBoundingClientRect().width)
+  const figureBefore = await width()
+  await goTo(page, '/pocket')
+  await expect
+    .poll(() => lead(page, '--qt-face-read'))
+    .toBe('Literata Fixture Next')
+  expect(await items()).toEqual(before)
+  // The figure itself may change width inside its fixed slot.
+  test.info().annotations.push({
+    type: 'figure width',
+    description: `${figureBefore.toFixed(1)} px to ${(await width()).toFixed(1)} px`,
+  })
+})
+
+/** A surface renames its page inside the view (shell/address.ts). */
+const renameInView = (page: Page, path: string) =>
+  page.evaluate((to) => {
+    ;(
+      window as unknown as { __replaceAddressInView: (url: string) => void }
+    ).__replaceAddressInView(to)
+  }, path)
+
+const historyNow = (page: Page) =>
+  page.evaluate(() => {
+    const h = (
+      window as unknown as {
+        __appHistory: { canGoBack: () => boolean; pages: () => string[] }
+      }
+    ).__appHistory
+    return { canGoBack: h.canGoBack(), pages: h.pages() }
+  })
+
+test('an address change inside the view switches no face, and the next page does', async ({
+  page,
+}) => {
+  await page.route('**/fonts/*.woff2', async (route) => {
+    await new Promise((done) => setTimeout(done, 1500))
+    await route.continue().catch(() => {})
+  })
+  await page.goto('/reading', { waitUntil: 'domcontentloaded' })
+  await secondNameLoaded(page)
+  await renameInView(page, '/reading-renamed')
+  await expect(page).toHaveURL(/\/reading-renamed$/)
+  await page.waitForTimeout(200)
+  expect(await lead(page, '--qt-face-read')).toBe('Literata Fixture')
+  // A real change of page after it upgrades as usual.
+  await goTo(page, '/shelf')
+  await expect
+    .poll(() => lead(page, '--qt-face-read'))
+    .toBe('Literata Fixture Next')
+})
+
+test('an address change inside the view keeps the sheet open and the history entry', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await press(nav(page).getByRole('link', { name: /^Balance/ }))
+  const pocket = wide()
+    ? page.getByRole('complementary', { name: 'Balance' })
+    : page.getByRole('dialog', { name: 'Balance' })
+  await expect(pocket).toBeVisible()
+  const before = await historyNow(page)
+  await renameInView(page, '/shelf-renamed')
+  await expect(page).toHaveURL(/\/shelf-renamed$/)
+  await page.waitForTimeout(300)
+  await expect(pocket).toBeVisible()
+  // The same entry with a new path: back goes where it went before.
+  const after = await historyNow(page)
+  expect(after.canGoBack).toBe(before.canGoBack)
+  expect(after.pages).toEqual([...before.pages.slice(0, -1), '/shelf-renamed'])
+})
+
 test('a change of path closes the sheets over the old page', async ({
   page,
 }) => {
@@ -185,7 +379,9 @@ test('a converted balance reads about, and every state keeps the slot width', as
     'signed-out',
   ]) {
     await page.goto(`/shelf?balance=${state}`)
-    const box = await nav(page).locator('.qt-balance-slot').boundingBox()
+    const box = await nav(page)
+      .locator('.qt-balance-slot:visible')
+      .boundingBox()
     widths.push(Math.round(box!.width))
   }
   expect(new Set(widths).size).toBe(1)
@@ -297,6 +493,8 @@ test('the skip link moves focus to the content', async ({
   browserName,
 }) => {
   await page.goto('/')
+  // The fixture renders in the browser: the link is there to take the key.
+  await expect(page.locator('.qt-shell')).toBeVisible()
   // WebKit, like Safari, includes links in the Tab order only with Option.
   await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
   await page.keyboard.press('Enter')

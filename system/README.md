@@ -45,7 +45,7 @@ search, the editor (`/write/<id>`), You (`/you`) and the line pager
 ### Interfaces the shell gives a surface
 
 | Need                                                                                 | Use                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A sheet over everything (Add money, Withdraw, Receipt, Pay with, Amount)             | `registerSheet(id, Component)` from `@/shell/sheetRegistry`, once, in the surface's own module; then `sheetStack.open(id, props)` from `@/shell/sheetStack`. The component receives `{ open, onClose, props }` and renders `Sheet`. `sheetStack.close(id)` closes it.                                                                                                                                                                                                                                                                                                                                                                                      |
 | A sheet another surface may open before your code loads (Add money from the tip bar) | Declare it in `shell/sheets/<package>.ts`: `'add-money': { title, load: () => import('@/components/pocket/sheets/AddMoney') }`; the module's default export is the body, `({ props, close })`. `sheetStack.open('add-money', props)` draws the sheet at once with its title, loads the body behind a placeholder, and shows "This did not load" with Try again on failure. Spread `warmSheet(id)` from `@/shell/sheets/preload` on the opener to load on hover and focus. Keep such bodies under `components/<area>/sheets/` (the first-load check refuses that path).                                                                                     |
 | A money figure                                                                       | `MoneyFigure` with `size`: `xl` (52, Ready to tip), `l` (44, receipt), `m` (36, beside earnings), `pending` (26, On its way beside another figure), `s` (17, rows). Sizes are the `--qt-money-*` tokens; serif sizes raise the cents at half size. Never set a figure's size in pixels.                                                                                                                                                                                                                                                                                                                                                                    |
@@ -53,7 +53,8 @@ search, the editor (`/write/<id>`), You (`/you`) and the line pager
 | Keep a line                                                                          | `KeepButton` (`kept`, `onChange`, `pending`, `showLabel`): a toggle (`aria-pressed`), the bookmark gains a check when kept.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | A bar docked at the foot of a pushed screen (the tip bar)                            | Wrap it in `Dock` (`@/shell/Dock`): it tells the shell how far its top edge is from the bottom of the viewport, so toasts sit above it and never cover it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Clear something from this browser on sign-out                                        | Add `{ name, run: () => import(...).then((m) => m.clear()) }` to `shell/signOut/<package>.ts`; the shell runs every entry when the person goes from signed in to signed out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Warn before sign-out strands something                                               | Add `{ name, check: () => Promise<string                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | null> }`to`warnings`in`shell/signOut/<package>.ts`(Write: "2 drafts are only on this device.").`SignOutControl` (`@/shell/signOut/SignOutControl`) asks once, with "Sign out anyway" and "Stay"; a check that throws or answers after 800 ms says nothing and never blocks. The cleanups run after. |
+| Warn before sign-out strands something                                               | Add `{ name, check: ({ userId }) => Promise<string \| null> }` to the `warnings` list in `shell/signOut/<package>.ts`: one plain sentence, or null. `userId` is the signed-in user's id, asked by the shell when the sign-out starts (null when it is not known in time), so the check knows whose things to look for even when the package's own code has not run on this page. `SignOutControl` asks once and shows every sentence with "Sign out anyway" and "Stay"; a check, or the id, that throws or answers after 800 ms never blocks. The cleanups run after.                                                                                      |
+| Act with the server just before the session ends                                     | Add `{ name, run: ({ userId }) => Promise<void> }` to a `beforeSignOut` list in `shell/signOut/<package>.ts` (Pocket: revoke this browser's quick-tip keys). `signOutHere` runs every action at once while the session token is still held, each within 800 ms; one that throws or runs late is dropped, and sign-out never waits past the limit. Not run when no session token is held, and not for a sign-out on a legacy page or in another tab: pair it with a cleanup for what this browser must forget either way.                                                                                                                                   |
 | Sign the person out from a shell page                                                | `signOutHere(useAuthActions().signOut, browserStorage())` from `@/shell/signOut/session`: wallet records go before and after (and on `pagehide`), the cleanups run once the token is gone, and a page change midway is finished by the next shell page. The shell also finishes a sign-out made on a legacy page or another tab (a "signed in here" marker with no token held), and removes every wallet record whenever no token is held. A session that expired leaves the same marker with no token, so the cleanups run then too, with no warning; no package registers a cleanup yet, so a package that adds one must be safe to run after an expiry. |
 | Send a signed-out reader to sign in (a guard)                                        | `signInHref(currentPath)` (next row). While a sign-out runs it leaves the return path out: the reader asked to leave.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Know before paint whether a session token is held                                    | `hasAuthToken(storage)` and `AUTH_TOKEN_PREFIX` from `@/shell/prePaint`; the root layout's pre-paint script sets `data-session="held"` on `<html>` (and the stored theme).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -134,8 +135,8 @@ yours at once (`['mine', 'kept']`):
 Fills and underlines render with no script; the margin ticks and the band
 need it. No state moves the text: marks have no padding or margin (the fill
 bleeds by a shadow) and the check takes no width, so a line going from
-chosen to holding to yours keeps every line break. `Prose leadIn` sets the first line in
-small caps; figures run edge to edge on a phone (`figure` with
+chosen to holding to yours keeps every line break. `Prose leadIn` sets the first line a
+little smaller and tracked, the same in every engine; figures run edge to edge on a phone (`figure` with
 `figcaption`); a footnote reference is `a.qt-fn-ref` linking to the full
 path with `#fn-N`, and the notes a `.qt-footnotes` list.
 
@@ -171,6 +172,11 @@ for a missing token, component or state.
   component is extracted into `hooks/<area>/` or `lib/<area>/` first (rebuild
   first), then imported.
 - No new UI library, no Tailwind utility classes, no inline colors.
+- Images: a person's image only through `Avatar` (this deployment's storage,
+  or a file under `/images/`; no referrer). Lint refuses the common ways to
+  draw an image from an address under the shell and the surfaces; it is a
+  prompt, not the enforcement, which is the page policy's `img-src`
+  (`lib/security/contentSecurityPolicy.ts`).
 
 ## Shared lists: add your own file, never edit another's
 
@@ -230,14 +236,36 @@ surface edits only its own file; it never edits `proxy.ts`,
 - Literata (roman, italic and their Latin Extended faces) loads with
   `font-display: optional`. A page view that starts painting before a face
   arrives (the block period is about 100 ms) stays in the metric-matched
-  fallback for the whole view, and through client navigations in the same
-  document: measured in Chromium and WebKit. The face shows from the next
-  full load that finds it in the cache, from the first frame.
+  fallback for the whole view: measured in Chromium and WebKit. A full load
+  that finds the face in the cache paints in it from the first frame.
+- The next page view upgrades (`system/readingFaceUpgrade.ts`). When the
+  page is idle, each reading face the document asked for loads again under
+  a second family name (`system/fonts.ts`, the same files, from the cache).
+  At the next change of page, before it paints, the reading variables on
+  `<html>` lead with those names, so that page reads in Literata, roman and
+  italic. Never inside a page view, and not at a change of page while a
+  sheet or the balance panel is up (the next change does it). The shell's
+  own reading-face text changes face at that change of page too: the
+  wordmark in the desktop rail and the balance figure in the navigation
+  (the figure sits in a fixed slot; measured in Chromium and WebKit, no
+  navigation item moves).
+- For surface authors: the switch happens at every change of path. To
+  change the address without a change of page (Write, once the account
+  holds a draft: `/write/l-…` to `/write/<id>`), call
+  `replaceAddressInView(url)` from `@/shell/address`. It replaces the
+  address on this site, and the shell treats it as the same page view: no
+  face switch, no closing of the open sheets, the same history entry with a
+  new path (Back still leaves to where the reader came from), and focus and
+  scroll stay. It does not add a history entry, does not change the page
+  that is drawn, and does not take another site's address. A
+  `history.pushState`, `replaceState` or `router.replace` of your own is a
+  change of page to the shell: it switches faces and closes the sheets.
+  Filters and tabs belong in the query or the hash.
 - Only the roman Latin file (60 KB) is preloaded. On a first view, Chromium
   uses a face that was not preloaded only from the cache, so italic text
-  shows in the fallback italic beside the real roman for that view; WebKit
-  uses the italic when it arrives within the block period. Nothing moves
-  either way.
+  shows in the fallback italic beside the real roman for that view, and in
+  Literata from the next page; WebKit uses the italic when it arrives within
+  the block period. Nothing moves either way.
 - Do not preload more font files from a surface: the italic and the two Latin
   Extended files would add about 160 KB to every page that loads them.
 - Follow-up, not built: preloads a page asks for when its server-rendered
@@ -248,8 +276,9 @@ surface edits only its own file; it never edits `proxy.ts`,
   document) or the files at a stable path.
 - `bun run perf:font-fallbacks` holds every package's `fontFallback` route
   to 0 px of movement when the fonts arrive late, also with the roman on time
-  and the italic late, and reports each reading face's width against its
-  fallback (within 2.5 percent).
+  and the italic late, checks that the next page view reads in Literata, and
+  reports each reading face's width against its fallback (within 2.5
+  percent).
 
 ## Known bounds
 
@@ -322,10 +351,36 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    "Focus is on the body" is no test: in Safari a press on plain text leaves
    it there too. The change is read once, by focus: no live region repeats
    it. `TipControl` does all of this; a surface's own money sheets must too.
-6. **A press while a sheet closes reaches nothing.** For 400 ms after a
-   press closes a sheet or dialog, the shell swallows pointer presses
-   (`@/system/pressGuard`); key presses always pass. Drop a guard of your
-   own; `pressesHeld()` says whether one is in force.
+6. **No pointer press lands for 400 ms after a modal closes.** What the
+   shell guarantees, for every `Sheet`, `Dialog` and modal built on
+   `useModal` (`@/system/pressGuard`), with no conditions on why it closed:
+   - When any modal closes or unmounts, for any reason (its Close, a
+     button, the scrim, a drag, Escape, a result, `sheetStack`, a change of
+     page, an error boundary), a hold runs for 400 ms.
+   - During the hold, a pointer click anywhere on the page does nothing,
+     unless it is inside a modal that opened after that close. A sheet left
+     open under the one that closed is held too.
+   - Keyboard and assistive-technology clicks (`detail === 0`: Enter,
+     Space, a screen reader) always work.
+   - Holds extend: another close inside the hold moves its end to 400 ms
+     after that close, and only a modal opened after it is let through.
+   - The hold starts with the close itself, in the commit that removes the
+     modal, so no click falls between the modal leaving the page and the
+     hold.
+
+   A pointer press in the 400 ms after a keyboard close is lost too: a lost
+   press is safe, a doubled press can send money. Not covered: a control
+   that acts on `pointerdown` instead of `click`; a change of content inside
+   a modal that stays open (hold your own presses there); a second finger
+   held down across the close on a touch screen (not checked on a phone);
+   the balance item when its session state really changes under a press (a
+   stored token the backend rejects, a sign-in or sign-out in another tab):
+   its two links switch, and that one press is lost without acting.
+
+   Drop a guard of your own; `pressesHeld()` says whether a hold is in
+   force. The tests: `scripts/system/sheet-press-guard.test.ts` (the real
+   `Sheet` and `Dialog`) and `scripts/system/press-guard.test.ts`.
+
 7. **A new path closes the sheets.** When the path changes, every open
    sheet closes: a link followed from a sheet never leaves it over the new
    page. Open a sheet after navigating, not before.

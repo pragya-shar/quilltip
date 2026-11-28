@@ -13,6 +13,7 @@ import {
   MORE_LIMIT,
   WINDOW_MS,
   cleanExclude,
+  compareForWindow,
   firstSentence,
   minutesLeft,
   openingOf,
@@ -38,9 +39,12 @@ const body = (count: number, sentences = 3, tag = '') => ({
   ),
 })
 
-/** Day 1000 since the epoch, at 07:00 UTC: inside the 06:00 window. */
+/** Day 1000 since the epoch, at 07:00 UTC: the start of the 07:00 window. */
 const NOW = 1000 * 24 * 60 * 60 * 1000 + 7 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
+const MINUTE = 60 * 1000
+/** Half past seven, inside the 07:00 window, for articles of that hour. */
+const HALF_PAST = NOW + 30 * MINUTE
 
 async function writer(ctx: MutationCtx, username: string, name?: string) {
   return ctx.db.insert('users', {
@@ -155,16 +159,16 @@ describe('today.opening', () => {
       readMinutes: expect.any(Number),
       paragraphs: expect.any(Array),
       continues: true,
-      // Seven paragraphs shown (0 to 6): Read more continues at the eighth.
-      readMoreHref: '/writer0/a0#s-7-0',
+      // Three paragraphs shown (0 to 2): Read more continues at the fourth.
+      readMoreHref: '/writer0/a0#s-3-0',
       minutesLeft: expect.any(Number),
     })
-    // Whole paragraphs up to 220 words: seven of 30 words (210).
-    expect(result.opening!.paragraphs).toHaveLength(7)
+    // Whole paragraphs up to 90 words: three of 30 words (90).
+    expect(result.opening!.paragraphs).toHaveLength(3)
     expect(result.opening!.paragraphs[0]).toMatch(/^a0 Part 1: /)
-    expect(result.opening!.paragraphs[6]).toMatch(/^a0 Part 7: /)
-    // 150 words left at 230 a minute.
-    expect(result.opening!.minutesLeft).toBe(1)
+    expect(result.opening!.paragraphs[2]).toMatch(/^a0 Part 3: /)
+    // 270 words left at 230 a minute.
+    expect(result.opening!.minutesLeft).toBe(2)
     expect(JSON.stringify(result)).not.toContain('private planning notes')
   })
 
@@ -239,50 +243,130 @@ describe('today.opening', () => {
     }
   })
 
-  test('an article published during the window waits for the next window', async () => {
+  test('an article from the current hour follows the hour’s order, and the opening holds', async () => {
     const t = convexTest(schema, modules)
     const [older] = await catalogue(t, 1)
     const fresh = await t.run(async (ctx) => {
       const authorId = await writer(ctx, 'fresh')
-      return article(
-        ctx,
-        authorId,
-        'fresh',
-        'fresh',
-        windowOf(NOW).startsAt + 1
-      )
+      return article(ctx, authorId, 'fresh', 'fresh', HALF_PAST - 10 * MINUTE)
     })
-    const now = await t.query(api.today.opening, { at: NOW })
+    const now = await t.query(api.today.opening, { at: HALF_PAST })
     expect(now.opening!.articleId).toBe(older)
-    expect(now.more).toEqual([])
-
-    const later = new Set<string>()
-    for (let w = 1; w < 12; w++) {
-      const r = await t.query(api.today.opening, { at: NOW + w * WINDOW_MS })
-      later.add(r.opening!.articleId)
-      for (const m of r.more) later.add(m.articleId)
-    }
-    expect(later.has(fresh)).toBe(true)
+    expect(now.more.map((m) => m.articleId)).toEqual([fresh])
+    // Later in the same hour: the same opening.
+    const later = await t.query(api.today.opening, {
+      at: HALF_PAST + 29 * MINUTE,
+    })
+    expect(later.opening!.articleId).toBe(older)
   })
 
-  test('a catalogue newer than the day opens on the next day', async () => {
+  test('a catalogue whose every article is from the current hour opens on its newest', async () => {
     const t = convexTest(schema, modules)
-    const id = await t.run(async (ctx) => {
-      const authorId = await writer(ctx, 'first')
-      return article(
-        ctx,
-        authorId,
-        'first',
-        'first',
-        windowOf(NOW).startsAt + 1
-      )
+    const start = windowOf(HALF_PAST).startsAt
+    const [first, second, third] = await t.run(async (ctx) => {
+      const ids: Id<'articles'>[] = []
+      for (const [i, at] of [
+        start,
+        start + 10 * MINUTE,
+        start + 20 * MINUTE,
+      ].entries()) {
+        const authorId = await writer(ctx, `hour${i}`)
+        ids.push(await article(ctx, authorId, `hour${i}`, `h${i}`, at))
+      }
+      return ids
     })
-    // One pass, no fallback: nothing opens today, the article opens tomorrow.
-    expect((await t.query(api.today.opening, { at: NOW })).opening).toBeNull()
-    const tomorrow = await t.query(api.today.opening, {
-      at: NOW + WINDOW_MS,
+    const result = await t.query(api.today.opening, { at: HALF_PAST })
+    expect(result.opening!.articleId).toBe(third)
+    expect(result.more.map((m) => m.articleId)).toEqual([second, first])
+  })
+
+  test('a catalogue from today but an earlier hour opens in the hour’s order', async () => {
+    const t = convexTest(schema, modules)
+    const start = windowOf(HALF_PAST).startsAt
+    const ids = await t.run(async (ctx) => {
+      const ids: Id<'articles'>[] = []
+      for (let i = 0; i < 4; i++) {
+        const authorId = await writer(ctx, `early${i}`)
+        ids.push(
+          await article(
+            ctx,
+            authorId,
+            `early${i}`,
+            `e${i}`,
+            start - (i + 1) * HOUR
+          )
+        )
+      }
+      return ids
     })
-    expect(tomorrow.opening!.articleId).toBe(id)
+    const result = await t.query(api.today.opening, { at: HALF_PAST })
+    const order = [...ids].sort(compareForWindow(windowOf(HALF_PAST).index))
+    expect([
+      result.opening!.articleId,
+      ...result.more.map((m) => m.articleId),
+    ]).toEqual(order)
+  })
+
+  test('at the hour boundary an article of the past hour joins the hour’s order', async () => {
+    const t = convexTest(schema, modules)
+    const [older] = await catalogue(t, 1)
+    if (!older) throw new Error('the catalogue made no article')
+    const nextHour = windowOf(HALF_PAST).endsAt
+    const fresh = await t.run(async (ctx) => {
+      const authorId = await writer(ctx, 'fresh')
+      return article(ctx, authorId, 'fresh', 'fresh', HALF_PAST)
+    })
+    // The last moment of the hour: the opening held, the new article after it.
+    const before = await t.query(api.today.opening, { at: nextHour - 1 })
+    expect(before.opening!.articleId).toBe(older)
+    expect(before.more.map((m) => m.articleId)).toEqual([fresh])
+    // The first moment of the next hour: both are in that hour's order.
+    const after = await t.query(api.today.opening, { at: nextHour })
+    const order = [older, fresh].sort(
+      compareForWindow(windowOf(nextHour).index)
+    )
+    expect([
+      after.opening!.articleId,
+      ...after.more.map((m) => m.articleId),
+    ]).toEqual(order)
+  })
+
+  test('an article published after the moment rendered is not shown yet', async () => {
+    const t = convexTest(schema, modules)
+    const start = windowOf(HALF_PAST).startsAt
+    const [early, late] = await t.run(async (ctx) => {
+      const a = await writer(ctx, 'early')
+      const b = await writer(ctx, 'late')
+      return [
+        await article(ctx, a, 'early', 'early', start + 1),
+        await article(ctx, b, 'late', 'late', HALF_PAST + 1),
+      ]
+    })
+    const now = await t.query(api.today.opening, { at: HALF_PAST })
+    expect(now.opening!.articleId).toBe(early)
+    expect(now.more).toEqual([])
+    const after = await t.query(api.today.opening, { at: HALF_PAST + 1 })
+    expect(after.opening!.articleId).toBe(late)
+  })
+
+  test('an opened article from the current hour moves to the back like any other', async () => {
+    const t = convexTest(schema, modules)
+    const start = windowOf(HALF_PAST).startsAt
+    const [older, newer] = await t.run(async (ctx) => {
+      const a = await writer(ctx, 'older')
+      const b = await writer(ctx, 'newer')
+      return [
+        await article(ctx, a, 'older', 'older', start + 1),
+        await article(ctx, b, 'newer', 'newer', start + 10 * MINUTE),
+      ]
+    })
+    const result = await t.query(api.today.opening, {
+      at: HALF_PAST,
+      exclude: [newer],
+    })
+    expect(result.opening!.articleId).toBe(older)
+    // A skipped article does not fill the list once another opens.
+    expect(result.more).toEqual([])
   })
 
   test('a finished article is skipped while another exists', async () => {
@@ -330,27 +414,27 @@ describe('today.opening', () => {
 })
 
 describe('the opening rule', () => {
-  test('takes whole paragraphs up to 220 words, never more', () => {
-    // Paragraphs of 29 words: seven fit (203), the eighth would not.
+  test('takes whole paragraphs up to 90 words, never more', () => {
+    // Paragraphs of 29 words: three fit (87), the fourth would not.
     const opening = openingOf(body(12, 3))!
-    expect(opening.paragraphs).toHaveLength(7)
-    expect(opening.shownWords).toBe(203)
+    expect(opening.paragraphs).toHaveLength(3)
+    expect(opening.shownWords).toBe(87)
     expect(opening.continues).toBe(true)
-    // Paragraphs of 92 words: two fit (184).
-    expect(openingOf(body(4, 10))!.paragraphs).toHaveLength(2)
+    // Paragraphs of 47 words: one fits (47), two would not (94).
+    expect(openingOf(body(4, 5))!.paragraphs).toHaveLength(1)
     // A short article shows whole, and says it does not continue.
     const whole = openingOf(body(2, 4))!
     expect(whole.paragraphs).toHaveLength(2)
     expect(whole.continues).toBe(false)
     expect(whole.shownWords).toBe(whole.totalWords)
-    expect(opening.nextParagraph).toBe(7)
+    expect(opening.nextParagraph).toBe(3)
   })
 
-  test('a first paragraph over 220 words is cut at a sentence', () => {
+  test('a first paragraph over 90 words is cut at a sentence', () => {
     // 30 sentences of nine words in one paragraph, then a second paragraph.
     const opening = openingOf(body(2, 30))!
     expect(opening.paragraphs).toHaveLength(1)
-    expect(opening.shownWords).toBeLessThanOrEqual(220)
+    expect(opening.shownWords).toBeLessThanOrEqual(90)
     expect(opening.paragraphs[0]).toMatch(/bread\.$/)
     expect(opening.continues).toBe(true)
     // Reading continues in the same first paragraph.
@@ -514,13 +598,13 @@ describe('Read more', () => {
     const doc = {
       type: 'doc',
       content: [
-        paragraph(`${SENTENCE} `.repeat(20)),
-        { type: 'blockquote', content: [paragraph(`${SENTENCE} `.repeat(4))] },
+        paragraph(`${SENTENCE} `.repeat(6)),
+        { type: 'blockquote', content: [paragraph(`${SENTENCE} `.repeat(3))] },
         { type: 'heading', content: [{ type: 'text', text: 'Heading' }] },
-        paragraph(`${SENTENCE} `.repeat(20)),
+        paragraph(`${SENTENCE} `.repeat(6)),
       ],
     }
-    // 180 + 36 words fit; the third body paragraph (index 2) does not.
+    // 54 + 27 words fit; the third body paragraph (index 2) does not.
     expect(openingOf(doc)!.nextParagraph).toBe(2)
     expect(readAnchor(2)).toBe('s-2-0')
   })
@@ -564,7 +648,7 @@ describe('the read is bounded', () => {
 })
 
 describe('a short first paragraph', () => {
-  test('goes on into the next paragraph, cut at a sentence, never past 220 words', () => {
+  test('goes on into the next paragraph, cut at a sentence, never past 90 words', () => {
     const doc = {
       type: 'doc',
       content: [
@@ -575,8 +659,8 @@ describe('a short first paragraph', () => {
     }
     const opening = openingOf(doc)!
     expect(opening.paragraphs).toHaveLength(2)
-    expect(opening.shownWords).toBeGreaterThanOrEqual(60)
-    expect(opening.shownWords).toBeLessThanOrEqual(220)
+    expect(opening.shownWords).toBeGreaterThanOrEqual(40)
+    expect(opening.shownWords).toBeLessThanOrEqual(90)
     expect(opening.paragraphs[1]).toMatch(/bread\.$/)
     // Read more continues in the paragraph that was cut.
     expect(opening.nextParagraph).toBe(1)

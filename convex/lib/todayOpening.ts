@@ -3,19 +3,21 @@
  * query and its tests share them. The rule and its reasons are written down
  * in docs/architecture/v3/today-opening.md.
  *
- * In short: a daily rotation among the writers with the most recent
- * eligible articles. Time is cut into windows of WINDOW_MS (one UTC day).
+ * In short: an hourly rotation among the writers with the most recent
+ * eligible articles. Time is cut into windows of WINDOW_MS (one UTC hour).
  * The candidates are the newest eligible article of each writer, read from
- * the newest articles published before the day began, until enough writers
+ * the newest articles published before the hour began, until enough writers
  * are found (at most 200 articles read). Each candidate gets a score from a
- * hash of (day, article id); the lowest opens Today, the next ones are "More
- * to read". Tips play no part. A writer whose newest article is older than
- * those of the candidates found is not a candidate that day.
+ * hash of (hour, article id); the lowest opens Today, the next ones are "More
+ * to read". When too few are found, the hour's own articles follow, newest
+ * first, so Today is empty only when nothing eligible is published. Tips
+ * play no part. A writer whose newest article is older than those of the
+ * candidates found is not a candidate that hour.
  */
 
-/** One UTC day: the place is called Today, and its opening is the
- * same for everyone that day. */
-export const WINDOW_MS = 24 * 60 * 60 * 1000
+/** One UTC hour: Today's opening is the same for everyone that hour, and
+ * an article published in it joins the candidates at the next hour. */
+export const WINDOW_MS = 60 * 60 * 1000
 
 /** Reading speed for "N min left". */
 export const WORDS_PER_MINUTE = 230
@@ -43,12 +45,14 @@ export const MORE_LIMIT = 12
 /** An article needs at least this many body paragraphs to open Today. */
 export const MIN_PARAGRAPHS = 2
 
-/** The opening shows whole paragraphs up to this many words, never more. */
-export const OPENING_WORDS = 220
+/** The opening shows whole paragraphs up to this many words, never more:
+ * at 390 px with a title of two or three lines, the text and its Read more
+ * fit the first screen, above the bar. */
+export const OPENING_WORDS = 90
 
 /** Below this many words the opening goes on into the next paragraph, cut
  * at a sentence, so it is never one short line under the fade. */
-export const OPENING_MIN_WORDS = 60
+export const OPENING_MIN_WORDS = 40
 
 export function windowOf(at: number) {
   const index = Math.floor(at / WINDOW_MS)
@@ -178,7 +182,7 @@ export function openingOf(content: unknown): {
   let nextParagraph = paragraphs.length
   // Too little shown (a short first paragraph before a long one, or a
   // first paragraph longer than the whole opening): go on into the next
-  // paragraph, cut at a sentence within what is left of the 220 words, and
+  // paragraph, cut at a sentence within what is left of OPENING_WORDS, and
   // let Read more continue in that paragraph.
   if (words < OPENING_MIN_WORDS && paragraphs.length < all.length) {
     const next = paragraphs.length
