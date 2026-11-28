@@ -41,6 +41,10 @@ export default function SampleReadingPage() {
               not a budget. There were no columns for rent or groceries, and the
               totals never added up to anything.
             </p>
+            {/* One line within 0.1 percent of the measure at the desktop
+                reading size: a fallback face any wider wraps it to two, and
+                the font fallback check sees everything below it move. */}
+            <p>She set down each coin she gave, the name by it, in ink.</p>
             <p>
               <PassageMark state="others" count={9}>
                 Two pesos to the boy who carried her bags.
@@ -61,7 +65,7 @@ export default function SampleReadingPage() {
             </p>
           </Prose>
           <footer className="qt-sample__end">
-            <TextLink href="/articles" variant="standalone">
+            <TextLink href="/articles" variant="standalone" prefetch={false}>
               Read more articles
             </TextLink>
           </footer>

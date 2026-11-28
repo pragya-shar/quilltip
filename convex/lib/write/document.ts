@@ -3,11 +3,12 @@
  *
  * - Size: a document whose JSON is over `MAX_DOCUMENT_JSON_BYTES` (UTF-8) is
  *   refused on save and on publish.
- * - Readability (publish): the stored document must come out of the reading
- *   sanitiser unchanged, so what is published is exactly what readers get.
- *   The sanitiser is passed in (`READING_SANITIZER` by default). Until the
- *   reading sanitiser is in this tree, the default is null and only the size
- *   is checked; wiring it is one line here.
+ * - Readability (publish): once wired, the stored document must come out of
+ *   the reading sanitiser unchanged, so what is published is exactly what
+ *   readers get. The sanitiser is passed in (`READING_SANITIZER` by default).
+ *   `READING_SANITIZER` is null until the article view's sanitiser is in this
+ *   tree, so today only the size is checked and `document-not-readable`
+ *   never fires; wiring it is one line here.
  */
 import { articleReadingText, countWords } from '../../../lib/reading-time'
 
@@ -37,6 +38,89 @@ export function documentJsonBytes(content: unknown): number {
 
 export function isDocumentTooLarge(content: unknown): boolean {
   return documentJsonBytes(content) > MAX_DOCUMENT_JSON_BYTES
+}
+
+/**
+ * The deepest `content` value the backend stores. A Convex document nests at
+ * most 16 levels (measured on a local backend: "Document is too nested
+ * (nested 18 levels deep > maximum nesting 16)"), and the article row is one
+ * of them. An object or an array is one level, so each TipTap node level is
+ * two (the node and its `content` array). In node levels, counting the doc
+ * and the deepest node: 8 when the deepest node is plain text, 7 when it is
+ * a node with `attrs` (an image), 6 when it is text with a mark that has
+ * `attrs` (a link).
+ */
+export const MAX_CONTENT_VALUE_DEPTH = 15
+
+/** The most items one array in a stored value may hold (a platform limit). */
+export const MAX_ARRAY_ITEMS = 8192
+
+/** Why a document cannot be stored, or null. */
+export type DocumentShapeProblem =
+  | { code: 'document-too-nested'; maxValueDepth: number }
+  | {
+      code: 'document-invalid'
+      reason: 'not-a-doc' | 'value' | 'key' | 'array-too-long'
+      maxItems?: number
+    }
+
+/**
+ * Checks that `content` is a document the backend stores as given: a plain
+ * object with `type: 'doc'`, holding only strings, numbers, booleans, null,
+ * plain objects and arrays (no BigInt, no bytes, no key starting with `$` or
+ * `_`), no array over `MAX_ARRAY_ITEMS` items and no nesting past
+ * `MAX_CONTENT_VALUE_DEPTH`. Walks without recursion and stops at the first
+ * problem.
+ */
+export function documentShapeProblem(
+  content: unknown
+): DocumentShapeProblem | null {
+  if (
+    content === null ||
+    typeof content !== 'object' ||
+    Array.isArray(content) ||
+    content instanceof ArrayBuffer ||
+    ArrayBuffer.isView(content) ||
+    (content as { type?: unknown }).type !== 'doc'
+  ) {
+    return { code: 'document-invalid', reason: 'not-a-doc' }
+  }
+  const stack: Array<[unknown, number]> = [[content, 1]]
+  while (stack.length > 0) {
+    const [value, depth] = stack.pop()!
+    const kind = typeof value
+    if (kind === 'bigint' || kind === 'function' || kind === 'symbol') {
+      return { code: 'document-invalid', reason: 'value' }
+    }
+    if (value === null || kind !== 'object') continue
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      return { code: 'document-invalid', reason: 'value' }
+    }
+    if (depth > MAX_CONTENT_VALUE_DEPTH) {
+      return {
+        code: 'document-too-nested',
+        maxValueDepth: MAX_CONTENT_VALUE_DEPTH,
+      }
+    }
+    if (Array.isArray(value)) {
+      if (value.length > MAX_ARRAY_ITEMS) {
+        return {
+          code: 'document-invalid',
+          reason: 'array-too-long',
+          maxItems: MAX_ARRAY_ITEMS,
+        }
+      }
+      for (const child of value) stack.push([child, depth + 1])
+      continue
+    }
+    for (const [key, child] of Object.entries(value as object)) {
+      if (key.startsWith('$') || key.startsWith('_')) {
+        return { code: 'document-invalid', reason: 'key' }
+      }
+      stack.push([child, depth + 1])
+    }
+  }
+  return null
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {

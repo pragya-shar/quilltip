@@ -3,15 +3,17 @@
  *
  * - `desk` lists the caller's drafts and published articles, bounded, with
  *   no article content in the answer.
- * - `saveDraft` saves a draft's title and document only. With `baseUpdatedAt`
- *   it refuses to overwrite a newer save (`draft-changed`), so one device can
- *   never silently replace another's words; with `clientId` a repeated create
+ * - `saveDraft` saves a draft's title and document only. An update must carry
+ *   `baseUpdatedAt`, and a newer save is never overwritten (`draft-changed`),
+ *   so one device can never silently replace another's words; with `clientId` a repeated create
  *   returns the draft it already made. It never touches the excerpt, tags,
  *   cover image or writer notes.
  * - `publish` requires the `updatedAt` the writer last saw, so the text
  *   published is the text on their screen; it refuses a document that is too
- *   large or would not read back unchanged, and makes a permanent copy only
- *   when `permanentCopy` is true.
+ *   large, and makes a permanent copy only when `permanentCopy` is true. The
+ *   readability refusal (`document-not-readable`) cannot fire yet:
+ *   `READING_SANITIZER` (`convex/lib/write/document.ts`) is null until the
+ *   article view's sanitiser is in this tree.
  *
  * Errors are `ConvexError({ code })`, with the codes named on each function.
  * `articles.saveDraft` and `articles.publishArticle` stay as they are for the
@@ -22,8 +24,7 @@ import { getAuthUserId } from '@convex-dev/auth/server'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import { mutation, query, type MutationCtx } from './_generated/server'
-import { assertAuthorCanReceiveTips, publishContentAnchor } from './articles'
-import { assertArticleListingReady } from './lib/articleListingReady'
+import { publishContentAnchor } from './articles'
 import {
   buildSearchContent,
   replaceTagLinksForArticle,
@@ -32,14 +33,21 @@ import {
   generateUniqueArticleSlugForAuthor,
   isPlaceholderArticleSlug,
 } from './lib/articleSlug'
-import { assertPublishableArticleTitle } from './lib/articleTitle'
+import {
+  MIN_PUBLISHABLE_TITLE_LENGTH,
+  isPublishBlockedArticleTitle,
+} from './lib/articleTitle'
 import { ARTICLE_SCHEMA } from './lib/chain/ids'
 import { syncReadingRoomArticle } from './lib/readingRoomIndex'
+import { scheduleShareReconcile } from './shares'
+import { nextUpdatedAt } from './lib/write/clock'
+import { verifiedStellarAddress } from './lib/walletVerification'
 import { tiptapJsonHasNonEmptyText } from './lib/tiptapContent'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import {
   checkReadingDocument,
   firstLineOf,
+  documentShapeProblem,
   isDocumentTooLarge,
   sanitizerFindsTooLarge,
   wordsOf,
@@ -48,8 +56,15 @@ import { permanentStorageEnabled } from './permanentStorage'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { isArticleLocked } from '../lib/articles/publishedLock'
 
-export const DESK_DEFAULT_LIMIT = 20
-export const DESK_MAX_LIMIT = 50
+/**
+ * Rows per desk list. A query may read at most 16 MiB (measured on a local
+ * backend: 20 drafts of 790 KB read, 24 failed with "Too many bytes read"),
+ * and every row read is a whole article document, up to the 1 MiB document
+ * limit. So the two lists together read at most 2 × 7 documents, 14 MiB, plus
+ * the user row, at the largest document size.
+ */
+export const DESK_DEFAULT_LIMIT = 7
+export const DESK_MAX_LIMIT = 7
 export const TITLE_MAX_LENGTH = 200
 const CLIENT_ID_PATTERN = /^l-[0-9a-f-]{36}$/
 
@@ -77,17 +92,12 @@ async function ownArticle(
   return article
 }
 
-/** A time after `previous`, so every save gives the client a new base. */
-function nextUpdatedAt(previous: number): number {
-  const now = Date.now()
-  return now > previous ? now : previous + 1
-}
-
 /**
  * The caller's desk. Drafts: `{ _id, title, firstLine, words, updatedAt }`,
  * newest first. Published: `{ _id, title, slug, authorUsername, publishedAt }`,
- * most recently updated first. `limit` (1 to 50, default 20) applies to each
- * list. Signed out: both lists empty.
+ * most recently updated first. `limit` (1 to `DESK_MAX_LIMIT`, 7, which is
+ * also the default) applies to each list; see `DESK_MAX_LIMIT` for the read
+ * bound. Signed out: both lists empty.
  */
 export const desk = query({
   args: { limit: v.optional(v.number()) },
@@ -154,7 +164,12 @@ export const desk = query({
  * `clientId` is already known, so the client learns that the server may hold
  * earlier words for that draft). Errors: `not-signed-in`, `draft-not-found` (missing or
  * another writer's), `draft-published`, `draft-changed` (with the server's
- * `updatedAt`), `draft-too-large`, `title-too-long`, `invalid-client-id`.
+ * `updatedAt`), `base-required` (an `id` without `baseUpdatedAt`),
+ * `document-invalid` (with `reason`: `not-a-doc`, `value`, `key`,
+ * `array-too-long`), `document-too-nested` (with `maxValueDepth`; see
+ * `documentShapeProblem`), `draft-published` also for a create whose
+ * `clientId` made a draft that is published now,
+ * `draft-too-large`, `title-too-long`, `invalid-client-id`.
  * A refused save writes nothing.
  */
 export const saveDraft = mutation({
@@ -178,6 +193,8 @@ export const saveDraft = mutation({
     if (args.clientId !== undefined && !CLIENT_ID_PATTERN.test(args.clientId)) {
       throw new ConvexError({ code: 'invalid-client-id' })
     }
+    const shape = documentShapeProblem(args.content)
+    if (shape) throw new ConvexError(shape)
     if (
       isDocumentTooLarge(args.content) ||
       sanitizerFindsTooLarge(args.content)
@@ -186,14 +203,16 @@ export const saveDraft = mutation({
     }
 
     if (args.id) {
+      // An update states the save it builds on; without one it is refused,
+      // so a stale tab can never overwrite newer words.
+      if (args.baseUpdatedAt === undefined) {
+        throw new ConvexError({ code: 'base-required' })
+      }
       const article = await ownArticle(ctx, userId, args.id)
       if (isArticleLocked(article)) {
         throw new ConvexError({ code: 'draft-published' })
       }
-      if (
-        args.baseUpdatedAt !== undefined &&
-        args.baseUpdatedAt !== article.updatedAt
-      ) {
+      if (args.baseUpdatedAt !== article.updatedAt) {
         throw new ConvexError({
           code: 'draft-changed',
           updatedAt: article.updatedAt,
@@ -234,6 +253,12 @@ export const saveDraft = mutation({
         .unique()
       const existing = known ? await ctx.db.get(known.articleId) : null
       if (existing && existing.authorId === userId) {
+        // The draft this device made was published since: refused as a save
+        // of a published id is, and the record stays, so a late retry never
+        // makes a second draft.
+        if (isArticleLocked(existing)) {
+          throw new ConvexError({ code: 'draft-published' })
+        }
         return {
           id: existing._id,
           updatedAt: existing.updatedAt,
@@ -289,8 +314,11 @@ export const saveDraft = mutation({
  * copy is made only when `permanentCopy` is true and this deployment stores
  * articles permanently. Errors: `not-signed-in`, `draft-not-found`,
  * `already-published`, `draft-changed` (with the server's `updatedAt`),
- * `document-too-large`, `document-not-readable`; and the publish rules shared
- * with `articles.publishArticle` (title, body, preview, receiving wallet).
+ * `document-too-large`, `document-not-readable` (not before the reading
+ * sanitiser is wired), and the rules `articles.publishArticle` applies:
+ * `wallet-not-verified` (no verified receiving wallet), `title-required`
+ * (with `minLength`: empty, "Untitled" or shorter), `body-empty` (no text),
+ * `username-required`. No excerpt or other preview is required.
  */
 export const publish = mutation({
   args: {
@@ -320,16 +348,22 @@ export const publish = mutation({
 
     const user = await ctx.db.get(userId)
     if (!user) throw new ConvexError({ code: 'not-signed-in' })
-    assertAuthorCanReceiveTips(user)
-    assertPublishableArticleTitle(article.title)
-    if (!article.content || !tiptapJsonHasNonEmptyText(article.content)) {
-      throw new Error('Cannot publish: article body is empty')
+    // The publish rules of `articles.publishArticle`, as typed refusals.
+    if (!verifiedStellarAddress(user)) {
+      throw new ConvexError({ code: 'wallet-not-verified' })
     }
-    assertArticleListingReady({
-      title: article.title,
-      excerpt: article.excerpt,
-      authorUsername: article.authorUsername,
-    })
+    if (isPublishBlockedArticleTitle(article.title)) {
+      throw new ConvexError({
+        code: 'title-required',
+        minLength: MIN_PUBLISHABLE_TITLE_LENGTH,
+      })
+    }
+    if (!article.content || !tiptapJsonHasNonEmptyText(article.content)) {
+      throw new ConvexError({ code: 'body-empty' })
+    }
+    if (!article.authorUsername?.trim()) {
+      throw new ConvexError({ code: 'username-required' })
+    }
 
     const anchor = await publishContentAnchor(article)
     const updatedAt = nextUpdatedAt(article.updatedAt)
@@ -366,6 +400,9 @@ export const publish = mutation({
       await replaceTagLinksForArticle(ctx, published)
       await syncReadingRoomArticle(ctx, published._id, published)
     }
+    // Shares made while the article was published before are checked against
+    // the text now published (none exist for a first publish).
+    await scheduleShareReconcile(ctx, article._id)
     if (shouldUpload) {
       await ctx.scheduler.runAfter(0, internal.arweave.uploadArticleToArweave, {
         articleId: article._id,
