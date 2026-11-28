@@ -1511,6 +1511,18 @@ describe('add a passkey to an email account', () => {
     return subject(result.tokens.token)
   }
 
+  /**
+   * When the session was made. Rows written in one (faked) millisecond get
+   * strictly later creation times, so a sign-up that writes more rows makes
+   * its session after `Date.now()`: age boundaries count from this.
+   */
+  async function sessionBorn(t: T, who: { sessionId: string }) {
+    const session = await t.run((ctx) =>
+      ctx.db.get(who.sessionId as Id<'authSessions'>)
+    )
+    return session!._creationTime
+  }
+
   async function add(t: T, who: { userId: string; sessionId: string }) {
     const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
     const begun = await as.mutation(api.passkeys.beginAddPasskey, {
@@ -1573,7 +1585,9 @@ describe('add a passkey to an email account', () => {
     const t = newTest()
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
     const who = await emailAccount(t)
-    vi.setSystemTime(Date.now() + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
+    vi.setSystemTime(
+      (await sessionBorn(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1
+    )
     const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
     expect(
       await errorCode(
@@ -1628,9 +1642,12 @@ describe('add a passkey to an email account', () => {
     const t = newTest()
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
     const who = await emailAccount(t)
+    const born = await sessionBorn(t, who)
+    // Begun a minute before the session turns ten minutes old; completed
+    // just after, while the request itself is still young.
+    vi.setSystemTime(born + ADD_PASSKEY_SESSION_MAX_AGE_MS - 60_000)
     const { as, begun, made } = await add(t, who)
-    // Begun at once; completed when the session is past ten minutes.
-    vi.setSystemTime(Date.now() + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
+    vi.setSystemTime(born + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
     expect(
       await errorCode(
         as.action(api.passkeys.addPasskey, {
