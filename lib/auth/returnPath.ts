@@ -51,13 +51,22 @@ export function sameSitePath(raw: unknown, fallback = '/'): string {
   return fallback
 }
 
+/** Whether a same-site path is the sign-in page or below it. */
+function isSignInPage(path: string): boolean {
+  const page = path.split(/[?#]/)[0]!.toLowerCase().replace(/\/+$/, '')
+  return page === '/signin' || page.startsWith('/signin/')
+}
+
 /** The way back from `/signin` and `/signin/reset`: their `returnTo`, as
  * `signInHref` (shell/signIn.ts) writes it, checked again on read by the
- * same function and then by `sameSitePath`; `/` otherwise. */
+ * same function and then by `sameSitePath`; `/` otherwise. A way back to
+ * the sign-in pages themselves is refused too: a signed-in arrival there
+ * goes back at once, so it would never stop. */
 export function returnPathFrom(params: {
   get(name: string): string | null
 }): string {
-  return sameSitePath(getSafeReturnPath(params.get('returnTo')))
+  const path = sameSitePath(getSafeReturnPath(params.get('returnTo')))
+  return isSignInPage(decodeURIComponent(path)) ? '/' : path
 }
 
 /** The return path on a link to an older sign-in page (`/login`,

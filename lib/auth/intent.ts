@@ -1,5 +1,5 @@
 import { sameSitePath } from './returnPath'
-import { isSigningOut } from './signOutGuard'
+import { isSigningOut } from '@/shell/signOut/state'
 
 /**
  * What a person was doing when they were asked to sign in (a tip, a kept
@@ -214,13 +214,22 @@ function storage(): Storage | null {
   }
 }
 
+/** Where the shell keeps its signed-in marker (shell/signOut/state.ts). */
+function markerStorage(): Storage | null {
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
+
 /** Keeps an intent for after sign-in. Refused (false) when it is invalid,
  * too large, or the person is signing out. */
 export function saveIntent(
   intent: SignInIntent | unknown,
   now = Date.now()
 ): boolean {
-  if (isSigningOut()) return false
+  if (isSigningOut(markerStorage())) return false
   const valid = parseIntent(intent)
   if (!valid) return false
   const text = JSON.stringify({ v: 1, savedAt: now, intent: valid } as Stored)

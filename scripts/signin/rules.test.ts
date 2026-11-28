@@ -24,7 +24,7 @@ import { CONFIRM_MS, authPhase } from '@/lib/auth/session'
 import { resetHref } from '@/components/signin/resetHref'
 import { makeRedirector } from '@/lib/routing/redirects'
 import { redirects as signinRedirects } from '@/lib/routing/redirects/signin'
-import { beginSigningOut, endSigningOut } from '@/lib/auth/signOutGuard'
+import { SIGNED_IN_MARKER, setSigningOut } from '@/shell/signOut/state'
 
 // sessionStorage for the node environment.
 class MemoryStorage {
@@ -38,10 +38,18 @@ class MemoryStorage {
   removeItem(key: string) {
     this.map.delete(key)
   }
+  key(index: number) {
+    return [...this.map.keys()][index] ?? null
+  }
+  get length() {
+    return this.map.size
+  }
 }
 const store = new MemoryStorage()
+const local = new MemoryStorage()
 ;(globalThis as unknown as { window: unknown }).window = {
   sessionStorage: store,
+  localStorage: local,
 }
 
 const tip = {
@@ -99,6 +107,16 @@ describe('return paths are same-site paths only', () => {
     expect(returnPathFrom(params({ returnTo: '/a?b=1' }))).toBe('/a?b=1')
     expect(returnPathFrom(params({ returnTo: '//x' }))).toBe('/')
     expect(returnPathFrom(params({ returnTo: '/%2F%2Fx' }))).toBe('/')
+    // Never back to the sign-in pages: a signed-in arrival there leaves.
+    for (const returnTo of [
+      '/signin',
+      '/signin/reset',
+      '/SignIn/',
+      '/%73ignin',
+      '/signin?returnTo=%2Fa',
+    ])
+      expect(returnPathFrom(params({ returnTo })), returnTo).toBe('/')
+    expect(returnPathFrom(params({ returnTo: '/signing' }))).toBe('/signing')
     // next and redirect were never written to /signin.
     expect(returnPathFrom(params({ next: '/b' }))).toBe('/')
     expect(returnPathFrom(params({ redirect: '/b' }))).toBe('/')
@@ -126,7 +144,9 @@ describe('return paths are same-site paths only', () => {
 describe('an intent is validated, bounded and expires', () => {
   beforeEach(() => {
     clearIntent()
-    endSigningOut()
+    setSigningOut(false)
+    local.removeItem(SIGNED_IN_MARKER)
+    local.removeItem('__convexAuthJWT_x')
   })
 
   it('keeps a valid intent and gives it back once, for its own page', () => {
@@ -182,9 +202,18 @@ describe('an intent is validated, bounded and expires', () => {
   })
 
   it('writes nothing while the person is signing out', () => {
-    beginSigningOut()
+    setSigningOut(true)
     expect(saveIntent(tip)).toBe(false)
-    endSigningOut()
+    setSigningOut(false)
+    expect(saveIntent(tip)).toBe(true)
+  })
+
+  it('writes nothing while a sign-out elsewhere is unfinished', () => {
+    // The shell's marker says this browser was signed in, and the token is
+    // gone: the cleanups have not run yet.
+    local.setItem(SIGNED_IN_MARKER, '1')
+    expect(saveIntent(tip)).toBe(false)
+    local.setItem('__convexAuthJWT_x', 'token')
     expect(saveIntent(tip)).toBe(true)
   })
 
