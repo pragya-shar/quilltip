@@ -136,6 +136,10 @@ export function publishRefusalWords(
       return 'This draft was changed somewhere else since it was saved here. Nothing was published.'
     case 'document-too-large':
       return `${limitReason('size')} Nothing was published.`
+    case 'storage-not-configured':
+      return 'Quilltip cannot publish pictures right now: a setting is missing. Your draft is kept. Nothing was published.'
+    case 'image-not-allowed':
+      return 'A picture in this article is not stored on Quilltip, so it cannot be published. Remove it, or add it again from your device. Nothing was published.'
     case 'document-not-readable':
       return 'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
     case 'title-required':

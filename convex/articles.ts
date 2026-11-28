@@ -47,7 +47,7 @@ import {
   articleContentHashHex,
 } from './lib/chain/ids'
 import { CanonicalJsonError } from './lib/chain/canonicalJson'
-import { publishedDocument } from './lib/write/document'
+import { publishRefusalMessage, publishedDocument } from './lib/write/document'
 import {
   generateUniqueArticleSlugForAuthor,
   isPlaceholderArticleSlug,
@@ -914,9 +914,7 @@ export const createArticle = mutation({
     if (args.published) {
       assertPublishableArticleTitle(args.title)
       const reading = publishedDocument(args.content)
-      if (!reading.ok) {
-        throw new Error('Cannot publish: the article is too large')
-      }
+      if (!reading.ok) throw new Error(publishRefusalMessage(reading.code))
       content = reading.content
       if (!tiptapJsonHasNonEmptyText(content)) {
         throw new Error('Cannot publish: article body is empty')
@@ -1179,9 +1177,7 @@ export const publishArticle = mutation({
     }
     // Published in its reading form, as write.publish stores it.
     const reading = publishedDocument(article.content)
-    if (!reading.ok) {
-      throw new Error('Cannot publish: the article is too large')
-    }
+    if (!reading.ok) throw new Error(publishRefusalMessage(reading.code))
     const content = reading.content
     if (!tiptapJsonHasNonEmptyText(content)) {
       throw new Error('Cannot publish: article body is empty')

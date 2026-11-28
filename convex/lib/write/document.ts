@@ -138,24 +138,75 @@ export function documentShapeProblem(
 const tooLargeError = (error: unknown) =>
   error instanceof Error && error.name === 'DocumentTooLarge'
 
+/** Why a publish stores nothing. */
+export type PublishRefusal =
+  | 'document-too-large'
+  /** The document has pictures and this deployment's storage origin is not
+   * readable (a setting fault): publishing would drop them all. */
+  | 'storage-not-configured'
+  /** A picture the reading view would not show (another site's, or another
+   * deployment's storage): never dropped silently. */
+  | 'image-not-allowed'
+
+/** The picture nodes of a document: the editor's images. */
+function pictureCount(content: unknown): number {
+  let count = 0
+  const stack: unknown[] = [content]
+  while (stack.length > 0) {
+    const node = stack.pop()
+    if (!node || typeof node !== 'object') continue
+    const record = node as { type?: unknown; content?: unknown }
+    if (record.type === 'image' || record.type === 'resizableImage') count++
+    if (Array.isArray(record.content)) stack.push(...record.content)
+  }
+  return count
+}
+
 /**
- * What a publish stores: the document's reading form, or why it cannot be
- * published (too large to store, or past the reading view's limits).
+ * What a publish stores: the document's reading form, or why nothing is
+ * stored. What the editor never makes (a script, a frame, an odd link) is
+ * removed silently; a picture the reading view would not show refuses the
+ * publish, with words, and so does a missing storage origin when there are
+ * pictures.
  */
 export function publishedDocument(
   content: unknown,
-  sanitize: ReadingSanitizer = READING_SANITIZER
-):
-  | { ok: true; content: JSONContent }
-  | { ok: false; code: 'document-too-large' } {
+  sources: ReadingSources = serverReadingSources(),
+  sanitize: (content: JSONContent, sources: ReadingSources) => unknown = (
+    doc,
+    from
+  ) => sanitizeReadingDoc(doc, from)
+): { ok: true; content: JSONContent } | { ok: false; code: PublishRefusal } {
   if (isDocumentTooLarge(content)) {
     return { ok: false, code: 'document-too-large' }
   }
+  const pictures = pictureCount(content)
+  if (pictures > 0 && !sources.storageOrigin) {
+    return { ok: false, code: 'storage-not-configured' }
+  }
+  let reading: JSONContent
   try {
-    return { ok: true, content: sanitize(content) as JSONContent }
+    reading = sanitize(content as JSONContent, sources) as JSONContent
   } catch (error) {
     if (tooLargeError(error)) return { ok: false, code: 'document-too-large' }
     throw error
+  }
+  if (pictureCount(reading) < pictures) {
+    return { ok: false, code: 'image-not-allowed' }
+  }
+  return { ok: true, content: reading }
+}
+
+/** A refused publish in the writer's words (the earlier publish paths,
+ * which throw plain errors). */
+export function publishRefusalMessage(code: PublishRefusal): string {
+  switch (code) {
+    case 'document-too-large':
+      return 'Cannot publish: the article is too large'
+    case 'storage-not-configured':
+      return 'Quilltip cannot publish pictures right now: a setting is missing. Your draft is kept. Nothing was published.'
+    case 'image-not-allowed':
+      return 'A picture in this article is not stored on Quilltip, so it cannot be published. Remove it, or add it again from your device. Nothing was published.'
   }
 }
 

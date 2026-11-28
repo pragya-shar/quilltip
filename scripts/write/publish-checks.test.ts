@@ -158,7 +158,9 @@ describe('the account’s publish refusals, in words', () => {
       'already-published',
       'draft-changed',
       'document-too-large',
-      // Refused by the account once its readability check is wired.
+      'storage-not-configured',
+      'image-not-allowed',
+      // An earlier account's refusal, still said in words.
       'document-not-readable',
       'title-required',
       'body-empty',

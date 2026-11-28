@@ -891,6 +891,113 @@ describe('what a publish stores', () => {
     expect((await row(w, d.id))!.coverImage).toBeUndefined()
   })
 
+  describe('pictures', () => {
+    const ORIGIN = 'https://quilltip-test.convex.cloud'
+    const picture = (src: string) => ({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'The ferry leaves at seven.' }],
+        },
+        { type: 'resizableImage', attrs: { src, alt: 'The ferry' } },
+      ],
+    })
+    const pictures = (stored: unknown) =>
+      JSON.stringify(stored).match(/resizableImage/g)?.length ?? 0
+
+    test('an uploaded picture is kept through every publish path', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const content = picture(`${ORIGIN}/api/storage/abc123`)
+      // write.publish
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content,
+      })
+      await w.writer.mutation(api.write.publish, {
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+      })
+      expect(pictures((await row(w, d.id))!.content)).toBe(1)
+      expect(JSON.stringify((await row(w, d.id))!.content)).toContain(
+        `${ORIGIN}/api/storage/abc123`
+      )
+      // articles.publishArticle
+      const legacy = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Again',
+        content,
+      })
+      await w.t.run((ctx) =>
+        ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
+      )
+      await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
+      expect(pictures((await row(w, legacy.id))!.content)).toBe(1)
+      // articles.createArticle, published
+      const created = await w.writer.mutation(api.articles.createArticle, {
+        title: 'The Ferry Once More',
+        content,
+        excerpt: 'A morning crossing.',
+        published: true,
+      })
+      expect(pictures((await row(w, created))!.content)).toBe(1)
+    })
+
+    test('with no storage origin, a document with pictures is refused, and nothing is stored', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', '')
+      const w = await setup()
+      const content = picture(`${ORIGIN}/api/storage/abc123`)
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content,
+      })
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            id: d.id,
+            baseUpdatedAt: d.updatedAt,
+          })
+        )
+      ).toBe('storage-not-configured')
+      const kept = (await row(w, d.id))!
+      expect(kept.published).toBe(false)
+      expect(kept.content).toEqual(content)
+    })
+
+    test('a picture from another deployment’s storage is refused with words, never dropped', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const content = picture(
+        'https://another-deployment.convex.cloud/api/storage/abc123'
+      )
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content,
+      })
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            id: d.id,
+            baseUpdatedAt: d.updatedAt,
+          })
+        )
+      ).toBe('image-not-allowed')
+      expect((await row(w, d.id))!.published).toBe(false)
+      await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
+      await expect(
+        w.writer.mutation(api.articles.publishArticle, { id: d.id })
+      ).rejects.toThrow(/not stored on Quilltip/)
+      await expect(
+        w.writer.mutation(api.articles.createArticle, {
+          title: 'Another Ferry',
+          content,
+          excerpt: 'A crossing.',
+          published: true,
+        })
+      ).rejects.toThrow(/not stored on Quilltip/)
+    })
+  })
+
   test('past the reading view’s limits, or over 800 KB, it is too large', () => {
     const many = {
       type: 'doc',

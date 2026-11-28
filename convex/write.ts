@@ -328,7 +328,9 @@ export const saveDraft = mutation({
  * articles permanently. Errors: `not-signed-in`, `draft-not-found`,
  * `already-published`, `draft-changed` (with the server's `updatedAt`),
  * `document-too-large` (over 800 KB or past the reading view's limits; the
- * article is stored in its reading form), and the rules `articles.publishArticle` applies
+ * article is stored in its reading form), `storage-not-configured` (pictures,
+ * and no storage origin to show them from), `image-not-allowed` (a picture the
+ * reading view would not show), and the rules `articles.publishArticle` applies
  * except its receiving-wallet rule: `title-required` (with `minLength`:
  * empty, "Untitled" or shorter), `body-empty` (no text), `username-required`.
  * No receiving address, excerpt or other preview is required: an article
