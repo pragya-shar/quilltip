@@ -225,27 +225,17 @@ export function portFromLocalLine(line: string): number | undefined {
   return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : undefined
 }
 
-/** The callers' old form, `(port, baseUrl, options)`, until they move. */
-type OldArgs = [port: number, baseUrl: string, options?: StartOptions]
-
-function startOptions(call: [StartOptions?] | OldArgs): StartOptions {
-  return typeof call[0] === 'number'
-    ? { ...call[2], port: call[0] }
-    : (call[0] ?? {})
-}
-
 export async function startProductionApp(
-  ...call: [StartOptions?] | OldArgs
+  options: StartOptions = {}
 ): Promise<ProductionApp | undefined> {
   if (process.env.PERF_BASE_URL) return undefined
-  return launchProductionApp(startOptions(call))
+  return launchProductionApp(options)
 }
 
 /** Starts the app, whatever PERF_BASE_URL says. */
 export async function launchProductionApp(
-  ...call: [StartOptions?] | OldArgs
+  options: StartOptions = {}
 ): Promise<ProductionApp> {
-  const options = startOptions(call)
   const named =
     options.port ?? (options.portVar ? portFromEnv(options.portVar) : undefined)
   const where = options.portVar ? ` (${options.portVar})` : ''
