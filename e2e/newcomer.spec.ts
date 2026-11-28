@@ -108,8 +108,8 @@ async function authenticator(
 const prompts = (page: Page) =>
   page.evaluate(() => (window as unknown as { __prompts: string[] }).__prompts)
 
-/** A control's box once the sheet has stopped moving (two equal reads),
- * so a slow machine's entering animation is not read as a move. */
+/** A control's box once it has stopped moving (two equal reads), so a slow
+ * machine's entering animation or press release is not read as a move. */
 async function settledBox(control: Locator) {
   let last = await control.boundingBox()
   for (let i = 0; i < 40; i++) {
@@ -299,8 +299,8 @@ test.describe('when it stops', () => {
     )
     // Nothing moved under the finger: the note arrives above the primary,
     // in a sheet that grows from the bottom.
-    expect(await primary.boundingBox()).toEqual(before)
-    expect(await haveAccount.boundingBox()).toEqual(beforeHave)
+    expect(await settledBox(primary)).toEqual(before)
+    expect(await settledBox(haveAccount)).toEqual(beforeHave)
     await expect(sheet(page)).toContainText(LINE)
     // No error tone: a plain status under the button, not an alert.
     await expect(sheet(page).locator('#qt-newcomer-note')).toHaveAttribute(
@@ -935,7 +935,7 @@ test.describe('a signed-in reader on another phone', () => {
     await expect(sheet(page)).toContainText(
       'Nothing was approved. Nothing was sent.'
     )
-    expect(await primary.boundingBox()).toEqual(before)
+    expect(await settledBox(primary)).toEqual(before)
     await sheet(page).getByRole('button', { name: 'Not now' }).tap()
     await expect(sheet(page)).toBeHidden()
     await expect(caption(page)).toContainText('132 tips')
