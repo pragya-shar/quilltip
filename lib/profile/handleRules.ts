@@ -26,12 +26,26 @@ const RESERVED_HANDLES = new Set([
   'you',
 ])
 
-// Handles given to new accounts until the writer picks one (see convex/auth.ts).
+// Handles given to new accounts until the writer picks one: an email account's
+// (see convex/auth.ts), and a passkey account's readable one, which is also
+// the name its passkey is saved under (see convex/passkeys.ts).
 const GENERATED_HANDLE_PATTERN = /^q[0-9a-f]{19}$/
+export const READER_HANDLE_PREFIX = 'reader_'
+/** No 0/o, 1/l/i: the handle is read aloud and typed from a password manager. */
+export const READER_HANDLE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
+export const READER_HANDLE_SUFFIX_LENGTH = 5
+const READER_HANDLE_PATTERN = new RegExp(
+  `^${READER_HANDLE_PREFIX}[${READER_HANDLE_ALPHABET}]{${READER_HANDLE_SUFFIX_LENGTH}}$`
+)
 
 /** True for a handle Quilltip generated at signup, not one the writer chose. */
 export function isGeneratedHandle(handle: string) {
-  return GENERATED_HANDLE_PATTERN.test(handle)
+  return GENERATED_HANDLE_PATTERN.test(handle) || isReaderHandle(handle)
+}
+
+/** True for a passkey account's generated handle, e.g. `reader_k7m2p`. */
+export function isReaderHandle(handle: string) {
+  return READER_HANDLE_PATTERN.test(handle)
 }
 
 /**

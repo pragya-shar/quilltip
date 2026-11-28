@@ -42,7 +42,14 @@ import type { Doc, Id } from './_generated/dataModel'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { readChainEnv } from './lib/chain/env'
 import { isStellarAddressVerified } from './lib/walletVerification'
-import { isGeneratedHandle } from '../lib/profile/handleRules'
+import {
+  READER_HANDLE_ALPHABET,
+  READER_HANDLE_PREFIX,
+  READER_HANDLE_SUFFIX_LENGTH,
+  isGeneratedHandle,
+  isReaderHandle,
+} from '../lib/profile/handleRules'
+import { findHandleOwner } from './lib/handleOwner'
 import {
   PasskeyConfigError,
   originAllowed,
@@ -101,7 +108,25 @@ function config(): PasskeyConfig {
   }
 }
 
-function generatedHandle(): string {
+/** Tries before a newcomer's handle falls back to the email accounts' kind. */
+const READER_HANDLE_TRIES = 8
+
+/**
+ * A newcomer's handle, free when chosen: `reader_` and five characters. It is
+ * the account's username and the name the passkey is saved under, so a
+ * password manager shows what You shows. Never an email or an address.
+ */
+async function newReaderHandle(ctx: MutationCtx): Promise<string> {
+  for (let i = 0; i < READER_HANDLE_TRIES; i++) {
+    const bytes = new Uint8Array(READER_HANDLE_SUFFIX_LENGTH)
+    crypto.getRandomValues(bytes)
+    const suffix = Array.from(
+      bytes,
+      (b) => READER_HANDLE_ALPHABET[b % READER_HANDLE_ALPHABET.length]
+    ).join('')
+    const handle = `${READER_HANDLE_PREFIX}${suffix}`
+    if (!(await findHandleOwner(ctx, handle))) return handle
+  }
   return `q${crypto.randomUUID().replaceAll('-', '').slice(0, 19)}`
 }
 
@@ -111,6 +136,7 @@ async function issue(
   origin: string,
   extra: {
     userHandle?: string
+    username?: string
     userId?: Id<'users'>
     sessionId?: Id<'authSessions'>
   } = {}
@@ -195,14 +221,15 @@ export const beginRegistration = mutation({
   }),
   handler: async (ctx, args) => {
     const userHandle = newUserHandle()
+    const username = await newReaderHandle(ctx)
     const { cfg, challengeId, challenge, expiresAt } = await issue(
       ctx,
       'register',
       args.origin,
-      { userHandle }
+      { userHandle, username }
     )
-    // A newcomer has no name yet: the passkey is saved as "Quilltip".
-    const options = creationOptions(cfg, challenge, userHandle, 'Quilltip', [])
+    // The passkey is saved under the handle the account will have.
+    const options = creationOptions(cfg, challenge, userHandle, username, [])
     return { challengeId, expiresAt, options }
   },
 })
@@ -241,13 +268,17 @@ export const beginSignIn = mutation({
   },
 })
 
-/** The passkey name for a signed-in person: email, chosen handle, or ours. */
+/**
+ * The passkey name for a signed-in person: their handle, as You shows it.
+ * Never their email. An email account that never chose a handle has only
+ * the hex kind, which is not a name: its passkey is saved as "Quilltip".
+ */
 function passkeyName(user: Doc<'users'>): string {
-  if (user.email) return user.email
-  if (user.username && !isGeneratedHandle(user.username)) {
-    return `@${user.username}`
+  if (!user.username) return 'Quilltip'
+  if (isGeneratedHandle(user.username) && !isReaderHandle(user.username)) {
+    return 'Quilltip'
   }
-  return 'Quilltip'
+  return user.username
 }
 
 /** Signed in, with a fresh session: a challenge to add a passkey. */
@@ -339,6 +370,7 @@ export const consumeChallenge = internalMutation({
       origin: row.origin,
       rpId: row.rpId,
       userHandle: row.userHandle ?? null,
+      username: row.username ?? null,
     }
   },
 })
@@ -433,6 +465,8 @@ export const createAccount = internalMutation({
   args: {
     verified: verifiedValidator,
     userHandle: v.string(),
+    /** The handle the passkey was saved under (`beginRegistration`). */
+    username: v.union(v.string(), v.null()),
     rpId: v.string(),
     salt: saltValidator,
   },
@@ -450,7 +484,14 @@ export const createAccount = internalMutation({
       }
     }
     const now = Date.now()
-    const handle = generatedHandle()
+    // Free when the challenge was issued; taken since only by a rare race,
+    // and then the account gets another (the passkey keeps its saved name).
+    const handle =
+      args.username &&
+      isReaderHandle(args.username) &&
+      !(await findHandleOwner(ctx, args.username))
+        ? args.username
+        : await newReaderHandle(ctx)
     const userId = await ctx.db.insert('users', {
       username: handle,
       usernameLower: handle.toLowerCase(),
@@ -568,6 +609,7 @@ export async function authorizePasskey(
       const userId = await ctx.runMutation(internal.passkeys.createAccount, {
         verified,
         userHandle: issued.userHandle!,
+        username: issued.username,
         rpId: issued.rpId,
         salt: newAccountSalt(),
       })

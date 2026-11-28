@@ -21,6 +21,11 @@ export const passkeyTables = {
     rpId: v.string(),
     /** Registration only: the WebAuthn user id (16 random bytes, base64url). */
     userHandle: v.optional(v.string()),
+    /**
+     * Registration only: the handle the new account gets, which is also the
+     * name its passkey is saved under (`reader_` and five characters).
+     */
+    username: v.optional(v.string()),
     /** Adding a passkey: the account and the session that asked. */
     userId: v.optional(v.id('users')),
     sessionId: v.optional(v.id('authSessions')),
