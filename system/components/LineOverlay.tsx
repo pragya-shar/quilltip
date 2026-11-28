@@ -1,6 +1,7 @@
 'use client'
 
 import { useLayoutEffect, useRef, useState } from 'react'
+import { lineBand } from '../lineMotion'
 
 type Rect = { top: number; left: number; width: number; height: number }
 
@@ -16,15 +17,45 @@ type Rect = { top: number; left: number; width: number; height: number }
 export function LineOverlay({
   kind,
   restartKey,
+  bandMs,
 }: {
-  kind: 'chosen' | 'place' | 'holding'
+  kind: 'chosen' | 'place' | 'holding' | 'flood'
   /** Restarts the band (the hold restarted). */
   restartKey?: number | string
+  /** How long the band takes to cross the line: the hold, or a longer
+   * expected wait (a newcomer's account opening). */
+  bandMs?: number
 }) {
   const anchor = useRef<HTMLSpanElement>(null)
   const [rects, setRects] = useState<Rect[]>([])
+  const motion = kind === 'holding' || kind === 'flood'
 
+  // The band and the flood: drawn by lineMotion, behind the text.
   useLayoutEffect(() => {
+    if (!motion) return
+    const marker = anchor.current
+    const mark = marker?.previousElementSibling as HTMLElement | null
+    const column = marker?.closest('.qt-prose') as HTMLElement | null
+    if (!marker || !mark || !column) return
+    const holdMs =
+      parseFloat(getComputedStyle(column).getPropertyValue('--qt-dur-hold')) ||
+      3000
+    const band = lineBand([mark], column, {
+      ms: kind === 'flood' ? 0 : (bandMs ?? holdMs),
+    })
+    // The mark's fill and its check wait for the flood (data-fresh).
+    const lines = String(band.bars.length)
+    mark.style.setProperty('--qt-flood-lines', lines)
+    const check = mark.nextElementSibling as HTMLElement | null
+    if (check?.classList.contains('qt-mark__check'))
+      check.style.setProperty('--qt-flood-lines', lines)
+    if (kind === 'flood') void band.flood()
+    return () => band.remove()
+  }, [kind, motion, restartKey, bandMs])
+
+  // The margin ticks.
+  useLayoutEffect(() => {
+    if (motion) return
     const marker = anchor.current
     const mark = marker?.previousElementSibling as HTMLElement | null
     const column = marker?.closest('.qt-prose') as HTMLElement | null
@@ -51,14 +82,12 @@ export function LineOverlay({
       alive = false
       observer.disconnect()
     }
-  }, [kind])
+  }, [kind, motion])
 
   const first = rects[0]
-  const total = rects.reduce((sum, r) => sum + r.width, 0) || 1
-  let before = 0
   return (
     <span ref={anchor} className="qt-line-overlay" aria-hidden="true">
-      {kind !== 'holding' && first ? (
+      {!motion && first ? (
         <span
           className="qt-line-overlay__tick"
           data-kind={kind}
@@ -68,28 +97,6 @@ export function LineOverlay({
           }}
         />
       ) : null}
-      {kind === 'holding'
-        ? rects.map((r, index) => {
-            // Each line's share of the hold, in reading order.
-            const share = r.width / total
-            const delay = before / total
-            before += r.width
-            return (
-              <span
-                key={`${restartKey ?? 0}-${index}`}
-                className="qt-line-overlay__band"
-                style={{
-                  top: r.top,
-                  left: r.left,
-                  width: r.width,
-                  height: r.height,
-                  ['--qt-band-share' as string]: share,
-                  ['--qt-band-delay' as string]: delay,
-                }}
-              />
-            )
-          })
-        : null}
     </span>
   )
 }

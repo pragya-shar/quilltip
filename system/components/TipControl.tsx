@@ -283,7 +283,8 @@ export function TipControl({
         />
       ) : null}
       <span className="qt-tip__nib" aria-hidden="true">
-        {state.phase === 'sending' ? (
+        {state.phase === 'sending' ||
+        (state.phase === 'other' && state.busy) ? (
           <Spinner />
         ) : state.phase === 'sent' ? (
           <Icon icon={DoneIcon} size={20} />
@@ -297,6 +298,9 @@ export function TipControl({
           <span className="qt-tip__amount">{parts.amount}</span>
         ) : null}
       </span>
+      {state.phase === 'other' && state.detail ? (
+        <span className="qt-tip__detail">{state.detail}</span>
+      ) : null}
     </>
   )
 

@@ -255,7 +255,7 @@ describe('one prompt: the gift', () => {
 
   it('says it is still sending from 8 s, without moving anything else', async () => {
     const s = await opened(
-      setup({ openAccount: vi.fn(() => new Promise(() => {})) })
+      setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
     )
     s.flow.create()
     await tick()
@@ -419,7 +419,10 @@ describe('two prompts: the fallback', () => {
 
   it('says the wait is long past 10 s, inside the button', async () => {
     const s = await opened(
-      setup({ prepareDeposit: vi.fn(() => new Promise(() => {})) }, 'two-step')
+      setup(
+        { prepareDeposit: vi.fn(() => new Promise<never>(() => {})) },
+        'two-step'
+      )
     )
     s.flow.create()
     await tick()
