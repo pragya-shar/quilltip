@@ -7,10 +7,8 @@ import { beforeAll, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import {
-  SIGN_UP_IN_USE_PER_EMAIL,
-  SIGN_UP_IN_USE_WINDOW_MS,
-  beginSignUp,
-  noteSignUpInUse,
+  SIGN_UP_PER_EMAIL_LIMIT,
+  SIGN_UP_PER_EMAIL_WINDOW_MS,
 } from '../../convex/auth'
 import {
   PASSWORD_MAX_LENGTH,
@@ -131,16 +129,17 @@ test('the forms say the same rule the server holds', () => {
 })
 
 // Sign-up makes new accounts. For an email that has a password account it
-// answers EMAIL_IN_USE, whatever the password, and the sheet's create form
-// then signs in with sign-in. In-use answers are counted per email (case and
-// spaces folded); a new-account answer is never counted.
+// answers EMAIL_IN_USE, then SIGN_UP_RATE_LIMITED, whatever the password,
+// and the sheet's create form then signs in with sign-in. In-use answers
+// are counted per email (case and spaces folded); a new-account answer is
+// never counted. The full set: scripts/beta/signup-existing-email.test.ts.
 const failure = (p: Promise<unknown>) =>
   p.then(
     () => null,
     (e: unknown) => (e instanceof ConvexError ? (e.data as string) : 'error')
   )
 
-test('sign-up answers EMAIL_IN_USE for an email that has an account, whatever the password', async () => {
+test('sign-up answers EMAIL_IN_USE, then SIGN_UP_RATE_LIMITED, for an email that has an account, whatever the password', async () => {
   const t = newTest()
   const email = 'taken@example.test'
   const password = 'the right passphrase'
@@ -149,7 +148,8 @@ test('sign-up answers EMAIL_IN_USE for an email that has an account, whatever th
   for (let attempt = 0; attempt < 30; attempt++)
     answers.push(await failure(signUp(t, email, `other passphrase ${attempt}`)))
   answers.push(await failure(signUp(t, email, password)))
-  expect(new Set(answers)).toEqual(new Set(['EMAIL_IN_USE']))
+  expect(answers.slice(0, 5)).toEqual(Array(5).fill('EMAIL_IN_USE'))
+  expect(new Set(answers.slice(5))).toEqual(new Set(['SIGN_UP_RATE_LIMITED']))
   expect(await t.run((ctx) => ctx.db.query('users').collect())).toHaveLength(1)
 })
 
@@ -234,41 +234,9 @@ test('a new-account answer is never counted: a free address can always sign up',
   ).toBeTruthy()
 })
 
-test('an account holder past the count still gets EMAIL_IN_USE, and the form still moves to sign-in', async () => {
-  const t = newTest()
-  const email = 'holder@example.test'
-  const password = 'the right passphrase'
-  await signUp(t, email, password)
-  for (let attempt = 0; attempt < 12; attempt++)
-    expect(await failure(signUp(t, email, `passphrase ${attempt}`))).toBe(
-      'EMAIL_IN_USE'
-    )
-  expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
-  expect(
-    (await signIn(t, { email, password, flow: 'signIn' })).tokens
-  ).toBeTruthy()
-})
-
-test('an in-use answer costs one hash within the count, and none past it', async () => {
-  const t = newTest()
-  const email = 'hashed@example.test'
-  await signUp(t, email, 'the right passphrase')
-  const hash = vi.spyOn(Scrypt.prototype, 'hash')
-  try {
-    for (let attempt = 0; attempt < SIGN_UP_IN_USE_PER_EMAIL; attempt++)
-      await signUp(t, email, `passphrase ${attempt}`).catch(() => null)
-    expect(hash).toHaveBeenCalledTimes(SIGN_UP_IN_USE_PER_EMAIL)
-    hash.mockClear()
-    await signUp(t, email, 'one more passphrase').catch(() => null)
-    expect(hash).not.toHaveBeenCalled()
-  } finally {
-    hash.mockRestore()
-  }
-})
-
 test('the count is 5 in-use answers an hour per email, case and spaces folded', async () => {
-  expect(SIGN_UP_IN_USE_PER_EMAIL).toBe(5)
-  expect(SIGN_UP_IN_USE_WINDOW_MS).toBe(60 * 60 * 1000)
+  expect(SIGN_UP_PER_EMAIL_LIMIT).toBe(5)
+  expect(SIGN_UP_PER_EMAIL_WINDOW_MS).toBe(60 * 60 * 1000)
   const t = newTest()
   await signUp(t, 'fold@example.test', 'the right passphrase')
   await signUp(t, ' FOLD@example.test', 'the right passphrase')
@@ -284,13 +252,25 @@ test('the count is 5 in-use answers an hour per email, case and spaces folded', 
   ).toEqual([['sign-up:fold@example.test', 5]])
 })
 
-test('the sign-up check and its count are internal functions', () => {
-  for (const fn of [beginSignUp, noteSignUpInUse] as unknown as {
-    isInternal?: boolean
-    isPublic?: boolean
-  }[]) {
-    expect(fn.isInternal).toBe(true)
-    expect(fn.isPublic).toBeFalsy()
+test('each sign-up refusal costs one hash, as a new account does', async () => {
+  const t = newTest()
+  const hash = vi.spyOn(Scrypt.prototype, 'hash')
+  try {
+    await signUp(t, 'cost@example.test', 'the right passphrase')
+    expect(hash).toHaveBeenCalledTimes(1)
+    const answers: (string | null)[] = []
+    for (let attempt = 0; attempt < SIGN_UP_PER_EMAIL_LIMIT + 2; attempt++) {
+      hash.mockClear()
+      answers.push(
+        await failure(signUp(t, 'cost@example.test', `passphrase ${attempt}`))
+      )
+      expect(hash).toHaveBeenCalledTimes(1)
+    }
+    expect(new Set(answers)).toEqual(
+      new Set(['EMAIL_IN_USE', 'SIGN_UP_RATE_LIMITED'])
+    )
+  } finally {
+    hash.mockRestore()
   }
 })
 

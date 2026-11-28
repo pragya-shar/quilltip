@@ -25,7 +25,9 @@ export const AUTH_MESSAGES = {
     'We could not reach Quilltip, so no account was made and nothing was sent. Check your connection and try again.',
   wrongPassword: 'That email and password do not match.',
   emailInUse:
-    'An account with this email already exists, so no new account was made. Sign in with it instead.',
+    'We could not create an account with this email. If it is yours, sign in or reset your password.',
+  tooManyCreate:
+    'Too many tries with this email. If it is yours, sign in or reset your password.',
   weakPassword: 'Use at least 8 characters.',
   accountExists:
     'You already have an account with this email. Enter its password to sign in.',
@@ -75,6 +77,14 @@ export function authFailure(
       return {
         field: 'email',
         message: AUTH_MESSAGES.emailInUse,
+        code: 'email-in-use',
+      }
+    // Only an email in use is counted, so a spent count also means the
+    // email has an account: the form treats both the same way.
+    if (code === 'SIGN_UP_RATE_LIMITED')
+      return {
+        field: 'email',
+        message: AUTH_MESSAGES.tooManyCreate,
         code: 'email-in-use',
       }
     if (code === 'INVALID_PASSWORD')

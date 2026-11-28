@@ -357,6 +357,11 @@ describe('errors are plain and specific', () => {
     expect(authFailure(coded('EMAIL_IN_USE'), 'create').code).toBe(
       'email-in-use'
     )
+    expect(authFailure(coded('SIGN_UP_RATE_LIMITED'), 'create')).toEqual({
+      field: 'email',
+      message: AUTH_MESSAGES.tooManyCreate,
+      code: 'email-in-use',
+    })
     expect(authFailure(coded('INVALID_CREDENTIALS'), 'sign-in').message).toBe(
       AUTH_MESSAGES.wrongPassword
     )
