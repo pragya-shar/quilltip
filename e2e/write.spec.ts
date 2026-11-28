@@ -1634,9 +1634,12 @@ test.describe('publishing', () => {
       await expect(tags).toContainText('Tags')
       await expect(tags).toContainText('Wood')
       if (remove) {
-        await press(page, cover.getByRole('button', { name: 'Remove' }))
+        await press(
+          page,
+          cover.getByRole('button', { name: 'Remove cover image' })
+        )
         await expect(cover).toHaveCount(0)
-        await press(page, tags.getByRole('button', { name: 'Remove' }))
+        await press(page, tags.getByRole('button', { name: 'Remove tags' }))
         await expect(tags).toHaveCount(0)
       }
       await press(page, sheet.getByRole('button', { name: 'Publish' }))
@@ -1649,6 +1652,56 @@ test.describe('publishing', () => {
         remove ? undefined : '/images/shelf.png'
       )
     })
+
+  test('many tags: two lines at most, and Remove tags removes them all', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const many = Array.from({ length: 40 }, (_, i) => `Tag number ${i + 1}`)
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'The shelf',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          tags: many,
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'It was a good shelf. Oak.' }],
+              },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(body(page)).toContainText('It was a good shelf.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const list = sheet.locator('.qt-write-publish__tags-list')
+    await expect(list).toBeVisible()
+    const lines = await list.evaluate((el) => {
+      const height = el.getBoundingClientRect().height
+      const lineHeight = parseFloat(getComputedStyle(el).lineHeight)
+      return Math.round(height / lineHeight)
+    })
+    expect(lines).toBeLessThanOrEqual(2)
+    await press(page, sheet.getByRole('button', { name: 'Remove tags' }))
+    await expect(list).toHaveCount(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const published = (await account()).articles.find((a) => a._id === id) as
+      | (Article & { tags?: string[] })
+      | undefined
+    expect(published?.tags).toEqual([])
+  })
 
   test('a cover the article page would not draw: no picture, the line says so, and Remove stays', async ({
     context,
@@ -1686,7 +1739,9 @@ test.describe('publishing', () => {
     await expect(cover).toContainText('Cover image')
     await expect(cover).toContainText('This image cannot be shown on Quilltip.')
     await expect(cover.locator('img')).toHaveCount(0)
-    await expect(cover.getByRole('button', { name: 'Remove' })).toBeVisible()
+    await expect(
+      cover.getByRole('button', { name: 'Remove cover image' })
+    ).toBeVisible()
   })
 
   test('a draft whose time moved without an edit (a mint, a tip) still publishes: never “changed” for a change the writer did not make', async ({

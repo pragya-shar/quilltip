@@ -207,7 +207,12 @@
     align-items: center;
     gap: var(--qt-space-3);
   }
+  /* Many tags: two lines, then an ellipsis (Remove removes them all). */
   .qt-write-publish__tags-list {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);
     overflow-wrap: anywhere;

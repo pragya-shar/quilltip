@@ -166,7 +166,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
               </span>
             )}
           </span>
-          <Button variant="quiet" onClick={publish.removeCover}>
+          <Button
+            variant="quiet"
+            aria-label="Remove cover image"
+            onClick={publish.removeCover}
+          >
             Remove
           </Button>
         </div>
@@ -179,7 +183,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
               {publish.tags.join(', ')}
             </span>
           </span>
-          <Button variant="quiet" onClick={publish.removeTags}>
+          <Button
+            variant="quiet"
+            aria-label="Remove tags"
+            onClick={publish.removeTags}
+          >
             Remove
           </Button>
         </div>
