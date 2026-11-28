@@ -26,7 +26,7 @@ const plugins = [
         path: path.join(root, 'e2e/fixtures/system/link.tsx'),
       }))
       build.onResolve({ filter: /^@\/lib\/addMoney\/live\/services$/ }, () => ({
-        path: path.join(here, 'no-add-money.ts'),
+        path: path.join(root, 'e2e/fixtures/system/no-add-money.ts'),
       }))
     },
   },
