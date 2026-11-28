@@ -580,7 +580,7 @@
                   }
                 ]
               },
-              "durability": "temporary",
+              "durability": "persistent",
               "val": {
                 "bool": true
               }
@@ -588,7 +588,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 1138960
+        "live_until": 3073600
       },
       {
         "entry": {
