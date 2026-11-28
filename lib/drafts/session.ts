@@ -137,7 +137,9 @@ export type DraftStatus =
   /** On this device; the account does not have it yet. */
   | {
       kind: 'device-only'
-      reason: 'offline' | 'failed' | 'too-large' | 'held'
+      /** `waiting`: nothing goes from here yet (another tab sends these
+       * words, or the account's copy has not been heard of). */
+      reason: 'offline' | 'failed' | 'too-large' | 'held' | 'waiting'
       limit?: LimitName
     }
   /** Neither this device nor the account holds the latest words.
@@ -233,6 +235,8 @@ const RETRY_MS = [2_000, 4_000, 8_000, 16_000, 30_000]
 /** Server refusals of one text tried before the session stops trying on
  * its own (the next change, or coming back online, tries again). */
 const MAX_FAILURES = 6
+/** Sent texts kept to tell this device's own saves (see `pushLoop`). */
+const MAX_SENT = 50
 const FORK_SUFFIX = ' (this device)'
 
 function forkTitle(title: string): string {
@@ -360,6 +364,8 @@ export class DraftSession {
   private heard = false
   private closed = false
   private closing: Promise<void> | null = null
+  /** Closed with words not yet sent: one more save goes. */
+  private finalPush = false
   /** Published and removed from this device: nothing is written again. */
   private forgotten = false
   /** The writer's latest change here that the device has not stored yet
@@ -493,17 +499,20 @@ export class DraftSession {
   }
 
   /**
-   * Whether the account holding this text means nothing made elsewhere is
-   * in it: the text on the way, the account's last confirmed text, or one
-   * this device sent since. An earlier text put back somewhere else is not
-   * one of them.
+   * Whether the account's copy holds nothing made elsewhere: the text on
+   * the way, one this device sent since the last confirmed one, or the
+   * last confirmed text itself, as long as that is the very save this
+   * device started from. The base text saved again after one of this
+   * device's texts may have landed (an undo on another device) is a change
+   * made elsewhere, as is an earlier text put back.
    */
-  private ownText(fp: string): boolean {
-    return (
-      fp === this.pending?.fingerprint ||
-      (fp === this.record.baseFingerprint && fp !== LEGACY_BASE) ||
-      this.sent.has(fp)
-    )
+  private ownRow(
+    row: AccountRow,
+    fp: string = fingerprint(row.title, row.content)
+  ): boolean {
+    if (fp === this.pending?.fingerprint || this.sent.has(fp)) return true
+    if (fp !== this.record.baseFingerprint || fp === LEGACY_BASE) return false
+    return this.sent.size === 0 || row.updatedAt === this.record.baseUpdatedAt
   }
 
   /** Writes the sent texts to the record (before a save goes, and when
@@ -563,6 +572,10 @@ export class DraftSession {
     if (accountHas) return { kind: 'saved' }
     if (this.accountTrouble)
       return { kind: 'device-only', reason: this.accountTrouble }
+    // Nothing goes from here yet: another tab sends these words, or the
+    // account's copy has not been heard of (offline, after a reload).
+    if (latest <= this.foreignRev || (this.record.serverId && !this.heard))
+      return { kind: 'device-only', reason: 'waiting' }
     return { kind: 'saving' }
   }
 
@@ -873,8 +886,9 @@ export class DraftSession {
 
   private async pushLoop(): Promise<void> {
     for (let round = 0; round < 50; round++) {
-      // A closed session still records the answer to a save it sent.
-      if (this.closed && !this.pending) return
+      // A closed session still records the answer to a save it sent, and
+      // sends once more what was typed while that save was on its way.
+      if (this.closed && !this.pending && !this.finalPush) return
       if (!this.syncs || this.held || this.locked || this.gone) return
       if (this.loading) return
       await this.flushDevice()
@@ -940,6 +954,12 @@ export class DraftSession {
         // with any text sent since the last confirmed one is known as this
         // device's own save.
         this.sent.add(fp)
+        // The newest fifty are kept: a text sent fifty unanswered saves
+        // ago (each one a reload while the account could not be reached)
+        // is too old to be what lands, and the record stays small.
+        while (this.sent.size > MAX_SENT)
+          this.sent.delete(this.sent.values().next().value!)
+        if (this.closed) this.finalPush = false
         await this.keepSent(localId)
         if (this.record.localId !== localId || this.pending) continue
         const account = this.account
@@ -1047,7 +1067,7 @@ export class DraftSession {
       return false
     }
     const fp = fingerprint(row.title, row.content)
-    if (!this.ownText(fp)) {
+    if (!this.ownRow(row, fp)) {
       // Changed somewhere else. When the only text this device ever sent
       // is the one it holds (it made the draft), nothing of this device's
       // is missing from the account's copy: that copy is shown. Otherwise
@@ -1151,6 +1171,19 @@ export class DraftSession {
         this.scheduleAccount(0)
         return
       }
+      if (this.sent.has(fp)) {
+        // Another of this device's texts landed first (the desk, another
+        // tab): it is the base, and these words go again on top of it.
+        this.record.baseFingerprint = fp
+        this.record.baseUpdatedAt = row.updatedAt
+        await this.store.update(this.record.localId, (r) => ({
+          ...r,
+          baseFingerprint: fp,
+          baseUpdatedAt: row.updatedAt,
+        }))
+        this.scheduleAccount(0)
+        return
+      }
     }
     if (row?.published) {
       this.locked = true
@@ -1224,8 +1257,8 @@ export class DraftSession {
       pending.byRow({ id: row.id, updatedAt: row.updatedAt, created: false })
       return
     }
-    if (this.ownText(fp)) {
-      this.knownRow(row, fp)
+    if (this.ownRow(row, fp)) {
+      await this.knownRow(row, fp)
       return
     }
     // A change made somewhere else.
@@ -1240,8 +1273,8 @@ export class DraftSession {
       await this.fork('account-changed')
       return
     }
-    if (this.ownText(fp)) {
-      this.knownRow(row, fp)
+    if (this.ownRow(row, fp)) {
+      await this.knownRow(row, fp)
       return
     }
     // Another tab's words the account lacks: that tab decides.
@@ -1251,15 +1284,26 @@ export class DraftSession {
 
   /**
    * The account holds text this device sent or started from: nothing made
-   * elsewhere is in it, so it is the base for the next update. Only a later
-   * copy moves the base, and never while a save is on its way (its answer
-   * sets it).
+   * elsewhere is in it, so it is the base for the next update (only a later
+   * copy moves the base). When it is exactly the words here (another tab
+   * sent them), they are saved.
    */
-  private knownRow(row: AccountRow, fp: string) {
-    if (this.pending) return
+  private async knownRow(row: AccountRow, fp: string) {
     if (row.updatedAt <= (this.record.baseUpdatedAt ?? -Infinity)) return
     this.record.baseFingerprint = fp
     this.record.baseUpdatedAt = row.updatedAt
+    if (fp !== fingerprint(this.record.title, this.record.doc)) return
+    this.record.syncedRev = this.record.rev
+    this.sent.clear()
+    this.record.sentFingerprints = []
+    await this.store.update(this.record.localId, (r) => ({
+      ...r,
+      syncedRev: Math.max(r.syncedRev ?? 0, Math.min(this.record.rev, r.rev)),
+      baseFingerprint: fp,
+      baseUpdatedAt: row.updatedAt,
+      sentFingerprints: [],
+    }))
+    this.onChange()
   }
 
   /**
@@ -1317,7 +1361,7 @@ export class DraftSession {
     const fpRow = fingerprint(row.title, row.content)
     // The account's last confirmed text, or one this device sent since
     // (its answer may never have arrived).
-    const ours = this.ownText(fpRow)
+    const ours = this.ownRow(row, fpRow)
     if (!stored) {
       this.record = {
         ...this.record,
@@ -1346,15 +1390,20 @@ export class DraftSession {
       if (fpRecord === fpRow) this.record.syncedRev = this.record.rev
       this.record.baseFingerprint = fpRow
       this.record.baseUpdatedAt = row.updatedAt
-      this.sent.clear()
-      this.record.sentFingerprints = []
       const synced = fpRecord === fpRow
+      // A copy with one of the texts sent confirms it; the base text alone
+      // confirms none of them (they may still land: a desk sending them).
+      const confirms = synced || this.sent.has(fpRow)
+      if (confirms) {
+        this.sent.clear()
+        this.record.sentFingerprints = []
+      }
       await this.store.update(this.record.localId, (r) => ({
         ...r,
         syncedRev: synced ? r.rev : r.syncedRev,
         baseFingerprint: fpRow,
         baseUpdatedAt: row.updatedAt,
-        sentFingerprints: [],
+        ...(confirms ? { sentFingerprints: [] } : {}),
       }))
       if (!synced) this.scheduleAccount(0)
       return
@@ -1584,6 +1633,9 @@ export class DraftSession {
     this.closing ??= (async () => {
       try {
         await this.flushDevice()
+        // Once more after closing: the words typed while a save was on
+        // its way go once it is answered.
+        this.finalPush = true
         if (this.syncs && !this.held) void this.push()
       } finally {
         this.closed = true

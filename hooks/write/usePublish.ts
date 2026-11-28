@@ -9,7 +9,13 @@
  * permanent copy is made. After it, the article opens with the arrival
  * (`?live=1` and a one-minute token in this tab only).
  */
-import { useCallback, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { useConvex, useMutation, useQuery } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { refusalCode } from './accountPort'
@@ -25,6 +31,7 @@ import {
   type JustPublishedLine,
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
+import { publishWhenSaved } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 
@@ -78,6 +85,15 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   const publishDraft = useMutation(api.write.publish)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  // The sheet is open while this hook is mounted: a publish never happens
+  // after the writer has left it.
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
   /** The account says the article is already published: its address. */
   const [alreadyLive, setAlreadyLive] = useState<string | null>(null)
   /** The article, once published: the sheet then offers tips and the way
@@ -127,22 +143,39 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
           }
           username = saved.username
         }
-        // The account must hold exactly what the writer sees.
-        await session.saveNow()
-        await session.settled()
-        const articleId = session.serverId
-        const base = session.record.baseUpdatedAt
-        if (!articleId || base === null || session.status.kind !== 'saved') {
+        // The account must hold exactly what the writer sees, within a
+        // few seconds; and the writer must still be here.
+        const outcome = await publishWhenSaved({
+          session,
+          stillOpen: () => open.current,
+          online: () =>
+            (
+              convex as {
+                connectionState?: () => { isWebSocketConnected: boolean }
+              }
+            ).connectionState?.().isWebSocketConnected ?? true,
+          publish: (id, base) =>
+            publishDraft({
+              id: id as Id<'articles'>,
+              baseUpdatedAt: base,
+              permanentCopy: false,
+            }),
+        })
+        if (outcome.kind === 'left') return
+        if (outcome.kind === 'offline') {
           setFailure(
-            'Your latest words are not saved to your account yet. Nothing was published. Try again in a moment.'
+            'You are offline, so nothing was published. Publish again when you are back online.'
           )
           return
         }
-        const result = await publishDraft({
-          id: articleId as Id<'articles'>,
-          baseUpdatedAt: base,
-          permanentCopy: false,
-        })
+        if (outcome.kind === 'not-saved') {
+          setFailure(
+            'Your latest words are not saved to your account yet. Nothing was published. Try again when they are.'
+          )
+          return
+        }
+        const result = outcome.result
+        const articleId = session.serverId!
         // The account holds the published article; the copy on this device
         // (with its share line, now on the card) has done its work.
         await session.forget()

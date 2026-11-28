@@ -1037,3 +1037,219 @@ describe('a second review', () => {
     })
   })
 })
+
+describe('a third review', () => {
+  it('the desk sending a closed tab’s words while the editor opens the draft and types: one article, no copy', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'start')
+    session.setAccount('u1', null)
+    session.change({ doc: doc('start and a closed tab') })
+    await tick(300)
+    await session.close()
+    s.account.mode = 'offline'
+    const desk = sendWaitingDrafts({
+      store: s.store,
+      userId: 'u1',
+      account: s.account,
+      readRow: s.account.readRow,
+      open: new Set(),
+      storage: s.storage,
+    })
+    await settle()
+    const editor = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    await editor.applyAccountRow(s.account.row(id))
+    editor.change({ doc: doc('start and a closed tab, and more') })
+    await tick(2_000)
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    await desk
+    await tick(2_000)
+    await editor.applyAccountRow(s.account.row(id))
+    await tick(5_000)
+    expect(accountTexts(s.account)).toEqual([
+      'River|start and a closed tab, and more',
+    ])
+    expect(editor.notice).toBeNull()
+    expect(editor.status.kind).toBe('saved')
+  })
+
+  it('closing while a save is on its way sends the words typed after it', async () => {
+    const s = await setup()
+    const { session } = await accountDraft(s, 'start')
+    s.account.mode = 'offline'
+    session.change({ doc: doc('start one') })
+    await tick(2_000)
+    session.change({ doc: doc('start one two') })
+    await tick(300)
+    await session.close()
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    await tick(60_000)
+    expect(accountTexts(s.account)).toEqual(['River|start one two'])
+    const [record] = await s.store.list()
+    expect(record?.syncedRev).toBe(record?.rev)
+  })
+
+  it('closing with a quick save on its way: the same', async () => {
+    const s = await setup()
+    const { session } = await accountDraft(s, 'start')
+    const save = s.account.save.bind(s.account)
+    s.account.save = async (request) => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      return save(request)
+    }
+    session.change({ doc: doc('start one') })
+    await tick(2_000)
+    session.change({ doc: doc('start one two') })
+    await session.close()
+    await tick(200)
+    await tick(60_000)
+    expect(accountTexts(s.account)).toEqual(['River|start one two'])
+  })
+
+  it('hiding the page while a save is on its way: the words typed after it follow once it is answered', async () => {
+    const s = await setup()
+    const { session } = await accountDraft(s, 'start')
+    s.account.mode = 'offline'
+    session.change({ doc: doc('start one') })
+    await tick(2_000)
+    session.change({ doc: doc('start one two') })
+    expect(session.pageHidden()).toBe(true)
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    await tick(5_000)
+    expect(accountTexts(s.account)).toEqual(['River|start one two'])
+    expect(session.status.kind).toBe('saved')
+  })
+
+  it('an update landed unanswered, the earlier text put back on another device, a reload: both are kept, and said', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'one')
+    s.account.mode = 'drop'
+    session.change({ doc: doc('one two') })
+    await tick(2_000)
+    s.account.mode = 'ok'
+    s.account.editElsewhere(id, 'River', doc('one'))
+    const after = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    await after.applyAccountRow(s.account.row(id))
+    await tick(5_000)
+    expect(accountTexts(s.account).sort()).toEqual([
+      'River (this device)|one two',
+      'River|one',
+    ])
+    expect(after.notice?.kind).toBe('kept-both')
+  })
+
+  it('a later confirmed text, then an earlier one put back elsewhere: never “Saved” over words the account does not hold', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'one')
+    session.change({ doc: doc('one two') })
+    await tick(2_000)
+    session.change({ doc: doc('one two three') })
+    await tick(2_000)
+    s.account.editElsewhere(id, 'River', doc('one two'))
+    await session.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    expect(session.status.kind).toBe('saved')
+    expect(documentWords(session.editorDoc)).toBe(
+      documentWords(s.account.row(id)!.content)
+    )
+  })
+
+  it('a copy made when both are kept carries none of the first draft’s sent texts', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'start')
+    s.account.editElsewhere(id, 'River', doc('elsewhere'))
+    // The update is refused as stale, and its answer is lost.
+    s.account.mode = 'drop'
+    session.change({ doc: doc('here') })
+    await tick(2_000)
+    // The copy's create waits in the queue.
+    s.account.mode = 'offline'
+    await session.applyAccountRow(s.account.row(id))
+    // The lost answer's wait ends; then the copy's create goes.
+    await tick(32_000)
+    expect(session.notice?.kind).toBe('kept-both')
+    expect(s.account.calls.at(-1)?.id).toBeNull()
+    const copy = await s.store.get(session.localId)
+    expect(documentWords(copy!.doc)).toBe('here')
+    // Only the text the copy itself sent (its create).
+    expect(copy!.sentFingerprints).toHaveLength(1)
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    expect(
+      (await s.store.get(session.localId))!.sentFingerprints ?? []
+    ).toEqual([])
+  })
+
+  it('an idle tab hearing another tab’s save says Saved, not Saving…, once the account holds its words', async () => {
+    const s = await setup()
+    const { id, session: a } = await accountDraft(s, 'start')
+    const b = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    await b.applyAccountRow(s.account.row(id))
+    a.change({ doc: doc('start typed in a') })
+    await tick(300)
+    const save = s.account.save.bind(s.account)
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => (finish = resolve))
+    s.account.save = async (request) => {
+      const out = await save(request)
+      await gate
+      return out
+    }
+    await tick(2_000)
+    await b.applyAccountRow(s.account.row(id))
+    await settle()
+    finish()
+    await tick(0)
+    await b.applyAccountRow(s.account.row(id))
+    await tick(60_000)
+    expect(documentWords(b.editorDoc)).toBe('start typed in a')
+    expect(b.status.kind).toBe('saved')
+  })
+
+  it('reopened offline, before the account is heard: says the words are on this device, never “Saving…” without end', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'v1')
+    session.change({ doc: doc('v1 v2') })
+    await tick(300)
+    const after = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    after.change({ doc: doc('v1 v2 v3') })
+    await tick(60_000)
+    expect(after.status).toMatchObject({ kind: 'device-only' })
+  })
+
+  it('keeps at most fifty sent texts', async () => {
+    const s = await setup()
+    s.account.mode = 'drop'
+    const session = await newDraft(s)
+    let localId = session.localId
+    for (let i = 0; i < 60; i++) {
+      const reopened = await DraftSession.open(s.options(), {
+        kind: 'local',
+        localId,
+      })
+      reopened.change({ title: 'Many', doc: doc(`words ${i}`) })
+      await tick(2_000)
+      localId = reopened.localId
+    }
+    const record = await s.store.get(localId)
+    expect(record?.sentFingerprints?.length).toBe(50)
+  })
+})
