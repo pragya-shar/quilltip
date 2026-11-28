@@ -1,3 +1,4 @@
+import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import {
   expect,
   test,
@@ -14,29 +15,56 @@ import {
 // (CDP) in Chromium and Playwright's (`context.credentials`) in WebKit.
 // Every call is counted: one call is one system prompt.
 
-type Authenticator = { cancelNext(): Promise<void> }
+type Authenticator = {
+  cancelNext(): Promise<void>
+  /** The account's passkey, already on this phone (synced). */
+  seed(): Promise<void>
+}
 
 async function authenticator(
   page: Page,
   context: BrowserContext,
   browserName: string
 ): Promise<Authenticator> {
+  let seed: () => Promise<void>
   if (browserName === 'chromium') {
     const cdp = await context.newCDPSession(page)
     await cdp.send('WebAuthn.enable')
-    await cdp.send('WebAuthn.addVirtualAuthenticator', {
-      options: {
-        protocol: 'ctap2',
-        transport: 'internal',
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        automaticPresenceSimulation: true,
-      },
-    })
+    const { authenticatorId } = await cdp.send(
+      'WebAuthn.addVirtualAuthenticator',
+      {
+        options: {
+          protocol: 'ctap2',
+          transport: 'internal',
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
+        },
+      }
+    )
+    seed = async () => {
+      const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      await cdp.send('WebAuthn.addCredential', {
+        authenticatorId,
+        credential: {
+          credentialId: randomBytes(16).toString('base64'),
+          isResidentCredential: true,
+          rpId: 'localhost',
+          privateKey: privateKey
+            .export({ format: 'der', type: 'pkcs8' })
+            .toString('base64'),
+          userHandle: randomBytes(16).toString('base64'),
+          signCount: 0,
+        },
+      })
+    }
   } else {
     // WebKit: Playwright's own virtual authenticator for the context.
     await context.credentials.install()
+    seed = async () => {
+      await context.credentials.create('localhost')
+    }
   }
   // Every call is one system prompt: counted. `__cancelNext` stands in
   // for the reader closing the system sheet (the browser's own answer to
@@ -68,6 +96,7 @@ async function authenticator(
     credentials.get = wrap('get', credentials.get.bind(credentials))
   })
   return {
+    seed,
     async cancelNext() {
       await page.evaluate(() => {
         ;(window as unknown as { __cancelNext: boolean }).__cancelNext = true
@@ -707,5 +736,95 @@ test.describe('@layout', () => {
     await expect(
       page.locator('[data-line="4"] .qt-mark__check path')
     ).toBeVisible()
+  })
+})
+
+test.describe('a signed-in reader on another phone', () => {
+  test('"Tip from this phone": one approval, and that press sends the tip', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await auth.seed()
+    await open(page, '?scenario=new-phone&phoneMs=800')
+    await pressTip(page)
+    await expect(
+      sheet(page).getByRole('heading', { name: 'Tip from this phone' })
+    ).toBeVisible()
+    await expect(sheet(page)).toContainText(
+      'You are signed in. Your practice money (≈ $3.00) is ready on the phone that received it. Approve once to tip it from this phone too, until Fri 11 Dec.'
+    )
+    // Dollars and a date only: no token figure, no clock time.
+    await expect(sheet(page)).not.toContainText('XLM')
+    await expect(sheet(page)).not.toContainText(/\d{1,2}:\d{2}/)
+    await sheet(page).getByRole('button', { name: 'Approve and tip $1' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Sending')
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    await expect(caption(page)).toHaveText('133 tips · ≈ $2.00 ready to tip')
+    await expect(line(page)).toHaveAttribute('data-state', /mine/)
+    expect(await prompts(page)).toEqual(['get'])
+  })
+
+  test('cancelled at the prompt: the same sheet, nothing approved, nothing sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await auth.seed()
+    await open(page, '?scenario=new-phone')
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: 'Approve and tip $1',
+    })
+    await expect(primary).toBeVisible()
+    await expect(primary).not.toHaveAttribute('aria-busy', 'true')
+    await page.waitForTimeout(400)
+    const before = await primary.boundingBox()
+    await auth.cancelNext()
+    await primary.tap()
+    await expect(sheet(page)).toContainText(
+      'Nothing was approved. Nothing was sent.'
+    )
+    expect(await primary.boundingBox()).toEqual(before)
+    await sheet(page).getByRole('button', { name: 'Not now' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(caption(page)).toContainText('132 tips')
+    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+  })
+
+  test('renewal: one approval, and no tip is sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await auth.seed()
+    await open(page, '?scenario=renew&phoneMs=500')
+    await expect(tipButton(page)).toHaveText(/Renew to tip\s*\$1/)
+    await tipButton(page).tap()
+    await expect(
+      sheet(page).getByRole('heading', {
+        name: 'Renew practice money on this phone',
+      })
+    ).toBeVisible()
+    await expect(sheet(page)).toContainText(
+      "This phone's approval for your practice money ended on Fri 4 Dec. ≈ $4.00 is left."
+    )
+    await expect(sheet(page)).toContainText(
+      'Tips from your practice money on this phone, with no approval each time, until Fri 11 Dec'
+    )
+    await expect(sheet(page)).toContainText(
+      'Nothing is sent until you tap Tip again.'
+    )
+    await sheet(page).getByRole('button', { name: 'Renew' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/, {
+      timeout: 10_000,
+    })
+    await expect(caption(page)).toContainText('132 tips')
+    expect(await prompts(page)).toEqual(['get'])
   })
 })

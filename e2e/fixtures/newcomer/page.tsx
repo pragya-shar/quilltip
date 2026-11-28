@@ -17,6 +17,7 @@ import {
   READY_WAIT_MS,
   firstTip,
   openFirstTip,
+  openThisPhone,
   useFirstTip,
 } from '../../../shell/firstTip'
 // (the caption hides its figure until the first tip settles, as the
@@ -200,6 +201,36 @@ function Article() {
             startOffset: chosen * 100,
             endOffset: chosen * 100 + text.length,
           }
+    const intentFor = () =>
+      tipIntent({
+        path: location.pathname,
+        articleId: ARTICLE,
+        passage,
+        amount: {
+          cents: value.cents,
+          display: value.display,
+          short: value.short,
+        },
+        writer: WRITER,
+      })
+    // Signed in, with practice money this phone cannot tip yet: one sheet
+    // and one approval (set-up sends this tip; renewal does not).
+    const built = intentFor()
+    if (
+      built &&
+      signedIn &&
+      s.phone !== 'ready' &&
+      s.balanceCents >= value.cents
+    ) {
+      openThisPhone({
+        intent: built,
+        kind: s.phone === 'none' ? 'set-up' : 'renew',
+        practice: dollars(s.balanceCents),
+        until: Date.UTC(2026, 11, 11, 12),
+        ended: Date.UTC(2026, 11, 4, 12),
+      })
+      return
+    }
     if (!signedIn || firstTip.resumable()) {
       const intent = tipIntent({
         path: location.pathname,
@@ -243,19 +274,25 @@ function Article() {
           busy: true,
           detail: first.detail,
         }
-      : dropped && phase.phase === 'idle'
-        ? {
-            phase: 'other',
-            words: 'Nothing sent. Tap to tip',
-            amount,
-            busy: false,
-          }
-        : signedIn &&
-            phase.phase === 'idle' &&
-            s.balanceCents < amount.cents &&
-            tipped.length > 0
-          ? { phase: 'needs-funds', amount, available: dollars(s.balanceCents) }
-          : phase
+      : signedIn && s.phone === 'expired' && phase.phase === 'idle'
+        ? { phase: 'other', words: 'Renew to tip', amount, busy: false }
+        : dropped && phase.phase === 'idle'
+          ? {
+              phase: 'other',
+              words: 'Nothing sent. Tap to tip',
+              amount,
+              busy: false,
+            }
+          : signedIn &&
+              phase.phase === 'idle' &&
+              s.balanceCents < amount.cents &&
+              tipped.length > 0
+            ? {
+                phase: 'needs-funds',
+                amount,
+                available: dollars(s.balanceCents),
+              }
+            : phase
 
   return (
     <article className="qt-page qt-newcomer-fixture" data-width="read">

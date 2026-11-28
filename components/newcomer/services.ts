@@ -74,7 +74,7 @@ export class NewcomerError extends Error {
   }
 }
 
-export interface NewcomerServices {
+export interface NewcomerServices extends PhoneServices {
   support(): PasskeySupport
   /** When the sheet opens. */
   prepare(): Promise<Prepared>
@@ -102,6 +102,25 @@ export interface NewcomerServices {
   /** Submits it (the sponsor pays). Resolves when the balance can tip
    * from this browser. */
   submitDeposit(signed: SignedDeposit): Promise<void>
+}
+
+/** This phone's approval for practice money, prepared before its tap. */
+export type PreparedPhone = { readonly request: unknown }
+export type SignedPhone = { readonly signed: unknown }
+
+/**
+ * A signed-in passkey reader on a phone that cannot tip from its practice
+ * money yet (a new phone), or whose approval ended (renewal). One passkey
+ * prompt registers this browser's key for the practice money.
+ */
+export interface PhoneServices {
+  /** When the sheet opens. */
+  preparePhone(kind: 'set-up' | 'renew'): Promise<PreparedPhone>
+  /** Inside the tap, at once: the passkey prompt. 'cancelled' when the
+   * reader closes the system sheet. */
+  approvePhone(prepared: PreparedPhone): Promise<SignedPhone>
+  /** Resolves when this browser can tip from the practice money. */
+  submitPhone(signed: SignedPhone): Promise<void>
 }
 
 let installed: NewcomerServices | null = null

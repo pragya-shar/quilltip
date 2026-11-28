@@ -38,6 +38,7 @@ import { knownSheet, sheetStack } from './sheetStack'
  */
 
 export const FIRST_TIP_SHEET = 'first-tip'
+export const THIS_PHONE_SHEET = 'this-phone'
 
 /** How long the bar waits for its controller after `ready`. */
 export const READY_WAIT_MS = 10_000
@@ -167,4 +168,34 @@ export function useFirstTip(articleId: string): FirstTipState {
   return 'articleId' in current && current.articleId === articleId
     ? current
     : IDLE
+}
+
+/** A money value as the money layer wrote it ("$3.00", converted: "≈"). */
+type Figure = { cents: number; display: string; converted?: boolean }
+
+export type ThisPhoneProps = {
+  /** The tip pressed, from `tipIntent` (set-up sends it). */
+  intent: SignInIntent
+  /** 'set-up': a phone with no approval for the practice money (a new
+   * phone). 'renew': this phone's approval ended. */
+  kind: 'set-up' | 'renew'
+  /** What is left of the practice money. */
+  practice: Figure
+  /** When the new approval ends (ms): shown as a date, never a time. */
+  until: number
+  /** When the last one ended (ms), for 'renew'. */
+  ended?: number
+}
+
+/**
+ * A signed-in passkey reader with practice money whose phone cannot tip
+ * from it: the bar's tip press (set-up: "Tip this line $1"; renewal: its
+ * "Renew to tip $1") opens one sheet and one passkey prompt. Set-up sends
+ * the pressed tip once approved; renewal never sends. False when the path
+ * is off: the caller goes on as before.
+ */
+export function openThisPhone(props: ThisPhoneProps): boolean {
+  if (!enabled || props.intent.kind !== 'tip') return false
+  if (!knownSheet(THIS_PHONE_SHEET)) return false
+  return sheetStack.open(THIS_PHONE_SHEET, props)
 }

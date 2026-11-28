@@ -106,4 +106,22 @@ export const words = {
   comeBackTomorrow: 'Come back tomorrow',
   comeBackLater: 'Come back later',
   tryTip: (tip: string) => `Try again: tip ${tip}`,
+
+  // A signed-in reader's phone that cannot tip its practice money yet.
+  phoneTitle: 'Tip from this phone',
+  phoneBody: (practice: string, until: string) =>
+    `You are signed in. Your practice money (${practice}) is ready on the phone that received it. Approve once to tip it from this phone too, until ${until}.`,
+  approveAndTip: (tip: string) => `Approve and tip ${tip}`,
+  renewTitle: 'Renew practice money on this phone',
+  renewBody: (ended: string, left: string) =>
+    `This phone's approval for your practice money ended on ${ended}. ${left} is left.`,
+  renewItem: (until: string) =>
+    [
+      'Tips from your practice money on this phone, with no approval each time, until ',
+      until,
+    ] as const,
+  renewNothingSent: 'Nothing is sent until you tap Tip again.',
+  renew: 'Renew',
+  phoneCancelled: 'Nothing was approved. Nothing was sent.',
+  phoneNetwork: 'Stellar testnet did not answer. Nothing was sent.',
 } as const

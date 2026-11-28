@@ -74,6 +74,9 @@ function setup(
       return Promise.resolve({ signed: 'sig' })
     }),
     submitDeposit: vi.fn(async () => {}),
+    preparePhone: vi.fn(async () => ({ request: 'p' })),
+    approvePhone: vi.fn(async () => ({ signed: 's' })),
+    submitPhone: vi.fn(async () => {}),
     ...over,
   }
   const ui = { open: vi.fn(), close: vi.fn(), toast: vi.fn() }

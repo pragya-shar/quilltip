@@ -6,9 +6,18 @@ type Session = {
   auth: 'signed-out' | 'signed-in'
   balanceCents: number
   tips: number
+  /** This phone can tip from the practice money: 'none' on a new phone,
+   * 'expired' after its approval ended. */
+  phone: 'ready' | 'none' | 'expired'
 }
 
-let state: Session = { auth: 'signed-out', balanceCents: 0, tips: 0 }
+const scenario = new URLSearchParams(location.search).get('scenario')
+let state: Session =
+  scenario === 'new-phone'
+    ? { auth: 'signed-in', balanceCents: 300, tips: 0, phone: 'none' }
+    : scenario === 'renew'
+      ? { auth: 'signed-in', balanceCents: 400, tips: 0, phone: 'expired' }
+      : { auth: 'signed-out', balanceCents: 0, tips: 0, phone: 'ready' }
 const listeners = new Set<() => void>()
 const set = (next: Partial<Session>) => {
   state = { ...state, ...next }
@@ -25,6 +34,7 @@ export const session = {
   },
   signIn: () => set({ auth: 'signed-in' }),
   fund: (cents: number) => set({ balanceCents: state.balanceCents + cents }),
+  approvePhone: () => set({ phone: 'ready' }),
   /** A tip accepted by the fixture's server. */
   spend: (cents: number) =>
     set({ balanceCents: state.balanceCents - cents, tips: state.tips + 1 }),

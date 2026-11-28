@@ -22,7 +22,8 @@ import { session } from './session'
 //   ?account=    fail, fail-once
 //   ?gift=       run-out, had-today, paused, network, network-once
 //   ?deposit=    fail-once (the two-step submit)
-//   ?openMs= ?giftMs= ?depositMs=   waits, in ms
+//   ?phone=      offline-once, fail-once (this phone's approval)
+//   ?openMs= ?giftMs= ?depositMs= ?phoneMs=   waits, in ms
 
 const params = new URLSearchParams(location.search)
 const ms = (name: string, fallback: number) => {
@@ -35,6 +36,8 @@ let accountFailures = params.get('account') === 'fail-once' ? 1 : 0
 let giftFailures = params.get('gift') === 'network-once' ? 1 : 0
 let depositFailures = params.get('deposit') === 'fail-once' ? 1 : 0
 let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
+let phoneOffline = 1
+let phoneFailures = 1
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
 
@@ -160,6 +163,44 @@ export const fixtureServices: NewcomerServices = {
           throw fromWebAuthn(error)
         }
       )
+  },
+
+  // This phone (a signed-in reader on a new phone, or a renewal).
+  async preparePhone() {
+    await wait(ms('phonePrepareMs', 150))
+    if (params.get('phone') === 'offline-once' && phoneOffline > 0) {
+      phoneOffline -= 1
+      throw new NewcomerError('network')
+    }
+    return { request: 'fixture-register-key' }
+  },
+
+  approvePhone() {
+    // The passkey this account already has (synced to this phone).
+    return navigator.credentials
+      .get({
+        publicKey: {
+          challenge: random(32) as BufferSource,
+          rpId: location.hostname,
+          userVerification: 'required',
+          timeout: 60_000,
+        },
+      })
+      .then(
+        () => ({ signed: 'fixture-phone' }),
+        (error) => {
+          throw fromWebAuthn(error)
+        }
+      )
+  },
+
+  async submitPhone() {
+    await wait(ms('phoneMs', 1200))
+    if (params.get('phone') === 'fail-once' && phoneFailures > 0) {
+      phoneFailures -= 1
+      throw new NewcomerError('network')
+    }
+    session.approvePhone()
   },
 
   async submitDeposit() {
