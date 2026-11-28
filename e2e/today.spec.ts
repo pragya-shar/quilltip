@@ -106,7 +106,7 @@ test.describe('first visit, signed out', () => {
     ).toHaveAttribute('href', '/fixture-writer')
     await expect(opening.getByText(SENTENCE)).toBeVisible()
     await expect(
-      opening.getByRole('link', { name: /^Read more: / })
+      opening.getByRole('link', { name: `Read more: ${TITLE}`, exact: true })
     ).toHaveAttribute(
       'href',
       // It continues where the opening stopped: paragraph 7 of the article.
