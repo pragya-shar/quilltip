@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   registration: undefined as unknown,
   calls: 0,
   outcome: null as unknown,
+  signal: null as AbortSignal | null,
 }))
 vi.mock('convex/react', () => ({
   useConvex: () => ({}),
@@ -24,8 +25,9 @@ vi.mock('convex/react', () => ({
       : { state: 'verified', address: `G${'A'.repeat(51)}WXYZ` },
 }))
 vi.mock('@/components/write/sheets/tips/registerTips', () => ({
-  default: async () => {
+  default: async (input: { signal?: AbortSignal }) => {
     h.calls++
+    h.signal = input.signal ?? null
     return h.outcome instanceof Promise ? await h.outcome : h.outcome
   },
 }))
@@ -123,6 +125,19 @@ describe('the Tips step', () => {
     await draw()
     expect(text()).toContain('The wallet step was not finished')
     expect(button(/Try again: turn on tips/)).toBeTruthy()
+  })
+
+  it('leaving the step while it runs stops the request', async () => {
+    h.registration = record(null)
+    h.outcome = new Promise(() => {})
+    await draw()
+    await act(async () => button(/Turn on tips/)!.click())
+    await tick()
+    expect(h.signal?.aborted).toBe(false)
+    await act(async () => root.unmount())
+    expect(h.signal?.aborted).toBe(true)
+    // The teardown draws nothing more.
+    root = createRoot(host)
   })
 
   it('on only once the account says registered', async () => {

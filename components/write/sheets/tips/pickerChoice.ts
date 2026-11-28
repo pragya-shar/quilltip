@@ -1,0 +1,31 @@
+/**
+ * A wallet chosen in the picker, once it has answered: it is handed to the
+ * waiting request, or, when that request is already settled (the picker
+ * was closed, or the step left, while the wallet was still answering),
+ * the connection it made goes at once, with the wallet kit's keys.
+ */
+import { wallet } from '@/lib/stellar/v2/wallet-kit'
+import type { WalletConnection } from '@/lib/stellar/v2/wallet'
+import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
+import { forgetRememberedWallet } from '@/lib/wallet/remembered-wallet'
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+/** True when the request took the wallet; false when nothing waited. */
+export async function settleChosen(
+  connection: WalletConnection
+): Promise<boolean> {
+  if (walletPicker.isOpen()) {
+    walletPicker.resolve(connection)
+    return true
+  }
+  await wallet.disconnect().catch(() => {})
+  forgetRememberedWallet(storage())
+  return false
+}

@@ -14,7 +14,7 @@ export const PASSPHRASE = Networks.TESTNET
 
 /** How the fake wallet and the fake network behave, from a cookie the
  * spec sets: `qt_wallet` (approve, refuse, close, other-account,
- * other-network, slow), `qt_rpc` (ok, refuse) and `qt_fee` (the resource fee the
+ * other-network, slow, tamper, unreadable), `qt_rpc` (ok, refuse) and `qt_fee` (the resource fee the
  * network asks, in stroops). */
 export function fixtureMode(name: 'qt_wallet' | 'qt_rpc' | 'qt_fee'): string {
   const found = document.cookie

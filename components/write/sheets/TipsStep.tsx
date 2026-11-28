@@ -10,7 +10,6 @@ import { DoneIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
-import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
 import {
   tipsState,
   tipsStepView,
@@ -49,16 +48,12 @@ export function TipsStep({
   const [result, setResult] = useState<RegistrarResult | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const running = useRef(false)
+  const request = useRef<AbortController | null>(null)
   const heading = useRef<HTMLParagraphElement>(null)
   useEffect(() => focusDestination(heading.current), [])
-  // Leaving mid-request: a wallet choice still open is closed (nothing is
-  // chosen, so nothing is signed).
-  useEffect(
-    () => () => {
-      if (running.current && walletPicker.isOpen()) walletPicker.cancel()
-    },
-    []
-  )
+  // Leaving mid-request stops it: no further step starts, a wallet choice
+  // still open closes, and the wallet is never asked to sign.
+  useEffect(() => () => request.current?.abort(), [])
 
   const recorded = tipsState(registration, now)
   // A request prepared but not sent stops blocking at its time bound.
@@ -87,6 +82,8 @@ export function TipsStep({
     // One request at a time; the account refuses a second while one is open.
     if (running.current || view.action === null) return
     running.current = true
+    const controller = new AbortController()
+    request.current = controller
     setResult(null)
     setFee(null)
     setPhase('preparing')
@@ -96,6 +93,7 @@ export function TipsStep({
         await registerTips({
           articleId,
           convex,
+          signal: controller.signal,
           onPhase: (next, detail) => {
             setPhase(next)
             if (detail) setFee(detail.feeStroops)
@@ -111,6 +109,7 @@ export function TipsStep({
       })
     } finally {
       running.current = false
+      if (request.current === controller) request.current = null
       setNow(Date.now())
       setPhase(null)
     }

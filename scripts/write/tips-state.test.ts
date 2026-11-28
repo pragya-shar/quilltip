@@ -3,6 +3,7 @@ import {
   FEE_CEILING_STROOPS,
   feeRefusal,
   formatXlm,
+  stellarNetworkName,
   tipsState,
   tipsStepView,
   type Registration,
@@ -150,6 +151,31 @@ describe('what the step says and offers', () => {
       /The request from before is still open\. Try again after \d\d:\d\d\./
     )
     expect(refused.action).toBe('try-again')
+  })
+
+  it('refused while an earlier request is open and this device’s clock runs ahead: says to try again in a few minutes', () => {
+    const refused = view(tipsState(reg(null), NOW), {
+      status: 'failed',
+      code: 'PENDING',
+      title: 'Quilltip could not prepare this',
+      detail: 'A transaction for this article is still in progress.',
+    })
+    expect(refused.notice?.text).toMatch(
+      /still open\. Try again in a few minutes\./
+    )
+  })
+
+  it('names the configured network, and says testnet on the test network', () => {
+    expect(stellarNetworkName('TESTNET')).toBe('Stellar testnet')
+    expect(stellarNetworkName(undefined)).toBe('Stellar testnet')
+    expect(stellarNetworkName('LOCAL')).toMatch(/testnet/)
+    expect(stellarNetworkName('MAINNET')).toBe('Stellar mainnet')
+    const signing = view({ kind: 'off' }, null, {
+      phase: 'signing',
+      feeStroops: '100',
+      network: stellarNetworkName('MAINNET'),
+    })
+    expect(signing.words).toMatch(/on Stellar mainnet\.$/)
   })
 
   it('paused: says why and gives the way to confirm the address, with no action here', () => {

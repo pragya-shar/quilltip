@@ -32,7 +32,24 @@ export type TipsRegistrar = (input: {
   convex: ConvexReactClient
   /** Each step; `signing` comes again with the network fee once known. */
   onPhase: (phase: RegistrarPhase, detail?: { feeStroops: string }) => void
+  /** Aborted when the writer leaves the step: no further step starts, and
+   * the wallet is never asked to sign after it. */
+  signal?: AbortSignal
 }) => Promise<RegistrarResult>
+
+/**
+ * The network tips are on, in the writer's words, from the configured
+ * network: "Stellar testnet" on the test network (and a local one, which
+ * is a test network too), "Stellar mainnet" on the main one.
+ */
+export function stellarNetworkName(
+  setting: string | undefined = process.env.NEXT_PUBLIC_STELLAR_NETWORK
+): string {
+  const value = setting?.trim().toUpperCase()
+  if (value === 'MAINNET') return 'Stellar mainnet'
+  if (value === 'LOCAL') return 'Stellar testnet (a local network)'
+  return 'Stellar testnet'
+}
 
 /**
  * The most this step lets the network ask as a fee, in stroops: 1 XLM. A
@@ -170,8 +187,11 @@ export function tipsStepView(input: {
   title: string
   /** The confirmed receiving address, shortened. */
   address: string | null
+  /** The network's name (`stellarNetworkName`). */
+  network?: string
 }): StepView {
   const { recorded, phase, result } = input
+  const network = input.network ?? stellarNetworkName()
   const view = (over: Partial<StepView> & { words: string }): StepView => ({
     where: null,
     action: null,
@@ -188,7 +208,7 @@ export function tipsStepView(input: {
     return view({
       words:
         phase === 'signing'
-          ? `Approve in your wallet: turn on tips for “${input.title.trim() || 'Untitled'}”, paid to ${input.address ?? 'your receiving address'}.${input.feeStroops ? ` Network fee: ${formatXlm(input.feeStroops)} on Stellar testnet.` : ''}`
+          ? `Approve in your wallet: turn on tips for “${input.title.trim() || 'Untitled'}”, paid to ${input.address ?? 'your receiving address'}.${input.feeStroops ? ` Network fee: ${formatXlm(input.feeStroops)} on ${network}.` : ''}`
           : PHASE_WORDS[phase],
       where,
       action: 'turn-on',
@@ -232,7 +252,7 @@ export function tipsStepView(input: {
       notice: {
         tone: 'failure',
         title: 'Tips were not turned on',
-        text: 'Stellar testnet did not confirm the request, or it expired. Your article is published; tips are off.',
+        text: `${network} did not confirm the request, or it expired. Your article is published; tips are off.`,
       },
     })
   }
@@ -247,10 +267,15 @@ export function tipsStepView(input: {
       },
     })
   if (result?.status === 'failed') {
+    // Refused while a request from before is open: when it ends, from the
+    // account's own time bound; without one (this device's clock may run
+    // ahead), in a few minutes.
     const open =
-      result.code === 'PENDING' && recorded.kind === 'unfinished'
-        ? ` The request from before is still open. Try again after ${shortTime(recorded.until)}.`
-        : ''
+      result.code !== 'PENDING'
+        ? ''
+        : recorded.kind === 'unfinished'
+          ? ` The request from before is still open. Try again after ${shortTime(recorded.until)}.`
+          : ' The request from before is still open. Try again in a few minutes.'
     return view({
       words: OFF,
       where,

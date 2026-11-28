@@ -78,9 +78,24 @@ export const wallet = {
       throw new WalletError('wrong-network', 'The wallet is on another network')
     // The writer takes a moment to approve.
     if (mode === 'slow') await new Promise((r) => setTimeout(r, 1500))
+    // A wallet that signs first and is checked after (it cannot report its
+    // network), and whose answer cannot be read.
+    if (mode === 'unreadable')
+      throw new WalletError(
+        'failed',
+        'The wallet returned an unreadable transaction'
+      )
     const tx = TransactionBuilder.fromXDR(xdr, PASSPHRASE) as Transaction
-    tx.sign(WRITER)
-    return { signedTxXdr: tx.toXDR(), signerAddress: address }
+    // A wallet that changes the request before signing (another fee).
+    const signedTx =
+      mode === 'tamper'
+        ? (TransactionBuilder.cloneFrom(tx, {
+            fee: String(Number(tx.fee) + 1_000),
+            networkPassphrase: PASSPHRASE,
+          }).build() as Transaction)
+        : tx
+    signedTx.sign(WRITER)
+    return { signedTxXdr: signedTx.toXDR(), signerAddress: address }
   },
   async disconnect() {
     connection = null

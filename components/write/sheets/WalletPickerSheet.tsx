@@ -6,6 +6,7 @@ import { Spinner } from '@/system/components/Spinner'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
+import { settleChosen } from './tips/pickerChoice'
 import type { WalletOption } from '@/lib/stellar/v2/wallet'
 
 function siteOf(url: string) {
@@ -77,7 +78,8 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
     try {
       const connection = await wallet.connect({ walletId: option.id })
       settled.current = true
-      walletPicker.resolve(connection)
+      // Closed while the wallet answered: its connection goes.
+      await settleChosen(connection)
     } catch (error) {
       settled.current = true
       walletPicker.reject(error)
