@@ -28,16 +28,6 @@ const LEGACY_FIXTURES = [
     env: { RECOVERY_FIXTURES: '1' },
   },
   {
-    name: 'avatar',
-    server: 'e2e/fixtures/avatar/server.mjs',
-    port: 4176,
-    spec: 'e2e/profile-avatar-focus.spec.ts',
-    env: {
-      AVATAR_FIXTURES: '1',
-      PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:4176',
-    },
-  },
-  {
     name: 'payments',
     server: 'e2e/fixtures/payments/server.mjs',
     port: 4180,

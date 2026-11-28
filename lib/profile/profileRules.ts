@@ -1,3 +1,18 @@
+/**
+ * Characters that are not text: C0 controls (all but a line break) and DEL,
+ * and the marks and overrides that change the direction of the text after
+ * them. A name or line keeps none of them, so it cannot reverse what is
+ * written beside it.
+ */
+const NOT_TEXT =
+  /[\u0000-\u0009\u000b-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+/** A name or line as it is stored: without characters that are not text,
+ * trimmed. */
+export function cleanProfileText(value: string): string {
+  return value.replace(NOT_TEXT, '').trim()
+}
+
 /** Limits shared by the profile forms and the backend that enforces them. */
 export const PROFILE_NAME_MAX_LENGTH = 50
 export const PROFILE_BIO_MAX_LENGTH = 500

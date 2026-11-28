@@ -11,15 +11,15 @@ export type AvatarResult = { ok: true } | { ok: false; message: string }
 
 /**
  * The profile photo: a chosen image uploads to the backend's file storage
- * (never to permanent storage), then is saved on the account, and shows
- * from there. While it uploads the current photo stays and the button is
+ * (never to permanent storage); the upload sets it on the account, as an
+ * image the person owns (`uploads.updateUserAvatar`), and it shows from
+ * there. While it uploads the current photo stays and the button is
  * busy: an avatar draws only an image this deployment stores, never one
  * from this device. A failure says so. Remove takes the photo off the
  * account.
  */
 export function useAvatarEditor() {
   const convex = useConvex()
-  const updateProfile = useMutation(api.users.updateProfile)
   const clearAvatar = useMutation(api.users.clearAvatar)
   const [busy, setBusy] = useState(false)
 
@@ -36,7 +36,6 @@ export function useAvatarEditor() {
               ? `Your photo was not saved. ${uploaded.error}`
               : 'Your photo was not saved.',
           }
-        await updateProfile({ avatar: uploaded.url })
         return { ok: true }
       } catch (error) {
         const reason = saveFailureMessage(error, '')
@@ -48,7 +47,7 @@ export function useAvatarEditor() {
         setBusy(false)
       }
     },
-    [convex, updateProfile]
+    [convex]
   )
 
   const remove = useCallback(async (): Promise<AvatarResult> => {

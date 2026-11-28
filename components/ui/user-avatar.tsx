@@ -2,6 +2,7 @@
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { cn } from '@/lib/utils'
+import { avatarSrc } from '@/system/media/avatarSource'
 
 export function avatarInitials(name: string): string {
   const n = name.trim()
@@ -24,7 +25,10 @@ export function UserAvatar({
   className,
   fallbackClassName,
 }: UserAvatarProps) {
-  const trimmedSrc = src?.trim()
+  // Only an image this deployment stores, or one of this site's own image
+  // paths, as the new shell's Avatar draws (system/media/avatarSource);
+  // anything else draws initials.
+  const trimmedSrc = avatarSrc(src)
   return (
     // An empty alt marks the avatar as decorative (a name sits beside it).
     <Avatar

@@ -6,7 +6,11 @@ import { syncReadingRoomWriter } from './lib/readingRoomIndex'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { syncAvatarUploadReference } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import { profileBioError, profileNameError } from '../lib/profile/profileRules'
+import {
+  profileBioError,
+  profileNameError,
+  cleanProfileText,
+} from '../lib/profile/profileRules'
 
 // Get the current authenticated user
 export const getCurrentUser = query({
@@ -55,7 +59,8 @@ export const updateProfile = mutation({
   args: {
     name: v.optional(v.string()),
     bio: v.optional(v.string()),
-    avatar: v.optional(v.string()),
+    // No avatar: a photo is set only through an upload the caller owns
+    // (uploads.updateUserAvatar), and removed with clearAvatar.
     stellarAddress: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
@@ -71,8 +76,9 @@ export const updateProfile = mutation({
     }
 
     // The same rules as the profile forms, so a direct call cannot skip them.
-    const name = args.name === undefined ? undefined : args.name.trim()
-    const bio = args.bio === undefined ? undefined : args.bio.trim()
+    const name =
+      args.name === undefined ? undefined : cleanProfileText(args.name)
+    const bio = args.bio === undefined ? undefined : cleanProfileText(args.bio)
     if (name !== undefined) {
       const message = profileNameError(name)
       if (message) throw new ConvexError(message)
@@ -85,7 +91,6 @@ export const updateProfile = mutation({
     const updates: {
       name?: string
       bio?: string
-      avatar?: string
       stellarAddress?: string | null
       stellarAddressVerifiedAt?: undefined
       stellarAddressVerifiedNetwork?: undefined
@@ -96,7 +101,6 @@ export const updateProfile = mutation({
     if ('name' in args) updates.name = name
     // An empty bio removes it (patching a field to undefined clears it).
     if ('bio' in args) updates.bio = bio || undefined
-    if ('avatar' in args) updates.avatar = args.avatar
     if ('stellarAddress' in args) {
       updates.stellarAddress = null
       updates.stellarAddressVerifiedAt = undefined
@@ -105,10 +109,6 @@ export const updateProfile = mutation({
 
     updates.updatedAt = Date.now()
 
-    if ('avatar' in args) {
-      const user = await ctx.db.get(userId)
-      await syncAvatarUploadReference(ctx, userId, user?.avatar, args.avatar)
-    }
     await ctx.db.patch(userId, updates)
     const updated = await ctx.db.get(userId)
     if (!updated) return null

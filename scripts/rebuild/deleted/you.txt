@@ -13,3 +13,5 @@ e2e/profile-alias-loading.spec.ts
 app/(legacy)/dashboard/feedback
 components/dashboard/DashboardFeedbackContent.tsx
 components/beta/FeedbackForm.tsx
+e2e/profile-avatar-focus.spec.ts
+e2e/fixtures/avatar
