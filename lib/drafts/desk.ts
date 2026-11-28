@@ -1,4 +1,4 @@
-import { firstLine, wordCount } from './documentText'
+import { firstLine, wordCount } from './readingText'
 import {
   editorTitle,
   hasUnsyncedWords,
