@@ -6,8 +6,8 @@
  *
  * Public reads read only the copy tables, which change once a day and hold
  * only public figures (`convex/lib/counts/public.ts`): a count with its
- * label, a line only from two contributors, no cents, and an article's
- * whole dollars only from two contributors. A tip never changes anything a
+ * label, a line or an article only from two contributors, an article's
+ * whole dollars, and no cents. A tip never changes anything a
  * public read returns at the moment it is made, and the change between two
  * copies never isolates one person's tip.
  */
@@ -51,9 +51,8 @@ const resultValidator = v.object({
 /**
  * A published article's public tip figure as of the last daily copy: a
  * count with its `label` (`readers` or `tips`), and `dollars`, whole
- * dollars tipped, only once two contributors have tipped (else null). No
- * cents. Null for an unpublished or missing article; a count of 0 before
- * its first counted tip appears in a copy.
+ * dollars tipped. No cents. Null when the last copy holds no figure for it
+ * (fewer than two contributors), and for an unpublished or missing article.
  */
 export const article = query({
   args: { articleId: v.id('articles') },
@@ -62,7 +61,7 @@ export const article = query({
     v.object({
       label: v.union(v.literal('tips'), v.literal('readers')),
       count: v.number(),
-      dollars: v.union(v.number(), v.null()),
+      dollars: v.number(),
     })
   ),
   handler: async (ctx, args) => {
@@ -72,11 +71,8 @@ export const article = query({
       .query('articleTipSnapshots')
       .withIndex('by_article', (q) => q.eq('articleId', args.articleId))
       .unique()
-    return {
-      label: copy?.label ?? 'tips',
-      count: copy?.count ?? 0,
-      dollars: copy?.dollars ?? null,
-    }
+    if (!copy) return null
+    return { label: copy.label, count: copy.count, dollars: copy.dollars }
   },
 })
 
@@ -174,7 +170,10 @@ export const backfill = internalMutation({
   },
 })
 
-/** Copies one article's public figure; true if it changed. */
+/**
+ * Copies one article's public figure; true if it changed. Below the floor
+ * the copy holds no row, and a figure that falls below it is removed.
+ */
 async function snapshotArticle(
   ctx: MutationCtx,
   stats: Doc<'articleTipStats'>,
@@ -185,12 +184,16 @@ async function snapshotArticle(
     .withIndex('by_article', (q) => q.eq('articleId', stats.articleId))
     .unique()
   const pub = publicArticleOf(stats)
+  if (!pub) {
+    if (!copy) return false
+    await ctx.db.delete(copy._id)
+    return true
+  }
   if (
-    copy
-      ? copy.label === pub.label &&
-        copy.count === pub.count &&
-        copy.dollars === pub.dollars
-      : pub.count === 0
+    copy &&
+    copy.label === pub.label &&
+    copy.count === pub.count &&
+    copy.dollars === pub.dollars
   )
     return false
   if (copy) await ctx.db.patch(copy._id, { ...pub, day })

@@ -4,8 +4,9 @@
  * and the daily copy they read (`counts.startSnapshot`): figures move only
  * when the copy runs, a line shows only from two tips, nothing returned says
  * when a tip was made or who made it, a line shows only where its text is in
- * the published article now, and "readers" is offered only when every
- * counted tip there is from a known reader.
+ * the published article now, an article has a figure only from two
+ * contributors, and "readers" is offered only when every counted tip there
+ * is from a known reader.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
@@ -74,7 +75,7 @@ describe('the daily copy', () => {
     await tipLine(w, w.readers[0]!, 1)
     await tipLine(w, w.readers[1]!, 1)
     expect(await lines(w)).toEqual({ lines: [] })
-    expect(await articleFigures(w)).toMatchObject({ count: 0 })
+    expect(await articleFigures(w)).toBeNull()
     expect(await publish(w)).toBe('started')
     expect((await lines(w)).lines).toEqual([
       expect.objectContaining({ count: 2 }),
@@ -233,7 +234,7 @@ describe('passages.forArticle', () => {
     nextDay()
     await publish(w)
     expect(await lines(w)).toEqual({ lines: [] })
-    expect(await articleFigures(w)).toMatchObject({ count: 0 })
+    expect(await articleFigures(w)).toBeNull()
   })
 
   test('an unpublished or deleted article has no lines and no figures', async () => {
@@ -249,32 +250,49 @@ describe('passages.forArticle', () => {
   })
 })
 
+const articleCopies = (w: World) =>
+  w.t.run((ctx) => ctx.db.query('articleTipSnapshots').collect())
+
 describe('counts.article', () => {
-  test('figures with the copy label, zeros before the first copy', async () => {
+  test('no figure at 0 or 1 contributors; count and whole dollars from 2', async () => {
     const w = await world()
-    expect(await articleFigures(w, w.articles[1]!)).toEqual({
-      label: 'tips',
-      count: 0,
-      dollars: null,
-    })
-    await tipLine(w, w.readers[0]!, null, w.articles[1]!, 30)
-    await tipLine(w, w.readers[0]!, 2, w.articles[1]!, 20)
+    const id = w.articles[1]!
+    // 0 contributors.
     await publish(w)
-    // One reader: a count, and no money.
-    expect(await articleFigures(w, w.articles[1]!)).toEqual({
-      label: 'readers',
-      count: 1,
-      dollars: null,
-    })
-    await tipLine(w, w.gone, null, w.articles[1]!, 10)
+    expect(await articleFigures(w, id)).toBeNull()
+    expect(await articleCopies(w)).toEqual([])
+    // 1 contributor, tipping twice.
+    await tipLine(w, w.readers[0]!, null, id, 130)
+    await tipLine(w, w.readers[0]!, 2, id, 20)
     nextDay()
     await publish(w)
-    // A tipper no longer known: a second contributor, so whole dollars.
-    expect(await articleFigures(w, w.articles[1]!)).toEqual({
+    expect(await articleFigures(w, id)).toBeNull()
+    expect(await articleCopies(w)).toEqual([])
+    // 2 contributors: a tipper no longer known is the second.
+    await tipLine(w, w.gone, null, id, 10)
+    nextDay()
+    await publish(w)
+    expect(await articleFigures(w, id)).toEqual({
       label: 'tips',
       count: 3,
-      dollars: 0,
+      dollars: 1,
     })
+    expect(await articleCopies(w)).toEqual([
+      expect.objectContaining({ articleId: id, count: 3, dollars: 1 }),
+    ])
+  })
+
+  test('a figure that falls below two contributors leaves the copy', async () => {
+    const w = await world()
+    await tipLine(w, w.readers[0]!, null)
+    const second = await tipLine(w, w.readers[1]!, null)
+    await publish(w)
+    expect(await articleFigures(w)).toMatchObject({ count: 2 })
+    await setState(w, second, 'UNPAID')
+    nextDay()
+    await publish(w)
+    expect(await articleFigures(w)).toBeNull()
+    expect(await articleCopies(w)).toEqual([])
   })
 })
 
@@ -392,11 +410,8 @@ describe('tippers no longer known', () => {
     await tipLine(w, w.gone, 2)
     await publish(w)
     expect(await lines(w)).toEqual({ lines: [] })
-    expect(await articleFigures(w)).toEqual({
-      label: 'tips',
-      count: 2,
-      dollars: null,
-    })
+    expect(await articleFigures(w)).toBeNull()
+    expect(await articleCopies(w)).toEqual([])
   })
 })
 
@@ -406,15 +421,19 @@ describe('two daily copies isolate no one', () => {
     await tipLine(w, w.readers[0]!, 1, w.articles[0]!, 120)
     await publish(w)
     const day1 = { lines: await lines(w), article: await articleFigures(w) }
+    const copies1 = await articleCopies(w)
     nextDay()
     await tipLine(w, w.readers[1]!, 1, w.articles[0]!, 70)
     await publish(w)
     const day2 = { lines: await lines(w), article: await articleFigures(w) }
-    expect(day1).toEqual({
-      lines: { lines: [] },
-      article: { label: 'readers', count: 1, dollars: null },
-    })
+    // From 1 to 2 contributors: no figure, then a figure that already holds
+    // two. Nothing on day 1 says one person tipped.
+    expect(day1).toEqual({ lines: { lines: [] }, article: null })
+    expect(copies1).toEqual([])
     expect(day2.article).toEqual({ label: 'readers', count: 2, dollars: 1 })
+    expect(await articleCopies(w)).toEqual([
+      expect.objectContaining({ count: 2, dollars: 1 }),
+    ])
     expect(day2.lines.lines).toEqual([
       expect.objectContaining({ label: 'readers', count: 2 }),
     ])

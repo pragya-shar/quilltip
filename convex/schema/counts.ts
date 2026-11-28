@@ -123,14 +123,14 @@ export const countsTables = {
 
   /**
    * An article's public figure as of the last daily copy
-   * (`convex/lib/counts/public.ts`): a count with its label, and whole
-   * dollars from two contributors. No cents.
+   * (`convex/lib/counts/public.ts`): a count with its label and whole
+   * dollars, only from two contributors; no row below that. No cents.
    */
   articleTipSnapshots: defineTable({
     articleId: v.id('articles'),
     label: labelValidator,
     count: v.number(),
-    dollars: v.union(v.number(), v.null()),
+    dollars: v.number(),
     day: v.string(),
   }).index('by_article', ['articleId']),
 

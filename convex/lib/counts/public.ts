@@ -10,13 +10,15 @@
  *   whose tipper is not known (they may be one person).
  * - A line is public only from `MIN_CONTRIBUTORS` contributors; below that
  *   its public count is 0 and it is not listed.
- * - No cents are public. An article carries its count always, and a total
- *   in whole dollars (rounded down) only from `MIN_CONTRIBUTORS`
- *   contributors.
+ * - An article has a public figure only from `MIN_CONTRIBUTORS`
+ *   contributors: its count and a total in whole dollars (rounded down).
+ *   Below that it has no figure at all, not a count of 0 or 1.
+ * - No cents are public.
  *
  * So the change between two daily copies never isolates one person's tip:
- * a day's change shows a count and at most whole dollars of a figure that
- * already has two contributors.
+ * a figure first appears with two contributors in it, and after that a
+ * day's change shows a count and whole dollars of a figure that already
+ * has two contributors.
  */
 export const MIN_CONTRIBUTORS = 2
 
@@ -45,17 +47,15 @@ export function publicLineOf(f: Running): { label: CountLabel; count: number } {
   return { label, count: contributorsOf(f) >= MIN_CONTRIBUTORS ? count : 0 }
 }
 
-/** An article's public figure: its count, and whole dollars from the floor. */
+/**
+ * An article's public figure: its count and whole dollars, or null below the
+ * contributor floor.
+ */
 export function publicArticleOf(f: Running): {
   label: CountLabel
   count: number
-  dollars: number | null
-} {
-  return {
-    ...labelAndCount(f),
-    dollars:
-      contributorsOf(f) >= MIN_CONTRIBUTORS
-        ? Math.floor(f.tipCents / 100)
-        : null,
-  }
+  dollars: number
+} | null {
+  if (contributorsOf(f) < MIN_CONTRIBUTORS) return null
+  return { ...labelAndCount(f), dollars: Math.floor(f.tipCents / 100) }
 }
