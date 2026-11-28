@@ -12,6 +12,7 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { DeleteQueue, type DeletePhase } from '@/lib/drafts/deleteQueue'
+import type { DeskDevice } from './deskDevice'
 import type { DraftRecord } from '@/lib/drafts/record'
 import { deskDrafts, type DeskDraft } from '@/lib/drafts/desk'
 
@@ -29,13 +30,16 @@ export type DeletingDraft = { draft: DeskDraft; phase: DeletePhase }
 
 type Auth = { loading: boolean; userId: string | null }
 
-async function deviceList(): Promise<DraftRecord[]> {
-  const { writeStore, deviceRecords, safeLocalStorage } =
-    await import('./deskDevice')
+async function deviceList(device: DeskDevice): Promise<DraftRecord[]> {
+  const { writeStore, deviceRecords, safeLocalStorage } = device
   return deviceRecords(await writeStore(), safeLocalStorage())
 }
 
-export function useDrafts(auth: Auth) {
+/**
+ * `device`: this device's side of the desk (hooks/write/deskDevice.ts), once
+ * it has loaded; null until then.
+ */
+export function useDrafts(auth: Auth, device: DeskDevice | null) {
   const convex = useConvex()
   const signedIn = !auth.loading && auth.userId !== null
   const desk = useQuery(api.write.desk, signedIn ? {} : 'skip')
@@ -44,16 +48,15 @@ export function useDrafts(auth: Auth) {
   const [deleteVersion, setDeleteVersion] = useState(0)
 
   const reload = useCallback(async () => {
-    setRecords(await deviceList())
-  }, [])
+    if (device) setRecords(await deviceList(device))
+  }, [device])
 
   // This device's drafts, after first paint; then, signed in, tidy the
   // store and send any words a closed tab left only here.
   useEffect(() => {
-    if (auth.loading) return
+    if (auth.loading || !device) return
     let cancelled = false
     void (async () => {
-      const device = await import('./deskDevice')
       const { writeStore, sendWaitingDrafts, makeAccountPort, makeRowReader } =
         device
       const store = await writeStore()
@@ -76,14 +79,14 @@ export function useDrafts(auth: Auth) {
     return () => {
       cancelled = true
     }
-  }, [auth.loading, auth.userId, convex])
+  }, [auth.loading, auth.userId, convex, device])
 
   // The earlier editor's backup shows once the account lists its article
   // as this writer's (a draft or a published article); until then nobody
   // sees it.
   useEffect(() => {
     const userId = auth.userId
-    if (!signedIn || !desk || !records || !userId) return
+    if (!signedIn || !desk || !records || !userId || !device) return
     const ids = new Set([
       ...desk.drafts.map((d) => d._id as string),
       ...desk.published.map((a) => a._id as string),
@@ -96,7 +99,7 @@ export function useDrafts(auth: Auth) {
       return
     let cancelled = false
     void (async () => {
-      const { writeStore, claimBackups } = await import('./deskDevice')
+      const { writeStore, claimBackups } = device
       await claimBackups(await writeStore(), userId, ids)
       // Read again even if another read already claimed them: this list
       // still shows them waiting.
@@ -105,14 +108,14 @@ export function useDrafts(auth: Auth) {
     return () => {
       cancelled = true
     }
-  }, [signedIn, desk, records, auth.userId, reload])
+  }, [signedIn, desk, records, auth.userId, reload, device])
 
   /** Deletes for good: the account first; the words leave this device
    * only once the account has deleted. */
   const finishDelete = useCallback(
     async (draft: DeskDraft) => {
-      const { writeStore, clearEmergency, safeLocalStorage } =
-        await import('./deskDevice')
+      if (!device) return
+      const { writeStore, clearEmergency, safeLocalStorage } = device
       const store = await writeStore()
       try {
         if (draft.serverId)
@@ -133,7 +136,7 @@ export function useDrafts(auth: Auth) {
         await reload()
       }
     },
-    [convex, reload]
+    [convex, reload, device]
   )
 
   const finishRef = useRef(finishDelete)
@@ -191,8 +194,9 @@ export function useDrafts(auth: Auth) {
 
   const addToAccount = useCallback(async () => {
     if (!auth.userId) return
+    if (!device) return
     const { writeStore, DraftSession, safeLocalStorage, makeAccountPort } =
-      await import('./deskDevice')
+      device
     const store = await writeStore()
     const port = makeAccountPort(convex, auth.userId)
     for (const draft of ownerless) {
@@ -211,7 +215,7 @@ export function useDrafts(auth: Auth) {
       await session.close()
     }
     await reload()
-  }, [auth.userId, convex, ownerless, reload])
+  }, [auth.userId, convex, ownerless, reload, device])
 
   const remove = useCallback((draft: DeskDraft) => queue.remove(draft), [queue])
   const undo = useCallback((key: string) => queue.undo(key), [queue])

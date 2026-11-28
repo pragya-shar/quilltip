@@ -1,6 +1,8 @@
 'use client'
 
+import { useState } from 'react'
 import dynamic from 'next/dynamic'
+import type { DeskDevice } from '@/hooks/write/deskDevice'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
@@ -22,7 +24,8 @@ const NEW_ARTICLE = '/write/new'
 // This device's side of the desk (hooks/write/deskDevice.ts), named in the
 // page by the server so its files download with the page: the desk's
 // content waits on them and on the device read, not on a second round of
-// downloads after hydration. It draws nothing.
+// downloads after hydration. Its only import site: two would make two
+// copies of its files. It draws nothing.
 const DeskDeviceCode = dynamic(() => import('@/hooks/write/deskDevice'), {
   loading: () => null,
 })
@@ -40,7 +43,9 @@ export function WriteDesk({
   worth?: string
 }) {
   const auth = useWriterAuth()
-  const desk = useDrafts(auth)
+  // This device's side, given by the component below once it has loaded.
+  const [device, setDevice] = useState<DeskDevice | null>(null)
+  const desk = useDrafts(auth, device)
   const [current, ...rest] = desk.drafts
   const empty =
     !desk.loading &&
@@ -50,7 +55,7 @@ export function WriteDesk({
 
   return (
     <div className="qt-page qt-write-desk">
-      <DeskDeviceCode />
+      <DeskDeviceCode onReady={setDevice} />
       <div className="qt-write-desk__head">
         <Heading level={1} variant="title">
           Write
