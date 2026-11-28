@@ -10,7 +10,6 @@ export const ACCOUNT_SECTIONS = [
   { href: '/dashboard/wallet', label: 'Wallet' },
   { href: '/dashboard/tab', label: 'Tab' },
   { href: '/dashboard/stats', label: 'Stats' },
-  { href: '/dashboard/feedback', label: 'Feedback' },
   { href: SETTINGS_PATH, label: 'Settings' },
 ] as const
 

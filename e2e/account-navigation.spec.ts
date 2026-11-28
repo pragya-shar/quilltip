@@ -20,8 +20,8 @@ const ACCOUNT_LINKS = [
 ]
 const destinations = [
   ['View profile', null, null],
-  // The settings page now redirects to You.
-  ['Settings', '/settings', '/you'],
+  // The account's settings are on You.
+  ['Settings', '/you', '/you'],
   ['Drafts', '/drafts', '/write?desk=writing'],
   ['Balance', '/pocket', '/pocket'],
   ['Stats', '/dashboard/stats', '/dashboard/stats'],
@@ -57,7 +57,7 @@ async function expectDestination(page: Page, label: string, path: string) {
       await expect(page.getByText('Writer', { exact: true })).toBeVisible()
       await expect(
         page.getByRole('link', { name: 'Edit profile', exact: true })
-      ).toHaveAttribute('href', '/settings')
+      ).toHaveAttribute('href', '/you')
       break
     case 'Settings':
       await expect(

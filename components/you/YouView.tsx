@@ -3,6 +3,8 @@
 import { useRouter } from 'next/navigation'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { Avatar } from '@/system/components/Avatar'
+import { Icon } from '@/system/components/Icon'
+import { YouIcon } from '@/system/icons'
 import { Button } from '@/system/components/Button'
 import { EmptyState } from '@/system/components/EmptyState'
 import { Heading } from '@/system/components/Heading'
@@ -84,12 +86,19 @@ export function YouView() {
   return (
     <div className="qt-you">
       <div className="qt-you__head">
-        <Avatar
-          name={named ? profile.name : 'You'}
-          src={profile.avatar}
-          size={56}
-          decorative
-        />
+        {named || profile.avatar ? (
+          <Avatar
+            name={named ? profile.name : ''}
+            src={profile.avatar}
+            size={56}
+            decorative
+          />
+        ) : (
+          // No name yet: a neutral mark, no letter.
+          <span className="qt-avatar" data-size="56" aria-hidden="true">
+            <Icon icon={YouIcon} size={28} />
+          </span>
+        )}
         <div className="qt-you__who">
           <p className="qt-you__name">
             {named ? profile.name : 'Your account'}

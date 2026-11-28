@@ -19,6 +19,21 @@ import {
 /** What a request to delete the account says, until the person edits it. */
 export const DELETE_REQUEST_MESSAGE = 'Please delete my Quilltip account.'
 
+/** Where feedback was sent from, stored with it: a deletion request is
+ * marked by its own path, so the team can find every one. */
+export const FEEDBACK_PAGE_PATH = '/you'
+export const DELETE_REQUEST_PAGE_PATH = '/you/delete'
+
+/** The page path stored with a message. */
+export function feedbackPagePath(
+  request: 'delete' | undefined,
+  pagePath?: string
+): string {
+  return request === 'delete'
+    ? DELETE_REQUEST_PAGE_PATH
+    : (pagePath ?? FEEDBACK_PAGE_PATH)
+}
+
 export function FeedbackForm({
   pagePath,
   request,
@@ -58,7 +73,11 @@ export function FeedbackForm({
     }
     setSending(true)
     setFormError(null)
-    const result = await send(category, message, pagePath)
+    const result = await send(
+      category,
+      message,
+      feedbackPagePath(request, pagePath)
+    )
     setSending(false)
     if (!result.ok) {
       setFormError(result.message)

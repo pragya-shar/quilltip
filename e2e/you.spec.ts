@@ -450,6 +450,8 @@ test('a new account is asked to choose a name and handle, not shown a made-up on
   await expect(head(page)).toContainText('Your account')
   await expect(head(page)).not.toContainText('q1af2e7b996544ff888a')
   await expect(head(page).getByRole('link')).toHaveCount(0)
+  // No name yet: the mark beside it has no letter.
+  await expect(head(page).locator('.qt-avatar')).toHaveText('')
   await tap(
     page,
     page.getByRole('button', { name: /^Choose your name and handle/ })
@@ -464,6 +466,7 @@ test('a new account is asked to choose a name and handle, not shown a made-up on
   await tap(page, sheet.getByRole('button', { name: 'Save' }))
   await expect(sheet).toBeHidden()
   await expect(head(page)).toContainText('Ada Reader')
+  await expect(head(page).locator('.qt-avatar')).toHaveText('AR')
   await expect(
     head(page).getByRole('link', { name: 'quilltip.me/ada_reader' })
   ).toBeVisible()
