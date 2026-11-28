@@ -62,6 +62,10 @@ Bun.serve({
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    if (url.pathname.startsWith('/images/'))
+      return new Response(
+        Bun.file(path.join(root, 'public/images', path.basename(url.pathname)))
+      )
     if (url.pathname.startsWith('/fonts/'))
       return new Response(
         Bun.file(path.join(root, 'system/fonts', path.basename(url.pathname)))

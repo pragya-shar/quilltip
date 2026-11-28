@@ -10,10 +10,12 @@ import { compressImage, uploadAvatarFile } from '@/lib/upload'
 export type AvatarResult = { ok: true } | { ok: false; message: string }
 
 /**
- * The profile photo: a chosen image shows at once (from this device) while
- * it uploads to the backend's file storage, never to permanent storage;
- * then it is saved on the account. A failure takes it back and says so.
- * Remove takes the photo off the account.
+ * The profile photo: a chosen image uploads to the backend's file storage
+ * (never to permanent storage), then is saved on the account, and shows
+ * from there. While it uploads the current photo stays and the button is
+ * busy: an avatar draws only an image this deployment stores, never one
+ * from this device. A failure says so. Remove takes the photo off the
+ * account.
  */
 export function useAvatarEditor() {
   const convex = useConvex()
@@ -24,8 +26,6 @@ export function useAvatarEditor() {
   const choose = useCallback(
     async (file: File): Promise<AvatarResult> => {
       setBusy(true)
-      const preview = URL.createObjectURL(file)
-      pendingProfile.set({ avatar: preview })
       try {
         const compressed = await compressImage(file).catch(() => file)
         const uploaded = await uploadAvatarFile(compressed, convex)
@@ -45,8 +45,6 @@ export function useAvatarEditor() {
           message: `Your photo was not saved.${reason ? ` ${reason}` : ''}`,
         }
       } finally {
-        pendingProfile.drop(['avatar'])
-        URL.revokeObjectURL(preview)
         setBusy(false)
       }
     },

@@ -184,33 +184,51 @@ test('a new handle shows at once and is saved; a failure takes it back', async (
   await expect(head(page)).not.toContainText('kim_two')
 })
 
-test('a new photo shows at once; a failed upload takes it back', async ({
+test('a new photo shows once it is stored; a failed upload says so and keeps the photo', async ({
   page,
 }) => {
   await open(page)
-  await page.evaluate(() => {
-    window.__you.latency(800)
-    window.__you.failUpload()
-  })
+  await page.evaluate(() => window.__you.latency(800))
   await openProfile(page)
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
     'base64'
   )
-  const chooser = page.waitForEvent('filechooser')
-  await tap(
-    page,
+  const choose = async () => {
+    const chooser = page.waitForEvent('filechooser')
+    await tap(
+      page,
+      profileSheet(page).getByRole('button', {
+        name: /^(Add|Change) a? ?photo$/,
+      })
+    )
+    await (
+      await chooser
+    ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: png })
+  }
+  await choose()
+  // While it uploads: the button is busy and nothing from this device shows.
+  await expect(
     profileSheet(page).getByRole('button', { name: 'Add a photo' })
+  ).toHaveAttribute('aria-busy', 'true')
+  await expect(head(page).locator('img')).toHaveCount(0)
+  // Stored: it shows, from the stored address.
+  await expect(head(page).locator('img')).toHaveAttribute(
+    'src',
+    '/images/quilltip-logo.png'
   )
-  await (
-    await chooser
-  ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: png })
-  await expect(head(page).locator('img')).toHaveCount(1)
+  expect((await backend(page)).user?.avatar).toBe('/images/quilltip-logo.png')
+
+  await page.evaluate(() => window.__you.failUpload())
+  await choose()
   await expect(page.getByText(/^Your photo was not saved\./)).toBeVisible({
     timeout: 5000,
   })
-  await expect(head(page).locator('img')).toHaveCount(0)
-  expect((await backend(page)).user?.avatar).toBeNull()
+  // The photo the account has stays.
+  await expect(head(page).locator('img')).toHaveAttribute(
+    'src',
+    '/images/quilltip-logo.png'
+  )
 })
 
 test('sign out uses the shell’s sign-out and lands on Today', async ({
@@ -241,7 +259,10 @@ test('delete account says what it means, deletes nothing, and its one action is 
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   await tap(page, page.getByRole('button', { name: 'Delete account' }))
-  const sheet = page.getByRole('dialog', { name: 'Delete your account' })
+  const sheet = page.getByRole('dialog', {
+    name: 'Delete your account',
+    exact: true,
+  })
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText(
     'Quilltip cannot delete an account from the app yet. You can ask: the request is stored with this account for the Quilltip team.'
