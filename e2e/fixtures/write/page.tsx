@@ -16,6 +16,12 @@ import { isLocalId, isServerId } from '../../../lib/drafts/record'
 import type { DraftAddress } from '../../../hooks/write/useDraft'
 import { useConvexAuth } from './convex-react'
 import { FixtureArticle } from './FixtureArticle'
+import { FixtureSignInSheet } from './FixtureSignInSheet'
+import { registerSheet } from '../../../shell/sheetRegistry'
+import { SIGN_IN_SHEET } from '../../../shell/signIn'
+
+// The sign-in sheet as the Account surface will register it.
+registerSheet(SIGN_IN_SHEET, FixtureSignInSheet)
 
 // Write inside the real application shell, against the fixture account
 // (backend.mjs). The pages route by address, as the app does: /write is

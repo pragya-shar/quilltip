@@ -1,0 +1,138 @@
+'use client'
+
+import { useState, type FormEvent } from 'react'
+import { Button } from '@/system/components/Button'
+import { Notice } from '@/system/components/Notice'
+import { Skeleton } from '@/system/components/Skeleton'
+import { TestnetNote } from '@/system/components/TestnetNote'
+import { TextField } from '@/system/components/TextField'
+import type { SheetBodyProps } from '@/shell/sheets/types'
+import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
+import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
+import { profileNameError } from '@/lib/profile/profileRules'
+import { LineCard } from '../LineCard'
+
+/**
+ * The Publish sheet. For a first article without a name or a link, both
+ * are asked for and saved first. The line card shows the line people see
+ * when the article is shared. Every reason the account would refuse is said
+ * here before the tap, and the button is offered only when none applies.
+ */
+export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
+  const publish = usePublish(props)
+  const handle = useHandleEditor('')
+  const [name, setName] = useState('')
+  const [tried, setTried] = useState(false)
+
+  if (publish.loading)
+    return (
+      <div className="qt-write-publish" aria-busy="true" aria-label="Checking">
+        <Skeleton shape="block" height="10rem" />
+        <Skeleton width="70%" />
+      </div>
+    )
+
+  const form = publish.check.needsNameAndLink
+  const nameError = form ? profileNameError(name) : null
+  const formReady = !form || (!nameError && handle.status === 'available')
+  const blocked = publish.check.refusals.length > 0
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    setTried(true)
+    if (blocked || !formReady) return
+    void publish.publish(form ? { name, saveHandle: handle.save } : null)
+  }
+
+  const shownHandle = form
+    ? handle.handle || null
+    : (publish.user?.username ?? null)
+  const shownName = form ? name : (publish.user?.name ?? null)
+
+  return (
+    <form className="qt-write-publish" onSubmit={submit} noValidate>
+      {form ? (
+        <div className="qt-write-publish__form">
+          <p className="qt-write-publish__lead">
+            Your first article. Readers will see this name, and your page lives
+            at the link.
+          </p>
+          <TextField
+            label="Name"
+            autoComplete="name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            error={tried ? nameError : null}
+            maxLength={50}
+          />
+          <TextField
+            label="Your link"
+            prefix="quilltip.me/@"
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            value={handle.value}
+            onChange={(event) => handle.setValue(event.target.value)}
+            error={tried || handle.status === 'taken' ? handle.error : null}
+            hint={
+              handle.status === 'available'
+                ? 'That link is free.'
+                : handle.status === 'checking'
+                  ? 'Checking…'
+                  : 'Letters, numbers and underscores.'
+            }
+          />
+        </div>
+      ) : null}
+
+      <LineCard
+        line={publish.line}
+        handle={shownHandle}
+        name={shownName}
+        title={publish.title}
+      />
+      <p className="qt-write-publish__note">
+        {publish.shareLineLost
+          ? 'The line you chose is no longer in the article, so the first full sentence is shown. To choose another, use Read it and tap a sentence.'
+          : 'The line people see when the article is shared. To change it, use Read it and tap another sentence.'}
+      </p>
+
+      <div className="qt-write-publish__rows">
+        <div className="qt-write-publish__row">
+          <span className="qt-write-publish__row-title">Tips</span>
+          <span className="qt-write-publish__row-text">
+            On. You keep 97.5% of every tip.
+          </span>
+        </div>
+      </div>
+      <TestnetNote />
+
+      {blocked ? (
+        <Notice tone="info" title="Not ready to publish">
+          <ul className="qt-write-publish__reasons">
+            {publish.check.refusals.map((refusal) => (
+              <li key={refusal.reason}>{refusal.words}</li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
+      {publish.failure ? (
+        <Notice tone="failure" live>
+          {publish.failure}
+        </Notice>
+      ) : null}
+      {blocked ? null : (
+        <Button
+          type="submit"
+          variant="primary"
+          size="l"
+          block
+          loading={publish.busy}
+        >
+          Publish
+        </Button>
+      )}
+    </form>
+  )
+}

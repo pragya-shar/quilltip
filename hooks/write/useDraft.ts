@@ -96,9 +96,13 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         ? `l:${address.localId}`
         : 'new'
 
-  // Open once the signed-in state is known.
+  // Open once the signed-in state is first known, and once per address:
+  // signing in later is passed on below, never a second session for the
+  // same draft (two sessions would each create the draft in the account).
+  const openedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (auth.loading) return
+    if (auth.loading || openedFor.current === addressKey) return
+    openedFor.current = addressKey
     let cancelled = false
     void (async () => {
       const store = await writeStore(auth.userId)
@@ -119,8 +123,10 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         void opened.close()
         return
       }
+      const previous = sessionRef.current
       sessionRef.current = opened
       setSession(opened)
+      if (previous) void previous.close()
     })()
     return () => {
       cancelled = true

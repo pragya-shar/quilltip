@@ -306,6 +306,9 @@ export class DraftSession {
   private reconciled = false
   private closed = false
 
+  /** Rises whenever something visible changes (see `subscribe`). */
+  version = 0
+  private listeners = new Set<() => void>()
   loading: boolean
   held = false
   locked = false
@@ -327,7 +330,12 @@ export class DraftSession {
     this.deviceDelayMs = options.deviceDelayMs ?? 300
     this.accountDelayMs = options.accountDelayMs ?? 2_000
     this.timeoutMs = options.timeoutMs ?? 30_000
-    this.onChange = options.onChange ?? (() => {})
+    const outer = options.onChange ?? (() => {})
+    this.onChange = () => {
+      this.version++
+      outer()
+      for (const listener of this.listeners) listener()
+    }
     this.onReplace = options.onReplace ?? (() => {})
     this.userId = options.userId
     this.account = options.account
@@ -436,6 +444,14 @@ export class DraftSession {
     return this.record.serverId
   }
 
+  /** Calls `listener` whenever something visible changes. */
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
   setReplaceHandler(handler: (doc: JSONContent, title: string) => void) {
     this.onReplace = handler
   }
@@ -466,7 +482,9 @@ export class DraftSession {
     this.record.shareLine = shareLine
     this.record.rev += 1
     this.scheduleDevice()
-    this.scheduleAccount(this.accountDelayMs)
+    // The text did not change: the account is asked for nothing new, and
+    // the status comes back to Saved at once.
+    this.scheduleAccount(0)
     this.onChange()
   }
 

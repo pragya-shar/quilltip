@@ -10,6 +10,10 @@ import { Notice } from '@/system/components/Notice'
 import { CloseIcon, EditIcon, ReadItIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 import { firstPage } from '@/shell/firstPage'
+import { openSignIn } from '@/shell/signIn'
+import { sheetStack } from '@/shell/sheetStack'
+import { getSafeReturnPath } from '@/lib/auth/safeReturnPath'
+import { rememberPublish, takePublishIntent } from '@/lib/drafts/publishIntent'
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
@@ -100,6 +104,30 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     })
   }, [editor])
 
+  /** Publish: signed out, sign in first (the draft waits here); signed in,
+   * the draft goes to the account and the sheet opens. */
+  const openPublish = useCallback(async () => {
+    if (!session) return
+    if (!auth.userId) {
+      rememberPublish(session.localId)
+      const path = window.location.pathname
+      if (!openSignIn({ kind: 'publish', draft: session.localId }))
+        window.location.assign(
+          `/login?next=${encodeURIComponent(getSafeReturnPath(path, '/write'))}`
+        )
+      return
+    }
+    if (session.record.ownerId === null) await session.addToAccount()
+    void session.saveNow()
+    sheetStack.open('write-publish', { session, shareLineLost })
+  }, [auth.userId, session, shareLineLost])
+
+  // Back from signing in after pressing Publish: the sheet opens again.
+  useEffect(() => {
+    if (!session || session.loading || auth.loading || !auth.userId) return
+    if (takePublishIntent(session.localId)) void openPublish()
+  }, [session, auth.loading, auth.userId, openPublish])
+
   const closeButton = (
     <IconButton icon={CloseIcon} label="Close" onClick={() => void close()} />
   )
@@ -151,17 +179,28 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const editable = !session.held && !session.locked
   const doc = session.editorDoc
   const actions = (
-    <button
-      type="button"
-      className="qt-write__chip"
-      onClick={() => {
-        if (!reading) void session.saveNow()
-        setReading(!reading)
-      }}
-    >
-      <Icon icon={reading ? EditIcon : ReadItIcon} size={20} />
-      {reading ? 'Edit' : 'Read it'}
-    </button>
+    <>
+      <button
+        type="button"
+        className="qt-write__chip"
+        onClick={() => {
+          if (!reading) void session.saveNow()
+          setReading(!reading)
+        }}
+      >
+        <Icon icon={reading ? EditIcon : ReadItIcon} size={20} />
+        {reading ? 'Edit' : 'Read it'}
+      </button>
+      {session.locked ? null : (
+        <button
+          type="button"
+          className="qt-write__publish"
+          onClick={() => void openPublish()}
+        >
+          Publish
+        </button>
+      )}
+    </>
   )
 
   return (

@@ -1,0 +1,159 @@
+'use client'
+
+/**
+ * Publishing a draft, in its first honest form: the checks the account
+ * makes, said before the tap (`lib/drafts/publishChecks`); on the tap, the
+ * writer's name and link saved when they had none, the draft saved to the
+ * account, then `articles.publishArticle`. After it, the article opens with
+ * the arrival (`?live=1` and a one-minute token in this tab only).
+ */
+import { useCallback, useState, useSyncExternalStore } from 'react'
+import { useMutation, useQuery } from 'convex/react'
+import { ConvexError } from 'convex/values'
+import { useRouter } from 'next/navigation'
+import { api } from '@/convex/_generated/api'
+import type { Id } from '@/convex/_generated/dataModel'
+import { buildArticlePublicPath } from '@/lib/articles/public-url'
+import { publishCheck } from '@/lib/drafts/publishChecks'
+import {
+  JUST_PUBLISHED_KEY,
+  JUST_PUBLISHED_LINE_KEY,
+  type JustPublishedLine,
+} from '@/lib/drafts/justPublished'
+import { firstFullSentence } from '@/lib/drafts/shareLine'
+import type { DraftSession } from '@/lib/drafts/session'
+import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
+
+export type PublishProps = {
+  session: DraftSession
+  /** The chosen line went with an edit. */
+  shareLineLost: boolean
+}
+
+function plainError(error: unknown): string {
+  const text =
+    error instanceof ConvexError && typeof error.data === 'string'
+      ? error.data
+      : error instanceof Error
+        ? error.message
+        : ''
+  if (/receiving wallet|receive tips|verified/i.test(text))
+    return 'Publishing needs a receiving address for your tips that you have confirmed. Nothing was published.'
+  if (/title/i.test(text))
+    return 'Add a real title, then publish. Nothing was published.'
+  if (/empty|content is required/i.test(text))
+    return 'Write something first. Nothing was published.'
+  if (/username/i.test(text))
+    return 'Choose your link, then publish. Nothing was published.'
+  return 'Publishing did not work. Nothing was published. Try again.'
+}
+
+export function usePublish({ session, shareLineLost }: PublishProps) {
+  const router = useRouter()
+  useSyncExternalStore(
+    session.subscribe,
+    () => session.version,
+    () => session.version
+  )
+  const user = useQuery(api.users.getCurrentUser)
+  const link = useQuery(api.walletLink.getMyWalletLink)
+  const permanentStorage = useQuery(api.permanentStorage.isEnabled)
+  const updateProfile = useMutation(api.users.updateProfile)
+  const publishArticle = useMutation(api.articles.publishArticle)
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+
+  const doc = session.editorDoc
+  const title = session.record.title
+  const check = publishCheck({
+    title,
+    doc,
+    sources: deploymentSources(),
+    user: { name: user?.name, username: user?.username },
+    addressConfirmed: link?.state === 'verified',
+    permanentStorage,
+    saved: session.status.kind === 'saved',
+    held: session.held,
+  })
+  const loading = user === undefined || link === undefined || check.waiting
+  const line = session.record.shareLine?.text ?? firstFullSentence(doc)
+
+  /** Publishes; `profile` when the first-article form was shown. */
+  const publish = useCallback(
+    async (
+      profile: {
+        name: string
+        saveHandle: () => Promise<{ username: string } | { error: string }>
+      } | null
+    ) => {
+      if (busy) return
+      setBusy(true)
+      setFailure(null)
+      try {
+        let username = user?.username ?? ''
+        let name = user?.name ?? ''
+        if (profile) {
+          await updateProfile({ name: profile.name.trim() })
+          name = profile.name.trim()
+          const saved = await profile.saveHandle()
+          if ('error' in saved) {
+            setFailure(saved.error)
+            return
+          }
+          username = saved.username
+        }
+        // The account must hold exactly what the writer sees.
+        await session.saveNow()
+        await session.settled()
+        const articleId = session.serverId
+        if (!articleId || session.status.kind !== 'saved') {
+          setFailure(
+            'Your latest words are not saved to your account yet. Nothing was published. Try again in a moment.'
+          )
+          return
+        }
+        const result = await publishArticle({
+          id: articleId as Id<'articles'>,
+        })
+        const arrival: JustPublishedLine = {
+          articleId,
+          line,
+          handle: username,
+          name,
+          title,
+        }
+        try {
+          sessionStorage.setItem(
+            JUST_PUBLISHED_KEY,
+            JSON.stringify({ articleId, at: Date.now() })
+          )
+          sessionStorage.setItem(
+            JUST_PUBLISHED_LINE_KEY,
+            JSON.stringify(arrival)
+          )
+        } catch {
+          // Blocked storage: the article opens without the arrival.
+        }
+        await session.close()
+        router.push(`${buildArticlePublicPath(username, result.slug)}?live=1`)
+      } catch (error) {
+        setFailure(plainError(error))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [busy, line, publishArticle, router, session, title, updateProfile, user]
+  )
+
+  return {
+    loading,
+    check,
+    user,
+    title,
+    line,
+    shareLineLost,
+    busy,
+    failure,
+    publish,
+  }
+}

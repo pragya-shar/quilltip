@@ -536,6 +536,152 @@ test.describe('the editor', () => {
   })
 })
 
+test.describe('publishing', () => {
+  async function readyDraft(
+    page: Page,
+    words = 'It was a good shelf. Oak, put up by someone who meant it.'
+  ) {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, words)
+    await expect(status(page)).toHaveText('Saved')
+  }
+
+  test('a first article asks for a name and a link, then goes live with the line card and Copy link', async ({
+    context,
+    page,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await signIn(context, 'u3')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await page
+      .getByRole('document', { name: 'Your article as a reader sees it' })
+      .getByText('Oak, put up')
+      .click()
+    await page.getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Your first article. Readers will see this name')
+    ).toBeVisible()
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'Oak, put up by someone who meant it.'
+    )
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    expect((await account()).articles[0]!.published).toBe(false)
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(page).toHaveURL(/\/noor_writes\/the-shelf$/)
+    await expect(page.getByText('It’s live')).toBeVisible()
+    const card = page.getByLabel('The line card')
+    await expect(card).toContainText('Oak, put up by someone who meant it.')
+    await expect(card).toContainText('quilltip.me/@noor_writes')
+    await page.getByRole('button', { name: 'Copy link' }).click()
+    await expect(page.getByText('Link copied.')).toBeVisible()
+    await page.getByRole('button', { name: 'Done' }).click()
+    await expect(page.getByText('It’s live')).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByText('It’s live')).toHaveCount(0)
+    const { articles, users } = (await account()) as unknown as {
+      articles: Article[]
+      users: { _id: string; name: string; username: string }[]
+    }
+    expect(articles[0]!.published).toBe(true)
+    expect(users.find((u) => u._id === 'u3')).toMatchObject({
+      name: 'Noor Haddad',
+      username: 'noor_writes',
+    })
+  })
+
+  test('an existing writer is never asked for a name or a link', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'It was a good shelf.'
+    )
+    await expect(sheet.getByLabel('Name')).toHaveCount(0)
+    await expect(sheet.getByLabel('Your link')).toHaveCount(0)
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    const { users } = (await account()) as unknown as {
+      users: { _id: string; username: string }[]
+    }
+    expect(users.find((u) => u._id === 'u1')!.username).toBe('kim')
+  })
+
+  test('each reason the account would refuse is said before the tap, with no button', async ({
+    context,
+    page,
+  }) => {
+    // No confirmed receiving address.
+    await signIn(context, 'u4')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    let sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByText('Not ready to publish')).toBeVisible()
+    await expect(
+      sheet.getByText(/needs a receiving address for your tips/)
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    // A permanent copy would be stored: refused with the reason.
+    await signIn(context, 'u1')
+    await control('/__permanent?on=1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText(/can never be deleted, even by you/)
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await control('/__permanent?on=0')
+    await expect(page.getByRole('dialog', { name: 'Publish' })).toHaveCount(0)
+    // No title.
+    await title(page).fill('')
+    await expect(title(page)).toHaveValue('')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Add a title.', { exact: false })
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    const { calls } = await account()
+    expect(calls.some((c) => c.name === 'articles:publishArticle')).toBe(false)
+  })
+
+  test('signed out, Publish asks to sign in, then the sheet opens again; nothing is published by signing in', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Written signed out. Then published.')
+    await expect(status(page)).toHaveText('Saved on this device')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
+      timeout: 10_000,
+    })
+    const before = await account()
+    expect(before.articles).toHaveLength(1)
+    expect(before.articles[0]!.published).toBe(false)
+    expect(before.calls.some((c) => c.name === 'articles:publishArticle')).toBe(
+      false
+    )
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    expect((await account()).articles[0]!.published).toBe(true)
+  })
+})
+
 test.describe('the system rules', () => {
   test('contrast, hit areas and no sideways scroll on the desk and the editor', async ({
     context,
