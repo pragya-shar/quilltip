@@ -1,28 +1,30 @@
 'use client'
 
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { useCallback } from 'react'
-import SearchInput from '@/components/articles/SearchInput'
+import { useEffect } from 'react'
 import { FailurePageShell } from '@/components/error/FailurePageShell'
 import AppNavigation from '@/components/layout/AppNavigation'
 import { SiteFooter } from '@/components/layout/SiteFooter'
+import { WRITER_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
 
 type AuthorNotFoundPageProps = {
   username: string
 }
 
-export function AuthorNotFoundPage({ username }: AuthorNotFoundPageProps) {
-  const router = useRouter()
+/** The reading room's search field, which the link below goes to. */
+const ARTICLE_SEARCH_HREF = '/articles#reading-room-search'
 
-  const handleSearchChange = useCallback(
-    (search: string) => {
-      const trimmed = search.trim()
-      if (!trimmed) return
-      router.push(`/articles?search=${encodeURIComponent(trimmed)}&page=1`)
-    },
-    [router]
-  )
+export function AuthorNotFoundPage({ username }: AuthorNotFoundPageProps) {
+  // The site 404 is prerendered with the general title, and this screen is
+  // chosen in the browser from the address (NotFoundScreen), so the page title
+  // is set here (#731).
+  useEffect(() => {
+    const previous = document.title
+    document.title = WRITER_NOT_FOUND_TITLE
+    return () => {
+      document.title = previous
+    }
+  }, [])
 
   return (
     <div className="failure-profile flex min-h-screen flex-col bg-ui-surface font-ui text-ui-foreground">
@@ -47,24 +49,11 @@ export function AuthorNotFoundPage({ username }: AuthorNotFoundPageProps) {
           }
           actions={
             <>
-              <div className="w-full text-left">
-                <label
-                  id="author-not-found-search-label"
-                  htmlFor="author-not-found-search"
-                  className="failure-search-label"
-                >
-                  Search for articles
-                </label>
-                <SearchInput
-                  id="author-not-found-search"
-                  value=""
-                  onChange={handleSearchChange}
-                  placeholder="Search articles and writers..."
-                  className="w-full"
-                />
-              </div>
               <Link href="/articles" className="failure-action">
                 Browse articles
+              </Link>
+              <Link href={ARTICLE_SEARCH_HREF} className="failure-link">
+                Search for articles
               </Link>
               <Link href="/" className="failure-link">
                 Go home

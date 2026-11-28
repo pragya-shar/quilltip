@@ -1,6 +1,14 @@
+import type { Metadata } from 'next'
 import Link from 'next/link'
 import { FailurePageShell } from '@/components/error/FailurePageShell'
 import { NotFoundScreen } from '@/components/error/NotFoundScreen'
+import { PAGE_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
+
+// Its own title, not the site default (#731); never indexed.
+export const metadata: Metadata = {
+  title: PAGE_NOT_FOUND_TITLE,
+  robots: { index: false },
+}
 
 export default function NotFound() {
   return (
