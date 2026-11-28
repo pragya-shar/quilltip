@@ -1470,7 +1470,9 @@ test('icons draw from one sprite, and nothing moves while it arrives', async ({
   })
   await page.goto('/')
   await expect(page.locator('.qt-shell')).toBeVisible()
-  const icons = page.locator('svg:has(> use)')
+  // The icons on screen (a closed menu's, or the session switch's other
+  // link, are not drawn at all).
+  const icons = page.locator('svg:has(> use):visible')
   await expect(icons.first()).toBeVisible()
   const boxes = () =>
     icons.evaluateAll((svgs) =>
