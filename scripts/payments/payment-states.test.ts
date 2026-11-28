@@ -1177,13 +1177,18 @@ describe('copy', () => {
     add(tabCopyModule)
     expect(strings.length).toBeGreaterThan(100)
     const wait =
-      /\b(up to|within|in)\s+(about\s+)?\d+\s*(seconds?|minutes?|hours?)\b/i
+      /\b(up to|within|in)\s+(about\s+)?\d+\s*(seconds?|minutes?|hours?)\b|\bwithin\s+(about\s+)?an?\s+(second|minute|hour)\b/i
     const promises = strings
       .flatMap((text) => text.split(/(?<=\.)\s+/))
       .filter((sentence) => wait.test(sentence))
-    // The detector finds a stated wait. The tab tip copy no longer states
-    // one: it names the settlement rule instead (#547).
+    // The detector finds a stated wait: a number of units, or "within a
+    // minute". The tab tip copy states one, and says "usually" with it.
+    // "Try again in a minute" is advice, not a wait the copy promises.
     expect(wait.test('It usually settles within about 6 hours.')).toBe(true)
+    expect(wait.test('Settles on Stellar testnet, within a minute.')).toBe(true)
+    expect(
+      promises.some((sentence) => /usually within a minute/.test(sentence))
+    ).toBe(true)
     expect(
       promises.filter((sentence) => !/\busually\b/i.test(sentence))
     ).toEqual([])

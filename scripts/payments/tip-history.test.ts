@@ -208,7 +208,7 @@ describe('accepted tab tips on a short tab', () => {
     expect(note).toBe(
       'This tip is recorded, but the tab ran short. It settles after the next top-up.'
     )
-    expect(note).not.toMatch(/5 XLM|6 hours/)
+    expect(note).not.toMatch(/XLM|hours?|minutes?/)
   })
 
   it('keep the settling wording when the tab is not short', () => {
