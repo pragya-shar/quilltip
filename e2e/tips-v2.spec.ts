@@ -1994,6 +1994,47 @@ test.describe('the testnet label where a tip is offered (#691)', () => {
         expect(errors).toEqual([])
       })
 
+      test('the passage tip action has its label while eligibility loads', async ({
+        page,
+      }) => {
+        await page.addInitScript(watchTipButtons)
+        const errors = await open(page, 'hold=eligibility')
+        const passage = page.getByRole('button', { name: 'Tip passage' })
+        // Offered but not usable yet: the eligibility answer is held.
+        await expect(passage).toBeDisabled()
+        // One read of the DOM: the button and its label in the same moment.
+        const held = await passage.evaluate((node) => {
+          const id = node.getAttribute('aria-describedby')
+          const label = id ? document.getElementById(id) : null
+          return {
+            label: label?.classList.contains('pay-network') ?? false,
+            text: label?.textContent ?? null,
+            shown: label ? label.getClientRects().length > 0 : false,
+            sameGroup: label?.parentElement === node.parentElement,
+          }
+        })
+        expect(held).toEqual({
+          label: true,
+          text: 'Stellar testnet',
+          shown: true,
+          sameGroup: true,
+        })
+        await page.evaluate(() =>
+          (
+            window as unknown as { __releaseEligibility: () => void }
+          ).__releaseEligibility()
+        )
+        await expect(passage).toBeEnabled()
+        await expectLabelled(passage)
+        expect(
+          await page.evaluate(
+            () =>
+              (window as unknown as { __labelMisses: string[] }).__labelMisses
+          )
+        ).toEqual([])
+        expect(errors).toEqual([])
+      })
+
       test('the passage slip labels "Highlight & tip"', async ({ page }) => {
         await page.addInitScript(watchTipButtons)
         const errors = await open(page, 'popover=1')

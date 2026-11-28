@@ -108,7 +108,8 @@ export const SCENARIO = {
   /** a number of basket items, or full | transfers */
   basket: params.get('basket'),
   /** `tip`: the article's tip availability stays loading until a test calls
-      `window.__releaseTipArea()` (#691). */
+      `window.__releaseTipArea()`. `eligibility`: the tip eligibility stays
+      loading until `window.__releaseEligibility()` (#691). */
   hold: params.get('hold'),
 }
 
@@ -178,12 +179,14 @@ type Store = {
   link: string
   submissions: Record<string, Submission>
   tipAreaHeld: boolean
+  eligibilityHeld: boolean
 }
 
 let store: Store = {
   link: SCENARIO.link,
   submissions: {},
   tipAreaHeld: SCENARIO.hold === 'tip',
+  eligibilityHeld: SCENARIO.hold === 'eligibility',
 }
 const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => {
@@ -196,6 +199,9 @@ function update(next: Partial<Store>) {
 }
 ;(window as unknown as { __releaseTipArea: () => void }).__releaseTipArea =
   () => update({ tipAreaHeld: false })
+;(
+  window as unknown as { __releaseEligibility: () => void }
+).__releaseEligibility = () => update({ eligibilityHeld: false })
 function updateSubmission(id: string, patch: Partial<Submission>) {
   const current = store.submissions[id]
   if (!current) return
@@ -393,7 +399,7 @@ export function useQuery(ref: unknown, args?: unknown) {
       }
       return { status: 'registered' }
     case 'tipsV2.getTipEligibility':
-      void current
+      if (current.eligibilityHeld) return undefined
       return eligibility(a.articleId!)
     case 'tipsV2.getTipStatus':
       return tipStatus(a.submissionId!)
