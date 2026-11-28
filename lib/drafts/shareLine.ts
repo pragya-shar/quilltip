@@ -5,7 +5,7 @@
  * shared sentence rule the reading view uses.
  */
 import type { JSONContent } from '@tiptap/core'
-import { canonicalText, sentencesOf } from '@/hooks/read/sentenceRule'
+import { canonicalText, sentencesOf } from '@/lib/passages/sentences'
 
 const words = (text: string) => text.replace(/\s+/g, ' ').trim()
 
