@@ -90,6 +90,8 @@ export function useModal(
       openerRef.current = pressedControl ?? active
     }
     delete dialog.dataset.closing
+    // The page it opened on: a close after the path changed is on another.
+    const openedOn = window.location.pathname
     const wasOpen = dialog.open
     if (!wasOpen) dialog.showModal()
     // Its own clicks pass during a hold that began before it opened
@@ -149,6 +151,10 @@ export function useModal(
       if (openCount === 0) delete root.dataset.scrollLocked
       dialog.dataset.closing = ''
       modalStack.remove(dialog)
+      // The exit's end may come after the modal unmounted, and after a
+      // navigation (a link inside the sheet). It only closes the element and
+      // places focus; the press hold and the history entry were settled
+      // above, in the close itself.
       const finish = () => {
         // Opened again before the exit finished: keep it open.
         if (dialog.dataset.closing === undefined) return
@@ -166,7 +172,11 @@ export function useModal(
             active.focus({ preventScroll: true })
           return
         }
-        const opener = openerRef.current
+        // The page moved on while it closed: its opener belongs to the page
+        // before (a control the next screen kept, such as the rail's), so
+        // focus goes to the new page's content.
+        const opener =
+          window.location.pathname === openedOn ? openerRef.current : null
         // Back to the opener, or, if it is gone, to the page content: never
         // the page body.
         const target =
