@@ -137,7 +137,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
    * the same as before, whose session the account said had ended). */
   const signIn = useCallback(() => {
     const path = window.location.pathname
-    if (!openSignIn({ kind: 'draft', draft: session?.localId ?? null })) {
+    if (!openSignIn()) {
       window.location.assign(signInHref(path))
       return
     }
@@ -222,10 +222,12 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const openPublish = useCallback(async () => {
     if (!session) return
     if (!auth.userId) {
+      // Write keeps the Publish press itself (this tab, a few minutes) and
+      // hands the sign-in sheet no intent of its own making: the sheet
+      // takes only intents built by the sign-in package.
       rememberPublish(session.localId)
       const path = window.location.pathname
-      if (!openSignIn({ kind: 'publish', draft: session.localId }))
-        window.location.assign(signInHref(path))
+      if (!openSignIn()) window.location.assign(signInHref(path))
       return
     }
     if (session.record.ownerId === null) await session.addToAccount()
