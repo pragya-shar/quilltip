@@ -22,10 +22,17 @@ export const setTestAccount = internalMutation({
     let user = args.userId ? await ctx.db.get(args.userId) : null
     if (!user && args.email) {
       // A password account keeps its address as entered: find it as sign-in
-      // does (exact address, then lookup key). Otherwise the user's email as
-      // given, then in the lower case older accounts were stored in.
+      // does (exact address, then lookup key). When that names accounts but
+      // not one of them (addresses that differ only by case), or cannot
+      // tell, nothing is chosen: pass the userId. Only when no password
+      // account has the address: the user's email as given, then in the
+      // lower case older accounts were stored in.
       const account = await findPasswordAccount(ctx, args.email)
       if (account.account) user = await ctx.db.get(account.account.userId)
+      else if (account.exists || account.overCap)
+        throw new Error(
+          'This address names more than one account; pass the userId'
+        )
       for (const email of [
         deliveryEmail(args.email),
         normalizeEmail(args.email),

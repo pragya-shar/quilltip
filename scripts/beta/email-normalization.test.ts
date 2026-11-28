@@ -21,7 +21,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { deliveryEmail, emailKey } from '../../convex/lib/email'
-import { UNKEYED_SCAN_CAP } from '../../convex/auth'
+import { EMAIL_KEY_PLAN_PAGE, UNKEYED_SCAN_CAP } from '../../convex/auth'
 import { Scrypt } from 'lucia'
 
 // Each sign-up and sign-in hashes a password (scrypt): more than the
@@ -803,5 +803,87 @@ describe('finding a user by email for the test-account flag', () => {
       isTestAccount: true,
     })
     expect(flagged.userId).toBe(userOfAnswer(made))
+  })
+
+  test('a spelling that names two accounts chooses neither; each exact address finds its own', async () => {
+    const t = newTest()
+    const lower = await signUp(t, 'pair@example.test')
+    const upper = await storedBeforeKeys(t, 'other@example.test')
+    await t.run(async (ctx) => {
+      await ctx.db.patch(upper.accountId, {
+        providerAccountId: 'Pair@Example.test',
+      })
+      await ctx.db.patch(upper.userId as Id<'users'>, {
+        email: 'Pair@Example.test',
+      })
+    })
+    const flag = (email: string) =>
+      t.mutation(internal.testAccounts.setTestAccount, {
+        email,
+        isTestAccount: true,
+      })
+    await expect(flag('PAIR@EXAMPLE.TEST')).rejects.toThrow(
+      'more than one account'
+    )
+    const flagged = await t.run(async (ctx) =>
+      (await ctx.db.query('users').collect()).filter((u) => u.isTestAccount)
+    )
+    expect(flagged).toEqual([])
+    expect((await flag('pair@example.test')).userId).toBe(userOfAnswer(lower))
+    expect((await flag('Pair@Example.test')).userId).toBe(upper.userId)
+  })
+})
+
+describe('one key for every count', () => {
+  test('reset requests are counted under the lookup key: the Kelvin sign does not spend the count of "k"', async () => {
+    const t = newTest()
+    await signUp(t, 'kim@example.test')
+    for (let i = 0; i < 3; i++) await askReset(t, '\u212Aim@example.test')
+    expect(sent).toEqual([])
+    await askReset(t, 'kim@example.test')
+    expect(sent.map((m) => m.to)).toEqual([['kim@example.test']])
+    const counts = await t.run(async (ctx) =>
+      (await ctx.db.query('rateLimits').collect())
+        .filter(
+          (r) =>
+            r.key.startsWith('password-reset:') &&
+            r.key !== 'password-reset:global'
+        )
+        .map((r) => [r.key, r.count])
+        .sort()
+    )
+    expect(counts).toEqual([
+      ['password-reset:kim@example.test', 1],
+      ['password-reset:\u212Aim@example.test', 3],
+    ])
+  })
+})
+
+describe('the dry run pages', () => {
+  test(`a page holds at most ${EMAIL_KEY_PLAN_PAGE} rows, however many are asked for`, async () => {
+    const t = newTest()
+    await t.run(async (ctx) => {
+      for (let i = 0; i <= EMAIL_KEY_PLAN_PAGE; i++) {
+        const userId = await ctx.db.insert('users', {
+          email: `page${i}@example.test`,
+          username: `page_${i}`,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        await ctx.db.insert('authAccounts', {
+          userId,
+          provider: 'password',
+          providerAccountId: `page${i}@example.test`,
+        })
+      }
+    })
+    const first = await t.query(internal.auth.planEmailKeys, {
+      paginationOpts: { numItems: 10 * EMAIL_KEY_PLAN_PAGE, cursor: null },
+    })
+    expect(first.rows).toHaveLength(EMAIL_KEY_PLAN_PAGE)
+    expect(first.isDone).toBe(false)
+    expect(await planRows(t, 10 * EMAIL_KEY_PLAN_PAGE)).toHaveLength(
+      EMAIL_KEY_PLAN_PAGE + 1
+    )
   })
 })
