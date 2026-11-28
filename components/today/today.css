@@ -121,13 +121,13 @@
     unicode-bidi: plaintext;
   }
   /* WebKit lays a clamped box (display: -webkit-box) out left to right
-   * whatever its direction, so right-to-left text is a plain block cut at
-   * its last line instead (no ellipsis). */
-  .qt-today__item-title > .qt-today__clamp:dir(rtl) {
+   * whatever its direction, so right-to-left text (marked on the server)
+   * is a plain block cut at its last line instead (no ellipsis). */
+  .qt-today__item-title > .qt-today__clamp[dir='rtl'] {
     display: block;
     max-height: 3lh;
   }
-  .qt-today__item-first:dir(rtl) {
+  .qt-today__item-first[dir='rtl'] {
     display: block;
     max-height: 2lh;
   }
