@@ -47,8 +47,12 @@ export function TodayOpening({ article }: { article: TodayOpeningArticle }) {
         data-continues={article.continues ? '' : undefined}
       >
         <Prose className="qt-today__prose" leadIn>
+          {/* Each paragraph takes its direction from its text: the lead-in's
+              first line in WebKit follows dir, not unicode-bidi alone. */}
           {article.paragraphs.map((text, index) => (
-            <p key={index}>{text}</p>
+            <p key={index} dir="auto">
+              {text}
+            </p>
           ))}
         </Prose>
         {/* What comes next, faded: a sign the article goes on. Read more

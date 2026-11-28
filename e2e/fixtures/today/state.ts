@@ -113,9 +113,10 @@ function worstResult(base: TodayResult): TodayResult {
         name: 'Aleksandra Wiśniewska-Kowalczyk',
         username: 'aleksandra_wisniewska_kowalczyk',
       },
+      // An Arabic first paragraph: the lead-in's first line is the hard case.
       paragraphs: [
-        `The report is at ${WORST.address} and nowhere else.`,
         WORST.rtlParagraph,
+        `The report is at ${WORST.address} and nowhere else.`,
         ...opening.paragraphs.slice(1),
       ],
       peek: WORST.address,

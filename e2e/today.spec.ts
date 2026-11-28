@@ -257,6 +257,10 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
     })
   })
   expect(rightToLeft.length).toBeGreaterThanOrEqual(3)
+  // The first of them is the opening's first paragraph, with its lead-in.
+  await expect(page.locator('.qt-today__prose > p').first()).toHaveText(
+    /^[\u0600-\u06FF]/
+  )
   for (const block of rightToLeft) expect(block.gap).toBeLessThanOrEqual(1)
   // A 200-character title is read whole on the article; the list shows
   // three lines of it.
