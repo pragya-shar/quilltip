@@ -19,15 +19,16 @@ export const routes: PerfRoutes = {
   // whether the desk is empty: the server HTML holds the heading and the
   // skeleton that keeps the space, and the largest paint (the empty desk's
   // line, or the draft last edited) comes after the device read. Budgets:
-  // the measured run plus a margin (see the pull request).
+  // measured on a production build (server HTML 31 KB, CSS 16 KB, fonts
+  // 59 KB; CLS 0.000 on both profiles) plus 2 KB.
   pageLoad: [
     {
       name: 'write desk',
       path: '/write',
       budget: {
-        htmlKb: 60,
-        cssKb: 40,
-        fontKb: 101,
+        htmlKb: 33,
+        cssKb: 18,
+        fontKb: 61,
         cls: 0.05,
         lcpInServerHtml: false,
         deviceHeld: true,
