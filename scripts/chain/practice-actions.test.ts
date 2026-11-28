@@ -22,6 +22,8 @@ const node = vi.hoisted(() => ({
   rpcThrows: '',
   sent: [] as string[],
   simulated: [] as string[],
+  calls: [] as { name: string; args: unknown[] }[],
+  ledgerReads: 0,
   reset() {
     this.send = 'pending'
     this.get = 'success'
@@ -32,6 +34,8 @@ const node = vi.hoisted(() => ({
     this.rpcThrows = ''
     this.sent = []
     this.simulated = []
+    this.calls = []
+    this.ledgerReads = 0
   },
 }))
 
@@ -47,6 +51,7 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       return { balance: node.balance }
     }
     async getLatestLedger() {
+      node.ledgerReads += 1
       return { sequence: 1000 }
     }
     async simulateTransaction(tx: { operations: { func?: unknown }[] }) {
@@ -58,12 +63,16 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
             )
           : 'other'
       node.simulated.push(name)
+      if (func?.type === 'hostFunctionTypeInvokeContract') {
+        const args = (func.invokeContract as { args: unknown[] }).args
+        node.calls.push({ name, args })
+      }
       const retval =
         name === 'has_role'
           ? node.grantor
             ? m.nativeToScVal(0, { type: 'u32' })
             : m.xdr.ScVal.scvVoid()
-          : name === 'grant_session'
+          : name === 'grant_session' || name === 'grant_gift'
             ? m.nativeToScVal(0, { type: 'u32' })
             : m.xdr.ScVal.scvVoid()
       return {
@@ -103,10 +112,11 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
   return { ...m, rpc: { ...m.rpc, Server } }
 })
 
-import { Keypair, StrKey } from '@stellar/stellar-sdk'
+import { Keypair, StrKey, scValToNative, type xdr } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
+import { readChainEnv } from '../../convex/lib/chain/env'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -428,5 +438,101 @@ describe('"not found" proves nothing outside the node history window', () => {
     node.get = 'success'
     await s.t.action(internal.practice.reconcile, {})
     expect((await grants(s.t))[0]).toMatchObject({ status: 'sent', keyId: 0 })
+  })
+})
+
+describe('the switch and the limits come before the network', () => {
+  it('grants off: refused, with nothing read, simulated or sent', async () => {
+    const { t, as } = await setup({ PRACTICE_GRANTS_ENABLED: 'false' })
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_PAUSED')
+    expect(node.ledgerReads).toBe(0)
+    expect(node.simulated).toEqual([])
+    expect(node.sent).toEqual([])
+    expect(await grants(t)).toEqual([])
+  })
+
+  it('a refusal by the limits reads nothing from the network', async () => {
+    const { as } = await setup()
+    await first(as)
+    const reads = node.ledgerReads
+    const again = await outcome(
+      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(again.code).toBe('PRACTICE_TODAY_USED')
+    expect(node.ledgerReads).toBe(reads)
+  })
+})
+
+describe('a new granted key for the unspent gift', () => {
+  async function withGift(s: Awaited<ReturnType<typeof setup>>) {
+    const chain = readChainEnv()
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.insert('tabAccounts', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        userId: user._id,
+        readerAddress: READER,
+        tabContractId: TAB,
+        settledSinceBalance: [],
+        confirmedBalance: '50000000',
+        gift: '50000000',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: '2026-11-27',
+        status: 'OPEN',
+        pendingKeys: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    })
+  }
+
+  it('keys the signed-in reader\'s own account with the presented device key, moves no money, and answers again with the same grant', async () => {
+    const s = await setup()
+    await first(s.as)
+    await withGift(s)
+    const device = 'cd'.repeat(32)
+    const g = await outcome(
+      s.as.action(api.practice.grantKey, { devicePublicKey: device })
+    )
+    expect(g.code).toBe('ALLOWED')
+    const call = node.calls.find((c) => c.name === 'grant_gift')!
+    const [, reader, amount, key] = call.args.map((a) =>
+      scValToNative(a as xdr.ScVal)
+    )
+    expect(reader).toBe(READER)
+    expect(amount).toBe(BigInt(0))
+    expect(key[0]).toBe('New')
+    expect(Buffer.from(key[1]).toString('hex')).toBe(device)
+    expect(key[2]).toBe(1000 + 7 * 17_280)
+    const row = (await grants(s.t)).find((r) => r.kind === 'key')!
+    expect(row).toMatchObject({ status: 'sent', amount: '0', keyId: 0 })
+    // The same device key again: the same grant, nothing new sent.
+    const sent = node.sent.length
+    const again = await outcome(
+      s.as.action(api.practice.grantKey, { devicePublicKey: device })
+    )
+    expect(again.code).toBe('ALLOWED')
+    expect((again.value as { txHash: string }).txHash).toBe(
+      (g.value as { txHash: string }).txHash
+    )
+    expect(node.sent).toHaveLength(sent)
+  })
+
+  it('refuses a stranger and a malformed device key', async () => {
+    const { t, as } = await setup()
+    expect(
+      (
+        await outcome(
+          t.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+        )
+      ).code
+    ).toBe('NOT_SIGNED_IN')
+    expect(
+      (await outcome(as.action(api.practice.grantKey, { devicePublicKey: 'zz' })))
+        .code
+    ).toBe('PRACTICE_INVALID')
   })
 })

@@ -9,15 +9,22 @@
  *   `PRACTICE_KEY_DAYS` days. The first tip needs no signature of the
  *   reader's own. The contract lets that key spend gift only.
  * - `grantDaily` (signed in, once a day after the first): `grant_gift` adds
- *   the gift and raises the same key's cap by it while that key is live, so
- *   there is no new approval.
+ *   the gift and raises the newest live granted key's cap by it, so there is
+ *   no new approval; with no live granted key it registers the device key
+ *   the browser presents as a new granted key.
+ * - `grantKey` (signed in, after the first): `grant_gift` with no money
+ *   registers the device key the browser presents as a new granted key for
+ *   the unspent gift (a new phone, or a key that ended).
+ *   Every granted key spends the gift only.
  * - `reconcile` (internal, cron): closes open grants from the network's
  *   answer, from any day, while grants are off too.
  * - `checkReadiness` (internal, cron): the treasury's readiness check.
  *
  * Order: sign-in, the testnet guard, `PRACTICE_GRANTS_ENABLED`, the price,
- * the two limits (`practiceStore.reserve`: once a day per account, a daily
- * treasury budget), readiness, then the treasury key for signing.
+ * the limits (`practiceStore.reserve`: once a day per account, a daily
+ * treasury budget, a per-user window), and only then the network: the
+ * latest ledger (for a new key's life), readiness, the treasury key for
+ * signing.
  *
  * Readiness fails closed: the treasury secret parses and derives
  * `PRACTICE_TREASURY_PUBLIC_KEY`, the account holds the floor plus one gift,
@@ -73,12 +80,16 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NOT_PASSKEY',
   'PRACTICE_PRICE_UNAVAILABLE',
   'PRACTICE_PENDING',
+  'PRACTICE_KEY_NEEDED',
+  'PRACTICE_KEY_USED',
+  'PRACTICE_NO_GIFT',
+  'PRACTICE_RATE_LIMITED',
 ] as const
 
 /** Ledgers per day at about 5 s each. */
 export const DAY_LEDGERS = 17_280
-/** The Tab's `MAX_KEY_LIFETIME` is 30 days; a granted key stays inside it. */
-const MAX_KEY_DAYS = 29
+/** The Tab's `MAX_GRANT_KEY_LIFETIME`: a granted key lives at most 7 days. */
+const MAX_KEY_DAYS = 7
 /**
  * Resource fee cap per grant. Measured on a fresh testnet Tab: 1,870,270
  * stroops charged for the first `grant_session`, 1,337,066 after, 476,535 for
@@ -147,6 +158,10 @@ const CLIENT_CODES = new Set([
   'PRACTICE_PRICE_UNAVAILABLE',
   'PRACTICE_INVALID',
   'PRACTICE_PENDING',
+  'PRACTICE_KEY_NEEDED',
+  'PRACTICE_KEY_USED',
+  'PRACTICE_NO_GIFT',
+  'PRACTICE_RATE_LIMITED',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
 ])
@@ -435,7 +450,10 @@ export const checkReadiness = internalAction({
 
 // ----- Grants -----
 
-type GrantArgs = { kind: 'session'; devicePublicKey: string } | { kind: 'gift' }
+type GrantArgs =
+  | { kind: 'session'; devicePublicKey: string }
+  | { kind: 'gift'; devicePublicKey?: string }
+  | { kind: 'key'; devicePublicKey: string }
 
 export type GrantResult = {
   txHash: string
@@ -459,6 +477,29 @@ async function grant(
   }
 }
 
+function validDeviceKey(key: string): boolean {
+  return /^[0-9a-f]{64}$/.test(key) && !/^0+$/.test(key)
+}
+
+/** `GiftKey::Raise(id)` or `GiftKey::New(public_key, valid_until)`. */
+function giftKeyVal(
+  raiseKeyId: number | null,
+  devicePublicKey: string | undefined,
+  validUntil: number | undefined
+): xdr.ScVal {
+  if (raiseKeyId !== null) {
+    return xdr.ScVal.scvVec([
+      xdr.ScVal.scvSymbol('Raise'),
+      nativeToScVal(raiseKeyId, { type: 'u32' }),
+    ])
+  }
+  return xdr.ScVal.scvVec([
+    xdr.ScVal.scvSymbol('New'),
+    xdr.ScVal.scvBytes(Buffer.from(devicePublicKey ?? '', 'hex')),
+    nativeToScVal(validUntil, { type: 'u32' }),
+  ])
+}
+
 async function grantSteps(
   ctx: ActionCtx,
   userId: Id<'users'>,
@@ -466,30 +507,31 @@ async function grantSteps(
   state: { signed: boolean }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
+  const device = g.devicePublicKey
   if (
-    g.kind === 'session' &&
-    (!/^[0-9a-f]{64}$/.test(g.devicePublicKey) ||
-      /^0+$/.test(g.devicePublicKey))
+    (g.kind !== 'gift' || device !== undefined) &&
+    !validDeviceKey(device ?? '')
   ) {
     throw new ConvexError({
       code: 'PRACTICE_INVALID',
       message: 'Invalid device key.',
     })
   }
-  // The same browser asking again for its first grant gets that grant, or
-  // "still pending"; another device key is refused by `reserve`.
-  if (g.kind === 'session') {
-    const replay = await ctx.runQuery(internal.practiceStore.sessionReplay, {
+  // The same browser asking again gets that grant, or "still pending";
+  // another device key for the first grant is refused by `reserve`.
+  if (device) {
+    const replay = await ctx.runQuery(internal.practiceStore.deviceReplay, {
       userId,
-      devicePublicKey: g.devicePublicKey,
+      devicePublicKey: device,
+      sessionOnly: g.kind === 'session',
     })
     if (replay?.status === 'sent' && replay.txHash) {
       return {
         txHash: replay.txHash,
         ledger: replay.ledger ?? 0,
         amount: replay.amount,
-        keyId: replay.keyId ?? 0,
-        spendLimit: replay.amount,
+        keyId: replay.keyId ?? (replay.kind === 'session' ? 0 : null),
+        spendLimit: replay.kind === 'session' ? replay.amount : null,
         validUntil: replay.validUntil,
       }
     }
@@ -497,29 +539,27 @@ async function grantSteps(
       throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
     }
   }
-  const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
-  if (!price)
-    throw new ConvexError({
-      code: 'PRACTICE_PRICE_UNAVAILABLE',
-      message: 'No current XLM price.',
-    })
-  const amount = centsToStroops(cfg.giftCents, price.priceUsd)
+  let amount = BigInt(0)
+  if (g.kind !== 'key') {
+    const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
+    if (!price)
+      throw new ConvexError({
+        code: 'PRACTICE_PRICE_UNAVAILABLE',
+        message: 'No current XLM price.',
+      })
+    amount = centsToStroops(cfg.giftCents, price.priceUsd)
+  }
   const chain = readChainEnv()
-  const server = rpcServer(chain.rpcUrl)
-  const latestLedger = (await server.getLatestLedger()).sequence
-  const validUntil =
-    g.kind === 'session' ? latestLedger + cfg.keyDays * DAY_LEDGERS : undefined
-  const { grantId, reader, raiseKeyId } = await ctx.runMutation(
+  // Every limit before any network read.
+  const { grantId, reader, raiseKeyId, newKey } = await ctx.runMutation(
     internal.practiceStore.reserve,
     {
       userId,
       kind: g.kind,
       amount: amount.toString(),
-      ...(g.kind === 'session' ? { devicePublicKey: g.devicePublicKey } : {}),
-      ...(validUntil !== undefined ? { validUntil } : {}),
+      ...(device ? { devicePublicKey: device } : {}),
       passphrase: chain.passphrase,
       chainEpoch: chain.chainEpoch,
-      latestLedger,
       dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
       now: Date.now(),
     }
@@ -535,7 +575,18 @@ async function grantSteps(
       state.signed = true
     },
   }
+  let validUntil: number | undefined
   try {
+    const server = rpcServer(chain.rpcUrl)
+    if (newKey) {
+      const latestLedger = (await server.getLatestLedger()).sequence
+      validUntil = latestLedger + cfg.keyDays * DAY_LEDGERS
+      await ctx.runMutation(internal.practiceStore.setValidUntil, {
+        grantId,
+        validUntil,
+        now: Date.now(),
+      })
+    }
     await requireReady(ctx, cfg)
     const treasury = Keypair.fromSecret(
       process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
@@ -576,9 +627,7 @@ async function grantSteps(
               funder,
               readerVal,
               i128(amount),
-              raiseKeyId === null
-                ? xdr.ScVal.scvVoid()
-                : nativeToScVal(raiseKeyId, { type: 'u32' }),
+              giftKeyVal(raiseKeyId, device, validUntil),
             ],
           })
     const result = await sendAsSource(
@@ -589,17 +638,17 @@ async function grantSteps(
       GRANT_FEE_CAP,
       hooks
     )
-    // `grant_session` lands only on an unused account, so its key id is 0.
+    // Both calls return the granted key's id. `grant_session` lands only on
+    // an unused account, so its id is 0.
+    const returned = result.returnValue
+      ? Number(scValToNative(result.returnValue))
+      : null
     const keyId =
-      g.kind === 'session'
-        ? result.returnValue
-          ? Number(scValToNative(result.returnValue))
-          : 0
-        : (raiseKeyId ?? undefined)
+      g.kind === 'session' ? (returned ?? 0) : (returned ?? raiseKeyId)
     await ctx.runMutation(internal.practiceStore.finish, {
       grantId,
       txHash: result.hash,
-      ...(keyId !== undefined ? { keyId } : {}),
+      ...(keyId !== null ? { keyId } : {}),
       ledger: result.ledger,
       now: Date.now(),
     })
@@ -608,7 +657,7 @@ async function grantSteps(
       txHash: result.hash,
       ledger: result.ledger,
       amount: amount.toString(),
-      keyId: keyId ?? null,
+      keyId,
       spendLimit: g.kind === 'session' ? amount.toString() : null,
       validUntil: validUntil ?? null,
     }
@@ -645,12 +694,33 @@ export const grantFirst = action({
   },
 })
 
-/** Practice money again (once a day), raising the granted key when live. */
+/**
+ * Practice money again (once a day). It raises the newest live granted key;
+ * with none, the device key the browser presents becomes a new granted key.
+ */
 export const grantDaily = action({
-  args: {},
-  handler: async (ctx): Promise<GrantResult> => {
+  args: { devicePublicKey: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
-    return grant(ctx, userId, { kind: 'gift' })
+    return grant(ctx, userId, {
+      kind: 'gift',
+      ...(args.devicePublicKey ? { devicePublicKey: args.devicePublicKey } : {}),
+    })
+  },
+})
+
+/**
+ * A new granted key for the unspent gift, with no money: the device key the
+ * browser presents, for the signed-in reader's own passkey account.
+ */
+export const grantKey = action({
+  args: { devicePublicKey: v.string() },
+  handler: async (ctx, args): Promise<GrantResult> => {
+    const userId = await requireUser(ctx)
+    return grant(ctx, userId, {
+      kind: 'key',
+      devicePublicKey: args.devicePublicKey,
+    })
   },
 })
 
@@ -703,6 +773,7 @@ export const reconcile = internalAction({
           grantId: p.grantId,
           txHash: p.txHash,
           // `grant_session` lands only on an unused account: its key is 0.
+          // A new key's id is in the index (`SessionGranted`).
           ...(p.kind === 'session' ? { keyId: 0 } : {}),
           now: Date.now(),
         })

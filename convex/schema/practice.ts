@@ -13,16 +13,19 @@ export const practiceTables = {
     reader: v.string(),
     /**
      * `session`: the first gift with a device key capped at the gift;
-     * `gift`: practice money again (raising that key's cap when it is live).
+     * `gift`: practice money again, raising the live granted key's cap, or
+     * with a new granted key when none is live;
+     * `key`: a new granted key for the unspent gift, with no money (a new
+     * phone, or a key that ended).
      */
-    kind: v.union(v.literal('session'), v.literal('gift')),
+    kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     /** Base units of XLM. */
     amount: v.string(),
-    /** The device key the reader's browser made (session grants). */
+    /** The device key the reader's browser made, when the grant makes a key. */
     devicePublicKey: v.optional(v.string()),
-    /** The granted key: made by a session grant, raised by a gift. */
+    /** The granted key: made by the grant, or raised by a gift. */
     keyId: v.optional(v.number()),
-    /** The granted key's last ledger (session grants). */
+    /** A new granted key's last ledger, set after the reservation. */
     validUntil: v.optional(v.number()),
     /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
     day: v.string(),

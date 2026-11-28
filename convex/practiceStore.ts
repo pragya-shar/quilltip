@@ -2,24 +2,32 @@
  * Records and limits for testnet practice money (`convex/practice.ts`).
  * Internal only.
  *
- * Two limits, both checked before the treasury signs anything:
- * - one grant per account per UTC day;
+ * Limits, all checked before the treasury signs anything and before any
+ * network read:
+ * - one grant of money per account per UTC day, and at most `KEYS_PER_DAY`
+ *   new keys for an existing gift (`key`);
  * - a daily treasury budget: practice money committed today (pending and
- *   sent grants) plus this grant may not pass `dailyBudgetStroops`.
- * Two rules of order, not limits: the first grant (`session`) comes once per
- * account, and a gift comes only after it (the contract refuses a session
- * grant onto an account with a balance).
+ *   sent grants) plus this grant may not pass `dailyBudgetStroops`;
+ * - per user, `PER_USER_PER_HOUR` and `PER_USER_PER_DAY` calls that pass
+ *   the rules and so reach the network.
+ * Rules of order, not limits: the first grant (`session`) comes once per
+ * account; a gift or a new key only after it; a device key gets one granted
+ * key, ever.
  * The kill switch, the price and the treasury floor are checked by the action.
  */
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
-import type { Id } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
   internalQuery,
   type MutationCtx,
 } from './_generated/server'
-import { tabAccountForReader, tabKey } from './lib/chain/tabLedger'
+import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import {
+  currentLedgerEstimate,
+  tabAccountForReader,
+} from './lib/chain/tabLedger'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 /** A granted key is raised only with this many ledgers (about 5 minutes) left. */
@@ -48,16 +56,58 @@ async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
   else await ctx.db.insert('practiceDays', { day, givenStroops })
 }
 
+/** Practice calls per user that may reach the network, per hour and per day. */
+export const PER_USER_PER_HOUR = 6
+export const PER_USER_PER_DAY = 12
+/** New granted keys for an existing gift (`key` grants) per user per UTC day. */
+export const KEYS_PER_DAY = 2
+const HOUR_MS = 60 * 60_000
+const DAY_MS = 24 * HOUR_MS
+
+/**
+ * The newest live granted key of the reader's account, by the index: a gift
+ * raises it, so the reader keeps tipping with no new key. Null when none has
+ * `RAISE_MARGIN_LEDGERS` left, or the indexer's clock is unknown.
+ */
+async function liveGrantedKey(
+  ctx: MutationCtx,
+  reader: string,
+  chainEpoch: string,
+  now: number
+): Promise<{ keyId: number } | null> {
+  const account = await tabAccountForReader(ctx, reader, chainEpoch)
+  if (!account) return null
+  let ledger: number
+  try {
+    // Practice money is testnet only (`practiceConfig`).
+    ledger = await currentLedgerEstimate(
+      ctx,
+      { network: 'TESTNET', chainEpoch },
+      now
+    )
+  } catch {
+    return null
+  }
+  let best: Doc<'tabSessionKeys'> | null = null
+  const keys = ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
+  for await (const key of keys) {
+    if (!key.granted || key.revoked) continue
+    if (key.validUntilLedger <= ledger + RAISE_MARGIN_LEDGERS) continue
+    if (!best || key.keyId > best.keyId) best = key
+  }
+  return best ? { keyId: best.keyId } : null
+}
+
 export const reserve = internalMutation({
   args: {
     userId: v.id('users'),
-    kind: v.union(v.literal('session'), v.literal('gift')),
+    kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     amount: v.string(),
     devicePublicKey: v.optional(v.string()),
-    validUntil: v.optional(v.number()),
     passphrase: v.string(),
     chainEpoch: v.string(),
-    latestLedger: v.number(),
     dailyBudgetStroops: v.string(),
     now: v.number(),
   },
@@ -68,6 +118,8 @@ export const reserve = internalMutation({
     grantId: Id<'practiceGrants'>
     reader: string
     raiseKeyId: number | null
+    /** True when the call registers a new granted key for `devicePublicKey`. */
+    newKey: boolean
   }> => {
     const user = await ctx.db.get(args.userId)
     const reader = verifiedStellarAddress(user, args.passphrase)
@@ -91,60 +143,125 @@ export const reserve = internalMutation({
         'Your practice money was already given.'
       )
     }
-    if (args.kind === 'gift' && first?.status !== 'sent') {
+    if (args.kind !== 'session' && first?.status !== 'sent') {
       practiceError(
         'PRACTICE_NOT_STARTED',
         'Your first practice money comes with your first tip.'
       )
     }
-    if (mine.some((g) => g.day === day)) {
-      practiceError(
-        'PRACTICE_TODAY_USED',
-        'Practice money comes once a day. Come back tomorrow.'
-      )
-    }
-    const amount = BigInt(args.amount)
-    const given = await dayRow(ctx, day)
+    // A device key gets one granted key, ever.
     if (
-      (given ? BigInt(given.givenStroops) : BigInt(0)) + amount >
-      BigInt(args.dailyBudgetStroops)
+      args.kind !== 'session' &&
+      args.devicePublicKey &&
+      mine.some((g) => g.devicePublicKey === args.devicePublicKey)
     ) {
       practiceError(
-        'PRACTICE_BUSY',
-        "Today's practice money is given out. Come back tomorrow."
+        'PRACTICE_KEY_USED',
+        'This device key already has practice money. Make a new one.'
       )
     }
-    // A gift raises the first grant's key when the index shows it live, so
-    // the reader keeps tipping with no new approval.
     let raiseKeyId: number | null = null
-    if (args.kind === 'gift' && first?.keyId !== undefined) {
-      const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
-      const key = account ? await tabKey(ctx, account._id, first.keyId) : null
+    let newKey = args.kind !== 'gift'
+    if (args.kind === 'key') {
       if (
-        key?.granted &&
-        !key.revoked &&
-        key.validUntilLedger > args.latestLedger + RAISE_MARGIN_LEDGERS
+        mine.filter((g) => g.kind === 'key' && g.day === day).length >=
+        KEYS_PER_DAY
       ) {
-        raiseKeyId = first.keyId
+        practiceError(
+          'PRACTICE_TODAY_USED',
+          'Practice money comes once a day. Come back tomorrow.'
+        )
+      }
+      const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
+      if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
+        practiceError('PRACTICE_NO_GIFT', 'Your practice money is spent.')
+      }
+    } else {
+      if (mine.some((g) => g.kind !== 'key' && g.day === day)) {
+        practiceError(
+          'PRACTICE_TODAY_USED',
+          'Practice money comes once a day. Come back tomorrow.'
+        )
+      }
+      const amount = BigInt(args.amount)
+      const given = await dayRow(ctx, day)
+      if (
+        (given ? BigInt(given.givenStroops) : BigInt(0)) + amount >
+        BigInt(args.dailyBudgetStroops)
+      ) {
+        practiceError(
+          'PRACTICE_BUSY',
+          "Today's practice money is given out. Come back tomorrow."
+        )
+      }
+      // A gift raises the newest live granted key, so the reader keeps
+      // tipping with no new key; with none, it comes with a new key.
+      if (args.kind === 'gift') {
+        const live = await liveGrantedKey(
+          ctx,
+          reader,
+          args.chainEpoch,
+          args.now
+        )
+        if (live) {
+          raiseKeyId = live.keyId
+        } else if (args.devicePublicKey) {
+          newKey = true
+        } else {
+          practiceError(
+            'PRACTICE_KEY_NEEDED',
+            'Practice money needs a new device key on this phone.'
+          )
+        }
       }
     }
-    await addGiven(ctx, day, amount)
+    // Only calls that passed every rule above reach the network.
+    for (const [key, limit, windowMs] of [
+      [`practice:hour:${args.userId}`, PER_USER_PER_HOUR, HOUR_MS],
+      [`practice:day:${args.userId}`, PER_USER_PER_DAY, DAY_MS],
+    ] as const) {
+      const r = await consumeFixedWindow(ctx, key, limit, windowMs, args.now)
+      if (!r.ok) {
+        practiceError(
+          'PRACTICE_RATE_LIMITED',
+          `Too many requests. Try again in ${Math.ceil(r.retryAfterMs / 60_000)} min.`
+        )
+      }
+    }
+    if (args.kind !== 'key') await addGiven(ctx, day, BigInt(args.amount))
     const grantId = await ctx.db.insert('practiceGrants', {
       userId: args.userId,
       reader,
       kind: args.kind,
-      amount: args.amount,
-      ...(args.devicePublicKey
+      amount: args.kind === 'key' ? '0' : args.amount,
+      ...(newKey && args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
-      ...(args.validUntil !== undefined ? { validUntil: args.validUntil } : {}),
       day,
       status: 'pending',
       createdAt: args.now,
       updatedAt: args.now,
     })
-    return { grantId, reader, raiseKeyId }
+    return { grantId, reader, raiseKeyId, newKey }
+  },
+})
+
+/**
+ * The new key's last ledger, from the node's latest ledger read after the
+ * reservation. Only while the grant is pending and unsigned.
+ */
+export const setValidUntil = internalMutation({
+  args: { grantId: v.id('practiceGrants'), validUntil: v.number(), now: v.number() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row || row.status !== 'pending' || row.txHash) {
+      practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
+    }
+    await ctx.db.patch(args.grantId, {
+      validUntil: args.validUntil,
+      updatedAt: args.now,
+    })
   },
 })
 
@@ -255,28 +372,36 @@ export const lastGoodGrant = internalQuery({
 })
 
 /**
- * The user's first grant when it was made for this same device key, so a
- * repeated `grantFirst` from the same browser answers with that grant (or
- * "still pending") instead of a refusal. Null otherwise.
+ * The user's grant made for this same device key, so asking again from the
+ * same browser answers with that grant (or "still pending") instead of
+ * making another. `session` looks only at the first grant. Null otherwise.
  */
-export const sessionReplay = internalQuery({
-  args: { userId: v.id('users'), devicePublicKey: v.string() },
+export const deviceReplay = internalQuery({
+  args: {
+    userId: v.id('users'),
+    devicePublicKey: v.string(),
+    sessionOnly: v.boolean(),
+  },
   handler: async (ctx, args) => {
     const rows = await ctx.db
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
       .collect()
-    const first = rows.find(
-      (g) => g.kind === 'session' && g.status !== 'failed'
+    const row = rows.find(
+      (g) =>
+        g.status !== 'failed' &&
+        (args.sessionOnly ? g.kind === 'session' : true) &&
+        g.devicePublicKey === args.devicePublicKey
     )
-    if (!first || first.devicePublicKey !== args.devicePublicKey) return null
+    if (!row) return null
     return {
-      status: first.status,
-      txHash: first.txHash ?? null,
-      ledger: first.ledger ?? null,
-      amount: first.amount,
-      keyId: first.keyId ?? null,
-      validUntil: first.validUntil ?? null,
+      kind: row.kind,
+      status: row.status,
+      txHash: row.txHash ?? null,
+      ledger: row.ledger ?? null,
+      amount: row.amount,
+      keyId: row.keyId ?? null,
+      validUntil: row.validUntil ?? null,
     }
   },
 })

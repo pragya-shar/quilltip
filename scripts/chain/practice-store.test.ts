@@ -49,21 +49,42 @@ const EPOCH = 'testnet-epoch'
 const args = (
   userId: Id<'users'>,
   o: {
-    kind?: 'session' | 'gift'
+    kind?: 'session' | 'gift' | 'key'
     now?: number
     budget?: bigint
-    latestLedger?: number
+    devicePublicKey?: string
   } = {}
 ) => ({
   userId,
   kind: o.kind ?? ('gift' as const),
   amount: AMOUNT.toString(),
+  ...(o.devicePublicKey ? { devicePublicKey: o.devicePublicKey } : {}),
   passphrase: PASSPHRASE,
   chainEpoch: EPOCH,
-  latestLedger: o.latestLedger ?? LEDGER,
   dailyBudgetStroops: (o.budget ?? AMOUNT * BigInt(100)).toString(),
   now: o.now ?? NOW,
 })
+
+/** The indexer's clock at `LEDGER`, as of `NOW`. */
+async function cursor(t: T) {
+  await t.run(async (ctx) => {
+    if (await ctx.db.query('chainCursor').first()) return
+    await ctx.db.insert('chainCursor', {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      lastLedger: LEDGER,
+      lastLedgerCloseTime: Math.floor(NOW / 1000),
+      latestLedger: LEDGER,
+      oldestLedger: LEDGER - 100_000,
+      lagLedgers: 0,
+      status: 'OK',
+      updatedAt: NOW,
+    })
+  })
+}
+
+let deviceSeq = 0
+const device = () => (++deviceSeq).toString(16).padStart(64, 'a')
 
 async function code(p: Promise<unknown>): Promise<string> {
   try {
@@ -80,10 +101,19 @@ const reserve = (t: T, a: ReturnType<typeof args>) =>
 /** A reader whose first grant was sent, with key 0 indexed as granted. */
 async function started(
   t: T,
-  key: { revoked?: boolean; validUntilLedger?: number; granted?: boolean } = {}
+  key: {
+    revoked?: boolean
+    validUntilLedger?: number
+    granted?: boolean
+    gift?: bigint
+  } = {}
 ) {
+  await cursor(t)
   const id = await user(t)
-  const r = await reserve(t, args(id, { kind: 'session', now: NOW - DAY }))
+  const r = await reserve(
+    t,
+    args(id, { kind: 'session', now: NOW - DAY, devicePublicKey: device() })
+  )
   await t.mutation(internal.practiceStore.finish, {
     grantId: r.grantId,
     txHash: 'first',
@@ -99,6 +129,7 @@ async function started(
       tabContractId: StrKey.encodeContract(Buffer.alloc(32, 7)),
       settledSinceBalance: [],
       confirmedBalance: AMOUNT.toString(),
+      gift: (key.gift ?? AMOUNT).toString(),
       outstanding: '0',
       acceptedToday: '0',
       acceptedDay: '2026-11-27',
@@ -173,7 +204,11 @@ describe('practice money limits', () => {
       keyId: 0,
       now: NOW,
     })
-    expect(await code(reserve(t, args(id, { now: NOW + DAY })))).toBe('ALLOWED')
+    expect(
+      await code(
+        reserve(t, args(id, { now: NOW + DAY, devicePublicKey: device() }))
+      )
+    ).toBe('ALLOWED')
   })
 
   it('once a day per account, again the next day', async () => {
@@ -188,9 +223,16 @@ describe('practice money limits', () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
     for (let d = 0; d < 40; d++) {
-      expect(await code(reserve(t, args(id, { now: NOW + d * DAY })))).toBe(
-        'ALLOWED'
-      )
+      // A device key each day: after the granted key ends, the gift comes
+      // with a new one.
+      expect(
+        await code(
+          reserve(
+            t,
+            args(id, { now: NOW + d * DAY, devicePublicKey: device() })
+          )
+        )
+      ).toBe('ALLOWED')
     }
     for (let i = 0; i < 5; i++) {
       expect(
@@ -321,10 +363,12 @@ describe('a gift raises the granted key', () => {
   it('raises a live granted key', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
-    expect((await reserve(t, args(id))).raiseKeyId).toBe(0)
+    const r = await reserve(t, args(id))
+    expect(r.raiseKeyId).toBe(0)
+    expect(r.newKey).toBe(false)
   })
 
-  it('does not raise a revoked, ending or own key: the gift comes with no key', async () => {
+  it('with no live granted key (revoked, ending, or the reader\'s own), it needs a device key and makes a new granted key', async () => {
     const t = convexTest(schema, modules)
     for (const key of [
       { revoked: true },
@@ -332,7 +376,87 @@ describe('a gift raises the granted key', () => {
       { granted: false },
     ]) {
       const id = await started(t, key)
-      expect((await reserve(t, args(id))).raiseKeyId).toBeNull()
+      expect(await code(reserve(t, args(id)))).toBe('PRACTICE_KEY_NEEDED')
+      const r = await reserve(t, args(id, { devicePublicKey: device() }))
+      expect(r.raiseKeyId).toBeNull()
+      expect(r.newKey).toBe(true)
     }
+  })
+})
+
+describe('a new granted key for an unspent gift', () => {
+  it('only after the first grant, only with an unspent gift, and moves no money', async () => {
+    const t = convexTest(schema, modules)
+    const fresh = await user(t)
+    expect(
+      await code(
+        reserve(t, args(fresh, { kind: 'key', devicePublicKey: device() }))
+      )
+    ).toBe('PRACTICE_NOT_STARTED')
+    const spent = await started(t, { gift: BigInt(0) })
+    expect(
+      await code(
+        reserve(t, args(spent, { kind: 'key', devicePublicKey: device() }))
+      )
+    ).toBe('PRACTICE_NO_GIFT')
+    const id = await started(t)
+    const before = (await given(t))?.givenStroops
+    const r = await reserve(
+      t,
+      args(id, { kind: 'key', devicePublicKey: device() })
+    )
+    expect(r.newKey).toBe(true)
+    expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.amount).toBe('0')
+    expect((await given(t))?.givenStroops).toBe(before)
+    // A key grant does not use the day's money grant.
+    expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
+  })
+
+  it('one granted key per device key, ever, and at most two new keys a day', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const d = device()
+    await reserve(t, args(id, { kind: 'key', devicePublicKey: d }))
+    expect(
+      await code(reserve(t, args(id, { kind: 'key', devicePublicKey: d })))
+    ).toBe('PRACTICE_KEY_USED')
+    await reserve(t, args(id, { kind: 'key', devicePublicKey: device() }))
+    expect(
+      await code(
+        reserve(t, args(id, { kind: 'key', devicePublicKey: device() }))
+      )
+    ).toBe('PRACTICE_TODAY_USED')
+    expect(
+      await code(
+        reserve(
+          t,
+          args(id, { kind: 'key', devicePublicKey: device(), now: NOW + DAY })
+        )
+      )
+    ).toBe('ALLOWED')
+  })
+})
+
+describe('a per-user window before any network read', () => {
+  it('six calls an hour pass the rules and reach the network; the seventh is refused with no row written', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    // Failed grants do not block the next one; the window does.
+    for (let i = 0; i < 6; i++) {
+      const r = await reserve(t, args(id, { now: NOW + i }))
+      await t.mutation(internal.practiceStore.fail, {
+        grantId: r.grantId,
+        error: 'SPONSOR_SIMULATION_FAILED',
+        force: true,
+        now: NOW + i,
+      })
+    }
+    const rows = async () =>
+      (await t.run((ctx) => ctx.db.query('practiceGrants').collect())).length
+    const n = await rows()
+    expect(await code(reserve(t, args(id, { now: NOW + 10 })))).toBe(
+      'PRACTICE_RATE_LIMITED'
+    )
+    expect(await rows()).toBe(n)
   })
 })
