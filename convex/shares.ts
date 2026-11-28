@@ -511,8 +511,9 @@ export const create = mutation({
  * - `changed`: the article's address and no line, when the line occurs more
  *   than once or is gone, including a cleared row inside its retention (no
  *   text is searched for a cleared row);
- * - the same `null`, at the same reads, for an unknown or malformed code, a
- *   row the sweep deleted, and an unpublished or deleted article.
+ * - `null` with no read for a malformed code (`shareCodeOf`);
+ * - the same `null`, at the same reads, for an unknown code, a row the sweep
+ *   deleted, and an unpublished or deleted article.
  * The text it returns is always the current article's, never the stored
  * quote, also before the article's clean-up has run. A live row whose
  * article is past the size limits answers null.
