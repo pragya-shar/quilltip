@@ -1,0 +1,145 @@
+/**
+ * The browser side of a passkey ceremony (lib/passkey/ceremony.ts): WebAuthn
+ * starts inside the tap when a fresh challenge is held, a challenge is used
+ * once, and failures are named.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const startRegistration = vi.fn()
+const startAuthentication = vi.fn()
+vi.mock('@simplewebauthn/browser', () => ({
+  startRegistration: (o: unknown) => startRegistration(o),
+  startAuthentication: (o: unknown) => startAuthentication(o),
+  WebAuthnError: class WebAuthnError extends Error {},
+}))
+
+const { createCeremony, failureOf, RENEW_BEFORE_MS } =
+  await import('../../lib/passkey/ceremony')
+
+let now = 1_000_000
+let issued = 0
+const begin = vi.fn(async () => ({
+  challengeId: `c${++issued}`,
+  expiresAt: now + 5 * 60_000,
+  options: { challenge: `ch${issued}` } as never,
+}))
+const signIn = vi.fn(async () => ({}))
+
+beforeEach(() => {
+  issued = 0
+  begin.mockClear()
+  signIn.mockClear()
+  startRegistration.mockReset()
+  startAuthentication.mockReset()
+  startRegistration.mockResolvedValue({ id: 'x', rawId: 'x' })
+  startAuthentication.mockResolvedValue({ id: 'x', rawId: 'x' })
+  vi.stubGlobal('window', {
+    location: { origin: 'http://localhost:4505' },
+    PublicKeyCredential: function PublicKeyCredential() {},
+  })
+  vi.stubGlobal('navigator', {
+    onLine: true,
+    credentials: { create: () => {}, get: () => {} },
+  })
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+const ceremony = (kind: 'register' | 'signIn' = 'register') =>
+  createCeremony(kind, { begin, signIn, now: () => now })
+
+describe('passkey ceremony', () => {
+  it('opens the system sheet inside the tap when a challenge is held', async () => {
+    const c = ceremony()
+    await c.prepare()
+    const run = c.run()
+    // Synchronously, before any await of ours.
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(startRegistration.mock.calls[0]![0]).toEqual({
+      optionsJSON: { challenge: 'ch1' },
+    })
+    expect(await run).toEqual({ ok: true })
+    expect(signIn).toHaveBeenCalledWith('passkey', {
+      flow: 'register',
+      challengeId: 'c1',
+      response: JSON.stringify({ id: 'x', rawId: 'x' }),
+    })
+    c.dispose()
+  })
+
+  it('signs in with a get() over the held challenge', async () => {
+    const c = ceremony('signIn')
+    await c.prepare()
+    void c.run()
+    expect(startAuthentication).toHaveBeenCalledTimes(1)
+    expect(startRegistration).not.toHaveBeenCalled()
+    c.dispose()
+  })
+
+  it('uses each challenge once and fetches the next one after a run', async () => {
+    const c = ceremony()
+    await c.prepare()
+    await c.run()
+    await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+    await c.run()
+    expect(
+      signIn.mock.calls.map(
+        (call) => (call[1] as { challengeId: string }).challengeId
+      )
+    ).toEqual(['c1', 'c2'])
+    c.dispose()
+  })
+
+  it('ignores a second tap while a run is going', async () => {
+    const c = ceremony()
+    await c.prepare()
+    let release!: (v: unknown) => void
+    startRegistration.mockReturnValueOnce(new Promise((r) => (release = r)))
+    const first = c.run()
+    expect(c.run()).toBeNull()
+    release({ id: 'x', rawId: 'x' })
+    await first
+    c.dispose()
+  })
+
+  it('fetches first when the held challenge is about to end', async () => {
+    const c = ceremony()
+    await c.prepare()
+    now += 5 * 60_000 - RENEW_BEFORE_MS + 1
+    const run = c.run()
+    expect(startRegistration).not.toHaveBeenCalled()
+    await run
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(signIn.mock.calls[0]![1]).toMatchObject({ challengeId: 'c2' })
+    c.dispose()
+  })
+
+  it('names a cancel, a refusal and a missing WebAuthn', async () => {
+    expect(
+      failureOf(Object.assign(new Error('x'), { name: 'NotAllowedError' }))
+    ).toEqual({ kind: 'cancelled' })
+    expect(failureOf({ data: { code: 'PASSKEY_NOT_RECOGNIZED' } })).toEqual({
+      kind: 'refused',
+      code: 'PASSKEY_NOT_RECOGNIZED',
+    })
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:4505' } })
+    const c = ceremony()
+    expect(await c.run()).toEqual({
+      ok: false,
+      failure: { kind: 'unsupported' },
+    })
+    expect(begin).not.toHaveBeenCalled()
+  })
+
+  it('reports a cancelled system sheet and sends nothing', async () => {
+    const c = ceremony()
+    await c.prepare()
+    startRegistration.mockRejectedValueOnce(
+      Object.assign(new Error('x'), { name: 'NotAllowedError' })
+    )
+    expect(await c.run()).toEqual({ ok: false, failure: { kind: 'cancelled' } })
+    expect(signIn).not.toHaveBeenCalled()
+    c.dispose()
+  })
+})

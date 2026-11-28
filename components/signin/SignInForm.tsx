@@ -13,6 +13,7 @@ import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
 import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from './afterSignInSheet'
+import { PasskeyChoice } from './PasskeyChoice'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
@@ -213,6 +214,16 @@ export function SignInForm({
             : 'Signing you in…'}
         </p>
       ) : null}
+      {/* A passkey first: one system prompt makes the account or signs in.
+          Its success joins the same wait as a password's. */}
+      <PasskeyChoice
+        mode={mode}
+        hidden={waiting}
+        onSignedIn={() => {
+          setFormError(null)
+          setWaiting(true)
+        }}
+      />
       {/* method="post" keeps an email and password out of the address if
           the form is sent before the page's script has loaded; on /signin
           the early-submit script holds that press until the script runs. */}

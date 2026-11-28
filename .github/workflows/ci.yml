@@ -128,6 +128,9 @@ jobs:
       - name: Payments v2 chain layer regressions
         run: bun run test:chain
 
+      - name: Passkey accounts and sign-in regressions
+        run: bun run test:passkey
+
       - name: Tip read queries and earnings regressions
         run: bun run test:tips
 

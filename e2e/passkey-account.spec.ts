@@ -1,0 +1,228 @@
+/**
+ * A passkey account, end to end, against a local Convex backend with real
+ * Convex Auth (`bun run test:e2e:auth`, scripts/auth-e2e/run.ts). The
+ * authenticator is virtual: Chrome DevTools' in Chromium, Playwright's
+ * `credentials` in WebKit. Neither shows the platform's own sheet, so the
+ * system prompts themselves are checked on a phone, not here.
+ *
+ * WebAuthn needs a relying party name, so the pages are opened on
+ * `localhost` (an IP address cannot be one).
+ */
+import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import { ConvexHttpClient } from 'convex/browser'
+import { api } from '../convex/_generated/api'
+import { accountAddress } from '../convex/lib/passkey/account'
+
+const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
+const PASSPHRASE = 'Test SDF Network ; September 2015'
+
+test.skip(!CONVEX_URL, 'Needs the local backend: bun run test:e2e:auth')
+
+/** The suite's base URL with `localhost` for its host. */
+function onLocalhost(path: string): string {
+  const base = new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1')
+  base.hostname = 'localhost'
+  return new URL(path, base).toString()
+}
+
+type Authenticator = {
+  credentialIds(): Promise<string[]>
+  /** Every credential with its private key (a synced passkey). */
+  exportAll(): Promise<unknown[]>
+  importAll(credentials: unknown[]): Promise<void>
+  /** The next ceremony fails (the person cancels the system sheet). */
+  refuseNext(): Promise<void>
+}
+
+async function cdpAuthenticator(
+  context: BrowserContext,
+  page: Page
+): Promise<Authenticator> {
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('WebAuthn.enable')
+  const { authenticatorId } = await cdp.send(
+    'WebAuthn.addVirtualAuthenticator',
+    {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    }
+  )
+  const list = async () =>
+    (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials
+  return {
+    async credentialIds() {
+      return (await list()).map((c) =>
+        Buffer.from(c.credentialId, 'base64').toString('base64url')
+      )
+    },
+    exportAll: list,
+    async importAll(credentials) {
+      for (const credential of credentials) {
+        await cdp.send('WebAuthn.addCredential', {
+          authenticatorId,
+          credential: credential as never,
+        })
+      }
+    },
+    async refuseNext() {
+      await cdp.send('WebAuthn.setUserVerified', {
+        authenticatorId,
+        isUserVerified: false,
+      })
+    },
+  }
+}
+
+async function playwrightAuthenticator(
+  context: BrowserContext
+): Promise<Authenticator> {
+  await context.credentials.install()
+  return {
+    async credentialIds() {
+      return (await context.credentials.get()).map((c) => c.id)
+    },
+    exportAll: () => context.credentials.get(),
+    async importAll(credentials) {
+      for (const c of credentials as Awaited<
+        ReturnType<BrowserContext['credentials']['get']>
+      >) {
+        await context.credentials.create(c.rpId, {
+          id: c.id,
+          userHandle: c.userHandle,
+          privateKey: c.privateKey,
+          publicKey: c.publicKey,
+          signCount: c.signCount,
+        })
+      }
+    },
+    async refuseNext() {
+      // No verification switch here: with no credential to use, the page
+      // meets the same NotAllowedError as a dismissed sheet.
+      for (const c of await context.credentials.get()) {
+        await context.credentials.delete(c.id)
+      }
+    },
+  }
+}
+
+function authenticatorFor(
+  browserName: string,
+  context: BrowserContext,
+  page: Page
+) {
+  return browserName === 'chromium'
+    ? cdpAuthenticator(context, page)
+    : playwrightAuthenticator(context)
+}
+
+/** The session token Convex Auth keeps for this page. */
+async function tokenOf(page: Page): Promise<string> {
+  const token = await page.evaluate(() => {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)!
+      if (key.startsWith('__convexAuthJWT')) return localStorage.getItem(key)
+    }
+    return null
+  })
+  expect(token, 'a session token after sign-in').toBeTruthy()
+  return token!
+}
+
+async function myPasskey(page: Page) {
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth(await tokenOf(page))
+  return client.query(api.passkeys.myPasskey, {})
+}
+
+async function openSignIn(page: Page, mode: 'create' | 'sign-in') {
+  await page.goto(
+    onLocalhost(
+      `/signin?returnTo=${encodeURIComponent('/terms')}${mode === 'create' ? '&mode=create' : ''}`
+    )
+  )
+  const name =
+    mode === 'create' ? 'Continue with a passkey' : 'Sign in with a passkey'
+  const button = page.getByRole('button', { name })
+  await expect(button).toBeVisible()
+  // The challenge is fetched as the form mounts; the press must not wait.
+  await page.waitForLoadState('networkidle')
+  return button
+}
+
+test.describe('passkey account', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('creates an account with one passkey and signs in on another device', async ({
+    browser,
+    browserName,
+    context,
+    page,
+  }) => {
+    const auth = await authenticatorFor(browserName, context, page)
+    const create = await openSignIn(page, 'create')
+    await create.click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+
+    const ids = await auth.credentialIds()
+    expect(ids, 'exactly one passkey made').toHaveLength(1)
+    const mine = await myPasskey(page)
+    expect(mine?.account?.contractId).toBe(accountAddress(ids[0]!, PASSPHRASE))
+
+    // Another device with the same (synced) passkey.
+    const other = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    })
+    try {
+      const page2 = await other.newPage()
+      const auth2 = await authenticatorFor(browserName, other, page2)
+      await auth2.importAll(await auth.exportAll())
+      const signIn = await openSignIn(page2, 'sign-in')
+      await signIn.click()
+      await page2.waitForURL(/\/terms$/, { timeout: 20_000 })
+      const theirs = await myPasskey(page2)
+      expect(theirs?.account?.contractId).toBe(mine?.account?.contractId)
+    } finally {
+      await other.close()
+    }
+  })
+
+  test('a cancelled sign-in says nothing and leaves the email form', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    const auth = await authenticatorFor(browserName, context, page)
+    const signIn = await openSignIn(page, 'sign-in')
+    await auth.refuseNext()
+    await signIn.click()
+    await expect(signIn).toBeEnabled()
+    await expect(page).toHaveURL(/\/signin/)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    // The email form is still there, untouched.
+    await expect(page.getByLabel('Email')).toBeVisible()
+  })
+
+  test('the passkey button and the email fields fit a phone', async ({
+    page,
+  }) => {
+    const create = await openSignIn(page, 'create')
+    const box = await create.boundingBox()
+    expect(box!.height).toBeGreaterThanOrEqual(44)
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390)
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    )
+    expect(overflow).toBeLessThanOrEqual(0)
+    const inputSize = await page
+      .getByLabel('Email')
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+    expect(inputSize).toBeGreaterThanOrEqual(16)
+  })
+})
