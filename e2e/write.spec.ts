@@ -678,6 +678,13 @@ test.describe('the editor', () => {
     await expect(body(page).locator('h2')).toHaveText('One two three.')
     // Choosing a style returns the caret to the text (on the next frame).
     await expect(body(page)).toBeFocused()
+    // That frame has run, so the caret stays in the text until moved.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
     // By keyboard: the menu opens on Enter and moves with the arrows.
     await textStyle.focus()
     await page.keyboard.press('Enter')

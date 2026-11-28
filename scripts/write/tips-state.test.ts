@@ -156,9 +156,9 @@ describe('the account’s state of the step', () => {
     expect(view(paused).words).toMatch(
       /^Paused\. Tips for this article go to the address you confirmed when you turned them on, which is no longer your confirmed receiving address\./
     )
-    // Pending before its record arrives: checking.
+    // Pending before its record arrives: not known yet.
     expect(tipsState({ state: 'pending', published })).toEqual({
-      kind: 'confirming',
+      kind: 'loading',
     })
     // The second read only for a request in progress and for paused tips.
     expect(needsRequestDetail({ state: 'pending', published })).toBe(true)
@@ -225,6 +225,16 @@ describe('what the step says and offers', () => {
     )
     expect(shown.action).toBeNull()
     expect(shown.notice).toBeNull()
+  })
+
+  it('cancelled here while the account’s record of the request is still arriving: said, and the action stays where focus is', () => {
+    const shown = view({ kind: 'loading' }, { status: 'cancelled' })
+    expect(shown.action).toBe('try-again')
+    expect(shown.notice?.text).toBe(
+      'Nothing was signed. Your article is published; tips are off.'
+    )
+    // With nothing of its own to say, it waits for the account.
+    expect(view({ kind: 'loading' }).action).toBeNull()
   })
 
   it('after a reload before signing: says the wallet step was not finished and offers the action', () => {

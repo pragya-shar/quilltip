@@ -180,7 +180,8 @@ export function tipsState(
       return { kind: 'off' }
     case 'pending': {
       // Prepared is not sent; until its time bound a new request is
-      // refused. Without the request's record yet: checking.
+      // refused. Without the request's record yet: not known yet.
+      if (detail === undefined) return { kind: 'loading' }
       const submission = detail?.submission
       if (submission?.status === 'PREPARED') {
         const until = (submission.maxTime ?? 0) * 1000
@@ -255,8 +256,13 @@ export function tipsStepView(input: {
       busy: true,
     })
 
+  // This device's own outcome, when nothing was sent from here, is said
+  // while the account's record of the request is still arriving: the
+  // action stays where the writer's focus is.
+  const ownUnsent = result !== null && result.status !== 'submitted'
   switch (recorded.kind) {
     case 'loading':
+      if (ownUnsent) break
       return view({ words: '' })
     case 'on':
       return view({ words: 'On. You keep 97.5% of every tip.' })
