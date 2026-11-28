@@ -315,3 +315,65 @@ test('after a press that ends without a click, the next selection change still u
   })
   await expect(offer).toBeHidden()
 })
+
+/** The offer, pressed and released, opens the slip with these words. */
+async function tapOffer(page: Page, offer: Locator, words: string) {
+  await offer.dispatchEvent('pointerdown', { pointerType: 'touch' })
+  await offer.dispatchEvent('pointerup', { pointerType: 'touch' })
+  await offer.dispatchEvent('click')
+  const slip = page.getByRole('dialog', {
+    name: 'Create highlight',
+    exact: true,
+  })
+  await expect(slip).toBeVisible()
+  await expect(slip.locator('blockquote')).toContainText(words.trim())
+}
+
+// A press on the offer that never gets its own release must not keep the
+// offer away for good: the next press in the article ends it (#751).
+test('a press on the offer closed by a second touch does not keep later offers away', async ({
+  page,
+}) => {
+  const { paragraph, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  await selectWords(paragraph, 4)
+  await expect(offer).toBeVisible()
+  // The first finger presses the offer; a second touch lands in the article
+  // and closes the offer before the first finger lifts.
+  await offer.dispatchEvent('pointerdown', { pointerType: 'touch' })
+  await paragraph.dispatchEvent('touchstart')
+  await expect(offer).toBeHidden()
+  // That second touch becomes a long press of its own.
+  const passage = await selectWords(paragraph, 3)
+  await paragraph.dispatchEvent('touchend')
+  await twoFrames(paragraph)
+  await expect(offer).toBeVisible()
+  await tapOffer(page, offer, passage)
+})
+
+test('a mouse press on the offer released off it does not keep later offers away', async ({
+  page,
+}) => {
+  const { paragraph, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  await selectWords(paragraph, 4)
+  await expect(offer).toBeVisible()
+  // A mouse has no implicit capture: released off the button, the button
+  // hears nothing of the release.
+  await offer.dispatchEvent('pointerdown', { pointerType: 'mouse' })
+  await page.evaluate(() => {
+    document.body.dispatchEvent(
+      new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' })
+    )
+    document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  })
+  // Longer than the button's own 500 ms release, which never started.
+  await page.waitForTimeout(600)
+  // A new long press in the article.
+  await paragraph.dispatchEvent('touchstart')
+  const passage = await selectWords(paragraph, 3)
+  await paragraph.dispatchEvent('touchend')
+  await twoFrames(paragraph)
+  await expect(offer).toBeVisible()
+  await tapOffer(page, offer, passage)
+})

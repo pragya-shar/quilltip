@@ -582,6 +582,11 @@ export function HighlightableArticle({
     if (!container || editable || !showHighlights) return
 
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      // A new press in the article ends any press on the offer. Its own
+      // release may never come: the offer can close mid-press (this press
+      // closes it), and a mouse released off it sends it nothing. A guard
+      // left on would keep every later offer away (#751).
+      offerPressRef.current = false
       touchInputRef.current = e.type === 'touchstart'
       handleArticleHighlightOverlayPointerDown(e.target, {
         closeCreatePopover: () => {
