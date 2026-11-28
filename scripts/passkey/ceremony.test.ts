@@ -145,3 +145,44 @@ describe('passkey ceremony', () => {
     c.dispose()
   })
 })
+
+describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
+  it('fetches the challenge through Convex and marks the session signed in only on success', async () => {
+    const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+    const { signInSession } = await import('../../lib/auth/session')
+    const { api } = await import('../../convex/_generated/api')
+    signInSession.settle()
+    // The flow keeps real time: a challenge good for five minutes from now.
+    const mutation = vi.fn(async (_fn: unknown, _args: { origin: string }) => ({
+      challengeId: `f${++issued}`,
+      expiresAt: Date.now() + 5 * 60_000,
+      options: { challenge: `fch${issued}` },
+    }))
+    const flow = createPasskeyFlow('register', {
+      convex: { mutation },
+      signIn,
+    })
+    await flow.prepare()
+    expect(mutation).toHaveBeenCalledWith(api.passkeys.beginRegistration, {
+      origin: 'http://localhost:4505',
+    })
+    const run = flow.run()
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(flow.run()).toBeNull()
+    expect(await run).toEqual({ ok: true })
+    expect(signInSession.confirmingSince()).not.toBeNull()
+
+    signInSession.settle()
+    startRegistration.mockRejectedValueOnce(
+      Object.assign(new Error('x'), { name: 'NotAllowedError' })
+    )
+    expect(await flow.run()).toEqual({
+      ok: false,
+      failure: { kind: 'cancelled' },
+    })
+    expect(signInSession.confirmingSince()).toBeNull()
+    // Let the next challenge fetched after the run land before cleanup.
+    await flow.prepare()
+    flow.dispose()
+  })
+})

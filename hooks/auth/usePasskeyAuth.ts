@@ -1,66 +1,49 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useMutation } from 'convex/react'
+import { useConvex } from 'convex/react'
 import { useAuthActions } from '@convex-dev/auth/react'
-import { api } from '@/convex/_generated/api'
-import { signInSession } from '@/lib/auth/session'
-import {
-  createCeremony,
-  type PasskeyKind,
-  type PasskeyResult,
-  type Prepared,
-} from '@/lib/passkey/ceremony'
+import type { PasskeyKind, PasskeyResult } from '@/lib/passkey/ceremony'
+import { createPasskeyFlow, type PasskeyFlow } from '@/lib/passkey/flow'
 
 /**
  * Creates an account with a passkey, or signs in with one, through Convex
  * Auth's own `signIn('passkey', …)`: the session and its confirmation are the
  * same as a password's. The challenge is fetched when the screen mounts, so
  * `run` (called from the tap) opens the system sheet at once. A second run
- * while one is going returns null. On success the session holds
- * "confirming" until the backend answers the new token.
+ * while one is going returns null. The same flow without React is
+ * `createPasskeyFlow` (`lib/passkey/flow.ts`).
  */
 export function usePasskeyAuth(kind: PasskeyKind) {
+  const convex = useConvex()
   const { signIn } = useAuthActions()
-  const beginRegistration = useMutation(api.passkeys.beginRegistration)
-  const beginSignIn = useMutation(api.passkeys.beginSignIn)
   const [pending, setPending] = useState(false)
-  const deps = useRef({ signIn, beginRegistration, beginSignIn })
+  const signInRef = useRef(signIn)
   useEffect(() => {
-    deps.current = { signIn, beginRegistration, beginSignIn }
+    signInRef.current = signIn
   })
-  const ceremony = useRef<ReturnType<typeof createCeremony> | null>(null)
+  const flow = useRef<PasskeyFlow | null>(null)
 
   useEffect(() => {
-    const c = createCeremony(kind, {
-      begin: (origin) =>
-        (kind === 'register'
-          ? deps.current.beginRegistration({ origin })
-          : deps.current.beginSignIn({ origin })) as Promise<Prepared>,
-      signIn: (provider, params) => deps.current.signIn(provider, params),
+    const f = createPasskeyFlow(kind, {
+      convex,
+      signIn: (provider, params) => signInRef.current(provider, params),
     })
-    ceremony.current = c
+    flow.current = f
     // Ahead of the tap; a failure here is retried by the tap itself.
-    void c.prepare().catch(() => {})
+    void f.prepare().catch(() => {})
     return () => {
-      c.dispose()
-      if (ceremony.current === c) ceremony.current = null
+      f.dispose()
+      if (flow.current === f) flow.current = null
     }
-  }, [kind])
+  }, [kind, convex])
 
   /** Call from the tap handler, with nothing awaited before it. */
   const run = useCallback((): Promise<PasskeyResult> | null => {
-    const c = ceremony.current
-    if (!c) return null
-    const started = c.run()
+    const started = flow.current?.run() ?? null
     if (!started) return null
     setPending(true)
-    return started
-      .then((result) => {
-        if (result.ok) signInSession.markSignedIn()
-        return result
-      })
-      .finally(() => setPending(false))
+    return started.finally(() => setPending(false))
   }, [])
 
   return { run, pending }

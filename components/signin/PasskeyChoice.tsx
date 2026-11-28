@@ -1,90 +1,99 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
-import { Notice } from '@/system/components/Notice'
-import { focusDestination } from '@/system/inputModality'
 import { usePasskeyAuth } from '@/hooks/auth/usePasskeyAuth'
-import type { AuthMode } from '@/lib/auth/authErrors'
+import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
+import { AUTH_MESSAGES, type AuthFailure } from '@/lib/auth/authErrors'
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
 
-/** One sentence for a failure, or null when there is nothing to say (the
- * person closed the system sheet: they know). */
-export function passkeyMessage(failure: PasskeyFailure): string | null {
+/**
+ * The failure to show for a passkey sign-in, in the form's own words: each
+ * says what did not happen. Null when there is nothing to say (the person
+ * closed the system sheet: they know).
+ */
+export function passkeySignInFailure(
+  failure: PasskeyFailure
+): AuthFailure | null {
+  const fail = (code: string, message: string): AuthFailure => ({
+    field: null,
+    message,
+    code,
+  })
   switch (failure.kind) {
     case 'cancelled':
       return null
     case 'unsupported':
-      return 'This browser cannot use passkeys. Open Quilltip in Safari or Chrome, or use your email.'
+      return fail(
+        'PASSKEY_UNSUPPORTED',
+        'This browser cannot use passkeys, so you are not signed in. Use your email, or open Quilltip in Safari or Chrome.'
+      )
     case 'offline':
-      return 'You are offline. Check your connection and try again.'
+      return fail('PASSKEY_OFFLINE', AUTH_MESSAGES.network)
     case 'refused':
       switch (failure.code) {
         case 'PASSKEY_NOT_RECOGNIZED':
-          return 'That passkey is not recognized here. Try another one, or use your email.'
-        case 'CREDENTIAL_IN_USE':
-          return 'That passkey already has an account. Sign in with it instead.'
+          return fail(
+            failure.code,
+            'That passkey is not recognized, so you are not signed in and nothing was sent. Try another one, or use your email.'
+          )
         case 'CHALLENGE_EXPIRED':
         case 'CHALLENGE_USED':
         case 'CHALLENGE_NOT_FOUND':
-          return 'That took too long. Try again.'
-        case 'ACCOUNTS_PAUSED':
-          return 'New accounts are paused for now. Try again later, or use your email.'
+          return fail(
+            failure.code,
+            'That took too long, so you are not signed in and nothing was sent. Try again.'
+          )
         case 'RATE_LIMITED':
-          return 'Too many tries. Wait a minute, then try again.'
+          return fail(
+            failure.code,
+            'Too many tries, so you are not signed in and nothing was sent. Wait a minute, then try again.'
+          )
         case 'PASSKEY_UNAVAILABLE':
         case 'ORIGIN_NOT_ALLOWED':
-          return 'Passkeys are not available on this page. Use your email.'
+          return fail(
+            failure.code,
+            'Passkeys are not available on this page, so you are not signed in. Use your email.'
+          )
         default:
-          return 'That did not work. Try again, or use your email.'
+          return fail('PASSKEY_FAILED', AUTH_MESSAGES.generic)
       }
   }
 }
 
 /**
- * The passkey way in, above the email form. Create: "Continue with a
- * passkey" makes the account with one system prompt. Sign in: "Sign in with
- * a passkey". It is always drawn (a browser with no passkeys is told so on
- * the press), so nothing moves when the page script arrives. On success it
- * calls `onSignedIn`, and the form's own wait for the backend takes over.
+ * "Sign in with a passkey", above the email fields in sign-in mode only (a
+ * newcomer is offered a passkey by the start sheet; the create form is for
+ * people who chose email). It is the form's primary button. Nothing is drawn
+ * where the browser has no passkeys. Success joins the form's own wait for
+ * the backend; a failure goes to the form's one notice.
  */
 export function PasskeyChoice({
-  mode,
   onSignedIn,
+  onFailure,
   hidden,
 }: {
-  mode: AuthMode
   onSignedIn: () => void
+  /** Called with null when a new try starts, to clear an earlier notice. */
+  onFailure: (failure: AuthFailure | null) => void
   hidden?: boolean
 }) {
-  const { run, pending } = usePasskeyAuth(
-    mode === 'create' ? 'register' : 'signIn'
-  )
-  const [message, setMessage] = useState<string | null>(null)
-  const notice = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (message) focusDestination(notice.current)
-  }, [message])
-  useEffect(() => setMessage(null), [mode])
+  const supported = usePasskeySupported()
+  const { run, pending } = usePasskeyAuth('signIn')
+  if (!supported) return null
 
   const press = () => {
     // The system sheet opens inside this press: nothing is awaited first.
     const started = run()
     if (!started) return
-    setMessage(null)
+    onFailure(null)
     void started.then((result) => {
       if (result.ok) onSignedIn()
-      else setMessage(passkeyMessage(result.failure))
+      else onFailure(passkeySignInFailure(result.failure))
     })
   }
 
   return (
     <div className="qt-signin__passkey" hidden={hidden}>
-      {message ? (
-        <div ref={notice} tabIndex={-1} className="qt-signin__notice">
-          <Notice tone="failure">{message}</Notice>
-        </div>
-      ) : null}
       <Button
         type="button"
         variant="primary"
@@ -93,20 +102,10 @@ export function PasskeyChoice({
         loading={pending}
         onClick={press}
       >
-        {mode === 'create'
-          ? 'Continue with a passkey'
-          : 'Sign in with a passkey'}
+        Sign in with a passkey
       </Button>
-      {mode === 'create' ? (
-        <p className="qt-signin__fine">
-          Face ID, a fingerprint or your screen lock makes your account. If you
-          lose every device with this passkey, we cannot recover your balance.
-        </p>
-      ) : null}
       <p className="qt-signin__divider">
-        <span>
-          {mode === 'create' ? 'Or use an email' : 'Or use your email'}
-        </span>
+        <span>Or with your email</span>
       </p>
     </div>
   )

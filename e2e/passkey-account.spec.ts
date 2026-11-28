@@ -147,39 +147,104 @@ async function openSignIn(page: Page, mode: 'create' | 'sign-in') {
       `/signin?returnTo=${encodeURIComponent('/terms')}${mode === 'create' ? '&mode=create' : ''}`
     )
   )
-  const name =
-    mode === 'create' ? 'Continue with a passkey' : 'Sign in with a passkey'
-  const button = page.getByRole('button', { name })
-  await expect(button).toBeVisible()
+  await expect(page.getByLabel('Email')).toBeVisible()
   // The challenge is fetched as the form mounts; the press must not wait.
   await page.waitForLoadState('networkidle')
-  return button
+  return page.getByRole('button', { name: 'Sign in with a passkey' })
+}
+
+/**
+ * Creates a passkey account the way the newcomer's start sheet does: a
+ * registration challenge, `navigator.credentials.create` on the page (the
+ * virtual authenticator answers), then Convex Auth's `signIn('passkey')`
+ * with flow `register`. Returns the new session's token.
+ */
+async function createAccountOnPage(page: Page): Promise<string> {
+  await page.goto(onLocalhost('/terms'))
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  const begun = await client.mutation(api.passkeys.beginRegistration, {
+    origin: new URL(page.url()).origin,
+  })
+  const response = await page.evaluate(async (options) => {
+    const bytes = (s: string) =>
+      Uint8Array.from(
+        atob(
+          s.replace(/-/g, '+').replace(/_/g, '/') +
+            '==='.slice((s.length + 3) % 4)
+        ),
+        (c) => c.charCodeAt(0)
+      )
+    const text = (b: ArrayBuffer) =>
+      btoa(String.fromCharCode(...new Uint8Array(b)))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    const credential = (await navigator.credentials.create({
+      publicKey: {
+        ...options,
+        challenge: bytes(options.challenge),
+        user: { ...options.user, id: bytes(options.user.id) },
+        excludeCredentials: [],
+      },
+    })) as PublicKeyCredential
+    const r = credential.response as AuthenticatorAttestationResponse
+    return {
+      id: credential.id,
+      rawId: text(credential.rawId),
+      type: credential.type,
+      clientExtensionResults: {},
+      response: {
+        clientDataJSON: text(r.clientDataJSON),
+        attestationObject: text(r.attestationObject),
+        transports: r.getTransports?.() ?? [],
+      },
+    }
+  }, begun.options)
+  const result = (await client.action(api.auth.signIn, {
+    provider: 'passkey',
+    params: {
+      flow: 'register',
+      challengeId: begun.challengeId,
+      response: JSON.stringify(response),
+    },
+  })) as { tokens?: { token: string } | null }
+  expect(result.tokens?.token, 'a session for the new account').toBeTruthy()
+  return result.tokens!.token
+}
+
+async function myPasskeyWith(token: string) {
+  const client = new ConvexHttpClient(CONVEX_URL!)
+  client.setAuth(token)
+  return client.query(api.passkeys.myPasskey, {})
 }
 
 test.describe('passkey account', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
-  test('creates an account with one passkey and signs in on another device', async ({
+  test('an account made with one passkey signs in with it here and on another device', async ({
     browser,
     browserName,
     context,
     page,
   }) => {
     const auth = await authenticatorFor(browserName, context, page)
-    const create = await openSignIn(page, 'create')
-    await create.click()
-    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
-
+    const token = await createAccountOnPage(page)
     const ids = await auth.credentialIds()
     expect(ids, 'exactly one passkey made').toHaveLength(1)
-    const mine = await myPasskey(page)
-    const address = mine?.account?.contractId ?? ''
+    const made = await myPasskeyWith(token)
+    const address = made?.account?.contractId ?? ''
     expect(StrKey.isValidContract(address)).toBe(true)
     // The address comes from a random salt, not from the credential id.
     const kitDefault = Buffer.from(
       hash(Buffer.from(ids[0]!, 'base64url'))
     ).toString('hex')
     expect(address).not.toBe(accountAddress(kitDefault, PASSPHRASE))
+
+    // This device, through the form.
+    const here = await openSignIn(page, 'sign-in')
+    await here.click()
+    await page.waitForURL(/\/terms$/, { timeout: 20_000 })
+    expect((await myPasskey(page))?.account?.contractId).toBe(address)
 
     // Another device with the same (synced) passkey.
     const other = await browser.newContext({
@@ -192,11 +257,20 @@ test.describe('passkey account', () => {
       const signIn = await openSignIn(page2, 'sign-in')
       await signIn.click()
       await page2.waitForURL(/\/terms$/, { timeout: 20_000 })
-      const theirs = await myPasskey(page2)
-      expect(theirs?.account?.contractId).toBe(mine?.account?.contractId)
+      expect((await myPasskey(page2))?.account?.contractId).toBe(address)
     } finally {
       await other.close()
     }
+  })
+
+  test('the create form offers no passkey: the start sheet does', async ({
+    page,
+  }) => {
+    await openSignIn(page, 'create')
+    await expect(page.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    await expect(
+      page.getByRole('button', { name: 'Create account' })
+    ).toHaveAttribute('data-variant', 'primary')
   })
 
   test('a cancelled sign-in says nothing and leaves the email form', async ({
@@ -220,8 +294,14 @@ test.describe('passkey account', () => {
   test('the passkey button and the email fields fit a phone', async ({
     page,
   }) => {
-    const create = await openSignIn(page, 'create')
-    const box = await create.boundingBox()
+    const passkey = await openSignIn(page, 'sign-in')
+    // The passkey is the one primary button; the email submit is secondary.
+    await expect(passkey).toHaveAttribute('data-variant', 'primary')
+    await expect(
+      page.locator('.qt-signin [data-variant="primary"]')
+    ).toHaveCount(1)
+    await expect(page.getByText('Or with your email')).toBeVisible()
+    const box = await passkey.boundingBox()
     expect(box!.height).toBeGreaterThanOrEqual(44)
     expect(box!.x).toBeGreaterThanOrEqual(0)
     expect(box!.x + box!.width).toBeLessThanOrEqual(390)
