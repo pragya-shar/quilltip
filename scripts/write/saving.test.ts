@@ -264,7 +264,7 @@ describe('one draft per account row', () => {
 describe('the account fails', () => {
   it('keeps the words on the device, says so, and saves once the account answers', async () => {
     const s = await setup()
-    s.account.mode = 'fail'
+    s.account.mode = 'refuse'
     const session = await newDraft(s)
     session.change({ title: 'Offline', doc: doc('kept here') })
     await tick(2_000)
@@ -391,7 +391,7 @@ describe('no silent overwrite', () => {
   it('opening: a device copy ahead of an unchanged account copy is sent', async () => {
     const s = await setup()
     const { id, session } = await accountDraft(s, doc('base'))
-    s.account.mode = 'fail'
+    s.account.mode = 'refuse'
     session.change({ doc: doc('base and more') })
     await tick(2_000)
     await session.close()
@@ -413,7 +413,7 @@ describe('no silent overwrite', () => {
   it('opening: device and account both changed since the base: both kept', async () => {
     const s = await setup()
     const { id, session } = await accountDraft(s, doc('base'))
-    s.account.mode = 'fail'
+    s.account.mode = 'refuse'
     session.change({ doc: doc('device words') })
     await tick(2_000)
     await session.close()
@@ -596,7 +596,7 @@ describe('the device refuses', () => {
       error: new Error('quota'),
     })
     s.storage.refuse = true
-    s.account.mode = 'fail'
+    s.account.mode = 'refuse'
     const session = await newDraft(s)
     session.change({ title: 'Q', doc: doc('nowhere yet') })
     await tick(2_000)
@@ -615,7 +615,7 @@ describe('the device refuses', () => {
 describe('drafts waiting on this device', () => {
   it('are sent to the account later, after checking its copy', async () => {
     const s = await setup()
-    s.account.mode = 'fail'
+    s.account.mode = 'refuse'
     const session = await newDraft(s)
     session.change({ title: 'Later', doc: doc('waiting') })
     await tick(2_000)
@@ -669,7 +669,7 @@ describe('after publishing', () => {
 
   it('keeps the copy when the account does not hold the latest words', async () => {
     const s = await setup()
-    s.account.mode = 'fail'
+    s.account.mode = 'refuse'
     const session = await newDraft(s)
     session.change({ title: 'Live', doc: doc('not there yet') })
     await tick(2_000)

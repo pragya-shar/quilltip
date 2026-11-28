@@ -35,10 +35,10 @@ export type DraftRecord = {
    * notes) that the account may lack. This editor neither shows nor sends
    * them, so they stay on this device, and the record with them. */
   kept?: KeptFields
-  /** Fingerprint of the last text sent to the account whose answer is not
-   * recorded yet. After a reload it tells this device's own save from a
-   * change made elsewhere, and says a create may already have landed. */
-  sentFingerprint?: string | null
+  /** Fingerprints of every text sent to the account since the last one
+   * it confirmed. After a reload they tell this device's own saves (any of
+   * them may have landed) from a change made elsewhere. */
+  sentFingerprints?: string[]
 }
 
 export type KeptFields = {
@@ -169,10 +169,23 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (v.original !== undefined && !isObject(v.original)) return null
   const kept = parseKept(v.kept)
   if (kept === false) return null
-  // `createFingerprint`: the same fact, as records first named it.
-  const sent =
+  // One fingerprint (`sentFingerprint`, first `createFingerprint`): the
+  // same fact, as records first kept it.
+  const single =
     v.sentFingerprint !== undefined ? v.sentFingerprint : v.createFingerprint
-  if (sent !== undefined && !isStringOrNull(sent)) return null
+  if (single !== undefined && !isStringOrNull(single)) return null
+  if (
+    v.sentFingerprints !== undefined &&
+    !(
+      Array.isArray(v.sentFingerprints) &&
+      v.sentFingerprints.every((f) => typeof f === 'string')
+    )
+  )
+    return null
+  const sent = [
+    ...((v.sentFingerprints as string[] | undefined) ?? []),
+    ...(typeof single === 'string' ? [single] : []),
+  ]
   const record: DraftRecord = {
     localId: v.localId,
     serverId: v.serverId as string | null,
@@ -188,7 +201,7 @@ export function parseRecord(value: unknown): DraftRecord | null {
   }
   if (v.original !== undefined) record.original = v.original as JSONContent
   if (kept) record.kept = kept
-  if (typeof sent === 'string') record.sentFingerprint = sent
+  if (sent.length) record.sentFingerprints = [...new Set(sent)]
   return record
 }
 

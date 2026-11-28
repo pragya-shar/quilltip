@@ -52,9 +52,20 @@ export function accountRefusal(error: unknown): unknown {
       return new DraftRefusedError('size')
     case 'title-too-long':
       return new DraftRefusedError('title')
-    default:
-      return error
   }
+  // The account's own limits on a stored value (nesting, size): the same
+  // document is refused every time, so it is a refusal with its reason,
+  // never a failure to try again.
+  const message = error instanceof Error ? error.message : String(error)
+  if (/nest(ed|ing)[^.]*(too )?deep|too deeply|max(imum)? depth/i.test(message))
+    return new DraftRefusedError('depth')
+  if (
+    /too large|too long|exceeds? the maximum|maximum (size|length)/i.test(
+      message
+    )
+  )
+    return new DraftRefusedError('size')
+  return error
 }
 
 type ArticleRow = {

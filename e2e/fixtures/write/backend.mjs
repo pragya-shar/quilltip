@@ -264,13 +264,17 @@ const mutations = {
         updatedAt,
         slug: title !== a.title ? slugify(title) : a.slug,
       })
-      return { id: a._id, updatedAt }
+      return { id: a._id, updatedAt, created: false }
     }
     if (args.clientId !== undefined) {
       const known = s.clientIds.get(`${user}:${args.clientId}`)
       const existing = known && s.articles.get(known)
       if (existing && existing.authorId === user)
-        return { id: existing._id, updatedAt: existing.updatedAt }
+        return {
+          id: existing._id,
+          updatedAt: existing.updatedAt,
+          created: false,
+        }
     }
     const u = s.users.get(user)
     const id = newId()
@@ -291,7 +295,7 @@ const mutations = {
     })
     if (args.clientId !== undefined)
       s.clientIds.set(`${user}:${args.clientId}`, id)
-    return { id, updatedAt: at }
+    return { id, updatedAt: at, created: true }
   },
   'write:publish': (s, user, { id, baseUpdatedAt, permanentCopy }) => {
     if (!user || !s.users.has(user)) refuse('not-signed-in')
@@ -312,6 +316,8 @@ const mutations = {
       throw new AccountError('Cannot publish: add a title before publishing')
     if (!hasText(a.content))
       throw new AccountError('Cannot publish: article body is empty')
+    if (!a.authorUsername?.trim())
+      throw new AccountError('Cannot publish: author username is required')
     const updatedAt = nextUpdatedAt(s, a.updatedAt)
     a.published = true
     a.publishedAt = updatedAt

@@ -79,10 +79,10 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
   if (out.syncedRev !== null && out.syncedRev > out.rev) out.syncedRev = out.rev
   if (stored.original && !next.original) out.original = stored.original
   if (
-    next.sentFingerprint === undefined &&
-    stored.sentFingerprint !== undefined
+    next.sentFingerprints === undefined &&
+    stored.sentFingerprints !== undefined
   )
-    out.sentFingerprint = stored.sentFingerprint
+    out.sentFingerprints = stored.sentFingerprints
   return out
 }
 

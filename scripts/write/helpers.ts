@@ -89,23 +89,47 @@ export type StoredDraft = {
   kept: KeptFields
 }
 
+/** How deep the account nests a stored value before refusing it, when a
+ * test sets it (the account's real limit is being measured). */
+function valueDepth(value: unknown, level = 1): number {
+  if (!value || typeof value !== 'object') return level - 1
+  let deepest = level
+  for (const child of Object.values(value as object))
+    deepest = Math.max(deepest, valueDepth(child, level + 1))
+  return deepest
+}
+
+const CLIENT_ID = /^l-[0-9a-f-]{36}$/
+const encoder = new TextEncoder()
+
 /**
  * The account, as `write.saveDraft` behaves: an update names its base and
  * is refused (`draft-changed`) when the row has moved on; a create with a
- * known client id returns the draft it made and writes nothing; title and
- * document only, so excerpt, tags, cover and notes are never touched; every
- * save moves `updatedAt` forward. Stricter in one way: an update without a
- * base (which the real one would apply over anything) is refused, so a
- * session that sends one fails its tests.
+ * client id this author already used returns that draft (`created: false`)
+ * and writes nothing, and another author's client id is never matched; a
+ * malformed client id is refused; the document's size is its JSON in
+ * UTF-8 bytes; title and document only, so excerpt, tags, cover and notes
+ * are never touched; every save moves `updatedAt` forward. Stricter in one
+ * way: an update without a base (which the real one would apply over
+ * anything) is refused, so a session that sends one fails its tests.
  *
- * Modes: `ok`; `fail` (rejects with a plain error); `hang` (answers only
- * when released); `drop` (applies, then never answers).
+ * Modes, as the real client behaves:
+ * - `ok`;
+ * - `offline` (also `hang`): the call is queued and answered only when
+ *   released, as the client holds a mutation until it is back online;
+ * - `refuse`: the account refuses with a plain error (a server error; the
+ *   client never rejects for being offline);
+ * - `drop`: applied, and the answer never arrives (a reload cut it off).
  */
 export class FakeAccount implements AccountPort {
   rows = new Map<string, StoredDraft>()
   calls: SaveRequest[] = []
-  mode: 'ok' | 'fail' | 'hang' | 'drop' = 'ok'
+  mode: 'ok' | 'offline' | 'hang' | 'refuse' | 'drop' = 'ok'
+  /** When set, a document nested deeper than this many levels of values
+   * is refused as the account refuses it. */
+  maxDepth = Infinity
   private held: { request: SaveRequest; answer: Deferred<SaveResult> }[] = []
+  /** `${author}:${clientId}` to the draft a create made. */
   private clients = new Map<string, string>()
   private next = 1
   private clock = 1_000
@@ -114,13 +138,13 @@ export class FakeAccount implements AccountPort {
   /** Called with each request before it is answered (order checks). */
   onSave: ((request: SaveRequest) => void) | null = null
 
-  constructor(readonly authorId = 'u1') {}
+  constructor(public authorId = 'u1') {}
 
   async save(request: SaveRequest): Promise<SaveResult> {
     this.calls.push(structuredClone(request))
     this.onSave?.(request)
-    if (this.mode === 'fail') throw new Error('Network down')
-    if (this.mode === 'hang') {
+    if (this.mode === 'refuse') throw new Error('The account refused the call')
+    if (this.mode === 'hang' || this.mode === 'offline') {
       const answer = deferred<SaveResult>()
       this.held.push({ request: structuredClone(request), answer })
       return answer.promise
@@ -155,8 +179,15 @@ export class FakeAccount implements AccountPort {
 
   private apply(request: SaveRequest): SaveResult {
     if (request.title.length > 200) throw new DraftRefusedError('title')
-    if (JSON.stringify(request.content).length > 800 * 1024)
+    if (request.clientId !== null && !CLIENT_ID.test(request.clientId))
+      throw new Error('invalid-client-id')
+    if (
+      encoder.encode(JSON.stringify(request.content ?? null)).length >
+      800 * 1024
+    )
       throw new DraftRefusedError('size')
+    if (valueDepth(request.content) > this.maxDepth)
+      throw new Error('Value nested too deeply')
     if (request.id) {
       const row = this.rows.get(request.id)
       if (!row || row.authorId !== this.authorId) throw new DraftGoneError()
@@ -172,12 +203,20 @@ export class FakeAccount implements AccountPort {
         content: structuredClone(request.content),
         updatedAt: this.clock,
       })
-      return { id: request.id, updatedAt: this.clock }
+      return { id: request.id, updatedAt: this.clock, created: false }
     }
-    if (request.clientId) {
-      const known = this.clients.get(request.clientId)
+    const clientKey = request.clientId
+      ? `${this.authorId}:${request.clientId}`
+      : null
+    if (clientKey) {
+      const known = this.clients.get(clientKey)
       const existing = known ? this.rows.get(known) : undefined
-      if (existing) return { id: existing.id, updatedAt: existing.updatedAt }
+      if (existing && existing.authorId === this.authorId)
+        return {
+          id: existing.id,
+          updatedAt: existing.updatedAt,
+          created: false,
+        }
     }
     this.clock += 10
     const id = `a${String(this.next++).padStart(5, '0')}`
@@ -191,8 +230,8 @@ export class FakeAccount implements AccountPort {
       published: false,
       kept: {},
     })
-    if (request.clientId) this.clients.set(request.clientId, id)
-    return { id, updatedAt: this.clock }
+    if (clientKey) this.clients.set(clientKey, id)
+    return { id, updatedAt: this.clock, created: true }
   }
 
   /** When false, reading the account's copy fails (an account error). */
