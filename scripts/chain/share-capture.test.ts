@@ -11,6 +11,7 @@
 import { convexTest } from 'convex-test'
 import { describe, expect, it } from 'vitest'
 import schema from '../../convex/schema'
+import { shareCodeOf } from '../../convex/shares'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
@@ -121,19 +122,27 @@ describe('a tip opened from a share link', () => {
     ])
   })
 
+  // Codes of the share alphabet, so each case passes the shape check and
+  // reaches its own guard.
   it.each([
-    ['an unknown code', 'nosuchcd', {}],
+    ['an unknown code', 'nsuchcde', {}],
     [
       'a signed-out (canonical) link',
-      'canonica',
+      'canxnica',
       { kind: 'canonical', by: null },
     ],
-    ['a link to another article', 'otherart', { other: true }],
-    ["the tipper's own link", 'mineline', { self: true }],
-    ['a cleared link with no line', 'clearedl', { passageId: null }],
+    [
+      'a canonical link that names a creator',
+      'canxnicz',
+      { kind: 'canonical' },
+    ],
+    ['a link to another article', 'thrartzz', { other: true }],
+    ["the tipper's own link", 'mynxwnzz', { self: true }],
+    ['a cleared link with no line', 'cxearedz', { passageId: null }],
   ] as const)(
     '%s records nothing and the tip is accepted',
     async (_, code, o) => {
+      expect(shareCodeOf(code)).toBe(code)
       const w = await world()
       const opts = o as {
         kind?: 'canonical'
@@ -142,7 +151,7 @@ describe('a tip opened from a share link', () => {
         self?: boolean
         passageId?: null
       }
-      if (code !== 'nosuchcd')
+      if (code !== 'nsuchcde')
         await share(w, code, {
           ...(opts.kind ? { kind: opts.kind } : {}),
           ...(opts.by === null ? { by: null } : {}),
@@ -184,9 +193,9 @@ describe('a tip opened from a share link', () => {
   it('a retry of an accepted submit counts nothing more, with any code', async () => {
     const w = await world()
     await share(w, 'abcdefgh')
-    await share(w, 'secondcd', { passageId: 'p-another-line' })
+    await share(w, 'secxndcd', { passageId: 'p-another-line' })
     const { p } = await tipFrom(w, 'abcdefgh')
-    for (const code of ['abcdefgh', 'secondcd', undefined]) {
+    for (const code of ['abcdefgh', 'secxndcd', undefined]) {
       const again = await as(w.t, w.s.readerId).mutation(api.tabs.submitTip, {
         prepareId: p.prepareId,
         receipt: p.receipt,
