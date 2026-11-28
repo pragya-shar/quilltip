@@ -237,6 +237,9 @@ describe('the writer’s waiting tab tips (#740)', () => {
     document.body.appendChild(elsewhere)
     act(() => elsewhere.focus())
     b.change({ tips: [], pendingNet: '0' })
+    // The rows went first; the total is still the old one: nothing yet.
+    expect(rowIds()).toEqual([])
+    expect(status()).toBe('')
     draw()
     await settle()
     expect(rowIds()).toEqual([])
@@ -256,6 +259,25 @@ describe('the writer’s waiting tab tips (#740)', () => {
     // Closed with nothing waiting: the toggle goes.
     click(toggle())
     expect(toggle()).toBeNull()
+  })
+
+  it('when the writer left Show more for the page, the list emptying does not take focus back', async () => {
+    const b = backend(
+      Array.from({ length: 21 }, (_, i) => tip(i)),
+      '20475000'
+    )
+    const draw = show(b)
+    click(toggle())
+    const more = button(COLLECT.more)!
+    act(() => more.focus())
+    act(() => more.blur())
+    await settle()
+    expect(document.activeElement).toBe(document.body)
+    b.change({ tips: [], pendingNet: '0' })
+    draw()
+    await settle()
+    expect(document.activeElement).toBe(document.body)
+    expect(status()).toBe(COLLECT.lastSettled)
   })
 
   it('when the last tips settle while Show more has focus, moves focus to the toggle and does not also announce', async () => {
