@@ -309,6 +309,15 @@ export function takeIntent<K extends SignInIntent['kind']>(
   return intent as Extract<SignInIntent, { kind: K }>
 }
 
+/**
+ * Whether an intent waits for the page at `at` (any kind), without taking
+ * it: the page then opens on that line, not on the reader's place.
+ */
+export function intentWaitsFor(at: string, now = Date.now()): boolean {
+  const intent = readIntent(now)
+  return Boolean(intent && pageOf(intent.path) === pageOf(at))
+}
+
 export function clearIntent() {
   try {
     storage()?.removeItem(INTENT_KEY)

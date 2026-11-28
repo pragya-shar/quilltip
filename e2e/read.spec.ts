@@ -2059,6 +2059,48 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   expect(gap).toBeLessThan(40)
 })
 
+test('back from the set-up, the line is chosen again where the reader left it', async ({
+  page,
+}) => {
+  await open(page, '&pay=device')
+  // The line in the middle of the screen; the place saved is the sentence
+  // at the reading line (a third down), which a restore would move there.
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await placeHeld(page)
+  const lineTop = () =>
+    page.evaluate(
+      () =>
+        document
+          .querySelector('mark.qt-mark[data-state="chosen"]')!
+          .getBoundingClientRect().top
+    )
+  const before = {
+    y: await page.evaluate(() => window.scrollY),
+    top: await lineTop(),
+  }
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Set up to tip $1' })
+  )
+  await expect(page).toHaveURL(/\/dashboard\/tab/)
+  await page.goBack()
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await settled(page)
+  // The line comes back; the reader's saved place does not move the page.
+  expect(
+    Math.abs((await lineTop()) - before.top),
+    `y ${before.y}`
+  ).toBeLessThanOrEqual(2)
+  expect((await server(page)).requests).toBe(0)
+})
+
 test('with a balance and this device not set up, one press leads to the set-up and keeps the tip', async ({
   page,
 }) => {

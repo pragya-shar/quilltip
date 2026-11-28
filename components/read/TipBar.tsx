@@ -39,6 +39,7 @@ import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { tipOutcome } from './tipOutcome'
 import { amountWithin } from './amountWithin'
+import { saveReturnTop } from './returnLine'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = dynamic(
@@ -392,7 +393,10 @@ export function TipBar({
               })
             : null
       if (openSignIn(intent ?? undefined)) return
-      if (intent) saveIntent(intent)
+      if (intent) {
+        saveIntent(intent)
+        saveReturnTop(article.href)
+      }
       window.location.assign(href)
     })
   }
@@ -418,7 +422,10 @@ export function TipBar({
           },
           writer: article.writer.name,
         })
-        if (intent) saveIntent(intent)
+        if (intent) {
+          saveIntent(intent)
+          saveReturnTop(article.href)
+        }
       })
       .catch(() => {})
       .finally(() => window.location.assign(SET_UP_HREF))

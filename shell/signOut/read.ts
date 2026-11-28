@@ -14,7 +14,10 @@ export const cleanups: readonly SignOutCleanup[] = [
     // amount, not an account: the next person in this tab must not get it.
     name: 'kept tip and keep',
     run: () =>
-      import('@/components/read/signInIntent').then((m) => m.clearIntent()),
+      Promise.all([
+        import('@/components/read/signInIntent').then((m) => m.clearIntent()),
+        import('@/components/read/returnLine').then((m) => m.clearReturnTop()),
+      ]).then(() => {}),
   },
 ]
 

@@ -40,7 +40,8 @@ import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import { takeLiveArrival } from './liveArrival'
 import { paintPassages, type PaintedSpan } from './paintPassages'
 import { READ_BODY_ID, READ_MARGIN_ID, type IslandArticle } from './readModel'
-import type { IntentPassage } from './signInIntent'
+import { intentWaitsFor, type IntentPassage } from './signInIntent'
+import { takeReturnTop } from './returnLine'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
 
@@ -154,6 +155,32 @@ function keepInViewSoon(span: PaintedSpan) {
   stopFollowing = stop
 }
 
+/** Set once a returning line was placed: no landing moves it after. */
+let placedOnReturn = false
+
+/**
+ * Puts a line back at `top` on the screen (two frames on, once the mark is
+ * drawn), then keeps it clear of the bar. Landings on `#s-{p}-{k}` stop
+ * after this: the line the reader returns to wins.
+ */
+function placeAtSoon(span: PaintedSpan, top: number) {
+  placedOnReturn = true
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      const root = body()
+      if (!root) return
+      const rect = rangeAt(
+        root,
+        span.startOffset,
+        span.endOffset
+      ).getBoundingClientRect()
+      if (rect.height)
+        window.scrollBy({ top: rect.top - top, behavior: 'instant' })
+      keepInViewSoon(span)
+    })
+  )
+}
+
 /** The block at the reading line, for the place tick. */
 function blockAtReadingLine(root: HTMLElement): HTMLElement | null {
   const line = window.innerHeight * READING_LINE
@@ -252,7 +279,9 @@ export function LineEngine({
   // the browser looked. Nothing is chosen. Links that must work with no
   // script (Read more) use `#s-{p}-0`.
   useEffect(() => {
+    placedOnReturn = false
     const goToSentence = () => {
+      if (placedOnReturn) return
       const anchor = parseReadAnchor(location.hash)
       const root = body()
       if (!anchor || !root) return
@@ -452,6 +481,8 @@ export function LineEngine({
     onRestored,
     onSave,
     sentence: savedSentence,
+    // Back from sign-in or a set-up, the line comes back; the place does not.
+    held: () => intentWaitsFor(location.pathname),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
@@ -501,7 +532,11 @@ export function LineEngine({
         via: 'intent',
       }
       choose(chosen)
-      keepInViewSoon(chosen)
+      // Back from sign-in or a set-up: at the place on the screen the
+      // reader left it, else just clear of the bar.
+      const top = takeReturnTop(location.pathname)
+      if (top === null) keepInViewSoon(chosen)
+      else placeAtSoon(chosen, top)
       return chosen
     },
     [choose]
