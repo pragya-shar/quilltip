@@ -1,0 +1,454 @@
+import type { SignInIntent } from '@/lib/auth/intent'
+import { SLOW_AFTER_MS, firstTipWriter } from '@/shell/firstTip'
+import {
+  NewcomerError,
+  type CreatedPasskey,
+  type GiftRefusal,
+  type NewcomerFailure,
+  type NewcomerServices,
+  type OpenedAccount,
+  type PasskeySupport,
+  type Prepared,
+  type PreparedDeposit,
+  type SignedDeposit,
+} from './services'
+import { words } from './words'
+
+export type TipIntent = Extract<SignInIntent, { kind: 'tip' }>
+
+/** A neutral line under the start sheet's primary, after something
+ * stopped the first try. None is an error: nothing the reader did went
+ * wrong, and nothing was sent. */
+export type StartNote =
+  | 'cancelled'
+  | 'failed'
+  | 'exists'
+  | 'offline'
+  | 'second-tab'
+
+/** What the sheet shows. */
+export type View =
+  /** The sheet opened; what the tap needs is on its way. */
+  | { name: 'preparing' }
+  | { name: 'start'; note: StartNote | null }
+  | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
+  /** No practice money now, known before the press. */
+  | { name: 'no-gift'; why: 'run-out' | 'paused' }
+  /** The system's passkey sheet is up. */
+  | { name: 'prompting' }
+  /** The two-step path's second screen. */
+  | { name: 'have'; ready: boolean; slow: boolean; approving: boolean }
+  | { name: 'account-failed' }
+  | { name: 'refused'; reason: GiftRefusal }
+  /** The sheet is closed; the tip bar shows the rest. */
+  | { name: 'away' }
+
+export type FlowUi = {
+  /** Opens the first-tip sheet again over the page (after a refusal). */
+  open(intent: TipIntent): void
+  close(): void
+  toast(input: { title: string; body: string }): void
+}
+
+export type TabLock = {
+  /** False when another tab is making an account right now. */
+  take(): boolean
+  release(): void
+}
+
+type Deps = {
+  services: NewcomerServices
+  ui: FlowUi
+  lock: TabLock
+  after?: (ms: number, run: () => void) => () => void
+  /** Marks for timing the first minute (performance.mark in a browser). */
+  mark?: (name: string) => void
+}
+
+/** Past this, the two-step button says the wait is long. */
+export const SLOWER_AFTER_MS = 10_000
+
+type Listener = () => void
+
+/**
+ * A newcomer's first tip, from the sheet's open to the tip handed to the
+ * bar. One per page: the account it makes is the browser's.
+ *
+ * The rule it keeps: nothing reads as sent until the bar's controller has
+ * the server's acceptance. Every way out before that says nothing was
+ * sent.
+ */
+export function createFlow(deps: Deps) {
+  const { services, ui, lock } = deps
+  const after =
+    deps.after ??
+    ((ms: number, run: () => void) => {
+      const id = setTimeout(run, ms)
+      return () => clearTimeout(id)
+    })
+  const mark = deps.mark ?? (() => {})
+
+  let view: View = { name: 'preparing' }
+  let intent: TipIntent | null = null
+  let prepared: Prepared | null = null
+  let preparing: Promise<void> | null = null
+  let passkey: CreatedPasskey | null = null
+  let account: OpenedAccount | null = null
+  let deposit: PreparedDeposit | null = null
+  let runId = 0
+  let stopTimer: (() => void) | null = null
+  /** Whether the bar shows the opening wait now. */
+  let barWaiting = false
+  const listeners = new Set<Listener>()
+
+  const set = (next: View) => {
+    view = next
+    listeners.forEach((listener) => listener())
+  }
+  const failureOf = (error: unknown): NewcomerFailure =>
+    error instanceof NewcomerError ? error.kind : 'failed'
+  const tipId = () => `first-tip-${runId}`
+
+  /** The bar: the tip is taken, the account is opening. */
+  const barOpening = (detail: string = words.opening) => {
+    if (!intent) return
+    barWaiting = true
+    firstTipWriter.set({
+      phase: 'opening',
+      id: tipId(),
+      articleId: intent.articleId,
+      passage: intent.passage,
+      amount: intent.amount,
+      detail,
+    })
+  }
+  const barSlowAfter = (ms: number) => {
+    stopTimer?.()
+    stopTimer = after(ms, () => {
+      if (barWaiting) barOpening(words.slow)
+    })
+  }
+  const barRefused = () => {
+    stopTimer?.()
+    barWaiting = false
+    if (!intent) return
+    firstTipWriter.set({
+      phase: 'refused',
+      id: tipId(),
+      articleId: intent.articleId,
+    })
+  }
+  const barReady = () => {
+    stopTimer?.()
+    barWaiting = false
+    if (!intent) return
+    mark('qt:first-tip:ready')
+    firstTipWriter.set({
+      phase: 'ready',
+      id: tipId(),
+      articleId: intent.articleId,
+      passage: intent.passage,
+      amount: intent.amount,
+    })
+  }
+
+  const prepare = (): Promise<void> => {
+    if (prepared) return Promise.resolve()
+    preparing ??= services
+      .prepare()
+      .then((answer) => {
+        prepared = answer
+      })
+      .finally(() => {
+        preparing = null
+      })
+    return preparing
+  }
+
+  /** The start sheet, or what stands in for it before the press. */
+  const showStart = (note: StartNote | null) => {
+    if (prepared?.mode === 'none') {
+      set({ name: 'no-gift', why: prepared.unavailable ?? 'run-out' })
+      return
+    }
+    set({ name: 'start', note })
+  }
+
+  /** After the passkey (one prompt): the account, then the gift. */
+  const runGrant = async (id: number) => {
+    try {
+      account ??= await services.openAccount(passkey!)
+      if (id !== runId) return
+      const key = await services.deviceKey(account.address)
+      if (id !== runId) return
+      const gift = await services.grantGift({
+        address: account.address,
+        devicePublicKey: key.publicKey,
+      })
+      if (id !== runId) return
+      lock.release()
+      if (gift.ok) {
+        firstTipWriter.setResumable(false)
+        barReady()
+        return
+      }
+      barRefused()
+      set({ name: 'refused', reason: gift.reason })
+      ui.open(intent!)
+    } catch {
+      if (id !== runId) return
+      barRefused()
+      if (account) {
+        // Signed in; the gift had no answer.
+        lock.release()
+        set({ name: 'refused', reason: 'network' })
+      } else {
+        set({ name: 'account-failed' })
+      }
+      ui.open(intent!)
+    }
+  }
+
+  /** After the passkey (two prompts): the account, the gift on its way,
+   * and the second approval prepared while the reader reads. */
+  const runTwoStep = async (id: number) => {
+    stopTimer?.()
+    stopTimer = after(SLOWER_AFTER_MS, () => {
+      if (view.name === 'have' && !view.ready) set({ ...view, slow: true })
+    })
+    try {
+      account ??= await services.openAccount(passkey!)
+      if (id !== runId) return
+      const key = await services.deviceKey(account.address)
+      if (id !== runId) return
+      deposit ??= await services.prepareDeposit({
+        address: account.address,
+        devicePublicKey: key.publicKey,
+      })
+      if (id !== runId) return
+      stopTimer?.()
+      mark('qt:first-tip:deposit-ready')
+      if (view.name === 'have')
+        set({ name: 'have', ready: true, slow: false, approving: false })
+    } catch {
+      if (id !== runId) return
+      stopTimer?.()
+      set({ name: 'account-failed' })
+    }
+  }
+
+  return {
+    get: () => view,
+    subscribe(listener: Listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    intent: () => intent,
+    prepared: () => prepared,
+
+    /** The sheet opened with this intent. */
+    open(next: TipIntent) {
+      // A tip already under way keeps the line captured at its press.
+      if (!passkey || view.name === 'start') intent = next
+      if (passkey) {
+        // An account was started: show where it stopped.
+        if (view.name === 'away') return
+        if (deposit && view.name !== 'have')
+          set({ name: 'have', ready: true, slow: false, approving: false })
+        return
+      }
+      const support = services.support()
+      if (support !== 'yes') {
+        set({ name: 'unsupported', why: support })
+        return
+      }
+      if (prepared) {
+        showStart(view.name === 'start' ? view.note : null)
+        return
+      }
+      set({ name: 'preparing' })
+      prepare().then(
+        () => showStart(null),
+        () => set({ name: 'start', note: 'offline' })
+      )
+    },
+
+    /** Whether the primary can create a passkey now. */
+    canCreate: () => Boolean(prepared) && view.name === 'start',
+
+    /**
+     * The primary on the start sheet. Call it from the tap handler,
+     * directly: it calls the system prompt before anything is awaited.
+     */
+    create() {
+      if (view.name !== 'start' && view.name !== 'no-gift') return
+      if (!prepared) {
+        // Offline at open: this press asks again; no prompt without it.
+        set({ name: 'preparing' })
+        prepare().then(
+          () => showStart(null),
+          () => set({ name: 'start', note: 'offline' })
+        )
+        return
+      }
+      if (!lock.take()) {
+        set({ name: 'start', note: 'second-tab' })
+        return
+      }
+      const mode = prepared.mode
+      mark('qt:first-tip:press')
+      // The system prompt: first, with nothing awaited before it.
+      const making = services.createPasskey(prepared.create)
+      set({ name: 'prompting' })
+      making.then(
+        (created) => {
+          passkey = created
+          mark('qt:first-tip:passkey')
+          runId += 1
+          if (mode === 'grant') {
+            set({ name: 'away' })
+            barOpening()
+            barSlowAfter(SLOW_AFTER_MS)
+            ui.close()
+            void runGrant(runId)
+          } else if (mode === 'two-step') {
+            set({ name: 'have', ready: false, slow: false, approving: false })
+            void runTwoStep(runId)
+          } else {
+            // No practice money: the account alone, then the bar's own
+            // "Add money to tip $1".
+            set({ name: 'away' })
+            ui.close()
+            void services.openAccount(created).then(
+              (opened) => {
+                account = opened
+                lock.release()
+              },
+              () => {
+                lock.release()
+                set({ name: 'account-failed' })
+                ui.open(intent!)
+              }
+            )
+          }
+        },
+        (error) => {
+          lock.release()
+          const kind = failureOf(error)
+          if (kind === 'unsupported') {
+            set({ name: 'unsupported', why: 'no' })
+            return
+          }
+          if (kind === 'expired') {
+            // The challenge ran out while the sheet stood open: a new one,
+            // and the reader presses again.
+            prepared = null
+            void prepare().catch(() => {})
+          }
+          const note: StartNote =
+            kind === 'cancelled' || kind === 'expired'
+              ? 'cancelled'
+              : kind === 'exists'
+                ? 'exists'
+                : kind === 'second-tab'
+                  ? 'second-tab'
+                  : kind === 'network'
+                    ? 'offline'
+                    : 'failed'
+          showStart(note)
+          if (prepared?.mode === 'none' && note) set({ name: 'start', note })
+        }
+      )
+    },
+
+    /**
+     * The two-step path's "Tip this line $1": the second prompt. Call it
+     * from the tap handler, directly.
+     */
+    approve() {
+      if (view.name !== 'have' || !view.ready || view.approving || !deposit)
+        return
+      const signing = services.approveDeposit(deposit)
+      set({ ...view, approving: true })
+      signing.then(
+        (signed: SignedDeposit) => {
+          mark('qt:first-tip:approved')
+          runId += 1
+          const id = runId
+          set({ name: 'away' })
+          barOpening()
+          barSlowAfter(SLOW_AFTER_MS)
+          ui.close()
+          services.submitDeposit(signed).then(
+            () => {
+              if (id !== runId) return
+              lock.release()
+              deposit = null
+              firstTipWriter.setResumable(false)
+              barReady()
+            },
+            () => {
+              if (id !== runId) return
+              // The approval did not land: nothing moved and nothing was
+              // sent. A fresh request is prepared for the next press.
+              deposit = null
+              barRefused()
+              set({ name: 'refused', reason: 'network' })
+              ui.open(intent!)
+            }
+          )
+        },
+        (error) => {
+          if (view.name !== 'have') return
+          set({ ...view, approving: false })
+          if (failureOf(error) === 'cancelled' && prepared)
+            ui.toast({
+              title: words.nothingSentTitle,
+              body: words.giftWaits(
+                prepared.gift.short ?? prepared.gift.display
+              ),
+            })
+        }
+      )
+    },
+
+    /** "Try again" after the account or the gift did not come through. */
+    retry() {
+      if (view.name !== 'account-failed' && view.name !== 'refused') return
+      if (!passkey) return
+      runId += 1
+      if (prepared?.mode === 'two-step' && !deposit) {
+        set({ name: 'have', ready: false, slow: false, approving: false })
+        void runTwoStep(runId)
+        return
+      }
+      set({ name: 'away' })
+      barOpening()
+      barSlowAfter(SLOW_AFTER_MS)
+      ui.close()
+      void runGrant(runId)
+    },
+
+    /** "Not now", or the sheet closed by the reader. */
+    dismiss() {
+      if (view.name === 'have' && prepared && account) {
+        // The two-step path stopped before its approval: the next tip
+        // press brings this screen back.
+        firstTipWriter.setResumable(true)
+        ui.toast({
+          title: words.nothingSentTitle,
+          body: words.giftWaitsLater(
+            prepared.gift.short ?? prepared.gift.display
+          ),
+        })
+      }
+      if (view.name === 'refused' || view.name === 'account-failed') {
+        firstTipWriter.set({ phase: 'idle' })
+      }
+    },
+  }
+}
+
+export type Flow = ReturnType<typeof createFlow>

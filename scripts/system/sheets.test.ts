@@ -7,6 +7,7 @@ import { vi } from 'vitest'
 describe('declared sheets (shell/sheets)', () => {
   it('has one file per package', () => {
     expect(Object.keys(SHEET_PACKAGES).sort()).toEqual([
+      'newcomer',
       'ops',
       'pocket',
       'read',

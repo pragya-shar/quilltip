@@ -1,0 +1,223 @@
+/*
+ * A newcomer's first tip: the sheet. One decision, with the chosen line as
+ * the hero. Tokens only; state in data-* attributes.
+ */
+@layer surfaces {
+  .qt-newcomer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-4);
+    min-width: 0;
+  }
+  .qt-newcomer__to {
+    margin: calc(-1 * var(--qt-space-3)) 0 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+  }
+  /* The line, as the reader chose it: the reading face and the ink
+   * underline of a chosen line. */
+  .qt-newcomer__line {
+    margin: 0;
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-line);
+    line-height: var(--qt-lh-line);
+    color: var(--qt-ink);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+  .qt-newcomer__line > span {
+    text-decoration: underline;
+    text-decoration-color: var(--qt-ink);
+    text-decoration-thickness: var(--qt-underline);
+    text-underline-offset: var(--qt-underline-offset);
+  }
+  .qt-newcomer__title {
+    margin: 0;
+    font-family: var(--qt-font-display);
+    font-size: var(--qt-text-title);
+    line-height: var(--qt-lh-title);
+    font-weight: var(--qt-weight-title);
+    color: var(--qt-ink);
+    outline: none;
+  }
+  .qt-newcomer__notice {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+    text-wrap: pretty;
+  }
+  .qt-newcomer__notice strong {
+    color: var(--qt-ink);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-newcomer__actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+  }
+  /* A neutral line under the primary: what stopped the try, and that
+   * nothing was sent. Never the danger colour. */
+  .qt-newcomer__note {
+    margin: 0;
+    min-height: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+    text-align: center;
+  }
+  .qt-newcomer__note:empty {
+    display: none;
+  }
+  .qt-newcomer__fine {
+    margin: 0;
+    font-size: var(--qt-text-ui-xs);
+    line-height: var(--qt-lh-ui-xs);
+    color: var(--qt-ink-3);
+  }
+  .qt-newcomer__fine a {
+    color: var(--qt-ink-2);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .qt-newcomer__link {
+    align-self: center;
+    min-height: var(--qt-hit);
+    padding: 0 var(--qt-space-3);
+    border: 0;
+    background: none;
+    color: var(--qt-ink-2);
+    font: inherit;
+    font-size: var(--qt-text-ui-s);
+    font-weight: var(--qt-weight-ui-strong);
+    text-decoration: underline;
+    text-decoration-color: var(--qt-line-strong);
+    text-underline-offset: 0.2em;
+    border-radius: var(--qt-radius-tag);
+    cursor: pointer;
+  }
+
+  /* The two-step path's second screen: what the reader has, then what
+   * the passkey approves, in the order it happens. */
+  .qt-newcomer__have {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--qt-space-2) var(--qt-space-3);
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+  }
+  .qt-newcomer__figure {
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-money-l);
+    line-height: 1;
+    font-weight: var(--qt-weight-title);
+    letter-spacing: var(--qt-track-money);
+    font-variant-numeric: tabular-nums lining-nums;
+    color: var(--qt-ink);
+  }
+  .qt-newcomer__head {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink-2);
+  }
+  .qt-newcomer__does {
+    display: grid;
+    gap: var(--qt-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink);
+  }
+  .qt-newcomer__does li {
+    position: relative;
+    padding-inline-start: var(--qt-space-5);
+  }
+  .qt-newcomer__does li::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: var(--qt-space-1);
+    top: 0.6em;
+    width: 0.45em;
+    height: 0.45em;
+    border-radius: 2px;
+    background: var(--qt-ink);
+  }
+  .qt-newcomer__does b {
+    font-weight: var(--qt-weight-ui-strong);
+  }
+
+  /* Its primary carries the wait: the words say what is being readied,
+   * and a quiet fill runs under them, easing out so it never looks done
+   * before the button is. Nothing else on the sheet moves. */
+  .qt-newcomer__primary {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: var(--qt-control-h-l);
+    padding: var(--qt-space-1) var(--qt-space-6);
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-action-bg);
+    color: var(--qt-action-ink);
+    font: inherit;
+    font-size: var(--qt-text-ui-l);
+    line-height: 1.2;
+    font-weight: var(--qt-weight-ui-strong);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    cursor: pointer;
+    transition: transform var(--qt-dur-press) var(--qt-ease-out);
+  }
+  .qt-newcomer__primary:not([aria-disabled='true']):active {
+    transform: scale(0.97);
+  }
+  .qt-newcomer__primary[aria-disabled='true'] {
+    cursor: default;
+  }
+  .qt-newcomer__primary-words {
+    position: relative;
+    display: grid;
+    justify-items: center;
+  }
+  .qt-newcomer__primary-words small {
+    font-size: var(--qt-text-ui-xs);
+    line-height: var(--qt-lh-ui-xs);
+    font-weight: var(--qt-weight-ui);
+    opacity: 0.8;
+  }
+  .qt-newcomer__fill {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in oklch, var(--qt-action-ink) 16%, transparent);
+    transform-origin: left center;
+    transform: scaleX(0.05);
+    animation: qt-newcomer-fill 10s cubic-bezier(0.2, 0.6, 0.35, 1) forwards;
+  }
+  [dir='rtl'] .qt-newcomer__fill {
+    transform-origin: right center;
+  }
+  @keyframes qt-newcomer-fill {
+    to {
+      transform: scaleX(0.94);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .qt-newcomer__fill {
+      animation: none;
+      transform: scaleX(0.94);
+      opacity: 0.6;
+    }
+  }
+}
