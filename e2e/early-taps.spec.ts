@@ -514,7 +514,7 @@ test.describe('landing reading link from the first paint', () => {
     // where that link was, at the end of the page. So a stand-in at the
     // start of the body takes focus first, and leaves after the pass. It
     // keeps the one-link question apart from the focus handoff, which the
-    // "keeps a place when the opening ends" cases below cover.
+    // "moves to the hero's when the opening ends" cases below cover.
     const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab'
     await page.evaluate(() => {
       const start = document.createElement('span')
@@ -733,7 +733,10 @@ test.describe('landing reading link from the first paint', () => {
     const at = focused ? stops.indexOf(focused) : -1
     return {
       tag: focused?.tagName.toLowerCase() ?? null,
-      text: (focused?.textContent ?? '').trim().slice(0, 40),
+      text:
+        focused && focused !== document.body
+          ? (focused.textContent ?? '').trim().slice(0, 40)
+          : '',
       part: !focused
         ? null
         : focused.closest('.opening-controls')
@@ -753,21 +756,16 @@ test.describe('landing reading link from the first paint', () => {
     }
   }
 
-  // Known gap #694 (focus order, WCAG 2.4.3): when the opening ends while its
-  // reading link has keyboard focus, the link leaves with the stage and
-  // focus falls to the body; the next key press goes on from where the link
-  // was, at the end of the page. These cases record where the reader is and
-  // are marked as expected to fail until the opening hands focus to the
-  // hero's reading link, which is a separate change.
+  // Focus order (WCAG 2.4.3, #694): when the opening ends while its reading
+  // link has keyboard focus, the link leaves with the stage. Focus moves to
+  // the hero's reading link in one step, the page does not scroll under the
+  // reader when that link is in view, and the next key press goes on from
+  // there.
   for (const back of [false, true])
-    test(`a keyboard reader on the opening's reading link keeps a place when the opening ends (${back ? 'Shift+Tab' : 'Tab'})`, async ({
+    test(`focus on the opening's reading link moves to the hero's when the opening ends (${back ? 'Shift+Tab' : 'Tab'})`, async ({
       page,
       browserName,
     }) => {
-      test.fail(
-        true,
-        'Known gap #694: focus falls to the body when the opening ends'
-      )
       await recordConvexMessages(page)
       await page.goto('/', { waitUntil: 'domcontentloaded' })
       await expect(stage(page)).toBeAttached({ timeout: 10_000 })
@@ -784,6 +782,17 @@ test.describe('landing reading link from the first paint', () => {
         await page.keyboard.press(tab)
       }
       await expect(link).toBeFocused()
+      // Every focus move from here on, and the scroll position.
+      await page.evaluate(() => {
+        const w = window as unknown as { __focusMoves: string[] }
+        w.__focusMoves = []
+        document.addEventListener('focusin', (event) => {
+          const target = event.target as HTMLElement
+          w.__focusMoves.push(
+            `${target.closest('.hero-actions') ? 'hero' : target.closest('.opening-controls') ? 'opening' : target.tagName.toLowerCase()}: ${(target.textContent ?? '').trim().slice(0, 40)}`
+          )
+        })
+      })
       await expect(stage(page)).toHaveCount(0, { timeout: 15_000 })
       // Two frames, for anything the opening does with focus as it leaves.
       await page.evaluate(
@@ -793,21 +802,33 @@ test.describe('landing reading link from the first paint', () => {
           )
       )
       const ended = await page.evaluate(focusPlace, READ)
+      const handoff = await page.evaluate((name) => {
+        const hero = [
+          ...document.querySelectorAll<HTMLElement>('.hero-actions a'),
+        ].find((element) => element.textContent?.trim() === name)!
+        const box = hero.getBoundingClientRect()
+        return {
+          moves: (window as unknown as { __focusMoves: string[] }).__focusMoves,
+          scrollY: Math.round(scrollY),
+          inViewAtTop:
+            box.top + scrollY >= 0 && box.bottom + scrollY <= innerHeight,
+        }
+      }, READ)
       await page.keyboard.press(
         back ? (browserName === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab') : tab
       )
       const next = await page.evaluate(focusPlace, READ)
       console.log(
-        `focus handoff ${browserName} ${back ? 'Shift+Tab' : 'Tab'}: ${JSON.stringify({ ended, next })}`
+        `focus handoff ${browserName} ${back ? 'Shift+Tab' : 'Tab'}: ${JSON.stringify({ ended, handoff, next })}`
       )
-      // A sensible place: focus is on the hero's reading link when the opening
-      // ends, or the key press reaches that link or its neighbour in the
-      // direction of travel.
-      const sensible =
-        ended.fromHeroLink === 0 ||
-        next.fromHeroLink === 0 ||
-        next.fromHeroLink === (back ? -1 : 1)
-      expect(sensible, JSON.stringify({ ended, next })).toBe(true)
+      // One move, onto the hero's reading link: no stop on the body or the
+      // headline on the way.
+      expect(handoff.moves).toEqual([`hero: ${READ}`])
+      expect(ended).toMatchObject({ part: 'hero actions', fromHeroLink: 0 })
+      // In view at the top, so the move does not scroll the page.
+      if (handoff.inViewAtTop) expect(handoff.scrollY).toBe(0)
+      // The next key press goes on from the hero's link.
+      expect(next.fromHeroLink).toBe(back ? -1 : 1)
     })
 
   test('during the opening, only the opening link and "Skip opening" can be reached, and the link opens the article list', async ({
