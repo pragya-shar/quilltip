@@ -215,10 +215,13 @@ export const tabTables = {
     acceptedDay: v.string(),
     /**
      * Unspent gift in `confirmedBalance` (base units), from `SessionGranted`
-     * and `GiftGranted`, less what settled tips spent of it (every tip spends
-     * gift first). Tippable, never withdrawn. Unset is zero.
+     * and `GiftGranted`, less what granted keys' settled tips spent of it.
+     * Two pots: only a granted key spends the gift, any other key only
+     * `confirmedBalance − gift`. Tippable, never withdrawn. Unset is zero.
      */
     gift: v.optional(v.string()),
+    /** RPC id of the newest gift event (or reconciliation) that set `gift`. */
+    giftEventId: v.optional(v.string()),
     withdrawUnlockLedger: v.optional(v.number()),
     /** RPC id of the newest event that set the balance absolutely. */
     balanceEventId: v.optional(v.string()),

@@ -473,17 +473,20 @@ export async function checkTabTip(
   if (big(key.acceptedTotal) + args.amount > big(key.spendLimit)) {
     tabError('TAB_OVER_KEY_LIMIT', "The session key's spend limit is reached.")
   }
-  // A key from `grant_session` spends gift only (the contract enforces it at
-  // settlement), and every accepted tip spends gift first. So it may take at
-  // most the gift less everything accepted or settled but not yet indexed.
-  if (
-    key.granted &&
-    args.amount > big(account.gift ?? '0') - reservedOf(account)
-  ) {
-    tabError(
-      'TAB_OVER_GIFT',
-      'Your practice money is spent. Add money to keep tipping.'
-    )
+  // Two pots, as the contract settles them: a granted key spends the gift
+  // only, any other key the reader's own money only. Each tip is held to its
+  // own pot less what that pot already owes, so every accepted tip settles in
+  // full in any order.
+  const pots = await potsOf(ctx, account)
+  if (key.granted) {
+    if (args.amount > pots.gift) {
+      tabError(
+        'TAB_OVER_GIFT',
+        'Your practice money is spent. Add money to keep tipping.'
+      )
+    }
+  } else if (args.amount > pots.own) {
+    tabError('TAB_OVER_BALANCE', 'The tab balance is too low. Top up first.')
   }
 
   return {
@@ -1647,6 +1650,65 @@ function unindexedOf(
   return flagNegative(paid - rangesTotal(ranges), 'pair.unindexed', {
     voucherId,
   })
+}
+
+/**
+ * What the account's granted keys (`grant_session`, `grant_gift` with a new
+ * key) still draw on the gift: accepted and unsettled on pairs that can
+ * still settle, plus settled amounts whose event is not indexed yet (the
+ * contract has already lowered its gift; the mirror has not).
+ */
+export async function grantedReserved(
+  ctx: QueryCtx,
+  tabAccountId: Id<'tabAccounts'>
+): Promise<bigint> {
+  let owed = ZERO
+  const keys = ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', tabAccountId))
+  for await (const key of keys) {
+    if (!key.granted) continue
+    const pairs = ctx.db
+      .query('tabVouchers')
+      .withIndex('by_pair', (q) =>
+        q.eq('tabAccountId', tabAccountId).eq('keyId', key.keyId)
+      )
+    for await (const pair of pairs) {
+      if (pair.state === 'ACTIVE') owed += pairOutstanding(pair)
+      owed += pairUnindexed(pair)
+    }
+  }
+  return owed
+}
+
+export type Pots = {
+  /** What a granted key may still take: the gift less what it owes. */
+  gift: bigint
+  /** What any other key may still take: own money less what it owes. */
+  own: bigint
+}
+
+/**
+ * The account's two pots, each less what is reserved against it. The gift
+ * is never counted above the balance. Not clamped: a negative pot accepts
+ * no tip.
+ */
+export async function potsOf(
+  ctx: QueryCtx,
+  account: Pick<
+    Doc<'tabAccounts'>,
+    '_id' | 'gift' | 'confirmedBalance' | 'outstanding' | 'settledUnindexed'
+  >
+): Promise<Pots> {
+  const balance = big(account.confirmedBalance)
+  const stored = big(account.gift ?? '0')
+  const gift = stored < balance ? stored : balance
+  const granted = gift > ZERO ? await grantedReserved(ctx, account._id) : ZERO
+  const reserved = reservedOf(account)
+  return {
+    gift: gift - granted,
+    own: balance - gift - (reserved - granted),
+  }
 }
 
 /**

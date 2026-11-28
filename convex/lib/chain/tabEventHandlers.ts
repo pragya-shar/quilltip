@@ -454,7 +454,7 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
     account,
     event.now,
     debit,
-    debit ? await giftAfterSettle(ctx, account, keyId, gross) : null
+    debit ? await giftAfterSettle(ctx, account, event, keyId, gross) : null
   )
 
   const voucher = await tabVoucher(ctx, account._id, keyId, writer)
@@ -473,25 +473,49 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
 }
 
 /**
- * The gift after a settled tip, as the contract computes it: a granted key
- * spends gift only; any other key spends gift first. Null when there is no
- * gift to change.
+ * The gift after a settled tip, as the contract computes it: two pots, so
+ * only a granted key's tip spends the gift. Null when the gift does not
+ * change, or when a newer gift event already includes this settlement.
  */
 async function giftAfterSettle(
   ctx: MutationCtx,
   account: Doc<'tabAccounts'>,
+  event: { doc: { eventId: string } },
   keyId: number,
   gross: bigint
 ): Promise<Partial<Doc<'tabAccounts'>> | null> {
   const gift = BigInt(account.gift ?? '0')
   if (gift === ZERO) return null
+  if (account.giftEventId && event.doc.eventId < account.giftEventId) {
+    return null
+  }
   const key = await tabKey(ctx, account._id, keyId)
-  const spent = key?.granted ? gross : gross < gift ? gross : gift
-  const after = gift - spent
+  if (!key?.granted) return null
+  const after = gift - gross
   return { gift: (after > ZERO ? after : ZERO).toString() }
 }
 
-/** `SessionGranted`: the gift, and the key it registered spends gift only. */
+/**
+ * A gift event's absolute `gift_after`, unless a newer gift event or a
+ * reconciliation already set the gift (events can arrive out of order).
+ */
+function giftFromEvent(
+  account: Doc<'tabAccounts'>,
+  event: { doc: { eventId: string } },
+  giftAfter: bigint
+): Partial<Doc<'tabAccounts'>> | null {
+  if (account.giftEventId && event.doc.eventId <= account.giftEventId) {
+    return null
+  }
+  return { gift: giftAfter.toString(), giftEventId: event.doc.eventId }
+}
+
+/**
+ * `SessionGranted`: the gift, and the key it registered spends gift only.
+ * From `grant_session` (a first grant) or `grant_gift` with a new key (an
+ * amount of 0 when it keys an unspent gift); `gift_after` is absolute, so
+ * neither counts the gift twice.
+ */
 const sessionGranted: ChainEventHandler = async (ctx, event) => {
   const reader = address(event.doc.topics[2], 'reader')
   const d = data(event)
@@ -501,7 +525,12 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   int(d.spend_limit, 'spend_limit')
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
-  await patchAccount(ctx, account, event.now, { gift: giftAfter.toString() })
+  await patchAccount(
+    ctx,
+    account,
+    event.now,
+    giftFromEvent(account, event, giftAfter)
+  )
   const key = await tabKey(ctx, account._id, keyId)
   // `KeyRegistered` comes first in the same transaction, so the row exists.
   if (!key) return 'orphan'
@@ -511,7 +540,7 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   return 'done'
 }
 
-/** `GiftGranted`: practice money added (a raised key is `GrantKeyRaised`). */
+/** `GiftGranted`: practice money added to a raised key (`GrantKeyRaised`). */
 const giftGranted: ChainEventHandler = async (ctx, event) => {
   const reader = address(event.doc.topics[2], 'reader')
   const d = data(event)
@@ -519,7 +548,12 @@ const giftGranted: ChainEventHandler = async (ctx, event) => {
   int(d.amount, 'amount')
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
-  await patchAccount(ctx, account, event.now, { gift: giftAfter.toString() })
+  await patchAccount(
+    ctx,
+    account,
+    event.now,
+    giftFromEvent(account, event, giftAfter)
+  )
   return 'done'
 }
 
