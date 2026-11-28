@@ -1,11 +1,10 @@
 // @vitest-environment node
 /**
- * The resource pages never prefetch a page the old layout still serves:
- * their links are rendered against the real route tree, and every link in
- * components/resources and the resource routes decides its prefetch by the
- * shell's rule (lib/routing/legacyRoutes.ts).
+ * The resource pages never prefetch a page the old layout still serves, or
+ * a writer on render: their links go through the shell's AppLink, rendered
+ * here against the real route tree. scripts/system/legacy-routes.test.ts
+ * holds every surface to AppLink.
  */
-import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -23,6 +22,10 @@ vi.mock('next/link', () => ({
     children: ReactNode
   }) =>
     createElement('a', { href, 'data-prefetch': String(prefetch) }, children),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ prefetch: () => {} }),
 }))
 
 const root = path.resolve(__dirname, '../..')
@@ -49,27 +52,4 @@ test('a link to a page the old layout serves never prefetches', () => {
 test('a link to a page of the application keeps the default', () => {
   for (const href of ['/', '/privacy', '/terms', '/support', '/shelf'])
     expect(render(href), href).toContain('data-prefetch="undefined"')
-})
-
-test('every resources link decides its prefetch by the shell’s rule', () => {
-  const files = [
-    ...readdirSync(path.join(root, 'components/resources'))
-      .filter((f) => f.endsWith('.tsx'))
-      .map((f) => path.join(root, 'components/resources', f)),
-    ...['support', 'contact', 'privacy', 'terms'].map((page) =>
-      path.join(root, 'app/(app)/(public)', page, 'page.tsx')
-    ),
-  ]
-  const missing: string[] = []
-  for (const file of files) {
-    const text = readFileSync(file, 'utf8')
-    if (!text.includes("from 'next/link'")) continue
-    const links = text.match(/<Link\b/g)?.length ?? 0
-    const decided = text.match(/prefetch=\{prefetchFor\(/g)?.length ?? 0
-    if (decided < links)
-      missing.push(
-        `${path.relative(root, file)}: ${links - decided} of ${links}`
-      )
-  }
-  expect(missing).toEqual([])
 })
