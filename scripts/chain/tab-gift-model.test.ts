@@ -123,7 +123,6 @@ describe('withdrawal, two settlements and a gift raise', () => {
   it('every chain order of the three before the withdrawal, every index order', async () => {
     const report: string[] = []
     const above: string[] = []
-    let runs = 0
     for (const chainOrder of permutations(['Sg', 'So', 'R'])) {
       for (const indexOrder of permutations([0, 1, 2, 3])) {
         const t = convexTest(schema, modules)
@@ -194,7 +193,6 @@ describe('withdrawal, two settlements and a gift raise', () => {
             `${tag}: mirror balance ${BigInt(a.confirmedBalance) / BigInt(100000)} gift ${BigInt(a.gift ?? '0') / BigInt(100000)} vs contract ${balance / BigInt(100000)} ${gift / BigInt(100000)} (cents)`
           )
         }
-        runs++
       }
     }
     expect(above).toEqual([])
@@ -250,16 +248,11 @@ describe("a key's mark and its settlement, duplicates, a key never marked", () =
       await again(settled)
       await ingest(t, mark, settled)
       const twice = await mirror(t)
-      const pending = await t.run(async (ctx) =>
-        (await ctx.db.query('tabGiftDebits').collect()).map((r) => [
-          r.keyId,
-          r.applied,
-        ])
-      )
       const want =
         order === 'settle, withdraw, mark'
           ? { balance: '0', gift: '0' }
           : { balance: (BigInt(10) * XLM).toString(), gift: '0' }
+      expect({ balance: once.confirmedBalance, gift: once.gift }).toEqual(want)
       expect({ balance: twice.confirmedBalance, gift: twice.gift }).toEqual(
         want
       )
@@ -286,12 +279,6 @@ describe("a key's mark and its settlement, duplicates, a key never marked", () =
       giftGranted(GIFT, GIFT * BigInt(2), { ledger: LEDGER })
     )
     const a = await mirror(t)
-    const rows = await t.run(async (ctx) =>
-      (await ctx.db.query('tabGiftDebits').collect()).map((r) => [
-        r.keyId,
-        r.applied,
-      ])
-    )
     expect(a.gift).toBe((GIFT * BigInt(2)).toString())
   })
 })
