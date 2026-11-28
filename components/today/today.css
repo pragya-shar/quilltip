@@ -1,5 +1,7 @@
 /* Today (`/`): the opening, the rows for a returning person, More today.
  * Tokens only. Nothing here animates: the text is the first thing drawn. */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-today {
     --qt-today-row-h: 3rem;

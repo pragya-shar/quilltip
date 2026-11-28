@@ -8,13 +8,13 @@
  * is never a signer on a reader's account. It pays for two things only:
  * 1. a balance call on the configured Tab for the caller's own passkey
  *    account (`balanceCallArgs` builds it; nothing comes from a client);
- * 2. the birth of a passkey account through the allowlisted deployer and
- *    account WASM (`checkDeployPayload`).
+ * 2. the birth of a passkey account: the sponsor's own creation (it is the
+ *    deployer) of the allowlisted account WASM, with the allowlisted verifier
+ *    and the verified passkey as its only signer (`checkDeployPayload`).
  */
 import {
   Address,
   BASE_FEE,
-  Keypair,
   StrKey,
   hash,
   nativeToScVal,
@@ -68,15 +68,6 @@ export const READINESS_TTL_MS = 15 * 60_000
 /** How long one caller may hold the readiness check before another may run it. */
 export const READINESS_LEASE_MS = 30_000
 
-/**
- * The deployer `smart-account-kit` derives from its public seed. Accounts are
- * deployed through it; `SPONSOR_ACCOUNT_DEPLOYER` must equal it.
- */
-export function kitDefaultDeployer(): string {
-  return Keypair.fromRawEd25519Seed(
-    hash(Buffer.from('openzeppelin-smart-account-kit'))
-  ).publicKey()
-}
 /** A prepared request is refused after this. */
 export const REQUEST_TTL_MS = 5 * 60_000
 /** Signatures must expire no later than the prepared ledger plus this. */
@@ -113,7 +104,8 @@ export type SponsorConfig = {
   dailyBudgetStroops: bigint
   minBalanceStroops: bigint
   accountWasmHash: string | null
-  accountDeployer: string | null
+  /** The WebAuthn verifier contract an account's one signer must name. */
+  accountVerifier: string | null
   /** The sponsor's public address: the secret must derive exactly this. */
   publicKey: string
 }
@@ -154,11 +146,11 @@ export function sponsorConfig(env: EnvLike = process.env): SponsorConfig {
   if (!/^[0-9a-f]{64}$/.test(wasm)) {
     refuse('SPONSOR_CONFIG_INVALID', 'SPONSOR_ACCOUNT_WASM_HASH is not a hash.')
   }
-  const deployer = env.SPONSOR_ACCOUNT_DEPLOYER?.trim() ?? ''
-  if (!StrKey.isValidEd25519PublicKey(deployer)) {
+  const verifier = env.SPONSOR_ACCOUNT_VERIFIER?.trim() ?? ''
+  if (!StrKey.isValidContract(verifier)) {
     refuse(
       'SPONSOR_CONFIG_INVALID',
-      'SPONSOR_ACCOUNT_DEPLOYER is not an account address.'
+      'SPONSOR_ACCOUNT_VERIFIER is not a contract address.'
     )
   }
   const publicKey = env.SPONSOR_PUBLIC_KEY?.trim() ?? ''
@@ -182,7 +174,7 @@ export function sponsorConfig(env: EnvLike = process.env): SponsorConfig {
       DEFAULT_MIN_BALANCE_STROOPS
     ),
     accountWasmHash: wasm,
-    accountDeployer: deployer,
+    accountVerifier: verifier,
     publicKey,
   }
 }
@@ -491,17 +483,67 @@ export function contractIdFor(
 
 type Union<T> = { type: string; value: T }
 
+/** A P-256 public key in uncompressed form: 0x04, then X and Y. */
+const P256_KEY_BYTES = 65
+/** WebAuthn credential ids are 16 to 1023 bytes. */
+const MIN_CREDENTIAL_ID_BYTES = 16
+const MAX_CREDENTIAL_ID_BYTES = 1023
+
 /**
- * Checks a passkey account's deploy payload (`{ func, auth }` from
- * `smart-account-kit`'s `createWallet`): a `CreateContractV2` from the
- * allowlisted deployer with the allowlisted account WASM, authorized by that
- * deployer only and for exactly that creation, giving `expectedContractId`.
+ * The constructor arguments a passkey account must be born with (the kit's
+ * `buildDeployTransaction`): exactly one signer,
+ * `External(verifier, signerKey)`, and no policies. `signerKey` is the
+ * verified public key followed by the credential id.
+ */
+export function accountConstructorArgs(
+  verifier: string,
+  signerKey: Buffer
+): xdr.ScVal[] {
+  const signer = xdr.ScVal.scvVec([
+    xdr.ScVal.scvSymbol('External'),
+    new Address(verifier).toScVal(),
+    xdr.ScVal.scvBytes(signerKey),
+  ])
+  return [xdr.ScVal.scvVec([signer]), xdr.ScVal.scvMap([])]
+}
+
+/**
+ * Reads the verified signer key (hex: the 65-byte uncompressed P-256 public
+ * key, then the credential id). The policy does not tie the credential id to
+ * the address: the salt is the caller's, and `expectedContractId` names the
+ * address.
+ */
+function signerKeyBytes(hex: string): Buffer {
+  const min = (P256_KEY_BYTES + MIN_CREDENTIAL_ID_BYTES) * 2
+  const max = (P256_KEY_BYTES + MAX_CREDENTIAL_ID_BYTES) * 2
+  if (
+    !/^(?:[0-9a-f]{2})+$/.test(hex) ||
+    hex.length < min ||
+    hex.length > max ||
+    !hex.startsWith('04')
+  ) {
+    refuse('SPONSOR_DEPLOY_REFUSED', 'The signer key is not a passkey key.')
+  }
+  return Buffer.from(hex, 'hex')
+}
+
+/**
+ * Checks a passkey account's deploy payload (`{ func, auth }`, built by the
+ * server from a verified passkey): a `CreateContractV2` whose deployer is the
+ * sponsor itself (`deployer`, its public key) with the allowlisted account
+ * WASM, giving `expectedContractId`. Its constructor must install exactly one
+ * signer (the allowlisted verifier and the verified `signerKey`) and no
+ * policies. Its one auth entry must be the sponsor's source-account
+ * authorization of exactly that creation, with no sub-calls. A deployer only
+ * the sponsor holds means nobody else can create a contract at the address.
  */
 export function checkDeployPayload(args: {
   func: string
   auth: string[]
   wasmHash: string
   deployer: string
+  verifier: string
+  signerKey: string
   expectedContractId: string
   passphrase: string
 }): { func: xdr.HostFunction; auth: xdr.SorobanAuthorizationEntry[] } {
@@ -545,20 +587,34 @@ export function checkDeployPayload(args: {
       'The payload does not create the expected account.'
     )
   }
-  if (auth.length !== 1) {
-    refuse(
-      'SPONSOR_DEPLOY_REFUSED',
-      'Expected one auth entry, from the deployer.'
-    )
-  }
-  const creds = addressCredentials(auth[0]!)
+  // The deployer is public, so the code and address alone do not make an
+  // account ours: its only signer must be the passkey that was verified.
+  const signerKey = signerKeyBytes(args.signerKey)
+  const expectedArgs = accountConstructorArgs(args.verifier, signerKey)
+  const gotArgs = create.constructorArgs
   if (
-    !creds ||
-    Address.fromScAddress(creds.address).toString() !== args.deployer
+    gotArgs.length !== expectedArgs.length ||
+    gotArgs.some((a, i) => b64(a) !== b64(expectedArgs[i]!))
   ) {
     refuse(
       'SPONSOR_DEPLOY_REFUSED',
-      'Only the deployer may authorize the creation.'
+      'The account is not born with exactly the verified passkey as signer.'
+    )
+  }
+  if (auth.length !== 1) {
+    refuse(
+      'SPONSOR_DEPLOY_REFUSED',
+      'Expected one auth entry, from the sponsor as the source.'
+    )
+  }
+  // The deployer is the sponsor, the transaction's source: it authorizes its
+  // own creation with source-account credentials. Address credentials (for
+  // a deployer that signs apart, as the kit's public one did) are refused.
+  const kind = (auth[0]!.credentials as unknown as { type: string }).type
+  if (kind !== 'sorobanCredentialsSourceAccount') {
+    refuse(
+      'SPONSOR_DEPLOY_REFUSED',
+      'Only the sponsor, as the source, may authorize the creation.'
     )
   }
   const root = auth[0]!.rootInvocation
