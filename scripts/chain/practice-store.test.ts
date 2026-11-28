@@ -633,6 +633,30 @@ describe('a renewal is not a new phone', () => {
     )
   })
 
+  it('a granted key with no grant row of its own is not renewable, even near its mirrored end', async () => {
+    const t = convexTest(schema, modules)
+    const { id } = await withOldKey(t)
+    // Key 1 is granted in the mirror and ends within a day, but no grant row
+    // registered it.
+    const k1 = Keypair.random()
+    await t.run(async (ctx) => {
+      const k0 = (await ctx.db.query('tabSessionKeys').first())!
+      await ctx.db.insert('tabSessionKeys', {
+        ...k0,
+        _id: undefined,
+        _creationTime: undefined,
+        keyId: 1,
+        publicKey: Buffer.from(k1.rawPublicKey()).toString('hex'),
+        validUntilLedger: LEDGER + 30,
+      } as never)
+    })
+    const d = device()
+    const r = await key(t, id, d, await proof(t, id, k1, d, { replaces: 1 }))
+    expect(
+      (await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces
+    ).toBeUndefined()
+  })
+
   it("a renewal of the reader's own key counts as a new phone", async () => {
     const t = convexTest(schema, modules)
     const { id, old } = await withOldKey(t)
