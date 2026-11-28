@@ -7,7 +7,7 @@ import {
   NewcomerError,
   type PhoneServices,
 } from '@/components/newcomer/services'
-import { shortDate } from '@/components/newcomer/shortDate'
+import { lastUsableDay, shortDate } from '@/components/newcomer/shortDate'
 
 const intent = tipIntent({
   path: '/tomas/ledger',
@@ -114,5 +114,18 @@ describe('this phone', () => {
 
   it('writes dates only, never a time', () => {
     expect(shortDate(Date.UTC(2026, 11, 11, 12))).toBe('Fri 11 Dec')
+  })
+})
+
+describe('the date a reader is shown for a key', () => {
+  it('is the last usable day: a 7-day key granted on Sat 28 Nov shows Fri 4 Dec', () => {
+    const now = new Date(2026, 10, 28, 15, 0).getTime()
+    const currentLedger = 1_000_000
+    const day = lastUsableDay({
+      validUntil: currentLedger + 7 * 17_280,
+      currentLedger,
+      now,
+    })
+    expect(shortDate(day)).toBe('Fri 4 Dec')
   })
 })

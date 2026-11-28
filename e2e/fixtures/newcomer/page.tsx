@@ -263,7 +263,12 @@ function Article() {
         intent: built,
         kind: s.phone === 'none' ? 'set-up' : 'renew',
         practice: dollars(s.balanceCents),
-        until: Date.UTC(2026, 11, 11, 12),
+        // A set-up granted on Sat 28 Nov lasts to Fri 4 Dec; a renewal
+        // after it ended on Fri 4 Dec, to Fri 11 Dec.
+        until:
+          s.phone === 'none'
+            ? Date.UTC(2026, 11, 4, 12)
+            : Date.UTC(2026, 11, 11, 12),
         ended: Date.UTC(2026, 11, 4, 12),
       })
       return

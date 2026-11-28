@@ -862,7 +862,7 @@ test.describe('a signed-in reader on another phone', () => {
       sheet(page).getByRole('heading', { name: 'Tip from this phone' })
     ).toBeVisible()
     await expect(sheet(page)).toContainText(
-      'You are signed in. Your practice money (≈ $3.00) is ready on the phone that received it. Approve once to tip it from this phone too, until Fri 11 Dec.'
+      'You are signed in. Your practice money (≈ $3.00) is ready on the phone that received it. Approve once to tip it from this phone too, until Fri 4 Dec.'
     )
     // Dollars and a date only: no token figure, no clock time.
     await expect(sheet(page)).not.toContainText('XLM')
