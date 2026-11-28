@@ -36,6 +36,8 @@ import {
   syncReadingRoomArticle,
 } from './lib/readingRoomIndex'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
+import { storedArticleContent } from './lib/articleContent'
+import { assertPublishableImages, withShownCover } from './lib/articleImages'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import {
   permanentStorageEnabled,
@@ -82,6 +84,7 @@ import {
 import { scheduleShareReconcile } from './shares'
 import { forgetDraftClientIds } from './lib/write/clientIds'
 import { nextUpdatedAt } from './lib/write/clock'
+import { syncDeskRow } from './lib/write/deskRow'
 
 const WRITER_NOTES_MAX_LENGTH = 5000
 const PUBLISH_RECEIVING_WALLET_ERROR =
@@ -128,9 +131,10 @@ function validateArticleInput(args: {
 }
 
 function assertAuthorCanReceiveTips(user: Doc<'users'>) {
-  // Readers can tip only a wallet the writer proved control of.
+  // Readers can tip only a wallet the writer proved control of. A refusal for
+  // the writer: a ConvexError, so production keeps its text (#633).
   if (!verifiedStellarAddress(user)) {
-    throw new Error(PUBLISH_RECEIVING_WALLET_ERROR)
+    throw new ConvexError(PUBLISH_RECEIVING_WALLET_ERROR)
   }
 }
 
@@ -174,7 +178,7 @@ async function loadReadingRoomArticle(
     authors.set(article.authorId, await enrichWithUser(ctx, article.authorId))
   }
   return {
-    ...stripWriterNotes(article),
+    ...withShownCover(stripWriterNotes(article)),
     readTime: estimateArticleReadingMinutes(article.content),
     author: authors.get(article.authorId) ?? null,
   }
@@ -378,7 +382,7 @@ export const listArticles = query({
     )
     const enrichedArticles = await Promise.all(
       slice.map(async (article) => ({
-        ...stripWriterNotes(article),
+        ...withShownCover(stripWriterNotes(article)),
         readTime: estimateArticleReadingMinutes(article.content),
         author: writers.has(article.authorId)
           ? (writers.get(article.authorId) ?? null)
@@ -718,7 +722,7 @@ export const getArticleBySlug = query({
     }
 
     return {
-      ...stripWriterNotes(article),
+      ...withShownCover(stripWriterNotes(article)),
       arweaveStatus: readableArweaveStatus(article.arweaveStatus),
       author: {
         id: author._id,
@@ -798,7 +802,11 @@ export const getArticleById = query({
 
     const author = await ctx.db.get(article.authorId)
     return {
-      ...stripWriterNotes(article),
+      // The author's editor reads the cover as stored; readers do not get
+      // one from another host (#633).
+      ...(isAuthor
+        ? stripWriterNotes(article)
+        : withShownCover(stripWriterNotes(article))),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author
         ? {
@@ -902,15 +910,17 @@ export const createArticle = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    const content = storedArticleContent(args.content)
 
     // Validate input
     validateArticleInput(args)
 
     if (args.published) {
       assertPublishableArticleTitle(args.title)
-      if (!tiptapJsonHasNonEmptyText(args.content)) {
-        throw new Error('Cannot publish: article body is empty')
+      if (!tiptapJsonHasNonEmptyText(content)) {
+        throw new ConvexError('Cannot publish: article body is empty')
       }
+      assertPublishableImages({ content, coverImage: args.coverImage })
     }
 
     const user = await ctx.db.get(userId)
@@ -935,7 +945,7 @@ export const createArticle = mutation({
     const articleId = await ctx.db.insert('articles', {
       slug: finalSlug,
       title: args.title,
-      content: args.content,
+      content,
       excerpt: args.excerpt,
       coverImage: args.coverImage,
       published: args.published || false,
@@ -947,18 +957,22 @@ export const createArticle = mutation({
       tags: args.tags || [],
       searchContent: buildSearchContent(args.title, args.excerpt, {
         tags: args.tags,
-        content: args.content,
+        content,
       }),
       viewCount: 0,
       highlightCount: 0,
       tipCount: 0,
       totalTipsUsd: 0,
-      readTime: estimateArticleReadingMinutes(args.content),
+      readTime: estimateArticleReadingMinutes(content),
       createdAt: now,
       updatedAt: now,
     })
 
-    await syncArticleUploadReferences(ctx, articleId, null, args)
+    await syncArticleUploadReferences(ctx, articleId, null, {
+      ...args,
+      content,
+    })
+    await syncDeskRow(ctx, articleId)
 
     if (args.published) {
       const row = await ctx.db.get(articleId)
@@ -985,6 +999,10 @@ export const updateArticle = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    const content =
+      args.content === undefined
+        ? undefined
+        : storedArticleContent(args.content)
 
     const article = await ctx.db.get(args.id)
     if (!article) throw new Error('Article not found')
@@ -1029,9 +1047,9 @@ export const updateArticle = mutation({
       }
     }
 
-    if (args.content !== undefined) {
-      updates.content = args.content
-      updates.readTime = estimateArticleReadingMinutes(args.content)
+    if (content !== undefined) {
+      updates.content = content
+      updates.readTime = estimateArticleReadingMinutes(content)
     }
 
     if (args.excerpt !== undefined) updates.excerpt = args.excerpt
@@ -1041,7 +1059,7 @@ export const updateArticle = mutation({
     if (
       args.title !== undefined ||
       args.excerpt !== undefined ||
-      args.content !== undefined ||
+      content !== undefined ||
       args.tags !== undefined
     ) {
       updates.searchContent = buildSearchContent(
@@ -1049,7 +1067,7 @@ export const updateArticle = mutation({
         args.excerpt !== undefined ? args.excerpt : article.excerpt,
         {
           tags: args.tags !== undefined ? args.tags : article.tags,
-          content: args.content !== undefined ? args.content : article.content,
+          content: content !== undefined ? content : article.content,
         }
       )
     }
@@ -1070,6 +1088,7 @@ export const updateArticle = mutation({
     }
 
     await ctx.db.patch(args.id, updates)
+    await syncDeskRow(ctx, args.id)
     if (args.content !== undefined) await scheduleShareReconcile(ctx, args.id)
 
     const updated = await ctx.db.get(args.id)
@@ -1160,11 +1179,12 @@ export const publishArticle = mutation({
     // Validate article has required content before publishing
     assertPublishableArticleTitle(article.title)
     if (!article.content) {
-      throw new Error('Cannot publish: content is required')
+      throw new ConvexError('Cannot publish: content is required')
     }
     if (!tiptapJsonHasNonEmptyText(article.content)) {
-      throw new Error('Cannot publish: article body is empty')
+      throw new ConvexError('Cannot publish: article body is empty')
     }
+    assertPublishableImages(article)
 
     assertArticleListingReady({
       title: article.title,
@@ -1208,6 +1228,7 @@ export const publishArticle = mutation({
       contentHashSchema: ARTICLE_SCHEMA,
       updatedAt: now,
     })
+    await syncDeskRow(ctx, args.id)
 
     const publishedRow = await ctx.db.get(args.id)
     if (publishedRow) {
@@ -1297,6 +1318,7 @@ export const deleteArticle = mutation({
 
     // Delete article
     await ctx.db.delete(args.id)
+    await syncDeskRow(ctx, args.id)
     await forgetDraftClientIds(ctx, args.id)
     await scheduleShareReconcile(ctx, args.id)
 
@@ -1318,6 +1340,7 @@ export const saveDraft = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    const content = storedArticleContent(args.content)
 
     // Validate input
     validateArticleInput(args)
@@ -1344,8 +1367,8 @@ export const saveDraft = mutation({
         searchContent: string
       } = {
         title: args.title,
-        content: args.content,
-        readTime: estimateArticleReadingMinutes(args.content),
+        content,
+        readTime: estimateArticleReadingMinutes(content),
         excerpt: args.excerpt,
         coverImage: args.coverImage,
         tags: args.tags,
@@ -1354,7 +1377,7 @@ export const saveDraft = mutation({
         updatedAt: nextUpdatedAt(article.updatedAt),
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
-          content: args.content,
+          content,
         }),
       }
 
@@ -1370,6 +1393,7 @@ export const saveDraft = mutation({
       }
 
       await ctx.db.patch(args.id, patch)
+      await syncDeskRow(ctx, args.id)
 
       const after = await ctx.db.get(args.id)
       if (after) await syncArticleUploadReferences(ctx, args.id, article, after)
@@ -1395,7 +1419,7 @@ export const saveDraft = mutation({
       const articleId = await ctx.db.insert('articles', {
         slug: finalSlug,
         title: args.title,
-        content: args.content,
+        content,
         excerpt: args.excerpt,
         coverImage: args.coverImage,
         writerNotes: args.writerNotes,
@@ -1407,17 +1431,21 @@ export const saveDraft = mutation({
         tags: args.tags || [],
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
-          content: args.content,
+          content,
         }),
         viewCount: 0,
         highlightCount: 0,
         tipCount: 0,
         totalTipsUsd: 0,
-        readTime: estimateArticleReadingMinutes(args.content),
+        readTime: estimateArticleReadingMinutes(content),
         createdAt: now,
         updatedAt: now,
       })
-      await syncArticleUploadReferences(ctx, articleId, null, args)
+      await syncArticleUploadReferences(ctx, articleId, null, {
+        ...args,
+        content,
+      })
+      await syncDeskRow(ctx, articleId)
       return articleId
     }
   },
@@ -1464,6 +1492,7 @@ export const unpublishArticlesWithPlaceholderTitles = internalMutation({
         publishedAt: undefined,
         updatedAt: now,
       })
+      await syncDeskRow(ctx, article._id)
       await scheduleShareReconcile(ctx, article._id)
 
       articleCountDeltaByAuthor.set(
@@ -1569,6 +1598,7 @@ export const hideReviewedArticles = internalMutation({
       await removeTagLinksForArticle(ctx, article._id)
       await syncReadingRoomArticle(ctx, article._id, null)
       await ctx.db.patch(article._id, { published: false, updatedAt: now })
+      await syncDeskRow(ctx, article._id)
       await scheduleShareReconcile(ctx, article._id)
       deltas.set(article.authorId, (deltas.get(article.authorId) ?? 0) + 1)
     }
@@ -1600,6 +1630,7 @@ export const setAllArticlesToDraft = internalMutation({
           published: false,
           updatedAt: now,
         })
+        await syncDeskRow(ctx, article._id)
         await scheduleShareReconcile(ctx, article._id)
         updated += 1
       }

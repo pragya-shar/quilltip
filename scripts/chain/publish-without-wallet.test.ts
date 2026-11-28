@@ -68,12 +68,13 @@ async function coreReady(t: T) {
       tokenContractId: TOKEN,
       minTip: '1',
       feeBps: 250,
-      paused: { core: false },
       refreshedAt: Date.now(),
     }
     const row = await ctx.db.query('chainConfig').first()
-    if (row) await ctx.db.patch(row._id, fields)
-    else await ctx.db.insert('chainConfig', fields)
+    // Only Core's part: the Tab's cached state stays as seeded (readiness).
+    const paused = { ...(row?.paused ?? {}), core: false }
+    if (row) await ctx.db.patch(row._id, { ...fields, paused })
+    else await ctx.db.insert('chainConfig', { ...fields, paused })
   })
 }
 

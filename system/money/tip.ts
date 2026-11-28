@@ -20,7 +20,15 @@ export type TipControlPhase =
   | { phase: 'failed'; amount: MoneyValue }
   | { phase: 'offline'; amount: MoneyValue }
   | { phase: 'needs-funds'; amount: MoneyValue; available: MoneyValue | null }
-  | { phase: 'other'; words: string; amount: MoneyValue; busy: boolean }
+  | {
+      phase: 'other'
+      words: string
+      amount: MoneyValue
+      busy: boolean
+      /** A second, smaller line inside the button: what the wait is
+       * ("Opening your account"). Inside it, so nothing around moves. */
+      detail?: string
+    }
 
 /** The amount as a label says it: the short text when the money layer
  * gives one ("$1"), else the display text ("$1.00"). */
@@ -73,9 +81,28 @@ export function amountChoosable(state: TipControlPhase): boolean {
   )
 }
 
-/** "Tomás Reyes" → "Tomás": the button names the writer by first name. */
+/** The longest first name a tip's words show, in characters as a reader
+ * sees them (graphemes). */
+export const FIRST_NAME_MAX = 20
+
+const graphemes = (text: string) =>
+  [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)]
+    .length
+
+/**
+ * How a tip's words name the writer (the button, the sheet's title):
+ * "Tomás Reyes" → "Tomás". The first word with a letter in it, so
+ * "🌿 Mara Ito" → "Mara". A word that looks like an email ("@" or "＠"),
+ * runs past FIRST_NAME_MAX characters, no word with a letter, or no name
+ * at all, gives "the writer": an address never shows in a tip's words, a
+ * long word never fills the title, and a tip always names who gets it.
+ */
 export function firstName(name: string): string {
-  return name.trim().split(/\s+/u)[0] ?? name
+  const words = name.trim().split(/\s+/u).filter(Boolean)
+  const word = words.find((each) => /\p{L}/u.test(each))
+  if (!word || /[@＠]/u.test(word) || graphemes(word) > FIRST_NAME_MAX)
+    return 'the writer'
+  return word
 }
 
 /**
@@ -114,9 +141,8 @@ export function tipButtonParts(
       if (!amount) return { words: 'Choose an amount', amount: null }
       if (target === 'passage')
         return { words: 'Tip this line', amount: labelAmount(amount) }
-      const name = firstName(recipient)
       return {
-        words: name ? `Tip ${name}` : 'Tip',
+        words: `Tip ${firstName(recipient)}`,
         amount: labelAmount(amount),
       }
     }

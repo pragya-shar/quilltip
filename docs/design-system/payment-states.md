@@ -99,8 +99,8 @@ title, a detail and up to two actions.
 | `canRetry`  | Pass as `retryAllowed`: the record allows a retry and no condition blocks it.                                                         |
 
 Blocking notices hide the start form: paused, the quick-tip key states, key
-and daily limits, no open tab, tab closing and withdrawal pending. Other
-notices (short balance, settlement delayed, refusals) sit beside it.
+and daily limits, no open tab, tab closing, tab short and withdrawal pending.
+Other notices (short balance, settlement delayed, refusals) sit beside it.
 
 ### Progress sources
 
@@ -448,28 +448,29 @@ region that is mounted empty. Pass `announce` when the notice appears because
 of something the user just did; it is then read once. Without `announce` (a
 condition there when the page loads) it is not announced.
 
-| Notice                       | Title                                                                                     | Detail                                                                                                                                                                                           | Action (default label)  | Emphasis  | Tone    |
-| ---------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- | --------- | ------- |
-| Paused, reader               | Payments are paused                                                                       | Quilltip has paused new payments on Stellar testnet. Tips you already sent still settle, and you can still withdraw your tab.                                                                    | none                    |           | warning |
-| Paused, writer               | Payments are paused                                                                       | Quilltip has paused new payments on Stellar testnet. Tips already sent still settle, and you can still collect.                                                                                  | none                    |           | warning |
-| Insufficient balance, wallet | Not enough XLM in your wallet                                                             | This needs {needed} plus a small network fee. Your wallet can spend {available}. Without amounts: Add test XLM to your wallet or choose a smaller amount. The network fee is small but not zero. | Choose a smaller amount | secondary | warning |
-| Insufficient balance, tab    | Not enough in your tab                                                                    | Your tab has {available} free after tips still settling. Top up or choose a smaller tip. Without an amount: Top up your tab or choose a smaller tip.                                             | Top up                  | primary   | warning |
-| Quick tips not set up here   | Quick tips aren’t set up on this device                                                   | Your tab is open. Set up quick tips here to tip without a wallet prompt. It takes one wallet approval.                                                                                           | Set up quick tips       | primary   | info    |
-| Session key missing          | This device’s quick-tip key is gone                                                       | Your browser cleared it. Your balance is safe, and tips you already sent still settle. Set up quick tips again to keep tipping from your tab.                                                    | Set up quick tips       | primary   | info    |
-| Session key expired          | Quick tips on this device have expired                                                    | Your balance is safe, and tips you already sent still settle. Renewing takes one wallet approval.                                                                                                | Renew quick tips        | primary   | info    |
-| Key limit                    | This device reached its quick-tip limit                                                   | Set up quick tips again to raise it, or tip from your wallet.                                                                                                                                    | Set up quick tips       | secondary | info    |
-| Daily limit                  | Daily quick-tip limit reached                                                             | Tip from your wallet, or try again tomorrow.                                                                                                                                                     | Tip from wallet         | secondary | info    |
-| No open tab                  | You don’t have an open tab                                                                | Open a tab to tip without a wallet prompt, or tip from your wallet.                                                                                                                              | Open a tab              | secondary | info    |
-| Tab closing                  | Your tab is closing                                                                       | Quick tips are off until you add funds or the withdrawal finishes. Tip from your wallet instead.                                                                                                 | Tip from wallet         | secondary | info    |
-| Settlement delayed, reader   | Settlement is taking longer than usual                                                    | Your tips are recorded and will settle. Nothing is lost.                                                                                                                                         | none                    |           | info    |
-| Settlement delayed, writer   | Settlement is taking longer than usual                                                    | These tips are recorded and will settle. You can also settle them yourself with your saved voucher.                                                                                              | Settle it yourself      | secondary | info    |
-| Basket item unavailable      | An article in your basket can’t take tips right now                                       | Remove it to send the rest. Nothing was sent.                                                                                                                                                    | Remove it               | secondary | warning |
-| Withdrawal pending           | Your balance unlocks around {date} (without a date: Your withdrawal is waiting to unlock) | Your tab is closing. Tips you already sent settle first, and quick tips are off. Adding funds before then cancels the withdrawal.                                                                | none                    |           | info    |
-| Withdrawal ready             | Your balance is ready to withdraw                                                         | The waiting period is over. Withdraw to move it to your wallet.                                                                                                                                  | Withdraw {amount}       | primary   | success |
-| Before closing the tab       | Before you close your tab                                                                 | Closing locks your tab balance for about 3 days. Tips you already sent settle first. Adding funds before then cancels it.                                                                        | the flow's "Close tab"  | secondary | info    |
-| NFT threshold                | {tipped} of {threshold} tipped                                                            | Minting unlocks at {threshold}.                                                                                                                                                                  | none                    |           | neutral |
-| Network busy                 | Stellar testnet is busy                                                                   | Stellar testnet did not accept it. Try again in a minute.                                                                                                                                        | none                    |           | warning |
-| Refused                      | per refusal (above)                                                                       | per refusal (above)                                                                                                                                                                              | none                    |           | warning |
+| Notice                       | Title                                                                                     | Detail                                                                                                                                                                                                                                                           | Action (default label)             | Emphasis  | Tone    |
+| ---------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- | --------- | ------- |
+| Paused, reader               | Payments are paused                                                                       | Quilltip has paused new payments on Stellar testnet. Tips you already sent still settle, and you can still withdraw your tab.                                                                                                                                    | none                               |           | warning |
+| Paused, writer               | Payments are paused                                                                       | Quilltip has paused new payments on Stellar testnet. Tips already sent still settle, and you can still collect.                                                                                                                                                  | none                               |           | warning |
+| Insufficient balance, wallet | Not enough XLM in your wallet                                                             | This needs {needed} plus a small network fee. Your wallet can spend {available}. Without amounts: Add test XLM to your wallet or choose a smaller amount. The network fee is small but not zero.                                                                 | Choose a smaller amount            | secondary | warning |
+| Insufficient balance, tab    | Not enough in your tab                                                                    | Your tab has {available} free after tips still settling. Top up or choose a smaller tip. Without an amount: Top up your tab or choose a smaller tip.                                                                                                             | Top up                             | primary   | warning |
+| Tab short                    | Your tab is short                                                                         | Tips you already sent need {short} more than your tab holds. They settle after you top up, and quick tips work again then. Without an amount: Tips you already sent need more than your tab holds. They settle after you top up, and quick tips work again then. | Top up (quick tip and dialog only) | primary   | warning |
+| Quick tips not set up here   | Quick tips aren’t set up on this device                                                   | Your tab is open. Set up quick tips here to tip without a wallet prompt. It takes one wallet approval.                                                                                                                                                           | Set up quick tips                  | primary   | info    |
+| Session key missing          | This device’s quick-tip key is gone                                                       | Your browser cleared it. Your balance is safe, and tips you already sent still settle. Set up quick tips again to keep tipping from your tab.                                                                                                                    | Set up quick tips                  | primary   | info    |
+| Session key expired          | Quick tips on this device have expired                                                    | Your balance is safe, and tips you already sent still settle. Renewing takes one wallet approval.                                                                                                                                                                | Renew quick tips                   | primary   | info    |
+| Key limit                    | This device reached its quick-tip limit                                                   | Set up quick tips again to raise it, or tip from your wallet.                                                                                                                                                                                                    | Set up quick tips                  | secondary | info    |
+| Daily limit                  | Daily quick-tip limit reached                                                             | Tip from your wallet, or try again tomorrow.                                                                                                                                                                                                                     | Tip from wallet                    | secondary | info    |
+| No open tab                  | You don’t have an open tab                                                                | Open a tab to tip without a wallet prompt, or tip from your wallet.                                                                                                                                                                                              | Open a tab                         | secondary | info    |
+| Tab closing                  | Your tab is closing                                                                       | Quick tips are off until you add funds or the withdrawal finishes. Tip from your wallet instead.                                                                                                                                                                 | Tip from wallet                    | secondary | info    |
+| Settlement delayed, reader   | Settlement is taking longer than usual                                                    | Your tips are recorded and will settle. Nothing is lost.                                                                                                                                                                                                         | none                               |           | info    |
+| Settlement delayed, writer   | Settlement is taking longer than usual                                                    | These tips are recorded and will settle. You can also settle them yourself with your saved voucher.                                                                                                                                                              | Settle it yourself                 | secondary | info    |
+| Basket item unavailable      | An article in your basket can’t take tips right now                                       | Remove it to send the rest. Nothing was sent.                                                                                                                                                                                                                    | Remove it                          | secondary | warning |
+| Withdrawal pending           | Your balance unlocks around {date} (without a date: Your withdrawal is waiting to unlock) | Your tab is closing. Tips you already sent settle first, and quick tips are off. Adding funds before then cancels the withdrawal.                                                                                                                                | none                               |           | info    |
+| Withdrawal ready             | Your balance is ready to withdraw                                                         | The waiting period is over. Withdraw to move it to your wallet.                                                                                                                                                                                                  | Withdraw {amount}                  | primary   | success |
+| Before closing the tab       | Before you close your tab                                                                 | Closing locks your tab balance for about 3 days. Tips you already sent settle first. Adding funds before then cancels it.                                                                                                                                        | the flow's "Close tab"             | secondary | info    |
+| NFT threshold                | {tipped} of {threshold} tipped                                                            | Minting unlocks at {threshold}.                                                                                                                                                                                                                                  | none                               |           | neutral |
+| Network busy                 | Stellar testnet is busy                                                                   | Stellar testnet did not accept it. Try again in a minute.                                                                                                                                                                                                        | none                               |           | warning |
+| Refused                      | per refusal (above)                                                                       | per refusal (above)                                                                                                                                                                                                                                              | none                               |           | warning |
 
 A notice that shows an amount (insufficient balance with amounts, withdrawal
 ready, NFT threshold) carries the testnet label.
@@ -601,8 +602,11 @@ Notes:
 13. These flows move no XLM from the wallet beyond the network fee, so the
     insufficient-balance notice uses its no-amount copy.
 14. The new-key flow is the action behind the session-key notices.
-15. Pass `unlocksAround`, and show the withdrawal-pending notice with the
-    same date. Show the before-closing notice beside "Close tab" first.
+15. Pass `unlocksAround` to the close result. On the tab page the balance
+    note and the timeline carry the date, so the withdrawal-pending notice
+    goes without it. Once the estimated moment has passed and the unlock
+    ledger has not, both say "Unlocks soon", never a past date (#671). Show
+    the before-closing notice beside "Close tab" first.
 16. A writer's receiving wallet must be verified; use `verifyHref` to the
     dashboard wallet page.
 17. Settle own is the action behind the writer's settlement-delayed notice.
@@ -612,20 +616,37 @@ Notes:
 ## Amounts
 
 - **Primary:** XLM from base units, through `formatXlm` (`formatXlmFromStroops`).
-  Full stroop precision, grouped thousands, no trailing zeros: `0.975 XLM`,
-  `0.0000039 XLM`, `12,345,678,901.2345678 XLM`. Invalid input shows "–", never
-  a wrong number. Inline amounts use `XlmAmount`, which keeps the unit on the
-  same line.
+  An exact figure (a prepare response, a receipt, history, settled balances)
+  keeps full stroop precision, grouped thousands, no trailing zeros:
+  `0.975 XLM`, `0.0000039 XLM`, `12,345,678,901.2345678 XLM`. Never round a
+  figure that is stated as exact. Invalid input shows "–", never a wrong
+  number. Inline amounts use `XlmAmount`, which keeps the unit on the same
+  line.
 - **Secondary:** the cents quote, when the caller has one, after the testnet
-  label: "About {usd} in real XLM", for example "About $0.12 in real XLM", or
-  "Under $0.01 in real XLM". It says what the same amount of real XLM is
-  worth; it is not the amount paid.
+  label: "Worth about {usd} if this were real XLM", for example
+  "Worth about $0.12 if this were real XLM", or
+  "Worth under $0.01 if this were real XLM". It says what the same amount
+  would be worth as real XLM; it is not the price, and the testnet amount
+  has no value.
 - **Estimates:** before prepare returns, the XLM figure is a conversion from
-  the chosen cents. Pass `estimate`: every figure reads "About …" and the
-  caption adds "Final amount shown before you approve". `coreTipSplit`
-  mirrors the Core rule for that preview only: the fee is
-  `floor(gross × 250 / 10,000)` and the author side gets the remainder (I-1).
-  A 40-stroop tip splits 39 and 1.
+  the chosen cents. Pass `estimate`: every figure reads "About …". One
+  summary rounds as a whole, through `estimateSummary`: every figure at the
+  total's precision, two decimals from 1 XLM and three below it, half up,
+  and the first breakdown line is the shown total minus the other shown
+  lines, so the lines a reader adds give the total they see ("About 8.11
+  XLM" over "About 7.91 XLM" and "About 0.2 XLM"). A non-zero figure that
+  rounds to 0 reads "Under 0.001 XLM" (or "Under 0.01 XLM" from 1 XLM). A
+  zero or missing amount, such as a basket before its price is known, shows
+  "–", never "About 0 XLM". The testnet label adds its detail, and the
+  caption says where the exact amount comes from:
+  "Your wallet shows the exact amount before you approve." While a tab can
+  send the same amount, which has no wallet prompt, pass
+  `estimateCaption={ESTIMATE.tabCaption}`:
+  "The exact amount shows once you send." Once prepare returns, show its
+  exact figures instead: never an estimate where an exact figure exists.
+  `coreTipSplit` mirrors the Core rule for that preview only: the fee is
+  `floor(gross × 250 / 10,000)` and the author side gets the remainder
+  (I-1). A 40-stroop tip splits 39 and 1.
 - **Breakdown:** pass the author share and the platform fee as values from
   Convex (the prepare response) or the `Tipped` event, labelled "To the
   author" and "Platform fee". The 97.5% belongs in the trust section, not in
@@ -643,7 +664,8 @@ Notes:
   testnet"): `AmountSummary` always, a result with a summary or a link, the
   checking step with a link, and notices that show an amount.
   `TestnetLabel detail` adds "Practice funds only" where a reader first meets
-  an amount, such as the first tip dialog step.
+  an amount: the first tip dialog step, and every estimate in
+  `AmountSummary` (the dialog and the basket once an amount is chosen).
 - Step sentences do not repeat the network ("Sending…"); result details name
   it where a payment is recorded.
 - Amounts read "XLM", not "test XLM": the label beside them carries the

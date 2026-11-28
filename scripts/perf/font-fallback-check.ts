@@ -42,7 +42,11 @@ import {
   type Page,
 } from '@playwright/test'
 import { startFixtureBackend } from './fixture-backend'
-import { startProductionApp } from './production-app'
+import {
+  fixtureBackendPort,
+  perfPort,
+  startProductionApp,
+} from './production-app'
 import {
   READING_FALLBACK,
   changedFaces as changedReadingFaces,
@@ -52,8 +56,8 @@ import {
 } from './font-gates'
 import { FONT_FALLBACK_ROUTES, SURFACE_FONT_FALLBACK } from './routes'
 
-const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
-const APP_PORT = Number(process.env.PERF_APP_PORT ?? 3199)
+const CONVEX_PORT = fixtureBackendPort()
+const APP_PORT = await perfPort('PERF_APP_PORT')
 const BASE_URL = process.env.PERF_BASE_URL ?? `http://127.0.0.1:${APP_PORT}`
 
 const ENGINES: Record<string, BrowserType> = { chromium, firefox, webkit }
@@ -527,7 +531,7 @@ function checkMovement(
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL)
+  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
   const failures: string[] = []
   try {
     for (const engineName of ENGINE_NAMES) {

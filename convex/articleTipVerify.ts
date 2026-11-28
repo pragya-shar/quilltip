@@ -1,4 +1,5 @@
 import { confirmedTipPatch } from './lib/verifiedTips'
+import { nonEditUpdatedAt } from './lib/write/deskRow'
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
 import { v } from 'convex/values'
 import {
@@ -21,6 +22,7 @@ import {
 import { resolveHorizonUrl } from './stellarVerify'
 import { creditAuthorEarnings, writerShareCents } from './lib/authorEarnings'
 import { creditV1TipTotals } from './lib/lifetimeEarnings'
+import { syncTipCounts } from './lib/counts/sync'
 
 export const getArticleTipForVerify = internalQuery({
   args: { tipId: v.id('tips') },
@@ -204,6 +206,7 @@ export const confirmVerifiedArticleTip = internalMutation({
       stellarLedger: args.stellarLedger,
       failureReason: undefined,
     })
+    await syncTipCounts(ctx, 'tips', args.tipId, now)
 
     const article = await ctx.db.get(tip.articleId)
     if (article) {
@@ -211,7 +214,7 @@ export const confirmVerifiedArticleTip = internalMutation({
       await ctx.db.patch(tip.articleId, {
         tipCount,
         totalTipsUsd: (article.totalTipsUsd || 0) + tip.amountUsd,
-        updatedAt: now,
+        ...nonEditUpdatedAt(article, now),
       })
       await syncReadingRoomEngagement(ctx, tip.articleId, { tipCount })
     }

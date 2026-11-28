@@ -6,8 +6,12 @@ import {
   NONCE_HEADER,
 } from '@/lib/security/contentSecurityPolicy'
 
-const fetchQuery = vi.hoisted(() => vi.fn())
-vi.mock('convex/nextjs', () => ({ fetchQuery }))
+// The proxy's backend checks (#609) go through publicQuery.
+const publicQuery = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/seo/publicQuery', async (original) => ({
+  ...(await original<typeof import('@/lib/seo/publicQuery')>()),
+  publicQuery,
+}))
 
 const { proxy } = await import('../../proxy')
 
@@ -43,7 +47,7 @@ beforeEach(() => {
   )
   vi.stubEnv('NEXT_PUBLIC_STELLAR_RPC_URL', '')
   vi.stubEnv('VERCEL_ENV', '')
-  fetchQuery.mockReset()
+  publicQuery.mockReset()
 })
 
 afterEach(() => {
@@ -51,9 +55,9 @@ afterEach(() => {
 })
 
 describe('content security policy on proxy responses', () => {
-  // The shell's home, the sign-in page and an old page still rendered
-  // (`/articles` only redirects now, and a redirect carries no policy).
-  it.each(['/', '/login', '/wallet/practice'])(
+  // The shell's home and Pocket, and an old page still rendered (`/articles`
+  // and `/login` only redirect now, and a redirect carries no policy).
+  it.each(['/', '/pocket', '/wallet/practice'])(
     '%s allows scripts only from self and the response nonce',
     async (path) => {
       const response = await pageResponse(path)
@@ -67,7 +71,7 @@ describe('content security policy on proxy responses', () => {
   )
 
   it('forwards the same nonce to the page renderer', async () => {
-    const response = await pageResponse('/login')
+    const response = await pageResponse('/pocket')
     const policy = response.headers.get('content-security-policy')!
     const nonce = policy.match(/'nonce-([^']+)'/)![1]
     // NextResponse.next({ request }) passes overridden request headers to the
@@ -101,6 +105,26 @@ describe('content security policy on proxy responses', () => {
     ])
   })
 
+  it('limits img-src to this deployment and the listed hosts, with no wildcard (#615)', async () => {
+    const header =
+      (await pageResponse('/')).headers.get('content-security-policy') ?? ''
+    expect(header).not.toContain('*.convex.cloud')
+    expect(header).not.toContain('*.convex.site')
+    const imgSrc = directives(header).get('img-src') ?? []
+    expect(imgSrc).toEqual([
+      "'self'",
+      'data:',
+      'blob:',
+      'https://example-deployment-123.convex.cloud/api/storage/',
+      'https://img.youtube.com/vi/',
+      'https://images.unsplash.com/',
+      'https://plus.unsplash.com/',
+      'https://arweave.net/',
+      'https://stellar.creit.tech',
+    ])
+    expect(imgSrc.filter((source) => source.includes('*'))).toEqual([])
+  })
+
   it('sets the restrictive document directives', async () => {
     const policy = policyOf(await pageResponse('/'))
     expect(policy.get('default-src')).toEqual(["'self'"])
@@ -117,7 +141,7 @@ describe('content security policy on proxy responses', () => {
   })
 
   it('keeps the policy on a missing article answered with 404', async () => {
-    fetchQuery.mockResolvedValue({ kind: 'missing' })
+    publicQuery.mockResolvedValue({ kind: 'missing' })
     const response = await pageResponse('/someone/missing-article')
     expect(response.status).toBe(404)
     expect(policyOf(response).get('script-src')?.[1]).toMatch(/^'nonce-/)

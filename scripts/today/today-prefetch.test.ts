@@ -2,7 +2,9 @@
 /**
  * Today never prefetches a page the old layout still serves, or a writer or
  * an article behind the route check, on render: its links go through the
- * shell's AppLink (lib/routing/legacyRoutes.ts decides). Here Today is
+ * shell's AppLink (lib/routing/legacyRoutes.ts decides), which draws a plain
+ * link to a page the old layout serves, so a click is one document load and
+ * nothing is prefetched. Here Today is
  * rendered against the real route tree and every link it draws is checked;
  * scripts/system/legacy-routes.test.ts holds every surface to AppLink.
  */
@@ -86,7 +88,7 @@ test('the old layout still serves writers and the desk, so the rule applies', ()
   expect(tree.segments).toContain('write')
 })
 
-test('a rendered Today prefetches no page the old layout serves', () => {
+test('a rendered Today links each page the old layout serves with a plain link', () => {
   const links = [...markup.matchAll(/<a\b[^>]*>/g)].map((m) => m[0])
   const pages = links
     .map((tag) => ({
@@ -102,7 +104,8 @@ test('a rendered Today prefetches no page the old layout serves', () => {
       '/ama/noon',
     ])
   )
-  for (const link of pages) expect(link.prefetch, link.href).toBe('false')
+  // Not drawn by next/link, so no client navigation and no prefetch.
+  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
 })
 
 test('the opening’s Read more is named after its article, in one hidden span', () => {

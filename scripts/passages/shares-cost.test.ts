@@ -1,9 +1,10 @@
 /// <reference types="vite/client" />
 /**
  * The cost of share paths on the worst article shapes: every path that reads
- * an article's text (`create`, `resolve`, `sweep`, `reconcileArticle`) stays
- * well under the one-second function limit, or refuses or skips the article
- * before any sentence work.
+ * an article's text (`create`, `resolve`, `sweep`, `reconcileArticle`) does
+ * work linear in the article, or refuses or skips the article before any
+ * sentence work. The work is counted (`passageWork`), not timed, so a loaded
+ * machine cannot fail it.
  */
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
@@ -15,11 +16,14 @@ import {
   MAX_SHAREABLE_BREAKS,
   SHARE_CODE_SECRET_ENV,
 } from '../../convex/shares'
-import { canonicalText, sentencesOf } from '../../lib/passages/sentences'
+import {
+  canonicalText,
+  passageWork,
+  resetPassageWork,
+  sentencesOf,
+} from '../../lib/passages/sentences'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
-/** Well under the one-second function limit, with room for a loaded machine. */
-const BUDGET_MS = 1_000
 
 beforeEach(() => {
   vi.stubEnv(SHARE_CODE_SECRET_ENV, 'test-share-secret-0123456789abcdef')
@@ -83,8 +87,11 @@ async function setup(content: unknown) {
 
 type World = Awaited<ReturnType<typeof setup>>
 
-async function timed<T>(run: () => Promise<T>): Promise<[number, T | string]> {
-  const started = performance.now()
+type Work = typeof passageWork
+
+/** Runs one path and returns the passage work it did, and its answer. */
+async function measured<T>(run: () => Promise<T>): Promise<[Work, T | string]> {
+  resetPassageWork()
   let out: T | string
   try {
     out = await run()
@@ -94,7 +101,39 @@ async function timed<T>(run: () => Promise<T>): Promise<[number, T | string]> {
         ? String((error.data as { code: string }).code)
         : String(error)
   }
-  return [performance.now() - started, out]
+  return [{ ...passageWork }, out]
+}
+
+/** The size of an article's text and its number of sentences. */
+function sizeOf(content: unknown) {
+  const canonical = canonicalText(content)
+  return {
+    text: canonical.text.length,
+    sentences: sentencesOf(canonical).length,
+  }
+}
+
+/**
+ * Linear work for a path that checks `quotes` stored quotes of at most
+ * `quoteLength` characters: the article split and indexed once, and for each
+ * quote at most two searches, each trying every sentence start once and
+ * confirming at most three placements character by character.
+ */
+function expectLinear(
+  work: Work,
+  size: { text: number; sentences: number },
+  quotes: number,
+  quoteLength: number
+) {
+  expect(work.split).toBeLessThanOrEqual(size.text)
+  expect(work.indexed).toBeLessThanOrEqual(2 * size.text)
+  expect(work.tried).toBeLessThanOrEqual(2 * quotes * (size.sentences + 1))
+  expect(work.compared).toBeLessThanOrEqual(2 * quotes * 3 * quoteLength)
+}
+
+/** No sentence was split, indexed or searched. */
+function expectNoSentenceWork(work: Work) {
+  expect(work).toEqual({ split: 0, indexed: 0, tried: 0, compared: 0 })
 }
 
 async function replace(w: World, articleId: Id<'articles'>, content: unknown) {
@@ -115,12 +154,14 @@ const reconcile = (w: World) =>
 describe('10,000 copies of "5!" and 167-sentence quotes', () => {
   const fives = (n: number) => Array.from({ length: n }, () => '5!').join(' ')
 
-  test('create, resolve, sweep and reconcile stay within budget', async () => {
+  test('create, resolve, sweep and reconcile do linear work', async () => {
     const w = await setup(doc(paragraph(fives(10_000))))
     const sentences = sentencesOf(canonicalText(doc(paragraph(fives(10_000)))))
+    const size = sizeOf(doc(paragraph(fives(10_000))))
+    const quote = fives(167).length
     const codes: string[] = []
     for (let k = 0; k < 3; k++) {
-      const [ms, out] = await timed(() =>
+      const [work, out] = await measured(() =>
         w.reader.mutation(api.shares.create, {
           articleId: w.ids.article,
           passage: {
@@ -130,47 +171,47 @@ describe('10,000 copies of "5!" and 167-sentence quotes', () => {
         })
       )
       expect(out).toMatchObject({ code: expect.any(String) })
-      expect(ms).toBeLessThan(BUDGET_MS)
+      expectLinear(work, size, 1, quote)
       codes.push((out as { code: string }).code)
     }
-    const [resolveMs, resolved] = await timed(() =>
-      w.t.mutation(api.shares.resolve, { code: codes[0]! })
+    const [resolveWork, resolved] = await measured(() =>
+      w.t.query(api.shares.resolve, { code: codes[0]! })
     )
     expect(resolved).toMatchObject({ status: 'exact' })
-    expect(resolveMs).toBeLessThan(BUDGET_MS)
+    expectLinear(resolveWork, size, 1, quote)
 
     await replace(w, w.ids.article, doc(paragraph(fives(10_000))))
-    const [sweepMs, swept] = await timed(() => sweepStep(w))
+    const [sweepWork, swept] = await measured(() => sweepStep(w))
     expect(swept).toMatchObject({ rechecked: 3, cleared: 0 })
-    expect(sweepMs).toBeLessThan(BUDGET_MS)
-    const [reconcileMs, reconciled] = await timed(() => reconcile(w))
+    expectLinear(sweepWork, size, 3, quote)
+    const [reconcileWork, reconciled] = await measured(() => reconcile(w))
     expect(reconciled).toEqual({ cleared: 0, done: true })
-    expect(reconcileMs).toBeLessThan(BUDGET_MS)
+    expectLinear(reconcileWork, size, 3, quote)
 
     // 9,853 sentences; every candidate now fails only at its last sentence.
     const lateMiss = Array.from({ length: 59 }, () => `${fives(166)} 6!`).join(
       ' '
     )
     await replace(w, w.ids.article, doc(paragraph(lateMiss)))
-    const [missMs, missed] = await timed(() =>
-      w.t.mutation(api.shares.resolve, { code: codes[1]! })
+    const late = sizeOf(doc(paragraph(lateMiss)))
+    const [missWork, missed] = await measured(() =>
+      w.t.query(api.shares.resolve, { code: codes[1]! })
     )
-    expect(missed).toBeNull()
-    expect(missMs).toBeLessThan(BUDGET_MS)
-    const [sweep2Ms, swept2] = await timed(() => sweepStep(w))
-    // The clear that resolve scheduled may run first (real timers here).
+    expect(missed).toMatchObject({ status: 'changed', passage: null })
+    expectLinear(missWork, late, 1, quote)
+    const [sweep2Work, swept2] = await measured(() => sweepStep(w))
     const { rechecked, cleared } = swept2 as {
       rechecked: number
       cleared: number
     }
     expect(cleared).toBe(rechecked)
     expect(cleared).toBeGreaterThanOrEqual(2)
-    expect(sweep2Ms).toBeLessThan(BUDGET_MS)
+    expectLinear(sweep2Work, late, 3, quote)
     const rows = await w.t.run((ctx) => ctx.db.query('shares').collect())
     expect(rows.every((r) => r.quote === null)).toBe(true)
   })
 
-  test('reconcile of a full batch of long quotes stays within budget', async () => {
+  test('reconcile of a full batch of long quotes does linear work per quote', async () => {
     const w = await setup(doc(paragraph(fives(10_000))))
     await w.t.run(async (ctx) => {
       for (let i = 0; i < 100; i++) {
@@ -188,16 +229,21 @@ describe('10,000 copies of "5!" and 167-sentence quotes', () => {
         })
       }
     })
-    const [ms, out] = await timed(() => reconcile(w))
+    const [work, out] = await measured(() => reconcile(w))
     expect(out).toEqual({ cleared: 100, done: true })
-    expect(ms).toBeLessThan(BUDGET_MS)
+    expectLinear(
+      work,
+      sizeOf(doc(paragraph(fives(10_000)))),
+      100,
+      `${fives(166)} 6!`.length
+    )
   })
 })
 
 describe('one paragraph of "中." joined by hard breaks', () => {
   const plain = 'A plain line to share.'
 
-  test('under the break limit: every path stays within budget', async () => {
+  test('under the break limit: every path does linear work', async () => {
     const w = await setup(doc(paragraph(plain)))
     const { code } = await w.t.mutation(api.shares.create, {
       articleId: w.ids.article,
@@ -205,24 +251,25 @@ describe('one paragraph of "中." joined by hard breaks', () => {
     })
     const heavy = doc(paragraph(plain), brokenParagraph(MAX_SHAREABLE_BREAKS))
     await replace(w, w.ids.article, heavy)
-    const [resolveMs, resolved] = await timed(() =>
-      w.t.mutation(api.shares.resolve, { code })
+    const size = sizeOf(heavy)
+    const [resolveWork, resolved] = await measured(() =>
+      w.t.query(api.shares.resolve, { code })
     )
     expect(resolved).toMatchObject({ status: 'exact' })
-    expect(resolveMs).toBeLessThan(BUDGET_MS)
-    const [createMs, created] = await timed(() =>
+    expectLinear(resolveWork, size, 1, plain.length)
+    const [createWork, created] = await measured(() =>
       w.t.mutation(api.shares.create, {
         articleId: w.ids.article,
         passage: { startOffset: 0, endOffset: 0 },
       })
     )
     expect(created).toEqual({ code })
-    expect(createMs).toBeLessThan(BUDGET_MS)
-    const [sweepMs, swept] = await timed(() => sweepStep(w))
+    expectLinear(createWork, size, 1, plain.length)
+    const [sweepWork, swept] = await measured(() => sweepStep(w))
     expect(swept).toMatchObject({ rechecked: 1, cleared: 0 })
-    expect(sweepMs).toBeLessThan(BUDGET_MS)
-    const [reconcileMs] = await timed(() => reconcile(w))
-    expect(reconcileMs).toBeLessThan(BUDGET_MS)
+    expectLinear(sweepWork, size, 1, plain.length)
+    const [reconcileWork] = await measured(() => reconcile(w))
+    expectLinear(reconcileWork, size, 1, plain.length)
   })
 
   test('past the break limit: refused or skipped before any sentence work', async () => {
@@ -236,25 +283,25 @@ describe('one paragraph of "中." joined by hard breaks', () => {
       w.ids.article,
       doc(paragraph(plain), brokenParagraph(20_000))
     )
-    const [resolveMs, resolved] = await timed(() =>
-      w.t.mutation(api.shares.resolve, { code })
+    const [resolveWork, resolved] = await measured(() =>
+      w.t.query(api.shares.resolve, { code })
     )
     expect(resolved).toBeNull()
-    expect(resolveMs).toBeLessThan(BUDGET_MS)
-    const [createMs, created] = await timed(() =>
+    expectNoSentenceWork(resolveWork)
+    const [createWork, created] = await measured(() =>
       w.t.mutation(api.shares.create, {
         articleId: w.ids.article,
         passage: { startOffset: 0, endOffset: 0 },
       })
     )
     expect(created).toBe('ARTICLE_TOO_LONG')
-    expect(createMs).toBeLessThan(BUDGET_MS)
-    const [sweepMs, swept] = await timed(() => sweepStep(w))
+    expectNoSentenceWork(createWork)
+    const [sweepWork, swept] = await measured(() => sweepStep(w))
     expect(swept).toMatchObject({ skipped: 1, cleared: 0 })
-    expect(sweepMs).toBeLessThan(BUDGET_MS)
-    const [reconcileMs, reconciled] = await timed(() => reconcile(w))
+    expectNoSentenceWork(sweepWork)
+    const [reconcileWork, reconciled] = await measured(() => reconcile(w))
     expect(reconciled).toEqual({ cleared: 0, done: true })
-    expect(reconcileMs).toBeLessThan(BUDGET_MS)
+    expectNoSentenceWork(reconcileWork)
   })
 })
 
@@ -270,52 +317,53 @@ describe('one paragraph with a long run of combining marks', () => {
       passage: { startOffset: 0, endOffset: 0 },
     })
     await replace(w, w.ids.article, doc(paragraph(plain), paragraph(marks)))
-    const [resolveMs, resolved] = await timed(() =>
-      w.t.mutation(api.shares.resolve, { code })
+    const [resolveWork, resolved] = await measured(() =>
+      w.t.query(api.shares.resolve, { code })
     )
     expect(resolved).toBeNull()
-    expect(resolveMs).toBeLessThan(BUDGET_MS)
-    const [createMs, created] = await timed(() =>
+    expectNoSentenceWork(resolveWork)
+    const [createWork, created] = await measured(() =>
       w.t.mutation(api.shares.create, {
         articleId: w.ids.article,
         passage: { startOffset: 0, endOffset: 0 },
       })
     )
     expect(created).toBe('ARTICLE_TOO_LONG')
-    expect(createMs).toBeLessThan(BUDGET_MS)
-    const [sweepMs, swept] = await timed(() => sweepStep(w))
+    expectNoSentenceWork(createWork)
+    const [sweepWork, swept] = await measured(() => sweepStep(w))
     expect(swept).toMatchObject({ skipped: 1, cleared: 0 })
-    expect(sweepMs).toBeLessThan(BUDGET_MS)
-    const [reconcileMs, reconciled] = await timed(() => reconcile(w))
+    expectNoSentenceWork(sweepWork)
+    const [reconcileWork, reconciled] = await measured(() => reconcile(w))
     expect(reconciled).toEqual({ cleared: 0, done: true })
-    expect(reconcileMs).toBeLessThan(BUDGET_MS)
+    expectNoSentenceWork(reconcileWork)
   })
 
-  test('runs of 32 marks are searched, within budget', async () => {
+  test('runs of 32 marks are searched, with linear work', async () => {
     const run = Array.from(
       { length: 2_000 },
       () => 'a' + '\u0300'.repeat(32)
     ).join(' ')
     const w = await setup(doc(paragraph(plain), paragraph(run)))
-    const [createMs, created] = await timed(() =>
+    const size = sizeOf(doc(paragraph(plain), paragraph(run)))
+    const [createWork, created] = await measured(() =>
       w.t.mutation(api.shares.create, {
         articleId: w.ids.article,
         passage: { startOffset: 0, endOffset: 0 },
       })
     )
     expect(created).toMatchObject({ code: expect.any(String) })
-    expect(createMs).toBeLessThan(BUDGET_MS)
+    expectLinear(createWork, size, 1, plain.length)
     const { code } = created as { code: string }
-    const [resolveMs, resolved] = await timed(() =>
-      w.t.mutation(api.shares.resolve, { code })
+    const [resolveWork, resolved] = await measured(() =>
+      w.t.query(api.shares.resolve, { code })
     )
     expect(resolved).toMatchObject({ status: 'exact' })
-    expect(resolveMs).toBeLessThan(BUDGET_MS)
+    expectLinear(resolveWork, size, 1, plain.length)
     await replace(w, w.ids.article, doc(paragraph(plain), paragraph(run)))
-    const [sweepMs, swept] = await timed(() => sweepStep(w))
+    const [sweepWork, swept] = await measured(() => sweepStep(w))
     expect(swept).toMatchObject({ rechecked: 1, cleared: 0 })
-    expect(sweepMs).toBeLessThan(BUDGET_MS)
-    const [reconcileMs] = await timed(() => reconcile(w))
-    expect(reconcileMs).toBeLessThan(BUDGET_MS)
+    expectLinear(sweepWork, size, 1, plain.length)
+    const [reconcileWork] = await measured(() => reconcile(w))
+    expectLinear(reconcileWork, size, 1, plain.length)
   })
 })
