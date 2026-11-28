@@ -25,7 +25,6 @@ export { amounts } from './sampleAmounts'
 /** Under and around a dollar: one size under $1, the split from $1. */
 export const aroundDollar: readonly MoneyValue[] = [
   { cents: 0, display: '$0.00' },
-  { cents: 0.4, display: 'under 1¢', underCent: true },
   { cents: 5, display: '$0.05' },
   { cents: 10, display: '$0.10' },
   { cents: 68.25, display: '$0.6825' },

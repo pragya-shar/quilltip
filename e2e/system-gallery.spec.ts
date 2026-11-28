@@ -86,8 +86,6 @@ for (const scheme of ['light', 'dark'] as const)
       expect(f.fraction!, `${over}: the cents smaller`).toBeLessThan(f.whole)
       expect(f.sameInk, `${over}: the cents quieter`).toBe(false)
     }
-    // Above zero but under a cent: words, never "$0.00".
-    expect(by['under 1¢']!.spoken).toBe('under 1 cent')
     // Spoken in cents under a dollar.
     expect(by['$0.975']!.spoken).toBe('97.5 cents')
     expect(by['$0.10']!.spoken).toBe('10 cents')

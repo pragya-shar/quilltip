@@ -144,7 +144,7 @@ export function OverlaysSection() {
               showToast({
                 tone: 'failure',
                 title: 'That tip did not go through',
-                description: 'You were not charged.',
+                description: 'The server refused it. You were not charged.',
               })
             }
           >

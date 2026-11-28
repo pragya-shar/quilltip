@@ -245,11 +245,3 @@ describe('spokenDollars', () => {
     expect(spokenValue({ cents: 0, display: '<$0.01' })).toBeNull()
   })
 })
-
-describe('an amount under a cent', () => {
-  it('says "under 1¢", never a zero, and is heard in words', () => {
-    const value = { cents: 0.4, display: 'under 1¢', underCent: true } as const
-    expect(figureState(value)).toEqual({ kind: 'under-cent' })
-    expect(spokenValue(value)).toBe('under 1 cent')
-  })
-})

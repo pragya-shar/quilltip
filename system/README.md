@@ -105,9 +105,13 @@ Wire `TipControl` to `useTip(target, meta)` from `hooks/payments`:
 | `onOpenBalance`     | `() => sheetStack.open('pocket')`: the tray's caption becomes a control, the way to the balance on a pushed screen at phone width ("about 7 dollars ready to tip. Open balance")                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Amounts on the button are the money layer's short text when it gives one (`short`: "$1"), else `display`. The words follow the design's tip moment: "Tip Tomás $1", "Tip this line $1", "Sending $1",
-"Sent $1", "Try again: tip $1" with "Not now" and the reason "That tip did
-not go through. You were not charged.", "Offline. You can tip when you
-reconnect.", "Add money to tip $1". After a refusal, the button states the
+"Sent $1", "Checking your tip $1" (sent, the answer lost: no promise about
+money, no new tip), "Try again: tip $1" with "Not now" and the reason "That
+tip did not go through. Your $1 is back in your balance. You were not
+charged." (only for a refusal the server confirmed), "Offline. You can tip
+when you reconnect.", "Add money to tip $1". A failure code's outcome comes
+from one table, `tipOutcome` in system/money/tip.ts: sent, refused, or not
+known; a code with no row is not known. After a refusal, the button states the
 amount chosen since, as the amount control does. Focus goes to the status when a tip is
 held or sending, stays on "Sent", and moves to the reason on a failure; the
 one live announcement is "Cancelled. Nothing was sent." A held key or a
@@ -456,11 +460,13 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
   only, never a negative amount. Money in uses `tone="in"`.
 - One testnet line, one phrase: "Quilltip runs on Stellar testnet. Tips are
   practice money." `TestnetNote` carries it and nothing else. It sits in
-  three places only: the foot of Today, the foot of Balance, and as fine
-  print in the one sheet where money first comes in.
+  four places only: the foot of Today, the foot of Balance, as fine print in
+  the one sheet where money first comes in, and the empty writer desk.
 - Counts say what they count: "132 tips", never "readers" unless the figure
   is a count of distinct readers.
-- A failed tip says "You were not charged." Pending says "On its way".
+- A failed tip says "You were not charged." only when the server refused
+  it (`tipOutcome`); a tip whose answer was lost says "Checking your tip".
+  Pending says "On its way".
 
 ## States every surface handles
 
