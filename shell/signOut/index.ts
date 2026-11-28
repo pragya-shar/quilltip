@@ -10,6 +10,7 @@ import type {
   SignOutWarning,
   SignOutWho,
 } from './types'
+import { forgetTipAcceptedHere } from '../prePaint'
 import * as ops from './ops'
 import * as pocket from './pocket'
 import * as read from './read'
@@ -57,9 +58,22 @@ export const SIGN_OUT_PACKAGES = Object.fromEntries(
   Object.entries(PACKAGES).map(([name, pkg]) => [name, pkg.cleanups])
 ) as Record<keyof typeof PACKAGES, readonly SignOutCleanup[]>
 
-export const SIGN_OUT_CLEANUPS: readonly SignOutCleanup[] = Object.values(
-  PACKAGES
-).flatMap((pkg) => pkg.cleanups)
+/** What the shell itself clears on sign-out, before the packages' lists. */
+export const SHELL_CLEANUPS: readonly SignOutCleanup[] = [
+  {
+    // The device's mark of an accepted tip belongs to the person who tipped.
+    name: 'the first tip mark',
+    run: () => {
+      if (typeof localStorage !== 'undefined')
+        forgetTipAcceptedHere(localStorage)
+    },
+  },
+]
+
+export const SIGN_OUT_CLEANUPS: readonly SignOutCleanup[] = [
+  ...SHELL_CLEANUPS,
+  ...Object.values(PACKAGES).flatMap((pkg) => pkg.cleanups),
+]
 
 export const SIGN_OUT_WARNINGS: readonly SignOutWarning[] = Object.values(
   PACKAGES

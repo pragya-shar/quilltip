@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   SIGN_OUT_BEFORE,
+  SIGN_OUT_CLEANUPS,
   SIGN_OUT_PACKAGES,
   SIGN_OUT_WARNINGS,
   runBeforeSignOut,
@@ -9,6 +10,25 @@ import {
 } from '@/shell/signOut'
 
 describe('sign-out cleanups (shell/signOut)', () => {
+  it('forgets the device’s mark of an accepted tip, so the next person sees the first-tip lines', async () => {
+    const store: Record<string, string> = {
+      'quilltip:tip-accepted-here': '1',
+      theme: 'dark',
+    }
+    vi.stubGlobal('localStorage', {
+      removeItem: (k: string) => void delete store[k],
+    })
+    try {
+      const mark = SIGN_OUT_CLEANUPS.find(
+        (c) => c.name === 'the first tip mark'
+      )!
+      await mark.run({ unfinished: [] })
+      expect(store).toEqual({ theme: 'dark' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('has one file per package', () => {
     expect(Object.keys(SIGN_OUT_PACKAGES).sort()).toEqual([
       'ops',

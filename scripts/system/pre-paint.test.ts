@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PRE_PAINT_SCRIPT,
   TIP_ACCEPTED_KEY,
+  forgetTipAcceptedHere,
   markTipAcceptedHere,
 } from '@/shell/prePaint'
 
@@ -56,6 +57,19 @@ describe('the pre-paint script', () => {
     expect(() =>
       markTipAcceptedHere({
         setItem: () => {
+          throw new Error('blocked')
+        },
+      })
+    ).not.toThrow()
+  })
+
+  it('sign-out forgets the mark, and a blocked storage is no error', () => {
+    const store: Record<string, string> = { [TIP_ACCEPTED_KEY]: '1' }
+    forgetTipAcceptedHere({ removeItem: (k) => void delete store[k] })
+    expect(store).toEqual({})
+    expect(() =>
+      forgetTipAcceptedHere({
+        removeItem: () => {
           throw new Error('blocked')
         },
       })

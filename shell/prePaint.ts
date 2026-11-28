@@ -11,7 +11,9 @@
  *   lines meant only for a device's first tip (the article's testnet line
  *   in the dock) are hidden from the first paint. The key is written on an
  *   accepted tip (`markTipAcceptedHere`) and read on the next load, never
- *   mid-page. It is the device's: sign-out leaves it.
+ *   mid-page. Sign-out removes it (`forgetTipAcceptedHere`, a shell
+ *   cleanup in shell/signOut): the next person on this device sees those
+ *   lines until their own first accepted tip here.
  * `hasAuthToken` is the same test for code that runs later (Today's rows).
  */
 
@@ -34,6 +36,16 @@ export function markTipAcceptedHere(storage: Pick<Storage, 'setItem'>) {
     storage.setItem(TIP_ACCEPTED_KEY, '1')
   } catch {
     // Storage blocked: the line shows again next time, which is true.
+  }
+}
+
+/** Sign-out: the next person on this device has not tipped here yet.
+ * Never throws. */
+export function forgetTipAcceptedHere(storage: Pick<Storage, 'removeItem'>) {
+  try {
+    storage.removeItem(TIP_ACCEPTED_KEY)
+  } catch {
+    // Storage blocked: nothing was kept.
   }
 }
 
