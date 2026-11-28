@@ -42,13 +42,16 @@ const fake = vi.hoisted(() => ({
   gate: null as Promise<unknown> | null,
   /** The server answers no session (no user row for the token). */
   noSession: false,
+  /** The pair whose balance reads under the smallest tip (about 6 cents). */
+  low: null as string | null,
 }))
 
 const answers = vi.hoisted(() => {
   const at = Date.now()
   const cache = new Map<string, unknown>()
-  const session = (pair: string) => {
+  const session = (pair: string, low: boolean) => {
     const [userId, sessionId] = pair.split('|')
+    const units = low ? '5000000' : '200000000'
     return {
       userId,
       sessionId,
@@ -63,13 +66,13 @@ const answers = vi.hoisted(() => {
         {
           token: 'xlm',
           contractId: 'C',
-          confirmed: '200000000',
+          confirmed: units,
           outstanding: '0',
-          available: '200000000',
-          availableCents: 254,
+          available: units,
+          availableCents: low ? 6 : 254,
         },
       ],
-      availableCents: 254,
+      availableCents: low ? 6 : 254,
       pendingCents: 0,
       limits: {
         perTipCents: 500,
@@ -94,12 +97,13 @@ const answers = vi.hoisted(() => {
   }
   return {
     of(name: string, pair: string): unknown {
-      const key = name === 'balance:session' ? `${name}:${pair}` : name
+      const low = fake.low === pair
+      const key = name === 'balance:session' ? `${name}:${pair}:${low}` : name
       if (!cache.has(key))
         cache.set(
           key,
           name === 'balance:session'
-            ? session(pair)
+            ? session(pair, low)
             : name === 'balance:acceptedRequests'
               ? []
               : name === 'balance:tipContext'
@@ -159,6 +163,7 @@ afterEach(async () => {
   fake.sends.length = 0
   fake.gate = null
   fake.noSession = false
+  fake.low = null
   answers.auth.isAuthenticated = true
   document.body.innerHTML = ''
 })
@@ -369,6 +374,61 @@ describe('the real shell and engine', () => {
         { requestId: 'left-from-before', userId: 'user-a' },
       ])
     )
+  })
+
+  it('carry no control state of A’s into B’s session, and send B’s press for B', async () => {
+    // A's balance is under the smallest tip: A's press leaves the control
+    // saying how much A has, a phase only the control state holds.
+    fake.low = A
+    writeToken(A)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    paymentsStore.register('control', { target, meta })
+    await vi.waitFor(
+      () => {
+        const c = paymentsStore.get().tips.control
+        expect(c?.ready).toBe(true)
+        expect(c?.blocked).toBe('balance')
+      },
+      { timeout: 4000 }
+    )
+    await act(async () => paymentsStore.get().tips.control!.tip())
+    expect(paymentsStore.get().tips.control?.state).toMatchObject({
+      phase: 'needs-funds',
+      available: { cents: 6 },
+    })
+    // Every control published for B, from the first.
+    const seenByB: string[] = []
+    const stop = paymentsStore.subscribe(() => {
+      const s = paymentsStore.get()
+      const c = s.tips.control
+      if (s.owner === B && c) seenByB.push(c.state.phase)
+    })
+    try {
+      // Another tab signs in as B; the engine stays mounted and answers
+      // for B.
+      await otherTabSignsIn(B)
+      await serverAnswersFor(B)
+      await vi.waitFor(
+        () => {
+          expect(paymentsStore.get().owner).toBe(B)
+          expect(figure()).toBe('≈ $2.54')
+          expect(paymentsStore.get().tips.control?.ready).toBe(true)
+        },
+        { timeout: 4000 }
+      )
+      expect(paymentsStore.get().tips.control?.state.phase).toBe('idle')
+      expect(seenByB.length).toBeGreaterThan(0)
+      expect(seenByB.filter((phase) => phase !== 'idle')).toEqual([])
+      // B's press is sent once, for B.
+      await act(async () => paymentsStore.get().tips.control!.tip())
+      await pause(300)
+      expect(fake.sends).toEqual([
+        { requestId: expect.any(String), userId: 'user-b' },
+      ])
+    } finally {
+      stop()
+    }
   })
 
   it('leave a held controller idle, not sending, when it is pressed under another pair', async () => {
