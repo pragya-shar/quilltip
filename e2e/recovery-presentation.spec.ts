@@ -8,6 +8,21 @@ test.describe('Failure recovery and route loading', () => {
   )
   test.use({ baseURL: 'http://127.0.0.1:4175' })
 
+  // As in the NFT presentation suite: no console error, uncaught error or
+  // failed request on the page.
+  const errors: string[] = []
+  test.beforeEach(({ page }) => {
+    errors.length = 0
+    page.on('pageerror', (error) => errors.push(error.message))
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text())
+    })
+    page.on('requestfailed', (request) => errors.push(request.url()))
+  })
+  test.afterEach(() => {
+    expect(errors).toEqual([])
+  })
+
   test('reader sections recover independently without replacing healthy content', async ({
     page,
   }) => {
