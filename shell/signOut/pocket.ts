@@ -20,22 +20,11 @@ export const cleanups: readonly SignOutCleanup[] = [
       ),
   },
   {
-    // Signing out ends quick tips on this device: its approval keys go, so
-    // the next sign-in here asks the wallet once before quick tips.
+    // Signing out ends quick tips on this device: its keys go, so the next
+    // sign-in here asks the wallet once before quick tips.
     name: 'quick tips keys',
     run: () =>
-      Promise.all([
-        import('@/lib/addMoney/forgetKeys'),
-        import('@/lib/stellar/v2/tab/config'),
-      ]).then(([keys, tab]) => {
-        let contract: string | null = null
-        try {
-          contract = tab.tabConfig().tabContractId
-        } catch {
-          contract = null
-        }
-        return contract ? keys.forgetDeviceKeys(contract) : undefined
-      }),
+      import('@/lib/addMoney/signOut').then((m) => m.forgetOnSignOut()),
   },
 ]
 
@@ -49,9 +38,7 @@ export const beforeSignOut: readonly SignOutAction[] = [
   {
     name: 'stop quick tips keys',
     run: ({ userId }) =>
-      import('@/lib/payments/signOutStop').then((m) =>
-        m.signOutStop.run(userId)
-      ),
+      import('@/lib/addMoney/signOut').then((m) => m.stopBeforeSignOut(userId)),
   },
 ]
 

@@ -12,24 +12,12 @@ export const sheets: SheetDeclarations = {
       props?.need ? `Add money to tip ${props.need.display}` : 'Add money',
     load: () => import('@/components/pocket/sheets/AddMoney'),
   },
-  // Setting up or renewing quick tips on this device: the tip control opens
-  // it when the balance covers the tip and this device cannot tip without
-  // the wallet, with `{ tip, verb, limitReached }`.
+  // Quick tips: set up or renew on this device (`{ need, verb,
+  // limitReached }`), or turn off for one device (`{ off }`). The body
+  // states which; a short fixed title keeps every first load small.
   'quick-tips': {
-    title: (props: { verb?: 'set-up' | 'renew' } | null | undefined) =>
-      props?.verb === 'renew'
-        ? 'Renew quick tips on this device'
-        : 'Set up quick tips on this device',
+    title: 'Quick tips',
     load: () => import('@/components/pocket/sheets/QuickTips'),
-  },
-  // Turning quick tips off for one device, from Balance, with
-  // `{ keyId, here }`.
-  'quick-tips-off': {
-    title: (props: { here?: boolean } | null | undefined) =>
-      props?.here
-        ? 'Turn off quick tips on this device'
-        : 'Turn off quick tips on another device',
-    load: () => import('@/components/pocket/sheets/TurnOffQuickTips'),
   },
   withdraw: {
     title: 'Withdraw',

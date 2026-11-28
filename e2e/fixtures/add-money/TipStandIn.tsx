@@ -75,7 +75,7 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
               if (short) sheetStack.open('add-money', { need: TIP })
               else if (words)
                 sheetStack.open('quick-tips', {
-                  tip: TIP,
+                  need: TIP,
                   verb: words === 'Renew to tip' ? 'renew' : 'set-up',
                 })
               else recordTip()

@@ -62,26 +62,24 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
     sheetStack.open('quick-tips', { verb })
   return (
     <section className="qt-quick" aria-label="Quick tips">
-      <p className="qt-add__fine">
-        {line}{' '}
-        {device.kind === 'needs-setup' ? (
-          <Button
-            variant="quiet"
-            {...warmSheet('quick-tips')}
-            onClick={() => openSetUp(device.verb)}
-          >
-            {device.verb === 'renew' ? 'Renew' : 'Set up'}
-          </Button>
-        ) : device.kind === 'ready' && device.renewSoon ? (
-          <Button
-            variant="quiet"
-            {...warmSheet('quick-tips')}
-            onClick={() => openSetUp('renew')}
-          >
-            Renew now
-          </Button>
-        ) : null}
-      </p>
+      <p className="qt-add__fine">{line}</p>
+      {device.kind === 'needs-setup' ? (
+        <Button
+          variant="quiet"
+          {...warmSheet('quick-tips')}
+          onClick={() => openSetUp(device.verb)}
+        >
+          {device.verb === 'renew' ? 'Renew' : 'Set up'}
+        </Button>
+      ) : device.kind === 'ready' && device.renewSoon ? (
+        <Button
+          variant="quiet"
+          {...warmSheet('quick-tips')}
+          onClick={() => openSetUp('renew')}
+        >
+          Renew now
+        </Button>
+      ) : null}
       {rows.length > 0 ? (
         <>
           <h3 className="qt-add__heading">Quick tips on your devices</h3>
@@ -117,7 +115,7 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
                             {OFF_WHEN_SIGNED_OUT}
                           </span>
                         ) : null}
-                        {until ? (
+                        {until && !key.here ? (
                           <span className="qt-quick__device-meta">
                             Ends {until}
                           </span>
@@ -130,11 +128,10 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
                   </span>
                   <Button
                     variant="secondary"
-                    {...warmSheet('quick-tips-off')}
+                    {...warmSheet('quick-tips')}
                     onClick={() =>
-                      sheetStack.open('quick-tips-off', {
-                        keyId: key.keyId,
-                        here: key.here,
+                      sheetStack.open('quick-tips', {
+                        off: { keyId: key.keyId, here: key.here },
                       })
                     }
                   >

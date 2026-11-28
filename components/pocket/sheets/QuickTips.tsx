@@ -4,18 +4,25 @@ import '../money/addMoney.css'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import type { Money } from '@/lib/payments/types'
 import { QuickTipsFlow } from '../money/QuickTipsFlow'
+import { TurnOffFlow } from '../money/TurnOffFlow'
 import { useAddMoneyServices } from '../money/services'
 
 export type QuickTipsProps = {
   /** The tip the reader wanted, when a tip opened the sheet. */
-  tip?: Money
+  need?: Money
   /** The server refused the last tip for the approval's limit. */
   limitReached?: boolean
   /** The title's verb, read before the sheet opened. */
   verb?: 'set-up' | 'renew'
+  /** Turning quick tips off for one device instead (from Balance). */
+  off?: { keyId: number; here: boolean }
 } | null
 
-/** The quick tips sheet's body (shell/sheets/pocket.ts). */
+/**
+ * The quick tips sheet's body (shell/sheets/pocket.ts): set up or renew
+ * quick tips on this device, or, with `off`, turn them off for one device.
+ * One body for both, so the shell declares one sheet.
+ */
 export default function QuickTipsSheet({
   props,
   close,
@@ -29,12 +36,30 @@ export default function QuickTipsSheet({
     )
   if (loaded.status === 'loading')
     return <p className="qt-add__body qt-add__status">Checking this device.</p>
+  if (props?.off)
+    return (
+      <>
+        <h3 className="qt-add__heading">
+          Turn off quick tips on {props.off.here ? 'this' : 'another'} device
+        </h3>
+        <TurnOffFlow
+          services={loaded.services}
+          keyId={props.off.keyId}
+          close={close}
+        />
+      </>
+    )
   return (
-    <QuickTipsFlow
-      services={loaded.services}
-      tip={props?.tip ?? null}
-      limitReached={props?.limitReached ?? false}
-      close={close}
-    />
+    <>
+      <h3 className="qt-add__heading">
+        {props?.verb === 'renew' ? 'Renew' : 'Set up'} quick tips on this device
+      </h3>
+      <QuickTipsFlow
+        services={loaded.services}
+        tip={props?.need ?? null}
+        limitReached={props?.limitReached ?? false}
+        close={close}
+      />
+    </>
   )
 }
