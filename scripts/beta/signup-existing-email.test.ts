@@ -135,23 +135,24 @@ describe('sign-up with an existing email', () => {
     expect(gotTokens(await signIn(t, PASSWORD))).toBe(true)
   })
 
-  // The provider stores the email as given as the account id, and the
-  // lookup uses exactly that id. A variant is a different id and gets its own,
-  // separate account.
+  // Every flow names an account by its email in account form (spaces
+  // dropped, lower case), so a variant is the same account: sign-up answers
+  // in use, and sign-in with the variant opens it.
   test.each([['Reader@example.test'], [' reader@example.test ']])(
-    'the variant %j never opens the existing account',
+    'the variant %j is the same account',
     async (variant) => {
       const t = await withAccount()
       const original = await signIn(t, PASSWORD)
-      const answer = await signUp(t, PASSWORD, variant)
-      expect(gotTokens(answer)).toBe(true)
-      expect(userOf(answer)).not.toBe(userOf(original))
+      expect(await signUp(t, PASSWORD, variant)).toEqual(EMAIL_IN_USE)
+      const again = await signIn(t, PASSWORD, variant)
+      expect(gotTokens(again)).toBe(true)
+      expect(userOf(again)).toBe(userOf(original))
       const ids = await t.run(async (ctx) =>
         (await ctx.db.query('authAccounts').collect()).map(
           (a) => a.providerAccountId
         )
       )
-      expect(ids.sort()).toEqual([EMAIL, variant].sort())
+      expect(ids).toEqual([EMAIL])
     }
   )
 })
@@ -223,25 +224,20 @@ describe('sign-up attempts', () => {
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
   })
 
-  test('a free address still signs up after a dozen sign-ups of its variants', async () => {
+  test('a free address still signs up after a dozen sign-ups of other addresses', async () => {
     const t = newTest()
-    const fresh = 'fresh@example.test'
-    // A stranger spends the normalized count through a case and space
-    // variant: the first try makes that variant's own account, the rest are
-    // refusals counted against "fresh@example.test".
-    const variants = [
-      ' Fresh@Example.test ',
-      'FRESH@example.test',
-      ' fresh@example.test',
-    ]
+    // New accounts are never counted, so sign-ups for other addresses
+    // spend nothing of this one.
     for (let i = 0; i < 12; i++) {
-      await signUp(t, WRONG(i), variants[i % variants.length]!)
+      expect(
+        gotTokens(await signUp(t, PASSWORD, `other${i}@example.test`))
+      ).toBe(true)
     }
-    expect(await signUp(t, PASSWORD, ' Fresh@Example.test ')).toEqual(LIMITED)
-    // The real person's address has no account: it signs up.
-    const own = await signUp(t, PASSWORD, fresh)
+    const own = await signUp(t, PASSWORD, 'fresh@example.test')
     expect(gotTokens(own)).toBe(true)
-    expect(gotTokens(await signIn(t, PASSWORD, fresh))).toBe(true)
+    expect(gotTokens(await signIn(t, PASSWORD, ' Fresh@Example.test '))).toBe(
+      true
+    )
   })
 
   test('an account stored in mixed case is found by its own id', async () => {
