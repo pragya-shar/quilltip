@@ -160,7 +160,6 @@ describe('the account’s publish refusals, in words', () => {
       'document-too-large',
       // Refused by the account once its readability check is wired.
       'document-not-readable',
-      'wallet-not-verified',
       'title-required',
       'body-empty',
       'username-required',
@@ -178,6 +177,8 @@ describe('the account’s publish refusals, in words', () => {
       'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
     )
     expect(publishRefusalWords({ code: 'something-else' })).toBeNull()
+    // Publishing never asks for a receiving address any more.
+    expect(publishRefusalWords({ code: 'wallet-not-verified' })).toBeNull()
     expect(publishRefusalWords(null)).toBeNull()
   })
 

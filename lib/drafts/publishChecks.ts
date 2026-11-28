@@ -138,8 +138,6 @@ export function publishRefusalWords(
       return `${limitReason('size')} Nothing was published.`
     case 'document-not-readable':
       return 'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
-    case 'wallet-not-verified':
-      return 'Publishing needs a receiving address for your tips that you have confirmed. Nothing was published.'
     case 'title-required':
       return `Add a title of at least ${refusal.minLength ?? MIN_PUBLISHABLE_TITLE_LENGTH} characters. Nothing was published.`
     case 'body-empty':
