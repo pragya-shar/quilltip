@@ -58,6 +58,29 @@ describe('the app history behind the header back control', () => {
     expect(h.canGoBack()).toBe(false)
   })
 
+  it('a sheet closed by the browser’s Back, then a link: the new page is a push', () => {
+    const h = createAppHistory()
+    h.arrive('/a', 1)
+    h.sync(2) // a sheet opens on A: its own entry
+    // The browser's Back closes it: the same page, one entry back. The
+    // history keeps its length (the sheet's entry is now forward of here).
+    h.step(-1)
+    // A link to B: the push drops the forward entry and adds B, so the
+    // history's length is 2 again.
+    h.arrive('/b', 2)
+    expect(h.pages()).toEqual(['/a', '/b'])
+    expect(h.canGoBack()).toBe(true)
+  })
+
+  it('without the step, that link would look like a replace and lose the page before', () => {
+    const h = createAppHistory()
+    h.arrive('/a', 1)
+    h.sync(2)
+    h.arrive('/b', 2)
+    expect(h.pages()).toEqual(['/b'])
+    expect(h.canGoBack()).toBe(false)
+  })
+
   it('without the count, the same replace looks like a push', () => {
     const h = createAppHistory()
     h.arrive('/shelf', 1)

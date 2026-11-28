@@ -43,6 +43,11 @@ export function createAppHistory() {
     sync(historyLength: number) {
       length = historyLength
     },
+    /** Back or Forward moved `entries` within this same page (between it
+     * and its sheets' entries): where a later push or replace starts. */
+    step(entries: number) {
+      length = Math.max(1, length + entries)
+    },
     /** Whether the entry behind this one is a page of this application. */
     canGoBack: () => !popped && stack.length > 1,
     /** For tests. */

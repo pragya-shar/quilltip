@@ -45,3 +45,23 @@ test('a sheet closed by its own control leaves no entry for Back', async ({
   await page.goBack()
   await expect(page).toHaveURL(/\/shelf$/)
 })
+
+test('a sheet closed by Back, then a link: that page’s back comes back here', async ({
+  page,
+}) => {
+  await page.goto('/system')
+  await page.getByRole('button', { name: 'Open the sheet' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet).toBeVisible()
+  // Back closes the sheet: the same page, one entry back.
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(/\/system$/)
+  // A link drops the sheet's forward entry and adds the next page, so the
+  // history has the same length as with the sheet open.
+  await page.getByRole('link', { name: 'the sample reading page' }).click()
+  await expect(page).toHaveURL(/\/system\/reading$/)
+  // Its back goes back through history, to this page, not to its fallback.
+  await page.getByRole('link', { name: 'Back to reading' }).click()
+  await expect(page).toHaveURL(/\/system$/)
+})
