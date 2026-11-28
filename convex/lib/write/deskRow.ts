@@ -17,6 +17,20 @@ import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
 import { firstLineOf, wordsOf } from './document'
 
+/**
+ * The `updatedAt` a write that is not an edit (a tip counted, an NFT minted,
+ * the permanent copy's progress) may set: the time on a published article,
+ * nothing on a draft. A draft's `updatedAt` is the base of the writer's
+ * next save and the desk's order, so only the writer's own saves move it,
+ * and they sync the desk row.
+ */
+export function nonEditUpdatedAt(
+  article: Pick<Doc<'articles'>, 'published'> | null,
+  now: number
+): { updatedAt?: number } {
+  return article?.published === true ? { updatedAt: now } : {}
+}
+
 export type DeskFields = Pick<
   Doc<'deskRows'>,
   | 'authorId'
@@ -52,14 +66,16 @@ function same(row: Doc<'deskRows'>, fields: DeskFields): boolean {
 /**
  * Brings an article's desk row in step with the article: inserts it, patches
  * the fields that differ, or deletes it when the article is gone. Returns
- * whether it wrote. Reads the article and one indexed row.
+ * whether it wrote. Reads the article (unless the caller passes the document
+ * it already read in this mutation) and one indexed row.
  */
 export async function syncDeskRow(
   ctx: MutationCtx,
-  articleId: Id<'articles'>
+  articleId: Id<'articles'>,
+  current?: Doc<'articles'>
 ): Promise<boolean> {
   const [article, row] = await Promise.all([
-    ctx.db.get(articleId),
+    current ?? ctx.db.get(articleId),
     ctx.db
       .query('deskRows')
       .withIndex('by_article', (q) => q.eq('articleId', articleId))
