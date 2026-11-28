@@ -3,6 +3,7 @@ import type { SignInIntent } from '@/lib/auth/intent'
 import {
   FIRST_TIP_SHEET,
   firstTip,
+  firstTipUnderWay,
   firstTipWriter,
   type FirstTipState,
 } from './firstTip'
@@ -17,14 +18,22 @@ import { knownSheet, sheetStack } from './sheetStack'
 const IDLE: FirstTipState = { phase: 'idle' }
 
 /**
- * Opens the first-tip sheet for a signed-out tip press. Returns false
- * when the passkey path is off or the intent is not a tip: the caller
- * then opens sign-in, exactly as before.
+ * Opens the first-tip sheet for a signed-out tip press, or for a signed-in
+ * passkey reader whose practice money never started (`signedIn`: the same
+ * start, no passkey; its press asks for the gift). Returns false when the
+ * passkey path is off or the intent is not a tip: the caller then opens
+ * sign-in, exactly as before.
  */
-export function openFirstTip(intent: SignInIntent | null | undefined): boolean {
+export function openFirstTip(
+  intent: SignInIntent | null | undefined,
+  options: { signedIn?: boolean } = {}
+): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   if (!knownSheet(FIRST_TIP_SHEET)) return false
-  return sheetStack.open(FIRST_TIP_SHEET, { intent })
+  return sheetStack.open(
+    FIRST_TIP_SHEET,
+    options.signedIn ? { intent, signedIn: true } : { intent }
+  )
 }
 
 /** The first tip as this article's bar should show it. */
@@ -46,13 +55,16 @@ let practiceRuns = 0
  * key, while practice money covers the tip: no sheet and no prompt. The
  * bar shows "Sending $1" at once (`opening`); the newcomer package asks
  * the server for this browser's key, then hands the bar exactly this tip
- * (`ready`), or ends in `refused`. False when the path is off or the
- * intent is not a tip: the caller goes on as before.
+ * (`ready`), or ends in `refused`. False when the path is off, the intent
+ * is not a tip, or a first tip is already under way: the bar then sends
+ * nothing from this press.
  */
 export function tipFromPracticeHere(
   intent: SignInIntent | null | undefined
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
+  // A first tip under way is never replaced: this press sends nothing.
+  if (firstTipUnderWay()) return false
   const id = `practice-here-${++practiceRuns}`
   firstTipWriter.set({
     phase: 'opening',

@@ -40,6 +40,10 @@ export const SLOW_AFTER_MS = 8_000
 /** A handed tip the bar never settles stops holding the figures. */
 export const HANDED_LIMIT_MS = 30_000
 
+/** The backstop for a tip still opening: past the flow's own 30 s end, the
+ * store ends it, so the figures are never held for ever. */
+export const OPENING_LIMIT_MS = 45_000
+
 export type FirstTipState =
   | { phase: 'idle' }
   | {
@@ -71,6 +75,8 @@ type Listener = () => void
 const IDLE: FirstTipState = { phase: 'idle' }
 let state: FirstTipState = IDLE
 let handedTimer: ReturnType<typeof setTimeout> | null = null
+/** Ends a `ready` no bar takes, and an `opening` past its backstop. */
+let untakenTimer: ReturnType<typeof setTimeout> | null = null
 const listeners = new Set<Listener>()
 const emit = () => listeners.forEach((listener) => listener())
 
@@ -125,10 +131,35 @@ export function firstTipUnderWay(): boolean {
   return phase === 'opening' || phase === 'ready' || phase === 'handed'
 }
 
-/** Only the flow writes the state (components/newcomer/flow.ts). */
+/** Only the flow writes the state (components/newcomer/flow.ts). A `ready`
+ * that no bar takes within READY_WAIT_MS (the reader left the article) is
+ * dropped, and an `opening` past OPENING_LIMIT_MS is refused: nothing was
+ * sent, and the figures show again. */
 export const firstTipWriter = {
   set(next: FirstTipState) {
+    const before = state
     state = next
     emit()
+    // The same tip in the same phase (its words changed): the clock runs on.
+    if (
+      before.phase === next.phase &&
+      'id' in before &&
+      'id' in next &&
+      before.id === next.id
+    )
+      return
+    if (untakenTimer) clearTimeout(untakenTimer)
+    untakenTimer = null
+    if (next.phase !== 'ready' && next.phase !== 'opening') return
+    const { id, phase, articleId } = next
+    untakenTimer = setTimeout(
+      () => {
+        untakenTimer = null
+        if (state.phase !== phase || !('id' in state) || state.id !== id) return
+        state = phase === 'ready' ? IDLE : { phase: 'refused', id, articleId }
+        emit()
+      },
+      phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
+    )
   },
 }
