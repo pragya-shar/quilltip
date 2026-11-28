@@ -22,7 +22,7 @@ export const TESTNET_FOOT =
 
 /** The one definition, in these words wherever the choice appears. */
 export const QUICK_TIPS_DEFINITION =
-  'Quick tips: tip from your balance on this device without opening your wallet each time.'
+  'Quick tips: tip from your balance on this device without approving each tip.'
 
 export const LEDGER_FINE_PRINT =
   'The time follows Stellar testnet and can move by a few minutes.'
@@ -65,7 +65,7 @@ export function formatDayShort(date: Date, timeZone?: string): string {
   return formatUntil(date, timeZone).split(',')[0]!
 }
 
-/** "86.5 XLM (≈ $10.40)": the cap leads in Lumens, dollars beside it. */
+/** "86.5 XLM (≈ $10.40)": the cap leads in XLM, dollars beside it. */
 export function capWords(spendLimit: string, capCents: number | null): string {
   const xlm = formatTokenAmount(spendLimit)
   return capCents === null
@@ -138,7 +138,7 @@ export function feeSpoken(
   feeStroops: string,
   paidBy: 'wallet' | 'quilltip' = 'wallet'
 ): string {
-  return `${formatTokenAmount(feeStroops).replace('XLM', 'Lumens')}, ${paidByWords(paidBy)}`
+  return `${formatTokenAmount(feeStroops).replace('XLM', 'lumens')}, ${paidByWords(paidBy)}`
 }
 
 /** "Albedo · GABC…WXYZ" */

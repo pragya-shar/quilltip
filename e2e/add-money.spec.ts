@@ -63,7 +63,7 @@ test.describe('from a tip, a first deposit (A)', () => {
       /Tip from your balance on this device until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}, up to [\d.]+ XLM \(≈ \$[\d.]+\), without asking your wallet each time\./
     )
     await expect(s).toContainText(
-      'Quick tips: tip from your balance on this device without opening your wallet each time.'
+      'Quick tips: tip from your balance on this device without approving each tip.'
     )
     await expect(s).toContainText(
       '0.0953987 XLM (≈ $0.01), paid by your wallet'

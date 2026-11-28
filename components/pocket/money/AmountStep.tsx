@@ -131,8 +131,8 @@ export function AmountStep({
         <p className="qt-add__fine" role="status">
           {formatMoney(cents)} is{' '}
           {formatTokenAmount(depositStroops(cents, priceUsd))} at today’s price
-          of {formatMoney(priceUsd * 100)} a Lumen. Your wallet shows it in
-          Lumens.{priceAt ? ` Price at ${priceAt}.` : ''}
+          of {formatMoney(priceUsd * 100)} a lumen. Your wallet shows it in
+          lumens.{priceAt ? ` Price at ${priceAt}.` : ''}
         </p>
       ) : null}
       <Button
@@ -140,7 +140,7 @@ export function AmountStep({
         aria-expanded={lumens}
         onClick={() => setLumens((open) => !open)}
       >
-        {lumens ? 'Back to dollars' : 'In Lumens'}
+        {lumens ? 'Back to dollars' : 'In lumens'}
       </Button>
       <Button
         variant="primary"
