@@ -847,6 +847,63 @@ test('no horizontal page scroll at 360, 375 and 390', async ({ page }) => {
   }
 })
 
+test('a long web address never widens the page, and an Arabic paragraph runs right to left', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone widths on the touch projects')
+  const address =
+    'https://web.archive.org/web/20190301000000/northwind-industries-holdings.example.com/press/2019/annual-report-final-v12.pdf'
+  await page.setViewportSize({ width: 360, height: 800 })
+  await open(page)
+  // The writer's text as the page renders it: in the title, a paragraph,
+  // the writer's name and Read next.
+  await page.evaluate((address) => {
+    document.querySelector('h1')!.textContent = address
+    document.getElementById('s-1-0')!.textContent = `See ${address} for it.`
+    for (const node of document.querySelectorAll(
+      '.qt-read__writer, .qt-read__end-name, .qt-read__next-title'
+    ))
+      node.textContent = address
+  }, address)
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth
+    )
+  ).toBeLessThanOrEqual(0)
+
+  // A later paragraph (the first carries the lead-in) and the title: the
+  // full stop at the left end, the text against the right edge.
+  const sides = await page.evaluate(() => {
+    const words = 'كتبت هذه الملاحظات في الصيف.'
+    const side = (node: HTMLElement) => {
+      node.textContent = words
+      const text = node.firstChild as Text
+      const range = document.createRange()
+      range.setStart(text, text.length - 1)
+      range.setEnd(text, text.length)
+      const stop = range.getBoundingClientRect()
+      range.setStart(text, 0)
+      range.setEnd(text, 1)
+      const first = range.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
+      return {
+        stopAtLeft: stop.left < first.left,
+        fromRight: Math.round(box.right - first.right),
+      }
+    }
+    return {
+      title: side(document.querySelector('h1')!),
+      paragraph: side(document.getElementById('s-2-0')!),
+    }
+  })
+  for (const [name, at] of Object.entries(sides)) {
+    expect(at.stopAtLeft, name).toBe(true)
+    expect(at.fromRight, name).toBeLessThanOrEqual(1)
+  }
+})
+
 test('every control on the tip bar is at least 44 by 44', async ({ page }) => {
   await open(page)
   await tapLine(page, 'person next to')

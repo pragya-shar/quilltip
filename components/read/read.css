@@ -110,6 +110,17 @@
   .qt-read__prose li {
     text-wrap: pretty;
   }
+  /* Each block of the writer's text takes its direction from its own first
+   * letter: an Arabic paragraph runs right to left, its full stop at the
+   * left end, and starts at the right edge. No markup is added for it. */
+  .qt-read__head h1,
+  .qt-read__writer,
+  .qt-read__prose :is(p, li, h2, h3, h4, blockquote, figcaption),
+  .qt-read__end-name,
+  .qt-read__next-title,
+  .qt-read__next-opening {
+    unicode-bidi: plaintext;
+  }
   /* The lead-in and figures are the system's (Prose, data-lead-in). An
    * image with no caption is a bare img: it bleeds as a figure does. */
   .qt-read__prose img {
