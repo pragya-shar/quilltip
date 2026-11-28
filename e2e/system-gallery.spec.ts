@@ -1139,15 +1139,48 @@ test('the tray says what is ready to tip, from the money value', async ({
   ).toBeVisible()
 })
 
-test('the amount control can carry its word', async ({ page }) => {
+test('the amount control is a chip that says the amount', async ({ page }) => {
+  await open(page)
+  const group = liveTip(page)
+  const chip = group.getByRole('button', { name: /^Change amount, / })
+  await expect(chip).toHaveAccessibleName('Change amount, 1 dollar')
+  await expect(chip).toContainText('$1')
+  await press(page, chip)
+  await press(page, group.getByRole('radio', { name: '$5', exact: true }))
+  await expect(chip).toContainText('$5')
+  await expect(chip).toHaveAccessibleName('Change amount, 5 dollars')
+})
+
+test('at 360 px the longest label stays on one line beside the chip', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 })
   await open(page)
   const specimen = page.locator(
-    '[data-specimen="Amount control with its word"]'
+    '[data-specimen="Needs money, the longest label"]'
   )
-  const control = specimen.getByRole('button', { name: 'Amount', exact: true })
-  await expect(control).toBeVisible()
-  await press(page, control)
-  await expect(specimen.getByRole('radiogroup')).toBeVisible()
+  const button = specimen.getByRole('button', { name: /Add money to tip \$10/ })
+  const chip = specimen.getByRole('button', { name: /^Change amount, / })
+  await button.scrollIntoViewIfNeeded()
+  const b = (await button.boundingBox())!
+  const c = (await chip.boundingBox())!
+  // One line: every piece of the label's text on the same row.
+  const rows = await button.evaluate((el) => {
+    const tops: number[] = []
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue
+      range.selectNodeContents(node)
+      for (const r of range.getClientRects()) tops.push(r.top + r.height / 2)
+    }
+    // Rows: middles more than 4 px apart.
+    return tops
+      .sort((a, b) => a - b)
+      .filter((t, i, all) => i === 0 || t - all[i - 1]! > 4).length
+  })
+  expect(rows).toBe(1)
+  expect(Math.abs(b.y + b.height / 2 - (c.y + c.height / 2))).toBeLessThan(4)
 })
 
 test('after a refusal the button states the amount chosen since', async ({

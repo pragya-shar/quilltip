@@ -134,14 +134,27 @@
     color: var(--qt-action-ink);
     box-shadow: none;
   }
-  .qt-tip__round[data-labelled] {
+  /* The amount control: a chip that says the amount ("$1 ▾"). */
+  .qt-tip__chip {
     display: inline-flex;
-    gap: var(--qt-space-2);
-    width: auto;
-    padding-inline: var(--qt-space-3) var(--qt-space-4);
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--qt-space-1);
+    min-height: var(--qt-control-h);
+    padding-inline: var(--qt-space-3) var(--qt-space-2);
+    border: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-surface);
+    color: var(--qt-ink);
     font-weight: var(--qt-weight-ui-strong);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    transition: transform var(--qt-dur-press) var(--qt-ease-out);
   }
-  .qt-tip__round[aria-expanded='true'] {
+  .qt-tip__chip:active {
+    transform: scale(0.96);
+  }
+  :is(.qt-tip__round, .qt-tip__chip)[aria-expanded='true'] {
     outline: 2px solid var(--qt-marker-ink);
     outline-offset: 2px;
   }
