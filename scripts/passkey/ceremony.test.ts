@@ -23,7 +23,9 @@ const begin = vi.fn(async () => ({
   expiresAt: now + 5 * 60_000,
   options: { challenge: `ch${issued}` } as never,
 }))
-const signIn = vi.fn(async () => ({}))
+const signIn = vi.fn(
+  async (_provider: string, _params: Record<string, string>) => ({})
+)
 
 beforeEach(() => {
   issued = 0
