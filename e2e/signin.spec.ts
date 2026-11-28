@@ -152,7 +152,8 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     await page.getByLabel('Email').fill(EMAIL)
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
     await press(page.getByRole('button', { name: 'Sign in', exact: true }))
-    await expect(page.getByText('You are signed in.')).toBeVisible()
+    // A way back to the sign-in page itself is refused: Today.
+    await page.waitForURL((url) => url.pathname === '/')
     expect(await stored()).not.toBeNull()
     await press(page.locator('[data-fixture="sign-out"]'))
     await expect.poll(stored).toBeNull()
@@ -211,10 +212,18 @@ test.describe('errors are plain, specific and land on their field', () => {
     await expect(form).toHaveCount(1)
     const email = form.getByLabel('Email')
     const password = form.getByLabel('Password', { exact: true })
-    await expect(email).toHaveAttribute('autocomplete', 'email')
+    await expect(email).toHaveAttribute('autocomplete', 'username')
     await expect(email).toHaveAttribute('type', 'email')
     await expect(password).toHaveAttribute('autocomplete', 'current-password')
     await expect(password).toHaveAttribute('type', 'password')
+    await expect(password).not.toHaveAttribute('passwordrules')
+    await press(dialog.getByRole('button', { name: 'Create an account' }))
+    // A generated password always meets the server's rule.
+    await expect(password).toHaveAttribute('autocomplete', 'new-password')
+    await expect(password).toHaveAttribute(
+      'passwordrules',
+      'minlength: 8; required: lower; required: upper; required: digit;'
+    )
     for (const input of [email, password])
       expect(
         Number.parseFloat(
@@ -289,8 +298,52 @@ test.describe('the /signin page', () => {
       await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
       await press(page.getByRole('button', { name: 'Sign in', exact: true }))
       await page.waitForURL((url) => url.pathname === '/')
-      expect(new URL(page.url()).host).toBe('127.0.0.1:4250')
+      expect(new URL(page.url()).host).toBe(
+        new URL(test.info().project.use.baseURL!).host
+      )
     })
+})
+
+test.describe('the page follows the person', () => {
+  test('someone already signed in goes straight back, with no sign-in page left behind', async ({
+    page,
+  }) => {
+    await page.goto('/signin?returnTo=%2Farticle')
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL(/\/article$/)
+    await page.goto('/signin?returnTo=%2Farticle%3Fceiling%3D75')
+    await page.waitForURL(/\/article\?ceiling=75$/)
+    await expect(page.getByRole('button', { name: 'Sign in' })).toHaveCount(0)
+    // Replaced, not pushed: Back does not land on the sign-in page.
+    await page.goBack()
+    await expect(page).toHaveURL(/\/article$/)
+  })
+
+  test('the heading says what the form does', async ({ page }) => {
+    await page.goto('/signin')
+    const heading = page.getByRole('heading', { level: 1 })
+    await expect(heading).toHaveText('Sign in to Quilltip')
+    await press(page.getByRole('button', { name: 'Create an account' }))
+    await expect(heading).toHaveText('Create your account')
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(heading).toHaveText('Sign in to Quilltip')
+    await page.goto('/signin?mode=create')
+    await expect(heading).toHaveText('Create your account')
+  })
+
+  test('a password that breaks the rule says the rule once', async ({
+    page,
+  }) => {
+    await page.goto('/signin?mode=create')
+    await page.getByLabel('Email').fill('new.reader@example.com')
+    await page.getByLabel('Password', { exact: true }).fill('short')
+    await press(page.getByRole('button', { name: 'Create account' }))
+    const form = page.locator('form')
+    await expect(form).toContainText('Use at least 8 characters')
+    expect((await form.innerText()).match(/8 characters/g)).toHaveLength(1)
+  })
 })
 
 test.describe('the way back is returnTo', () => {

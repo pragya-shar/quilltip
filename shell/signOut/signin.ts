@@ -4,17 +4,9 @@ import type { SignOutCleanup, SignOutWarning } from './types'
 export const cleanups: readonly SignOutCleanup[] = [
   {
     // What the last person was about to do never carries over to the next
-    // person on this browser. Sign-out is over once auth reads signed out:
-    // the guard that held new intents back while it ran is lifted here.
+    // person on this browser.
     name: 'sign-in intent',
-    run: () =>
-      Promise.all([
-        import('@/lib/auth/intent'),
-        import('@/lib/auth/signOutGuard'),
-      ]).then(([intent, guard]) => {
-        intent.clearIntent()
-        guard.endSigningOut()
-      }),
+    run: () => import('@/lib/auth/intent').then((m) => m.clearIntent()),
   },
 ]
 

@@ -1,5 +1,3 @@
-import { endSigningOut } from './signOutGuard'
-
 /**
  * Right after a sign-in succeeds, the new token may not have been answered
  * by the backend yet: auth reads "not loading, not authenticated" for a
@@ -16,7 +14,6 @@ export const signInSession = {
   /** A sign-in just succeeded: hold "confirming" until auth agrees. */
   markSignedIn(now = Date.now()) {
     signedInAt = now
-    endSigningOut()
     emit()
   },
   /** Auth answered, or the sign-in is abandoned. */

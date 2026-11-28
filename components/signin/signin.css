@@ -96,3 +96,17 @@
     gap: var(--qt-space-3);
   }
 }
+
+@layer surfaces {
+  /* /signin with a session token held: the form waits, unseen, until auth
+     answers (a signed-in arrival leaves at once). Space is kept. */
+  :root[data-session='held'] .qt-signin-page__live[data-state='loading'],
+  .qt-signin-page__live[data-state='leaving'] {
+    visibility: hidden;
+  }
+  /* A press held before the page script runs: show it was taken. */
+  .qt-signin__form[data-held-submit] [type='submit'] {
+    opacity: 0.6;
+    pointer-events: none;
+  }
+}

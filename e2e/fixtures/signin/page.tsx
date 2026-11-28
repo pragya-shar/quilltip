@@ -38,9 +38,6 @@ const pages: Record<string, () => React.ReactNode> = {
   '/article': () => <TipStandIn />,
   '/signin': () => (
     <div className="qt-page qt-signin-page">
-      <h1 className="qt-heading" data-variant="title">
-        Sign in to Quilltip
-      </h1>
       <SignInPage
         returnTo={returnPathFrom(query)}
         initialMode={query.get('mode') === 'create' ? 'create' : 'sign-in'}
