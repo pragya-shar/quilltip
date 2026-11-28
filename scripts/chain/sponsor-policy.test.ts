@@ -3,8 +3,9 @@
  * the threat list that the pure checks own. Auth entries are built the way
  * testnet's simulation returns them on protocol 30
  * (`sorobanCredentialsAddressV2`); the deploy payload is a real one from
- * `smart-account-kit` 0.10.0 (public data: the host function and the shared
- * deployer's signed auth entry).
+ * `smart-account-kit` 0.10.0 (public data: the host function, the shared
+ * deployer's signed auth entry, and the verifier and signer key its
+ * constructor installs).
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -25,6 +26,7 @@ import {
   checkSignedMatchesPrepared,
   checkSpec,
   contractFn,
+  contractIdFor,
   commitStroops,
   sponsorConfig,
   sponsorSecret,
@@ -116,6 +118,17 @@ function recorded(s: BalanceCallSpec): xdr.SorobanAuthorizationEntry {
       subs
     ),
   })
+}
+
+/** The refusal's message, to tell refusals with one code apart. */
+const reason = (fn: () => unknown) => {
+  try {
+    fn()
+  } catch (e) {
+    if (e instanceof SponsorRefusal) return e.message
+    throw e
+  }
+  return 'ALLOWED'
 }
 
 const code = (fn: () => unknown) => {
@@ -427,18 +440,185 @@ describe('fee caps', () => {
 })
 
 describe('account birth', () => {
-  const ok = {
-    func: deploy.func,
-    auth: deploy.auth,
-    wasmHash:
-      'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
-    deployer: deploy.deployer,
-    expectedContractId: deploy.contractId,
-    passphrase: TESTNET,
+  /** The sponsor: the transaction source and the only deployer. */
+  const SPONSOR_KEY = Keypair.random().publicKey()
+  const WASM_HASH =
+    'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1'
+  const kitCreate = (
+    xdr.HostFunction.fromXDR(deploy.func, 'base64') as unknown as {
+      value: xdr.CreateContractArgsV2
+    }
+  ).value
+
+  /**
+   * A creation of the account the way the server builds it: deployer = the
+   * sponsor, a salt, the allowlisted WASM, the given constructor; and the
+   * sponsor's source-account authorization of exactly that creation.
+   */
+  function birth(
+    args: xdr.ScVal[] = [...kitCreate.constructorArgs],
+    o: { deployer?: string; auth?: 'source' | 'address' | 'two' | 'sub' } = {}
+  ) {
+    const preimage = xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+      new xdr.ContractIdPreimageFromAddress({
+        address: new Address(o.deployer ?? SPONSOR_KEY).toScAddress(),
+        salt: Buffer.alloc(32, 7),
+      } as never)
+    )
+    const create = new xdr.CreateContractArgsV2({
+      contractIdPreimage: preimage,
+      executable: kitCreate.executable,
+      constructorArgs: args,
+    } as never)
+    const root = invocation(
+      xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeCreateContractV2HostFn(
+        create
+      ),
+      o.auth === 'sub' ? [invocation(contractFn(TAB, 'deposit', []))] : []
+    )
+    const source = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: root,
+    } as never)
+    const auth =
+      o.auth === 'address'
+        ? [entry({ address: SPONSOR_KEY, root }).toXDR('base64')]
+        : o.auth === 'two'
+          ? [source.toXDR('base64'), source.toXDR('base64')]
+          : [source.toXDR('base64')]
+    return {
+      func: xdr.HostFunction.hostFunctionTypeCreateContractV2(create).toXDR(
+        'base64'
+      ),
+      auth,
+      expectedContractId: contractIdFor(preimage, TESTNET),
+    }
   }
 
-  it('accepts the kit payload from the allowlisted deployer and WASM', () => {
+  const ok = {
+    ...birth(),
+    wasmHash: WASM_HASH,
+    deployer: SPONSOR_KEY,
+    verifier: deploy.verifier,
+    signerKey: deploy.signerKey,
+    passphrase: TESTNET,
+  }
+  const withConstructor = (args: xdr.ScVal[]) => birth(args)
+
+  const KEY = Buffer.from(deploy.signerKey, 'hex')
+  const signer = (verifier: string, key: Buffer, kind = 'External') =>
+    xdr.ScVal.scvVec([
+      xdr.ScVal.scvSymbol(kind),
+      new Address(verifier).toScVal(),
+      xdr.ScVal.scvBytes(key),
+    ])
+  const NOT_THE_PASSKEY =
+    'The account is not born with exactly the verified passkey as signer.'
+
+  it("accepts the sponsor's own creation of the allowlisted WASM", () => {
     expect(code(() => checkDeployPayload(ok))).toBe('ALLOWED')
+    expect(
+      code(() =>
+        checkDeployPayload({
+          ...ok,
+          ...withConstructor([
+            xdr.ScVal.scvVec([signer(deploy.verifier, KEY)]),
+            xdr.ScVal.scvMap([]),
+          ]),
+        })
+      )
+    ).toBe('ALLOWED')
+  })
+
+  it('refuses an account born with another verifier or another key', () => {
+    // The configured verifier or the verified key differs from the payload's.
+    expect(reason(() => checkDeployPayload({ ...ok, verifier: OTHER }))).toBe(
+      NOT_THE_PASSKEY
+    )
+    const flipped = Buffer.from(KEY)
+    flipped[10] = flipped[10]! ^ 1
+    expect(
+      reason(() =>
+        checkDeployPayload({ ...ok, signerKey: flipped.toString('hex') })
+      )
+    ).toBe(NOT_THE_PASSKEY)
+    // The payload's signer differs from the configured verifier or the key.
+    expect(
+      reason(() =>
+        checkDeployPayload({
+          ...ok,
+          ...withConstructor([
+            xdr.ScVal.scvVec([signer(OTHER, KEY)]),
+            xdr.ScVal.scvMap([]),
+          ]),
+        })
+      )
+    ).toBe(NOT_THE_PASSKEY)
+    expect(
+      reason(() =>
+        checkDeployPayload({
+          ...ok,
+          ...withConstructor([
+            xdr.ScVal.scvVec([signer(deploy.verifier, flipped)]),
+            xdr.ScVal.scvMap([]),
+          ]),
+        })
+      )
+    ).toBe(NOT_THE_PASSKEY)
+  })
+
+  it('refuses a second signer, another signer kind, a policy or other arguments', () => {
+    const one = signer(deploy.verifier, KEY)
+    const cases: xdr.ScVal[][] = [
+      // A second signer beside the passkey: someone else could sign too.
+      [
+        xdr.ScVal.scvVec([one, signer(OTHER, Buffer.alloc(65, 4))]),
+        xdr.ScVal.scvMap([]),
+      ],
+      // A delegated signer in place of the passkey.
+      [
+        xdr.ScVal.scvVec([signer(deploy.verifier, KEY, 'Delegated')]),
+        xdr.ScVal.scvMap([]),
+      ],
+      // No signer at all.
+      [xdr.ScVal.scvVec([]), xdr.ScVal.scvMap([])],
+      // A policy installed at birth.
+      [
+        xdr.ScVal.scvVec([one]),
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: new Address(OTHER).toScVal(),
+            val: xdr.ScVal.scvVoid(),
+          }),
+        ]),
+      ],
+      // Missing or extra arguments.
+      [xdr.ScVal.scvVec([one])],
+      [xdr.ScVal.scvVec([one]), xdr.ScVal.scvMap([]), xdr.ScVal.scvVoid()],
+    ]
+    for (const args of cases) {
+      expect(
+        reason(() => checkDeployPayload({ ...ok, ...withConstructor(args) }))
+      ).toBe(NOT_THE_PASSKEY)
+    }
+  })
+
+  it('refuses a signer key that is not a passkey key', () => {
+    for (const bad of [
+      '',
+      'zz'.repeat(81),
+      deploy.signerKey.slice(1),
+      deploy.signerKey.toUpperCase(),
+      // Compressed (0x02) in place of uncompressed (0x04).
+      '02' + deploy.signerKey.slice(2),
+      // A credential id shorter than 16 bytes.
+      deploy.signerKey.slice(0, (65 + 15) * 2),
+      '04' + 'ab'.repeat(64 + 1024),
+    ]) {
+      expect(reason(() => checkDeployPayload({ ...ok, signerKey: bad }))).toBe(
+        'The signer key is not a passkey key.'
+      )
+    }
   })
 
   it('refuses another WASM, deployer, account address or network', () => {
@@ -485,16 +665,51 @@ describe('account birth', () => {
     )
   })
 
-  it('refuses a deployer auth that authorizes another creation', () => {
-    const e = xdr.SorobanAuthorizationEntry.fromXDR(ok.auth[0]!, 'base64')
-    const other = entry({
-      address: deploy.deployer,
-      root: invocation(contractFn(TAB, 'deposit', [])),
-    })
+  it('refuses a creation whose deployer is any other address', () => {
+    for (const other of [Keypair.random().publicKey(), deploy.deployer]) {
+      const p = birth(undefined, { deployer: other })
+      expect(reason(() => checkDeployPayload({ ...ok, ...p }))).toBe(
+        'That deployer is not allowlisted.'
+      )
+    }
+  })
+
+  it('refuses address credentials, a second entry, a sub-call or another authorized call', () => {
     expect(
-      code(() => checkDeployPayload({ ...ok, auth: [other.toXDR('base64')] }))
+      reason(() =>
+        checkDeployPayload({ ...ok, ...birth(undefined, { auth: 'address' }) })
+      )
+    ).toBe('Only the sponsor, as the source, may authorize the creation.')
+    expect(
+      reason(() =>
+        checkDeployPayload({ ...ok, ...birth(undefined, { auth: 'two' }) })
+      )
+    ).toBe('Expected one auth entry, from the sponsor as the source.')
+    expect(
+      reason(() =>
+        checkDeployPayload({ ...ok, ...birth(undefined, { auth: 'sub' }) })
+      )
+    ).toBe('The deployer authorized something else.')
+    const other = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: invocation(contractFn(TAB, 'deposit', [])),
+    } as never)
+    expect(
+      reason(() => checkDeployPayload({ ...ok, auth: [other.toXDR('base64')] }))
+    ).toBe('The deployer authorized something else.')
+  })
+
+  it("refuses the kit's own payload, from its public deployer", () => {
+    expect(
+      code(() =>
+        checkDeployPayload({
+          ...ok,
+          func: deploy.func,
+          auth: deploy.auth,
+          expectedContractId: deploy.contractId,
+        })
+      )
     ).toBe('SPONSOR_DEPLOY_REFUSED')
-    expect(e.rootInvocation.subInvocations.length).toBe(0)
   })
 })
 
@@ -505,14 +720,14 @@ describe('configuration', () => {
     TAB_CONTRACT_ID: TAB,
     TOKEN_CONTRACT_ID: TOKEN,
     SPONSOR_ACCOUNT_WASM_HASH: 'c5'.repeat(32),
-    SPONSOR_ACCOUNT_DEPLOYER: Keypair.random().publicKey(),
+    SPONSOR_ACCOUNT_VERIFIER: contract(9),
     SPONSOR_PUBLIC_KEY: Keypair.random().publicKey(),
   }
 
-  it('refuses to turn on without the account code hash, the deployer or the public address', () => {
+  it('refuses to turn on without the account code hash, the verifier or the public address', () => {
     for (const name of [
       'SPONSOR_ACCOUNT_WASM_HASH',
-      'SPONSOR_ACCOUNT_DEPLOYER',
+      'SPONSOR_ACCOUNT_VERIFIER',
       'SPONSOR_PUBLIC_KEY',
     ]) {
       expect(code(() => sponsorConfig({ ...env, [name]: undefined }))).toBe(
@@ -533,6 +748,7 @@ describe('configuration', () => {
   it('reads the guarded settings with defaults', () => {
     const c = sponsorConfig(env)
     expect(c.tabContractId).toBe(TAB)
+    expect(c.accountVerifier).toBe(contract(9))
     expect(c.dailyBudgetStroops).toBe(BigInt(20_000_000_000))
   })
 
@@ -547,6 +763,16 @@ describe('configuration', () => {
       code(() => sponsorConfig({ ...env, SPONSOR_DAILY_BUDGET_STROOPS: '1.5' }))
     ).toBe('SPONSOR_CONFIG_INVALID')
     expect(() => sponsorConfig({ ...env, STELLAR_NETWORK: 'PUBLIC' })).toThrow()
+    // Off: nothing after the switch is read, so a missing verifier is not the cause.
+    expect(
+      code(() =>
+        sponsorConfig({
+          ...env,
+          SPONSOR_ENABLED: 'false',
+          SPONSOR_ACCOUNT_VERIFIER: undefined,
+        })
+      )
+    ).toBe('SPONSOR_DISABLED')
   })
 
   it('refuses a missing or malformed secret without echoing it', () => {
