@@ -685,7 +685,6 @@ describe('the order of checks', () => {
     vi.stubEnv('TAB_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 21)))
     vi.stubEnv('TOKEN_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 22)))
     vi.stubEnv('SPONSOR_ACCOUNT_WASM_HASH', 'c5'.repeat(32))
-    vi.stubEnv('SPONSOR_ACCOUNT_DEPLOYER', Keypair.random().publicKey())
     vi.stubEnv(
       'SPONSOR_ACCOUNT_VERIFIER',
       StrKey.encodeContract(Buffer.alloc(32, 23))
