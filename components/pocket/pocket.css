@@ -2,6 +2,8 @@
  * The Pocket (balance) surface: the sheet, the desktop panel, the /pocket
  * page and its own sheets. Tokens only; state in data-* attributes.
  */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-pocket {
     align-items: stretch;

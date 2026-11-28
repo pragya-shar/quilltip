@@ -64,7 +64,6 @@ import {
   READINESS_TTL_MS,
   SponsorRefusal,
   commitStroops,
-  kitDefaultDeployer,
   refuse,
   sponsorConfig,
   sponsorSecret,
@@ -187,7 +186,6 @@ function fingerprint(s: Settings, derived: string | null): string {
         tab: s.cfg.tabContractId,
         token: s.cfg.tokenContractId,
         wasm: s.cfg.accountWasmHash,
-        deployer: s.cfg.accountDeployer,
         verifier: s.cfg.accountVerifier,
         publicKey: s.cfg.publicKey,
         floor: s.cfg.minBalanceStroops.toString(),
@@ -226,8 +224,6 @@ async function checkSigner(
       fingerprint: fp,
     }
   }
-  if (s.cfg.accountDeployer !== kitDefaultDeployer())
-    failed.push('deployer_mismatch')
   const key = Keypair.fromSecret(sponsorSecret())
   const net = server(s.rpcUrl)
   try {
