@@ -122,13 +122,18 @@
   }
   /* WebKit lays a clamped box (display: -webkit-box) out left to right
    * whatever its direction, so right-to-left text (marked on the server)
-   * is a plain block cut at its last line instead (no ellipsis). */
+   * is a plain block cut at its last line instead (no ellipsis), with no
+   * line clamp, which newer WebKit also lays out left to right. */
   .qt-today__item-title > .qt-today__clamp[dir='rtl'] {
     display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
     max-height: 3lh;
   }
   .qt-today__item-first[dir='rtl'] {
     display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
     max-height: 2lh;
   }
   .qt-today__opening .qt-heading {
