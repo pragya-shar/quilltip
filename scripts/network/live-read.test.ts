@@ -891,6 +891,64 @@ describe('read-only path: the listed functions in the Convex source', () => {
     expect(source).not.toMatch(/sendTransaction|Keypair|_SECRET/)
   })
 
+  it('every use of ctx in the checked code is one of the allowed forms', () => {
+    // A form-by-form search misses `const { db } = ctx`, `ctx['db']`, an
+    // alias, or `helper(x, ctx)`. Here every allowed form is removed first;
+    // any `ctx` left is a use nobody has reviewed.
+    const leftover = (source: string, allowed: readonly RegExp[]) =>
+      allowed
+        .reduce((text, pattern) => text.replace(pattern, ''), flat(source))
+        .match(/\bctx\b/g) ?? []
+    const signature = /handler: async \(ctx\b/g
+    for (const fn of LIVE_READ_FUNCTION_NAMES) {
+      const entry = LIVE_READ_FUNCTIONS[fn]!
+      if (entry.type === 'query' || entry.type === 'internalQuery') continue
+      const dryRun = DRY_RUN_MUTATIONS[fn]
+      const calls = (entry.calls ?? []).filter((call) => call !== dryRun)
+      const allowed = [
+        signature,
+        ...calls.map(
+          (call) =>
+            new RegExp(
+              `\\bctx\\.runQuery\\(${call.replace(/\./g, '\\.')}\\b`,
+              'g'
+            )
+        ),
+        ...(dryRun
+          ? [
+              new RegExp(
+                `\\bctx\\.runMutation\\(${dryRun.replace(/\./g, '\\.')}\\b`,
+                'g'
+              ),
+            ]
+          : []),
+      ]
+      expect(leftover(convexExport(fn).body, allowed), fn).toEqual([])
+    }
+    const reconcile = convexExport('chain/tabReconcile:reconcile')
+    const before = reconcile.body.slice(
+      0,
+      reconcile.body.indexOf('if (!args.apply) {')
+    )
+    expect(
+      leftover(before, [
+        signature,
+        /\bctx\.db\.get\(/g,
+        /\bctx\.db\.query\(/g,
+        /\baccountVouchers\(ctx,/g,
+      ])
+    ).toEqual([])
+    const source = fs.readFileSync(
+      path.join(REPO, 'convex/chain/tabReconcile.ts'),
+      'utf8'
+    )
+    const helper = /async function accountVouchers\([^{]*\{([\s\S]*?)\n\}/.exec(
+      source
+    )?.[1]
+    expect(helper).toBeDefined()
+    expect(leftover(helper ?? '', [/\bctx\.db\.query\(/g])).toEqual([])
+  })
+
   it('the window apply shape matches the function arguments', () => {
     const run = convexExport('chain/tabReconcile:run')
     const shape = LIVE_WINDOW_FUNCTION_SHAPES['chain/tabReconcile:run']!
