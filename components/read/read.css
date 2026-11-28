@@ -47,9 +47,12 @@
     text-decoration: none;
     overflow-wrap: anywhere;
   }
-  .qt-read__writer:hover {
-    text-decoration: underline;
-    text-underline-offset: 0.18em;
+  /* Only where there is a real hover: a tap must not leave it on. */
+  @media (hover: hover) and (pointer: fine) {
+    .qt-read__writer:hover {
+      text-decoration: underline;
+      text-underline-offset: 0.18em;
+    }
   }
   .qt-read__meta {
     color: var(--qt-ink-3);
@@ -335,15 +338,58 @@
     font-family: var(--qt-font-ui);
     font-size: var(--qt-text-ui);
   }
+  /* One box for every state of the bar, before and after the money layer
+   * loads: the tip control's height, whatever is in it. */
   .qt-read__control {
     flex: 1;
     min-width: 0;
+    min-height: var(--qt-control-h-l);
     display: flex;
+    align-items: center;
     justify-content: flex-end;
   }
-  .qt-read__control > .qt-tip {
+  .qt-read__control .qt-tip {
     flex: 1;
     min-width: 0;
+  }
+  /* Before the session is known: the link or the control, by the shell's
+   * pre-paint marker (shell.css); they take the control's place. */
+  .qt-read__switch,
+  .qt-read__when {
+    display: contents;
+  }
+  /* The shell's marker hides one of the two (as in shell.css); repeated
+   * here so it wins over the rule above. */
+  :root:not([data-session='held']) .qt-read__switch > [data-when='held'],
+  :root[data-session='held'] .qt-read__switch > [data-when='signed-out'] {
+    display: none;
+  }
+  /* A press taken before the money layer was ready: held pressed until it
+   * is sent or dropped. */
+  .qt-read__control[data-taken] .qt-tip__button {
+    transform: scale(0.96);
+    box-shadow: inset 0 0 0 2px var(--qt-marker);
+    cursor: progress;
+  }
+  /* Inside the control's box a line takes no padding of its own, so it is
+   * never taller than the control it stands in for. */
+  .qt-read__control .qt-read__dock-line {
+    padding-block: 0;
+  }
+  /* At most two lines in the control's box, whatever the text size; the
+   * whole sentence stays in the page for assistive technology. */
+  .qt-read__control .qt-read__dock-line:not(.qt-read__dock-retry) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .qt-read__dock-retry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-3);
   }
 
   /* Signed out: the same button, as a link to sign in. */

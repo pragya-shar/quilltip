@@ -14,6 +14,7 @@ import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
 import type {
   BalanceView,
+  OwnTipsView,
   PaymentsRuntime,
   TipController,
   TipPhase,
@@ -205,7 +206,6 @@ function controller(target: TipTarget): TipController {
     ready: scenario !== 'loading',
     warming: false,
     queued: false,
-    // A tap is never dropped here (the money layer's wait is not modelled).
     missed: false,
     unavailable: unavailable(),
     // Always present: the layer's public offer while signed out, else null.
@@ -238,13 +238,16 @@ let cached: { key: unknown; target: TipTarget; value: TipController } | null =
   null
 let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
+/** The reader's own tips on an article: none here, so a tipped line is
+ * marked on the visit it was tipped. */
+const NO_OWN_TIPS: OwnTipsView = { status: 'ready', tips: [], complete: true }
+
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
 export const fakeRuntime: PaymentsRuntime = {
+  useOwnTips: () => NO_OWN_TIPS,
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
   useEarnings: () => base.earnings,
-  // The reader's own tips on the article: none in this fixture.
-  useOwnTips: () => ({ status: 'ready', tips: [], complete: true }),
   useBalance() {
     const s = useSyncExternalStore(subscribe, () => state)
     if (cachedBalance?.key !== s)
@@ -259,9 +262,26 @@ export const fakeRuntime: PaymentsRuntime = {
   },
 }
 
+/**
+ * When the session answers: at once, or after `?auth=delay-<ms>` (the
+ * reading is `loading` until then, as before Convex auth answers).
+ */
+const authDelay = Number(
+  /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
+)
+let authAnswered = authDelay === 0
+if (!authAnswered)
+  setTimeout(() => {
+    authAnswered = true
+    emit()
+  }, authDelay)
+
 /** The shell's balance item reads this. */
 export function useFakeBalanceReading(): BalanceReading {
   const s = useSyncExternalStore(subscribe, () => state)
+  useSyncExternalStore(subscribe, () => authAnswered)
+  if (!authAnswered)
+    return { auth: 'loading', available: null, status: 'loading' }
   if (scenario === 'signed-out')
     return { auth: 'signed-out', available: null, status: 'unavailable' }
   if (scenario === 'unavailable' || scenario === 'no-price')

@@ -16,11 +16,7 @@ export type Shard = {
 }
 
 export const SHARDS: readonly Shard[] = [
-  {
-    shard: 'presentation',
-    suites: 'recovery,avatar',
-    browsers: 'chromium',
-  },
+  { shard: 'presentation', suites: 'recovery,avatar', browsers: 'chromium' },
   { shard: 'payments', suites: 'payments', browsers: 'chromium' },
   { shard: 'wallet', suites: 'wallet', browsers: 'chromium' },
   // The tab session-key suite runs in all three engines.

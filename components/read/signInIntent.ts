@@ -1,14 +1,16 @@
 /**
  * MIRROR of the sign-in package's intent contract (`lib/auth/intent.ts` on
- * `feat/sign-in-sheet` at 4d7c97ed), unchanged below the two helpers it
+ * `feat/sign-in-sheet`), structurally the same below the two helpers it
  * imports there, until that branch is in this base; then this file
- * re-exports from `@/lib/auth/intent` and the helpers go. Build intents only
+ * re-exports from `@/lib/auth/intent` (keeping `returnPathFor`) and the
+ * helpers go. Unlike the original it carries no brand: a brand made here
+ * could never match that module's, so the shapes are what the two agree on. Build intents only
  * with `tipIntent` and `keepIntent`; the store (`saveIntent`) writes them to
  * `sessionStorage['quilltip:sign-in-intent']`, and `useResumedIntent`
  * (hooks/read) takes one back on its own page after sign-in.
  *
- * The read view's own helpers are at the end: the sign-in page's link with a
- * return path that keeps the line's anchor, for no script.
+ * The read view's own helper is at the end: the return path that keeps the
+ * line's anchor, for the shell's `signInHref` (no script).
  */
 
 // --- Mirrors of lib/auth/returnPath (sameSitePath) and signOutGuard -----
@@ -70,47 +72,41 @@ export type IntentPassage = {
  * short text for a button ("$1"), when it has one. */
 export type IntentAmount = { cents: number; display: string; short?: string }
 
-declare const BUILT: unique symbol
-/** Made by this module's builders or parser, never by hand. */
-type Built = { readonly [BUILT]: true }
-
-export type SignInIntent = Built &
-  (
-    | {
-        kind: 'tip'
-        /** Where the tip was pressed (a same-site path). */
-        path: string
-        articleId: string
-        /** The chosen line, when the tip was for a line. */
-        passage: IntentPassage | null
-        /** The amount the button stated: a ceiling for the resumed tip. */
-        amount: IntentAmount
-        /** The writer's name, for the sheet's title. */
-        writer: string
-      }
-    | {
-        kind: 'keep'
-        path: string
-        articleId: string
-        passage: IntentPassage
-      }
-    | {
-        kind: 'publish'
-        path: string
-        draftId: string
-      }
-    | {
-        kind: 'follow'
-        path: string
-        writerId: string
-        /** The writer's name, for the sheet's title. */
-        writer: string
-      }
-  )
+export type SignInIntent =
+  | {
+      kind: 'tip'
+      /** Where the tip was pressed (a same-site path). */
+      path: string
+      articleId: string
+      /** The chosen line, when the tip was for a line. */
+      passage: IntentPassage | null
+      /** The amount the button stated: a ceiling for the resumed tip. */
+      amount: IntentAmount
+      /** The writer's name, for the sheet's title. */
+      writer: string
+    }
+  | {
+      kind: 'keep'
+      path: string
+      articleId: string
+      passage: IntentPassage
+    }
+  | {
+      kind: 'publish'
+      path: string
+      draftId: string
+    }
+  | {
+      kind: 'follow'
+      path: string
+      writerId: string
+      /** The writer's name, for the sheet's title. */
+      writer: string
+    }
 
 type Fields<K extends SignInIntent['kind']> = Omit<
   Extract<SignInIntent, { kind: K }>,
-  'kind' | typeof BUILT
+  'kind'
 >
 
 export const INTENT_KEY = 'quilltip:sign-in-intent'
@@ -340,12 +336,4 @@ export function amountWithin(
 /** The article's path, with the line's anchor when it has one. */
 export function returnPathFor(articleHref: string, anchor: string | null) {
   return anchor ? `${articleHref}#${anchor}` : articleHref
-}
-
-/**
- * The sign-in page, returning to `returnTo` (a same-site path). The shell
- * will export one `signInHref`; this goes when it does.
- */
-export function signInHref(returnTo: string) {
-  return `/login?next=${encodeURIComponent(returnTo)}`
 }

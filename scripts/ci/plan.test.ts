@@ -233,11 +233,10 @@ describe('serverLiterals', () => {
       import postcss from 'postcss'
       import tailwind from '@tailwindcss/postcss'
     `
-    // A fixture every tree keeps: the page it names must exist.
-    const found = serverLiterals('e2e/fixtures/wallet/server.mjs', source)
+    const found = serverLiterals('e2e/fixtures/balance/server.mjs', source)
     expect(found).toEqual(
       expect.arrayContaining([
-        'e2e/fixtures/wallet/page.tsx',
+        'e2e/fixtures/balance/page.tsx',
         'e2e/fixtures/wallet/navigation.ts',
         'e2e/fixtures/wallet/gone.ts',
         'e2e/fixtures/nft/link.tsx',

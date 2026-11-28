@@ -7,6 +7,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const tipState = vi.hoisted(() => ({
   articleTippable: vi.fn<() => Promise<boolean | null>>(async () => null),
+  // The public tip terms: a $1 default (per-tip cap $10, minimum 10¢).
+  publicTipTerms: vi.fn(async () => ({
+    perTipCents: 1000,
+    minTipCents: 10,
+    quickTipMaxCents: 500,
+    defaultTipCents: 100,
+    priceUsd: 0.1,
+  })),
 }))
 vi.mock('@/components/read/tipState', () => tipState)
 
@@ -159,6 +167,78 @@ describe('the article route and an article that cannot take a tip', () => {
     tipState.articleTippable.mockResolvedValue(true)
     const html = renderToStaticMarkup(await ArticlePage(args))
     expect(html).not.toContain('Tips are not on for this article.')
-    expect(html).toMatch(/qt-tip\b/)
+    expect(html).toContain('qt-read__control')
+  })
+
+  it("draws the tip bar's first paint from the server, with no session known", async () => {
+    reads.article.mockResolvedValue(article)
+    tipState.articleTippable.mockResolvedValue(true)
+    const { createElement } = await import('react')
+    const { BalanceSourceContext } = await import('@/shell/balance')
+    const page = await ArticlePage(args)
+    const html = renderToStaticMarkup(
+      createElement(
+        BalanceSourceContext.Provider,
+        {
+          value: () => ({
+            auth: 'loading' as const,
+            available: null,
+            status: 'loading' as const,
+          }),
+        },
+        page
+      )
+    )
+    // The shell's pre-paint marker shows one: the plain sign-in link (and
+    // with no script, always the link), or the tip control.
+    const bar = html.slice(html.indexOf('data-session-switch'))
+    expect(bar).toMatch(
+      /data-when="signed-out"[^>]*><a class="qt-read__signin" href="\/login\?returnTo=/
+    )
+    expect(bar).toContain('data-when="held"')
+    expect(bar).toMatch(/qt-tip\b/)
+    // The server's label: the writer's first name and the default amount.
+    expect(bar).toMatch(/Tip [^<]+<\/span> <span class="qt-tip__amount">\$1</)
+  })
+})
+
+describe('the article route and hostile addresses', () => {
+  it('encodes the Try again link: /%5Chost/x never links off-site', async () => {
+    reads.article.mockResolvedValue(undefined)
+    // Route params arrive decoded: `%5C` is a backslash here.
+    const html = renderToStaticMarkup(
+      await ArticlePage({
+        params: Promise.resolve({ username: '\\host', slug: 'x' }),
+        searchParams: Promise.resolve({}),
+      })
+    )
+    expect(html).toContain('href="/%5Chost/x"')
+    expect(html).not.toMatch(/href="\/\\/)
+    expect(html).not.toMatch(/href="\/\//)
+  })
+
+  it("draws a writer's avatar only under the image rule, and sends no referrer", async () => {
+    tipState.articleTippable.mockResolvedValue(null)
+    reads.article.mockResolvedValue({
+      _id: 'k57rdfxtrartc1e0000000000000000001',
+      slug: 'ledger',
+      title: 'Ledger',
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'One.' }] },
+        ],
+      },
+      author: {
+        name: 'Tomás Reyes',
+        username: 'tomas',
+        avatar: 'https://logger.example/pixel.png?reader=1',
+      },
+    })
+    const html = renderToStaticMarkup(await ArticlePage(args))
+    expect(html).not.toContain('logger.example')
+    // Initials instead.
+    expect(html).toContain('>TR<')
+    expect((await generateMetadata(args)).referrer).toBe('no-referrer')
   })
 })

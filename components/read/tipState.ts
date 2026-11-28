@@ -1,6 +1,7 @@
 import { fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import type { PublicTerms } from '@/lib/payments/views'
 import { withinReadLimit } from '@/shell/public/boundedRead'
 
 /**
@@ -26,5 +27,25 @@ export async function articleTippable(
     return context.tippable
   } catch {
     return null
+  }
+}
+
+/**
+ * The money layer's public tip terms (`balance.publicTipTerms`: the per-tip
+ * cap and the minimum at the current price), read with no account within
+ * the page's limit, for the tip bar's first paint. Null when the layer
+ * reports none (no price, no contract); undefined when not known in time.
+ */
+export async function publicTipTerms(
+  limitMs: number
+): Promise<PublicTerms | undefined> {
+  if (limitMs <= 0) return undefined
+  try {
+    return await withinReadLimit(
+      fetchQuery(api.balance.publicTipTerms, {}),
+      limitMs
+    )
+  } catch {
+    return undefined
   }
 }

@@ -42,6 +42,12 @@ const result = await Bun.build({
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))
+        // The tip bar's money layer, delayed or failed by `?tipbar=`.
+        build.onResolve({ filter: /\/liveTipLoader$/ }, (args) =>
+          args.importer.includes('/e2e/fixtures/')
+            ? undefined
+            : { path: path.join(here, 'liveTipLoader.ts') }
+        )
         // The arrival after a first publish: a stand-in for Write's.
         build.onResolve({ filter: /\/liveArrivalLoader$/ }, (args) =>
           args.importer.includes('/e2e/fixtures/')
@@ -66,13 +72,10 @@ const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 // The sentence vectors page (`/vectors`): each case, and the rendered HTML
 // of the cases with one block, for the view's path in the browser.
 const { canonicalText } = await import(
-  path.join(root, 'hooks/read/sentenceRule.ts')
+  path.join(root, 'lib/passages/sentences.ts')
 )
-const vectorFile = JSON.parse(
-  await readFile(
-    path.join(root, 'scripts/read/sentence-vectors-v1.json'),
-    'utf8'
-  )
+const { identityVectors: vectorFile } = await import(
+  path.join(root, 'lib/passages/vectors/index.ts')
 )
 const vectorCases = vectorFile.cases.map(({ name, content }) => ({
   name,

@@ -1,6 +1,7 @@
 // convex/react for the read suite: no backend. The live article answers as
 // `?doc=` says (current by default, changed, tipped or gone); mutations are
 // recorded by the fixture server, so the spec can see what was saved.
+import { useSyncExternalStore } from 'react'
 import { getFunctionName, type FunctionReference } from 'convex/server'
 import { ARTICLE } from './article'
 
@@ -81,9 +82,30 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
   }
 }
 
-// Signed in, unless the payments scenario is a signed-out visitor.
-const AUTH = {
-  isLoading: false,
-  isAuthenticated: params.get('pay') !== 'signed-out',
+// Signed in, unless the payments scenario is a signed-out visitor; loading
+// until `?auth=delay-<ms>` has passed, as the payments fixture's reading.
+const signedIn = params.get('pay') !== 'signed-out'
+const AUTH = { isLoading: false, isAuthenticated: signedIn }
+const LOADING = { isLoading: true, isAuthenticated: false }
+const authDelay = Number(
+  /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
+)
+let authAnswered = authDelay === 0
+const authListeners = new Set<() => void>()
+if (!authAnswered)
+  setTimeout(() => {
+    authAnswered = true
+    authListeners.forEach((listener) => listener())
+  }, authDelay)
+const subscribeAuth = (listener: () => void) => {
+  authListeners.add(listener)
+  return () => {
+    authListeners.delete(listener)
+  }
 }
-export const useConvexAuth = () => AUTH
+export const useConvexAuth = () =>
+  useSyncExternalStore(
+    subscribeAuth,
+    () => (authAnswered ? AUTH : LOADING),
+    () => LOADING
+  )

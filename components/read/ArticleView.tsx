@@ -1,11 +1,14 @@
 import './read.css'
-import Link from 'next/link'
+import { AppLink } from '@/system/components/AppLink'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
 import { TextLink } from '@/system/components/TextLink'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
+import { CoverImage } from './CoverImage'
 import { ReaderIsland } from './ReaderIsland'
+import { tipFirstPaint } from './tipFirstPaint'
+import type { PublicTerms } from '@/lib/payments/views'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
@@ -20,6 +23,9 @@ type ArticleViewProps = {
   /** The body as server HTML (`renderReadingHtml`). */
   bodyHtml: string
   readNext: ReadNextItem[]
+  /** The money layer's public tip terms, for the tip bar's first paint;
+   * undefined when not read in time. */
+  tipTerms?: PublicTerms
 }
 
 /**
@@ -30,7 +36,12 @@ type ArticleViewProps = {
  * page; none of them hides or delays it, so the article reads with no
  * script.
  */
-export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
+export function ArticleView({
+  article,
+  bodyHtml,
+  readNext,
+  tipTerms,
+}: ArticleViewProps) {
   return (
     <PushedScreen>
       <ReadingProgress />
@@ -68,19 +79,7 @@ export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
               </span>
             </p>
           </header>
-          {article.coverImage ? (
-            <figure className="qt-read__cover">
-              {/* The writer's upload, on this deployment's storage. Eager:
-                  it can be the largest paint. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={article.coverImage}
-                alt=""
-                fetchPriority="high"
-                referrerPolicy="no-referrer"
-              />
-            </figure>
-          ) : null}
+          <CoverImage src={article.coverImage} />
           <p id="read-keys" className="qt-visually-hidden">
             Use the arrow keys to move between sentences, Enter to choose a
             line, and Escape to let it go.
@@ -131,19 +130,24 @@ export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
                   {item.opening ? (
                     <p className="qt-read__next-opening">{item.opening}</p>
                   ) : null}
-                  <Link
+                  <AppLink
                     className="qt-read__next-link"
                     href={item.href}
                     aria-label={`Read more: ${item.title}`}
                   >
                     Read more
-                  </Link>
+                  </AppLink>
                 </li>
               ))}
             </ul>
           </section>
         ) : null}
-        <ReaderIsland article={article} />
+        {/* The tip bar's first paint, from the server: no payments code
+            loads with the page. */}
+        <ReaderIsland
+          article={article}
+          tip={tipFirstPaint(article.id, tipTerms)}
+        />
       </div>
     </PushedScreen>
   )
