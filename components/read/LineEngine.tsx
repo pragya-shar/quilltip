@@ -245,10 +245,12 @@ export function LineEngine({
     onArrival(takeLiveArrival(article.id))
   }, [article.id, onArrival])
 
-  // `#s-{p}-{k}`: the browser lands on paragraph p by itself (its id is in
-  // the server HTML, so this works with no script); here a later sentence
-  // k is brought into view too, and p again if the text arrived after the
-  // browser looked. Nothing is chosen.
+  // `#s-{p}-{k}`: only `s-{p}-0` is an id in the server HTML, so the
+  // browser lands on `#s-{p}-0` by itself, with no script. Here a later
+  // sentence k is brought to the same offset (with no script, `#s-{p}-{k}`
+  // for k above 0 opens at the top), and p again if the text arrived after
+  // the browser looked. Nothing is chosen. Links that must work with no
+  // script (Read more) use `#s-{p}-0`.
   useEffect(() => {
     const goToSentence = () => {
       const anchor = parseReadAnchor(location.hash)
