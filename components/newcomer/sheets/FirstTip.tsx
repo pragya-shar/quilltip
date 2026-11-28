@@ -333,14 +333,13 @@ export default function FirstTipBody({
                     ? words.createOnly
                     : words.create(tip)}
             </Button>
-            {note ? (
-              <p
-                id="qt-newcomer-note"
-                className="qt-newcomer__note"
-                role="status"
-              >
-                {
-                  words[
+            <p
+              id="qt-newcomer-note"
+              className="qt-newcomer__note"
+              role="status"
+            >
+              {note
+                ? words[
                     note === 'cancelled'
                       ? 'cancelled'
                       : note === 'failed'
@@ -351,9 +350,8 @@ export default function FirstTipBody({
                             ? 'offline'
                             : 'secondTab'
                   ]
-                }
-              </p>
-            ) : null}
+                : ''}
+            </p>
             {note === 'failed' ? (
               <Button
                 variant="quiet"

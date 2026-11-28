@@ -527,6 +527,9 @@
     position: absolute;
     inset-inline-start: 0.12em;
     inset-block-end: 0.55em;
+    /* The base rule caps an svg at its parent's width, and this parent
+     * takes none: without this the check is never painted. */
+    max-width: none;
   }
 
   /* Drawn outside the text: margin ticks and the hold's band. */

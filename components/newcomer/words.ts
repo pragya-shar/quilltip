@@ -31,13 +31,11 @@ export const words = {
 
   // Back on the start sheet, under the primary.
   cancelled: 'No passkey was made. Nothing was sent.',
-  createFailed:
-    'No passkey was made, and nothing was sent. You can try again, or create an account with email.',
-  exists:
-    'This phone already has a Quilltip passkey. Sign in with it. Nothing was sent.',
+  // Each note fits one line at 360 px: it has a line kept for it.
+  createFailed: 'That did not work. Nothing was sent.',
+  exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
-  secondTab:
-    'Your account is being made in another tab. Nothing was sent here.',
+  secondTab: 'Opening in another tab. Nothing was sent.',
   useEmail: 'Use email instead',
   tryAgain: 'Try again',
 

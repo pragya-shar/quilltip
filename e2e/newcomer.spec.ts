@@ -174,7 +174,11 @@ test.describe('the main path: one prompt', () => {
     expect(frame.button).toMatch(/Sent\s*\$1/)
     expect(frame.caption).toBe('133 tips · ≈ $4.00 ready to tip')
     await expect(line(page)).toHaveAttribute('data-state', /mine/)
-    await expect(page.locator('[data-line="4"] .qt-mark__check')).toBeAttached()
+    // The check paints: its glyph has a width (it once had none).
+    const check = page.locator('[data-line="4"] .qt-mark__check svg')
+    await expect
+      .poll(async () => (await check.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(8)
     await expect(
       page.getByRole('status').filter({ hasText: 'You tipped Tomás $1' })
     ).toContainText('Your first tip.')
@@ -225,10 +229,18 @@ test.describe('when it stops', () => {
     await open(page)
     await pressTip(page)
     await auth.cancelNext()
+    const primary = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(primary).toBeVisible()
+    await page.waitForTimeout(500)
+    const before = await primary.boundingBox()
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
       'No passkey was made. Nothing was sent.'
     )
+    // Nothing moved under the finger: the note had its line kept.
+    expect(await primary.boundingBox()).toEqual(before)
     await expect(sheet(page)).toContainText(LINE)
     // No error tone: a plain status under the button, not an alert.
     await expect(sheet(page).locator('#qt-newcomer-note')).toHaveAttribute(
@@ -395,7 +407,7 @@ test.describe('when it stops', () => {
     await pressTip(page)
     await createPasskey(page)
     await expect(sheet(page)).toContainText(
-      'Your account is being made in another tab. Nothing was sent here.'
+      'Opening in another tab. Nothing was sent.'
     )
     expect(await prompts(page)).toEqual([])
   })

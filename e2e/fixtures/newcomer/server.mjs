@@ -61,33 +61,37 @@ const css = [...outputs.keys()].filter((n) => n.endsWith('.css'))
 const html = (title) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title>${css.map((n) => `<link rel="stylesheet" href="/${n}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}"></script></body></html>`
 
-Bun.serve({
-  hostname: '127.0.0.1',
-  port: PORT,
-  idleTimeout: 0,
-  async fetch(request) {
-    const url = new URL(request.url)
-    if (url.pathname.startsWith('/fonts/'))
-      return new Response(
-        await readFile(
-          path.join(root, 'system/fonts', path.basename(url.pathname))
-        ),
-        { headers: { 'Content-Type': 'font/woff2' } }
-      )
-    const output = outputs.get(url.pathname.slice(1))
-    if (output)
-      return new Response(output, {
-        headers: {
-          'Content-Type': url.pathname.endsWith('.css')
-            ? 'text/css'
-            : 'text/javascript',
-        },
-      })
-    if (['/', '/tomas/ledger'].includes(url.pathname))
-      return new Response(html('Quilltip newcomer fixture'), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      })
-    return new Response('Not found', { status: 404 })
-  },
-})
+async function fetch(request) {
+  const url = new URL(request.url)
+  if (url.pathname.startsWith('/fonts/'))
+    return new Response(
+      await readFile(
+        path.join(root, 'system/fonts', path.basename(url.pathname))
+      ),
+      { headers: { 'Content-Type': 'font/woff2' } }
+    )
+  const output = outputs.get(url.pathname.slice(1))
+  if (output)
+    return new Response(output, {
+      headers: {
+        'Content-Type': url.pathname.endsWith('.css')
+          ? 'text/css'
+          : 'text/javascript',
+      },
+    })
+  if (['/', '/tomas/ledger'].includes(url.pathname))
+    return new Response(html('Quilltip newcomer fixture'), {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    })
+  return new Response('Not found', { status: 404 })
+}
+
+// Passkeys need a host name, so the address is localhost; iOS Simulator
+// Safari resolves it to ::1, so both loopbacks listen (IPv6 when present).
+Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 0, fetch })
+try {
+  Bun.serve({ hostname: '::1', port: PORT, idleTimeout: 0, fetch })
+} catch {
+  // No IPv6 loopback here: 127.0.0.1 is enough for Playwright.
+}
 console.log(`Newcomer fixtures: http://127.0.0.1:${PORT}`)
