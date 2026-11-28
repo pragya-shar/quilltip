@@ -1198,7 +1198,7 @@ test.describe('publishing', () => {
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
   })
 
-  test('a press inside Publish, then the place changes under it most of a second later: a tap right then is held; 500 ms on, taps work', async ({
+  test('the place changes under Publish: the sheet closes, a tap right then is held; 500 ms on, taps work', async ({
     context,
     page,
   }) => {
@@ -1206,11 +1206,8 @@ test.describe('publishing', () => {
     await readyDraft(page)
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
-    const card = sheet.getByLabel('The line card')
-    await expect(card).toBeVisible()
+    await expect(sheet.getByLabel('The line card')).toBeVisible()
     await settle(page)
-    await card.click()
-    await page.waitForTimeout(600)
     await countPresses(page)
     await moveTo(page, '/write')
     await changed(page, `!!document.querySelector('dialog[data-closing]')`)
@@ -1870,7 +1867,7 @@ test.describe('turning tips on after publishing', () => {
     await expect(page).toHaveURL(/\/kim\/the-shelf/)
   })
 
-  test('a wallet that connects late: the picker closes long after the press, and a tap under it right then is held; 500 ms on, it works', async ({
+  test('a wallet that connects late: the picker closes itself on the result, and a tap under it right then is held; 500 ms on, it works', async ({
     context,
     page,
   }) => {
@@ -1885,7 +1882,7 @@ test.describe('turning tips on after publishing', () => {
     const at = await centre(go)
     await row.click()
     await countPresses(page)
-    // The picker has gone, some 900 ms after the press inside it.
+    // The picker has gone, closed by the wallet's late answer.
     await changed(
       page,
       `![...document.querySelectorAll('dialog[open]')].some((d) => d.textContent?.includes('Choose your wallet'))`

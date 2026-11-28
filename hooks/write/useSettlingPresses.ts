@@ -1,15 +1,13 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import { holdPresses } from '@/system/pressGuard'
+import { isPointerClick } from '@/system/pressGuard'
 
-/** How long pointer presses are held: inside a sheet after it opens or
- * changes on a result, and on the page under it after it closes. */
+/** How long pointer clicks on a sheet are held after it opens, or changes
+ * its content, on the heels of a press. */
 export const SETTLE_MS = 400
 
-/** How recent a press must be for what follows to hold presses: the sheet
- * opening or changing (a press anywhere), or closing (a press inside it,
- * whoever closed it). */
+/** How recent a press must be for an opening or a change to hold presses. */
 export const AFTER_PRESS_MS = 1000
 
 /** The last pointer press or release anywhere on the page. */
@@ -28,28 +26,29 @@ export function watchPointer() {
 }
 
 /**
- * Write's guard against a doubled press in its sheets. A double tap is
- * two presses: the first publishes, opens the wallet or closes the sheet,
- * and the second lands on whatever took its place (Turn on tips where
- * Publish was, a wallet row where Turn on tips was, the editor under a
- * closed sheet). A lost press is safe; a doubled one can publish twice or
- * ask a wallet to sign.
+ * Write's guard for a sheet whose content changes while it stays open. A
+ * double tap is two presses: the first publishes or opens the wallet, and
+ * the second lands on whatever took its place (Turn on tips where Publish
+ * was, a wallet row where Turn on tips was). A lost press is safe; a
+ * doubled one can publish twice or ask a wallet to sign.
  *
- * So, for `SETTLE_MS`: pointer presses on the sheet around the element
- * (its controls, its Close, its scrim) do nothing after the element mounts
- * or `step` changes within `AFTER_PRESS_MS` of a press; and when that sheet
- * starts to close within `AFTER_PRESS_MS` of a press inside it, whoever
- * closed it, pointer presses anywhere are held. A change with no press
- * before it (the account confirming, a minute later) holds nothing. A key
- * press (`detail === 0`) always passes, and so does every press after
- * `SETTLE_MS`; a held key's repeats never press anything in the sheet.
+ * So, for `SETTLE_MS` after the element mounts or `step` changes within
+ * `AFTER_PRESS_MS` of a press, pointer clicks on the sheet around it (its
+ * controls, its Close, its scrim) do nothing; a change with no press
+ * before it (the account confirming, a minute later) holds nothing. A
+ * keyboard or assistive click always passes (the shell's own test of a
+ * pointer click, `isPointerClick`), and so does every click after
+ * `SETTLE_MS`. A held key's repeats never press anything in the sheet.
+ *
+ * Presses after a sheet closes are the shell's: it holds every pointer
+ * click for 400 ms after any modal closes, for any reason
+ * (system/pressGuard.ts).
  */
 export function useSettlingPresses<T extends HTMLElement>(
   step: string
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
-  const pressedAt = useRef(-Infinity)
   watchPointer()
 
   // Before paint, so no press lands between the change and the hold.
@@ -64,12 +63,18 @@ export function useSettlingPresses<T extends HTMLElement>(
       const region = ref.current?.closest('dialog') ?? ref.current
       return event.target instanceof Node && !!region?.contains(event.target)
     }
-    const pressed = (event: PointerEvent) => {
-      if (inside(event)) pressedAt.current = performance.now()
-    }
     const swallow = (event: MouseEvent) => {
-      if (event.detail === 0 || performance.now() >= until.current) return
-      if (!inside(event)) return
+      const at = performance.now()
+      if (at >= until.current || !inside(event)) return
+      const pointer = isPointerClick(
+        {
+          target: event.target,
+          detail: event.detail,
+          pointerType: (event as Partial<PointerEvent>).pointerType,
+        },
+        at
+      )
+      if (!pointer) return
       event.preventDefault()
       event.stopImmediatePropagation()
     }
@@ -81,26 +86,11 @@ export function useSettlingPresses<T extends HTMLElement>(
       event.preventDefault()
       event.stopImmediatePropagation()
     }
-    window.addEventListener('pointerdown', pressed, true)
     window.addEventListener('click', swallow, true)
     window.addEventListener('keydown', held, true)
-    // The sheet starts to close (the system modal marks its dialog).
-    const dialog = ref.current?.closest('dialog')
-    const closing = new MutationObserver(() => {
-      if (dialog?.dataset.closing === undefined) return
-      if (performance.now() - pressedAt.current <= AFTER_PRESS_MS)
-        holdPresses(SETTLE_MS)
-    })
-    if (dialog)
-      closing.observe(dialog, {
-        attributes: true,
-        attributeFilter: ['data-closing'],
-      })
     return () => {
-      window.removeEventListener('pointerdown', pressed, true)
       window.removeEventListener('click', swallow, true)
       window.removeEventListener('keydown', held, true)
-      closing.disconnect()
     }
   }, [])
 
