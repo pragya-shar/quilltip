@@ -18,6 +18,20 @@ export const words = {
       `${gift} of practice money`,
       `. This ${tip} comes out of it, and the rest is ready to tip from this phone.`,
     ] as const,
+  // The tip is the whole gift: no remainder to promise.
+  noticeAll: (gift: string) =>
+    [
+      'A passkey gives you a Quilltip account and ',
+      `${gift} of practice money`,
+      '. This tip uses all of it.',
+    ] as const,
+  // Above what a first tip can be: no sum this tip takes is stated.
+  noticeOver: (gift: string) =>
+    [
+      'A passkey gives you a Quilltip account and ',
+      `${gift} of practice money`,
+      '.',
+    ] as const,
   create: (tip: string) => `Create a passkey and tip ${tip}`,
   overLimit: (limit: string) => `A first tip can be up to ${limit}.`,
   changeAmount: 'Change the amount',

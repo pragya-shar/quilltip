@@ -10,6 +10,22 @@ function text(value: unknown, max: number): string | null {
 }
 
 /**
+ * The name a title says: the first word of the display name that has a
+ * letter ("🌿 Mara Ito" → "Mara"). None when that word is an address or
+ * longer than 20 characters: the title then says "the writer". The tip
+ * bar's button follows the same rule (system/money/tip); not imported,
+ * because this file is in every page's first load.
+ */
+function sayable(name: string): string | null {
+  const word = name
+    .trim()
+    .split(/\s+/u)
+    .find((part) => /\p{L}/u.test(part))
+  if (!word || /[@＠]/u.test(word) || [...word].length > 20) return null
+  return word
+}
+
+/**
  * The title, drawn before the sheet's code loads: the act the reader
  * pressed, in the button's words. The body checks the whole intent.
  */
@@ -20,11 +36,8 @@ function title(props: Props): string {
     const shown = text(amount?.short, 16) ?? text(amount?.display, 16)
     if (intent?.kind === 'tip' && shown) {
       if (intent.passage) return `Tip this line ${shown}`
-      // The first name, as the tip bar's own button says it (the same
-      // rule as firstName in system/money/tip, not imported: this file is
-      // in every page's first load).
-      const writer = text(intent.writer, 120)?.trim().split(/\s+/u)[0]
-      if (writer) return `Tip ${writer} ${shown}`
+      const writer = text(intent.writer, 120)
+      if (writer) return `Tip ${sayable(writer) ?? 'the writer'} ${shown}`
     }
   } catch {
     // A value whose reading throws is no intent.

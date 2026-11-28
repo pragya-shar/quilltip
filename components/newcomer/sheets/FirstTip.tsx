@@ -386,14 +386,20 @@ export default function FirstTipBody({
       const limit = flow.firstTipLimit()
       const over = Boolean(limit && intent.amount.cents > limit.cents)
       const overWords = limit ? words.overLimit(short(limit)) : ''
+      // The notice never states a sum that is not true for this tip.
+      const notice = over
+        ? words.noticeOver(gift ?? '')
+        : offer && intent.amount.cents === offer.gift.cents
+          ? words.noticeAll(gift ?? '')
+          : words.notice(gift ?? '', tip)
       return (
         <div className="qt-newcomer" data-view={view.name}>
           {to}
           {line}
           <p className="qt-newcomer__notice">
-            {words.notice(gift ?? '', tip)[0]}
-            <strong>{words.notice(gift ?? '', tip)[1]}</strong>
-            {words.notice(gift ?? '', tip)[2]}
+            {notice[0]}
+            <strong>{notice[1]}</strong>
+            {notice[2]}
           </p>
           <div className="qt-newcomer__actions">
             {over ? (

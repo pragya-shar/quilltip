@@ -568,6 +568,10 @@ test.describe('above what a first tip can be', () => {
     })
     await expect(primary).toHaveAttribute('aria-disabled', 'true')
     await expect(sheet(page)).toContainText('A first tip can be up to $5.')
+    // No sum this tip would take is stated.
+    await expect(sheet(page).locator('.qt-newcomer__notice')).toHaveText(
+      'A passkey gives you a Quilltip account and $5 of practice money.'
+    )
     // A press on it does nothing (Playwright refuses to tap a control
     // marked unavailable, so the click is sent to it directly).
     await primary.dispatchEvent('click')
@@ -642,6 +646,10 @@ test.describe('after the first tip', () => {
       .tap()
     await expect(tipButton(page)).toHaveText(/Tip this line\s*\$5/)
     await tipButton(page).tap()
+    // The tip is the whole gift: no remainder is promised.
+    await expect(sheet(page).locator('.qt-newcomer__notice')).toHaveText(
+      'A passkey gives you a Quilltip account and $5 of practice money. This tip uses all of it.'
+    )
     await createPasskey(page, /Create a passkey and tip \$5/)
     // Through the whole wait, the account's own handed-over sending
     // included, the bar's balance shows no figure.
@@ -719,10 +727,17 @@ async function layoutHolds(page: Page, scope: Locator) {
 }
 
 test.describe('@layout', () => {
-  for (const [what, query, chooseLine] of [
-    ['a writer tip with the longest name', '?data=worst', false],
-    ['the longest line and name', '?data=worst', true],
-    ['a right-to-left name', '?writer=rtl', true],
+  for (const [what, query, chooseLine, heading] of [
+    [
+      'a writer tip with the longest name',
+      '?data=worst',
+      false,
+      'Tip Aleksandra $1',
+    ],
+    ['the longest line and name', '?data=worst', true, 'Tip this line $1'],
+    ['a right-to-left name', '?writer=rtl', true, 'Tip this line $1'],
+    ['an address for a name', '?writer=unbroken', false, 'Tip the writer $1'],
+    ['an emoji before the name', '?writer=emoji', false, 'Tip Mara $1'],
   ] as const)
     test(`worst case at 320 by 640, ${what}: nothing cut, every action on screen`, async ({
       page,
@@ -744,10 +759,19 @@ test.describe('@layout', () => {
         return label.scrollWidth > label.clientWidth + 1
       })
       expect(cut).toBe(false)
-      if (!chooseLine)
-        await expect(
-          sheet(page).getByRole('heading', { name: 'Tip Aleksandra $1' })
-        ).toBeVisible()
+      await expect(
+        sheet(page).getByRole('heading', { name: heading, exact: true })
+      ).toBeVisible()
+      // The title is one line: it never grows the sheet.
+      const titleRows = await sheet(page)
+        .getByRole('heading', { name: heading, exact: true })
+        .evaluate((el) =>
+          Math.round(
+            el.getBoundingClientRect().height /
+              parseFloat(getComputedStyle(el).lineHeight)
+          )
+        )
+      expect(titleRows).toBe(1)
       const toRows = await sheet(page)
         .locator('.qt-newcomer__to')
         .evaluate((el) =>

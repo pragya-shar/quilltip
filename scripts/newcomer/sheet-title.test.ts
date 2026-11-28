@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { sheets } from '@/shell/sheets/newcomer'
-import { firstName } from '@/system/money/tip'
 
 const title = (props: unknown) =>
   (sheets['first-tip']!.title as (p: unknown) => string)(props)
@@ -19,17 +18,30 @@ describe('the first tip sheet title, drawn before its code loads', () => {
     expect(title(intent('Tomás Reyes', true))).toBe('Tip this line $1')
   })
 
-  it('names the writer the way the tip bar does', () => {
+  it('names the writer by the first word that has a letter', () => {
+    for (const [writer, said] of [
+      ['Tomás Reyes', 'Tomás'],
+      ['  Jo  ', 'Jo'],
+      ['Aleksandra Wiśniewska-Kowalczyk, for the reading circle', 'Aleksandra'],
+      ['محمد بن عبد الرحمن الحسيني', 'محمد'],
+      ['🌿 Mara Ito', 'Mara'],
+      ['— 2 Mara', 'Mara'],
+    ] as [string, string][])
+      expect(title(intent(writer))).toBe(`Tip ${said} $1`)
+  })
+
+  it('says "the writer" for an address or a word over 20 characters', () => {
     for (const writer of [
-      'Tomás Reyes',
-      'Tomás, the ledger',
-      'Aleksandra Wiśniewska-Kowalczyk, for the reading circle',
-      '  Jo  ',
-      'محمد بن عبد الرحمن الحسيني',
-      '🌿 Mara Ito',
       'bartholomew.fitzgerald@northwind-industries-holdings.example.com',
+      'mara＠example.com',
+      'Wolfeschlegelsteinhausen Smith',
+      '🌿 ✨',
     ])
-      expect(title(intent(writer))).toBe(`Tip ${firstName(writer)} $1`)
+      expect(title(intent(writer))).toBe('Tip the writer $1')
+    // Twenty characters is still a name.
+    expect(title(intent('Abcdefghijklmnopqrst X'))).toBe(
+      'Tip Abcdefghijklmnopqrst $1'
+    )
   })
 
   it('falls back when the intent cannot be read', () => {
