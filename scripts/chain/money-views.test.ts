@@ -39,6 +39,7 @@ import {
 import { RECENT_REQUESTS } from '../../convex/balance'
 import { OWN_TIPS_ON_ARTICLE_LIMIT } from '../../convex/activity'
 import {
+  SETTLER,
   ACCEPTOR_PUBLIC,
   EPOCH,
   HIGHLIGHT,
@@ -1849,6 +1850,33 @@ describe('settlement soon after acceptance', () => {
     // also after the window.
     vi.advanceTimersByTime(15_001)
     await submit(t, s, p)
+    expect(await scheduled(t)).toHaveLength(1)
+  })
+
+  it('schedules nothing while quick tips are not ready', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const prepared = await prepare(t, s, { cents: 10 })
+    // Without the settler key the deployment cannot settle, so it accepts
+    // nothing, and no run is scheduled for a tip it did not accept.
+    vi.stubEnv('TAB_SETTLER_SECRET', '')
+    expect(await errorCode(submit(t, s, prepared))).toBe('TAB_NOT_READY')
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('TAB_NOT_READY')
+    expect(await scheduled(t)).toHaveLength(0)
+    // The same holds while the contract is paused.
+    vi.stubEnv('TAB_SETTLER_SECRET', SETTLER.secret())
+    const setPaused = (tab: boolean) =>
+      t.run(async (ctx) => {
+        const config = (await ctx.db.query('chainConfig').first())!
+        await ctx.db.patch(config._id, { paused: { ...config.paused, tab } })
+      })
+    await setPaused(true)
+    expect(await errorCode(submit(t, s, prepared))).toBe('TAB_NOT_READY')
+    expect(await scheduled(t)).toHaveLength(0)
+    // Ready again: the prepared tip is accepted and its run is scheduled.
+    await setPaused(false)
+    await submit(t, s, prepared)
     expect(await scheduled(t)).toHaveLength(1)
   })
 
