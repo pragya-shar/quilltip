@@ -7,7 +7,8 @@
  *   `baseUpdatedAt`, and a newer save is never overwritten (`draft-changed`),
  *   so one device can never silently replace another's words; with `clientId` a repeated create
  *   returns the draft it already made. It never touches the excerpt, tags,
- *   cover image or writer notes.
+ *   cover image or writer notes; `publish` sets the excerpt from the words
+ *   and clears the tags and the cover image, which Write does not show.
  * - `publish` requires the `updatedAt` the writer last saw, so the text
  *   published is the text on their screen; it refuses a document that is too
  *   large, stores the document's reading form (`publishedDocument`), and
@@ -398,13 +399,20 @@ export const publish = mutation({
       permanentStorageEnabled() &&
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
+    // Write shows only the title and the words: what it publishes is those.
+    // The excerpt comes from the words; tags and a cover image an earlier
+    // editor may have set, which the writer cannot see here, are cleared.
+    const excerpt = firstLineOf(content) || undefined
     await ctx.db.patch(article._id, {
       published: true,
       publishedAt: updatedAt,
       content,
+      excerpt,
+      tags: [],
+      coverImage: undefined,
       readTime: estimateArticleReadingMinutes(content),
-      searchContent: buildSearchContent(article.title, article.excerpt, {
-        tags: article.tags,
+      searchContent: buildSearchContent(article.title, excerpt, {
+        tags: [],
         content,
       }),
       ...(slug !== article.slug ? { slug } : {}),

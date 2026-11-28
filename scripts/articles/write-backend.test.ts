@@ -844,6 +844,32 @@ describe('what a publish stores', () => {
     )
   })
 
+  test('only what Write shows is published: the excerpt from the words, no hidden tags or cover', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Kept fields',
+      content: doc('Visible words.', 'More words.'),
+    })
+    // Set by the earlier editor; Write neither shows nor sends them.
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, {
+        excerpt: 'An excerpt the writer cannot see in Write.',
+        tags: ['hidden-tag'],
+        coverImage: 'https://elsewhere.example/cover.png',
+        updatedAt: d.updatedAt,
+      })
+    )
+    await w.writer.mutation(api.write.publish, {
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.excerpt).toBe('Visible words.')
+    expect(published.tags).toEqual([])
+    expect(published.coverImage).toBeUndefined()
+    expect(published.searchContent).not.toContain('hidden-tag')
+  })
+
   test('past the reading view’s limits, or over 800 KB, it is too large', () => {
     const many = {
       type: 'doc',
@@ -1138,7 +1164,7 @@ describe('review: publish rules and steps', () => {
     expect((await row(w, d.id))!.published).toBe(true)
   })
 
-  test('publish counts the article, lists it, anchors its content and keeps search text', async () => {
+  test('publish counts the article, lists it, anchors its content and searches its words', async () => {
     const w = await setup()
     const d = await ready(w, 'Harbour Lights', 'The lamps come on at dusk.')
     await w.t.run((ctx) =>
@@ -1168,9 +1194,11 @@ describe('review: publish rules and steps', () => {
     )
     expect(listed).toMatchObject({ title: 'Harbour Lights' })
     const published = (await row(w, d.id))!
-    expect(published.searchContent).toContain('Notes from the pier')
-    expect(published.searchContent).toContain('Essays')
+    // The words are searched; an earlier editor's excerpt and tags, which
+    // Write does not show, are not published.
     expect(published.searchContent).toContain('The lamps come on at dusk.')
+    expect(published.searchContent).not.toContain('Notes from the pier')
+    expect(published.searchContent).not.toContain('Essays')
   })
 
   test('a draft save keeps the stored excerpt and tags in the search text', async () => {
