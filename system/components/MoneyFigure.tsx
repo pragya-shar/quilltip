@@ -3,6 +3,7 @@ import { cx } from '../cx'
 import { MoneyDigits } from './MoneyDigits'
 import {
   figureState,
+  spokenValue,
   type FigureStatus,
   type MoneyValue,
 } from '../money/figure'
@@ -76,7 +77,8 @@ export function MoneyFigure({
         </MoneyDigits>
         <span className="qt-visually-hidden">
           {spokenSign}
-          {state.parts.spoken}
+          {/* In words, as a screen reader should say it: "97.5 cents". */}
+          {(value && spokenValue(value)) ?? state.parts.spoken}
         </span>
       </span>
     ) : state.kind === 'loading' ? (
