@@ -732,6 +732,93 @@ test('a declared sheet opens before its code has loaded, then fills in', async (
   await expect(sheet).toBeHidden()
 })
 
+test('while a first open waits for its code, the control looks pressed; past the wait the placeholder shows', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  const opener = page.getByRole('button', { name: 'Open the lazy sheet' })
+  // Recorded by order, not by a time window: the mark set (with the style
+  // it gives), the mark removed, and the sheet opened.
+  await opener.evaluate((el) => {
+    const w = window as unknown as { __events: string[] }
+    w.__events = []
+    new MutationObserver(() => {
+      if (el.hasAttribute('data-opening')) {
+        // The pressed style itself, not a frame of its transition.
+        const button = el as HTMLElement
+        button.style.transition = 'none'
+        const transform = getComputedStyle(button).transform
+        button.style.transition = ''
+        w.__events.push(`set ${transform}`)
+      } else w.__events.push('removed')
+    }).observe(el, { attributes: true, attributeFilter: ['data-opening'] })
+    new MutationObserver(() => {
+      if (
+        document.querySelector('dialog[open]') &&
+        !w.__events.includes('open')
+      )
+        w.__events.push('open')
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    })
+  })
+  await press(opener)
+  // The demo sheet's code takes 400 ms: past the 200 ms wait the sheet
+  // draws with its placeholder, then fills in.
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  const events = await page.evaluate(
+    () => (window as unknown as { __events: string[] }).__events
+  )
+  expect(events[0]).toMatch(/^set matrix/)
+  expect(events[0]).not.toBe('set none')
+  expect(events.slice(1)).toEqual(['removed', 'open'])
+  await expect(opener).not.toHaveAttribute('data-opening')
+})
+
+test('while a first open waits for its code, a pointer press on the page does nothing; a key press still works', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  // Another control on the page, beside the opener.
+  await page.evaluate(() => {
+    const w = window as unknown as { __elsewhere: number }
+    w.__elsewhere = 0
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = 'Elsewhere'
+    button.dataset.fixture = 'elsewhere'
+    button.addEventListener('click', () => (w.__elsewhere += 1))
+    ;(document.querySelector('main') ?? document.body).append(button)
+  })
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  // The demo sheet's code takes 400 ms: the page waits up to 200 ms with
+  // nothing over it. Both presses land in the same task, inside the wait.
+  const during = await page.evaluate(() => {
+    const w = window as unknown as { __elsewhere: number }
+    const button = document.querySelector<HTMLElement>(
+      '[data-fixture="elsewhere"]'
+    )!
+    const waiting = !document.querySelector('dialog[open]')
+    // A pointer press: a tap or a click gives a click count.
+    button.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    )
+    const afterPointer = w.__elsewhere
+    // A keyboard or assistive press: no count and no pointer.
+    button.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
+    )
+    return { waiting, afterPointer, afterKey: w.__elsewhere }
+  })
+  expect(during).toEqual({ waiting: true, afterPointer: 0, afterKey: 1 })
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+})
+
 test('a sheet whose code fails to load says so and tries again', async ({
   page,
 }) => {

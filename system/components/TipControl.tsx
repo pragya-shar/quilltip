@@ -58,7 +58,7 @@ export type TipControlProps = {
   /** The writer's full name, for what a screen reader hears. */
   recipient: string
   /** The name on the button ("Tip Tomás $1"); the first word of
-   * `recipient` by default. Empty: "Tip $1". */
+   * `recipient` by default. Empty: "Tip the writer $1". */
   recipientFirstName?: string
   /** passage: a line is chosen and the button says "Tip this line". Clear
    * lives with the line (Keep, Share, Clear), not here. */
