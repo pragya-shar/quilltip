@@ -47,9 +47,9 @@ function passwordMeetsRule(value: unknown): value is string {
   )
 }
 
-// How long a sign-up holds its account id while the library creates the
-// account. Creation is one mutation; the hold only outlasts it when the
-// action stops before it can release the hold.
+// The library's account creation is a separate step after `beginSignUp`, so
+// sign-up holds a new email until it finishes. Creation is one mutation; the
+// hold only outlasts it when the action stops before it can release it.
 export const SIGN_UP_CLAIM_MS = 60 * 1000
 
 /** The hold on one account id (the email as given), in `rateLimits`. */
@@ -58,15 +58,13 @@ function claimKey(email: string) {
 }
 
 /**
- * Sign-up hands Convex Auth its password behind this prefix. `hashSecret`
- * removes it, so the stored hash is the password's own; `verifySecret` never
- * accepts it. The library's create path compares the given secret with an
- * account that already has the id (`createAccountFromCredentialsImpl` in
- * `@convex-dev/auth`), in the same transaction as its lookup. With the prefix
- * that comparison always fails, so sign-up can only create: two sign-ups for
- * one new email that both pass `beginSignUp` give one account, one session
- * and one refusal, never a password check. No password can start with the
- * prefix, because the rule refuses NUL.
+ * Sign-up hands Convex Auth its password behind this prefix, which marks the
+ * call as create-only. `hashSecret` removes it, so the stored hash is the
+ * password's own; `verifySecret` never accepts it. So sign-up only ever
+ * creates an account: for an id that already has one, the library's create
+ * step (`createAccountFromCredentialsImpl` in `@convex-dev/auth`) refuses,
+ * whatever the password. No password can start with the prefix, because
+ * the rule refuses NUL.
  */
 export const CREATE_ONLY_PREFIX = '\u0000create-only\u0000'
 
@@ -107,11 +105,11 @@ export const beginSignUp = internalMutation({
       return perEmail.ok ? ('in-use' as const) : ('limited' as const)
     }
     // Exactly the stored id, never a normalized form: stored ids keep the
-    // case and spaces they were given, and a lookup that misses one lets the
-    // sign-up through to the library. Pinned by the test "an account stored
-    // in mixed case is found by its own id" (scripts/beta/
-    // signup-existing-email.test.ts). Normalize the lookup only together with
-    // the profile email and every stored id.
+    // case and spaces they were given, and the lookup must find each account
+    // by its own id. Pinned by the test "an account stored in mixed case is
+    // found by its own id" (scripts/beta/signup-existing-email.test.ts).
+    // Normalize the lookup only together with the profile email and every
+    // stored id.
     const account = await ctx.db
       .query('authAccounts')
       .withIndex('providerAndAccountId', (q) =>
@@ -251,12 +249,10 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
                 ctx
               )
             } catch (error) {
-              // Only if the account appeared after the hold ran out (the
-              // action stopped for longer than SIGN_UP_CLAIM_MS): the library
-              // then compares this sign-up's secret with that account's, and
-              // the create-only secret never matches (`CREATE_ONLY_PREFIX`),
-              // so it refuses with a plain error, whatever the password;
-              // answer with the code.
+              // Only if another sign-up created the account after the hold
+              // ran out (an action stopped for longer than SIGN_UP_CLAIM_MS):
+              // the create-only secret (`CREATE_ONLY_PREFIX`) makes the
+              // library refuse with a plain error; answer with the code.
               if (
                 !(error instanceof ConvexError) &&
                 error instanceof Error &&

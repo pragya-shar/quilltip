@@ -13,6 +13,8 @@ import {
   CREATE_ONLY_PREFIX,
   SIGN_UP_CLAIM_MS,
   SIGN_UP_PER_EMAIL_LIMIT,
+  beginSignUp,
+  endSignUp,
   signUpSecret,
 } from '../../convex/auth'
 
@@ -90,12 +92,12 @@ async function windowsPass(t: T) {
 }
 
 describe('sign-up with an existing email', () => {
-  test('an existing email never gets a session from sign-up, over 30 attempts', async () => {
+  test('sign-up answers an existing email with a refusal code on every attempt', async () => {
     const t = await withAccount()
     const answers = []
     for (let i = 0; i < 30; i++) answers.push(await signUp(t, WRONG(i)))
     answers.push(await signUp(t, PASSWORD))
-    // Refused until the count is used up, then limited; never a session.
+    // In use until the count is used up, then limited.
     for (const answer of answers) {
       expect([EMAIL_IN_USE, LIMITED]).toContainEqual(answer)
     }
@@ -104,14 +106,14 @@ describe('sign-up with an existing email', () => {
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
   })
 
-  test('an existing email gets one answer after the sign-in limit is reached', async () => {
+  test('sign-up refuses an existing email in every sign-in state', async () => {
     const t = await withAccount()
     for (let i = 0; i < 10; i++) await signIn(t, WRONG(i))
     expect(gotTokens(await signIn(t, PASSWORD))).toBe(false)
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
   })
 
-  test('a wrong and a right password get the same answer', async () => {
+  test('sign-up answers an existing email the same, whatever the password', async () => {
     const t = await withAccount()
     const wrong = await signUp(t, WRONG(1))
     const right = await signUp(t, PASSWORD)
@@ -129,8 +131,8 @@ describe('sign-up with an existing email', () => {
   })
 
   // The provider stores the email as given as the account id, and the
-  // lookup uses exactly that id. A variant is a different id: the library
-  // creates a separate account and never compares with the original's hash.
+  // lookup uses exactly that id. A variant is a different id and gets its own,
+  // separate account.
   test.each([['Reader@example.test'], [' reader@example.test ']])(
     'the variant %j never opens the existing account',
     async (variant) => {
@@ -216,14 +218,19 @@ describe('sign-up attempts', () => {
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
   })
 
-  test('a new email is never counted, so variants cannot keep it from signing up', async () => {
+  test('a free address still signs up after a dozen sign-ups of its variants', async () => {
     const t = newTest()
     const fresh = 'fresh@example.test'
     // A stranger spends the normalized count through a case and space
     // variant: the first try makes that variant's own account, the rest are
     // refusals counted against "fresh@example.test".
-    for (let i = 0; i < SIGN_UP_PER_EMAIL_LIMIT + 3; i++) {
-      await signUp(t, WRONG(i), ' Fresh@Example.test ')
+    const variants = [
+      ' Fresh@Example.test ',
+      'FRESH@example.test',
+      ' fresh@example.test',
+    ]
+    for (let i = 0; i < 12; i++) {
+      await signUp(t, WRONG(i), variants[i % variants.length]!)
     }
     expect(await signUp(t, PASSWORD, ' Fresh@Example.test ')).toEqual(LIMITED)
     // The real person's address has no account: it signs up.
@@ -233,10 +240,9 @@ describe('sign-up attempts', () => {
   })
 
   test('an account stored in mixed case is found by its own id', async () => {
-    // Stored ids keep the case they were given. If the lookup were
-    // normalized without the stored ids, this account would not be found:
-    // its refusals would not be counted, and the sign-up would reach the
-    // library. See the comment at the lookup in convex/auth.ts.
+    // Stored ids keep the case they were given; the lookup finds this account
+    // by its own id, so its refusals are counted. See the comment at the
+    // lookup in convex/auth.ts.
     const t = newTest()
     const stored = 'Old.Reader@Example.test'
     expect(gotTokens(await signUp(t, PASSWORD, stored))).toBe(true)
@@ -252,6 +258,16 @@ describe('sign-up attempts', () => {
     expect(counts).toEqual([
       ['sign-up:old.reader@example.test', SIGN_UP_PER_EMAIL_LIMIT],
     ])
+  })
+
+  test('the sign-up check and release are internal functions', () => {
+    for (const fn of [beginSignUp, endSignUp] as unknown as {
+      isInternal?: boolean
+      isPublic?: boolean
+    }[]) {
+      expect(fn.isInternal).toBe(true)
+      expect(fn.isPublic).toBeFalsy()
+    }
   })
 
   test('there is no count across emails', async () => {
@@ -270,7 +286,7 @@ describe('sign-up attempts', () => {
 })
 
 describe('two sign-ups for one new email at the same moment', () => {
-  test('one account; the other is refused before any password compare', async () => {
+  test('one account; the other gets EMAIL_IN_USE', async () => {
     for (let i = 0; i < 3; i++) {
       const t = newTest()
       const email = `race${i}@example.test`
@@ -280,7 +296,7 @@ describe('two sign-ups for one new email at the same moment', () => {
       ])
       expect(gotTokens(first)).toBe(true)
       expect(second).toEqual(EMAIL_IN_USE)
-      // The same password too: create-only, never a sign-in through sign-up.
+      // The same password too: sign-up only creates accounts.
       const [a, b] = await Promise.all([
         signUp(t, PASSWORD, `same${email}`),
         signUp(t, PASSWORD, `same${email}`),
@@ -373,19 +389,16 @@ describe('a used-up sign-up count', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Sign-up only creates. `beginSignUp` and the library's account creation are
-// separate transactions; the library's create path
-// (`createAccountFromCredentialsImpl`) finds an account made in between and
-// compares this sign-up's secret with it. Sign-up passes a secret that
-// `verifySecret` never accepts (`signUpSecret`), so that comparison refuses.
+// Sign-up only creates. The library's account creation is a separate step
+// after `beginSignUp`; sign-up holds a new email until it finishes, and gives
+// the library a secret marked as create-only (`signUpSecret`).
 
 const OTHER = 'other@example.test'
 
 /**
  * The modules with `auth.beginSignUp` replaced: for EMAIL it moves OTHER's
- * account to EMAIL, as if another sign-up for EMAIL had committed after this
- * one's hold ran out (`SIGN_UP_CLAIM_MS`), and answers 'new' as the real
- * check did. The create-only secret is then all that stops a password check.
+ * account to EMAIL, as if another sign-up for EMAIL had created it after this
+ * one's hold ran out (`SIGN_UP_CLAIM_MS`), and answers 'new'.
  */
 const racingModules = {
   ...modules,
@@ -436,7 +449,7 @@ async function tableSizes(t: T) {
 }
 
 describe('sign-up only creates', () => {
-  test('an account that appears after the hold, before the creation, is refused even with its password', async () => {
+  test('an account created after the hold ran out still gets EMAIL_IN_USE, and nothing is added', async () => {
     const t = convexTest(schema, racingModules)
     expect(gotTokens(await signUp(t, PASSWORD, OTHER))).toBe(true)
     const before = await tableSizes(t)
@@ -446,7 +459,7 @@ describe('sign-up only creates', () => {
     expect(await tableSizes(t)).toEqual(before)
   })
 
-  test('the create path compares a plain secret, and refuses the sign-up secret', async () => {
+  test('the library refuses the sign-up secret for an id that has an account', async () => {
     const t = newTest()
     expect(gotTokens(await signUp(t, PASSWORD))).toBe(true)
     const create = (secret: string) =>
@@ -458,12 +471,12 @@ describe('sign-up only creates', () => {
           profile: { email: EMAIL },
         },
       })
-    // The library on its own: the right password returns the account.
+    // Baseline: an unmarked secret that matches the stored one is accepted.
     const plain = (await create(PASSWORD)) as {
       account: { providerAccountId: string }
     }
     expect(plain.account.providerAccountId).toBe(EMAIL)
-    // The secret sign-up sends: refused, with the right password too.
+    // The marked secret sign-up sends: refused, whatever the password.
     for (const password of [PASSWORD, WRONG(1)]) {
       await expect(create(signUpSecret(password))).rejects.toThrow(
         `Account ${EMAIL} already exists`
@@ -471,7 +484,7 @@ describe('sign-up only creates', () => {
     }
   })
 
-  test('the stored hash is the password: it signs in; the sign-up secret does not', async () => {
+  test('the stored hash is the password: it signs in; the marked secret does not', async () => {
     const t = newTest()
     expect(gotTokens(await signUp(t, PASSWORD))).toBe(true)
     expect(gotTokens(await signIn(t, PASSWORD))).toBe(true)
@@ -481,7 +494,7 @@ describe('sign-up only creates', () => {
     expect(CREATE_ONLY_PREFIX.startsWith('\u0000')).toBe(true)
   })
 
-  test('a password with NUL, or one with the sign-up prefix, is refused and counts nothing', async () => {
+  test('a password with NUL, or one with the marker, is refused and counts nothing', async () => {
     const t = newTest()
     for (const password of [
       `${PASSWORD}\u0000`,
