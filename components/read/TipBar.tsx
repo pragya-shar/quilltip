@@ -122,6 +122,9 @@ const BLOCKED_WORDS: Partial<
   daily: 'You have reached today’s tipping limit',
 }
 
+/** A tip whose outcome is not known yet (the system's words for it). */
+const CHECKING_WORDS = 'Checking your tip'
+
 /** The words after a press that waited too long for the money layer. */
 const MISSED_WORDS = 'Nothing sent. Tap to tip'
 
@@ -153,17 +156,6 @@ function firstPaintTip(
     unavailable: null,
     signedOut: null,
   }
-}
-
-/** The controller's phase as the bar draws it, from a failure's outcome. */
-function shownPhase(
-  phase: TipController['state'],
-  inFlight: string | null
-): TipController['state'] {
-  if (phase.phase !== 'failed' || tipOutcome(phase.code) === 'refused')
-    return phase
-  const requestId = inFlight ?? `${phase.code}:${phase.amount.cents}`
-  return { phase: 'sending', requestId, amount: phase.amount }
 }
 
 /** A button with no amount yet: the public terms were not read in time. */
@@ -228,25 +220,23 @@ export function TipBar({
       ? { kind: 'passage', articleId: article.id, passage }
       : { kind: 'article', articleId: article.id }
   )
-  const aligned = !tip.target || targetKey(tip.target) === shownKey
+  // A controller that names no target is trusted only for the article: a
+  // shown line waits for a controller made for it.
+  const aligned = tip.target
+    ? targetKey(tip.target) === shownKey
+    : passage === null
   const balance = live?.balance ?? null
   // Before the layer loads the one amount is the server's, in short form.
   const short =
     live?.short ?? ((amount: Money) => firstPaint.offer?.short ?? amount)
-  // The tip in flight, for a failure whose code says what became of it.
-  const [inFlight, setInFlight] = useState<string | null>(null)
-  useEffect(() => {
-    if (tip.state.phase === 'sending') setInFlight(tip.state.requestId)
-  }, [tip.state])
+  const state = tip.state
   // A failure is drawn by its outcome (`tipOutcome`): only a confirmed
-  // refusal stays failed, with Try again (a new tip). Anything else is not
-  // known yet and is held as sending: no Try again, no "not charged"; the
-  // money layer reconciles the same request, and reports Sent from what the
-  // server accepted.
-  const state = useMemo(
-    () => shownPhase(tip.state, inFlight),
-    [tip.state, inFlight]
-  )
+  // refusal says nothing was charged and offers Try again (a new tip).
+  // Anything else is not known yet: the control says it is checking and
+  // takes no press (no new tip for that press, nothing promised either
+  // way), and the reader goes on reading, choosing and keeping lines.
+  const checking =
+    state.phase === 'failed' && tipOutcome(state.code) !== 'refused'
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
@@ -522,7 +512,15 @@ export function TipBar({
           : !live && !firstPaint.known
             ? // No amount known yet: the words alone.
               { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-            : state
+            : checking && state.phase === 'failed'
+              ? // Not known yet: a status, not a button.
+                {
+                  phase: 'other',
+                  words: CHECKING_WORDS,
+                  amount: state.amount,
+                  busy: true,
+                }
+              : state
   let held: React.ReactNode
   if (tip.unavailable === 'own-article') {
     // In the bar's place, so the bar keeps its size.
@@ -762,6 +760,18 @@ export function TipBar({
       {showsMoney && !passage ? (
         // The dock's first row: the balance, the way to the balance sheet.
         <BalanceCaption available={available} />
+      ) : null}
+      {checking ? (
+        // The one quiet way to see the tip being checked.
+        <p className="qt-read__dock-line qt-read__checking">
+          <button
+            type="button"
+            className="qt-read__chip"
+            onClick={() => sheetStack.open('pocket')}
+          >
+            In Balance
+          </button>
+        </p>
       ) : null}
       {/* data-live: the money layer has reported (tests read it). */}
       <div className="qt-read__dock-row" data-live={live ? '' : undefined}>

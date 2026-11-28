@@ -312,6 +312,23 @@ describe('whose figures the engine publishes', () => {
 })
 
 describe('PaymentsEngine tip()', () => {
+  it('names the target each controller sends for, and follows a new one', async () => {
+    start()
+    const first = line('Line A', 0)
+    paymentsStore.register('control', { target: first, meta })
+    await mountEngine()
+    expect((await readyTip('control')).target).toEqual(first)
+    // The control's line changes: the next controller says so.
+    const second = line('Line B', 20)
+    await act(async () =>
+      paymentsStore.register('control', { target: second, meta })
+    )
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.control?.target).toEqual(second),
+      { timeout: 3000 }
+    )
+  })
+
   it('sends one tip for two calls in the same tick', async () => {
     start()
     paymentsStore.register('control', { target: line('Line A', 0), meta })

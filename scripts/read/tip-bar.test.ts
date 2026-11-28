@@ -317,13 +317,18 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
 
   // A press, the tip in flight, then the failure its job reported.
   const failedAfter = (code: string, requestId = 'r9') => {
-    render({ live: live(controller()), passage: LINE })
+    render({
+      live: live(controller({ target: lineTarget(LINE) })),
+      passage: LINE,
+    })
     press()
     const sending = controller({
+      target: lineTarget(LINE),
       state: { phase: 'sending', requestId, amount: money(100) },
     })
     render({ live: live(sending), passage: LINE })
     const failed = controller({
+      target: lineTarget(LINE),
       state: { phase: 'failed', code, amount: money(100) },
     })
     render({ live: live(failed), passage: LINE })
@@ -337,16 +342,31 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     'EXPIRED',
     'TAB_A_CODE_NOBODY_LISTED',
   ])
-    it(`${code} is not known yet: no "not charged", no new tip, the line held`, () => {
+    it(`${code} is not known yet: checking, no new tip, and the reader is not held`, () => {
       const locks: boolean[] = []
       render({ onLockChange: (on) => void locks.push(on) })
       const failed = failedAfter(code)
+      // Ten minutes on, the same: nothing promises money either way.
+      act(() => vi.advanceTimersByTime(10 * 60 * 1000))
+      expect(text()).toContain('Checking your tip')
       expect(text()).not.toContain('not charged')
       expect(text()).not.toContain('Try again')
-      expect(text()).toContain('Sending')
+      expect(text()).not.toContain('Sending')
       press()
       expect(failed.tip).not.toHaveBeenCalled()
-      expect(locks.at(-1)).toBe(true)
+      // The reader goes on: lines are free, Keep is offered on a line.
+      expect(locks.at(-1)).toBe(false)
+      expect(host.querySelector('.qt-keep')).not.toBeNull()
+      // Another line: still no new tip for that press.
+      render({ passage: { ...LINE, startOffset: 40, endOffset: 50 } })
+      press()
+      expect(failed.tip).not.toHaveBeenCalled()
+      // One quiet way to see it.
+      expect(
+        [...host.querySelectorAll('button')].some(
+          (b) => b.textContent === 'In Balance'
+        )
+      ).toBe(true)
       expect(sent).toHaveLength(0)
     })
 
