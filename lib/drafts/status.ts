@@ -9,7 +9,11 @@ import type { LimitName } from './limits'
 export type DraftStatus =
   | { kind: 'loading' }
   | { kind: 'new' }
+  /** The account is sent these words: answered for over a second. */
   | { kind: 'saving' }
+  /** On this device; the account is sent them in a moment, or is being
+   * sent them and has not been slow yet. Never said as Saved. */
+  | { kind: 'unsent' }
   | { kind: 'saved' }
   /** On this device only, by design: signed out, or not yet added. */
   | { kind: 'device' }
@@ -45,6 +49,7 @@ export const STATUS_WORDS = {
   loading: '',
   new: 'New draft',
   saving: 'Saving…',
+  unsent: 'On this device',
   saved: 'Saved',
   device: 'On this device',
   'device-only': 'On this device',

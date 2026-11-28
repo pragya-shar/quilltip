@@ -201,6 +201,7 @@
     color: var(--qt-danger);
   }
   .qt-write__status-text[data-kind='device-only'],
+  .qt-write__status-text[data-kind='unsent'],
   .qt-write__status-text[data-kind='saving'] {
     color: var(--qt-ink-2);
   }

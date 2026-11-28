@@ -1586,3 +1586,55 @@ describe('published or deleted elsewhere', () => {
     expect(b.notice).toBeNull()
   })
 })
+
+describe('the bar while a save is on its way', () => {
+  /** Typed, on the device, and the account sent the words (unanswered). */
+  async function sent(s: Setup, onChange: () => void) {
+    const session = await newDraft(s, { onChange })
+    session.change({ title: 'River', doc: doc('first words') })
+    await tick(300)
+    expect(session.status.kind).toBe('unsent')
+    s.account.mode = 'hang'
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(1)
+    return session
+  }
+  const kinds = async (session: DraftSession, ms: number) => {
+    const seen = new Set<string>()
+    for (let t = 0; t < ms; t += 50) {
+      seen.add(session.status.kind)
+      await tick(50)
+    }
+    return seen
+  }
+
+  it('a save answered in 300 ms never says Saving…, and Saved only once the account confirmed', async () => {
+    const s = await setup()
+    const session = await sent(s, () => {})
+    expect(await kinds(session, 300)).toEqual(new Set(['unsent']))
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    expect(session.status.kind).toBe('saved')
+    // A key after that: not Saved for a moment, before the account has it.
+    session.change({ doc: doc('first words, more') })
+    expect(session.status.kind).toBe('unsent')
+  })
+
+  it('a save answered in 2 s says Saving… from its second second, never Saved before the answer', async () => {
+    const s = await setup()
+    let changes = 0
+    const session = await sent(s, () => (changes += 1))
+    expect(await kinds(session, 950)).toEqual(new Set(['unsent']))
+    const before = changes
+    await tick(100)
+    // The screen is told when the save turns slow, with no keystroke.
+    expect(changes).toBeGreaterThan(before)
+    expect(session.status.kind).toBe('saving')
+    expect(await kinds(session, 900)).toEqual(new Set(['saving']))
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    expect(session.status.kind).toBe('saved')
+  })
+})

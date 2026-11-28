@@ -146,6 +146,11 @@ const RETRY_MS = [2_000, 4_000, 8_000, 16_000, 30_000]
 const MAX_FAILURES = 6
 /** Sent texts kept to tell this device's own saves (see `pushLoop`). */
 const MAX_SENT = 50
+/** How long the caret rests before its place is written on its own. */
+const CARET_DELAY_MS = 1_000
+/** A save answered within this says nothing: the bar keeps "On this
+ * device" until the account confirms. A slower one says "Saving…". */
+export const SLOW_SAVE_MS = 1_000
 const FORK_SUFFIX = ' (this device)'
 
 function forkTitle(title: string): string {
@@ -218,6 +223,8 @@ type Pending = {
   create: boolean
   /** Settles `promise` from the account's copy. */
   byRow: (result: SaveResult) => void
+  /** When it was sent. */
+  since: number
 }
 
 export class DraftSession {
@@ -530,7 +537,12 @@ export class DraftSession {
     // account's copy has not been heard of (offline, after a reload).
     if (latest <= this.foreignRev || (this.record.serverId && !this.heard))
       return { kind: 'device-only', reason: 'waiting' }
-    return { kind: 'saving' }
+    // Never "Saved" before the account confirms these words; "Saving…"
+    // only for a save that is slow, so typing does not keep saying it.
+    const pending = this.pending
+    if (pending && this.now() - pending.since >= SLOW_SAVE_MS)
+      return { kind: 'saving' }
+    return { kind: 'unsent' }
   }
 
   /** True while leaving could lose words: a device write is waiting or has
@@ -944,8 +956,13 @@ export class DraftSession {
           forLocalId: localId,
           create: serverId === null,
           byRow,
+          since: this.now(),
         }
         this.pending = pending
+        // Still unanswered when it counts as slow: the bar says Saving….
+        this.timers.setTimeout(() => {
+          if (this.pending === pending && !this.closed) this.onChange()
+        }, SLOW_SAVE_MS)
         // An answer that arrives after a timeout is applied straight away.
         const wake = () => {
           if (this.pending === pending && !this.pushing) void this.push()
