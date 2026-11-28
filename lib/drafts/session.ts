@@ -52,6 +52,7 @@ import {
   isLocalId,
   localIdForServer,
   newLocalId,
+  type DraftCaret,
   type DraftRecord,
 } from './record'
 
@@ -260,6 +261,7 @@ export class DraftSession {
   private deviceChain: Promise<void> = Promise.resolve()
   private deviceTimer: unknown = null
   private accountTimer: unknown = null
+  private caretTimer: unknown = null
   private retryTimer: unknown = null
   private retryIndex = 0
   private pending: Pending | null = null
@@ -598,6 +600,39 @@ export class DraftSession {
     this.onChange()
   }
 
+  /** Where the caret is (kept on this device, never sent, no new
+   * revision): written with the next device write, or on its own within a
+   * second, and when the page hides or the draft closes. */
+  setCaret(caret: DraftCaret) {
+    if (this.closed || this.loading || this.gone || this.forgotten) return
+    const now = this.record.caret
+    if (
+      now &&
+      now.pos === caret.pos &&
+      now.rev === caret.rev &&
+      now.block === caret.block &&
+      now.size === caret.size
+    )
+      return
+    this.record.caret = caret
+    if (this.caretTimer !== null) this.timers.clearTimeout(this.caretTimer)
+    this.caretTimer = this.timers.setTimeout(() => {
+      this.caretTimer = null
+      void this.writeCaret()
+    }, CARET_DELAY_MS)
+  }
+
+  /** Writes the caret place alone, leaving every other field as stored. */
+  private async writeCaret(): Promise<void> {
+    const caret = this.record.caret
+    if (!caret || this.forgotten) return
+    if (this.record.awaitsOwner !== undefined) return
+    await this.store.update(this.record.localId, (stored) => ({
+      ...stored,
+      caret,
+    }))
+  }
+
   /** The sentence chosen in Read it (kept on this device). */
   setShareLine(shareLine: { text: string } | null) {
     if (this.closed || this.locked || this.gone) return
@@ -782,7 +817,7 @@ export class DraftSession {
         safe = true
       } else if (slot === 'taken') this.slotTaken = true
     }
-    void this.flushDevice()
+    void this.flushDevice().then(() => this.writeCaret())
     if (this.syncs) void this.push()
     return safe || (this.record.syncedRev ?? -1) >= latest
   }
@@ -1682,6 +1717,11 @@ export class DraftSession {
     this.closing ??= (async () => {
       try {
         await this.flushDevice()
+        if (this.caretTimer !== null) {
+          this.timers.clearTimeout(this.caretTimer)
+          this.caretTimer = null
+        }
+        await this.writeCaret()
         // Once more after closing: the words typed while a save was on
         // its way go once it is answered.
         this.finalPush = true

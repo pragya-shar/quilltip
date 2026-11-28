@@ -44,6 +44,18 @@ export type DraftRecord = {
    * and never sent, until the signed-in writer's account shows that article
    * as theirs; it is then theirs (`ownerId`) and this mark goes. */
   awaitsOwner?: string
+  /** Where the caret was when the writer last left, on this device only
+   * (never sent): put back when the draft opens here again. */
+  caret?: DraftCaret
+}
+
+/** A caret place: the position, the top-level block it was in, and the
+ * record's revision and the document's size it was measured in. */
+export type DraftCaret = {
+  rev: number
+  pos: number
+  block: number
+  size: number
 }
 
 export type KeptFields = {
@@ -221,7 +233,19 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (kept) record.kept = kept
   if (sent.length) record.sentFingerprints = [...new Set(sent)]
   if (typeof v.awaitsOwner === 'string') record.awaitsOwner = v.awaitsOwner
+  // A caret place that does not read is dropped: it is a convenience.
+  const caret = parseCaret(v.caret)
+  if (caret) record.caret = caret
   return record
+}
+
+function parseCaret(value: unknown): DraftCaret | null {
+  if (!isObject(value)) return null
+  const whole = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isInteger(n) && n >= 0
+  const { rev, pos, block, size } = value
+  if (!whole(rev) || !whole(pos) || !whole(block) || !whole(size)) return null
+  return { rev, pos, block, size }
 }
 
 /** JSON with object keys in a fixed order, so equal values print equally. */

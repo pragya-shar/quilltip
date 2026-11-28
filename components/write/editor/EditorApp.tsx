@@ -20,6 +20,7 @@ import type { AccountRow } from '@/lib/drafts/accountErrors'
 import { SETTLE_DOC_MS } from '@/hooks/write/useSettledDoc'
 import { watchPointer } from '@/hooks/write/useSettlingPresses'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
+import { useCaretPlace } from '@/hooks/write/useCaretPlace'
 import { hasSentence } from '@/lib/drafts/shareLine'
 import { EditorFrame } from '../EditorFrame'
 import { AccountRowWatch } from './AccountRowWatch'
@@ -72,6 +73,13 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   // So the press that opens Publish is known to the sheets' press guard.
   useEffect(() => watchPointer(), [])
   const upload = useBodyImageUpload(editor)
+  // Back where the writer left off (never on a new draft: it starts at its
+  // title).
+  useCaretPlace(editor, session, {
+    loaded: !!session && !session.loading,
+    restore:
+      !!session && !session.held && !session.locked && address.kind !== 'new',
+  })
 
   // The title shows what the session opened, and any newer version.
   const opened = useRef<string | null>(null)
