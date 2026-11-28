@@ -1296,6 +1296,53 @@ test.describe('publishing', () => {
     })
   })
 
+  test('the link’s answer arrives as the writer reaches for Publish: nothing under it moves, and the press lands', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u3')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    const before = await publish.boundingBox()
+    // A link already taken: its answer comes from the account a moment
+    // after typing, in the hint's place.
+    await control('/__delay?name=handles:checkHandle&ms=600')
+    await sheet.getByLabel('Your link').fill('kim')
+    await expect(sheet.getByText('Checking…')).toBeVisible()
+    expect(await publish.boundingBox()).toEqual(before)
+    await expect(
+      sheet.getByText('That link is taken. Try another.')
+    ).toBeVisible()
+    expect(await publish.boundingBox()).toEqual(before)
+    // The press reaches the button it was aimed at.
+    await page.evaluate(() => {
+      const w = window as unknown as { __publishPresses: number }
+      w.__publishPresses = 0
+      const button = [...document.querySelectorAll('dialog button')].find(
+        (b) => b.textContent?.trim() === 'Publish'
+      )
+      button?.addEventListener('click', () => (w.__publishPresses += 1))
+    })
+    await settle(page)
+    await page.mouse.click(
+      before!.x + before!.width / 2,
+      before!.y + before!.height / 2
+    )
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __publishPresses: number }).__publishPresses
+      )
+    ).toBe(1)
+    expect((await account()).articles[0]!.published).toBe(false)
+    await control('/__delay?name=handles:checkHandle&ms=0')
+  })
+
   test('an existing writer is never asked for a name or a link', async ({
     context,
     page,
