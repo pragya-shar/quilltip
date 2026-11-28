@@ -343,15 +343,27 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    and its own `aria-labelledby`.
 5. **Back closes what is on top.** An open sheet or dialog is one history
    entry at the same address (`useModal`, through `system/modalHistory.ts`).
-   The browser's Back closes the topmost one through its `onClose`, and the
-   page and its scroll position stay. A close by its own controls (Close,
-   Escape, an action, a drag) takes the entry away, so a later Back leaves
-   the page. A sheet opened from inside a sheet adds an entry, and Back
-   closes them in order. A sheet that opens in the same task as another
-   closes takes its entry over. A sheet opened before the person did
-   anything on the page (a deep link) adds none. A surface does nothing for
-   this: every sheet and dialog built on `Sheet`, `Dialog` or `useModal` gets
-   it. Never call `history.back()` to close a sheet.
+   - The browser's Back closes the topmost one through its `onClose`. The
+     page and its scroll position stay, the press hold applies, and focus
+     goes back to the opener.
+   - A close by its own controls (Close, Escape, an action, a drag) marks its
+     entry closed at once, with no asynchronous step that could race a
+     navigation started in the same task. Back steps over a closed entry, so
+     one Back after it leaves the page, and Back from a page reached by the
+     sheet's action returns to the page that was under the sheet.
+   - A sheet opened from inside a sheet adds an entry, and Back closes them
+     in order. A sheet that opens while the page is on a closed entry (one
+     replacing another, or a quick close and open) takes that entry over, so
+     repeats never grow the history.
+   - A sheet opened before the person did anything on the page (a deep link)
+     adds none. Forward after a Back-close reopens nothing. A page restored
+     from the back-forward cache closes its sheets.
+   - A sheet's own steps, changed by its state (Add money's steps), are not
+     entries: Back closes the whole sheet. A surface that wants Back to step
+     through its states asks the shell first.
+   - A surface does nothing for this: every sheet and dialog built on
+     `Sheet`, `Dialog` or `useModal` gets it. Never call `history.back()` to
+     close a sheet.
 6. **Focus after a payment starts.** Safari does not focus a button on
    click, so never rely on the pressed button holding focus. When a tip or
    any money act starts, move focus to its status ("Sending $1"); when it

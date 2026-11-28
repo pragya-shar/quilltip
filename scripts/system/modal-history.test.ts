@@ -1,70 +1,72 @@
 import { describe, expect, it } from 'vitest'
-import { createModalHistory, modalDepth } from '@/system/modalHistory'
+import {
+  createModalHistory,
+  modalClosed,
+  modalDepth,
+} from '@/system/modalHistory'
 
-/** A browser history: entries, a position, Back that pops later. */
-function browser({ active = true } = {}) {
-  const entries: unknown[] = [null]
+type Item = { href: string; state: unknown }
+
+/** A browser history: entries with addresses, a position, a Back that
+ * lands later (as `history.back()` does). */
+function browser({ active = true, href = '/article' } = {}) {
+  const entries: Item[] = [{ href, state: null }]
   let at = 0
-  let tasks: (() => void)[] = []
+  let queued: (() => void)[] = []
   const history = createModalHistory({
-    state: () => entries[at],
+    state: () => entries[at]!.state,
     push: (state) => {
-      entries.splice(at + 1, Infinity, state)
+      entries.splice(at + 1, Infinity, { href: entries[at]!.href, state })
       at += 1
     },
+    replace: (state) => {
+      entries[at] = { ...entries[at]!, state }
+    },
     back: () => {
-      tasks.push(() => {
-        if (at === 0) return
-        at -= 1
-        history.popped(entries[at])
-      })
+      queued.push(() => land(at - 1))
     },
+    href: () => entries[at]!.href,
     active: () => active,
-    later: (run) => {
-      let live = true
-      tasks.push(() => {
-        if (live) run()
-      })
-      return () => {
-        live = false
-      }
-    },
   })
-  /** Runs what the browser and the timers have queued. */
+  const land = (index: number) => {
+    if (index < 0 || index >= entries.length) return
+    at = index
+    history.popped(entries[at]!.state)
+  }
   const settle = () => {
-    while (tasks.length > 0) {
-      const now = tasks
-      tasks = []
-      now.forEach((task) => task())
+    while (queued.length > 0) {
+      const now = queued
+      queued = []
+      now.forEach((run) => run())
     }
-  }
-  /** The person presses Back. */
-  const pressBack = () => {
-    at -= 1
-    history.popped(entries[at])
-    settle()
-  }
-  /** A navigation to another page (a new entry with no modal). */
-  const navigate = () => {
-    entries.splice(at + 1, Infinity, { page: true })
-    at += 1
   }
   return {
     history,
-    settle,
-    pressBack,
-    navigate,
-    depth: () => modalDepth(entries[at]),
-    position: () => at,
+    /** The person presses Back (or Forward). */
+    back: () => {
+      land(at - 1)
+      settle()
+    },
+    forward: () => {
+      land(at + 1)
+      settle()
+    },
+    /** A navigation in the same task (a router push or location.assign). */
+    navigate: (to: string) => {
+      entries.splice(at + 1, Infinity, { href: to, state: null })
+      at += 1
+    },
+    here: () => entries[at]!,
     length: () => entries.length,
+    depth: () => modalDepth(entries[at]!.state),
   }
 }
 
-/** A modal whose close is recorded. */
-function modal(b: ReturnType<typeof browser>, closes: string[], name: string) {
+/** A modal whose closes are recorded; its own close goes through closed(). */
+function modal(b: ReturnType<typeof browser>, log: string[], name: string) {
   const token = {}
   b.history.opened(token, () => {
-    closes.push(name)
+    log.push(name)
     b.history.closed(token)
   })
   return { close: () => b.history.closed(token) }
@@ -73,83 +75,136 @@ function modal(b: ReturnType<typeof browser>, closes: string[], name: string) {
 describe('a modal is one history entry', () => {
   it('Back closes the sheet and stays on the page', () => {
     const b = browser()
-    const closes: string[] = []
-    modal(b, closes, 'balance')
+    const log: string[] = []
+    modal(b, log, 'balance')
     expect(b.depth()).toBe(1)
-    b.pressBack()
-    expect(closes).toEqual(['balance'])
-    expect(b.position()).toBe(0)
-  })
-
-  it('a close by its own controls takes the entry away', () => {
-    const b = browser()
-    const closes: string[] = []
-    modal(b, closes, 'balance').close()
-    b.settle()
-    expect(b.position()).toBe(0)
+    b.back()
+    expect(log).toEqual(['balance'])
+    expect(b.here().href).toBe('/article')
     expect(b.depth()).toBe(0)
-    expect(closes).toEqual([])
   })
 
-  it('a sheet over a sheet: Back twice closes them in order', () => {
+  it('a close by its own controls marks the entry closed; one Back then leaves', () => {
     const b = browser()
-    const closes: string[] = []
-    modal(b, closes, 'balance')
-    modal(b, closes, 'add money')
-    expect(b.depth()).toBe(2)
-    b.pressBack()
-    expect(closes).toEqual(['add money'])
-    b.pressBack()
-    expect(closes).toEqual(['add money', 'balance'])
-    expect(b.position()).toBe(0)
+    b.navigate('/article') // a page before the article... same address
+    const log: string[] = []
+    modal(b, log, 'balance').close()
+    expect(modalClosed(b.here().state)).toBe(true)
+    b.back()
+    // Over the article's own entry, to the page before it.
+    expect(b.length()).toBe(3)
+    expect(b.here().state).toBeNull()
+  })
+
+  it('close, then navigate in the same task: Back returns to the page under the sheet', () => {
+    const b = browser({ href: '/shelf' })
+    b.navigate('/article')
+    const log: string[] = []
+    modal(b, log, 'receipt').close()
+    b.navigate('/receipt-link')
+    b.back()
+    expect(b.here().href).toBe('/article')
+    expect(log).toEqual([])
+  })
+
+  it('open, close, open again quickly: one entry, history does not grow', () => {
+    const b = browser()
+    const log: string[] = []
+    const lengths: number[] = []
+    for (let i = 0; i < 3; i += 1) {
+      const sheet = modal(b, log, `sheet ${i}`)
+      lengths.push(b.length())
+      sheet.close()
+    }
+    expect(lengths).toEqual([2, 2, 2])
+    expect(b.length()).toBe(2)
   })
 
   it('a sheet that replaces another takes its entry over', () => {
     const b = browser()
-    const closes: string[] = []
-    const first = modal(b, closes, 'balance')
-    first.close()
-    modal(b, closes, 'receipt')
-    b.settle()
+    const log: string[] = []
+    modal(b, log, 'balance').close()
+    modal(b, log, 'receipt')
     expect(b.length()).toBe(2)
     expect(b.depth()).toBe(1)
-    b.pressBack()
-    expect(closes).toEqual(['receipt'])
+    b.back()
+    expect(log).toEqual(['receipt'])
+  })
+
+  it('a sheet over a sheet: Back twice closes them in order', () => {
+    const b = browser()
+    const log: string[] = []
+    modal(b, log, 'balance')
+    modal(b, log, 'add money')
+    b.back()
+    expect(log).toEqual(['add money'])
+    b.back()
+    expect(log).toEqual(['add money', 'balance'])
+    expect(b.depth()).toBe(0)
+  })
+
+  it('the top sheet closed by its control: one Back closes the one under it', () => {
+    const b = browser()
+    const log: string[] = []
+    modal(b, log, 'balance')
+    modal(b, log, 'receipt').close()
+    b.back()
+    expect(log).toEqual(['balance'])
+    expect(b.depth()).toBe(0)
+  })
+
+  it('Forward after a Back-close reopens nothing', () => {
+    const b = browser()
+    const log: string[] = []
+    modal(b, log, 'balance')
+    b.back()
+    b.forward()
+    expect(log).toEqual(['balance'])
+    expect(b.depth()).toBe(0)
   })
 
   it('a modal opened before any input adds no entry', () => {
     const b = browser({ active: false })
-    const closes: string[] = []
-    modal(b, closes, 'deep link')
+    modal(b, [], 'deep link')
     expect(b.length()).toBe(1)
   })
 
   it('an entry whose modal went with the page is stepped over', () => {
     const b = browser()
-    const closes: string[] = []
-    const sheet = modal(b, closes, 'balance')
-    b.navigate() // a link followed from the sheet
+    const log: string[] = []
+    const sheet = modal(b, log, 'balance')
+    b.navigate('/other') // a link followed from the sheet
     sheet.close() // the shell closes the sheet for the new page
-    b.settle()
-    expect(b.position()).toBe(2)
-    b.pressBack()
-    // Through the sheet's old entry to the page under it, in one Back.
-    expect(b.position()).toBe(0)
+    b.back()
+    expect(b.here().href).toBe('/article')
+    expect(b.depth()).toBe(0)
   })
 
-  it('a page reloaded on a modal entry steps off it', () => {
+  it('back from the cache with a sheet open: the sheet closes and one Back leaves', () => {
+    const b = browser({ href: '/shelf' })
+    b.navigate('/article')
+    const log: string[] = []
+    modal(b, log, 'balance')
+    b.history.restored()
+    expect(log).toEqual(['balance'])
+    expect(modalClosed(b.here().state)).toBe(true)
+    b.back()
+    expect(b.here().href).toBe('/shelf')
+  })
+
+  it('a page reloaded on an open modal entry marks it closed', () => {
     const b = browser()
-    const closes: string[] = []
-    modal(b, closes, 'balance')
-    // The reload: a new module with nothing open, on the same entry.
+    modal(b, [], 'balance')
+    const replaced: unknown[] = []
     const after = createModalHistory({
-      state: () => ({ qtModal: 1 }),
+      state: () => b.here().state,
       push: () => {},
-      back: () => closes.push('stepped back'),
+      replace: (state) => replaced.push(state),
+      back: () => {},
+      href: () => '/article',
       active: () => true,
-      later: () => () => {},
     })
     after.settle()
-    expect(closes).toEqual(['stepped back'])
+    expect(modalClosed(replaced[0])).toBe(true)
   })
 })

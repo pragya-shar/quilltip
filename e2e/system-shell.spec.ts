@@ -643,6 +643,99 @@ test('Back closes a sheet over a sheet, then the one under it', async ({
   await expect(page).toHaveURL(/\/sheets$/)
 })
 
+test('a sheet closed by an action that leaves the page: Back returns to the page under it', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  await press(sheet.getByRole('button', { name: 'Done, then go to the Shelf' }))
+  await expect(page).toHaveURL(/\/shelf$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/sheets$/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'Open the lazy sheet' })
+  ).toBeVisible()
+})
+
+test('a sheet opened and closed quickly, again and again, keeps one entry', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await page.goto('/sheets')
+  const length = () => page.evaluate(() => window.history.length)
+  const before = await length()
+  const opener = page.getByRole('button', { name: 'Open the lazy sheet' })
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  const lengths: number[] = []
+  for (let i = 0; i < 3; i += 1) {
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    await expect(sheet).toBeVisible()
+    lengths.push(await length())
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+  }
+  expect(lengths).toEqual([before + 1, before + 1, before + 1])
+  // Closed: one Back leaves the page.
+  await page.goBack()
+  await expect(page).toHaveURL(/\/shelf$/)
+})
+
+test('Forward after a sheet closed by Back reopens nothing', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await page.goForward()
+  // A step with nothing to show: it lands back on the page.
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.qtModal ?? 0))
+    .toBe(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
+test('a page back from the cache with a sheet open closes it, and one Back leaves', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  // What the browser fires when it restores the page from its cache.
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new PageTransitionEvent('pageshow', { persisted: true })
+    )
+  )
+  await expect(sheet).toBeHidden()
+  await page.goBack()
+  await expect(page).toHaveURL(/\/shelf$/)
+})
+
+test('Back closes a sheet that changed its own steps, not one step', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Step 1')).toBeVisible()
+  await press(sheet.getByRole('button', { name: 'Next step' }))
+  await press(sheet.getByRole('button', { name: 'Next step' }))
+  await expect(sheet.getByText('Step 3')).toBeVisible()
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
 test('a sheet whose code fails to load says so and tries again', async ({
   page,
 }) => {
