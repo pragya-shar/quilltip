@@ -221,6 +221,9 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
     '/images/quilltip-logo.png'
   )
   expect((await backend(page)).user?.avatar).toBe('/images/quilltip-logo.png')
+  // Set by the upload the account owns; the profile update carries no photo.
+  expect(await writes(page, 'uploads:updateUserAvatar')).toHaveLength(1)
+  expect(await writes(page, 'users:updateProfile')).toEqual([])
 
   await page.evaluate(() => window.__you.failUpload())
   await choose()
@@ -424,6 +427,7 @@ test('feedback is sent once, in the sheet, with the server’s rules', async ({
       args: {
         category: 'idea',
         message: 'The handle field could say which part is taken.',
+        pagePath: '/you',
       },
     },
   ])

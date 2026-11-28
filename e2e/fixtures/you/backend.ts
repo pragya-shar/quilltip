@@ -80,6 +80,10 @@ export function update(apply: (s: YouState) => void) {
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** The address the stand-in storage gives a stored photo: the fixture has
+ * no storage origin, so a site image, the other kind an avatar may draw. */
+export const PHOTO_URL = '/images/quilltip-logo.png'
+
 const refuse = (message: string): never => {
   throw Object.assign(new Error(message), { data: message })
 }
@@ -136,10 +140,18 @@ export async function mutate(
         if (message) refuse(message)
         next.bio = args.bio.trim()
       }
-      if (typeof args.avatar === 'string') next.avatar = args.avatar
+      // As convex/users.ts: the profile update takes no photo.
+      if ('avatar' in args)
+        refuse(
+          'Object contains extra field `avatar` that is not in the validator.'
+        )
       update((s) => void (s.user = next))
       return next
     }
+    // As convex/uploads.ts: the photo is set from an upload the caller owns.
+    case 'uploads:updateUserAvatar':
+      update((s) => void (s.user = { ...user, avatar: PHOTO_URL }))
+      return { url: PHOTO_URL }
     case 'users:clearAvatar':
       update((s) => void (s.user = { ...user, avatar: null }))
       return null
