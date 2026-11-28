@@ -107,9 +107,11 @@ async function press(page: Page, target: Locator) {
  * When the editor takes focus, ProseMirror checks 20 ms later whether the
  * page's selection is the one it stored, and writes its own back if not
  * (prosemirror-view, `handlers.focus`). A selection made by keys inside
- * that window is undone; a writer cannot click and select that fast, a test
- * can. A page timer queued after the focus with a longer delay runs after
- * that check, on any machine.
+ * that window is undone: a probe that clicked, typed and selected at once
+ * lost the selection in 6 of 8 runs in Chromium at 768, and in 0 of 8 with
+ * this wait. A writer cannot click and select that fast; a test can. A
+ * page timer queued after the focus with a longer delay runs after that
+ * check, on any machine.
  */
 const afterFocusCheck = (page: Page) =>
   page.evaluate(() => new Promise<void>((done) => setTimeout(done, 25)))
