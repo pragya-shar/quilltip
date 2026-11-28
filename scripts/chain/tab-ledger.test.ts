@@ -56,6 +56,11 @@ import {
   reconcileWhenIndexed,
 } from '../../convex/chain/tabReconcile'
 import { depsFor, freshDb, plantKey } from '../tab/helpers'
+import type { QueryCtx } from '../../convex/_generated/server'
+import {
+  readWaitingTabTips,
+  waitingTipsReadBound,
+} from '../../convex/tabActivity'
 import shared from '../../contracts/shared/test-vectors.json'
 import { rpcEventId } from './coreEvents'
 import { seedAddress } from './fixtures'
@@ -3688,6 +3693,376 @@ describe('tab screens read models (tabActivity)', () => {
       settlementEnabled: false,
       tabReady: false,
     })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The writer's tab tips waiting to settle (#740)
+
+/** Counts the documents a read returns through `ctx.db`. */
+function countingDb(ctx: QueryCtx, count: { reads: number }): QueryCtx {
+  const wrap = (builder: object): object =>
+    new Proxy(builder, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (typeof value !== 'function') return value
+        return (...args: unknown[]) => {
+          const out = value.apply(target, args)
+          if (prop === 'take' || prop === 'collect')
+            return (out as Promise<unknown[]>).then((rows) => {
+              count.reads += rows.length
+              return rows
+            })
+          if (prop === 'first' || prop === 'unique')
+            return (out as Promise<unknown>).then((row) => {
+              if (row) count.reads += 1
+              return row
+            })
+          if (prop === 'paginate') throw new Error('paginate is not counted')
+          return wrap(out as object)
+        }
+      },
+    })
+  const db = new Proxy(ctx.db, {
+    get(target, prop, receiver) {
+      if (prop === 'query')
+        return (table: never) => wrap(target.query(table) as object)
+      if (prop === 'get')
+        return async (id: never) => {
+          const row = await target.get(id)
+          if (row) count.reads += 1
+          return row
+        }
+      if (prop === Symbol.asyncIterator) throw new Error('not counted')
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  return { ...ctx, db } as QueryCtx
+}
+
+describe('the writer’s tab tips waiting to settle (#740)', () => {
+  type Cursor = { acceptedAt: number; creationTime: number }
+  const waiting = (
+    t: T,
+    userId: Id<'users'>,
+    args: { before?: Cursor; limit?: number } = {}
+  ) => as(t, userId).query(api.tabActivity.getMyWaitingTabTips, args)
+  const pendingNet = async (t: T, s: Seeded) =>
+    (await as(t, s.authorId).query(api.tabActivity.getMyTabEarnings, {}))
+      ?.pendingNet
+  const sumShares = (rows: { share: string }[]) =>
+    rows.reduce((sum, r) => sum + BigInt(r.share), BigInt(0)).toString()
+  const tipRowStatus = (t: T, receiptId: Id<'tabReceipts'>) =>
+    t.run(async (ctx) => {
+      const receipt = await ctx.db.get(receiptId)
+      return (await ctx.db.get(receipt!.tipRowId))?.status
+    })
+  const receiptsBySeq = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.query('tabReceipts').collect()).sort(
+        (a, b) => a.keyId - b.keyId || a.seq - b.seq
+      )
+    )
+  /** Every page, in order. */
+  async function everyPage(t: T, userId: Id<'users'>, limit: number) {
+    const ids: Id<'tabReceipts'>[] = []
+    let before: Cursor | undefined
+    for (let i = 0; i < 50; i++) {
+      const page = await waiting(t, userId, {
+        limit,
+        ...(before ? { before } : {}),
+      })
+      ids.push(...page!.tips.map((r) => r.receiptId))
+      if (!page!.next) return ids
+      before = page!.next
+    }
+    throw new Error('the pages did not end')
+  }
+
+  it('lists accepted and short tips with the writer’s unpaid share; a settled tip leaves once, a replay changes nothing, and a deposit turns short into settling', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, BigInt(50) * XLM))
+    // Key 1: a tip that settles at once.
+    await tip(t, s, { cents: 10, keyId: 1 })
+    await ingest(
+      t,
+      ev.tabSettled({
+        keyId: 1,
+        cumulative: BigInt(1_000_000),
+        paidAfter: BigInt(1_000_000),
+        gross: BigInt(1_000_000),
+      })
+    )
+    // Key 0: a tip skipped as SHORTFALL.
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 10 })
+    await ingest(t, ev.voucherSkipped(BigInt(1_000_000), 4))
+    // Key 1: two more tips, waiting.
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 25, keyId: 1, highlight: HIGHLIGHT })
+    vi.advanceTimersByTime(1_000)
+    await tip(t, s, { cents: 4, keyId: 1 })
+
+    const first = await waiting(t, s.authorId)
+    expect(first?.next).toBeNull()
+    expect(
+      first?.tips.map((r) => [r.articleTitle, r.passage, r.state])
+    ).toEqual([
+      ['on-writing-well', null, 'settling'],
+      ['on-writing-well', HIGHLIGHT.text, 'settling'],
+      ['on-writing-well', null, 'short'],
+    ])
+    expect(first?.tips.map((r) => r.share)).toEqual([
+      (netOf(BigInt(3_900_000)) - netOf(BigInt(3_500_000))).toString(),
+      (netOf(BigInt(3_500_000)) - netOf(BigInt(1_000_000))).toString(),
+      netOf(BigInt(1_000_000)).toString(),
+    ])
+    expect(sumShares(first!.tips)).toBe(await pendingNet(t, s))
+    // Nothing about the reader.
+    expect(Object.keys(first!.tips[0]!).sort()).toEqual([
+      'acceptedAt',
+      'articleSlug',
+      'articleTitle',
+      'passage',
+      'receiptId',
+      'share',
+      'state',
+    ])
+    const [settledEarlier] = (await receiptsBySeq(t)).filter(
+      (r) => r.keyId === 1
+    )
+    expect(settledEarlier?.status).toBe('SETTLED')
+    expect(first?.tips.map((r) => r.receiptId)).not.toContain(
+      settledEarlier?._id
+    )
+
+    // The passage tip settles: it leaves the list, and earnings gain its
+    // share once, in the same mutation.
+    const passage = first!.tips[1]!
+    const before = await earnings(t, s.authorId)
+    const settle = ev.tabSettled({
+      keyId: 1,
+      cumulative: BigInt(3_500_000),
+      paidAfter: BigInt(3_500_000),
+      gross: BigInt(2_500_000),
+    })
+    await ingest(t, settle)
+    const second = await waiting(t, s.authorId)
+    expect(second?.tips.map((r) => r.receiptId)).toEqual([
+      first!.tips[0]!.receiptId,
+      first!.tips[2]!.receiptId,
+    ])
+    expect(await tipRowStatus(t, passage.receiptId)).toBe('SETTLED')
+    const after = await earnings(t, s.authorId)
+    expect(after!.tipCount).toBe(before!.tipCount + 1)
+    expect(
+      BigInt(after!.earnedBaseUnits![TOKEN]!) -
+        BigInt(before!.earnedBaseUnits![TOKEN]!)
+    ).toBe(BigInt(passage.share))
+    expect(
+      BigInt(before!.pendingBaseUnits![TOKEN]!) -
+        BigInt(after!.pendingBaseUnits![TOKEN]!)
+    ).toBe(BigInt(passage.share))
+    expect(sumShares(second!.tips)).toBe(await pendingNet(t, s))
+
+    // The same event again changes nothing.
+    await ingest(t, settle)
+    expect(await waiting(t, s.authorId)).toEqual(second)
+    expect(await earnings(t, s.authorId)).toEqual(after)
+
+    // A deposit unblocks the short pair: its tip is settling again, though
+    // the receipt still says SHORTFALL.
+    await ingest(
+      t,
+      ev.deposited(READER, XLM, BigInt(11) * XLM - BigInt(3_500_000))
+    )
+    const third = await waiting(t, s.authorId)
+    expect(third?.tips.map((r) => r.state)).toEqual(['settling', 'settling'])
+    const short = await t.run((ctx) => ctx.db.get(first!.tips[2]!.receiptId))
+    expect(short?.status).toBe('SHORTFALL')
+    expect(sumShares(third!.tips)).toBe(await pendingNet(t, s))
+  })
+
+  it('pages through receipts accepted in the same millisecond, in both states, each once', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, BigInt(50) * XLM))
+    // No time passes between the tips. Key 0's tips are skipped as SHORTFALL
+    // and key 1's stay ACCEPTED, so the two states alternate in time.
+    for (const [cents, keyId] of [
+      [10, 0],
+      [25, 1],
+      [4, 0],
+      [10, 1],
+    ] as const) {
+      await tip(t, s, { cents, keyId })
+    }
+    await ingest(t, ev.voucherSkipped(BigInt(1_400_000), 4))
+    const receipts = await t.run(async (ctx) =>
+      (await ctx.db.query('tabReceipts').collect()).sort(
+        (a, b) => a._creationTime - b._creationTime
+      )
+    )
+    expect(new Set(receipts.map((r) => r.acceptedAt)).size).toBe(1)
+    expect(receipts.map((r) => r.status)).toEqual([
+      'SHORTFALL',
+      'ACCEPTED',
+      'SHORTFALL',
+      'ACCEPTED',
+    ])
+    const newestFirst = receipts.map((r) => r._id).reverse()
+    for (const limit of [1, 2, 3, 4]) {
+      expect(await everyPage(t, s.authorId, limit)).toEqual(newestFirst)
+    }
+  })
+
+  it('reads at most waitingTipsReadBound(limit) documents for a page, however many receipts the writer has', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await t.run(async (ctx) => {
+      const receipt = (await ctx.db.query('tabReceipts').first())!
+      const pair = (await ctx.db.query('tabVouchers').first())!
+      const { _id, _creationTime, ...rest } = receipt
+      const { _id: _p, _creationTime: _pc, ...pairRest } = pair
+      for (let i = 0; i < 300; i++) {
+        // A pair per receipt, so each listed row reads its own pair.
+        const keyId = 100 + i
+        await ctx.db.insert('tabVouchers', { ...pairRest, keyId })
+        await ctx.db.insert('tabReceipts', {
+          ...rest,
+          keyId,
+          status: (['ACCEPTED', 'SHORTFALL', 'SETTLED'] as const)[i % 3]!,
+          clientRef: `bulk-${i}`,
+          acceptedAt: receipt.acceptedAt - 1 - i,
+        })
+        await ctx.db.insert('tabReceipts', {
+          ...rest,
+          writerAddress: OTHER_WRITER,
+          clientRef: `other-${i}`,
+        })
+      }
+    })
+    const limit = 50
+    const count = { reads: 0 }
+    const page = await t.run((ctx) =>
+      readWaitingTabTips(
+        countingDb(ctx as unknown as QueryCtx, count),
+        { writerAddress: WRITER, chainEpoch: EPOCH },
+        { limit }
+      )
+    )
+    expect(page.tips).toHaveLength(limit)
+    expect(page.next).not.toBeNull()
+    expect(waitingTipsReadBound(limit)).toBe(202)
+    expect(count.reads).toBeGreaterThan(0)
+    expect(count.reads).toBeLessThanOrEqual(waitingTipsReadBound(limit))
+    // The limit is capped at 50.
+    expect((await waiting(t, s.authorId, { limit: 500 }))?.tips).toHaveLength(
+      50
+    )
+  }, 60_000)
+
+  it('lists only the caller’s receipts in this epoch from pairs that can settle; null signed out, empty without a verified address', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await tip(t, s, { cents: 25, articleId: s.otherArticleId })
+    const mine = await waiting(t, s.authorId)
+    const theirs = await waiting(t, s.otherAuthorId)
+    expect(mine?.tips).toHaveLength(1)
+    expect(theirs?.tips).toHaveLength(1)
+    expect(mine?.tips[0]?.receiptId).not.toBe(theirs?.tips[0]?.receiptId)
+    await t.run(async (ctx) => {
+      const receipt = (await ctx.db.query('tabReceipts').collect()).find(
+        (r) => r.writerAddress === WRITER
+      )!
+      const { _id, _creationTime, ...rest } = receipt
+      await ctx.db.insert('tabReceipts', {
+        ...rest,
+        chainEpoch: 'testnet-earlier',
+        clientRef: 'earlier-epoch',
+      })
+      for (const status of [
+        'UNPAID',
+        'REJECTED',
+        'VOID_RESET',
+        'SETTLED',
+      ] as const) {
+        await ctx.db.insert('tabReceipts', {
+          ...rest,
+          status,
+          clientRef: `state-${status}`,
+        })
+      }
+    })
+    expect(await waiting(t, s.authorId)).toEqual(mine)
+    // A pair that will not settle has nothing waiting (its pendingNet is 0).
+    await t.run(async (ctx) => {
+      const pair = (await ctx.db.query('tabVouchers').collect()).find(
+        (v) => v.writerAddress === WRITER
+      )!
+      await ctx.db.patch(pair._id, { state: 'UNPAID' })
+    })
+    expect((await waiting(t, s.authorId))?.tips).toEqual([])
+    expect(await t.query(api.tabActivity.getMyWaitingTabTips, {})).toBeNull()
+    const noWallet = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'no-wallet',
+        email: 'no-wallet@example.test',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    expect(await waiting(t, noWallet)).toEqual({ tips: [], next: null })
+  })
+
+  it('adds the shares up to the pendingNet exactly with amounts that round, also after a part payment', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(async (ctx) => {
+      const price = (await ctx.db.query('xlmPriceCache').first())!
+      await ctx.db.patch(price._id, { priceUsd: 0.7 })
+    })
+    for (const cents of [10, 25, 4]) {
+      await tip(t, s, { cents })
+      vi.advanceTimersByTime(1_000)
+    }
+    const receipts = await receiptsBySeq(t)
+    const cumulative = BigInt(receipts[2]!.cumulativeAfter)
+    // Rounding each tip on its own gives another total, so the rows must use
+    // the cumulative rule.
+    const perTip = receipts.reduce(
+      (sum, r) => sum + netOf(BigInt(r.amount)),
+      BigInt(0)
+    )
+    expect(perTip).not.toBe(netOf(cumulative))
+    let page = await waiting(t, s.authorId)
+    expect(sumShares(page!.tips)).toBe(netOf(cumulative).toString())
+    expect(sumShares(page!.tips)).toBe(await pendingNet(t, s))
+    // Paid up to the middle of the second tip: the first settles, the second
+    // waits with the part not paid.
+    const paid =
+      BigInt(receipts[0]!.cumulativeAfter) +
+      BigInt(receipts[1]!.amount) / BigInt(2)
+    await ingest(
+      t,
+      ev.tabSettled({ cumulative: paid, paidAfter: paid, gross: paid })
+    )
+    page = await waiting(t, s.authorId)
+    expect(page?.tips.map((r) => r.receiptId)).toEqual([
+      receipts[2]!._id,
+      receipts[1]!._id,
+    ])
+    expect(page?.tips[1]?.share).toBe(
+      (netOf(BigInt(receipts[1]!.cumulativeAfter)) - netOf(paid)).toString()
+    )
+    expect(sumShares(page!.tips)).toBe(
+      (netOf(cumulative) - netOf(paid)).toString()
+    )
+    expect(sumShares(page!.tips)).toBe(await pendingNet(t, s))
   })
 })
 

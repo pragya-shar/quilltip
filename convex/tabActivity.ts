@@ -11,10 +11,15 @@
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
-import type { Doc } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
-import { DAY_LEDGERS, tabAccountForReader } from './lib/chain/tabLedger'
+import {
+  DAY_LEDGERS,
+  receiptNet,
+  receiptPaidNet,
+  tabAccountForReader,
+} from './lib/chain/tabLedger'
 import { readTabReadiness } from './lib/chain/tabReadiness'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
@@ -297,5 +302,190 @@ export const getMyTabEarnings = query({
         await latestLedger(ctx, caller.chain)
       ),
     }
+  },
+})
+
+// ---------------------------------------------------------------------------
+// The writer's tab tips waiting to settle (#740)
+
+export const WAITING_TIP_LIMIT = 20
+export const MAX_WAITING_TIP_LIMIT = 50
+
+/** Receipt states that can still settle: accepted, or skipped as `SHORTFALL`. */
+const WAITING_STATUSES = ['ACCEPTED', 'SHORTFALL'] as const
+
+/**
+ * The most documents one page reads: `limit + 1` receipts for each waiting
+ * state, then for each listed receipt its tip row and at most one pair (a
+ * pair is read once per page). The caller's user row is read before this.
+ */
+export function waitingTipsReadBound(limit: number): number {
+  return WAITING_STATUSES.length * (limit + 1) + 2 * limit
+}
+
+/**
+ * The position after the last row of a page. Convex orders an index by its
+ * fields, then `_creationTime`, so two receipts accepted in the same
+ * millisecond still have one order.
+ */
+export type WaitingTabTipCursor = { acceptedAt: number; creationTime: number }
+
+export type WaitingTabTipRow = {
+  receiptId: Id<'tabReceipts'>
+  acceptedAt: number
+  articleTitle: string | null
+  articleSlug: string | null
+  /** The tipped passage, for a passage tip. */
+  passage: string | null
+  /**
+   * The writer's share not paid yet, in base units, under the cumulative fee
+   * rule: over a pair's waiting receipts it sums to the pair's `pendingNet`.
+   */
+  share: string
+  /**
+   * `short`: the reader's tab ran short and the pair waits for a deposit
+   * (`settleQueue` `blocked`, as `getMyTabEarnings` counts shortfall). The
+   * receipt's own status stays `SHORTFALL` after the deposit, so it is not
+   * used here.
+   */
+  state: 'settling' | 'short'
+}
+
+export type WaitingTabTipsPage = {
+  tips: WaitingTabTipRow[]
+  /** Pass as `before` for the next page; null when there is none. */
+  next: WaitingTabTipCursor | null
+}
+
+const cursorValidator = v.object({
+  acceptedAt: v.number(),
+  creationTime: v.number(),
+})
+
+function newestFirst(a: Doc<'tabReceipts'>, b: Doc<'tabReceipts'>): number {
+  return b.acceptedAt - a.acceptedAt || b._creationTime - a._creationTime
+}
+
+/**
+ * One page of a writer's waiting tab tips, newest first: both waiting states
+ * read from `by_writer_epoch_status_accepted` below the cursor and merged.
+ * Nothing about the reader is returned (#740): on a short pair it would tell
+ * the writer which reader ran short. Bounded by `waitingTipsReadBound`.
+ */
+export async function readWaitingTabTips(
+  ctx: QueryCtx,
+  writer: { writerAddress: string; chainEpoch: string },
+  args: { before?: WaitingTabTipCursor; limit?: number }
+): Promise<WaitingTabTipsPage> {
+  const limit = Math.min(
+    Math.max(1, Math.floor(args.limit ?? WAITING_TIP_LIMIT)),
+    MAX_WAITING_TIP_LIMIT
+  )
+  const before = args.before
+  const candidates: Doc<'tabReceipts'>[] = []
+  for (const status of WAITING_STATUSES) {
+    const take = limit + 1
+    let rows: Doc<'tabReceipts'>[] = []
+    if (before) {
+      // Accepted in the cursor's millisecond, created before its row.
+      rows = await ctx.db
+        .query('tabReceipts')
+        .withIndex('by_writer_epoch_status_accepted', (q) =>
+          q
+            .eq('writerAddress', writer.writerAddress)
+            .eq('chainEpoch', writer.chainEpoch)
+            .eq('status', status)
+            .eq('acceptedAt', before.acceptedAt)
+            .lt('_creationTime', before.creationTime)
+        )
+        .order('desc')
+        .take(take)
+    }
+    if (rows.length < take) {
+      const older = await ctx.db
+        .query('tabReceipts')
+        .withIndex('by_writer_epoch_status_accepted', (q) => {
+          const same = q
+            .eq('writerAddress', writer.writerAddress)
+            .eq('chainEpoch', writer.chainEpoch)
+            .eq('status', status)
+          return before ? same.lt('acceptedAt', before.acceptedAt) : same
+        })
+        .order('desc')
+        .take(take - rows.length)
+      rows = rows.concat(older)
+    }
+    candidates.push(...rows)
+  }
+  candidates.sort(newestFirst)
+  const page = candidates.slice(0, limit)
+  const last = page[page.length - 1]
+  const next =
+    candidates.length > limit && last
+      ? { acceptedAt: last.acceptedAt, creationTime: last._creationTime }
+      : null
+
+  const pairs = new Map<string, Doc<'tabVouchers'> | null>()
+  const tips: WaitingTabTipRow[] = []
+  for (const receipt of page) {
+    const key = `${receipt.tabAccountId}:${receipt.keyId}`
+    let pair = pairs.get(key)
+    if (pair === undefined) {
+      pair = await ctx.db
+        .query('tabVouchers')
+        .withIndex('by_pair', (q) =>
+          q
+            .eq('tabAccountId', receipt.tabAccountId)
+            .eq('keyId', receipt.keyId)
+            .eq('writerAddress', receipt.writerAddress)
+        )
+        .first()
+      pairs.set(key, pair)
+    }
+    // A pair that will not settle counts nothing as waiting (`pairFigures`).
+    if (!pair || pair.state !== 'ACTIVE') continue
+    const row = await ctx.db.get(receipt.tipRowId)
+    const share =
+      receiptNet(receipt) - receiptPaidNet(receipt, BigInt(pair.paidOnChain))
+    tips.push({
+      receiptId: receipt._id,
+      acceptedAt: receipt.acceptedAt,
+      articleTitle: row?.articleTitle ?? null,
+      articleSlug: row?.articleSlug ?? null,
+      passage: row && 'highlightText' in row ? row.highlightText : null,
+      share: share.toString(),
+      state: pair.settleQueue === 'blocked' ? 'short' : 'settling',
+    })
+  }
+  return { tips, next }
+}
+
+/**
+ * The caller's tab tips waiting to settle, newest first (#740): accepted,
+ * not yet paid on chain, so not in earnings or the received tips. Keyed like
+ * `getMyTabEarnings`, by the caller's verified address in this epoch, so the
+ * rows add up to its `pendingNet`. Test accounts (`users.isTestAccount`) see
+ * their own rows, as they see their earnings; only usage metrics leave them
+ * out. Null when signed out; an empty page without a verified address.
+ */
+export const getMyWaitingTabTips = query({
+  args: {
+    before: v.optional(cursorValidator),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args): Promise<WaitingTabTipsPage | null> => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return null
+    const chain = readChainEnv()
+    const address = verifiedStellarAddress(
+      await ctx.db.get(userId),
+      chain.passphrase
+    )
+    if (!address) return { tips: [], next: null }
+    return readWaitingTabTips(
+      ctx,
+      { writerAddress: address, chainEpoch: chain.chainEpoch },
+      args
+    )
   },
 })
