@@ -126,11 +126,6 @@ const PROTECTED = [
       }),
   },
   {
-    path: '/settings',
-    signedIn: (page: Page) =>
-      page.getByRole('heading', { name: 'Profile', exact: true }),
-  },
-  {
     path: '/write',
     signedIn: (page: Page) => page.getByPlaceholder('Give it a title'),
   },
@@ -627,4 +622,22 @@ test('on the sign-in page, a stored token the backend rejects shows the form', a
   await page.goto(loginUrl('/pocket'))
   await expect(page.getByLabel('Email')).toBeVisible({ timeout: PROMPT_MS })
   await expect(page).toHaveURL(loginUrl('/pocket'))
+})
+
+test('You, signed out, signs in over the page and shows the account', async ({
+  page,
+}) => {
+  await slowAuthConfirmation(page)
+  // The older settings page redirects to You.
+  await page.goto('/settings')
+  await expect(page).toHaveURL('/you')
+  await expect(page.getByText('Sign in to see your account.')).toBeVisible()
+  await page.getByRole('link', { name: 'Sign in' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+  await sheet.getByLabel('Email').fill(account.email)
+  await sheet.getByLabel('Password', { exact: true }).fill(account.password)
+  await sheet.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(sheet).toBeHidden({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible()
+  await staysOn(page, '/you', CONFIRMATION_DELAY_MS + 1_000)
 })
