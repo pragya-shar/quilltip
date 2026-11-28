@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { Spinner } from '@/system/components/Spinner'
 import type { SheetBodyProps } from '@/shell/sheets/types'
@@ -18,7 +19,9 @@ function siteOf(url: string) {
   }
 }
 
-/** Wallets the writer can use here first: installed, then web wallets. */
+/** The wallets shown: only those that work here, installed first, then
+ * web wallets; and wallets to install. A wallet that cannot work on this
+ * page is not offered at all. */
 export function orderWallets(options: WalletOption[]) {
   return {
     usable: [
@@ -26,7 +29,6 @@ export function orderWallets(options: WalletOption[]) {
       ...options.filter((o) => o.access === 'web'),
     ],
     install: options.filter((o) => o.access === 'not-installed'),
-    unavailable: options.filter((o) => o.access === 'unavailable'),
   }
 }
 
@@ -100,7 +102,7 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
       </div>
     )
 
-  const { usable, install, unavailable } = orderWallets(options)
+  const { usable, install } = orderWallets(options)
   return (
     <div className="qt-write-wallets" ref={settle}>
       <p className="qt-write-wallets__lead">
@@ -135,8 +137,9 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
         </ul>
       ) : (
         <Notice tone="info">
-          No wallet you can use is installed in this browser. Install one below,
-          then try again.
+          No wallet that works here is installed in this browser.
+          {install.length ? ' Install one below, then try again.' : ''} Your
+          article is published either way.
         </Notice>
       )}
       {install.length ? (
@@ -161,20 +164,11 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
           ))}
         </ul>
       ) : null}
-      {unavailable.length ? (
-        <ul className="qt-write-wallets__list" aria-label="Not usable here">
-          {unavailable.map((option) => (
-            <li key={option.id} className="qt-row">
-              <span className="qt-row__main">
-                <span className="qt-row__title">{option.name}</span>
-                <span className="qt-row__subtitle">
-                  {option.unavailableReason ?? 'Cannot be used on this page.'}
-                </span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {usable.length ? null : (
+        <Button variant="secondary" block onClick={close}>
+          Not now
+        </Button>
+      )}
     </div>
   )
 }

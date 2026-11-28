@@ -52,6 +52,11 @@ export const wallet = {
   getConnection: () => connection,
   async listWallets(): Promise<WalletOption[]> {
     localStorage.setItem('@StellarWalletsKit/usedWalletsIds', '[]')
+    // No wallet that works on this page: one to install, one that cannot.
+    if (fixtureMode('qt_wallets') === 'none')
+      return OPTIONS.filter(
+        (o) => o.access === 'not-installed' || o.access === 'unavailable'
+      )
     return OPTIONS
   },
   async connect({ walletId }: { walletId?: string }) {

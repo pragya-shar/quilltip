@@ -16,7 +16,9 @@ export const PASSPHRASE = Networks.TESTNET
  * spec sets: `qt_wallet` (approve, refuse, close, other-account,
  * other-network, slow, tamper, unreadable), `qt_rpc` (ok, refuse) and `qt_fee` (the resource fee the
  * network asks, in stroops). */
-export function fixtureMode(name: 'qt_wallet' | 'qt_rpc' | 'qt_fee'): string {
+export function fixtureMode(
+  name: 'qt_wallet' | 'qt_wallets' | 'qt_rpc' | 'qt_fee'
+): string {
   const found = document.cookie
     .split('; ')
     .find((part) => part.startsWith(`${name}=`))
