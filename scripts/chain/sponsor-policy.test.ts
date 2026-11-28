@@ -25,6 +25,7 @@ import {
   checkSignedMatchesPrepared,
   checkSpec,
   contractFn,
+  commitStroops,
   sponsorConfig,
   sponsorSecret,
   type BalanceCallSpec,
@@ -127,7 +128,7 @@ const code = (fn: () => unknown) => {
   return 'ALLOWED'
 }
 
-describe('balance calls the sponsor builds (T3, T6)', () => {
+describe('balance calls the sponsor builds', () => {
   it('accepts the four allowlisted calls and counts contexts', () => {
     expect(checkRecordedAuth([recorded(spec())], spec())).toEqual({
       contexts: 2,
@@ -235,7 +236,7 @@ describe('balance calls the sponsor builds (T3, T6)', () => {
   })
 })
 
-describe('recorded auth must be exactly the built call (T3, T13)', () => {
+describe('recorded auth must be exactly the built call', () => {
   const s = spec()
   const built = balanceCallArgs(s)
   const transfer = (to: string, amount: bigint, token = TOKEN) =>
@@ -326,7 +327,7 @@ describe('recorded auth must be exactly the built call (T3, T13)', () => {
   })
 })
 
-describe('signed entries must be the prepared ones (T4, T10)', () => {
+describe('signed entries must be the prepared ones', () => {
   const s = spec()
   const prepared = recorded(s)
   const p = [prepared.toXDR('base64')]
@@ -398,7 +399,7 @@ describe('signed entries must be the prepared ones (T4, T10)', () => {
   })
 })
 
-describe('fee caps (T7)', () => {
+describe('fee caps', () => {
   it('allows up to the cap and refuses above it', () => {
     expect(
       code(() =>
@@ -425,7 +426,7 @@ describe('fee caps (T7)', () => {
   })
 })
 
-describe('account birth (T2)', () => {
+describe('account birth', () => {
   const ok = {
     func: deploy.func,
     auth: deploy.auth,
@@ -497,13 +498,37 @@ describe('account birth (T2)', () => {
   })
 })
 
-describe('configuration (T14, T15)', () => {
+describe('configuration', () => {
   const env = {
     STELLAR_NETWORK: 'TESTNET',
     SPONSOR_ENABLED: 'true',
     TAB_CONTRACT_ID: TAB,
     TOKEN_CONTRACT_ID: TOKEN,
+    SPONSOR_ACCOUNT_WASM_HASH: 'c5'.repeat(32),
+    SPONSOR_ACCOUNT_DEPLOYER: Keypair.random().publicKey(),
+    SPONSOR_PUBLIC_KEY: Keypair.random().publicKey(),
   }
+
+  it('refuses to turn on without the account code hash, the deployer or the public address', () => {
+    for (const name of [
+      'SPONSOR_ACCOUNT_WASM_HASH',
+      'SPONSOR_ACCOUNT_DEPLOYER',
+      'SPONSOR_PUBLIC_KEY',
+    ]) {
+      expect(code(() => sponsorConfig({ ...env, [name]: undefined }))).toBe(
+        'SPONSOR_CONFIG_INVALID'
+      )
+      expect(code(() => sponsorConfig({ ...env, [name]: 'nope' }))).toBe(
+        'SPONSOR_CONFIG_INVALID'
+      )
+    }
+  })
+
+  it('commits the cap plus the inclusion fee, never the simulated fee', () => {
+    expect(commitStroops('open_session')).toBe(BigInt(2_000_100))
+    expect(commitStroops('revoke_key')).toBe(BigInt(600_100))
+    expect(commitStroops('deploy')).toBe(BigInt(400_100))
+  })
 
   it('reads the guarded settings with defaults', () => {
     const c = sponsorConfig(env)

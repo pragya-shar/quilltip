@@ -41,6 +41,15 @@ const activeId = (page: Page) =>
     }
   })
 
+/** Waits for the sheet's slide-in (and any other motion in it) to end, so
+ * positions are measured where they rest. */
+const settled = (dialog: Locator) =>
+  dialog.evaluate((el) =>
+    Promise.all(
+      el.getAnimations({ subtree: true }).map((animation) => animation.finished)
+    )
+  )
+
 /** Opens the sheet from the tip; it starts with creating an account, and
  * `asReturning` switches it to signing in, as a returning reader does. */
 async function openFromTip(page: Page, path = '/article', asReturning = true) {
@@ -50,6 +59,7 @@ async function openFromTip(page: Page, path = '/article', asReturning = true) {
   await press(tipButton(page))
   const dialog = sheet(page, /^Tip this line/)
   await expect(dialog).toBeVisible()
+  await settled(dialog)
   if (asReturning)
     await press(dialog.getByRole('button', { name: 'I have an account' }))
   return dialog
@@ -167,6 +177,74 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
   })
 })
 
+test('the first open draws the sheet with its form in the same frame', async ({
+  page,
+}) => {
+  // Recorded by order, as the page changes, not by animation frames:
+  // Chromium holds animation frames back for a page it treats as in the
+  // background, which it does when test workers run in parallel. when the dialog
+  // opens, is the form already in it; was a loading placeholder ever put
+  // in an open dialog; and when was the pressed mark on the tip set and removed?
+  await page.addInitScript(() => {
+    const w = window as unknown as { __events: string[] }
+    w.__events = []
+    document.addEventListener('DOMContentLoaded', () => {
+      new MutationObserver((records) => {
+        for (const record of records) {
+          const el = record.target as Element
+          if (record.type === 'attributes' && record.attributeName === 'open') {
+            if (el.matches('dialog[open]') && !w.__events.includes('open'))
+              w.__events.push(
+                el.querySelector('input[name="email"]')
+                  ? 'open with form'
+                  : 'open without form'
+              )
+          } else if (
+            record.type === 'attributes' &&
+            record.attributeName === 'data-opening'
+          )
+            w.__events.push(
+              el.hasAttribute('data-opening') ? 'pressed' : 'released'
+            )
+          for (const node of record.addedNodes)
+            if (
+              node instanceof Element &&
+              (node.matches('[aria-busy="true"]') ||
+                node.querySelector('[aria-busy="true"]')) &&
+              node.closest('dialog[open]')
+            )
+              w.__events.push('placeholder')
+        }
+      }).observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['open', 'data-opening'],
+      })
+    })
+  })
+  await page.goto('/article')
+  await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-out')
+  await press(tipButton(page))
+  await expect(sheet(page, /^Tip this line/)).toBeVisible()
+  const events = await page.evaluate(
+    () => (window as unknown as { __events: string[] }).__events
+  )
+  expect(events).toContain('open with form')
+  expect(events).not.toContain('open without form')
+  expect(events).not.toContain('placeholder')
+  // The pressed mark, when the code was not already there, holds from the
+  // press until the sheet opens, and is gone after.
+  const opened = events.indexOf('open with form')
+  if (events.includes('pressed')) {
+    expect(events.indexOf('pressed')).toBeLessThan(opened)
+    expect(events.indexOf('released')).toBeGreaterThan(
+      events.indexOf('pressed')
+    )
+  }
+  await expect(tipButton(page)).not.toHaveAttribute('data-opening')
+})
+
 test.describe('above a keyboard', () => {
   // The visible height left by a phone keyboard: 390 x 844 and 360 x 640
   // less the keyboard. The real keyboard (iOS Safari) is not run here.
@@ -244,18 +322,76 @@ test('a long line takes three rows, and the form and both buttons stay in view a
   }
 })
 
+test('while the sheet slides in, nothing the reader can press lies outside it', async ({
+  page,
+}) => {
+  test.skip(!hasTouch(), 'phone widths')
+  await page.setViewportSize({ width: 360, height: 640 })
+  // Every frame from the open until the sheet's motion ends: a control
+  // whose centre is outside the sheet's panel must not be what a press
+  // there would reach.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __outside: string[]; __frames: number }
+    w.__outside = []
+    w.__frames = 0
+    const tick = () => {
+      const dialog = document.querySelector('dialog[open]')
+      const panel = dialog?.querySelector('.qt-modal__panel')
+      if (dialog && panel) {
+        w.__frames += 1
+        const box = panel.getBoundingClientRect()
+        for (const control of dialog.querySelectorAll(
+          'button, a[href], input'
+        )) {
+          const r = control.getBoundingClientRect()
+          const x = r.x + r.width / 2
+          const y = r.y + r.height / 2
+          const inside =
+            x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+          const hit = document.elementFromPoint(x, y)
+          if (!inside && hit && control.contains(hit))
+            w.__outside.push(control.textContent || control.outerHTML)
+        }
+        const moving = dialog.getAnimations({ subtree: true }).length > 0
+        if (!moving && w.__frames > 2) return
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+  await page.goto('/article?long-line')
+  await press(tipButton(page))
+  await settled(sheet(page, /^Tip this line/))
+  const seen = await page.evaluate(
+    () =>
+      (window as unknown as { __outside: string[]; __frames: number }).__frames
+  )
+  expect(seen).toBeGreaterThan(0)
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __outside: string[] }).__outside
+    )
+  ).toEqual([])
+})
+
 test('show password sits on the password field, and shows it', async ({
   page,
 }) => {
   const dialog = await openFromTip(page)
   const password = dialog.getByLabel('Password', { exact: true })
   const show = dialog.getByRole('button', { name: 'Show password' })
-  const field = (await password.boundingBox())!
+  // The field's frame (the input sits inset inside it).
+  const frame = (await dialog
+    .locator('.qt-signin__password .qt-field__control')
+    .boundingBox())!
   const toggle = (await show.boundingBox())!
-  // In the label's row, just above the field, at its trailing edge.
-  expect(toggle.y + toggle.height).toBeLessThanOrEqual(field.y + 4)
-  expect(toggle.y + toggle.height).toBeGreaterThan(field.y - 30)
-  expect(toggle.x + toggle.width).toBeCloseTo(field.x + field.width, -1)
+  // In the label's row, just above the field, at its trailing edge (its
+  // hit area runs a few pixels past the edge; its text ends at the edge).
+  expect(toggle.y + toggle.height).toBeLessThanOrEqual(frame.y + 4)
+  expect(toggle.y + toggle.height).toBeGreaterThan(frame.y - 30)
+  expect(
+    Math.abs(toggle.x + toggle.width - (frame.x + frame.width))
+  ).toBeLessThanOrEqual(12)
   await password.fill('Correct1horse')
   await press(show)
   await expect(password).toHaveAttribute('type', 'text')
@@ -529,14 +665,28 @@ test.describe('nothing moves under the pointer', () => {
   // An invalid last field, then a press on the button: the field blurs as
   // the press starts, and nothing may appear then and move the button.
   // Errors come with the press itself, so the press lands.
+  // Where layout puts the button. A press may scale it about its centre
+  // (the pressed state, a transform); only a change of place moves it
+  // from under the pointer.
+  const placeOf = (button: Locator) =>
+    button.evaluate((el: HTMLElement) => {
+      let x = 0
+      let y = 0
+      let at: HTMLElement | null = el
+      while (at) {
+        x += at.offsetLeft
+        y += at.offsetTop
+        at = at.offsetParent as HTMLElement | null
+      }
+      return { x, y, width: el.offsetWidth, height: el.offsetHeight }
+    })
+
   async function pressStays(page: Page, button: Locator, landed: Locator) {
-    const before = (await button.boundingBox())!
-    await page.mouse.move(
-      before.x + before.width / 2,
-      before.y + before.height / 2
-    )
+    const before = await placeOf(button)
+    const box = (await button.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
-    const during = (await button.boundingBox())!
+    const during = await placeOf(button)
     await page.mouse.up()
     expect(during).toEqual(before)
     await expect(landed).toBeVisible()
@@ -574,6 +724,15 @@ test.describe('nothing moves under the pointer', () => {
       page.getByText('Use at least 8 characters.')
     )
   })
+})
+
+test('the page shows only its words, in both forms', async ({ page }) => {
+  // No source text (a comment, a stray brace) ever reaches the reader.
+  for (const path of ['/signin', '/signin?mode=create', '/signin/reset']) {
+    await page.goto(path)
+    const text = await page.locator('#root').innerText()
+    expect(text, path).not.toMatch(/\/\/|\/\*|\{|\}/)
+  }
 })
 
 test.describe('the way back is returnTo', () => {

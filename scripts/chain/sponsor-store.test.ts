@@ -1,11 +1,12 @@
 /// <reference types="vite/client" />
 /**
  * The fee sponsor's records (convex/sponsorStore.ts) and the sign-in gate of
- * its public actions (convex/sponsor.ts): threats T1, T5, T6, T8, T9 and T10
- * of the sponsor's threat list.
+ * its public actions (convex/sponsor.ts): who is served, the limits, one
+ * submit per request, the record of a sent transaction, the budget
+ * commitments, and the public readiness answer.
  */
 import { convexTest } from 'convex-test'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
@@ -14,6 +15,7 @@ import type { Id } from '../../convex/_generated/dataModel'
 import {
   PER_USER_PER_DAY,
   PER_USER_PER_HOUR,
+  READINESS_TTL_MS,
   REQUEST_TTL_MS,
 } from '../../convex/lib/sponsor/policy'
 
@@ -24,6 +26,15 @@ const NOW = Date.UTC(2026, 10, 28, 12)
 const BUDGET = '20000000000'
 
 type T = ReturnType<typeof convexTest>
+
+// The store uses its own clock for expiry and commitments; tests set it.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 async function user(
   t: T,
@@ -47,30 +58,70 @@ async function user(
   )
 }
 
-const reserveArgs = (userId: Id<'users'>, now = NOW) => ({
+const reserveArgs = (userId: Id<'users'>, now = NOW, budget = BUDGET) => ({
   userId,
   call: 'deposit' as const,
   amount: '78554595',
   key: null,
   keyId: null,
   passphrase: PASSPHRASE,
-  dailyBudgetStroops: BUDGET,
+  dailyBudgetStroops: budget,
   now,
 })
 
-async function prepared(t: T, userId: Id<'users'>, now = NOW) {
+async function prepared(
+  t: T,
+  userId: Id<'users'>,
+  now = NOW,
+  fee = '1000',
+  budget = BUDGET
+) {
   const { requestId } = await t.mutation(
     internal.sponsorStore.reserve,
-    reserveArgs(userId, now)
+    reserveArgs(userId, now, budget)
   )
   await t.mutation(internal.sponsorStore.recordPrepared, {
     requestId,
     entries: ['AAAA'],
     maxExpiration: 1000,
-    feeStroops: '1000',
+    commitStroops: fee,
+    dailyBudgetStroops: budget,
     now,
   })
   return requestId
+}
+
+async function signed(
+  t: T,
+  userId: Id<'users'>,
+  requestId: string,
+  fee = '1000',
+  now = NOW
+) {
+  await t.mutation(internal.sponsorStore.claim, { requestId, userId })
+  await t.mutation(internal.sponsorStore.markSigned, {
+    requestId,
+    txHash: `h${requestId.slice(0, 8)}`,
+    envelopeFee: fee,
+    maxTime: Math.floor(now / 1000) + 120,
+    now,
+  })
+}
+
+async function spentToday(t: T) {
+  return t.run(async (ctx) =>
+    (await ctx.db.query('sponsorDays').collect()).map((d) => d.spentStroops)
+  )
+}
+
+async function status(t: T, requestId: string) {
+  return t.run(async (ctx) => {
+    const rows = (await ctx.db.query('sponsoredCalls').collect()) as {
+      requestId: string
+      status: string
+    }[]
+    return rows.find((r) => r.requestId === requestId)?.status
+  })
 }
 
 async function code(p: Promise<unknown>): Promise<string> {
@@ -84,7 +135,7 @@ async function code(p: Promise<unknown>): Promise<string> {
 }
 
 describe('who the sponsor serves', () => {
-  it('T1: refuses a stranger at both public actions', async () => {
+  it('refuses a stranger at both public actions', async () => {
     const t = convexTest(schema, modules)
     expect(
       await code(
@@ -118,7 +169,7 @@ describe('who the sponsor serves', () => {
     expect(row?.status).toBe('reserved')
   })
 
-  it('T6: refuses a wallet (G) reader, an unverified address and no address', async () => {
+  it('refuses a wallet (G) reader, an unverified address and no address', async () => {
     const t = convexTest(schema, modules)
     for (const id of [
       await user(t, Keypair.random().publicKey()),
@@ -131,7 +182,7 @@ describe('who the sponsor serves', () => {
     }
   })
 
-  it("T5: refuses another user's request", async () => {
+  it("refuses another user's request", async () => {
     const t = convexTest(schema, modules)
     const owner = await user(t, PASSKEY)
     const other = await user(t, StrKey.encodeContract(Buffer.alloc(32, 8)))
@@ -141,7 +192,6 @@ describe('who the sponsor serves', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: other,
-          now: NOW,
         })
       )
     ).toBe('SPONSOR_UNKNOWN_REQUEST')
@@ -150,14 +200,13 @@ describe('who the sponsor serves', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: owner,
-          now: NOW,
         })
       )
     ).toBe('ALLOWED')
   })
 })
 
-describe('limits (T8)', () => {
+describe('limits per user and for the day', () => {
   it(`refuses call ${PER_USER_PER_HOUR + 1} within an hour`, async () => {
     const t = convexTest(schema, modules)
     const id = await user(t, PASSKEY)
@@ -212,7 +261,6 @@ describe('limits (T8)', () => {
     await t.mutation(internal.sponsorStore.claim, {
       requestId,
       userId: a,
-      now: NOW,
     })
     await t.mutation(internal.sponsorStore.finish, {
       requestId,
@@ -227,7 +275,9 @@ describe('limits (T8)', () => {
     ).toBe('SPONSOR_BUDGET_REACHED')
     expect(
       await code(
-        t.mutation(internal.sponsorStore.checkBudget, {
+        t.mutation(internal.sponsorStore.reserveDeploy, {
+          reader: PASSKEY,
+          commitStroops: '400100',
           dailyBudgetStroops: BUDGET,
           now: NOW + 1,
         })
@@ -248,28 +298,35 @@ describe('limits (T8)', () => {
     const t = convexTest(schema, modules)
     const a = await user(t, PASSKEY)
     const requestId = await prepared(t, a)
-    await t.mutation(internal.sponsorStore.claim, {
-      requestId,
-      userId: a,
-      now: NOW,
-    })
+    await signed(t, a, requestId)
     await t.mutation(internal.sponsorStore.fail, {
       requestId,
       error: 'SPONSOR_TX_FAILED',
       feeStroops: '700',
+      force: true,
       now: NOW,
     })
-    await t.mutation(internal.sponsorStore.recordFee, {
+    const { requestId: deploy } = await t.mutation(
+      internal.sponsorStore.reserveDeploy,
+      {
+        reader: PASSKEY,
+        commitStroops: '400100',
+        dailyBudgetStroops: BUDGET,
+        now: NOW,
+      }
+    )
+    await t.mutation(internal.sponsorStore.finish, {
+      requestId: deploy,
+      txHash: 'd',
       feeStroops: '300',
       now: NOW,
     })
-    const day = await t.run((ctx) => ctx.db.query('sponsorDays').collect())
-    expect(day.map((d) => d.spentStroops)).toEqual(['1000'])
+    expect(await spentToday(t)).toEqual(['1000'])
   })
 })
 
-describe('one submit per request (T9, T10)', () => {
-  it('T9: refuses a second claim of the same request', async () => {
+describe('one submit per request, before it expires', () => {
+  it('refuses a second claim of the same request', async () => {
     const t = convexTest(schema, modules)
     const id = await user(t, PASSKEY)
     const requestId = await prepared(t, id)
@@ -278,7 +335,6 @@ describe('one submit per request (T9, T10)', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
-          now: NOW,
         })
       )
     ).toBe('ALLOWED')
@@ -287,7 +343,6 @@ describe('one submit per request (T9, T10)', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
-          now: NOW,
         })
       )
     ).toBe('SPONSOR_BAD_STATE')
@@ -305,32 +360,39 @@ describe('one submit per request (T9, T10)', () => {
         t.mutation(internal.sponsorStore.claim, {
           requestId,
           userId: id,
-          now: NOW,
         })
       )
     ).toBe('SPONSOR_BAD_STATE')
   })
 
-  it('T10: refuses an expired request, every time', async () => {
+  it('refuses an expired request, every time', async () => {
     const t = convexTest(schema, modules)
     const id = await user(t, PASSKEY)
     const requestId = await prepared(t, id)
+    const claim = () =>
+      code(t.mutation(internal.sponsorStore.claim, { requestId, userId: id }))
+    // The store's own clock decides; the caller passes none.
+    vi.setSystemTime(NOW + REQUEST_TTL_MS)
+    expect(await claim()).toBe('SPONSOR_EXPIRED')
+    vi.setSystemTime(NOW + REQUEST_TTL_MS + 1)
+    expect(await claim()).toBe('SPONSOR_EXPIRED')
+    vi.setSystemTime(NOW + REQUEST_TTL_MS - 1)
+    expect(await claim()).toBe('ALLOWED')
+  })
+
+  it('a claim cannot reopen a request whose commitment the day no longer counts', async () => {
+    // Budget 2,500,000 and one cap (2,000,100): once the first request has
+    // expired, its commitment is released and a second one is prepared. The
+    // first can then no longer be claimed, so the day never holds both.
+    const t = convexTest(schema, modules)
+    const a = await user(t, PASSKEY)
+    const b = await user(t, StrKey.encodeContract(Buffer.alloc(32, 15)))
+    const first = await prepared(t, a, NOW, '2000100', '2500000')
+    vi.setSystemTime(NOW + REQUEST_TTL_MS + 10)
+    await prepared(t, b, NOW + REQUEST_TTL_MS + 10, '2000100', '2500000')
     expect(
       await code(
-        t.mutation(internal.sponsorStore.claim, {
-          requestId,
-          userId: id,
-          now: NOW + REQUEST_TTL_MS,
-        })
-      )
-    ).toBe('SPONSOR_EXPIRED')
-    expect(
-      await code(
-        t.mutation(internal.sponsorStore.claim, {
-          requestId,
-          userId: id,
-          now: NOW + REQUEST_TTL_MS + 1,
-        })
+        t.mutation(internal.sponsorStore.claim, { requestId: first, userId: a })
       )
     ).toBe('SPONSOR_EXPIRED')
   })
@@ -342,7 +404,6 @@ describe('one submit per request (T9, T10)', () => {
     await t.mutation(internal.sponsorStore.claim, {
       requestId,
       userId: id,
-      now: NOW,
     })
     await t.mutation(internal.sponsorStore.finish, {
       requestId,
@@ -362,5 +423,293 @@ describe('one submit per request (T9, T10)', () => {
         .unique()
     )
     expect(row?.status).toBe('sent')
+  })
+})
+
+describe('the daily budget is reserved, not only checked', () => {
+  it('refuses a request whose prepared fee would overshoot what is already committed', async () => {
+    const t = convexTest(schema, modules)
+    const users = [
+      await user(t, PASSKEY),
+      await user(t, StrKey.encodeContract(Buffer.alloc(32, 11))),
+      await user(t, StrKey.encodeContract(Buffer.alloc(32, 12))),
+    ]
+    // Budget 1000, three requests that may cost 900 each.
+    const first = await prepared(t, users[0]!, NOW, '900', '1000')
+    expect(await status(t, first)).toBe('prepared')
+    expect(await code(prepared(t, users[1]!, NOW, '900', '1000'))).toBe(
+      'SPONSOR_BUDGET_REACHED'
+    )
+    // A claimed and pending request still counts.
+    await signed(t, users[0]!, first, '900')
+    expect(await code(prepared(t, users[2]!, NOW, '200', '1000'))).toBe(
+      'SPONSOR_BUDGET_REACHED'
+    )
+    // Once it settles at its real fee, the rest of the day is free again.
+    await t.mutation(internal.sponsorStore.finish, {
+      requestId: first,
+      txHash: 'h',
+      feeStroops: '300',
+      now: NOW,
+    })
+    expect(await code(prepared(t, users[2]!, NOW, '600', '1000'))).toBe(
+      'ALLOWED'
+    )
+  })
+
+  it('an expired prepared request no longer holds budget', async () => {
+    const t = convexTest(schema, modules)
+    await prepared(t, await user(t, PASSKEY), NOW, '900', '1000')
+    const later = NOW + REQUEST_TTL_MS
+    vi.setSystemTime(later)
+    expect(
+      await code(
+        prepared(
+          t,
+          await user(t, StrKey.encodeContract(Buffer.alloc(32, 13))),
+          later,
+          '900',
+          '1000'
+        )
+      )
+    ).toBe('ALLOWED')
+  })
+})
+
+describe('a sent transaction is never lost', () => {
+  it('the submit path cannot mark a pending request failed; the reconciler can', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t, PASSKEY)
+    const r = await prepared(t, id)
+    await signed(t, id, r, '1100')
+    await t.mutation(internal.sponsorStore.fail, {
+      requestId: r,
+      error: 'SPONSOR_PENDING',
+      now: NOW,
+    })
+    expect(await status(t, r)).toBe('pending')
+    const open = await t.query(internal.sponsorStore.openRows, {
+      now: NOW + 60_000,
+      olderThanMs: 30_000,
+    })
+    expect(open.pending.map((s) => s.requestId)).toEqual([r])
+    await t.mutation(internal.sponsorStore.fail, {
+      requestId: r,
+      error: 'SPONSOR_TX_FAILED',
+      feeStroops: '700',
+      force: true,
+      now: NOW,
+    })
+    expect(await status(t, r)).toBe('failed')
+    expect(await spentToday(t)).toEqual(['700'])
+  })
+
+  it('stores the hash, the envelope fee and the time bound, and only for a request being submitted', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t, PASSKEY)
+    const r = await prepared(t, id)
+    const args = {
+      requestId: r,
+      txHash: 'abc',
+      envelopeFee: '900',
+      maxTime: 1_800_000_000,
+      now: NOW,
+    }
+    // Prepared but not claimed: refused, so nothing would be sent.
+    expect(await code(t.mutation(internal.sponsorStore.markSigned, args))).toBe(
+      'SPONSOR_BAD_STATE'
+    )
+    await t.mutation(internal.sponsorStore.claim, {
+      requestId: r,
+      userId: id,
+    })
+    await t.mutation(internal.sponsorStore.markSigned, args)
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query('sponsoredCalls')
+        .withIndex('by_request', (q) => q.eq('requestId', r))
+        .unique()
+    )
+    expect(row).toMatchObject({
+      status: 'pending',
+      txHash: 'abc',
+      feeStroops: '900',
+      maxTime: 1_800_000_000,
+    })
+  })
+
+  it('the reconciler sees pending requests from any day, and submitting ones only past their lifetime', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t, PASSKEY)
+    const old = NOW - 3 * 86_400_000
+    const r1 = await prepared(t, id, old)
+    await signed(t, id, r1, '1000', old)
+    const r2 = await prepared(t, id, NOW)
+    await t.mutation(internal.sponsorStore.claim, {
+      requestId: r2,
+      userId: id,
+    })
+    const early = await t.query(internal.sponsorStore.openRows, {
+      now: NOW + 60_000,
+      olderThanMs: 30_000,
+    })
+    expect(early.pending.map((p) => p.requestId)).toEqual([r1])
+    expect(early.abandoned).toEqual([])
+    const late = await t.query(internal.sponsorStore.openRows, {
+      now: NOW + REQUEST_TTL_MS + 10,
+      olderThanMs: 30_000,
+    })
+    expect(late.abandoned).toEqual([r2])
+  })
+})
+
+describe('the budget holds what open requests may cost', () => {
+  it('a request being submitted holds its commitment; a failed one releases it', async () => {
+    const t = convexTest(schema, modules)
+    const a = await user(t, PASSKEY)
+    const b = await user(t, StrKey.encodeContract(Buffer.alloc(32, 14)))
+    const first = await prepared(t, a, NOW, '900', '1000')
+    await t.mutation(internal.sponsorStore.claim, {
+      requestId: first,
+      userId: a,
+    })
+    expect(await code(prepared(t, b, NOW, '200', '1000'))).toBe(
+      'SPONSOR_BUDGET_REACHED'
+    )
+    await t.mutation(internal.sponsorStore.fail, {
+      requestId: first,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      now: NOW,
+    })
+    expect(await code(prepared(t, b, NOW, '900', '1000'))).toBe('ALLOWED')
+  })
+
+  it('finish books the fee once', async () => {
+    const t = convexTest(schema, modules)
+    const a = await user(t, PASSKEY)
+    const r = await prepared(t, a)
+    await signed(t, a, r)
+    for (let i = 0; i < 2; i++) {
+      await t.mutation(internal.sponsorStore.finish, {
+        requestId: r,
+        txHash: 'h',
+        feeStroops: '500',
+        now: NOW,
+      })
+    }
+    expect(await spentToday(t)).toEqual(['500'])
+  })
+
+  it('a deploy commits its cap before anything is signed, so concurrent deploys cannot overshoot', async () => {
+    const t = convexTest(schema, modules)
+    const deploy = () =>
+      code(
+        t.mutation(internal.sponsorStore.reserveDeploy, {
+          reader: PASSKEY,
+          commitStroops: '400',
+          dailyBudgetStroops: '1000',
+          now: NOW,
+        })
+      )
+    expect(await deploy()).toBe('ALLOWED')
+    expect(await deploy()).toBe('ALLOWED')
+    expect(await deploy()).toBe('SPONSOR_BUDGET_REACHED')
+  })
+})
+
+describe('the public answer for the newcomer sheet', () => {
+  const record = (t: T, ready: boolean) =>
+    t.mutation(internal.sponsorStore.recordReadiness, {
+      service: 'sponsor',
+      ready,
+      failed: ready ? [] : ['below_floor'],
+      warnings: [],
+      fingerprint: 'f',
+    })
+
+  it('follows the recorded readiness, and turns false by itself when checks stop', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const t = convexTest(schema, modules)
+    vi.stubEnv('SPONSOR_ENABLED', 'true')
+    try {
+      const ask = () => t.query(api.sponsorStore.passkeyTipAvailable, {})
+      expect(await ask()).toBe(false)
+      await record(t, false)
+      expect(await ask()).toBe(false)
+      await record(t, true)
+      expect(await ask()).toBe(true)
+      // A later check extends it: the first expiry leaves it set.
+      vi.advanceTimersByTime(10 * 60_000)
+      await record(t, true)
+      vi.advanceTimersByTime(READINESS_TTL_MS - 10 * 60_000 + 50)
+      await t.finishInProgressScheduledFunctions()
+      expect(await ask()).toBe(true)
+      // No further check: its own expiry clears it, with no query clock.
+      vi.advanceTimersByTime(10 * 60_000)
+      await t.finishInProgressScheduledFunctions()
+      expect(await ask()).toBe(false)
+      vi.stubEnv('SPONSOR_ENABLED', 'false')
+      await record(t, true)
+      expect(await ask()).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('shows the causes to operations users only', async () => {
+    const t = convexTest(schema, modules)
+    const ops = await user(t, PASSKEY)
+    const other = await user(t, StrKey.encodeContract(Buffer.alloc(32, 16)))
+    vi.stubEnv('OPS_USER_IDS', ops)
+    try {
+      await record(t, false)
+      const as = (id: Id<'users'>) => t.withIdentity({ subject: `${id}|s` })
+      expect(
+        await as(other).query(api.sponsorStore.getSignerReadiness, {})
+      ).toBeNull()
+      expect(await t.query(api.sponsorStore.getSignerReadiness, {})).toBeNull()
+      const rows = await as(ops).query(api.sponsorStore.getSignerReadiness, {})
+      expect(rows?.[0]?.failed).toEqual(['below_floor'])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
+describe('the order of checks', () => {
+  it('limits run before the secret is read', async () => {
+    const t = convexTest(schema, modules)
+    vi.stubEnv('STELLAR_NETWORK', 'TESTNET')
+    vi.stubEnv('SPONSOR_ENABLED', 'true')
+    vi.stubEnv('TAB_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 21)))
+    vi.stubEnv('TOKEN_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 22)))
+    vi.stubEnv('SPONSOR_ACCOUNT_WASM_HASH', 'c5'.repeat(32))
+    vi.stubEnv('SPONSOR_ACCOUNT_DEPLOYER', Keypair.random().publicKey())
+    vi.stubEnv('SPONSOR_PUBLIC_KEY', Keypair.random().publicKey())
+    vi.stubEnv('SPONSOR_SECRET', '')
+    try {
+      const id = await user(t, PASSKEY)
+      for (let i = 0; i < PER_USER_PER_HOUR; i++) {
+        await t.mutation(
+          internal.sponsorStore.reserve,
+          reserveArgs(id, Date.now() + i)
+        )
+      }
+      const asUser = t.withIdentity({ subject: `${id}|session` })
+      // Over the hourly limit with no secret set: the limit answers, not the key.
+      expect(
+        await code(
+          asUser.action(api.sponsor.prepare, {
+            call: 'deposit',
+            amount: '78554595',
+            key: null,
+            keyId: null,
+          })
+        )
+      ).toBe('SPONSOR_RATE_LIMITED')
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

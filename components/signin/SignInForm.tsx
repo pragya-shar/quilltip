@@ -82,23 +82,11 @@ export function SignInForm({
   const password = useRef<HTMLInputElement>(null)
   const notice = useRef<HTMLDivElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
-  const otherWay = useRef<HTMLDivElement>(null)
-  // With the password focused, its two buttons stay in view, also when the
-  // keyboard opens or the visible area changes after focus (the sheet then
-  // scrolls its body; this runs after the shell's own scroll).
-  const keepButtonsInView = () =>
-    requestAnimationFrame(() => {
-      if (document.activeElement !== password.current) return
-      otherWay.current?.scrollIntoView({ block: 'nearest' })
-    })
-  useEffect(() => {
-    const viewport = window.visualViewport
-    if (!viewport) return
-    viewport.addEventListener('resize', keepButtonsInView)
-    return () => viewport.removeEventListener('resize', keepButtonsInView)
-  })
   // A press before the page script runs is held, then sent once from here.
   const early = useEarlySubmit('signin')
+  // Signed in and handed over: the status stays (the page may still wait a
+  // moment before it leaves; the form never comes back idle).
+  const [handedOver, setHandedOver] = useState(false)
   const done = useRef(onSignedIn)
   useEffect(() => {
     done.current = onSignedIn
@@ -108,11 +96,11 @@ export function SignInForm({
   // (each bounded in time, none able to hold the person), anything they say
   // is shown, and the caller takes over.
   useEffect(() => {
-    if (!waiting || phase !== 'signed-in') return
+    if (!waiting || handedOver || phase !== 'signed-in') return
     let live = true
     void runAfterSignIn().then((notices) => {
       if (!live) return
-      setWaiting(false)
+      setHandedOver(true)
       done.current()
       // A notice never covers the sign-in sheet: it waits for it to close.
       afterSignInSheet(() => {
@@ -122,10 +110,10 @@ export function SignInForm({
     return () => {
       live = false
     }
-  }, [waiting, phase])
+  }, [waiting, handedOver, phase])
   // Not confirmed in time: say so, and let them try again.
   useEffect(() => {
-    if (!waiting) return
+    if (!waiting || handedOver) return
     const id = window.setTimeout(() => {
       signInSession.settle()
       setWaiting(false)
@@ -134,7 +122,7 @@ export function SignInForm({
       )
     }, CONFIRM_MS)
     return () => window.clearTimeout(id)
-  }, [waiting])
+  }, [waiting, handedOver])
   useEffect(() => {
     if (formError) focusDestination(notice.current)
   }, [formError])
@@ -209,9 +197,11 @@ export function SignInForm({
           tabIndex={-1}
           role="status"
         >
-          {mode === 'create'
-            ? 'Account created. Signing you in…'
-            : 'Signing you in…'}
+          {handedOver
+            ? 'Signed in. Taking you back…'
+            : mode === 'create'
+              ? 'Account created. Signing you in…'
+              : 'Signing you in…'}
         </p>
       ) : null}
       {/* A passkey first: one system prompt makes the account or signs in.
@@ -275,7 +265,6 @@ export function SignInForm({
                 mode === 'create' ? 'new-password' : 'current-password'
               }
               enterKeyHint="go"
-              onFocus={keepButtonsInView}
               {...(mode === 'create' ? PASSWORD_RULES : null)}
               // The rule shows once: an error about it takes the hint's place.
               hint={
@@ -317,7 +306,7 @@ export function SignInForm({
           </Button>
           {/* The other way in is as easy to find as this one: most people
               who meet the sheet from a first tip are new. */}
-          <div ref={otherWay} className="qt-signin__other" hidden={waiting}>
+          <div className="qt-signin__other" hidden={waiting}>
             <Button variant="secondary" size="l" block onClick={switchMode}>
               {mode === 'sign-in' ? 'Create an account' : 'I have an account'}
             </Button>
@@ -328,8 +317,8 @@ export function SignInForm({
         <>
           {mode === 'sign-in' ? (
             <div className="qt-signin__row">
-              // The email typed here fills the reset page (kept in this tab, //
-              never in an address).
+              {/* The email typed here fills the reset page (kept in this
+                  tab, never in an address). */}
               <span
                 onClickCapture={() =>
                   rememberResetEmail(email.current?.value ?? '')

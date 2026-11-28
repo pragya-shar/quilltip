@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Heading } from '@/system/components/Heading'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
+import { leaveWhenQuiet } from '@/lib/auth/leaveWhenQuiet'
 import { sameSitePath } from '@/lib/auth/returnPath'
 import { SignInForm } from './SignInForm'
 
@@ -48,7 +49,8 @@ export function SignInPage({
       setArrivedSignedIn(phase === 'signed-in')
   }, [arrivedSignedIn, phase])
   useEffect(() => {
-    if (arrivedSignedIn) window.location.replace(destination)
+    if (arrivedSignedIn)
+      void leaveWhenQuiet(() => window.location.replace(destination))
   }, [arrivedSignedIn, destination])
   useEffect(() => {
     const id = window.setTimeout(() => setWaitedLong(true), HELD_WAIT_MS)
@@ -77,7 +79,9 @@ export function SignInPage({
             <SignInForm
               initialMode={initialMode}
               onModeChange={setMode}
-              onSignedIn={() => window.location.assign(destination)}
+              onSignedIn={() =>
+                void leaveWhenQuiet(() => window.location.assign(destination))
+              }
               returnTo={destination}
             />
           </>

@@ -1,19 +1,23 @@
 /**
  * The fee sponsor's network steps, with the RPC server and the sponsor key
- * passed in (`convex/sponsor.ts` wires them; a smoke run can drive them
- * against testnet directly). Every step applies the checks in `./policy`.
- * This module never reads the environment and never logs the key.
+ * passed in (`convex/sponsor.ts` wires them; tests drive them with a fake
+ * server). Every step applies the checks in `./policy`. This module never
+ * reads the environment and never logs the key.
  */
 import {
+  Address,
   BASE_FEE,
   Keypair,
   Operation,
   TransactionBuilder,
   rpc,
+  xdr,
   type Transaction,
-  type xdr,
 } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
 import {
+  RESOURCE_FEE_CAP,
+  DEPLOY_RESOURCE_FEE_CAP,
   SIGNATURE_EXPIRY_LEDGERS,
   balanceCallArgs,
   checkDeployPayload,
@@ -23,21 +27,57 @@ import {
   refuse,
   type BalanceCallSpec,
   type SponsorConfig,
+  type SponsoredCall,
 } from './policy'
 
+/** The RPC calls the sponsor uses: a real `rpc.Server` or a test fake. */
+export type SponsorServer = Pick<
+  rpc.Server,
+  | 'getAccount'
+  | 'getAccountEntry'
+  | 'getLedgerEntries'
+  | 'simulateTransaction'
+  | 'sendTransaction'
+  | 'getTransaction'
+>
+
 export type SponsorDeps = {
-  server: rpc.Server
+  server: SponsorServer
   passphrase: string
   sponsor: Keypair
   cfg: SponsorConfig
+  /** How long to wait for a sent transaction's result (default 45 s). */
+  confirmTimeoutMs?: number
+  /** Polling interval while waiting (default 500 ms). */
+  pollMs?: number
+}
+
+/**
+ * Callbacks for the record keeping:
+ * - `onSigned` runs once the envelope is signed and BEFORE it is handed to the
+ *   node, with its hash, fee and upper time bound (seconds). From then on the
+ *   transaction may land, so its record must say so first. If it throws,
+ *   nothing was sent.
+ * - `onFee` reports the fee charged once the result is known (success or
+ *   failure).
+ */
+export type SendHooks = {
+  onSigned?: (
+    hash: string,
+    envelopeFee: string,
+    maxTime: number
+  ) => Promise<void> | void
+  onFee?: (fee: string) => void
 }
 
 /** The expiry suggested to the signer: well inside `SIGNATURE_EXPIRY_LEDGERS`. */
 export const SUGGESTED_EXPIRY_LEDGERS = 100
+/** Seconds a sent transaction can still land: its upper time bound. */
+export const SUBMIT_TIME_BOUND_S = 120
 const CONFIRM_POLL_MS = 500
 const CONFIRM_TIMEOUT_MS = 45_000
 
-/** Refuses below the floor, after logging an alert for the operators. */
+/** Refuses below the floor. This module never logs. */
 export async function checkFloor(d: SponsorDeps): Promise<bigint> {
   let balance: bigint
   try {
@@ -47,12 +87,63 @@ export async function checkFloor(d: SponsorDeps): Promise<bigint> {
     refuse('SPONSOR_UNAVAILABLE', 'The fee sponsor account cannot be read.')
   }
   if (balance < d.cfg.minBalanceStroops) {
-    console.error(
-      `[sponsor] ALERT balance ${balance} stroops is below the floor ${d.cfg.minBalanceStroops}; sponsored calls are refused until it is refilled.`
+    // The figures are detail for operators; the client sees a fixed sentence.
+    refuse(
+      'SPONSOR_LOW_BALANCE',
+      `Balance ${balance} stroops is below the floor ${d.cfg.minBalanceStroops}.`
     )
-    refuse('SPONSOR_LOW_BALANCE', 'Sponsored calls are paused for now.')
   }
   return balance
+}
+
+type Union<T> = { type: string; value: T }
+
+/**
+ * The WASM hash of a deployed contract, from its instance entry, or null when
+ * it has none (not deployed). Used to refuse a reader whose account is not
+ * the allowlisted passkey account code: an unknown `__check_auth` could burn
+ * fees up to the cap on every call.
+ */
+export async function contractWasmHash(
+  server: SponsorServer,
+  contractId: string
+): Promise<string | null> {
+  const key = xdr.LedgerKey.contractData(
+    new xdr.LedgerKeyContractData({
+      contract: new Address(contractId).toScAddress(),
+      key: xdr.ScVal.scvLedgerKeyContractInstance(),
+      // SDK 17: enum members are values, not factories.
+      durability: xdr.ContractDataDurability.persistent,
+    } as never)
+  )
+  const res = await server.getLedgerEntries(key)
+  const data = res.entries[0]?.val as unknown as
+    | Union<{ val: Union<{ executable: Union<{ toXDR(): Uint8Array }> }> }>
+    | undefined
+  const instance = data?.value?.val
+  if (!instance || instance.type !== 'scvContractInstance') return null
+  const exe = instance.value.executable
+  if (exe.type !== 'contractExecutableWasm') return null
+  return Buffer.from(exe.value.toXDR()).toString('hex')
+}
+
+async function checkReaderAccount(d: SponsorDeps, reader: string) {
+  // Fails closed: with no allowlisted code, no reader is sponsored.
+  if (!d.cfg.accountWasmHash) {
+    refuse('SPONSOR_CONFIG_INVALID', 'SPONSOR_ACCOUNT_WASM_HASH is not set.')
+  }
+  let hash: string | null
+  try {
+    hash = await contractWasmHash(d.server, reader)
+  } catch {
+    refuse('SPONSOR_UNAVAILABLE', 'The account cannot be read right now.')
+  }
+  if (hash !== d.cfg.accountWasmHash) {
+    refuse(
+      'SPONSOR_READER_NOT_ALLOWED',
+      'Only a Quilltip passkey account is sponsored.'
+    )
+  }
 }
 
 async function buildTx(
@@ -80,36 +171,126 @@ async function simulate(d: SponsorDeps, tx: Transaction) {
 
 export type Confirmed = { hash: string; ledger: number; fee: string }
 
-/** Signs as source, sends and waits; refuses on failure, reports the fee either way. */
+function feeCharged(got: { resultXdr: unknown }): string {
+  const raw = (got.resultXdr as { feeCharged: unknown }).feeCharged
+  return String(typeof raw === 'function' ? (raw as () => unknown)() : raw)
+}
+
+/**
+ * Assembles, checks the fee of the envelope that will be signed against the
+ * cap, signs as source, records the hash, sends, then waits. A transaction
+ * whose send outcome is unknown, or that is not confirmed in time, is
+ * `SPONSOR_PENDING`: never failed, because it can still land until its time
+ * bound. `SPONSOR_SEND_REFUSED` means the node did not take it.
+ */
 async function signSendConfirm(
   d: SponsorDeps,
   tx: Transaction,
   sim: rpc.Api.SimulateTransactionSuccessResponse,
-  onFee: (fee: string) => void
+  resourceCap: bigint,
+  hooks: SendHooks
 ): Promise<Confirmed> {
   const prepared = rpc.assembleTransaction(tx, sim).build()
+  // The envelope's fee is what is paid: inclusion fee plus the resource fee
+  // from the simulation's transaction data, which a wrong or hostile RPC
+  // could set apart from `minResourceFee`.
+  if (BigInt(prepared.fee) > resourceCap + BigInt(BASE_FEE)) {
+    refuse(
+      'SPONSOR_FEE_OVER_CAP',
+      `The envelope fee ${prepared.fee} is over the cap ${resourceCap + BigInt(BASE_FEE)}.`
+    )
+  }
   prepared.sign(d.sponsor)
-  const sent = await d.server.sendTransaction(prepared)
-  if (sent.status !== 'PENDING' && sent.status !== 'DUPLICATE') {
+  const hash = Buffer.from(prepared.hash()).toString('hex')
+  await hooks.onSigned?.(
+    hash,
+    prepared.fee,
+    Number(prepared.timeBounds?.maxTime ?? 0)
+  )
+  let sent: Awaited<ReturnType<SponsorServer['sendTransaction']>>
+  try {
+    sent = await d.server.sendTransaction(prepared)
+  } catch {
+    // The node may have taken it before the error: the outcome is unknown,
+    // and the record (pending, with the hash) waits for the network.
+    refuse('SPONSOR_PENDING', `Send outcome unknown: ${hash}`)
+  }
+  // Only these two answers say the node did not take the transaction.
+  if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
     refuse('SPONSOR_SEND_REFUSED', `The network refused it (${sent.status}).`)
   }
-  const deadline = Date.now() + CONFIRM_TIMEOUT_MS
+  const deadline = Date.now() + (d.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
   while (Date.now() < deadline) {
-    const got = await d.server.getTransaction(sent.hash)
-    if (got.status === 'SUCCESS' || got.status === 'FAILED') {
-      const raw = (got.resultXdr as unknown as { feeCharged: unknown })
-        .feeCharged
-      const fee = String(
-        typeof raw === 'function' ? (raw as () => unknown)() : raw
-      )
-      onFee(fee)
-      if (got.status === 'FAILED')
-        refuse('SPONSOR_TX_FAILED', `The transaction failed: ${sent.hash}`)
-      return { hash: sent.hash, ledger: got.ledger, fee }
+    let got: Awaited<ReturnType<SponsorServer['getTransaction']>> | null = null
+    try {
+      got = await d.server.getTransaction(hash)
+    } catch {
+      // A read error says nothing about the transaction: keep waiting.
     }
-    await new Promise((r) => setTimeout(r, CONFIRM_POLL_MS))
+    if (got && (got.status === 'SUCCESS' || got.status === 'FAILED')) {
+      const fee = feeCharged(got)
+      hooks.onFee?.(fee)
+      if (got.status === 'FAILED') {
+        refuse('SPONSOR_TX_FAILED', `The transaction failed: ${hash}`)
+      }
+      return { hash, ledger: got.ledger, fee }
+    }
+    await new Promise((r) => setTimeout(r, d.pollMs ?? CONFIRM_POLL_MS))
   }
-  refuse('SPONSOR_PENDING', `Not confirmed yet: ${sent.hash}`)
+  refuse('SPONSOR_PENDING', `Not confirmed yet: ${hash}`)
+}
+
+/**
+ * What the network says now about a sent transaction (for reconciliation).
+ * `NOT_FOUND` carries the node's history window (close times of its oldest
+ * and latest ledgers, in seconds), which decides whether "not found" means
+ * anything.
+ */
+export async function lookupSent(
+  server: SponsorServer,
+  hash: string
+): Promise<
+  | { status: 'SUCCESS' | 'FAILED'; fee: string; ledger: number }
+  | {
+      status: 'NOT_FOUND'
+      latestLedgerCloseTime: number
+      oldestLedgerCloseTime: number
+    }
+> {
+  const got = await server.getTransaction(hash)
+  if (got.status === 'SUCCESS' || got.status === 'FAILED') {
+    return { status: got.status, fee: feeCharged(got), ledger: got.ledger }
+  }
+  const n = got as {
+    latestLedgerCloseTime?: unknown
+    oldestLedgerCloseTime?: unknown
+  }
+  return {
+    status: 'NOT_FOUND',
+    latestLedgerCloseTime: Number(n.latestLedgerCloseTime ?? 0),
+    // Unknown history start: treat as starting now, so nothing is concluded.
+    oldestLedgerCloseTime: Number(
+      n.oldestLedgerCloseTime ?? Number.MAX_SAFE_INTEGER
+    ),
+  }
+}
+
+/**
+ * True only when the node's history covers the whole time the transaction
+ * could have landed: it starts at or before the signing time and ends after
+ * the upper time bound. A node that lags, or whose history starts later,
+ * proves nothing.
+ */
+export function knownNotLanded(
+  node: { latestLedgerCloseTime: number; oldestLedgerCloseTime: number },
+  tx: { maxTime: number; signedAt: number }
+): boolean {
+  return (
+    tx.maxTime > 0 &&
+    tx.signedAt > 0 &&
+    node.latestLedgerCloseTime > tx.maxTime &&
+    node.oldestLedgerCloseTime <= tx.signedAt
+  )
 }
 
 export type PreparedEntries = {
@@ -129,6 +310,7 @@ export async function runPrepare(
 ): Promise<PreparedEntries> {
   const built = balanceCallArgs(spec)
   await checkFloor(d)
+  await checkReaderAccount(d, spec.reader)
   const maxTime = Math.floor(now / 1000) + 300
   const sim = await simulate(
     d,
@@ -155,7 +337,7 @@ export async function runSubmit(
   prepared: string[],
   signedEntries: string[],
   maxExpiration: number,
-  onFee: (fee: string) => void = () => {}
+  hooks: SendHooks = {}
 ): Promise<Confirmed> {
   const signed = checkSignedMatchesPrepared(
     prepared,
@@ -163,21 +345,28 @@ export async function runSubmit(
     maxExpiration
   )
   const built = balanceCallArgs(spec)
+  await checkFloor(d)
   const tx = await buildTx(
     d,
     Operation.invokeContractFunction({ ...built, auth: signed }),
-    Math.floor(Date.now() / 1000) + 120
+    Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S
   )
   const sim = await simulate(d, tx)
   checkResourceFee(spec.call, BigInt(sim.minResourceFee))
-  return signSendConfirm(d, tx, sim, onFee)
+  return signSendConfirm(
+    d,
+    tx,
+    sim,
+    RESOURCE_FEE_CAP[spec.call as SponsoredCall],
+    hooks
+  )
 }
 
 /** Deploys a passkey account from the kit's `{ func, auth }`, after the allowlist checks. */
 export async function runDeploy(
   d: SponsorDeps,
   payload: { func: string; auth: string[]; contractId: string },
-  onFee: (fee: string) => void = () => {}
+  hooks: SendHooks = {}
 ): Promise<Confirmed> {
   if (!d.cfg.accountWasmHash || !d.cfg.accountDeployer) {
     refuse('SPONSOR_DEPLOY_DISABLED', 'Account creation is not configured.')
@@ -194,9 +383,9 @@ export async function runDeploy(
   const tx = await buildTx(
     d,
     Operation.invokeHostFunction({ func, auth }),
-    Math.floor(Date.now() / 1000) + 120
+    Math.floor(Date.now() / 1000) + SUBMIT_TIME_BOUND_S
   )
   const sim = await simulate(d, tx)
   checkResourceFee('deploy', BigInt(sim.minResourceFee))
-  return signSendConfirm(d, tx, sim, onFee)
+  return signSendConfirm(d, tx, sim, DEPLOY_RESOURCE_FEE_CAP, hooks)
 }
