@@ -250,9 +250,11 @@ test('the first open draws the sheet with its form in the same frame', async ({
 test.describe('above a keyboard', () => {
   // The visible height left by a phone keyboard: 390 x 844 and 360 x 640
   // less the keyboard. The real keyboard (iOS Safari) is not run here.
+  // Where the whole block fits the body (390 x 508), the second way in is
+  // in view too; where it does not (360 x 380), it may need a scroll.
   for (const size of [
-    { width: 390, height: 508 },
-    { width: 360, height: 380 },
+    { width: 390, height: 508, secondInView: true },
+    { width: 360, height: 380, secondInView: false },
   ])
     test(`the password with its label and its button fit at ${size.width} x ${size.height}`, async ({
       page,
@@ -311,6 +313,9 @@ test.describe('above a keyboard', () => {
         field,
         password,
         dialog.getByRole('button', { name: 'Create account' }),
+        ...(size.secondInView
+          ? [dialog.getByRole('button', { name: 'I have an account' })]
+          : []),
       ]) {
         const box = (await target.boundingBox())!
         expect(
