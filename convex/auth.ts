@@ -1,5 +1,6 @@
 import { Password } from '@convex-dev/auth/providers/Password'
 import { convexAuth } from '@convex-dev/auth/server'
+import { paginationOptsValidator } from 'convex/server'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import {
@@ -122,7 +123,7 @@ async function unkeyedWithKey(
  * Reads: one, plus at most two keyed accounts, plus at most
  * `UNKEYED_SCAN_CAP` accounts not yet keyed.
  */
-async function findPasswordAccount(
+export async function findPasswordAccount(
   ctx: QueryCtx,
   email: string
 ): Promise<{
@@ -508,98 +509,91 @@ export async function afterAccountCreatedOrUpdated(
   await classifyNewAccount(ctx, args.userId, args.email)
 }
 
-/** A password account stored before lookup keys, and the key it gets. */
-type EmailKeyStep = {
-  accountId: Id<'authAccounts'>
-  storedId: string
-  key: string
-}
+/** How many accounts one page of the dry run lists, at most. */
+export const EMAIL_KEY_PLAN_PAGE = 200
 
-/** The other password accounts whose key (set, or from their stored id) is
- * `key`. Reads the whole table; for the operator's step only. */
-async function othersWithKey(
+/**
+ * The data step, as a dry run, one page at a time (pass `continueCursor`
+ * back until `isDone`). Each row is a password account: its stored address
+ * (the dry run is the only part of the step that shows addresses, to the
+ * operator's terminal), the key it has or would get, whether it has one,
+ * and whether another account already has that key. Accounts with no key
+ * come first. Two accounts with no key whose addresses differ only by case
+ * show as sharing once the step has keyed them. Writes nothing.
+ */
+export const planEmailKeys = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const page = await ctx.db
+      .query('authAccounts')
+      .withIndex('providerAndEmailKey', (q) => q.eq('provider', 'password'))
+      .paginate({
+        ...paginationOpts,
+        numItems: Math.min(paginationOpts.numItems, EMAIL_KEY_PLAN_PAGE),
+      })
+    const rows = []
+    for (const account of page.page) {
+      const key = account.emailKey ?? emailKey(account.providerAccountId)
+      rows.push({
+        accountId: account._id,
+        storedId: account.providerAccountId,
+        key,
+        keyed: account.emailKey !== undefined,
+        sharesKey: (await keyedOthers(ctx, key, account._id)).length > 0,
+      })
+    }
+    return { rows, isDone: page.isDone, continueCursor: page.continueCursor }
+  },
+})
+
+/** Up to one other password account that has `key` as its key. */
+async function keyedOthers(
   ctx: QueryCtx,
   key: string,
   self: Id<'authAccounts'>
 ) {
-  const accounts = await ctx.db
+  const keyed = await ctx.db
     .query('authAccounts')
-    .withIndex('providerAndAccountId', (q) => q.eq('provider', 'password'))
-    .collect()
-  return accounts.filter(
-    (a) =>
-      a._id !== self && (a.emailKey ?? emailKey(a.providerAccountId)) === key
-  )
-}
-
-/** What `applyEmailKey` would do, read from the whole table. */
-async function emailKeyPlan(ctx: QueryCtx) {
-  const accounts = await ctx.db
-    .query('authAccounts')
-    .withIndex('providerAndAccountId', (q) => q.eq('provider', 'password'))
-    .collect()
-  const byKey = new Map<string, typeof accounts>()
-  for (const account of accounts) {
-    const key = account.emailKey ?? emailKey(account.providerAccountId)
-    byKey.set(key, [...(byKey.get(key) ?? []), account])
-  }
-  // Accounts whose addresses differ only by case: each may hold money,
-  // articles and a handle, so a person decides, and the step keys none of
-  // them. Until then each opens only with its exact stored address
-  // (`findPasswordAccount`).
-  const decide = [...byKey]
-    .filter(([, group]) => group.length > 1)
-    .map(([shared, group]) => ({
-      key: shared,
-      accounts: group.map((a) => ({
-        accountId: a._id,
-        storedId: a.providerAccountId,
-      })),
-    }))
-  const key: EmailKeyStep[] = accounts
-    .filter(
-      (account) =>
-        account.emailKey === undefined &&
-        byKey.get(emailKey(account.providerAccountId))!.length === 1
+    .withIndex('providerAndEmailKey', (q) =>
+      q.eq('provider', 'password').eq('emailKey', key)
     )
-    .map((account) => ({
-      accountId: account._id,
-      storedId: account.providerAccountId,
-      key: emailKey(account.providerAccountId),
-    }))
-  return { accounts: accounts.length, key, decide }
+    .take(2)
+  return keyed.filter((a) => a._id !== self).slice(0, 1)
 }
 
 /**
- * The data step, as a dry run: which password accounts have no lookup key
- * yet and the key each would get, and which keys more than one account
- * shares (listed for a person to decide; the step keys none of them).
- * Writes nothing.
- */
-export const planEmailKeys = internalQuery({
-  args: {},
-  handler: async (ctx) => emailKeyPlan(ctx),
-})
-
-/**
- * Sets the lookup key of one password account stored before keys. It writes
- * `emailKey` only: never the stored id, the user's email or anything else.
- * Returns 'left' for an account that has a key or is not a password account,
- * and 'shared' (writing nothing) when another account has the same key: a
- * person decides about those. Running it again changes nothing. Sign-in,
- * sign-up and reset are correct before, during and after the step
- * (`findPasswordAccount`); the step only makes their reads fewer.
+ * Sets the lookup key of one password account. It writes `emailKey` only:
+ * never the stored address, the user's email or anything else, and it
+ * returns no address. It reads that account and at most two accounts with
+ * the same key. Answers:
+ * - 'keyed': the key is set;
+ * - 'shared': the key is set and another account has the same key; the two
+ *   addresses differ only by case and a person decides about them. Access
+ *   is the same as before: each opens with its exact address, and any
+ *   other spelling names no single account (`findPasswordAccount`);
+ * - 'already-keyed', 'not-password', 'missing': nothing written.
+ * Running it again answers 'already-keyed'. Sign-in, sign-up and reset are
+ * correct before, during and after the step; the step makes their reads
+ * fewer.
  */
 export const applyEmailKey = internalMutation({
   args: { accountId: v.id('authAccounts') },
-  returns: v.union(v.literal('keyed'), v.literal('left'), v.literal('shared')),
+  returns: v.union(
+    v.literal('keyed'),
+    v.literal('shared'),
+    v.literal('already-keyed'),
+    v.literal('not-password'),
+    v.literal('missing')
+  ),
   handler: async (ctx, { accountId }) => {
     const account = await ctx.db.get(accountId)
-    if (!account || account.provider !== 'password') return 'left'
-    if (account.emailKey !== undefined) return 'left'
+    if (!account) return 'missing'
+    if (account.provider !== 'password') return 'not-password'
+    if (account.emailKey !== undefined) return 'already-keyed'
     const key = emailKey(account.providerAccountId)
-    if ((await othersWithKey(ctx, key, accountId)).length > 0) return 'shared'
     await ctx.db.patch(accountId, { emailKey: key })
-    return 'keyed'
+    return (await keyedOthers(ctx, key, accountId)).length > 0
+      ? 'shared'
+      : 'keyed'
   },
 })

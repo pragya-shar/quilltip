@@ -113,6 +113,30 @@ const stored = (t: T) =>
     ).then((list) => list.sort((x, y) => x.id.localeCompare(y.id)))
   })
 
+/** The whole dry run, read a page at a time. */
+async function planRows(t: T, numItems = 1) {
+  const rows = []
+  let cursor: string | null = null
+  for (;;) {
+    const page: {
+      rows: {
+        accountId: string
+        storedId: string
+        key: string
+        keyed: boolean
+        sharesKey: boolean
+      }[]
+      isDone: boolean
+      continueCursor: string
+    } = await t.query(internal.auth.planEmailKeys, {
+      paginationOpts: { numItems, cursor },
+    })
+    rows.push(...page.rows)
+    if (page.isDone) return rows
+    cursor = page.continueCursor
+  }
+}
+
 /** An account as one stored before lookup keys: made, then its key removed. */
 async function storedBeforeKeys(t: T, email: string, password = PASSWORD) {
   const made = await signUp(t, email, password)
@@ -155,6 +179,18 @@ describe('the lookup key and the delivery address', () => {
     expect(emailKey('a@bücher.example')).not.toBe(
       emailKey('a@xn--bcher-kva.example')
     )
+    // U+212A, the Kelvin sign, is not "K": toLowerCase would make it "k".
+    expect(emailKey('\u212Aim@example.test')).toBe('\u212Aim@example.test')
+    expect(emailKey('\u212Aim@example.test')).not.toBe(
+      emailKey('Kim@example.test')
+    )
+    // Dots and plus tags are part of the address.
+    expect(emailKey('Ada.Reader+Tips@Example.test')).toBe(
+      'ada.reader+tips@example.test'
+    )
+    expect(emailKey('Ada.Reader+Tips@Example.test')).not.toBe(
+      emailKey('adareader@example.test')
+    )
     expect(deliveryEmail('  Old.Reader@Example.TEST ')).toBe(
       'Old.Reader@Example.TEST'
     )
@@ -185,6 +221,38 @@ describe('the lookup key and the delivery address', () => {
     expect(
       userOfAnswer(await signIn(t, 'Mail.Box@Example.test', NEW_PASSWORD))
     ).toBe(userOfAnswer(made))
+  })
+
+  test('a reset under another spelling never writes what was typed', async () => {
+    const t = newTest()
+    await signUp(t, 'Typed.Not@Example.test')
+    const read = () =>
+      t.run(async (ctx) => {
+        const account = (await ctx.db.query('authAccounts').collect())[0]!
+        const user = await ctx.db.get(account.userId)
+        return {
+          id: account.providerAccountId,
+          verified: account.emailVerified ?? null,
+          email: user?.email,
+        }
+      })
+    await askReset(t, 'typed.not@EXAMPLE.TEST')
+    expect(await read()).toEqual({
+      id: 'Typed.Not@Example.test',
+      verified: null,
+      email: 'Typed.Not@Example.test',
+    })
+    await auth(t, {
+      email: 'TYPED.NOT@example.test',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+      flow: 'reset-verification',
+    })
+    // A verified code marks the account's own address, never the typed one.
+    const after = await read()
+    expect(after.id).toBe('Typed.Not@Example.test')
+    expect(after.email).toBe('Typed.Not@Example.test')
+    expect([null, 'Typed.Not@Example.test']).toContain(after.verified)
   })
 
   test('a reset for an address with no account sends nothing', async () => {
@@ -230,18 +298,23 @@ describe('accounts stored before lookup keys', () => {
     await signUp(t, 'plain@example.test')
     const old = await storedBeforeKeys(t, 'Old.Reader@Example.test')
     const before = await stored(t)
-    const plan = await t.query(internal.auth.planEmailKeys, {})
-    expect(plan).toEqual({
-      accounts: 2,
-      key: [
-        {
-          accountId: old.accountId,
-          storedId: 'Old.Reader@Example.test',
-          key: 'old.reader@example.test',
-        },
-      ],
-      decide: [],
-    })
+    // One row a page: the dry run pages, and accounts with no key come first.
+    expect(await planRows(t, 1)).toEqual([
+      {
+        accountId: old.accountId,
+        storedId: 'Old.Reader@Example.test',
+        key: 'old.reader@example.test',
+        keyed: false,
+        sharesKey: false,
+      },
+      {
+        accountId: expect.any(String),
+        storedId: 'plain@example.test',
+        key: 'plain@example.test',
+        keyed: true,
+        sharesKey: false,
+      },
+    ])
     expect(await stored(t)).toEqual(before)
   })
 
@@ -270,7 +343,7 @@ describe('accounts stored before lookup keys', () => {
       await t.mutation(internal.auth.applyEmailKey, {
         accountId: old.accountId,
       })
-    ).toBe('left')
+    ).toBe('already-keyed')
   })
 
   test('two accounts that differ only by case: each opens only its own, before and after the step', async () => {
@@ -290,12 +363,13 @@ describe('accounts stored before lookup keys', () => {
         email: 'Twice@Example.test',
       })
     })
-    const plan = await t.query(internal.auth.planEmailKeys, {})
-    expect(plan.decide).toHaveLength(1)
-    expect(plan.decide[0]!.key).toBe('twice@example.test')
-    expect(plan.decide[0]!.accounts.map((a) => a.storedId).sort()).toEqual([
-      'Twice@Example.test',
-      'twice@example.test',
+    // Before the step the dry run shows the account with no key sharing
+    // the key of the other.
+    expect(
+      (await planRows(t, 10)).map((r) => [r.storedId, r.keyed, r.sharesKey])
+    ).toEqual([
+      ['Twice@Example.test', false, true],
+      ['twice@example.test', true, false],
     ])
     for (const phase of ['before the step', 'after the step']) {
       if (phase === 'after the step')
@@ -541,42 +615,103 @@ describe('the step', () => {
     const t = newTest()
     await storedBeforeKeys(t, 'One@Example.test')
     await storedBeforeKeys(t, 'Two@Example.test')
-    const plan = await t.query(internal.auth.planEmailKeys, {})
-    expect(plan.key).toHaveLength(2)
-    for (const step of plan.key)
+    const toKey = (await planRows(t)).filter((r) => !r.keyed)
+    expect(toKey).toHaveLength(2)
+    for (const row of toKey)
       expect(
         await t.mutation(internal.auth.applyEmailKey, {
-          accountId: step.accountId,
+          accountId: row.accountId as Id<'authAccounts'>,
         })
       ).toBe('keyed')
     const after = await stored(t)
-    for (const step of plan.key)
+    for (const row of toKey)
       expect(
         await t.mutation(internal.auth.applyEmailKey, {
-          accountId: step.accountId,
+          accountId: row.accountId as Id<'authAccounts'>,
         })
-      ).toBe('left')
+      ).toBe('already-keyed')
     expect(await stored(t)).toEqual(after)
-    expect((await t.query(internal.auth.planEmailKeys, {})).key).toEqual([])
+    expect((await planRows(t)).every((r) => r.keyed)).toBe(true)
   })
 
-  test('a key another account already has leaves both untouched and is reported', async () => {
+  test('each answer says what happened: missing, not a password account, already keyed', async () => {
     const t = newTest()
-    await signUp(t, 'shared@example.test')
-    const old = await storedBeforeKeys(t, 'other@example.test')
-    await t.run((ctx) =>
-      ctx.db.patch(old.accountId, { providerAccountId: 'Shared@Example.test' })
-    )
-    const before = await stored(t)
+    const old = await storedBeforeKeys(t, 'Answers@Example.test')
+    const other = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert('users', {
+        email: 'passkey@example.test',
+        username: 'passkey_user',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      const passkey = await ctx.db.insert('authAccounts', {
+        userId,
+        provider: 'passkey',
+        providerAccountId: 'Passkey@Example.test',
+      })
+      const gone = await ctx.db.insert('authAccounts', {
+        userId,
+        provider: 'password',
+        providerAccountId: 'gone@example.test',
+      })
+      await ctx.db.delete(gone)
+      return { passkey, gone }
+    })
+    const apply = (accountId: Id<'authAccounts'>) =>
+      t.mutation(internal.auth.applyEmailKey, { accountId })
+    expect(await apply(other.gone)).toBe('missing')
+    expect(await apply(other.passkey)).toBe('not-password')
+    expect(await apply(old.accountId)).toBe('keyed')
+    expect(await apply(old.accountId)).toBe('already-keyed')
+    const passkey = await t.run((ctx) => ctx.db.get(other.passkey))
+    expect(passkey?.emailKey).toBeUndefined()
+  })
+
+  test('a key another account already has: the answer is shared, the addresses stay, and nobody gains access', async () => {
+    const t = newTest()
+    const lower = await signUp(t, 'shared@example.test', PASSWORD)
+    const old = await storedBeforeKeys(t, 'other@example.test', OTHER_PASSWORD)
+    await t.run(async (ctx) => {
+      await ctx.db.patch(old.accountId, {
+        providerAccountId: 'Shared@Example.test',
+      })
+      await ctx.db.patch(old.userId as Id<'users'>, {
+        email: 'Shared@Example.test',
+      })
+    })
     expect(
       await t.mutation(internal.auth.applyEmailKey, {
         accountId: old.accountId,
       })
     ).toBe('shared')
-    expect(await stored(t)).toEqual(before)
-    const plan = await t.query(internal.auth.planEmailKeys, {})
-    expect(plan.key).toEqual([])
-    expect(plan.decide.map((d) => d.key)).toEqual(['shared@example.test'])
+    expect(await stored(t)).toEqual([
+      {
+        id: 'shared@example.test',
+        key: 'shared@example.test',
+        email: 'shared@example.test',
+      },
+      {
+        id: 'Shared@Example.test',
+        key: 'shared@example.test',
+        email: 'Shared@Example.test',
+      },
+    ])
+    expect(
+      (await planRows(t)).map((r) => [r.storedId, r.sharesKey]).sort()
+    ).toEqual([
+      ['Shared@Example.test', true],
+      ['shared@example.test', true],
+    ])
+    expect(userOfAnswer(await signIn(t, 'shared@example.test'))).toBe(
+      userOfAnswer(lower)
+    )
+    expect(
+      userOfAnswer(await signIn(t, 'Shared@Example.test', OTHER_PASSWORD))
+    ).toBe(old.userId)
+    for (const password of [PASSWORD, OTHER_PASSWORD])
+      expect(await code(signIn(t, 'SHARED@EXAMPLE.TEST', password))).toBe(
+        'INVALID_CREDENTIALS'
+      )
   })
 
   test('a sign-in racing the step enters the right account', async () => {
@@ -656,5 +791,17 @@ describe('one key for the count and the lookup', () => {
       (await ctx.db.query('rateLimits').collect()).map((r) => [r.key, r.count])
     )
     expect(counts).toEqual([['sign-up:Élan@example.test', 2]])
+  })
+})
+
+describe('finding a user by email for the test-account flag', () => {
+  test('a mixed-case address as entered is found under any spelling', async () => {
+    const t = newTest()
+    const made = await signUp(t, 'Mixed.Case@Example.test')
+    const flagged = await t.mutation(internal.testAccounts.setTestAccount, {
+      email: 'mixed.case@example.test',
+      isTestAccount: true,
+    })
+    expect(flagged.userId).toBe(userOfAnswer(made))
   })
 })
