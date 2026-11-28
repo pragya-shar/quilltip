@@ -1419,6 +1419,7 @@ describe('window approval: the allowed operations', () => {
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
       'chain/tabReconcile:run',
+      'auth:applyEmailNormalization',
     ]
     for (const fn of LIVE_WINDOW_FUNCTIONS) {
       expect(windowCodes(['convex-run', fn])).toEqual(
@@ -1443,6 +1444,7 @@ describe('window approval: the allowed operations', () => {
       'earningsTotalsBackfill:reset',
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
+      'auth:applyEmailNormalization',
     ])
     expect(LIVE_WINDOW_OPERATIONS).toEqual([
       'deploy-dry-run',
@@ -1529,6 +1531,8 @@ describe('window approval: every runbook command', () => {
     ['chain/indexer:replayFrom', '{"fromLedger": 123456}'],
     ['chain/indexer:replayFrom', '{"fromLedger":123456,"gapBackfilled":true}'],
     ['chain/indexer:ingestBackfill', '{"events":[{"id":"0001"}]}'],
+    // Email normalization window: one account per call.
+    ['auth:applyEmailNormalization', `{"accountId":"${ROW_ID}"}`],
   ])('allows convex-run %s %s', (fn, json) => {
     const args =
       json === undefined ? ['convex-run', fn] : ['convex-run', fn, json]
@@ -1692,6 +1696,37 @@ describe('window approval: every runbook command', () => {
     ])
     expect(message).toContain('printable note')
     expect(message).not.toContain('SECRET-NOTE')
+  })
+})
+
+describe('window approval: the email normalization step', () => {
+  it.each([
+    // Missing, extra or malformed arguments.
+    undefined,
+    '{}',
+    `{"accountId":"${ROW_ID}","to":"reader@example.test"}`,
+    `{"accountId":"${ROW_ID}","userId":"${ROW_ID}"}`,
+    '{"accountId":"Reader@Example.test"}',
+    '{"accountId":42}',
+    `{"accountIds":["${ROW_ID}"]}`,
+  ])('refuses apply with %s', (json) => {
+    const args =
+      json === undefined
+        ? ['convex-run', 'auth:applyEmailNormalization']
+        : ['convex-run', 'auth:applyEmailNormalization', json]
+    expect(windowCodes(args)).toEqual(['LIVE_WINDOW_OPERATION'])
+  })
+
+  it('refuses the plan and near names in the window', () => {
+    for (const fn of [
+      'auth:planEmailNormalization',
+      'auth:applyemailnormalization',
+      'auth:applyEmailNormalization ',
+    ]) {
+      expect(
+        windowCodes(['convex-run', fn, `{"accountId":"${ROW_ID}"}`])
+      ).toEqual(['LIVE_WINDOW_OPERATION'])
+    }
   })
 })
 

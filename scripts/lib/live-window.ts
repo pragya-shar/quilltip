@@ -382,6 +382,12 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
     args: { events: isEventList },
     required: ['events'],
   },
+  // Email normalization: one account per call, as the plan lists it. The
+  // function judges the plan again and leaves anything else as it is.
+  'auth:applyEmailNormalization': {
+    args: { accountId: isDocumentId },
+    required: ['accountId'],
+  },
 }
 
 /** Internal backfills, maintenance and check functions the cutover runs. */

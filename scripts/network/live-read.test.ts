@@ -101,6 +101,9 @@ describe('read-only path: every runbook command', () => {
     // Cutover stage 1, step 4.
     [['articleImageHosts:countImageHosts'], '{}'],
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
+    // Email normalization window: the dry run.
+    [['auth:planEmailNormalization'], '{}'],
+    [['auth:planEmailNormalization', '{}'], '{}'],
   ])('allows %j', (args, sent) => {
     const decision = evaluateLiveRead(args, READ_ENV, READ_FACTS)
     expect(decision.request?.convexArgs).toEqual(['run', args[0], sent])
@@ -115,8 +118,27 @@ describe('read-only path: every runbook command', () => {
       'chain/tabReconcile:run',
       'chain/config:getChainConfig',
       'earningsTotalsBackfill:progress',
+      'auth:planEmailNormalization',
       'articleImageHosts:countImageHosts',
     ])
+  })
+
+  it.each([
+    [
+      'auth:planEmailNormalization',
+      '{"accountId":"k57a1b2c3d4e5f6g7h8j9k0m1n2p3q4r"}',
+    ],
+    ['auth:planEmailNormalization', '{"apply":true}'],
+    [
+      'auth:applyEmailNormalization',
+      '{"accountId":"k57a1b2c3d4e5f6g7h8j9k0m1n2p3q4r"}',
+    ],
+    ['auth:applyEmailNormalization', undefined],
+    ['auth:planemailnormalization', undefined],
+    ['auth:emailNormalizationPlan', undefined],
+  ])('refuses the near miss %s %s', (fn, json) => {
+    const args = json === undefined ? [fn] : [fn, json]
+    expect(readCodes(args)).toEqual(['LIVE_READ_OPERATION'])
   })
 
   it('checks the approval alone without an operation', () => {
