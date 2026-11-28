@@ -684,6 +684,8 @@ export function useAuth() {
 
 // --- Reload: a tip this browser started before the page loaded ---------------
 
+// Runs on every load, a reload too: a test that reloads with `reload=` gets
+// the stored tip back. No test does today; see storeBasketOnce.
 export function seedReload() {
   const kind = SCENARIO.reload
   if (!kind) return
@@ -724,6 +726,27 @@ export function seedReload() {
       txHash: kind === 'prepared-hash' ? 'b8'.repeat(32) : null,
       startedAt: Date.now(),
     })
+  )
+}
+
+/**
+ * Writes the reader's stored basket on the first load of a test's page only.
+ * A reload keeps the URL; without this, `basket=` would put the basket back
+ * after the test emptied it, and a check after the reload would test the
+ * seed, not the app. The server's records (`store`) are not guarded: a real
+ * server keeps them across a reload.
+ */
+function storeBasketOnce(value: unknown) {
+  const seeded = 'qt-fixture:basket-seeded'
+  try {
+    if (sessionStorage.getItem(seeded)) return
+    sessionStorage.setItem(seeded, '1')
+  } catch {
+    // Session storage blocked: seed on every load, as before.
+  }
+  localStorage.setItem(
+    'quilltip:tip-basket:v2:qa-reader',
+    JSON.stringify(value)
   )
 }
 
@@ -772,10 +795,7 @@ export function seedBasket() {
         clientRef: random(16),
       })),
     }
-    localStorage.setItem(
-      'quilltip:tip-basket:v2:qa-reader',
-      JSON.stringify({ items, submissionId: id, sent: items })
-    )
+    storeBasketOnce({ items, submissionId: id, sent: items })
     return
   }
   if (value === 'full') {
@@ -803,10 +823,7 @@ export function seedBasket() {
       make(i % 2 === 0 ? 'second' : 'shared', i, i > 1)
     )
   }
-  localStorage.setItem(
-    'quilltip:tip-basket:v2:qa-reader',
-    JSON.stringify({ items, submissionId: null, sent: null })
-  )
+  storeBasketOnce({ items, submissionId: null, sent: null })
 }
 
 // --- lib/stellar/v2/chain-runtime stand-in -------------------------------------

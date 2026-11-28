@@ -1605,7 +1605,13 @@ test.describe('one payment per activation', () => {
     )
     expect(await basketKeys(page)).toEqual([])
     await page.reload()
-    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+    // After the reload the page reads the basket from storage: nothing there.
+    expect(await basketKeys(page)).toEqual([])
+    // The basket button renders with the tip area, which loads after the
+    // heading: wait for the area, so the next check can see a basket.
+    await expect(
+      page.getByRole('button', { name: 'Tip article' })
+    ).toBeVisible()
     await expect(page.getByRole('button', { name: /Tip basket/ })).toHaveCount(
       0
     )
