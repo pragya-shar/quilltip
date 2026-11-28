@@ -451,6 +451,10 @@
     outline-offset: var(--qt-focus-offset);
   }
 
+  /* Holds the Publish sheet's steps for its press guard; no box of its own. */
+  .qt-write-settle {
+    display: contents;
+  }
   .qt-write-publish {
     display: grid;
     gap: var(--qt-space-4);
@@ -617,7 +621,11 @@
 @layer surfaces {
   /* The shell's header holds the editor's bar: the save status takes the
    * room between Close and the actions. */
+  /* The shell's header fills the bar and may shrink, so a long save status
+   * ends in an ellipsis instead of running under Read it and Publish. */
   .qt-write__top .qt-pushed__header {
+    flex: 1;
+    min-width: 0;
     margin-block-end: 0;
   }
   .qt-write__top .qt-pushed__actions {

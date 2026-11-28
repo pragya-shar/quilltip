@@ -301,16 +301,21 @@ describe('leaving, and what the wallet hands back', () => {
   })
 
   it('a picker left open past the request’s time bound closes; the wallet is not asked', async () => {
-    const { convex } = account({ seconds: 1 })
+    // Real time: a bound long enough to see the picker open on a busy
+    // machine, short enough for the test.
+    const { convex } = account({ seconds: 3 })
     const signed = vi.spyOn(wallet, 'signTransaction')
     const step = registerTips({ articleId: ARTICLE, convex, onPhase: () => {} })
-    await vi.waitFor(() => expect(walletPicker.isOpen()).toBe(true))
+    await vi.waitFor(() => expect(walletPicker.isOpen()).toBe(true), {
+      timeout: 2_500,
+    })
     await expect(step).resolves.toMatchObject({
       status: 'failed',
       code: 'TIMED_OUT',
     })
+    expect(walletPicker.isOpen()).toBe(false)
     expect(signed).not.toHaveBeenCalled()
-  }, 5_000)
+  }, 10_000)
 
   it('a wallet that changes the request before signing: nothing is sent', async () => {
     const { convex, calls } = account()

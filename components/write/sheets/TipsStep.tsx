@@ -17,6 +17,7 @@ import {
   type RegistrarPhase,
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
+import { useSettlingPresses } from './settlePresses'
 
 const shorten = (address: string) =>
   `${address.slice(0, 4)}…${address.slice(-4)}`
@@ -85,6 +86,10 @@ export function TipsStep({
     title,
     address,
   })
+  // A second tap never presses what a result put in the first one's place.
+  const settle = useSettlingPresses<HTMLDivElement>(
+    `${view.action ?? ''}|${view.busy}`
+  )
 
   const turnOn = async () => {
     // One request at a time; the account refuses a second while one is open.
@@ -124,7 +129,7 @@ export function TipsStep({
   }
 
   return (
-    <div className="qt-write-publish">
+    <div className="qt-write-publish" ref={settle}>
       <p className="qt-write-live__title" ref={heading} tabIndex={-1}>
         <Icon icon={DoneIcon} size={20} />
         Published.

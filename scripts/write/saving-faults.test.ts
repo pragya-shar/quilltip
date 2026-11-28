@@ -1372,6 +1372,30 @@ describe('the merged account', () => {
     expect(s.account.calls).toHaveLength(0)
   })
 
+  it('a published article opened from the account alone (after publishing, a reload): shown as published, never copied, nothing stored or sent', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'start')
+    s.account.publish(id)
+    await session.applyAccountRow(s.account.row(id))
+    await session.forget()
+    const calls = s.account.calls.length
+    const opened = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    // The first answer, then the same row again (the live query).
+    await opened.applyAccountRow(s.account.row(id))
+    await opened.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    await tick(30_000)
+    expect(opened.status.kind).toBe('locked')
+    expect(opened.notice).toBeNull()
+    expect(opened.serverId).toBe(id)
+    expect(await s.store.list()).toEqual([])
+    expect(s.account.calls).toHaveLength(calls)
+    expect(accountTexts(s.account)).toEqual(['River|start'])
+  })
+
   it('a draft deleted elsewhere, then a create with its id: a new draft with the latest words', async () => {
     const s = await setup()
     s.account.mode = 'drop'

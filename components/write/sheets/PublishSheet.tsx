@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
@@ -12,6 +12,7 @@ import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
 import { profileNameError } from '@/lib/profile/profileRules'
 import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
+import { useSettlingPresses } from './settlePresses'
 import { TipsStep } from './TipsStep'
 
 /**
@@ -25,9 +26,25 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const handle = useHandleEditor('')
   const [name, setName] = useState('')
   const [tried, setTried] = useState(false)
+  // A second tap never presses what a result put in the first one's place.
+  const settle = useSettlingPresses<HTMLDivElement>(
+    [
+      publish.loading,
+      publish.busy,
+      publish.failure ?? '',
+      publish.alreadyLive ?? '',
+      publish.published ? 'published' : '',
+    ].join('|')
+  )
+  // Every step sits in one element, so the guard follows the sheet.
+  const held = (step: ReactNode) => (
+    <div ref={settle} className="qt-write-settle">
+      {step}
+    </div>
+  )
 
   if (publish.published)
-    return (
+    return held(
       <TipsStep
         articleId={publish.published.articleId}
         title={publish.published.title}
@@ -36,7 +53,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     )
 
   if (publish.loading)
-    return (
+    return held(
       <div className="qt-write-publish" aria-busy="true" aria-label="Checking">
         <Skeleton shape="block" height="10rem" />
         <Skeleton width="70%" />
@@ -62,7 +79,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     : (publish.user?.username ?? null)
   const shownName = form ? name : (publish.user?.name ?? null)
 
-  return (
+  return held(
     <form className="qt-write-publish" onSubmit={noSubmit} noValidate>
       {form ? (
         <div className="qt-write-publish__form">

@@ -23,6 +23,7 @@ import {
 } from '@/lib/drafts/session'
 import { CONVEX_MUTATION_TIMEOUT_MS } from '@/lib/convexMutationWithTimeout'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
+import { useSheets } from '@/shell/useSheets'
 import { makeAccountPort } from './accountPort'
 
 export type DraftAddress =
@@ -147,12 +148,15 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   }, [session, auth.loading, auth.userId, account])
 
   // The address follows the draft: /write/<articleId> once the account has
-  // it, /write/l-<uuid> before. No new history entry.
+  // it, /write/l-<uuid> before. No new history entry. Not while a sheet is
+  // open (Publish, sign-in): the shell closes sheets when the path changes,
+  // and this is the same place. The address catches up when they close.
   const path = session && !session.loading ? draftPath(session) : null
+  const sheetOpen = useSheets().some((entry) => entry.open)
   useEffect(() => {
-    if (!path || window.location.pathname === path) return
+    if (!path || sheetOpen || window.location.pathname === path) return
     window.history.replaceState(window.history.state, '', path)
-  }, [path])
+  }, [path, sheetOpen])
 
   // Every way of leaving stores the draft on this device first.
   useEffect(() => {

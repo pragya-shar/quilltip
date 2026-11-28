@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
 import '../../../shell/shell.css'
@@ -17,6 +18,7 @@ import type { DraftAddress } from '../../../hooks/write/useDraft'
 import { useConvexAuth } from './convex-react'
 import { FixtureArticle } from './FixtureArticle'
 import { FixtureSignInSheet } from './FixtureSignInSheet'
+import { useShownPath } from './navigation'
 import { registerSheet } from '../../../shell/sheetRegistry'
 import { SIGN_IN_SHEET } from '../../../shell/signIn'
 
@@ -26,6 +28,8 @@ registerSheet(SIGN_IN_SHEET, FixtureSignInSheet)
 // Write inside the real application shell, against the fixture account
 // (backend.mjs). The pages route by address, as the app does: /write is
 // the desk, /write/<id> the editor, /<user>/<slug> a published article.
+// The router moves between them in the page (navigation.ts); links load
+// a new page.
 
 function useFixtureBalance() {
   const { isAuthenticated } = useConvexAuth()
@@ -43,8 +47,8 @@ function addressOf(id: string): DraftAddress | null {
   return null
 }
 
-function route() {
-  const parts = location.pathname.split('/').filter(Boolean)
+function route(pathname: string) {
+  const parts = pathname.split('/').filter(Boolean)
   if (parts[0] === 'write' && parts.length === 1) return <WriteDesk />
   if (parts[0] === 'write' && parts.length === 2) {
     const address = addressOf(decodeURIComponent(parts[1]!))
@@ -56,8 +60,14 @@ function route() {
       </PushedScreen>
     )
   }
-  if (parts.length === 2) return <FixtureArticle path={location.pathname} />
+  if (parts.length === 2) return <FixtureArticle path={pathname} />
   return <p>This page is not here.</p>
+}
+
+function Page() {
+  const pathname = useShownPath()
+  // A new page for each place, as a navigation gives.
+  return <Fragment key={pathname}>{route(pathname)}</Fragment>
 }
 
 createRoot(document.getElementById('root')!).render(
@@ -71,7 +81,7 @@ createRoot(document.getElementById('root')!).render(
         </>
       }
     >
-      {route()}
+      <Page />
     </AppShell>
   </BalanceSourceContext.Provider>
 )

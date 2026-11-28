@@ -1313,7 +1313,10 @@ export class DraftSession {
    * the editor shows it published. Either way nothing is sent again.
    */
   private async publishedElsewhere() {
-    if (this.pending === null && !hasUnsyncedWords(this.record)) {
+    // A record opened from the account alone (rev 0) holds no words of
+    // its own, whatever its synced mark says.
+    const unsynced = this.record.rev > 0 && hasUnsyncedWords(this.record)
+    if (this.pending === null && !unsynced) {
       this.locked = true
       this.onChange()
       return

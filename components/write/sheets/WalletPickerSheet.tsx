@@ -6,6 +6,7 @@ import { Spinner } from '@/system/components/Spinner'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
+import { useSettlingPresses } from './settlePresses'
 import { settleChosen } from './tips/pickerChoice'
 import type { WalletOption } from '@/lib/stellar/v2/wallet'
 
@@ -41,6 +42,11 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
   const [pending, setPending] = useState<WalletOption | null>(null)
   const settled = useRef(false)
   const first = useRef<HTMLButtonElement>(null)
+  // Opened under the finger that pressed Turn on tips: its second tap never
+  // chooses a wallet.
+  const settle = useSettlingPresses<HTMLDivElement>(
+    options ? 'list' : 'loading'
+  )
 
   // The list arrives after the sheet opened: focus moves to the first
   // wallet the writer can use (never an install link or a row that
@@ -89,14 +95,14 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
 
   if (!options)
     return (
-      <div className="qt-write-wallets" aria-busy="true">
+      <div className="qt-write-wallets" aria-busy="true" ref={settle}>
         <Spinner />
       </div>
     )
 
   const { usable, install, unavailable } = orderWallets(options)
   return (
-    <div className="qt-write-wallets">
+    <div className="qt-write-wallets" ref={settle}>
       <p className="qt-write-wallets__lead">
         Use the wallet that holds your receiving address. It asks you to approve
         one request.

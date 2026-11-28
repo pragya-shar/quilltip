@@ -44,7 +44,7 @@ const result = await Bun.build({
           external: true,
         }))
         build.onResolve({ filter: /^next\/navigation$/ }, () => ({
-          path: path.join(system, 'navigation.ts'),
+          path: path.join(here, 'navigation.ts'),
         }))
         build.onResolve({ filter: /^next\/link$/ }, () => ({
           path: path.join(system, 'link.tsx'),
