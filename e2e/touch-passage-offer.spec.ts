@@ -353,6 +353,75 @@ test('a press on the offer closed by a second touch does not keep later offers a
   await tapOffer(page, offer, passage)
 })
 
+// The same leak with real touch input (CDP, Chromium only: Playwright drives
+// no multi-touch in WebKit). It records which releases the engine delivers
+// to the document when the pressed offer unmounts, as data for #751; the
+// guard does not depend on them (it also resets and expires by age).
+test('real touch: what the engine delivers when the pressed offer closes (#751)', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'CDP touch input is Chromium only.')
+  const { paragraph, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  await selectWords(paragraph, 2)
+  await expect(offer).toBeVisible()
+  await page.evaluate(() => {
+    const seen: string[] = []
+    ;(window as unknown as { __released: string[] }).__released = seen
+    for (const type of [
+      'pointerup',
+      'pointercancel',
+      'touchend',
+      'touchcancel',
+    ])
+      document.addEventListener(
+        type,
+        (event) => {
+          const target = event.target as Element
+          seen.push(
+            `${type} on ${target.tagName.toLowerCase()}${target.className ? `.${String(target.className).split(' ')[0]}` : ''}${target.isConnected ? '' : ' (detached)'}`
+          )
+        },
+        true
+      )
+  })
+  const cdp = await page.context().newCDPSession(page)
+  const o = (await offer.boundingBox())!
+  const p = (await paragraph.boundingBox())!
+  const onOffer = { x: o.x + o.width / 2, y: o.y + o.height / 2, id: 0 }
+  const inArticle = { x: p.x + 20, y: p.y + 10, id: 1 }
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [onOffer],
+  })
+  // A second finger in the article closes the offer while the first holds it.
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [onOffer, inArticle],
+  })
+  await expect(offer).toBeHidden()
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: [],
+  })
+  const released = await page.evaluate(
+    () => (window as unknown as { __released: string[] }).__released
+  )
+  test.info().annotations.push({
+    type: 'released at the document',
+    description: released.join('; ') || 'nothing',
+  })
+  console.log(`DELIVERED ${browserName}: ${released.join('; ') || 'nothing'}`)
+  // Whatever arrived, a fresh long press offers the new words.
+  await paragraph.dispatchEvent('touchstart')
+  const passage = await selectWords(paragraph, 6)
+  await paragraph.dispatchEvent('touchend')
+  await twoFrames(paragraph)
+  await expect(offer).toBeVisible()
+  await tapOffer(page, offer, passage)
+})
+
 /** A mouse press on the offer released off it: the offer hears nothing. */
 async function mousePressReleasedOff(page: Page, offer: Locator) {
   await offer.dispatchEvent('pointerdown', { pointerType: 'mouse' })
