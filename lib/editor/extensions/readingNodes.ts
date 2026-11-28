@@ -11,6 +11,7 @@ import {
   textblockTypeInputRule,
   wrappingInputRule,
 } from '@tiptap/core'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
 import {
   READING_HEADING_LEVELS,
   safeLinkHref,
@@ -196,8 +197,10 @@ export const ReadingHeading = Node.create({
 
 /**
  * A link a reader can follow, stored with the address the reader uses
- * (normalised); nothing else. No link is made while typing or pasting a
- * bare address: links come from Add a link, or from pasted links.
+ * (normalised); nothing else. Links come from Add a link, from pasted
+ * links, and from a pasted web address on its own: over selected words it
+ * links them, elsewhere it is the link's text. No link is made while
+ * typing.
  */
 export const Link = Mark.create({
   name: 'link',
@@ -232,6 +235,31 @@ export const Link = Mark.create({
         { href: safeLinkHref(HTMLAttributes.href) ?? '' }
       ),
       0,
+    ]
+  },
+
+  addProseMirrorPlugins() {
+    const type = this.type
+    return [
+      new Plugin({
+        key: new PluginKey('pasteAddress'),
+        props: {
+          handlePaste: (view, event) => {
+            const href = pastedAddress(event.clipboardData)
+            if (!href) return false
+            const { state } = view
+            const { from, to, empty } = state.selection
+            const mark = type.create({ href })
+            const tr = empty
+              ? state.tr
+                  .insertText(href, from)
+                  .addMark(from, from + href.length, mark)
+              : state.tr.addMark(from, to, mark)
+            view.dispatch(tr.scrollIntoView())
+            return true
+          },
+        },
+      }),
     ]
   },
 
@@ -301,3 +329,22 @@ export const VideoEmbed = Node.create({
     ]
   },
 })
+
+/**
+ * A paste that is one web address and nothing else (as text, or as the
+ * same address in its HTML): the address a reader can follow, or null.
+ */
+export function pastedAddress(data: DataTransfer | null): string | null {
+  const text = data?.getData('text/plain')?.trim() ?? ''
+  if (!/^https?:\/\/\S+$/i.test(text)) return null
+  const html = data?.getData('text/html') ?? ''
+  // Rich content that is more than the address is pasted as it is.
+  if (
+    html &&
+    new DOMParser()
+      .parseFromString(html, 'text/html')
+      .body.textContent?.trim() !== text
+  )
+    return null
+  return safeLinkHref(text)
+}
