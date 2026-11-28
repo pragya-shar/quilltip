@@ -85,6 +85,26 @@ export function dueRuleFromEnv(
 export const EXPIRING_LEDGERS = 2 * DAY_LEDGERS
 /** Settler lag alerts (3.7): the oldest unsettled receipt is this old. */
 export const LAG_ALERT_MS = [5 * 60 * 1000, 60 * 60 * 1000] as const
+/** The interval of the fallback run, for the held lag notice below. */
+export const FALLBACK_STEP_MS = 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+
+/**
+ * Whether a run logs the lag alert. Normally every run that sees the lag
+ * does. While settlement is held the lag is expected and every fallback run
+ * sees it, so only the run in which the lag passes an alert threshold or a
+ * whole hour logs: about once an hour, not sixty times. It rests on the
+ * fallback's interval, so a run that comes early or late can repeat or miss
+ * one notice.
+ */
+export function logsLag(lagMs: number, held: boolean): boolean {
+  if (!held) return true
+  const before = lagMs - FALLBACK_STEP_MS
+  return (
+    LAG_ALERT_MS.some((x) => lagMs > x && before <= x) ||
+    Math.floor(lagMs / HOUR_MS) > Math.floor(before / HOUR_MS)
+  )
+}
 /** Settler account balance alert (3.8). */
 export const BALANCE_ALERT_STROOPS = BigInt(500_000_000)
 /** Seconds between building a settlement and its upper time bound. */
@@ -275,6 +295,8 @@ export type CycleResult = {
   swept: number
   /** Due pairs this run did not reach: more than one batch was due. */
   remainingDue: number
+  /** Pairs a settlement confirmed in this run paid (in full or in part). */
+  settled: number
 }
 
 // ---------------------------------------------------------------------------
@@ -566,7 +588,8 @@ async function resolveOpen(
   deps: SettlerDeps,
   open: OpenSettlement,
   latest: { sequence: number; closeTime: number },
-  resend = true
+  resend = true,
+  tally?: { settled: number }
 ): Promise<'pending' | 'confirmed' | 'failed' | 'expired'> {
   if (!open.reference) {
     // Crashed before the signed envelope was recorded: nothing was sent.
@@ -589,15 +612,20 @@ async function resolveOpen(
     return 'pending'
   }
   if (found.status === 'success') {
+    const outcomes = parseSettlementEvents(
+      found.contractEventsXdr,
+      deps.tabContractId
+    )
     await deps.ledger.finish(open.settlementId, {
       status: SETTLEMENT_CONFIRMED,
       txHash: found.txHash,
       ledger: found.ledger,
-      outcomes: parseSettlementEvents(
-        found.contractEventsXdr,
-        deps.tabContractId
-      ),
+      outcomes,
     })
+    // A transaction confirms even when every voucher in it was skipped.
+    if (tally) {
+      tally.settled += outcomes.filter((o) => o.kind === 'settled').length
+    }
     return 'confirmed'
   }
   if (found.status === 'failed') {
@@ -642,6 +670,7 @@ export async function runSettlementCycle(
     resumed: 0,
     swept: 0,
     remainingDue: 0,
+    settled: 0,
   }
   if (!(await deps.ledger.acquireLease(deps.holder))) {
     return { ...result, status: 'busy' }
@@ -653,7 +682,7 @@ export async function runSettlementCycle(
     // 1. Resolve the open settlement first (single flight per account).
     for (const open of await deps.ledger.openSettlements()) {
       result.resumed++
-      const state = await resolveOpen(deps, open, latest)
+      const state = await resolveOpen(deps, open, latest, true, result)
       if (state === 'pending') {
         return { ...result, status: 'pending', settlementId: open.settlementId }
       }
@@ -677,9 +706,12 @@ export async function runSettlementCycle(
     const selection = await deps.ledger.select({ ledger: latest.sequence, now })
     if (selection.oldestUnsettledAt !== null) {
       const lag = now - selection.oldestUnsettledAt
+      const held = deps.due !== undefined && !Number.isFinite(deps.due.ageMs)
       for (const threshold of [...LAG_ALERT_MS].reverse()) {
         if (lag > threshold) {
-          deps.log('TAB_SETTLER_LAG', { lagMs: lag, thresholdMs: threshold })
+          if (logsLag(lag, held)) {
+            deps.log('TAB_SETTLER_LAG', { lagMs: lag, thresholdMs: threshold })
+          }
           break
         }
       }
@@ -788,7 +820,8 @@ export async function runSettlementCycle(
           attempts: 0,
         },
         await deps.latestLedger(),
-        false
+        false,
+        result
       )
       if (state !== 'pending') return { ...result, status: state }
     }

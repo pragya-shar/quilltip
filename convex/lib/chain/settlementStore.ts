@@ -244,6 +244,34 @@ export async function noteSettlementAttempt(
   })
 }
 
+/**
+ * Parks a pair that a confirmed settlement neither paid nor skipped for a
+ * reason this step handles. Sent again it would be skipped again, in every
+ * run, ahead of pairs that can settle. Parked, it takes no place in a batch
+ * until the reader's next deposit returns it to the queue, as after a short
+ * payment. Its money is not changed: the receipts stay accepted and the
+ * reader's reservation stays. If nothing changes before the key's settle
+ * window ends, the receipts become `UNPAID` like any pair's.
+ */
+async function parkUnsettled(
+  ctx: MutationCtx,
+  voucher: Doc<'tabVouchers'>,
+  reason: string,
+  now: number
+): Promise<void> {
+  if (voucher.settlementId) {
+    await ctx.db.patch(voucher._id, { settlementId: undefined })
+  }
+  await refreshSettleQueue(ctx, voucher._id, now, { block: true })
+  console.error(
+    JSON.stringify({
+      code: 'TAB_SETTLER_PAIR_PARKED',
+      voucherId: voucher._id,
+      reason,
+    })
+  )
+}
+
 async function release(
   ctx: MutationCtx,
   settlement: Doc<'tabSettlements'>,
@@ -288,6 +316,8 @@ export async function finishSettlement(
   let fee = BigInt(0)
   let settled = 0
   let skipped = 0
+  /** Pairs of this settlement that an outcome named. */
+  const answered = new Set<string>()
   for (const o of result.outcomes) {
     const account = await tabAccountForReader(
       ctx,
@@ -297,6 +327,7 @@ export async function finishSettlement(
     const voucher = account
       ? await tabVoucher(ctx, account._id, o.keyId, o.writer)
       : null
+    if (voucher) answered.add(voucher._id)
     if (o.kind === 'settled') {
       settled++
       gross += BigInt(o.gross)
@@ -347,7 +378,19 @@ export async function finishSettlement(
         sourceLedger: result.ledger,
         now,
       })
+    } else {
+      // A skip this step does not handle (`NOT_ACCEPTED`, or a reason code
+      // it does not know).
+      await parkUnsettled(ctx, voucher, reason, now)
     }
+  }
+  // A pair the transaction carried and no outcome named.
+  for (const id of settlement.voucherIds) {
+    if (answered.has(id)) continue
+    const voucher = await ctx.db.get(id)
+    if (!voucher || voucher.settlementId !== settlementId) continue
+    await ctx.db.patch(id, { lastSkipReason: 'UNKNOWN', updatedAt: now })
+    await parkUnsettled(ctx, voucher, 'UNKNOWN', now)
   }
   await ctx.db.patch(settlementId, {
     status: SETTLEMENT_CONFIRMED,

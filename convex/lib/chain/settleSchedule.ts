@@ -9,8 +9,9 @@
  *   its age, so a tip accepted inside the window is not left behind. The
  *   first acceptance starts the window and later ones never extend it, so
  *   the delay is also the longest a tip waits for its run.
- * - A run that confirmed a full batch and left pairs due starts the next
- *   run at once (`requestDrain`), up to `MAX_DRAIN_RUNS` in a row.
+ * - A run that paid at least one pair and left pairs due starts the next
+ *   run at once (`requestDrain`), up to `MAX_DRAIN_RUNS` more: a chain is
+ *   at most 21 runs and 672 vouchers.
  * - The cron (`SETTLE_CRON_MINUTES`) is the fallback: it settles what a
  *   lost run left, by the due rules (`settler.ts`).
  * - `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The
@@ -41,7 +42,10 @@ export const SETTLE_HOLD = 'off'
 export const SETTLE_CRON_MINUTES = 1
 /** Follow-up runs when a requested run finds a settlement still open. */
 export const MAX_SETTLE_FOLLOW_UPS = 5
-/** Runs in a row that each start the next because pairs were left due. */
+/**
+ * Runs a first run may be followed by, each started because pairs were left
+ * due: with the first run, a chain is at most 21 runs and 672 vouchers.
+ */
 export const MAX_DRAIN_RUNS = 20
 
 /** The delay before the run an acceptance schedules, or null while held. */
@@ -59,9 +63,11 @@ export function settleAfterAcceptMs(env: EnvLike = process.env): number | null {
 /**
  * What follows a settler run, if anything.
  *
- * - `drain`: the run confirmed a settlement and left pairs due, so the next
- *   run starts at once. Only a confirmed run drains, so every run of a chain
- *   settled at least one pair, and the chain ends at `MAX_DRAIN_RUNS`.
+ * - `drain`: the run confirmed a settlement that paid at least one pair,
+ *   and left pairs due, so the next run starts at once. A transaction
+ *   confirms even when every voucher in it was skipped; such a run starts
+ *   and continues no chain, so every run of a chain but the last paid a
+ *   pair. The chain ends at `MAX_DRAIN_RUNS` drains.
  * - `follow-up`: a requested run met another run or an open settlement, so
  *   it asks again after the delay, so the tips that scheduled it do not wait
  *   for the cron. At most `MAX_SETTLE_FOLLOW_UPS` times.
@@ -73,7 +79,11 @@ export function nextRun(
   result: CycleResult,
   run: { requested: boolean; followUp: number }
 ): 'drain' | 'follow-up' | null {
-  if (result.status === 'confirmed' && result.remainingDue > 0) {
+  if (
+    result.status === 'confirmed' &&
+    result.remainingDue > 0 &&
+    result.settled > 0
+  ) {
     return run.followUp < MAX_DRAIN_RUNS ? 'drain' : null
   }
   if (

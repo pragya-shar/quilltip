@@ -26,11 +26,13 @@ import {
   DUE_AGE_MS,
   DUE_AMOUNT,
   EXPIRING_LEDGERS,
+  FALLBACK_STEP_MS,
   HOLD_DUE_RULE,
   LAG_ALERT_MS,
   MAX_SETTLE_BATCH,
   dueReasons,
   dueRuleFromEnv,
+  logsLag,
   orderDue,
   runSettlementCycle,
   type LookupOutcome,
@@ -67,12 +69,19 @@ import {
   settleAfterAcceptMs,
 } from '../../convex/lib/chain/settleSchedule'
 import crons from '../../convex/crons'
+import { createBackendRpcClient } from '../../convex/lib/chain/rpc'
+import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import shared from '../../contracts/shared/test-vectors.json'
 import { rpcEventId } from './coreEvents'
 import { fakeRpcFetch } from './fixtures'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
+
+// The settler action's two outside parts, kept as they are unless a test
+// replaces them: the tests of the action itself run it against the fake Tab.
+vi.mock('../../convex/lib/chain/settlementSubmitter', { spy: true })
+vi.mock('../../convex/lib/chain/rpc', { spy: true })
 
 /** `t.run` with the app's typed database context. */
 function run<R>(
@@ -432,6 +441,10 @@ class FakeTab {
   balance = new Map<string, bigint>()
   expiredKeys = new Set<string>()
   poisoned = new Set<string>()
+  /** Writers whose vouchers are skipped with a reason nothing handles (5). */
+  notAccepted = new Set<string>()
+  /** Writers whose vouchers the transaction answers with no event at all. */
+  silent = new Set<string>()
   txs = new Map<
     string,
     { vouchers: SettleVoucher[]; included: boolean; events: Applied[] }
@@ -471,6 +484,11 @@ class FakeTab {
             ['reason', u32(reason)],
           ]),
         })
+      if (this.silent.has(v.writer)) continue
+      if (this.notAccepted.has(v.writer)) {
+        skip(5)
+        continue
+      }
       if (this.expiredKeys.has(`${v.reader}|${v.keyId}`)) {
         skip(2)
         continue
@@ -1477,12 +1495,25 @@ describe('settlement soon after acceptance, by default', () => {
       resumed: 0,
       swept: 0,
       remainingDue: 5,
+      settled: MAX_SETTLE_BATCH,
     }
     // A run that always leaves pairs due starts at most MAX_DRAIN_RUNS more.
     let followUp = 0
     while (nextRun(left, { requested: true, followUp }) === 'drain') followUp++
     expect(followUp).toBe(MAX_DRAIN_RUNS)
     expect(MAX_DRAIN_RUNS).toBe(20)
+    // A confirmed run that paid no pair starts and continues no chain.
+    for (const followUp of [0, 1, MAX_DRAIN_RUNS - 1]) {
+      expect(
+        nextRun({ ...left, settled: 0 }, { requested: true, followUp })
+      ).toBe(null)
+      expect(
+        nextRun({ ...left, settled: 0 }, { requested: false, followUp })
+      ).toBe(null)
+    }
+    expect(
+      nextRun({ ...left, settled: 1 }, { requested: false, followUp: 0 })
+    ).toBe('drain')
     expect(
       nextRun({ ...left, remainingDue: 0 }, { requested: true, followUp: 0 })
     ).toBe(null)
@@ -1605,9 +1636,255 @@ describe('settlement soon after acceptance, by default', () => {
     }
   })
 
-  it('keeps the fee for a day of 10,000 tips under 10.1 XLM at the default window', () => {
+  // ---- The action itself, against the fake Tab ----
+
+  /** Runs the real `settleDue` action with the fake Tab behind it. */
+  function wireAction(fake: FakeTab) {
+    vi.stubEnv('TAB_SETTLER_SECRET', SETTLER.secret())
+    vi.mocked(localKeySubmitter).mockImplementation(() => fake.submitter())
+    vi.mocked(createBackendRpcClient).mockImplementation(
+      () =>
+        ({
+          getHealth: async () => ({
+            latestLedger: fake.ledger,
+            latestLedgerCloseTime: fake.closeTime,
+          }),
+        }) as never
+    )
+  }
+  afterEach(() => {
+    vi.mocked(localKeySubmitter).mockReset()
+    vi.mocked(createBackendRpcClient).mockReset()
+  })
+
+  /** Calls the action and moves the fake clock until it has ended. */
+  async function settleDueNow(t: T, args: { requested?: boolean } = {}) {
+    let ended = false
+    const call = t.action(internal.tabSettler.settleDue, args)
+    call.then(
+      () => (ended = true),
+      () => (ended = true)
+    )
+    while (!ended) await vi.advanceTimersByTimeAsync(1_000)
+    return call
+  }
+
+  /** Moves the fake clock until no scheduled settler run is waiting or running. */
+  async function untilChainEnds(t: T) {
+    for (let i = 0; i < 2_000; i++) {
+      const open = (await scheduledRuns(t)).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+      if (open.length === 0) return
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    throw new Error('the chain of settler runs did not end')
+  }
+
+  async function readyCount(t: T) {
+    return run(
+      t,
+      async (ctx) =>
+        (await ctx.db.query('tabVouchers').collect()).filter(
+          (v) => v.settleQueue === 'ready'
+        ).length
+    )
+  }
+
+  it('the action stops a chain after 20 drains: 21 runs, 672 vouchers, then nothing', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    // More than 21 batches are due at once.
+    const PAIRS = 21 * MAX_SETTLE_BATCH + 28
+    await seedPairs(t, PAIRS, { ageMs: DUE })
+    const first = await settleDueNow(t)
+    expect(first).toMatchObject({
+      status: 'confirmed',
+      submitted: MAX_SETTLE_BATCH,
+      settled: MAX_SETTLE_BATCH,
+    })
+    expect((first as { remainingDue: number }).remainingDue).toBeGreaterThan(0)
+    await untilChainEnds(t)
+
+    const jobs = await scheduledRuns(t)
+    // Each run handed the next its own count plus one: 1 to 20, no more.
+    expect(jobs.map((j) => j.args[0])).toEqual(
+      Array.from({ length: MAX_DRAIN_RUNS }, (_, i) => ({
+        requested: true,
+        followUp: i + 1,
+      }))
+    )
+    expect(new Set(jobs.map((j) => j.state.kind))).toEqual(new Set(['success']))
+    expect(fake.calls.send).toBe(MAX_DRAIN_RUNS + 1)
+    expect(await readyCount(t)).toBe(
+      PAIRS - (MAX_DRAIN_RUNS + 1) * MAX_SETTLE_BATCH
+    )
+    // Nothing is waiting: the chain is over until the next fallback run.
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await scheduledRuns(t)).toHaveLength(MAX_DRAIN_RUNS)
+
+    // The next fallback run starts a new chain and settles the rest.
+    const next = await settleDueNow(t)
+    expect(next).toMatchObject({
+      status: 'confirmed',
+      submitted: 28,
+      remainingDue: 0,
+    })
+    await untilChainEnds(t)
+    expect(await scheduledRuns(t)).toHaveLength(MAX_DRAIN_RUNS)
+    expect(await readyCount(t)).toBe(0)
+  }, 180_000)
+
+  it('the action asks again after a busy run with its count plus one, five times at most', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '1000')
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    await seedPairs(t, 2, { ageMs: DUE })
+    // Another run holds the settler lease and never ends.
+    await t.mutation(internal.tabSettlement.acquireSettlerLease, {
+      holder: 'a run that stopped',
+    })
+    expect(await settleDueNow(t, { requested: true })).toMatchObject({
+      status: 'busy',
+    })
+    // Six seconds: every follow-up has run, and the lease (8 minutes) holds.
+    for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(1_000)
+    await untilChainEnds(t)
+    const jobs = await scheduledRuns(t)
+    expect(jobs.map((j) => j.args[0])).toEqual(
+      Array.from({ length: MAX_SETTLE_FOLLOW_UPS }, (_, i) => ({
+        requested: true,
+        followUp: i + 1,
+      }))
+    )
+    expect(fake.calls.send).toBe(0)
+  }, 60_000)
+
+  it('a run that confirms and pays nothing starts no chain, and parks what it cannot pay', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    // 33 pairs the contract skips for a reason nothing handles, oldest
+    // first, and 7 pairs that can settle behind them.
+    const stuck = []
+    for (let i = 0; i < 33; i++) {
+      stuck.push(await seedPair(t, { ageMs: DUE + 60_000 }))
+    }
+    for (const p of stuck) fake.notAccepted.add(p.writer)
+    const good = []
+    for (let i = 0; i < 7; i++) good.push(await seedPair(t, { ageMs: DUE }))
+
+    const first = await settleDueNow(t)
+    expect(first).toMatchObject({
+      status: 'confirmed',
+      submitted: MAX_SETTLE_BATCH,
+      settled: 0,
+      remainingDue: 8,
+    })
+    await untilChainEnds(t)
+    // One transaction, and no run scheduled after it.
+    expect(await scheduledRuns(t)).toEqual([])
+    expect(fake.calls.send).toBe(1)
+    // The 32 it carried are parked: out of the queue, their money untouched.
+    for (const p of stuck.slice(0, MAX_SETTLE_BATCH)) {
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        settleQueue: 'blocked',
+        lastSkipReason: 'NOT_ACCEPTED',
+        state: 'ACTIVE',
+        paidOnChain: '0',
+        unsettled: true,
+      })
+      expect(await receipts(t, p)).toEqual(['ACCEPTED'])
+    }
+    expect((await voucher(t, stuck[32]!.voucherId)).settleQueue).toBe('ready')
+
+    // The next fallback run reaches the pairs that can settle.
+    const second = await settleDueNow(t)
+    expect(second).toMatchObject({
+      status: 'confirmed',
+      submitted: 8,
+      settled: 7,
+    })
+    await untilChainEnds(t)
+    for (const p of good) {
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        paidOnChain: p.cumulative.toString(),
+        settleQueue: 'done',
+      })
+    }
+    expect((await voucher(t, stuck[32]!.voucherId)).settleQueue).toBe('blocked')
+    // Nothing is sent again for the parked pairs.
+    expect(await settleDueNow(t)).toMatchObject({ status: 'nothing_due' })
+    expect(fake.calls.send).toBe(2)
+    expect(await scheduledRuns(t)).toEqual([])
+  }, 60_000)
+
+  it('parks a pair that a confirmed transaction did not answer for', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const quiet = await seedPair(t, { ageMs: DUE })
+    const paid = await seedPair(t, { ageMs: DUE })
+    fake.silent.add(quiet.writer)
+    const r = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(r).toMatchObject({ status: 'confirmed', submitted: 2, settled: 1 })
+    expect(await voucher(t, quiet.voucherId)).toMatchObject({
+      settleQueue: 'blocked',
+      lastSkipReason: 'UNKNOWN',
+      state: 'ACTIVE',
+      paidOnChain: '0',
+    })
+    expect(await voucher(t, paid.voucherId)).toMatchObject({
+      settleQueue: 'done',
+      paidOnChain: paid.cumulative.toString(),
+    })
+    const again = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(again.status).toBe('nothing_due')
+    expect(fake.calls.send).toBe(1)
+  })
+
+  it('while held, logs the lag about once an hour, not in every fallback run', async () => {
+    expect(FALLBACK_STEP_MS).toBe(SETTLE_CRON_MINUTES * 60_000)
+    // Not held: every run that sees the lag says so.
+    expect(logsLag(6 * 60_000, false)).toBe(true)
+    expect(logsLag(7 * 60_000, false)).toBe(true)
+    // Held: the run in which the lag passes 5 minutes, 1 hour, 2 hours...
+    const minutes = (n: number) => n * 60_000 + 1
+    const logged = []
+    for (let m = 1; m <= 6 * 60; m++)
+      if (logsLag(minutes(m), true)) logged.push(m)
+    expect(logged).toEqual([5, 60, 120, 180, 240, 300, 360])
+
+    // The same through the run: three hours held, one fallback run a minute.
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    await seedPair(t, { ageMs: 1 })
+    const deps = depsFor(t, fake, {
+      due: runDueRule(false, { TAB_SETTLE_AFTER_ACCEPT_MS: 'off' }),
+    })
+    for (let m = 1; m <= 180; m++) {
+      vi.advanceTimersByTime(FALLBACK_STEP_MS)
+      await runSettlementCycle(deps)
+    }
+    const lag = deps.logs.filter((l) => l.code === 'TAB_SETTLER_LAG')
+    expect(lag.map((l) => l.thresholdMs)).toEqual([
+      5 * 60_000,
+      60 * 60_000,
+      60 * 60_000,
+      60 * 60_000,
+    ])
+    expect(fake.calls.send).toBe(0)
+  }, 60_000)
+
+  describe('the fee for a day of 10,000 tips', () => {
     // Fees of one settlement in stroops at 1, 8 and 32 vouchers, measured on
-    // testnet for pairs that settled before (no first-time rent).
+    // testnet for pairs that settled before. A pair's first settlement
+    // writes new contract entries and costs more; that is not in this figure.
     const MEASURED: Array<[number, number]> = [
       [1, 14_082],
       [8, 59_733],
@@ -1621,45 +1898,85 @@ describe('settlement soon after acceptance, by default', () => {
       }
       throw new Error('over the batch limit')
     }
-    // 10,000 tips at random over one day, every one a different pair (so
-    // none share a voucher: the upper bound). A fixed generator, so the
-    // figure does not move between runs.
-    let seed = 0x2f6e2b1
-    const random = () => {
-      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff
-      return (seed + 1) / 0x80000001
-    }
     const DAY = 24 * 60 * 60 * 1000
     const TIPS = 10_000
-    const arrivals = Array.from({ length: TIPS }, () => random() * DAY).sort(
-      (a, b) => a - b
-    )
-    let stroops = 0
-    let transactions = 0
-    let waiting = 0
-    let runAt: number | null = null
-    const settle = () => {
-      // One run and its drain runs: batches of at most 32.
-      while (waiting > 0) {
-        const batch = Math.min(waiting, MAX_SETTLE_BATCH)
-        stroops += feeOf(batch)
-        transactions++
-        waiting -= batch
+    const WINDOW = settleAfterAcceptMs({})!
+
+    /**
+     * A day of tips at the given times, every one on a different pair, so no
+     * two share a voucher: the most vouchers these times can give. The first
+     * tip of a window schedules the run; the run and its drains settle what
+     * waits, in batches of at most 32.
+     */
+    function dayOf(arrivals: number[]) {
+      let stroops = 0
+      let transactions = 0
+      let waiting = 0
+      let runAt: number | null = null
+      const settle = () => {
+        while (waiting > 0) {
+          const batch = Math.min(waiting, MAX_SETTLE_BATCH)
+          stroops += feeOf(batch)
+          transactions++
+          waiting -= batch
+        }
+        runAt = null
       }
-      runAt = null
+      for (const at of [...arrivals].sort((a, b) => a - b)) {
+        if (runAt !== null && at >= runAt) settle()
+        runAt ??= at + WINDOW
+        waiting++
+      }
+      settle()
+      return { transactions, xlm: stroops / 10_000_000 }
     }
-    for (const at of arrivals) {
-      if (runAt !== null && at >= runAt) settle()
-      // The first acceptance of a window schedules the run.
-      runAt ??= at + settleAfterAcceptMs({})!
-      waiting++
-    }
-    settle()
-    const xlm = stroops / 10_000_000
-    expect(transactions).toBeGreaterThan(3_000)
-    expect(transactions).toBeLessThan(4_700)
-    expect(xlm).toBeGreaterThan(8)
-    expect(xlm).toBeLessThan(10.1)
+
+    it('is about 9.3 XLM when the tips come at random times', () => {
+      // A fixed generator, so the figure does not move between runs.
+      let seed = 0x2f6e2b1
+      const random = () => {
+        seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff
+        return (seed + 1) / 0x80000001
+      }
+      const day = dayOf(Array.from({ length: TIPS }, () => random() * DAY))
+      expect(day.transactions).toBe(3_662)
+      expect(day.xlm).toBeGreaterThan(9.2)
+      expect(day.xlm).toBeLessThan(9.4)
+    })
+
+    it('is at most about 10.9 XLM whatever the timing', () => {
+      // The costliest day: as many windows as a day holds, each opened by
+      // one tip just after the last window closed, and the tips left over
+      // joining a window one each. A tip that joins a window adds less than
+      // 6,522 stroops, and less still from the ninth; a 33rd costs a new
+      // settlement, but only after 24 tips that each added about 5,370. So
+      // no window is worth filling: the day costs most when every
+      // settlement is as small as it can be.
+      const windows = Math.floor(DAY / (WINDOW + 1))
+      const opens = Array.from({ length: windows }, (_, i) => i * (WINDOW + 1))
+      const joins = opens
+        .slice(0, TIPS - windows)
+        .map((at) => at + WINDOW - 1_000)
+      const worst = dayOf([...opens, ...joins])
+      expect(opens.length + joins.length).toBe(TIPS)
+      expect(worst.transactions).toBe(windows)
+      expect(worst.xlm).toBeGreaterThan(10.8)
+      expect(worst.xlm).toBeLessThan(10.9)
+      // Other shapes of the same day cost less: evenly spaced tips, and
+      // the same tips packed 33 to a window (a full batch and one more).
+      const even = dayOf(
+        Array.from({ length: TIPS }, (_, i) => (i * DAY) / TIPS)
+      )
+      expect(even.xlm).toBeGreaterThan(10.2)
+      expect(even.xlm).toBeLessThan(worst.xlm)
+      const packed = dayOf(
+        Array.from(
+          { length: TIPS },
+          (_, i) => Math.floor(i / 33) * (WINDOW + 1) + (i % 33)
+        )
+      )
+      expect(packed.xlm).toBeLessThan(even.xlm)
+    })
   })
 })
 
