@@ -1,4 +1,5 @@
 import { confirmedTipPatch } from './lib/verifiedTips'
+import { nonEditUpdatedAt } from './lib/write/deskRow'
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
 import { v } from 'convex/values'
 import {
@@ -442,7 +443,7 @@ export const confirmVerifiedHighlightTip = internalMutation({
     await ctx.db.patch(intent.articleId, {
       tipCount,
       totalTipsUsd: (article.totalTipsUsd || 0) + intent.amountUsd,
-      updatedAt: now,
+      ...nonEditUpdatedAt(article, now),
     })
     await syncReadingRoomEngagement(ctx, intent.articleId, { tipCount })
     await ctx.db.patch(intent.tipperId, {

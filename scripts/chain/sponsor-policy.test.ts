@@ -26,6 +26,7 @@ import {
   checkSignedMatchesPrepared,
   checkSpec,
   contractFn,
+  contractIdFor,
   commitStroops,
   sponsorConfig,
   sponsorSecret,
@@ -439,54 +440,70 @@ describe('fee caps', () => {
 })
 
 describe('account birth', () => {
-  const ok = {
-    func: deploy.func,
-    auth: deploy.auth,
-    wasmHash:
-      'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
-    deployer: deploy.deployer,
-    verifier: deploy.verifier,
-    signerKey: deploy.signerKey,
-    expectedContractId: deploy.contractId,
-    passphrase: TESTNET,
-  }
-
-  /**
-   * The kit payload with other constructor arguments, and the deployer's
-   * entry rewritten to authorize exactly that creation, so the constructor
-   * is the only thing that differs.
-   */
-  function withConstructor(args: xdr.ScVal[]): {
-    func: string
-    auth: string[]
-  } {
-    const hf = xdr.HostFunction.fromXDR(deploy.func, 'base64') as unknown as {
+  /** The sponsor: the transaction source and the only deployer. */
+  const SPONSOR_KEY = Keypair.random().publicKey()
+  const WASM_HASH =
+    'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1'
+  const kitCreate = (
+    xdr.HostFunction.fromXDR(deploy.func, 'base64') as unknown as {
       value: xdr.CreateContractArgsV2
     }
+  ).value
+
+  /**
+   * A creation of the account the way the server builds it: deployer = the
+   * sponsor, a salt, the allowlisted WASM, the given constructor; and the
+   * sponsor's source-account authorization of exactly that creation.
+   */
+  function birth(
+    args: xdr.ScVal[] = [...kitCreate.constructorArgs],
+    o: { deployer?: string; auth?: 'source' | 'address' | 'two' | 'sub' } = {}
+  ) {
+    const preimage = xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+      new xdr.ContractIdPreimageFromAddress({
+        address: new Address(o.deployer ?? SPONSOR_KEY).toScAddress(),
+        salt: Buffer.alloc(32, 7),
+      } as never)
+    )
     const create = new xdr.CreateContractArgsV2({
-      contractIdPreimage: hf.value.contractIdPreimage,
-      executable: hf.value.executable,
+      contractIdPreimage: preimage,
+      executable: kitCreate.executable,
       constructorArgs: args,
     } as never)
-    const signed = xdr.SorobanAuthorizationEntry.fromXDR(
-      deploy.auth[0]!,
-      'base64'
-    )
-    const auth = new xdr.SorobanAuthorizationEntry({
-      credentials: signed.credentials,
-      rootInvocation: invocation(
-        xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeCreateContractV2HostFn(
-          create
-        )
+    const root = invocation(
+      xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeCreateContractV2HostFn(
+        create
       ),
+      o.auth === 'sub' ? [invocation(contractFn(TAB, 'deposit', []))] : []
+    )
+    const source = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: root,
     } as never)
+    const auth =
+      o.auth === 'address'
+        ? [entry({ address: SPONSOR_KEY, root }).toXDR('base64')]
+        : o.auth === 'two'
+          ? [source.toXDR('base64'), source.toXDR('base64')]
+          : [source.toXDR('base64')]
     return {
       func: xdr.HostFunction.hostFunctionTypeCreateContractV2(create).toXDR(
         'base64'
       ),
-      auth: [auth.toXDR('base64')],
+      auth,
+      expectedContractId: contractIdFor(preimage, TESTNET),
     }
   }
+
+  const ok = {
+    ...birth(),
+    wasmHash: WASM_HASH,
+    deployer: SPONSOR_KEY,
+    verifier: deploy.verifier,
+    signerKey: deploy.signerKey,
+    passphrase: TESTNET,
+  }
+  const withConstructor = (args: xdr.ScVal[]) => birth(args)
 
   const KEY = Buffer.from(deploy.signerKey, 'hex')
   const signer = (verifier: string, key: Buffer, kind = 'External') =>
@@ -498,7 +515,7 @@ describe('account birth', () => {
   const NOT_THE_PASSKEY =
     'The account is not born with exactly the verified passkey as signer.'
 
-  it('accepts the kit payload from the allowlisted deployer and WASM', () => {
+  it("accepts the sponsor's own creation of the allowlisted WASM", () => {
     expect(code(() => checkDeployPayload(ok))).toBe('ALLOWED')
     expect(
       code(() =>
@@ -648,16 +665,51 @@ describe('account birth', () => {
     )
   })
 
-  it('refuses a deployer auth that authorizes another creation', () => {
-    const e = xdr.SorobanAuthorizationEntry.fromXDR(ok.auth[0]!, 'base64')
-    const other = entry({
-      address: deploy.deployer,
-      root: invocation(contractFn(TAB, 'deposit', [])),
-    })
+  it('refuses a creation whose deployer is any other address', () => {
+    for (const other of [Keypair.random().publicKey(), deploy.deployer]) {
+      const p = birth(undefined, { deployer: other })
+      expect(reason(() => checkDeployPayload({ ...ok, ...p }))).toBe(
+        'That deployer is not allowlisted.'
+      )
+    }
+  })
+
+  it('refuses address credentials, a second entry, a sub-call or another authorized call', () => {
     expect(
-      code(() => checkDeployPayload({ ...ok, auth: [other.toXDR('base64')] }))
+      reason(() =>
+        checkDeployPayload({ ...ok, ...birth(undefined, { auth: 'address' }) })
+      )
+    ).toBe('Only the sponsor, as the source, may authorize the creation.')
+    expect(
+      reason(() =>
+        checkDeployPayload({ ...ok, ...birth(undefined, { auth: 'two' }) })
+      )
+    ).toBe('Expected one auth entry, from the sponsor as the source.')
+    expect(
+      reason(() =>
+        checkDeployPayload({ ...ok, ...birth(undefined, { auth: 'sub' }) })
+      )
+    ).toBe('The deployer authorized something else.')
+    const other = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: invocation(contractFn(TAB, 'deposit', [])),
+    } as never)
+    expect(
+      reason(() => checkDeployPayload({ ...ok, auth: [other.toXDR('base64')] }))
+    ).toBe('The deployer authorized something else.')
+  })
+
+  it("refuses the kit's own payload, from its public deployer", () => {
+    expect(
+      code(() =>
+        checkDeployPayload({
+          ...ok,
+          func: deploy.func,
+          auth: deploy.auth,
+          expectedContractId: deploy.contractId,
+        })
+      )
     ).toBe('SPONSOR_DEPLOY_REFUSED')
-    expect(e.rootInvocation.subInvocations.length).toBe(0)
   })
 })
 
@@ -668,15 +720,13 @@ describe('configuration', () => {
     TAB_CONTRACT_ID: TAB,
     TOKEN_CONTRACT_ID: TOKEN,
     SPONSOR_ACCOUNT_WASM_HASH: 'c5'.repeat(32),
-    SPONSOR_ACCOUNT_DEPLOYER: Keypair.random().publicKey(),
     SPONSOR_ACCOUNT_VERIFIER: contract(9),
     SPONSOR_PUBLIC_KEY: Keypair.random().publicKey(),
   }
 
-  it('refuses to turn on without the account code hash, the deployer, the verifier or the public address', () => {
+  it('refuses to turn on without the account code hash, the verifier or the public address', () => {
     for (const name of [
       'SPONSOR_ACCOUNT_WASM_HASH',
-      'SPONSOR_ACCOUNT_DEPLOYER',
       'SPONSOR_ACCOUNT_VERIFIER',
       'SPONSOR_PUBLIC_KEY',
     ]) {

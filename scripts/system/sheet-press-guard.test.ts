@@ -21,6 +21,9 @@ let time = 1000
 beforeEach(() => {
   time = 1000
   vi.spyOn(performance, 'now').mockImplementation(() => time)
+  // A sheet's close finishes on a timer (its exit, 200 ms). Each test runs
+  // those timers itself before it ends, so none fires after the page is gone.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -33,6 +36,11 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  // Every close this test started, finished before the test ends.
+  if (vi.isFakeTimers()) {
+    act(() => vi.runAllTimers())
+    vi.useRealTimers()
+  }
   host.remove()
   page.remove()
   resetPresses()
@@ -225,6 +233,10 @@ describe('the hold', () => {
     // leaves the DOM, before React's passive effects run.
     const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
     env.IS_REACT_ACT_ENVIRONMENT = false
+    // Real timers (it waits on the page), and a close with no exit timer, so
+    // nothing of it is left when it ends.
+    vi.useRealTimers()
+    reduceMotion()
     // Waits for a state, never for a fixed time (a loaded machine is slow).
     const until = async (ok: () => boolean) => {
       const end = Date.now() + 5000

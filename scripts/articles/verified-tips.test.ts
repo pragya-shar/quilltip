@@ -409,6 +409,63 @@ test('the legacy highlight confirm entrypoint never confirms', async () => {
   expect(tip?.verifiedAt).toBeUndefined()
 })
 
+async function insertVerifiableHighlightTip(t: TestConvex, ids: Seed) {
+  return t.run(async ({ db }) => {
+    const snapshot = {
+      articleId: ids.articleId,
+      tipperId: ids.tipperId,
+      authorId: ids.authorId,
+      articleTitle: 'Words',
+      articleSlug: 'words',
+      highlightText: 'Words',
+      startOffset: 0,
+      endOffset: 5,
+      amountUsd: 2,
+      amountCents: 200,
+      quotePriceUsd: 0.5,
+      quoteSource: 'test',
+      quoteFetchedAt: ids.now,
+    }
+    const expected = {
+      expectedSourceAccount: 'G'.padEnd(56, 'A'),
+      expectedDestinationAccount: 'G'.padEnd(56, 'B'),
+      expectedHighlightId: 'passage',
+      expectedArticleSymbol: 'words',
+      expectedAmountStroops: '40000000',
+      expectedContractId: 'C'.padEnd(56, 'C'),
+      expectedFunction: 'tip_highlight_direct',
+      expectedMinTime: '0',
+      expectedMaxTime: String(Math.floor(ids.now / 1000) + 300),
+    }
+    const intentId = await db.insert('highlightTipIntents', {
+      ...snapshot,
+      ...expected,
+      expectedStellarNetwork: 'TESTNET',
+      expiresAt: ids.now + 60_000,
+      createdAt: ids.now,
+      updatedAt: ids.now,
+    })
+    const id = await db.insert('highlightTips', {
+      ...snapshot,
+      ...expected,
+      highlightId: 'passage',
+      highlightTipIntentId: intentId,
+      stellarTxId: 'f'.repeat(64),
+      stellarNetwork: 'TESTNET',
+      stellarMemo: 'passage',
+      stellarSourceAccount: expected.expectedSourceAccount,
+      stellarDestinationAccount: expected.expectedDestinationAccount,
+      stellarAmountXlm: '4',
+      status: 'PENDING',
+      createdAt: ids.now,
+      processedAt: ids.now,
+      updatedAt: ids.now,
+    })
+    await db.patch(intentId, { tipId: id })
+    return id
+  })
+}
+
 test('server verification stamps verifiedAt on highlight tips', async () => {
   const t = newTest()
   const ids = await seed(t)
@@ -614,4 +671,19 @@ test('the tip counts follow a v1 article tip confirmed, then marked fraudulent',
     reason: 'no matching payment',
   })
   expect(await runningCount(t, ids.articleId)).toBe(0)
+})
+
+test('a confirmed highlight tip on a draft leaves its updatedAt', async () => {
+  const t = newTest()
+  const ids = await seed(t)
+  await t.run(({ db }) => db.patch(ids.articleId, { published: false }))
+  const before = (await t.run(({ db }) => db.get(ids.articleId)))!.updatedAt
+  const tipId = await insertVerifiableHighlightTip(t, ids)
+  await t.mutation(internal.stellarVerify.confirmVerifiedHighlightTip, {
+    id: tipId,
+    stellarLedger: 42,
+  })
+  const article = (await t.run(({ db }) => db.get(ids.articleId)))!
+  expect(article.tipCount).toBe(1)
+  expect(article.updatedAt).toBe(before)
 })
