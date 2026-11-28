@@ -21,7 +21,19 @@ import { InAppBrowser } from '../InAppBrowser'
 import { newcomerServices } from '../services'
 import { words } from '../words'
 
-export type FirstTipProps = { intent?: unknown } | null | undefined
+export type FirstTipProps =
+  | {
+      intent?: unknown
+      /** Opened for a signed-in press whose practice key was refused. */
+      refused?: unknown
+    }
+  | null
+  | undefined
+
+const HERE_REFUSALS = ['run-out', 'had-today', 'paused', 'elsewhere'] as const
+type HereRefusal = (typeof HERE_REFUSALS)[number]
+const hereRefusal = (value: unknown): HereRefusal | null =>
+  HERE_REFUSALS.find((r) => r === value) ?? null
 
 let services: ReturnType<typeof newcomerServices> | null = null
 /** Loaded once per page; the sheet suspends on it the first time. */
@@ -57,9 +69,12 @@ export default function FirstTipBody({
   const flow = pageFlow(live)
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
 
+  const refusedHere = hereRefusal(props?.refused)
   useEffect(() => {
-    if (pressed) flow.open(pressed)
-  }, [flow, pressed])
+    if (!pressed) return
+    if (refusedHere) flow.refusedHere(pressed, refusedHere)
+    else flow.open(pressed)
+  }, [flow, pressed, refusedHere])
   // What the sheet shows and what is sent are one thing: a tip under way
   // keeps its own line and amount; otherwise this press.
   const intent = pressed ? flow.shown(pressed) : null

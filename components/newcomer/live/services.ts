@@ -26,8 +26,6 @@ export function liveServices(): NewcomerServices {
     approveDeposit: notJoined('The gift'),
     submitDeposit: notJoined('The gift'),
     registerGiftKey: notJoined('The gift'),
-    preparePhone: notJoined('The gift'),
-    approvePhone: notJoined('The gift'),
-    submitPhone: notJoined('The gift'),
+    giftKeyEnds: notJoined('The gift'),
   }
 }

@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
 import {
+  RENEW_EVERY_MS,
   firstTip,
   firstTipWriter,
+  renewPracticeKeyQuietly,
+  resetQuietRenewal,
   tipFromPracticeHere as pressOnThisPhone,
 } from '@/shell/firstTip'
+import { sheetStack } from '@/shell/sheetStack'
+import { giftMark } from '@/components/newcomer/giftMark'
 import { FLOW_LIMIT_MS, type TipIntent } from '@/components/newcomer/flow'
 import {
+  RENEW_AHEAD_MS,
   practiceHereAfterSignIn,
+  renewQuietly,
   tipFromPracticeHere,
 } from '@/components/newcomer/practiceHere'
 import {
@@ -54,8 +61,35 @@ const answers = (...list: GiftKeyResult[]) => {
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
-beforeEach(() => firstTipWriter.set({ phase: 'idle' }))
-afterEach(() => installNewcomerServices(null))
+/** The browser's storage, for the mark. */
+function memoryStorage() {
+  const items = new Map<string, string>()
+  return {
+    getItem: (k: string) => items.get(k) ?? null,
+    setItem: (k: string, v: string) => void items.set(k, v),
+    removeItem: (k: string) => void items.delete(k),
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('window', { localStorage: memoryStorage() })
+  firstTipWriter.set({ phase: 'idle' })
+})
+afterEach(() => {
+  installNewcomerServices(null)
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+const opening = (id: string) =>
+  firstTipWriter.set({
+    phase: 'opening',
+    id,
+    articleId: 'a1',
+    passage: intent.passage,
+    amount: intent.amount,
+    detail: '',
+  })
 
 describe('after a passkey sign-in on a new phone', () => {
   it('registers the key with no prompt and says it once', async () => {
@@ -63,6 +97,19 @@ describe('after a passkey sign-in on a new phone', () => {
     const step = practiceHereAfterSignIn(services, fakeClock())
     expect(await step.run()).toBe(P3)
     expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
+  })
+
+  it('says nothing on a phone that had the key before, and keeps the mark', async () => {
+    giftMark.set()
+    const step = practiceHereAfterSignIn(answers({ ok: true }), fakeClock())
+    expect(await step.run()).toBeNull()
+    expect(giftMark.had()).toBe(true)
+  })
+
+  it('marks this browser once the key is live', async () => {
+    expect(giftMark.had()).toBe(false)
+    await practiceHereAfterSignIn(answers({ ok: true }), fakeClock()).run()
+    expect(giftMark.had()).toBe(true)
   })
 
   it('says nothing when the account has no practice money left', async () => {
@@ -144,19 +191,13 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
     expect(firstTip.get()).toEqual({ phase: 'idle' })
   })
 
-  it('a refusal or no practice money left: refused, nothing handed', async () => {
-    for (const answer of [
-      { ok: false, reason: 'run-out' },
-      { ok: 'none' },
-    ] as GiftKeyResult[]) {
-      firstTipWriter.set({
-        phase: 'opening',
-        id: 'p1',
-        articleId: 'a1',
-        passage: intent.passage,
-        amount: intent.amount,
-        detail: '',
-      })
+  it("practice money spent or today's out: refused, and the first tip's refusal opens", async () => {
+    const open = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+    for (const [answer, reason] of [
+      [{ ok: false, reason: 'had-today' }, 'had-today'],
+      [{ ok: 'none' }, 'run-out'],
+    ] as [GiftKeyResult, string][]) {
+      opening('p1')
       await tipFromPracticeHere(intent, answers(answer), {
         id: 'p1',
         clock: fakeClock(),
@@ -166,7 +207,38 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
         id: 'p1',
         articleId: 'a1',
       })
+      expect(open).toHaveBeenLastCalledWith('first-tip', {
+        intent,
+        refused: reason,
+      })
     }
+  })
+
+  it('no answer: refused, the bar says so, and no sheet opens', async () => {
+    const open = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+    opening('p1')
+    await tipFromPracticeHere(
+      intent,
+      answers({ ok: false, reason: 'network' }),
+      {
+        id: 'p1',
+        clock: fakeClock(),
+      }
+    )
+    expect(firstTip.get().phase).toBe('refused')
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('a renewal at the press says nothing', async () => {
+    giftMark.set()
+    opening('p1')
+    await tipFromPracticeHere(intent, answers({ ok: true }), {
+      id: 'p1',
+      clock: fakeClock(),
+    })
+    const now = firstTip.get()
+    expect(now.phase).toBe('ready')
+    expect('note' in now).toBe(false)
   })
 
   it('an answer for an older press changes nothing', async () => {
@@ -184,5 +256,110 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
     })
     expect(firstTip.get()).toMatchObject({ phase: 'opening', id: 'p2' })
     await tick()
+  })
+})
+
+describe('the practice key kept live out of sight', () => {
+  const ends = (ms: number | null) => ({
+    registerGiftKey: vi.fn(async (): Promise<GiftKeyResult> => ({ ok: true })),
+    giftKeyEnds: vi.fn(async () => ms),
+  })
+
+  it('leaves a phone that never had the key to the sign-in and the press', async () => {
+    const services = ends(null)
+    expect(await renewQuietly(services, fakeClock())).toBe('never-had')
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
+  it('asks nothing while the key has more than a day left', async () => {
+    giftMark.set()
+    const services = ends(RENEW_AHEAD_MS + 60_000)
+    expect(await renewQuietly(services, fakeClock())).toBe('fresh')
+    expect(services.registerGiftKey).not.toHaveBeenCalled()
+  })
+
+  it('renews a key that ends within a day, or has ended', async () => {
+    for (const left of [2 * 60 * 60_000, null]) {
+      giftMark.set()
+      const services = ends(left)
+      expect(await renewQuietly(services, fakeClock())).toBe('renewed')
+      expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('a press during a quiet renewal waits for the same ask', async () => {
+    giftMark.set()
+    let land!: (answer: GiftKeyResult) => void
+    const services = {
+      registerGiftKey: vi.fn(
+        () => new Promise<GiftKeyResult>((r) => (land = r))
+      ),
+      giftKeyEnds: vi.fn(async () => null),
+    }
+    const renewal = renewQuietly(services, fakeClock())
+    await vi.waitFor(() => expect(land).toBeTypeOf('function'))
+    opening('p1')
+    const press = tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      clock: fakeClock(),
+    })
+    land({ ok: true })
+    expect(await renewal).toBe('renewed')
+    await press
+    expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
+    expect(firstTip.get().phase).toBe('ready')
+  })
+
+  it('a press that joined a quiet renewal which failed asks once itself', async () => {
+    giftMark.set()
+    let fail!: (answer: GiftKeyResult) => void
+    const services = {
+      registerGiftKey: vi
+        .fn<() => Promise<GiftKeyResult>>()
+        .mockImplementationOnce(() => new Promise((r) => (fail = r)))
+        .mockResolvedValueOnce({ ok: true }),
+      giftKeyEnds: vi.fn(async () => null),
+    }
+    const renewal = renewQuietly(services, fakeClock())
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'))
+    opening('p1')
+    const press = tipFromPracticeHere(intent, services, {
+      id: 'p1',
+      clock: fakeClock(),
+    })
+    fail({ ok: false, reason: 'network' })
+    expect(await renewal).toBe('not-renewed')
+    await press
+    expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
+    expect(firstTip.get().phase).toBe('ready')
+  })
+
+  it('a refusal changes nothing now', async () => {
+    giftMark.set()
+    const services = {
+      registerGiftKey: vi.fn(
+        async (): Promise<GiftKeyResult> => ({ ok: false, reason: 'run-out' })
+      ),
+      giftKeyEnds: vi.fn(async () => null),
+    }
+    expect(await renewQuietly(services, fakeClock())).toBe('not-renewed')
+    expect(firstTip.get()).toEqual({ phase: 'idle' })
+  })
+
+  it('asks at most once in RENEW_EVERY_MS, however often it is called', async () => {
+    resetQuietRenewal()
+    giftMark.set()
+    const services = ends(null)
+    installNewcomerServices(services as unknown as NewcomerServices)
+    firstTip.setEnabled(true)
+    renewPracticeKeyQuietly(0)
+    renewPracticeKeyQuietly(1_000)
+    await vi.waitFor(() =>
+      expect(services.registerGiftKey).toHaveBeenCalledTimes(1)
+    )
+    renewPracticeKeyQuietly(RENEW_EVERY_MS + 1)
+    await vi.waitFor(() =>
+      expect(services.registerGiftKey).toHaveBeenCalledTimes(2)
+    )
   })
 })

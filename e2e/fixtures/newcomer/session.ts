@@ -11,9 +11,11 @@ type Session = {
   /** The one figure the reader sees: both pots. */
   balanceCents: number
   tips: number
-  /** This phone's key for the practice money: 'none' on a new phone,
-   * 'expired' after it ended. */
-  giftKey: 'ready' | 'none' | 'expired'
+  /** This phone's key for the practice money: 'none' on a new phone or
+   * once it ended. */
+  giftKey: 'ready' | 'none'
+  /** How long a live key has left. */
+  keyLeftMs: number
   /** This phone's approval for money the reader added. */
   ownKey: 'ready' | 'none'
 }
@@ -21,6 +23,11 @@ type Session = {
 type Pots = Omit<Session, 'balanceCents'>
 
 const scenario = new URLSearchParams(location.search).get('scenario')
+const DAY = 24 * 60 * 60_000
+/** A key the grantor registers lasts seven days. */
+const KEY_MS = 7 * DAY
+/** The mark that this browser held the key (components/newcomer/giftMark). */
+const MARK = 'qt:practice-key-here'
 const SCENARIOS: Record<string, Pots> = {
   // Signed in on a new phone, with practice money from another phone.
   'new-phone': {
@@ -29,6 +36,7 @@ const SCENARIOS: Record<string, Pots> = {
     ownCents: 0,
     tips: 0,
     giftKey: 'none',
+    keyLeftMs: 0,
     ownKey: 'none',
   },
   // Signed out on a new phone; the account has practice money elsewhere.
@@ -38,6 +46,7 @@ const SCENARIOS: Record<string, Pots> = {
     ownCents: 0,
     tips: 0,
     giftKey: 'none',
+    keyLeftMs: 0,
     ownKey: 'none',
   },
   // Signed in on a new phone, with money the reader added and no
@@ -48,18 +57,33 @@ const SCENARIOS: Record<string, Pots> = {
     ownCents: 300,
     tips: 0,
     giftKey: 'none',
+    keyLeftMs: 0,
     ownKey: 'none',
   },
-  // This phone's key for the practice money ended.
+  // This phone held the practice money's key, and it ended.
   renew: {
     auth: 'signed-in',
     practiceCents: 400,
     ownCents: 0,
     tips: 0,
-    giftKey: 'expired',
+    giftKey: 'none',
+    keyLeftMs: 0,
+    ownKey: 'none',
+  },
+  // This phone's key ends in two hours.
+  'renew-soon': {
+    auth: 'signed-in',
+    practiceCents: 400,
+    ownCents: 0,
+    tips: 0,
+    giftKey: 'ready',
+    keyLeftMs: 2 * 60 * 60_000,
     ownKey: 'none',
   },
 }
+// The phones that held the key before this page.
+if (scenario === 'renew' || scenario === 'renew-soon')
+  window.localStorage.setItem(MARK, '1')
 const withFigure = (pots: Pots): Session => ({
   ...pots,
   balanceCents: pots.practiceCents + pots.ownCents,
@@ -71,6 +95,7 @@ let state: Session = withFigure(
     ownCents: 0,
     tips: 0,
     giftKey: 'ready',
+    keyLeftMs: KEY_MS,
     ownKey: 'none',
   }
 )
@@ -102,9 +127,13 @@ export const session = {
   signIn: () => set({ auth: 'signed-in' }),
   /** The gift: practice money, with this phone's key for it. */
   fund: (cents: number) =>
-    set({ practiceCents: state.practiceCents + cents, giftKey: 'ready' }),
+    set({
+      practiceCents: state.practiceCents + cents,
+      giftKey: 'ready',
+      keyLeftMs: KEY_MS,
+    }),
   /** The grantor registered this phone's key for the practice money. */
-  keyGift: () => set({ giftKey: 'ready' }),
+  keyGift: () => set({ giftKey: 'ready', keyLeftMs: KEY_MS }),
   /** A tip accepted by the fixture's server, from the pot that pays it. */
   spend(cents: number) {
     const pot = payingPot(state, cents) ?? 'practice'

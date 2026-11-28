@@ -79,9 +79,7 @@ function setup(
     }),
     submitDeposit: vi.fn(async () => {}),
     registerGiftKey: vi.fn(async () => ({ ok: true }) as const),
-    preparePhone: vi.fn(async () => ({ request: 'p' })),
-    approvePhone: vi.fn(async () => ({ signed: 's' })),
-    submitPhone: vi.fn(async () => {}),
+    giftKeyEnds: vi.fn(async () => null),
     ...over,
   }
   const ui = { open: vi.fn(), close: vi.fn(), toast: vi.fn() }

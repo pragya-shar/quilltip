@@ -889,6 +889,15 @@ test.describe('@layout', () => {
 
 const READY_HERE =
   'You are signed in. Your practice money is ready to tip on this phone.'
+const READY_NOTE = 'Your practice money is ready to tip on this phone.'
+const keyAsks = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __keyAsks?: number }).__keyAsks ?? 0
+  )
+const keyAnswers = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __keyAnswers?: number }).__keyAnswers ?? 0
+  )
 
 test.describe('a reader on another phone', () => {
   test('practice money: no sheet, no prompt, and that press sends the tip', async ({
@@ -905,25 +914,19 @@ test.describe('a reader on another phone', () => {
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
     await expect(sheet(page)).toHaveCount(0)
     // The key came with this press: said once, with the Sent result.
-    await expect(
-      page.getByText('Your practice money is ready to tip on this phone.', {
-        exact: true,
-      })
-    ).toHaveCount(1)
+    await expect(page.getByText(READY_NOTE, { exact: true })).toHaveCount(1)
     await expect(caption(page)).toHaveText('133 tips · ≈ $2.00 ready to tip')
     await expect(line(page)).toHaveAttribute('data-state', /mine/)
     expect(await prompts(page)).toEqual([])
     // The next tip from this phone says nothing more about it.
-    await expect(
-      page.getByText('Your practice money is ready to tip on this phone.')
-    ).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.getByText(READY_NOTE)).toHaveCount(0, {
+      timeout: 10_000,
+    })
     await page.locator('[data-line="6"]').tap()
     await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/)
     await tipButton(page).tap()
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
-    await expect(
-      page.getByText('Your practice money is ready to tip on this phone.')
-    ).toHaveCount(0)
+    await expect(page.getByText(READY_NOTE)).toHaveCount(0)
   })
 
   test('"I have an account": signed in, told once, and the next press sends from practice money', async ({
@@ -993,36 +996,91 @@ test.describe('a reader on another phone', () => {
     expect(await prompts(page)).toEqual([])
   })
 
-  test('renewal: one approval, and no tip is sent', async ({
+  test('an ended key is renewed out of sight at app open: one tap, no prompt, no words', async ({
     page,
     context,
     browserName,
   }) => {
-    const auth = await authenticator(page, context, browserName)
-    await auth.seed()
-    await open(page, '?scenario=renew&phoneMs=500')
-    await expect(tipButton(page)).toHaveText(/Renew to tip\s*\$1/)
-    await tipButton(page).tap()
+    await authenticator(page, context, browserName)
+    await open(page, '?scenario=renew&keyMs=300')
+    // Asked once, in the background, and answered before any press.
+    await expect.poll(() => keyAnswers(page)).toBe(1)
+    await expect(caption(page)).toHaveText('132 tips · ≈ $4.00 ready to tip')
+    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/)
+    await pressTip(page)
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    // The press asked nothing more, and nothing was said about the key.
+    expect(await keyAsks(page)).toBe(1)
+    await expect(page.getByText(READY_HERE)).toHaveCount(0)
+    await expect(page.getByText(READY_NOTE, { exact: true })).toHaveCount(0)
+    await expect(sheet(page)).toHaveCount(0)
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('a press while the quiet renewal is still asking waits for the same key', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?scenario=renew&keyMs=2000')
+    await expect.poll(() => keyAsks(page)).toBe(1)
+    await pressTip(page)
+    await expect(tipButton(page)).toContainText('Sending')
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    expect(await keyAsks(page)).toBe(1)
+    await expect(page.getByText(READY_NOTE, { exact: true })).toHaveCount(0)
+  })
+
+  test('a key that ends within a day is renewed ahead, with nothing shown', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?scenario=renew-soon&keyMs=300')
+    await expect.poll(() => keyAsks(page)).toBe(1)
+    await expect(sheet(page)).toHaveCount(0)
+    await expect(page.getByText(READY_NOTE, { exact: true })).toHaveCount(0)
+    await expect(page.locator('.qt-toast')).toHaveCount(0)
+  })
+
+  test('the quiet renewal did not land: the press brings the key, still with no words', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?scenario=renew&key=fail-once&keyMs=300')
+    // The quiet renewal answered (refused) before the press.
+    await expect.poll(() => keyAnswers(page)).toBe(1)
+    await pressTip(page)
+    await expect(tipButton(page)).toContainText('Sending')
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    expect(await keyAsks(page)).toBe(2)
+    await expect(page.getByText(READY_NOTE, { exact: true })).toHaveCount(0)
+    await expect(sheet(page)).toHaveCount(0)
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test("refused at the press (today's practice money is out): the first tip's refusal, with its way on", async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?scenario=new-phone&key=run-out&keyMs=300')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      "Today's practice money has run out, so the tip was not sent."
+    )
     await expect(
-      sheet(page).getByRole('heading', {
-        name: 'Renew practice money on this phone',
-      })
+      sheet(page).getByRole('button', { name: 'Add money' })
     ).toBeVisible()
-    await expect(sheet(page)).toContainText(
-      "This phone's approval for your practice money ended on Fri 4 Dec. ≈ $4.00 is left."
-    )
-    await expect(sheet(page)).toContainText(
-      'Tips from your practice money on this phone, with no approval each time, until Fri 11 Dec'
-    )
-    await expect(sheet(page)).toContainText(
-      'Nothing is sent until you tap Tip again.'
-    )
-    await sheet(page).getByRole('button', { name: 'Renew' }).tap()
-    await expect(sheet(page)).toBeHidden()
-    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/, {
-      timeout: 10_000,
-    })
+    await expect(
+      page.getByRole('alert').filter({ hasText: '$1 was not sent.' })
+    ).toHaveCount(1)
     await expect(caption(page)).toContainText('132 tips')
-    expect(await prompts(page)).toEqual(['get'])
+    expect(await prompts(page)).toEqual([])
   })
 })

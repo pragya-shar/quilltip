@@ -38,7 +38,6 @@ import { knownSheet, sheetStack } from './sheetStack'
  */
 
 export const FIRST_TIP_SHEET = 'first-tip'
-export const THIS_PHONE_SHEET = 'this-phone'
 
 /** How long the bar waits for its controller after `ready`. */
 export const READY_WAIT_MS = 10_000
@@ -172,32 +171,6 @@ export function useFirstTip(articleId: string): FirstTipState {
     : IDLE
 }
 
-/** A money value as the money layer wrote it ("$3.00", converted: "≈"). */
-type Figure = { cents: number; display: string; converted?: boolean }
-
-export type ThisPhoneProps = {
-  /** The tip pressed, from `tipIntent`; renewal does not send it. */
-  intent: SignInIntent
-  /** What is left of the practice money. */
-  practice: Figure
-  /** When the last key ended (ms). */
-  ended: number
-  /** When the new key ends (ms): shown as a date, never a time. */
-  until: number
-}
-
-/**
- * A signed-in passkey reader whose phone's key for the practice money
- * ended: the bar's "Renew to tip $1" opens one sheet and one passkey
- * prompt. Renewal never sends; the next tip is its own tap. False when the
- * path is off: the caller goes on as before.
- */
-export function openThisPhone(props: ThisPhoneProps): boolean {
-  if (!enabled || props.intent.kind !== 'tip') return false
-  if (!knownSheet(THIS_PHONE_SHEET)) return false
-  return sheetStack.open(THIS_PHONE_SHEET, props)
-}
-
 let practiceRuns = 0
 
 /**
@@ -238,4 +211,43 @@ export function tipFromPracticeHere(
     )
     .catch(refuse)
   return true
+}
+
+let renewing = false
+let lastRenewal = Number.NEGATIVE_INFINITY
+/** One quiet renewal at most this often, however often it is asked. */
+export const RENEW_EVERY_MS = 10 * 60_000
+
+/**
+ * Practice money's key on this phone, kept live out of sight. Call it when
+ * the app opens for a signed-in reader and when Balance is read. If this
+ * browser had the key and it has ended or ends within a day, the newcomer
+ * package asks the server for a new one in the background: no sheet, no
+ * prompt, no words. A refusal changes nothing now; the next press finds
+ * it. A phone that never had the key is left to the sign-in and the press,
+ * which say so once.
+ */
+export function renewPracticeKeyQuietly(now = Date.now()): void {
+  if (!enabled || renewing || now - lastRenewal < RENEW_EVERY_MS) return
+  renewing = true
+  lastRenewal = now
+  Promise.all([
+    import('@/components/newcomer/practiceHere'),
+    import('@/components/newcomer/services'),
+  ])
+    .then(([here, services]) =>
+      services.newcomerServices().then((live) => here.renewQuietly(live))
+    )
+    .catch(() => {
+      // Nothing to say: the press is the fallback.
+    })
+    .finally(() => {
+      renewing = false
+    })
+}
+
+/** For tests: forget the last quiet renewal. */
+export function resetQuietRenewal() {
+  renewing = false
+  lastRenewal = Number.NEGATIVE_INFINITY
 }

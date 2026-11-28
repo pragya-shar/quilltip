@@ -92,7 +92,7 @@ export class NewcomerError extends Error {
   }
 }
 
-export interface NewcomerServices extends PhoneServices {
+export interface NewcomerServices extends PracticeKeyServices {
   support(): PasskeySupport
   /** When the sheet opens. */
   prepare(): Promise<Prepared>
@@ -125,29 +125,20 @@ export interface NewcomerServices extends PhoneServices {
   submitDeposit(signed: SignedDeposit): Promise<void>
 }
 
-/** This phone's approval for practice money, prepared before its tap. */
-export type PreparedPhone = { readonly request: unknown }
-export type SignedPhone = { readonly signed: unknown }
-
 /**
- * A signed-in passkey reader's phone and the practice money:
- * - a new phone: the grantor registers this browser's key for the unspent
- *   gift, with no prompt and no transfer (`registerGiftKey`);
- * - this phone's key ended (renewal): one passkey prompt registers a new
- *   one.
- * Money the reader added is Add money's (its quick tips set-up).
+ * A signed-in passkey reader's phone and the practice money. The grantor
+ * registers this browser's key for the unspent gift, with no prompt and no
+ * transfer: on a new phone, and when this phone's key has ended (a new
+ * device key each time). Money the reader added is Add money's (its quick
+ * tips set-up).
  */
-export interface PhoneServices {
+export interface PracticeKeyServices {
   /** No prompt: this browser's key for the account's unspent practice
    * money. Idempotent for the same key. */
   registerGiftKey(): Promise<GiftKeyResult>
-  /** When the renewal sheet opens. */
-  preparePhone(): Promise<PreparedPhone>
-  /** Inside the tap, at once: the passkey prompt. 'cancelled' when the
-   * reader closes the system sheet. */
-  approvePhone(prepared: PreparedPhone): Promise<SignedPhone>
-  /** Resolves when this browser can tip from the practice money again. */
-  submitPhone(signed: SignedPhone): Promise<void>
+  /** When this browser's practice key ends (ms), or null when this
+   * browser holds none that is live. */
+  giftKeyEnds(): Promise<number | null>
 }
 
 let installed: NewcomerServices | null = null

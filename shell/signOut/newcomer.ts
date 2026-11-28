@@ -12,6 +12,13 @@ export const cleanups: readonly SignOutCleanup[] = [
         m.firstTipWriter.setResumable(false)
       }),
   },
+  {
+    // Whether this browser held the practice money's key speaks only for
+    // the account that signs out.
+    name: 'practice key mark',
+    run: () =>
+      import('@/components/newcomer/giftMark').then((m) => m.giftMark.clear()),
+  },
 ]
 
 /** What the newcomer package warns of before sign-out. */

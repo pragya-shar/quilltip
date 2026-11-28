@@ -16,6 +16,7 @@ import {
   type PreparedDeposit,
   type SignedDeposit,
 } from './services'
+import { giftMark } from './giftMark'
 import { words, type Refusal } from './words'
 
 export type TipIntent = Extract<SignInIntent, { kind: 'tip' }>
@@ -268,6 +269,8 @@ export function createFlow(deps: Deps) {
       if (id !== runId) return
       lock.release()
       if (gift.ok === true) {
+        // This browser now holds the practice money's key.
+        giftMark.set()
         firstTipWriter.setResumable(false)
         barReady()
         return
@@ -555,6 +558,17 @@ export function createFlow(deps: Deps) {
             })
         }
       )
+    },
+
+    /**
+     * A signed-in press whose practice money's key was refused here (spent,
+     * or today's is out): the same refusal as a first tip's, with its way
+     * on. Nothing of a first tip under way is touched.
+     */
+    refusedHere(next: TipIntent, reason: Exclude<Refusal, 'network'>) {
+      if (inFlight()) return
+      intent = next
+      set({ name: 'refused', reason })
     },
 
     /** "Try again" after the account or the gift did not come through. */

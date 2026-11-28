@@ -18,7 +18,7 @@ import {
   firstTip,
   firstTipUnderWay,
   openFirstTip,
-  openThisPhone,
+  renewPracticeKeyQuietly,
   tipFromPracticeHere,
   useFirstTip,
 } from '../../../shell/firstTip'
@@ -106,6 +106,11 @@ const dollars = (cents: number): MoneyValue => ({
 const noFirstTip = () => false
 function useFixtureBalance(): BalanceReading {
   const s = useSession()
+  // As the shell: the practice key kept live out of sight, at app open and
+  // whenever the balance is read (rate-limited inside).
+  useEffect(() => {
+    if (s.auth === 'signed-in') renewPracticeKeyQuietly()
+  }, [s.auth])
   // As the live source (shell/liveBalance.ts): no figure while a first
   // tip is on its way.
   const holding = useSyncExternalStore(
@@ -268,17 +273,6 @@ function Article() {
       // Practice money, a new phone: its key with no prompt; this press
       // sends.
       if (practice && s.giftKey === 'none' && tipFromPracticeHere(built)) return
-      // Practice money whose key here ended: renewal, which never sends.
-      // A renewal after it ended on Fri 4 Dec lasts to Fri 11 Dec.
-      if (practice && s.giftKey === 'expired') {
-        openThisPhone({
-          intent: built,
-          practice: dollars(s.practiceCents),
-          until: Date.UTC(2026, 11, 11, 12),
-          ended: Date.UTC(2026, 11, 4, 12),
-        })
-        return
-      }
       // Money the reader added, a new phone: the bar reads "Set up to tip
       // $1" and opens Add money's quick tips set-up (a stand-in here); it
       // never sends, and the tip keeps its own press.
@@ -331,26 +325,21 @@ function Article() {
           detail: first.detail,
         }
       : signedIn &&
-          s.giftKey === 'expired' &&
-          s.practiceCents >= amount.cents &&
+          s.practiceCents < amount.cents &&
+          s.ownCents >= amount.cents &&
+          s.ownKey === 'none' &&
           phase.phase === 'idle'
-        ? { phase: 'other', words: 'Renew to tip', amount, busy: false }
+        ? { phase: 'other', words: 'Set up to tip', amount, busy: false }
         : signedIn &&
-            s.practiceCents < amount.cents &&
-            s.ownCents >= amount.cents &&
-            s.ownKey === 'none' &&
-            phase.phase === 'idle'
-          ? { phase: 'other', words: 'Set up to tip', amount, busy: false }
-          : signedIn &&
-              phase.phase === 'idle' &&
-              s.balanceCents < amount.cents &&
-              tipped.length > 0
-            ? {
-                phase: 'needs-funds',
-                amount,
-                available: dollars(s.balanceCents),
-              }
-            : phase
+            phase.phase === 'idle' &&
+            s.balanceCents < amount.cents &&
+            tipped.length > 0
+          ? {
+              phase: 'needs-funds',
+              amount,
+              available: dollars(s.balanceCents),
+            }
+          : phase
 
   return (
     <article className="qt-page qt-newcomer-fixture" data-width="read">

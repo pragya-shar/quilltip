@@ -38,8 +38,4 @@ export const sheets: SheetDeclarations = {
     title,
     load: () => import('@/components/newcomer/sheets/FirstTip'),
   },
-  'this-phone': {
-    title: 'Renew practice money on this phone',
-    load: () => import('@/components/newcomer/sheets/ThisPhone'),
-  },
 }

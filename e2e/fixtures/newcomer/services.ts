@@ -22,10 +22,9 @@ import { session } from './session'
 //   ?gift=       run-out, had-today, paused, network, network-once,
 //                pending-once (sent, confirmed on the second ask)
 //   ?deposit=    fail-once (the two-step submit)
-//   ?phone=      offline-once, fail-once (this phone's approval)
-//   ?key=        fail-once, pending-once (the practice money's key on a
-//                new phone, no prompt); ?keyMs= its wait
-//   ?openMs= ?giftMs= ?depositMs= ?phoneMs=   waits, in ms
+//   ?key=        fail-once, pending-once, run-out, had-today, paused (the
+//                practice money's key, no prompt); ?keyMs= its wait
+//   ?openMs= ?giftMs= ?depositMs=   waits, in ms
 
 const params = new URLSearchParams(location.search)
 const ms = (name: string, fallback: number) => {
@@ -39,10 +38,12 @@ let pendingOnce = 1
 let giftFailures = params.get('gift') === 'network-once' ? 1 : 0
 let depositFailures = params.get('deposit') === 'fail-once' ? 1 : 0
 let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
-let phoneOffline = 1
-let phoneFailures = 1
 let keyFailures = params.get('key') === 'fail-once' ? 1 : 0
 let keyPending = params.get('key') === 'pending-once' ? 1 : 0
+/** ?key=run-out|had-today|paused: every ask for the key is refused so. */
+const keyRefusal = (['run-out', 'had-today', 'paused'] as const).find(
+  (r) => r === params.get('key')
+)
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
 
@@ -178,11 +179,16 @@ export const fixtureServices: NewcomerServices = {
 
   // Practice money on a new phone: the grantor's key, with no prompt.
   async registerGiftKey() {
+    // Counted, for the tests: each ask is one call to the server.
+    const w = window as unknown as { __keyAsks?: number; __keyAnswers?: number }
+    w.__keyAsks = (w.__keyAsks ?? 0) + 1
     await wait(ms('keyMs', 600))
+    w.__keyAnswers = (w.__keyAnswers ?? 0) + 1
     if (keyFailures > 0) {
       keyFailures -= 1
       return { ok: false as const, reason: 'network' as const }
     }
+    if (keyRefusal) return { ok: false as const, reason: keyRefusal }
     if (keyPending > 0) {
       keyPending -= 1
       return { ok: 'pending' as const }
@@ -192,42 +198,11 @@ export const fixtureServices: NewcomerServices = {
     return { ok: true as const }
   },
 
-  // Renewal: this phone's key for the practice money ended; one prompt.
-  async preparePhone() {
-    await wait(ms('phonePrepareMs', 150))
-    if (params.get('phone') === 'offline-once' && phoneOffline > 0) {
-      phoneOffline -= 1
-      throw new NewcomerError('network')
-    }
-    return { request: 'fixture-renew-key' }
-  },
-
-  approvePhone() {
-    // The passkey this account already has (synced to this phone).
-    return navigator.credentials
-      .get({
-        publicKey: {
-          challenge: random(32) as BufferSource,
-          rpId: location.hostname,
-          userVerification: 'required',
-          timeout: 60_000,
-        },
-      })
-      .then(
-        () => ({ signed: 'fixture-renew' }),
-        (error) => {
-          throw fromWebAuthn(error)
-        }
-      )
-  },
-
-  async submitPhone() {
-    await wait(ms('phoneMs', 1200))
-    if (params.get('phone') === 'fail-once' && phoneFailures > 0) {
-      phoneFailures -= 1
-      throw new NewcomerError('network')
-    }
-    session.keyGift()
+  // When this browser's practice key ends: null when it holds none live.
+  async giftKeyEnds() {
+    await wait(ms('keyEndsMs', 50))
+    const now = session.get()
+    return now.giftKey === 'ready' ? Date.now() + now.keyLeftMs : null
   },
 
   async submitDeposit() {

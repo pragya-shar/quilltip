@@ -110,22 +110,11 @@ export const words = {
   comeBackLater: 'Come back later',
   tryTip: (tip: string) => `Try again: tip ${tip}`,
 
-  // A new phone: the practice money's key comes with no prompt, said once,
-  // when it becomes live. After a sign-in, above the dock; for a reader
-  // already signed in, with the Sent result of the press that brought it.
+  // A phone that never had the practice money's key gets it with no prompt,
+  // said once, when it becomes live: after a sign-in, above the dock; for a
+  // reader already signed in, with the Sent result of the press that
+  // brought it. A renewal says nothing.
   practiceHere:
     'You are signed in. Your practice money is ready to tip on this phone.',
   practiceReady: 'Your practice money is ready to tip on this phone.',
-  renewTitle: 'Renew practice money on this phone',
-  renewBody: (ended: string, left: string) =>
-    `This phone's approval for your practice money ended on ${ended}. ${left} is left.`,
-  renewItem: (until: string) =>
-    [
-      'Tips from your practice money on this phone, with no approval each time, until ',
-      until,
-    ] as const,
-  renewNothingSent: 'Nothing is sent until you tap Tip again.',
-  renew: 'Renew',
-  phoneCancelled: 'Nothing was approved. Nothing was sent.',
-  phoneNetwork: 'Stellar testnet did not answer. Nothing was sent.',
 } as const

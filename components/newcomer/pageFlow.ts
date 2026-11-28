@@ -1,8 +1,7 @@
-import { FIRST_TIP_SHEET, THIS_PHONE_SHEET } from '@/shell/firstTip'
+import { FIRST_TIP_SHEET } from '@/shell/firstTip'
 import { sheetStack } from '@/shell/sheetStack'
 import { showToast } from '@/system/toast'
 import { createFlow, type Flow } from './flow'
-import { createPhoneFlow, type PhoneFlow } from './phoneFlow'
 import type { NewcomerServices } from './services'
 import { tabLock } from './tabLock'
 
@@ -44,31 +43,8 @@ export function pageFlow(services: NewcomerServices): Flow {
   return flow
 }
 
-let phone: PhoneFlow | null = null
-let phoneServices: NewcomerServices | null = null
-
-/** The page's one renewal flow ("Renew practice money on this phone"). */
-export function pagePhoneFlow(services: NewcomerServices): PhoneFlow {
-  if (phone && phoneServices === services) return phone
-  phoneServices = services
-  phone = createPhoneFlow({
-    services,
-    ui: { close: () => sheetStack.close(THIS_PHONE_SHEET) },
-    mark: (name) => {
-      try {
-        performance.mark(name)
-      } catch {
-        // Timing marks are a nicety.
-      }
-    },
-  })
-  return phone
-}
-
 /** For tests: forget the page's flow. */
 export function resetPageFlow() {
   flow = null
   flowServices = null
-  phone = null
-  phoneServices = null
 }
