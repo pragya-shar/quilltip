@@ -69,6 +69,11 @@ export const STRING_INPUTS: readonly StringInput[] = [
     why: 'reads no file',
   },
   {
+    from: 'e2e/fixtures/you/server.mjs',
+    constructs: 2,
+    why: 'photos from public/images and fonts from system/fonts: serverLiterals adds both',
+  },
+  {
     from: 'e2e/fixtures/balance/playwright.config.ts',
     constructs: 0,
     why: 'has no globalSetup',
