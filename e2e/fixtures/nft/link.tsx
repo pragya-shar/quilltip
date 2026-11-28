@@ -1,3 +1,4 @@
+import type { LinkProps } from 'next/dist/client/app-dir/link'
 import type { AnchorHTMLAttributes } from 'react'
 
 /**
@@ -9,7 +10,9 @@ import type { AnchorHTMLAttributes } from 'react'
  * Link's own options are not anchor attributes. Spread onto `<a>`, React
  * logs an error for each one in a development build (`prefetch={false}`
  * from #630 did), so they are taken off first. The list is Link's own props
- * in the installed Next (`scripts/ui/fixture-link.test.ts` compares them).
+ * in the installed Next (`scripts/ui/fixture-link.test.ts` compares them),
+ * typed as Next's App Router Link types them. The type import is erased, so
+ * the bundle never loads Next's Link.
  */
 export const NEXT_LINK_ONLY_PROPS = [
   'as',
@@ -42,7 +45,7 @@ export default function FixtureLink({
   onClick,
   ...linkProps
 }: AnchorHTMLAttributes<HTMLAnchorElement> &
-  Partial<Record<NextLinkOnlyProp, unknown>>) {
+  Partial<Pick<LinkProps, NextLinkOnlyProp>>) {
   const props = anchorProps(linkProps)
   return (
     <a
