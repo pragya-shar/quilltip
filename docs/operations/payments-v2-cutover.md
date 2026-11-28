@@ -759,12 +759,21 @@ development deploy key for that deployment. Mainnet is refused as always.
 `scripts/live-read.ts`) that calls the Convex CLI first takes a lock for the
 deployment, `~/.quilltip/locks/live-<deployment>.lock`, and removes it when
 the run ends. A second run is refused (`LIVE_LOCK_BUSY`) with the holder's
-tool, operation, process id, host, user and start time. A lock whose process
-has ended on this host is taken over by the next run and logged
-(`takeover`). A lock from another host cannot be checked from here: if you
-are sure that run has ended, run again with
-`run --take-over-lock <operation> …`, which is logged too. An unreadable lock
-is refused (`LIVE_LOCK_UNREADABLE`); remove it by hand once no run is going.
+tool, operation, process id, host, user and start time.
+
+- A lock whose process has ended on this host is taken over by the next run
+  and logged (`takeover`), unless a Convex CLI from a live run's build is
+  still running here. Takeovers go one at a time.
+- A lock from another host cannot be checked from here. If you are sure that
+  run has ended, run again with `run --take-over-lock <operation> …`, which
+  is logged. It is refused if a process with the holder's id runs on this
+  machine.
+- An unreadable lock, or a takeover that stopped part-way
+  (`<lock>.takeover`), is refused; remove the file by hand once no live run
+  is going (`ps -p <pid> -o command`).
+- Stop a run with Ctrl-C, never with `kill -9`: Ctrl-C stops the tool and its
+  Convex CLI together. A `kill -9` leaves the CLI running, and the next run
+  waits until it ends.
 
 The lock lives in your home folder on this machine. It cannot see a run on
 another machine or under another OS user, and neither can the log. So one
