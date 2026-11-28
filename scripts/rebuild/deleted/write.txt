@@ -33,3 +33,8 @@ components/ui/tabs.tsx
 components/layout/EditorialSurface.tsx
 components/articles/ArticleReaderHeader.tsx
 components/articles/ShareButtons.tsx
+
+# A second, unsanitised article renderer and its heading helper, used only by
+# the earlier editor (the reader renders through renderReadingHtml).
+components/articles/ArticleReadOnlyBody.tsx
+components/articles/useEnsureHeadingIds.ts
