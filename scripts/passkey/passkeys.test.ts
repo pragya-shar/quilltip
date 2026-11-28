@@ -616,6 +616,8 @@ describe('the account address', () => {
   })
 
   it('a proven conflict gives the same passkey a new address, never an old one', async () => {
+    // Hold the scheduled deploys: this test reads the stage each step leaves.
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
     const t = newTest()
     const made = await createAccount(t)
     const rowOf = () =>
