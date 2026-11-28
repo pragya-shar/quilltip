@@ -113,6 +113,37 @@ describe('the writer', () => {
     expect(firstName('Tomás Reyes')).toBe('Tomás')
     expect(firstName('  Noor  ')).toBe('Noor')
   })
+
+  it('names the writer by the first word with a letter, and never by an address', () => {
+    expect(firstName('🌿 Mara Ito')).toBe('Mara')
+    expect(firstName('A')).toBe('A')
+    expect(firstName('mara.ito@example.com')).toBe('the writer')
+    expect(firstName('mara＠example.com Ito')).toBe('the writer')
+    expect(firstName('🌿 🌱')).toBe('the writer')
+    expect(firstName('')).toBe('')
+    // Longer than 20 characters: the title would fill with it.
+    expect(firstName('M'.repeat(60))).toBe('the writer')
+    expect(firstName('Maximiliana Wolfeschlegelsteinhausenberger')).toBe(
+      'Maximiliana'
+    )
+    // Counted as a reader sees them: 20 accented letters made of two code
+    // points each are 20 characters, not 40.
+    const accented = 'e\u0301'.repeat(20)
+    expect(firstName(accented)).toBe(accented)
+    expect(firstName(accented + 'e')).toBe('the writer')
+  })
+
+  it('the button says "Tip the writer" for a name it cannot show', () => {
+    const one = { phase: 'idle' } as const
+    const named = tipButtonParts(one, three, 'article', 'Mara Ito')
+    expect(named.words).toBe('Tip Mara')
+    expect(
+      tipButtonParts(one, three, 'article', 'mara@example.com').words
+    ).toBe('Tip the writer')
+    expect(
+      tipButtonParts(one, three, 'passage', 'mara@example.com').words
+    ).toBe('Tip this line')
+  })
 })
 
 describe('another amount', () => {

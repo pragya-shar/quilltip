@@ -73,9 +73,29 @@ export function amountChoosable(state: TipControlPhase): boolean {
   )
 }
 
-/** "Tomás Reyes" → "Tomás": the button names the writer by first name. */
+/** The longest first name a tip's words show, in characters as a reader
+ * sees them (graphemes). */
+export const FIRST_NAME_MAX = 20
+
+const graphemes = (text: string) =>
+  [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)]
+    .length
+
+/**
+ * How a tip's words name the writer (the button, the sheet's title):
+ * "Tomás Reyes" → "Tomás". The first word with a letter in it, so
+ * "🌿 Mara Ito" → "Mara". A word that looks like an email ("@" or "＠"),
+ * runs past FIRST_NAME_MAX characters, or no word with a letter, gives
+ * "the writer": an address never shows in a tip's words, and a long word
+ * never fills the title. An empty name gives "".
+ */
 export function firstName(name: string): string {
-  return name.trim().split(/\s+/u)[0] ?? name
+  const words = name.trim().split(/\s+/u).filter(Boolean)
+  if (words.length === 0) return ''
+  const word = words.find((each) => /\p{L}/u.test(each))
+  if (!word || /[@＠]/u.test(word) || graphemes(word) > FIRST_NAME_MAX)
+    return 'the writer'
+  return word
 }
 
 /**
