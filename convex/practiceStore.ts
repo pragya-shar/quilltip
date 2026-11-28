@@ -120,12 +120,20 @@ async function renewable(
   ctx: MutationCtx,
   account: Doc<'tabAccounts'>,
   keyId: number,
+  grants: Doc<'practiceGrants'>[],
   now: number
 ): Promise<boolean> {
   const key = await tabKey(ctx, account._id, keyId)
-  // The time rule only: a key revoked in the app, with days left, is not
-  // renewable, so a revocation never opens a renewal outside the count.
   if (!key?.granted) return false
+  // The time rule only, by the end the key was registered with (its grant
+  // row), never the mirrored end: a revocation, in the app or on chain
+  // (which lowers the key's `valid_until`), never opens a renewal outside
+  // the count.
+  const registered = grants.find(
+    (g) =>
+      g.status === 'sent' && g.keyId === keyId && g.validUntil !== undefined
+  )?.validUntil
+  if (registered === undefined) return false
   let ledger: number
   try {
     ledger = await currentLedgerEstimate(
@@ -136,7 +144,7 @@ async function renewable(
   } catch {
     return false
   }
-  return key.validUntilLedger <= ledger + RENEW_WITHIN_LEDGERS
+  return registered <= ledger + RENEW_WITHIN_LEDGERS
 }
 
 /** A renewal challenge lives this long. */
@@ -307,7 +315,7 @@ export const reserve = internalMutation({
         // challenge stays used.
         if (proven === null) return { refused: 'PRACTICE_RENEWAL_INVALID' }
         if (
-          (await renewable(ctx, account, proven, args.now)) &&
+          (await renewable(ctx, account, proven, mine, args.now)) &&
           !mine.some((g) => g.replaces === proven)
         ) {
           renews = proven

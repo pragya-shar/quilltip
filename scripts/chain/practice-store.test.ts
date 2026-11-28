@@ -138,6 +138,12 @@ async function started(
     t,
     args(id, { kind: 'session', now: NOW - DAY, devicePublicKey: device() })
   )
+  // The key's end as the grant registered it.
+  await t.mutation(internal.practiceStore.setValidUntil, {
+    grantId: r.grantId,
+    validUntil: key.validUntilLedger ?? LEDGER + 7 * 17_280,
+    now: NOW - DAY,
+  })
   await t.mutation(internal.practiceStore.finish, {
     grantId: r.grantId,
     txHash: 'first',
@@ -590,6 +596,29 @@ describe('a renewal is not a new phone', () => {
     await t.run(async (ctx) => {
       const k = (await ctx.db.query('tabSessionKeys').first())!
       await ctx.db.patch(k._id, { revoked: true, revokedInApp: true })
+    })
+    for (let i = 0; i < 2; i++) {
+      const d = device()
+      const r = await key(t, id, d, await proof(t, id, old, d))
+      expect(
+        (await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces
+      ).toBeUndefined()
+    }
+    const d = device()
+    expect(await code(key(t, id, d, await proof(t, id, old, d)))).toBe(
+      'PRACTICE_TODAY_USED'
+    )
+  })
+
+  it('a key revoked on chain with days left is not renewable: the registered end decides, not the lowered one', async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t, {
+      validUntilLedger: LEDGER + 7 * 17_280,
+    })
+    // The chain's KeyRevoked lowers the key's end to now in the mirror.
+    await t.run(async (ctx) => {
+      const k = (await ctx.db.query('tabSessionKeys').first())!
+      await ctx.db.patch(k._id, { revoked: true, validUntilLedger: LEDGER })
     })
     for (let i = 0; i < 2; i++) {
       const d = device()
