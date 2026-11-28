@@ -30,14 +30,108 @@ function skipped(node: Node, root: Element): boolean {
   return Boolean(skip && root.contains(skip))
 }
 
+/**
+ * The body's text, indexed once per version of the body: its text nodes in
+ * document order (skipped ones left out), where each starts, and each
+ * node's place. Every offset question below reads this instead of walking
+ * the body again, so line work grows with the text, not with its square.
+ */
+type TextIndex = {
+  nodes: Text[]
+  /** `starts[i]`: the offset where `nodes[i]` begins. */
+  starts: number[]
+  total: number
+  at: Map<Node, number>
+  /** Changes whenever the body does: for results kept per version. */
+  version: number
+}
+
+const indexes = new WeakMap<
+  Element,
+  { index: TextIndex; watch: MutationObserver | null; stale: boolean }
+>()
+let versions = 0
+
+function buildIndex(root: Element): TextIndex {
+  // Skipped subtrees are rejected whole, so no text node asks its ancestors.
+  const walker = root.ownerDocument.createTreeWalker(
+    root,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode: (node) =>
+        node.nodeType === Node.ELEMENT_NODE &&
+        (node as Element).matches(SKIP_SELECTOR)
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_ACCEPT,
+    }
+  )
+  const nodes: Text[] = []
+  const starts: number[] = []
+  const at = new Map<Node, number>()
+  let total = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType !== Node.TEXT_NODE) continue
+    at.set(node, nodes.length)
+    nodes.push(node as Text)
+    starts.push(total)
+    total += (node as Text).length
+  }
+  return { nodes, starts, total, at, version: ++versions }
+}
+
+function textIndex(root: Element): TextIndex {
+  const kept = indexes.get(root)
+  // A change to the body (a mark drawn, text split) makes the index stale:
+  // the watcher says so when its records are delivered, and a change made
+  // in this same task is still in its queue, read now.
+  if (kept?.watch && !kept.stale && kept.watch.takeRecords().length === 0)
+    return kept.index
+  const index = buildIndex(root)
+  if (kept?.watch) {
+    kept.watch.takeRecords()
+    kept.index = index
+    kept.stale = false
+    return index
+  }
+  const entry: {
+    index: TextIndex
+    watch: MutationObserver | null
+    stale: boolean
+  } = { index, watch: null, stale: false }
+  if (typeof MutationObserver !== 'undefined') {
+    entry.watch = new MutationObserver(() => {
+      entry.stale = true
+    })
+    entry.watch.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['data-read-skip'],
+    })
+  }
+  indexes.set(root, entry)
+  return index
+}
+
+/** The last node whose start is at or before `offset` (0 when none). */
+function nodeAtOrBefore(index: TextIndex, offset: number): number {
+  let low = 0
+  let high = index.nodes.length - 1
+  let found = 0
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    if (index.starts[mid]! <= offset) {
+      found = mid
+      low = mid + 1
+    } else high = mid - 1
+  }
+  return found
+}
+
 /** The body's text nodes in document order, without skipped ones. */
 export function textNodes(root: Element): Text[] {
-  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  const nodes: Text[] = []
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!skipped(node, root)) nodes.push(node as Text)
-  }
-  return nodes
+  return textIndex(root).nodes
 }
 
 /** The text offset of a DOM boundary point inside `root`, or null. */
@@ -47,48 +141,58 @@ export function offsetOf(
   offset: number
 ): number | null {
   if (!root.contains(node)) return null
+  const index = textIndex(root)
+  const place = index.at.get(node)
+  if (place !== undefined) return index.starts[place]! + offset
+  // A point between nodes: the text before it.
   const range = root.ownerDocument.createRange()
   range.setStart(root, 0)
   range.setEnd(node, offset)
-  let total = 0
-  for (const text of textNodes(root)) {
-    if (text === node) return total + offset
-    if (!range.intersectsNode(text)) break
-    total += text.length
+  let low = 0
+  let high = index.nodes.length - 1
+  let before = 0
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    const text = index.nodes[mid]!
+    // Wholly before the point: the range holds its end.
+    if (range.comparePoint(text, text.length) <= 0) {
+      before = index.starts[mid]! + text.length
+      low = mid + 1
+    } else high = mid - 1
   }
-  return total
+  return before
 }
 
 /** A DOM range over `[start, end)` of the body's text, or null. */
 export function rangeAt(root: Element, start: number, end: number): Range {
   const range = root.ownerDocument.createRange()
-  let seen = 0
-  let started = false
-  const nodes = textNodes(root)
-  for (const text of nodes) {
-    const next = seen + text.length
-    // A boundary between two nodes starts in the later one and ends in the
-    // earlier one, so the range holds no empty edge.
-    if (!started && start < next) {
-      range.setStart(text, start - seen)
-      started = true
-    }
-    if (started && end <= next) {
-      range.setEnd(text, end - seen)
-      return range
-    }
-    seen = next
-  }
+  const index = textIndex(root)
+  const { nodes, starts, total } = index
+  const last = nodes.at(-1)
   // Past the end of the text: a collapsed range at its end, inside `root`,
   // never one that starts at the document (its default start).
-  const last = nodes.at(-1)
-  if (!started) {
+  if (!last || start >= total) {
     if (last) range.setStart(last, last.length)
     else range.setStart(root, root.childNodes.length)
     range.collapse(true)
     return range
   }
-  if (last) range.setEnd(last, last.length)
+  // A boundary between two nodes starts in the later one and ends in the
+  // earlier one, so the range holds no empty edge.
+  let first = nodeAtOrBefore(index, Math.max(0, start))
+  while (
+    first < nodes.length - 1 &&
+    starts[first]! + nodes[first]!.length <= start
+  )
+    first++
+  range.setStart(nodes[first]!, Math.max(0, start - starts[first]!))
+  if (end >= total) {
+    range.setEnd(last, last.length)
+    return range
+  }
+  let lastAt = nodeAtOrBefore(index, end)
+  while (lastAt > first && starts[lastAt]! >= end) lastAt--
+  range.setEnd(nodes[lastAt]!, end - starts[lastAt]!)
   return range
 }
 
@@ -107,10 +211,19 @@ export function blockText(
   root: Element,
   block: Element
 ): { start: number; text: string; gaps: number[] } {
-  let start = 0
-  for (const node of textNodes(root)) {
-    if (block.contains(node)) break
-    start += node.length
+  // Where the block starts: its first indexed text node's offset.
+  const index = textIndex(root)
+  let start = index.total
+  const inBlock = root.ownerDocument.createTreeWalker(
+    block,
+    NodeFilter.SHOW_TEXT
+  )
+  for (let node = inBlock.nextNode(); node; node = inBlock.nextNode()) {
+    const place = index.at.get(node)
+    if (place !== undefined) {
+      start = index.starts[place]!
+      break
+    }
   }
   // The block's text, and the offsets where a hard break or an inline image
   // sits between two of its text nodes: the sentence rule reads each as a
@@ -165,11 +278,14 @@ export function linesStillRead<
 }
 
 export function textBetween(root: Element, start: number, end: number): string {
-  let seen = 0
+  const index = textIndex(root)
   let out = ''
   let lastBlock: Element | null = null
   let lastNode: Node | null = null
-  for (const node of textNodes(root)) {
+  // From the node at `start`, not from the top of the body.
+  const from = nodeAtOrBefore(index, Math.max(0, start))
+  let seen = index.starts[from] ?? 0
+  for (const node of index.nodes.slice(from)) {
     const next = seen + node.length
     if (next > start && seen < end) {
       const block =
@@ -284,6 +400,10 @@ export function sentenceAtLine(
  * each paragraph and list item, as passages. The keyboard walks this list.
  */
 export function lineSentences(root: Element): Passage[] {
+  // Once per version of the body: the keyboard asks on every key.
+  const version = textIndex(root).version
+  const kept = sentencesKept.get(root)
+  if (kept?.version === version) return kept.sentences
   const out: Passage[] = []
   const seen = new Set<Element>()
   for (const node of textNodes(root)) {
@@ -303,8 +423,14 @@ export function lineSentences(root: Element): Passage[] {
       })
     }
   }
+  sentencesKept.set(root, { version, sentences: out })
   return out
 }
+
+const sentencesKept = new WeakMap<
+  Element,
+  { version: number; sentences: Passage[] }
+>()
 
 /** The caret under a point, in engines with either API. */
 export function caretAt(doc: Document, x: number, y: number): Point | null {
@@ -352,8 +478,10 @@ export function passagePlacement(
  * line in a list item or a nested paragraph, which have no anchor.
  */
 export function anchorAt(root: Element, startOffset: number): string | null {
-  let at = 0
-  for (const node of textNodes(root)) {
+  const index = textIndex(root)
+  const from = nodeAtOrBefore(index, Math.max(0, startOffset))
+  let at = index.starts[from] ?? 0
+  for (const node of index.nodes.slice(from)) {
     if (startOffset < at + node.length) {
       const block = lineBlockOf(root, node)
       const match = block?.id.match(/^s-(\d+)-0$/)
