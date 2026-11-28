@@ -14,7 +14,6 @@ import { buildArticlePublicPath } from '@/lib/articles/public-url'
 import { DeleteQueue, type DeletePhase } from '@/lib/drafts/deleteQueue'
 import type { DraftRecord } from '@/lib/drafts/record'
 import { deskDrafts, type DeskDraft } from '@/lib/drafts/desk'
-import { makeAccountPort, makeRowReader } from './accountPort'
 
 /** How long a deleted draft can be brought back before it goes. */
 export const UNDO_MS = 5_000
@@ -58,13 +57,19 @@ export function useDrafts(auth: Auth) {
     if (auth.loading) return
     let cancelled = false
     void (async () => {
-      const [{ writeStore }, maintenance, { sendWaitingDrafts }, storage] =
-        await Promise.all([
-          import('@/lib/drafts/openStore'),
-          import('@/lib/drafts/maintenance'),
-          import('@/lib/drafts/session'),
-          import('@/lib/drafts/deviceStore'),
-        ])
+      const [
+        { writeStore },
+        maintenance,
+        { sendWaitingDrafts },
+        storage,
+        { makeAccountPort, makeRowReader },
+      ] = await Promise.all([
+        import('@/lib/drafts/openStore'),
+        import('@/lib/drafts/maintenance'),
+        import('@/lib/drafts/session'),
+        import('@/lib/drafts/deviceStore'),
+        import('./accountPort'),
+      ])
       const store = await writeStore()
       if (cancelled) return
       const local = storage.safeLocalStorage()
@@ -206,12 +211,17 @@ export function useDrafts(auth: Auth) {
 
   const addToAccount = useCallback(async () => {
     if (!auth.userId) return
-    const [{ writeStore }, { DraftSession }, { safeLocalStorage }] =
-      await Promise.all([
-        import('@/lib/drafts/openStore'),
-        import('@/lib/drafts/session'),
-        import('@/lib/drafts/deviceStore'),
-      ])
+    const [
+      { writeStore },
+      { DraftSession },
+      { safeLocalStorage },
+      { makeAccountPort },
+    ] = await Promise.all([
+      import('@/lib/drafts/openStore'),
+      import('@/lib/drafts/session'),
+      import('@/lib/drafts/deviceStore'),
+      import('./accountPort'),
+    ])
     const store = await writeStore()
     const port = makeAccountPort(convex, auth.userId)
     for (const draft of ownerless) {
