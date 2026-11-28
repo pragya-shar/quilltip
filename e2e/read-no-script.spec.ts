@@ -98,7 +98,8 @@ test('a paragraph anchor is in the HTML and lands with no script', async ({
   request,
 }) => {
   const html = await (await request.get(FIXTURE_ARTICLE_PATH)).text()
-  expect(html).toContain('<p id="s-0-0">')
+  // The lead-in paragraph takes its direction from its own text.
+  expect(html).toContain('<p id="s-0-0" dir="auto">')
   expect(html).toContain('<p id="s-12-0">')
   await page.goto(`${FIXTURE_ARTICLE_PATH}#s-12-0`)
   const top = await page.evaluate(
