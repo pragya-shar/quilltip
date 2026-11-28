@@ -114,21 +114,23 @@ async function start(
   }
 }
 
-/** A stopped check leaves no server holding its port. */
+/**
+ * Waits until the port refuses connections: a stopped check leaves no server
+ * holding it. No deadline of its own; the test's timeout bounds the wait.
+ */
 async function expectGone(port: number) {
   expect(port).toBeGreaterThan(0)
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
-    const answers = await fetch(`http://127.0.0.1:${port}/login`, {
+  for (;;) {
+    const state = await fetch(`http://127.0.0.1:${port}/login`, {
       signal: AbortSignal.timeout(500),
     }).then(
-      () => true,
-      () => false
+      () => 'answers',
+      (error: { cause?: { code?: string } }) =>
+        error.cause?.code === 'ECONNREFUSED' ? 'refused' : 'no answer'
     )
-    if (!answers) return
+    if (state === 'refused') return
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  throw new Error(`Port ${port} still answers after the check stopped`)
 }
 
 /** A port that a server holds on `host`; connections to it are closed. */
