@@ -187,12 +187,13 @@ lag alert.
 functions on the live deployment, outside a maintenance window. It replaces
 the dashboard for the daily reconciliation dry run.
 
-| Function                            | Arguments                 | Used in                                                         |
-| ----------------------------------- | ------------------------- | --------------------------------------------------------------- |
-| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}` | [Stale settlement reserves](#stale-settlement-reserves), step 2 |
-| `chain/config:getChainConfig`       | none                      | Cutover stages 1 and 3                                          |
-| `earningsTotalsBackfill:progress`   | none                      | Cutover stage 5A and section 9                                  |
-| `articleImageHosts:countImageHosts` | none                      | Cutover stage 1, step 4                                         |
+| Function                            | Arguments                 | Used in                                                                       |
+| ----------------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
+| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}` | [Stale settlement reserves](#stale-settlement-reserves), step 2               |
+| `chain/config:getChainConfig`       | none                      | Cutover stages 1 and 3                                                        |
+| `earningsTotalsBackfill:progress`   | none                      | Cutover stage 5A and section 9                                                |
+| `articleImageHosts:countImageHosts` | none                      | Cutover stage 1, step 4                                                       |
+| `auth:planEmailNormalization`       | none                      | [Email normalization step](#email-normalization-step) (its output is private) |
 
 Every other function, argument or value is refused. The tool never sends
 `apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).
@@ -245,6 +246,51 @@ directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,
 
 There is no read-only function for the settler's last run yet. Check it in the
 dashboard's cron jobs list (`settle due tab vouchers`).
+
+## Email normalization step
+
+Every sign-in flow names an account by its email in account form: spaces at
+either end dropped and letters in lower case, nothing else. Accounts stored
+before that keep their old form until this step rewrites them. Until then,
+sign-in does not find such an account, and sign-up for the same address
+makes a separate one.
+
+Order on the live deployment:
+
+1. Take the deployment snapshot (the way back: the rewrite is not reversed by
+   code).
+2. Deploy the release that carries the account form. New sign-ups are stored
+   in it from then on.
+3. In the same window, run the plan (a dry run that writes nothing) with the
+   [read-only tool](#read-only-operations-on-the-live-deployment):
+
+   ```bash
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailNormalization > <private folder>/email-plan.json
+   ```
+
+   **The output holds email addresses.** It goes into the private folder
+   only, never into an issue, a pull request, a commit or a shared chat.
+   It lists `accounts` (the count), `rewrite` (each account to bring to the
+   account form, with `accountId`, `userId`, `from`, `to`) and `decide`
+   (each address with more than one account).
+
+4. For each `rewrite` entry, a window operation with exactly its account id
+   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+
+   ```bash
+   bun scripts/live-window.ts run convex-run auth:applyEmailNormalization '{"accountId":"<accountId>"}'
+   ```
+
+   It judges the plan again in its own transaction, rewrites the stored id and
+   the user's email together, drops that account's open reset codes, and
+   answers `rewritten`. Anything else answers `left` and changes nothing, so a
+   repeated call is safe. Signed-in people stay signed in: sessions are keyed
+   by user, not by email.
+
+5. Run the plan again: `rewrite` is empty. Entries under `decide` are not
+   rewritten by the step; each may hold money, articles and a handle, so the
+   owner decides them by hand.
 
 ## Stale settlement reserves
 
