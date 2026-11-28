@@ -58,7 +58,7 @@ const load = (path: string, headers: Record<string, string> = {}) =>
     })
   )
 
-test.each(['/login', '/dashboard/feedback', '/'])(
+test.each(['/signin', '/dashboard/feedback', '/'])(
   'a full load of %s passes on no route header',
   async (path) => {
     const { names, route } = passed(await load(path))
