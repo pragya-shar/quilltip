@@ -34,14 +34,18 @@ function registry(): {
     : null
 }
 
-/** Wraps a range's text nodes in elements made by `make`. */
-function wrap(range: Range, make: () => HTMLElement): HTMLElement[] {
+/** Wraps a range's text nodes in elements made by `make`, inside `body`
+ * only: never a node of the page around the article. */
+function wrap(
+  body: Element,
+  range: Range,
+  make: () => HTMLElement
+): HTMLElement[] {
   const marks: HTMLElement[] = []
-  const root = range.commonAncestorContainer
-  const walker = document.createTreeWalker(
-    root.nodeType === Node.TEXT_NODE ? root.parentNode! : root,
-    NodeFilter.SHOW_TEXT
-  )
+  const common = range.commonAncestorContainer
+  const from = common.nodeType === Node.TEXT_NODE ? common.parentNode! : common
+  if (!body.contains(from)) return marks
+  const walker = document.createTreeWalker(from, NodeFilter.SHOW_TEXT)
   const nodes: Text[] = []
   for (let node = walker.nextNode(); node; node = walker.nextNode())
     if (range.intersectsNode(node)) nodes.push(node as Text)
@@ -99,8 +103,8 @@ const passageMark = (state: 'mine' | 'kept' | 'chosen') => () =>
  * skipped by the text offsets (`data-read-skip`), so lines chosen later
  * still line up.
  */
-function markTipped(range: Range): HTMLElement[] {
-  const marks = wrap(range, passageMark('mine'))
+function markTipped(body: Element, range: Range): HTMLElement[] {
+  const marks = wrap(body, range, passageMark('mine'))
   const last = marks.at(-1)
   if (!last) return marks
   const check = element('span', 'qt-mark__check', { 'data-read-skip': '' })
@@ -132,7 +136,7 @@ export function paintPassages(
   const toRange = (span: PaintedSpan) =>
     rangeAt(body, span.startOffset, span.endOffset)
   const added: HTMLElement[] = lines.tipped.flatMap((span) =>
-    markTipped(toRange(span))
+    markTipped(body, toRange(span))
   )
   const selection = window.getSelection()
   const selecting =
@@ -153,12 +157,14 @@ export function paintPassages(
     }
   }
   for (const span of lines.kept)
-    added.push(...wrap(toRange(span), passageMark('kept')))
+    added.push(...wrap(body, toRange(span), passageMark('kept')))
   if (lines.chosen)
-    added.push(...wrap(toRange(lines.chosen), passageMark('chosen')))
+    added.push(...wrap(body, toRange(lines.chosen), passageMark('chosen')))
   if (lines.cursor)
     added.push(
-      ...wrap(toRange(lines.cursor), () => element('mark', 'qt-read__cursor'))
+      ...wrap(body, toRange(lines.cursor), () =>
+        element('mark', 'qt-read__cursor')
+      )
     )
   return () => unwrap(added.reverse())
 }

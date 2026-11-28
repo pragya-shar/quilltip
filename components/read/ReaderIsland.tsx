@@ -56,9 +56,9 @@ export function ReaderIsland({
   const tippedBefore = useTippedLines(article.id)
   const signedIn = useBalanceReading().auth === 'signed-in'
   const keptOnServer = useKeptLines(article.id, signedIn)
-  const [kept, setKept] = useState<(PaintedSpan & { id: Id<'highlights'> })[]>(
-    []
-  )
+  const [kept, setKept] = useState<
+    (PaintedSpan & { id: Id<'highlights'>; text: string })[]
+  >([])
   // Kept lines come back from the server on every open; a Keep or a
   // removal here shows at once and is confirmed when the server answers.
   useEffect(() => {
@@ -140,11 +140,14 @@ export function ReaderIsland({
   // Keep is a toggle on the chosen line (KeepButton). A kept line keeps
   // its highlight id, so letting it go removes that highlight.
   const [keepPending, setKeepPending] = useState(false)
+  // Kept only where the kept text is the chosen line's: after an edit, a
+  // kept row at these offsets may name another sentence.
   const keptHere = passage
     ? kept.find(
         (k) =>
           k.startOffset === passage.startOffset &&
-          k.endOffset === passage.endOffset
+          k.endOffset === passage.endOffset &&
+          k.text === passage.text
       )
     : undefined
   const keepLine = useCallback(
@@ -153,7 +156,12 @@ export function ReaderIsland({
       if (id !== null)
         setKept((list) => [
           ...list,
-          { startOffset: line.startOffset, endOffset: line.endOffset, id },
+          {
+            startOffset: line.startOffset,
+            endOffset: line.endOffset,
+            text: line.text,
+            id,
+          },
         ])
     },
     [actions, article.id]

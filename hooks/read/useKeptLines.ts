@@ -9,6 +9,9 @@ export type KeptLine = {
   id: Id<'highlights'>
   startOffset: number
   endOffset: number
+  /** The text kept: a line is marked only where the article still reads
+   * it at these offsets (an edit can move or remove it). */
+  text: string
 }
 
 /**
@@ -34,6 +37,7 @@ export function useKeptLines(
         id: row._id,
         startOffset: row.startOffset,
         endOffset: row.endOffset,
+        text: row.text,
       }))
   }, [me, rows, signedIn])
 }

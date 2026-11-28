@@ -79,7 +79,15 @@ export function rangeAt(root: Element, start: number, end: number): Range {
     }
     seen = next
   }
+  // Past the end of the text: a collapsed range at its end, inside `root`,
+  // never one that starts at the document (its default start).
   const last = nodes.at(-1)
+  if (!started) {
+    if (last) range.setStart(last, last.length)
+    else range.setStart(root, root.childNodes.length)
+    range.collapse(true)
+    return range
+  }
   if (last) range.setEnd(last, last.length)
   return range
 }
@@ -144,6 +152,18 @@ function breakBetween(block: Element, before: Node, after: Node): boolean {
  * (`passageText` of the shared rule): one space at each hard break or
  * inline image inside a block, and one space between blocks.
  */
+/**
+ * The lines whose stored text the body still reads at their offsets: after
+ * an edit, a stored line can name other words, or lie past the end.
+ */
+export function linesStillRead<
+  T extends { startOffset: number; endOffset: number; text: string },
+>(root: Element, lines: readonly T[]): T[] {
+  return lines.filter(
+    (line) => textBetween(root, line.startOffset, line.endOffset) === line.text
+  )
+}
+
 export function textBetween(root: Element, start: number, end: number): string {
   let seen = 0
   let out = ''

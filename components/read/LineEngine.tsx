@@ -17,6 +17,7 @@ import {
   anchorAt,
   blockText,
   lineBlockOf,
+  linesStillRead,
   passagePlacement,
   rangeAt,
   sentenceAtLine,
@@ -218,9 +219,10 @@ export function LineEngine({
   article: IslandArticle
   /** A tip holds the chosen line: it can be neither changed nor let go. */
   locked: boolean
-  kept: PaintedSpan[]
+  /** Kept lines with their text: painted only where the text still reads it. */
+  kept: (PaintedSpan & { text: string })[]
   /** Kept lines from the server, for `?highlight=`. */
-  keptOnServer: (PaintedSpan & { id: string })[] | undefined
+  keptOnServer: (PaintedSpan & { id: string; text: string })[] | undefined
   tippedHere: PaintedSpan[]
   tippedBefore: TippedLine[]
   onPassage: (line: ChosenLine | null) => void
@@ -345,12 +347,7 @@ export function LineEngine({
   // Earlier tips are marked only where the text still reads as tipped.
   const tipped = useMemo(() => {
     const root = tippedBefore.length ? body() : null
-    const before = root
-      ? tippedBefore.filter(
-          (line) =>
-            textBetween(root, line.startOffset, line.endOffset) === line.text
-        )
-      : []
+    const before = root ? linesStillRead(root, tippedBefore) : []
     const all = [...before, ...tippedHere]
     return all.filter(
       (span, index) =>
@@ -362,13 +359,19 @@ export function LineEngine({
     )
   }, [tippedBefore, tippedHere])
 
+  // Kept lines are marked only where the text still reads as kept.
+  const keptNow = useMemo(() => {
+    const root = kept.length ? body() : null
+    return root ? linesStillRead(root, kept) : []
+  }, [kept])
+
   // Paint the chosen and tipped lines; place the chosen line's tick.
   useEffect(() => {
     const root = body()
     if (!root) return
     const cleanup = paintPassages(root, {
       chosen: passage,
-      kept,
+      kept: keptNow,
       tipped,
       cursor,
     })
@@ -389,7 +392,7 @@ export function LineEngine({
       resize.disconnect()
       cleanup()
     }
-  }, [passage, kept, tipped, cursor, selecting])
+  }, [passage, keptNow, tipped, cursor, selecting])
 
   // A native selection that settles leaves the marks to the highlights;
   // once it collapses, the marks are drawn again in the text.
@@ -497,6 +500,10 @@ export function LineEngine({
     const root = body()
     const frame = document.getElementById(READ_MARGIN_ID)
     if (!root || !frame) return
+    // Only where the article still reads the kept text: else, the page
+    // stays where it opened.
+    if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
+      return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
     window.scrollBy({
