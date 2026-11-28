@@ -104,9 +104,18 @@
   .qt-signin-page__live[data-state='leaving'] {
     visibility: hidden;
   }
-  /* A press held before the page script runs: show it was taken. */
+  /* A press held before the page script runs: answered from the next
+     frame with "One moment…", and no second press. */
+  .qt-signin__held,
+  .qt-signin__form[data-held-submit] .qt-signin__ready {
+    display: none;
+  }
+  .qt-signin__form[data-held-submit] .qt-signin__held {
+    display: inline;
+  }
   .qt-signin__form[data-held-submit] [type='submit'] {
-    opacity: 0.6;
+    opacity: 0.65;
     pointer-events: none;
+    cursor: wait;
   }
 }

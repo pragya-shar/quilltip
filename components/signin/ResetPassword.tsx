@@ -8,6 +8,7 @@ import { Notice } from '@/system/components/Notice'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextField } from '@/system/components/TextField'
 import { focusDestination } from '@/system/inputModality'
+import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
 import { usePasswordReset } from '@/hooks/auth/usePasswordReset'
 import { AUTH_MESSAGES } from '@/lib/auth/authErrors'
 import {
@@ -43,6 +44,9 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const notice = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLParagraphElement>(null)
   const [prefill, setPrefill] = useState({ email: '', code: '' })
+  // A press before the page script runs is held, then sent once from here.
+  const earlyRequest = useEarlySubmit('reset-request')
+  const earlyVerify = useEarlySubmit('reset-verify')
 
   useEffect(() => {
     const fragment = new URLSearchParams(location.hash.slice(1))
@@ -168,6 +172,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
       ) : null}
       {step === 'request' ? (
         <form
+          {...earlyRequest}
           key="request"
           className="qt-signin__form"
           method="post"
@@ -212,6 +217,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
         </form>
       ) : (
         <form
+          {...earlyVerify}
           key="verify"
           className="qt-signin__form"
           method="post"
