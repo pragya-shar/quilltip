@@ -203,7 +203,9 @@ test.describe('passkey account', () => {
     await signIn.click()
     await expect(signIn).toBeEnabled()
     await expect(page).toHaveURL(/\/signin/)
-    await expect(page.getByRole('alert')).toHaveCount(0)
+    // No notice: the person closed the sheet and knows it. (The page's
+    // empty live regions are always there.)
+    await expect(page.locator('.qt-signin__notice')).toHaveCount(0)
     // The email form is still there, untouched.
     await expect(page.getByLabel('Email')).toBeVisible()
   })
