@@ -240,6 +240,11 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    amount it would mark as indexed. Add `"keyId"` and `"writer"` to limit
    it to one pair.
 
+   One call makes at most 50 contract reads. For a reader with more keys
+   and pairs it returns `continuing`, and the read goes on in scheduled
+   calls from the same snapshot. The result of the last call is in the
+   Convex function logs, on the line `tabReconcile.run result`.
+
 3. Apply, with a note for the record:
 
    ```bash
@@ -259,7 +264,7 @@ It refuses, and writes nothing, when it cannot prove the release:
 | `CHANGED`          | The account changed between the snapshot and the write (a tip or an event). Run it again.                                                                                                                   |
 | `INDEXER_BEHIND`   | The indexer has not applied the ledger the chain was read at. Wait, or fix the indexer.                                                                                                                     |
 | `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                               |
-| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read. Run it again.                                                                                                    |
+| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read, or an event of this reader falls between the first and the last contract read. Run it again.                     |
 | `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                   |
 | `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                            |
 | `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again. |
