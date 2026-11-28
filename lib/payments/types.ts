@@ -216,6 +216,13 @@ export type EarningsView = {
 }
 
 export type TipController = {
+  /**
+   * The target this controller sends for, when it sends: computed from the
+   * control's registration, so for a moment after the control's target
+   * changes it can still be the previous one. A control compares it with
+   * what it shows before it sends. Absent on controllers that never send.
+   */
+  target?: TipTarget
   state: TipPhase
   /** The amount the tip button states and sends; null when none fits. */
   amount: Money | null

@@ -17,6 +17,16 @@ export function articleIdOf(value: unknown): Id<'articles'> | null {
     : null
 }
 
+/**
+ * One key per tipped thing: the article id, with the passage's offsets for
+ * a line. Two targets with the same key are the same tip target.
+ */
+export function targetKey(target: TipTarget): string {
+  return target.kind === 'passage'
+    ? `${target.articleId}:${target.passage.startOffset}:${target.passage.endOffset}`
+    : target.articleId
+}
+
 /** A whole-article target, or a passage target when `passage` is given. */
 export function tipTargetOf(
   articleId: unknown,

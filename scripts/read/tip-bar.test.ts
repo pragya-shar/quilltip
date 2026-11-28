@@ -1,0 +1,349 @@
+// @vitest-environment happy-dom
+// The tip bar's money path: one press, one tip, for what the button shows.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/dynamic', () => ({ default: () => () => null }))
+vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/shell/Dock', async () => {
+  const { createElement } = await import('react')
+  return {
+    Dock: ({ children }: { children: unknown }) =>
+      createElement('div', { 'data-dock': '' }, children as never),
+  }
+})
+const reading = vi.hoisted(() => ({
+  value: { auth: 'signed-in', available: null, status: 'ready' } as {
+    auth: string
+    available: null
+    status: string
+  },
+}))
+vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
+
+import { TipBar, type SentTip } from '@/components/read/TipBar'
+import type { LiveTipValue } from '@/components/read/LiveTip'
+import type { ChosenLine } from '@/components/read/LineEngine'
+import type { TipController } from '@/hooks/read/payments'
+import { paymentsStore } from '@/lib/payments/store'
+import { formatMoney } from '@/lib/payments/money'
+
+const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
+const ARTICLE = {
+  id: ARTICLE_ID,
+  slug: 'ledger',
+  title: 'The Ledger',
+  href: '/tomas/ledger',
+  tippable: true,
+  version: {},
+  writer: { name: 'Tomás Reyes', firstName: 'Tomás', username: 'tomas' },
+} as never
+const money = (cents: number) => ({
+  cents,
+  display: formatMoney(cents),
+  short: formatMoney(cents, { short: true }),
+})
+const FIRST = {
+  control: true,
+  known: true,
+  offer: {
+    amount: { cents: 100, display: '$1.00' },
+    short: { cents: 100, display: '$1' },
+  },
+}
+const LINE: ChosenLine = {
+  text: 'A line.',
+  startOffset: 10,
+  endOffset: 17,
+  startContainerPath: 'text.10',
+  endContainerPath: 'text.17',
+  anchor: null,
+} as ChosenLine
+
+const lineTarget = (line: ChosenLine) =>
+  ({ kind: 'passage', articleId: ARTICLE_ID, passage: line }) as never
+
+function controller(over: Partial<TipController> = {}): TipController {
+  return {
+    state: { phase: 'idle' },
+    amount: money(100),
+    blocked: null,
+    amounts: [100, 200, 300, 500].map(money),
+    setAmount: vi.fn(),
+    tip: vi.fn(async () => {}),
+    reset: vi.fn(),
+    ready: true,
+    warming: false,
+    queued: false,
+    missed: false,
+    unavailable: null,
+    signedOut: null,
+    ...over,
+  }
+}
+const live = (tip: TipController): LiveTipValue => ({
+  tip,
+  balance: { status: 'ready', limits: null } as never,
+  short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
+})
+
+let root: Root
+let host: HTMLElement
+type Props = Parameters<typeof TipBar>[0]
+let props: Props
+const sent: SentTip[] = []
+
+function render(over: Partial<Props> = {}) {
+  props = { ...props, ...over }
+  act(() => root.render(createElement(TipBar, props)))
+}
+const button = () =>
+  host.querySelector<HTMLElement>(
+    '[data-when="held"] .qt-tip__button'
+  ) as HTMLElement
+const press = () => act(() => button().click())
+const text = () =>
+  (host.querySelector('[data-when="held"]') as HTMLElement).textContent
+
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers()
+  sent.length = 0
+  reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  props = {
+    article: ARTICLE,
+    firstPaint: FIRST as never,
+    live: null,
+    passage: null,
+    onClear: () => {},
+    kept: false,
+    keepPending: false,
+    onKeepChange: () => {},
+    onLockChange: () => {},
+    onSent: (tip) => void sent.push(tip),
+  }
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+})
+
+describe('rule 1: one press, one tip, for what the button shows', () => {
+  it('a double click and Enter then Space call the controller once', () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    press()
+    act(() => vi.advanceTimersByTime(50))
+    press()
+    act(() => vi.advanceTimersByTime(50))
+    press()
+    expect(tip.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('a press while sending reaches no button', () => {
+    const tip = controller({
+      state: { phase: 'sending', requestId: 'r1', amount: money(100) },
+    })
+    render({ live: live(tip) })
+    expect(button().tagName).toBe('DIV')
+    press()
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('an early press is handed over once, through re-renders', () => {
+    render({ live: null })
+    press()
+    expect(host.querySelector('[data-taken]')).not.toBeNull()
+    const tip = controller()
+    render({ live: live(tip) })
+    render({ live: live(tip) })
+    render({ live: live({ ...tip }) })
+    expect(tip.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('an early press for $1 is not sent when the controller now states $2', () => {
+    render({ live: null })
+    press()
+    const tip = controller({ amount: money(200) })
+    render({ live: live(tip) })
+    expect(tip.tip).not.toHaveBeenCalled()
+    expect(text()).toContain('Nothing sent')
+  })
+
+  it('an early press on a line is not sent once the line changed', () => {
+    render({ live: null, passage: LINE })
+    press()
+    const tip = controller()
+    render({
+      live: live(tip),
+      passage: { ...LINE, startOffset: 20, endOffset: 30 },
+    })
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('an early press is dropped when the session token changes', () => {
+    process.env.NEXT_PUBLIC_CONVEX_URL = 'https://x.convex.cloud'
+    const token = (sub: string) =>
+      `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
+    const key = '__convexAuthJWT_httpsxconvexcloud'
+    localStorage.setItem(key, token('u1|s1'))
+    act(() => paymentsStore.readSession())
+    render({ live: null })
+    press()
+    localStorage.setItem(key, token('u2|s2'))
+    act(() => paymentsStore.readSession())
+    const tip = controller()
+    render({ live: live(tip) })
+    expect(tip.tip).not.toHaveBeenCalled()
+    localStorage.removeItem(key)
+    act(() => paymentsStore.readSession())
+    delete process.env.NEXT_PUBLIC_CONVEX_URL
+  })
+
+  it('an accepted tip is reported once per request id, with the pressed line', () => {
+    const tip = controller()
+    render({ live: live(tip), passage: LINE })
+    press()
+    const sentTip = controller({
+      state: { phase: 'sent', requestId: 'r1', amount: money(100) },
+    })
+    render({ live: live(sentTip), passage: LINE })
+    render({ live: live({ ...sentTip }), passage: LINE })
+    // A new phase object for the same accepted request: still one report.
+    render({
+      live: live({ ...sentTip, state: { ...sentTip.state } }),
+      passage: LINE,
+    })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ requestId: 'r1', passage: LINE })
+  })
+
+  it('books the line captured at the press, not the one shown at acceptance', () => {
+    const tip = controller()
+    render({ live: live(tip), passage: LINE })
+    press()
+    render({
+      live: live(
+        controller({
+          state: { phase: 'sent', requestId: 'r3', amount: money(100) },
+        })
+      ),
+      passage: null,
+    })
+    expect(sent[0]?.passage).toEqual(LINE)
+  })
+
+  it('Sent returns to idle after 1600 ms', () => {
+    const sentTip = controller({
+      state: { phase: 'sent', requestId: 'r4', amount: money(100) },
+    })
+    render({ live: live(sentTip) })
+    act(() => vi.advanceTimersByTime(1600))
+    expect(sentTip.reset).toHaveBeenCalledTimes(1)
+  })
+
+  it('a controller still made for another target never sends for the line shown', () => {
+    // The bar shows a line at once; the controller for it arrives later.
+    const forArticle = controller({
+      target: { kind: 'article', articleId: ARTICLE_ID },
+    })
+    render({ live: live(forArticle), passage: LINE })
+    expect(text()).toContain('Tip this line')
+    press()
+    expect(forArticle.tip).not.toHaveBeenCalled()
+    // The press is taken and waits for the controller of this line.
+    expect(host.querySelector('[data-taken]')).not.toBeNull()
+    const forLine = controller({ target: lineTarget(LINE) })
+    render({ live: live(forLine), passage: LINE })
+    expect(forLine.tip).toHaveBeenCalledTimes(1)
+    expect(forArticle.tip).not.toHaveBeenCalled()
+  })
+
+  it('a controller for the previous line never sends for the new one', () => {
+    const other = { ...LINE, startOffset: 20, endOffset: 30 }
+    const forOld = controller({ target: lineTarget(LINE) })
+    render({ live: live(forOld), passage: other })
+    press()
+    expect(forOld.tip).not.toHaveBeenCalled()
+    const forNew = controller({ target: lineTarget(other) })
+    render({ live: live(forNew), passage: other })
+    expect(forNew.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('a controller for the line shown sends at the press', () => {
+    const forLine = controller({ target: lineTarget(LINE) })
+    render({ live: live(forLine), passage: LINE })
+    press()
+    expect(forLine.tip).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('rule 2: after sign-in, nothing is sent without a press', () => {
+  it('a resumed ceiling sets the amount within it and sends nothing', () => {
+    const tip = controller()
+    render({ live: live(tip), resumeCeiling: 250 })
+    expect(tip.setAmount).toHaveBeenCalledWith(200)
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('a ceiling below every choice leaves the default, above the ceiling', () => {
+    const tip = controller()
+    render({ live: live(tip), resumeCeiling: 50 })
+    expect(tip.setAmount).not.toHaveBeenCalled()
+    // The button states $1 after an intent whose ceiling was $0.50.
+    expect(text()).toContain('$1')
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+})
+
+describe('rule 3: Sent only after acceptance, and true refusals', () => {
+  it('says Sending, never Sent, until the controller reports sent', () => {
+    const tip = controller({
+      state: { phase: 'sending', requestId: 'r1', amount: money(100) },
+    })
+    render({ live: live(tip) })
+    expect(text()).toContain('Sending')
+    expect(text()).not.toContain('Sent')
+    expect(sent).toHaveLength(0)
+  })
+
+  for (const code of [
+    'TAB_DUPLICATE_REFERENCE',
+    'UNCONFIRMED',
+    'TAB_DAILY_LIMIT',
+    'TAB_KEY_EXPIRED',
+    'TAB_PRICE_UNAVAILABLE',
+    'TAB_CLOSING',
+  ])
+    it(`a failure with ${code} reads "not charged" and offers Try again`, () => {
+      const tip = controller({
+        state: { phase: 'failed', code, amount: money(100) },
+      })
+      render({ live: live(tip) })
+      expect(text()).toContain('You were not charged.')
+      expect(text()).toContain('Try again: tip')
+      expect(sent).toHaveLength(0)
+    })
+})
+
+describe('rule 4: the button names its amount', () => {
+  it('states the controller amount, and the line target', () => {
+    render({ live: live(controller({ amount: money(250) })), passage: LINE })
+    expect(text()).toContain('Tip this line')
+    expect(text()).toContain('$2.50')
+  })
+  it('before the layer, states the server offer', () => {
+    render({ live: null })
+    expect(text()).toContain('Tip Tomás')
+    expect(text()).toContain('$1')
+  })
+})

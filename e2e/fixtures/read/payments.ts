@@ -200,6 +200,8 @@ async function tip(target: TipTarget) {
 
 function controller(target: TipTarget): TipController {
   return {
+    // As the engine's: the target this controller sends for.
+    target,
     state: state.phase,
     amount: noAmount ? null : money(state.cents),
     blocked,

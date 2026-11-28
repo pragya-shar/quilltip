@@ -20,6 +20,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { tipAmount } from './money'
+import { targetKey } from './target'
 import { figuresShown, paymentsStore, type PaymentsState } from './store'
 import type {
   ActivityView,
@@ -136,6 +137,8 @@ export function shellController(id: string): TipController {
   const signedOut = !absent && state.auth === 'signed-out'
   const failed = !absent && state.engine === 'failed'
   return {
+    // A press sends for the registration at that moment (below).
+    target: state.registrations[id]?.target,
     state: { phase: 'idle' },
     amount: ONE,
     blocked: null,
@@ -197,7 +200,8 @@ function useShellTip(target: TipTarget, meta: TipMeta) {
   return useStore((s) => {
     const computed = figuresShown(s) ? s.tips[id] : undefined
     if (computed) return computed
-    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${id in s.missedTaps}`
+    const reg = s.registrations[id]
+    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${id in s.missedTaps}:${reg ? targetKey(reg.target) : ''}`
     const cached = shellControllers.get(id)
     if (cached && cached.key === key) return cached.value
     const value = shellController(id)

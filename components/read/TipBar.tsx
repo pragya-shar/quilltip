@@ -23,6 +23,8 @@ import { useBalanceReading } from '@/shell/balance'
 import { useEarlyPress } from '@/hooks/read/useEarlyPress'
 // The store only (a first load may hold it): the session a press is made in.
 import { paymentsStore } from '@/lib/payments/store'
+// The target key alone (no runtime): which target a controller sends for.
+import { targetKey } from '@/lib/payments/target'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type {
   Money,
@@ -210,6 +212,16 @@ export function TipBar({
     [firstPaint, early.missed]
   )
   const tip = live?.tip ?? firstTip
+  // The controller sends for its own target (`tip.target`), which follows
+  // the chosen line a moment after the bar shows it: a press waits until the
+  // two agree, so a tip is never sent for a target other than the line the
+  // button names, and the mark and the receipt name what was sent.
+  const shownKey = targetKey(
+    passage
+      ? { kind: 'passage', articleId: article.id, passage }
+      : { kind: 'article', articleId: article.id }
+  )
+  const aligned = !tip.target || targetKey(tip.target) === shownKey
   const balance = live?.balance ?? null
   // Before the layer loads the one amount is the server's, in short form.
   const short =
@@ -259,9 +271,9 @@ export function TipBar({
     // A double press is not two tips. (The second tap of a double tap that
     // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
-    if (!live || !tip.ready) {
+    if (!live || !tip.ready || !aligned) {
       // Taken now, for this line and this amount; sent once the controller
-      // is ready, and only if it would send the same.
+      // is ready for this target, and only if it would send the same.
       paymentsStore.readSession()
       const pair = paymentsStore.get().session
       if (early.record(passage, stated.cents, pair))
@@ -588,7 +600,7 @@ export function TipBar({
     tip.amount !== null &&
     state.phase === 'idle'
   useEffect(() => {
-    if (!live || !tip.ready) return
+    if (!live || !tip.ready || !aligned) return
     // Only in the session the press was made in (the token is read again).
     paymentsStore.readSession()
     const recorded = early.take(paymentsStore.get().session)
@@ -609,7 +621,7 @@ export function TipBar({
     send(recorded.line)
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, tip.ready, sendable])
+  }, [live, tip.ready, aligned, sendable])
   // Another user or session in this browser while a press waits: dropped.
   const session = useSyncExternalStore(
     paymentsStore.subscribe,
