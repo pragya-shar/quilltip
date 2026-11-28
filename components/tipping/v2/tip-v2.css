@@ -492,6 +492,13 @@
   opacity: 0.5;
 }
 
+/* The testnet label beside a tip button (#691): centred on the button in a
+   row, at the start of its own line when the button fills the width. */
+.tip-offer-network {
+  align-self: center;
+  justify-self: start;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tip-basket-sheet,
   .tip-basket-sheet *,

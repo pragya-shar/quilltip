@@ -1,11 +1,12 @@
 'use client'
 
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useId, useState } from 'react'
 import { useQuery } from 'convex/react'
 import { Heart } from 'lucide-react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { Button } from '@/components/ui/button'
+import { TestnetLabel } from '@/components/payments/TestnetLabel'
 import {
   Dialog,
   DialogContent,
@@ -70,6 +71,7 @@ export function HighlightTipV2({
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const last = useLastTipV2(highlightScope(articleId, startOffset, endOffset))
+  const networkId = useId()
 
   // The writer's own passage, or an article that cannot take tips: no button.
   if (
@@ -100,10 +102,14 @@ export function HighlightTipV2({
         className={cn('tip-trigger gap-2', className)}
         disabled={disabled || eligibility === undefined}
         onClick={() => void openDialog()}
+        aria-describedby={networkId}
       >
         <Heart className="w-4 h-4" aria-hidden="true" />
         {label}
       </Button>
+      {/* After the button and in the same render, so it never moves the
+          button (#691). */}
+      <TestnetLabel id={networkId} className="tip-offer-network" />
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
           className="tip-dialog"

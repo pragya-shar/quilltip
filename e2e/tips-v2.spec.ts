@@ -1865,3 +1865,105 @@ test.describe('the wallet account before signing (#547)', () => {
     expect((await log(page)).signed).toEqual([])
   })
 })
+
+/**
+ * Every place on the article page that offers a tip shows the testnet label
+ * beside it, in the same group, from the first frame the button is there
+ * (#691). Before, the label appeared first inside the dialog.
+ */
+test.describe('the testnet label where a tip is offered (#691)', () => {
+  /** Counts each moment a tip button is in the page without its label. */
+  function watchTipButtons() {
+    const state = window as unknown as { __labelMisses: string[] }
+    state.__labelMisses = []
+    const check = () => {
+      for (const button of document.querySelectorAll('button.tip-trigger')) {
+        const id = button.getAttribute('aria-describedby')
+        const label = id ? document.getElementById(id) : null
+        if (!label?.classList.contains('pay-network')) {
+          state.__labelMisses.push(button.textContent ?? '')
+        }
+      }
+    }
+    new MutationObserver(check).observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+    })
+  }
+
+  /** The label beside `button`: named as its description, same parent, after it. */
+  async function expectLabelled(button: Locator) {
+    await expect(button).toBeVisible()
+    await expect(button).toHaveAccessibleDescription('Stellar testnet')
+    const id = await button.getAttribute('aria-describedby')
+    const label = button.page().locator(`[id="${id}"]`)
+    await expect(label.locator('.pay-network-name')).toHaveText(
+      'Stellar testnet'
+    )
+    await expect(label).toBeVisible()
+    const placement = await button.evaluate((node, labelId) => {
+      const tag = document.getElementById(labelId!)!
+      return {
+        sameGroup: tag.parentElement === node.parentElement,
+        after: Boolean(
+          node.compareDocumentPosition(tag) & Node.DOCUMENT_POSITION_FOLLOWING
+        ),
+      }
+    }, id)
+    expect(placement).toEqual({ sameGroup: true, after: true })
+    const [b, l] = [(await button.boundingBox())!, (await label.boundingBox())!]
+    expect(l.height).toBeGreaterThan(8)
+    const overlap =
+      l.x < b.x + b.width &&
+      b.x < l.x + l.width &&
+      l.y < b.y + b.height &&
+      b.y < l.y + l.height
+    expect(overlap).toBe(false)
+  }
+
+  for (const width of [375, 1440]) {
+    test.describe(`at ${width} px`, () => {
+      test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
+
+      test('the tip area labels the "Tip article" button', async ({ page }) => {
+        await page.addInitScript(watchTipButtons)
+        const errors = await open(page)
+        await expectLabelled(page.getByRole('button', { name: 'Tip article' }))
+        await expectLabelled(page.getByRole('button', { name: 'Tip passage' }))
+        expect(
+          await page.evaluate(
+            () =>
+              (window as unknown as { __labelMisses: string[] }).__labelMisses
+          )
+        ).toEqual([])
+        expect(await overflow(page)).toBeLessThanOrEqual(0)
+        expect(await axe(page)).toEqual([])
+        expect(errors).toEqual([])
+        await page
+          .getByRole('button', { name: 'Tip article' })
+          .scrollIntoViewIfNeeded()
+        await shot(page, 'tip-area-label', width)
+      })
+
+      test('the passage slip labels "Highlight & tip"', async ({ page }) => {
+        await page.addInitScript(watchTipButtons)
+        const errors = await open(page, 'popover=1')
+        const slip = page.getByRole('dialog', { name: 'Create highlight' })
+        await expectLabelled(
+          slip.getByRole('button', { name: 'Highlight & tip' })
+        )
+        expect(
+          await page.evaluate(
+            () =>
+              (window as unknown as { __labelMisses: string[] }).__labelMisses
+          )
+        ).toEqual([])
+        expect(await overflow(page)).toBeLessThanOrEqual(0)
+        expect(await axe(page)).toEqual([])
+        expect(errors).toEqual([])
+        await shot(page, 'passage-slip-label', width)
+      })
+    })
+  }
+})
