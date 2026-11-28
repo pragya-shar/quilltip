@@ -219,17 +219,22 @@ export function tabKeyState(input: {
   return statuses[0] ?? { status: 'none', keyId: null }
 }
 
-let webCryptoSupport: Promise<boolean> | null = null
+/** The first settled probe result in this page; null until one settles. */
+let webCryptoSupport: boolean | null = null
 
 /**
  * True when this engine generates, uses and stores a non-extractable
- * WebCrypto Ed25519 key. Cached per page load.
+ * WebCrypto Ed25519 key. Cached per page load once a probe settles. A probe
+ * still running is not shared: a probe that never settles holds only its
+ * own caller, and the next call runs a new one (#700).
  */
-export function supportsWebCryptoEd25519(
+export async function supportsWebCryptoEd25519(
   cryptoImpl: Crypto | undefined = globalThis.crypto
 ): Promise<boolean> {
   if (cryptoImpl !== globalThis.crypto) return probe(cryptoImpl)
-  webCryptoSupport ??= probe(cryptoImpl)
+  if (webCryptoSupport !== null) return webCryptoSupport
+  const supported = await probe(cryptoImpl)
+  webCryptoSupport ??= supported
   return webCryptoSupport
 }
 

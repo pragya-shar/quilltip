@@ -405,6 +405,12 @@ export const FAILURE_COPY = {
     title: 'Stellar testnet is busy',
     detail: 'Stellar testnet did not accept it. Try again in a minute.',
   },
+  /** The quick-tip key step in this browser ran out of time (#700). */
+  keyTimedOut: {
+    title: 'Quick tips could not be set up on this device',
+    detail:
+      'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.',
+  },
 } as const
 
 /**

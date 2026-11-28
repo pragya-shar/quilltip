@@ -416,6 +416,14 @@ Send and contract failures: "Not sent" with "Nothing was sent.", or for
 `not_sent`, "Stellar testnet is busy" with "Stellar testnet did not accept it.
 Try again in a minute."
 
+A tab open or a new key whose device key step passes its limit (10 s,
+`lib/tab-ui/key-step.ts`, #700) stops before anything is prepared or signed.
+"Try again" starts a new key step:
+
+| Phase  | Title                                         | Detail                                                                                   |
+| ------ | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Failed | Quick tips could not be set up on this device | Nothing was sent and no payment was made. Try again. If it fails again, reload the page. |
+
 A tab operation that failed or timed out is known only from the client's own
 RPC polling, so its copy names no money:
 
