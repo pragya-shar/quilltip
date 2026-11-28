@@ -76,7 +76,12 @@ function tokenMs(el: Element, name: string, fallback: number): number {
 export function lineBand(
   marks: readonly HTMLElement[],
   container: HTMLElement,
-  options: { ms: number }
+  options: {
+    ms: number
+    /** How far the mark's own fill bleeds past its text (px), so the
+     * bars cover exactly what the fill will: no step when it takes over. */
+    bleed?: number
+  }
 ): LineBand {
   const layer = document.createElement('span')
   layer.className = 'qt-line-motion'
@@ -86,7 +91,13 @@ export function lineBand(
   let flooded = false
 
   const draw = () => {
-    const rects = lineBoxes(marks, container)
+    const bleed = options.bleed ?? 0
+    const rects = lineBoxes(marks, container).map((r) => ({
+      top: r.top - bleed,
+      left: r.left - bleed,
+      width: r.width + 2 * bleed,
+      height: r.height + 2 * bleed,
+    }))
     const total = rects.reduce((sum, r) => sum + r.width, 0) || 1
     let before = 0
     const next = rects.map((r, index) => {

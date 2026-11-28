@@ -575,6 +575,7 @@
     content: '';
     position: absolute;
     inset: 0;
+    border-radius: 0.18em;
     background: var(--qt-marker);
     transform-origin: inherit;
     transform: scaleX(0);
@@ -609,6 +610,7 @@
       content: '';
       position: absolute;
       inset: 0;
+      border-radius: 0.18em;
       background: var(--qt-marker);
       opacity: 0;
     }

@@ -52,8 +52,14 @@ export function LineOverlay({
     const holdMs =
       parseFloat(getComputedStyle(column).getPropertyValue('--qt-dur-hold')) ||
       3000
+    // The fill's bleed, as the mark draws it (`--qt-mark-bleed`, in em).
+    const style = getComputedStyle(mark)
+    const bleedEm = parseFloat(style.getPropertyValue('--qt-mark-bleed'))
     const band = lineBand([mark], column, {
       ms: kind === 'flood' ? 0 : (bandMs ?? holdMs),
+      bleed: Number.isFinite(bleedEm)
+        ? bleedEm * parseFloat(style.fontSize)
+        : 0,
     })
     // The mark's fill and its check wait for the flood (data-fresh).
     const lines = String(band.bars.length)
