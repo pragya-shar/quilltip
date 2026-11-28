@@ -1,11 +1,11 @@
 // @vitest-environment node
 /**
- * The Shelf never prefetches a page the old layout still serves (its rows
- * open articles): each row is rendered against the real route tree and
- * every link is checked, and every link in components/shelf decides its
- * prefetch by the shell's rule (lib/routing/legacyRoutes.ts).
+ * The Shelf never prefetches an article on render (its rows open articles,
+ * old pages or pages behind the route check): its links go through the
+ * shell's AppLink. Each row is rendered against the real route tree and
+ * every link is checked; scripts/system/legacy-routes.test.ts holds every
+ * surface to AppLink.
  */
-import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -28,6 +28,10 @@ vi.mock('next/link', () => ({
       { ...rest, href, 'data-prefetch': String(prefetch) },
       children
     ),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ prefetch: () => {} }),
 }))
 
 const root = path.resolve(__dirname, '../..')
@@ -95,17 +99,4 @@ test('a rendered Shelf prefetches no page the old layout serves', () => {
     '/noor/ras-al-hadd?highlight=keptfixture0001',
   ])
   for (const link of pages) expect(link.prefetch, link.href).toBe('false')
-})
-
-test('every link the Shelf draws decides its prefetch by the shell’s rule', () => {
-  const dir = path.join(root, 'components/shelf')
-  const missing: string[] = []
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.tsx'))) {
-    const text = readFileSync(path.join(dir, file), 'utf8')
-    if (!text.includes("from 'next/link'")) continue
-    const links = text.match(/<Link\b/g)?.length ?? 0
-    const decided = text.match(/prefetch=\{prefetchFor\(/g)?.length ?? 0
-    if (decided < links) missing.push(`${file}: ${links - decided} of ${links}`)
-  }
-  expect(missing).toEqual([])
 })

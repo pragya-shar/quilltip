@@ -1,7 +1,6 @@
 'use client'
 
-import Link from 'next/link'
-import { prefetchFor } from '@/lib/routing/legacyRoutes'
+import { AppLink } from '@/system/components/AppLink'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
@@ -44,11 +43,7 @@ export function KeptSection({
           {view.items.map((line) => {
             return (
               <li key={line.id} className="qt-shelf__item">
-                <Link
-                  href={line.href}
-                  prefetch={prefetchFor(line.href)}
-                  className="qt-shelf__link"
-                >
+                <AppLink href={line.href} className="qt-shelf__link">
                   <span className="qt-shelf__line">
                     <PassageMark state="kept">{line.text}</PassageMark>
                   </span>
@@ -61,7 +56,7 @@ export function KeptSection({
                     <span className="qt-visually-hidden">, </span>
                     {dayLabel(line.at, now)}
                   </span>
-                </Link>
+                </AppLink>
                 <IconButton
                   icon={CloseIcon}
                   label="Remove this line from your Shelf"
