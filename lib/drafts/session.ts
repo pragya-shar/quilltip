@@ -514,6 +514,12 @@ export class DraftSession {
     )
   }
 
+  /** Whether this device's draft was written by another account than the
+   * one signed in now (or by an account while no one is). */
+  private get ownedByAnother(): boolean {
+    return this.record.ownerId !== null && this.record.ownerId !== this.userId
+  }
+
   /** Whether the draft belongs to someone other than who is signed in
    * (or to an account while no one is): it is not shown. */
   get foreign(): boolean {
@@ -1278,6 +1284,18 @@ export class DraftSession {
    */
   async applyAccountRow(row: AccountRow | null): Promise<void> {
     if (this.closed) return
+    // A draft on this device belongs to the account that wrote it (or to
+    // nobody, written signed out). Another account's answer, even "no such
+    // draft for me", never reads, forks or removes it: it stays as it is
+    // for its writer.
+    if (this.ownedByAnother) {
+      if (!this.reconciled) {
+        this.reconciled = true
+        this.loading = false
+        this.onChange()
+      }
+      return
+    }
     this.rowTrouble = false
     if (!this.reconciled) {
       this.reconciled = true

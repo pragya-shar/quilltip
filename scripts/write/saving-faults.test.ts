@@ -24,9 +24,10 @@ import {
   clearSyncedRecords,
   deviceRecords,
   pruneRecords,
+  visibleRecords,
 } from '../../lib/drafts/maintenance'
 import { ConvexError } from 'convex/values'
-import { accountRefusal } from '../../hooks/write/accountPort'
+import { accountRefusal, toAccountRow } from '../../hooks/write/accountPort'
 import { documentShapeProblem } from '../../convex/lib/write/document'
 import { checkLimits, measureDocument } from '../../lib/drafts/limits'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
@@ -1657,5 +1658,75 @@ describe('the bar while a save is on its way', () => {
     s.account.release()
     await tick(0)
     expect(session.status.kind).toBe('saved')
+  })
+})
+
+describe('another writer on the same device', () => {
+  /** A writes a draft, the last words do not reach A's account, A signs
+   * out: the device keeps A's draft. */
+  async function leftByA() {
+    const s = await setup(new FakeAccount('uA'))
+    const a = await DraftSession.open(s.options({ userId: 'uA' }), {
+      kind: 'local',
+      localId: newLocalId(),
+    })
+    a.change({ title: 'River', doc: doc('A wrote this.') })
+    await tick(2_500)
+    expect(a.status.kind).toBe('saved')
+    s.account.mode = 'hang'
+    a.change({ doc: doc('A wrote this. Not yet saved.') })
+    await tick(2_500)
+    await a.close()
+    await clearSyncedRecords(s.store, s.storage)
+    const [record] = await s.store.list()
+    return { s, record: record!, serverId: a.serverId! }
+  }
+
+  it('B signed in: the desk sends none of A’s drafts and housekeeping removes none', async () => {
+    const { s, record } = await leftByA()
+    const accountB = new FakeAccount('uB')
+    const sent = await sendWaitingDrafts({
+      store: s.store,
+      userId: 'uB',
+      account: accountB,
+      readRow: accountB.readRow,
+      open: new Set(),
+      storage: s.storage,
+    })
+    expect(sent).toBe(0)
+    expect(accountB.calls).toEqual([])
+    expect(await pruneRecords(s.store, 'uB', new Set())).toBe(0)
+    expect(visibleRecords(await s.store.list(), 'uB')).toEqual([])
+    expect((await s.store.get(record.localId))?.rev).toBe(record.rev)
+  })
+
+  it('B signed in opens A’s draft address: A’s device copy stays exactly as it was, and A finds one article', async () => {
+    const { s, record, serverId } = await leftByA()
+    const accountB = new FakeAccount('uB')
+    const b = await DraftSession.open(
+      s.options({ userId: 'uB', account: accountB }),
+      { kind: 'account', serverId }
+    )
+    expect(b.foreign).toBe(true)
+    // The account gives B no copy of A's draft.
+    await b.applyAccountRow(toAccountRow(null, 'uB'))
+    await settle()
+    expect(b.notice).toBeNull()
+    const after = await s.store.list()
+    expect(after.map((r) => [r.localId, r.serverId, r.title])).toEqual([
+      [record.localId, serverId, record.title],
+    ])
+    // A comes back: the words go to A's one article.
+    s.account.mode = 'ok'
+    const again = await DraftSession.open(s.options({ userId: 'uA' }), {
+      kind: 'account',
+      serverId,
+    })
+    await again.applyAccountRow(s.account.row(serverId))
+    await tick(2_500)
+    expect(s.account.creates).toBe(1)
+    expect(accountTexts(s.account)).toEqual([
+      'River|A wrote this. Not yet saved.',
+    ])
   })
 })
