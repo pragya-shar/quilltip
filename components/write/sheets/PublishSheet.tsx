@@ -62,6 +62,8 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const form = publish.check.needsNameAndLink
   const nameError = form ? profileNameError(name) : null
   const formReady = !form || (!nameError && handle.status === 'available')
+  const linkError =
+    tried || handle.status === 'taken' ? (handle.error ?? null) : null
   const blocked = publish.check.refusals.length > 0
 
   // Publishing happens only on the Publish button: Enter in a field never
@@ -94,7 +96,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             error={tried ? nameError : null}
             maxLength={50}
           />
+          {/* The link's answer arrives while the writer may already reach
+              for Publish: it takes the hint's place, in room kept for two
+              lines, so nothing under it moves. */}
           <TextField
+            className="qt-write-publish__link"
             label="Your link"
             prefix={WRITER_LINK_PREFIX}
             autoComplete="off"
@@ -103,13 +109,16 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             spellCheck={false}
             value={handle.value}
             onChange={(event) => handle.setValue(event.target.value)}
-            error={tried || handle.status === 'taken' ? handle.error : null}
+            error={linkError}
+            errorAnnouncement="live"
             hint={
-              handle.status === 'available'
-                ? 'That link is free.'
-                : handle.status === 'checking'
-                  ? 'Checking…'
-                  : 'Letters, numbers and underscores.'
+              linkError
+                ? undefined
+                : handle.status === 'available'
+                  ? 'That link is free.'
+                  : handle.status === 'checking'
+                    ? 'Checking…'
+                    : 'Letters, numbers and underscores.'
             }
           />
         </div>

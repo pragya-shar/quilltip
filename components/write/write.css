@@ -491,6 +491,12 @@
     display: grid;
     gap: var(--qt-space-4);
   }
+  /* Two lines kept under the link for its hint or its error, whichever
+     shows: an answer that arrives never moves the controls below. */
+  .qt-write-publish__link .qt-field__hint,
+  .qt-write-publish__link .qt-field__error:not([data-empty]) {
+    min-height: calc(2em * var(--qt-lh-ui-s));
+  }
   .qt-write-publish__form {
     display: grid;
     gap: var(--qt-space-3);
