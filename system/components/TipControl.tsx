@@ -266,7 +266,8 @@ export function TipControl({
 
   const closeTray = (returnFocus: boolean) => {
     setTrayOpen(false)
-    if (returnFocus) amountButton.current?.focus()
+    // Back to the amount control without moving the page.
+    if (returnFocus) amountButton.current?.focus({ preventScroll: true })
   }
 
   const face = (
@@ -279,7 +280,8 @@ export function TipControl({
         />
       ) : null}
       <span className="qt-tip__nib" aria-hidden="true">
-        {state.phase === 'sending' ? (
+        {state.phase === 'sending' ||
+        (state.phase === 'other' && state.busy) ? (
           <Spinner />
         ) : state.phase === 'sent' ? (
           <Icon icon={DoneIcon} size={20} />
@@ -293,6 +295,9 @@ export function TipControl({
           <span className="qt-tip__amount">{parts.amount}</span>
         ) : null}
       </span>
+      {state.phase === 'other' && state.detail ? (
+        <span className="qt-tip__detail">{state.detail}</span>
+      ) : null}
     </>
   )
 
