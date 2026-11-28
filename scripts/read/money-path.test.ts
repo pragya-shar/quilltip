@@ -172,14 +172,17 @@ describe('rule 3: what the reader is told after each outcome', () => {
       expect(tipOutcome(code), code).toBe(
         code === 'TAB_DUPLICATE_REFERENCE' ? 'unknown' : 'refused'
       )
+    // Proof that it never left, or that it can no longer be accepted.
     for (const code of [
-      'ERROR',
+      'NOT_SENT',
+      'EXPIRED_CONFIRMED',
       'UNREACHABLE',
-      'EXPIRED',
       'STOPPED_key_missing',
     ])
       expect(tipOutcome(code), code).toBe('refused')
-    expect(tipOutcome('UNCONFIRMED')).toBe('unknown')
+    // A throw or a missing receipt proves nothing: not known.
+    for (const code of ['UNCONFIRMED', 'ERROR', 'EXPIRED'])
+      expect(tipOutcome(code), code).toBe('unknown')
     expect(tipOutcome('SOMETHING_NEW')).toBe('unknown')
     // A new server code reads as not known until it has its own row.
     expect(tipOutcome('TAB_SOMETHING_NEW')).toBe('unknown')

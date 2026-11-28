@@ -333,6 +333,8 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
   for (const code of [
     'UNCONFIRMED',
     'TAB_DUPLICATE_REFERENCE',
+    'ERROR',
+    'EXPIRED',
     'TAB_A_CODE_NOBODY_LISTED',
   ])
     it(`${code} is not known yet: no "not charged", no new tip, the line held`, () => {
@@ -354,9 +356,9 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     'TAB_PRICE_UNAVAILABLE',
     'TAB_CLOSING',
     'STOPPED_key_missing',
-    'ERROR',
     'UNREACHABLE',
-    'EXPIRED',
+    'NOT_SENT',
+    'EXPIRED_CONFIRMED',
   ])
     it(`${code} is a refusal: "not charged", and Try again is a new tip`, () => {
       const failed = failedAfter(code)

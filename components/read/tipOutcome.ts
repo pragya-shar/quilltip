@@ -54,7 +54,8 @@ const REFUSED_BY_SERVER = [
 ] as const
 
 /** Every reason the signer stops before signing (`StopReason`); the
- * compiler fails when one has no row. Nothing was signed. */
+ * compiler fails when one has no row. Nothing was signed: a stop after a
+ * re-prepare follows a submit the server refused. */
 const STOP_REASONS = [
   'wrong_tab',
   'wrong_reader',
@@ -81,17 +82,24 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = {
     STOP_REASONS.map((reason) => [`STOPPED_${reason}`, 'refused'])
   ),
   // A receipt exists for this reference, and differs from this submit:
-  // read it before saying anything.
+  // read it before saying anything (phaseAfterReceipt).
   TAB_DUPLICATE_REFERENCE: 'unknown',
   // The signed voucher was sent; no answer came. The page reconciles it
   // with the same request.
   UNCONFIRMED: 'unknown',
-  // Its prepare window ended and the session never listed it as accepted:
-  // the server can no longer accept it (components/payments/PaymentsEngine).
-  EXPIRED: 'refused',
-  // Failed before the signed submit was saved, and so before it was sent
-  // (lib/payments/send-queue.ts): it never left this device.
-  ERROR: 'refused',
+  // Inferred, not confirmed: a tip missing from the newest receipts after
+  // its window. It may have been accepted.
+  EXPIRED: 'unknown',
+  // A throw in the send: today it can come after the submit left.
+  ERROR: 'unknown',
+  // The confirmed cases, reported by the payment layer when it has proof
+  // (lib/payments/send-queue.ts):
+  // the send threw before the submit was called, so it never left this
+  // device;
+  NOT_SENT: 'refused',
+  // the server answered, for this request id, that it was not accepted and
+  // its window has ended, so the signed voucher can no longer be accepted.
+  EXPIRED_CONFIRMED: 'refused',
   // The prepare could not be reached: nothing was signed
   // (lib/tab-ui/tip-flow.ts).
   UNREACHABLE: 'refused',
