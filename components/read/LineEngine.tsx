@@ -40,7 +40,12 @@ import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import { takeLiveArrival } from './liveArrival'
 import { paintPassages, type PaintedSpan } from './paintPassages'
-import { READ_BODY_ID, READ_MARGIN_ID, type IslandArticle } from './readModel'
+import {
+  READ_BODY_ID,
+  READ_KEYS_ID,
+  READ_MARGIN_ID,
+  type IslandArticle,
+} from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
 
@@ -343,6 +348,20 @@ export function LineEngine({
 
   // The margin layer is server HTML beside the body.
   useEffect(() => setMargin(document.getElementById(READ_MARGIN_ID)), [])
+
+  // The keys work from here on: their instructions show, and the body
+  // names them as its description.
+  useEffect(() => {
+    const root = body()
+    const keys = document.getElementById(READ_KEYS_ID)
+    if (!root || !keys) return
+    keys.hidden = false
+    root.setAttribute('aria-describedby', READ_KEYS_ID)
+    return () => {
+      keys.hidden = true
+      root.removeAttribute('aria-describedby')
+    }
+  }, [])
 
   // Earlier tips are marked only where the text still reads as tipped.
   const tipped = useMemo(() => {

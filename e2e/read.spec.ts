@@ -947,6 +947,22 @@ test('a long web address never widens the page, and an Arabic paragraph runs rig
   }
 })
 
+test('the body is a labelled region whose keys are named once they work, and the writer link is a 44 px target', async ({
+  page,
+}) => {
+  await open(page)
+  const body = page.locator('#read-body')
+  await expect(body).toHaveAttribute('role', 'region')
+  await expect(body).toHaveAttribute('aria-label', 'Article text')
+  // The line engine has loaded: its keys work, so they are described.
+  await expect(body).toHaveAttribute('aria-describedby', 'read-keys')
+  await expect(page.locator('#read-keys')).not.toHaveAttribute('hidden', '')
+  const target = await page
+    .locator('.qt-read__writer')
+    .evaluate((link) => getComputedStyle(link, '::before').height)
+  expect(parseFloat(target)).toBeGreaterThanOrEqual(44)
+})
+
 test('every control on the tip bar is at least 44 by 44', async ({ page }) => {
   await open(page)
   await tapLine(page, 'person next to')

@@ -42,11 +42,22 @@
     min-width: 0;
   }
   .qt-read__writer {
+    position: relative;
     color: var(--qt-ink);
     font-size: var(--qt-text-ui);
     font-weight: var(--qt-weight-ui-strong);
     text-decoration: none;
     overflow-wrap: anywhere;
+  }
+  /* A 44 px target around the name, with no change to the byline's line. */
+  .qt-read__writer::before {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 50%;
+    min-width: var(--qt-hit);
+    height: var(--qt-hit);
+    transform: translateY(-50%);
   }
   /* Only where there is a real hover: a tap must not leave it on. */
   @media (hover: hover) and (pointer: fine) {
