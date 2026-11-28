@@ -15,6 +15,11 @@ describe('sign-out cleanups (shell/signOut)', () => {
       'quilltip:tip-accepted-here': '1',
       theme: 'dark',
     }
+    // A reload after the tip set the page's mark; sign-out with no reload.
+    const attrs = new Set(['data-tip-accepted-here', 'data-theme'])
+    vi.stubGlobal('document', {
+      documentElement: { removeAttribute: (a: string) => void attrs.delete(a) },
+    })
     vi.stubGlobal('localStorage', {
       removeItem: (k: string) => void delete store[k],
     })
@@ -24,6 +29,8 @@ describe('sign-out cleanups (shell/signOut)', () => {
       )!
       await mark.run({ unfinished: [] })
       expect(store).toEqual({ theme: 'dark' })
+      // The next person in this tab sees the lines without a reload.
+      expect([...attrs]).toEqual(['data-theme'])
     } finally {
       vi.unstubAllGlobals()
     }

@@ -10,7 +10,7 @@ import type {
   SignOutWarning,
   SignOutWho,
 } from './types'
-import { forgetTipAcceptedHere } from '../prePaint'
+import { TIP_ACCEPTED_ATTR, forgetTipAcceptedHere } from '../prePaint'
 import * as ops from './ops'
 import * as pocket from './pocket'
 import * as read from './read'
@@ -63,9 +63,13 @@ export const SHELL_CLEANUPS: readonly SignOutCleanup[] = [
   {
     // The device's mark of an accepted tip belongs to the person who tipped.
     name: 'the first tip mark',
+    // The page's own mark goes too, so the next person in this same tab,
+    // with no reload between, sees the first-tip lines at once.
     run: () => {
       if (typeof localStorage !== 'undefined')
         forgetTipAcceptedHere(localStorage)
+      if (typeof document !== 'undefined')
+        document.documentElement.removeAttribute(TIP_ACCEPTED_ATTR)
     },
   },
 ]
