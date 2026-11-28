@@ -1459,6 +1459,12 @@ export class DraftSession {
         editorVersion(row.content ?? EMPTY_DOC, this.sources) ?? EMPTY_DOC
       return
     }
+    // The first copy heard can be a late answer too: older than the base
+    // this device already has from a newer answer. It says nothing new.
+    if (stored && this.olderThanBase(row)) {
+      this.heard = true
+      return
+    }
     this.heard = true
     const fpRow = fingerprint(row.title, row.content)
     // The account's last confirmed text, or one this device sent since

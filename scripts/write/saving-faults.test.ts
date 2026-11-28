@@ -1806,3 +1806,49 @@ describe('the publish retry', () => {
     expect(published()).toBe('What I saw.')
   })
 })
+
+describe('late copies of a new draft', () => {
+  /** A draft made here and saved once: the account has not delivered a
+   * copy of it yet (the editor follows it once the create is answered). */
+  async function madeHere(text: string) {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'River', doc: doc(text) })
+    await tick(2_500)
+    expect(session.status.kind).toBe('saved')
+    return { s, session, id: session.serverId! }
+  }
+
+  it('its first copy arrives after a later save was answered, nothing pending: the words stay', async () => {
+    const { s, session, id } = await madeHere('First words.')
+    const first = s.account.row(id)!
+    session.change({ doc: doc('First words. Second words.') })
+    await tick(2_500)
+    expect(session.status.kind).toBe('saved')
+    await session.applyAccountRow(first)
+    await settle()
+    expect(documentWords(session.editorDoc)).toBe('First words. Second words.')
+    expect(session.notice).toBeNull()
+  })
+
+  for (const heardFirst of [true, false])
+    it(`a copy older than the base arrives while a later save is on its way (${heardFirst ? 'a copy heard before' : 'the first copy'}): no fork, no replace`, async () => {
+      const { s, session, id } = await madeHere('One.')
+      const old = s.account.row(id)!
+      if (heardFirst) await session.applyAccountRow(s.account.row(id))
+      session.change({ doc: doc('One. Two.') })
+      await tick(2_500)
+      expect(session.status.kind).toBe('saved')
+      s.account.mode = 'hang'
+      session.change({ doc: doc('One. Two. Three.') })
+      await tick(2_500)
+      await session.applyAccountRow(old)
+      await settle()
+      expect(documentWords(session.editorDoc)).toBe('One. Two. Three.')
+      expect(session.notice).toBeNull()
+      s.account.release()
+      await tick(2_500)
+      expect(session.status.kind).toBe('saved')
+      expect(accountTexts(s.account)).toEqual(['River|One. Two. Three.'])
+    })
+})
