@@ -109,6 +109,8 @@ export function OverlaysSection() {
               icon: SaveImageIcon,
               onSelect: () => {},
             },
+            // A link item: the list goes when it is chosen.
+            { id: 'top', label: 'Back to the top', href: '#content' },
             {
               id: 'report',
               label: 'Report this article',

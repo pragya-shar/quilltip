@@ -687,8 +687,24 @@ test('a sheet whose code fails to load says so and tries again', async ({
   )
   const sheet = page.getByRole('dialog', { name: 'Withdraw' })
   await expect(sheet.getByText('This did not load')).toBeVisible()
-  await press(sheet.getByRole('button', { name: 'Try again' }))
+  await sheet.getByRole('button', { name: 'Try again' }).focus()
+  await page.keyboard.press('Enter')
   await expect(sheet.getByText('Loaded on demand.')).toBeVisible()
+  // Try again went with the notice: focus is on the sheet's title.
+  await expect(sheet.getByRole('heading', { name: 'Withdraw' })).toBeFocused()
+})
+
+test('when auth hides the balance link that has focus, focus moves to the one shown', async ({
+  page,
+}) => {
+  await page.goto('/shelf?balance=signed-out')
+  const signIn = nav(page).getByRole('link', { name: 'Sign in' })
+  await signIn.focus()
+  // Auth answers: the session marker shows the other link.
+  await page.evaluate(() => {
+    document.documentElement.dataset.session = 'held'
+  })
+  await expect(nav(page).getByRole('link', { name: /^Balance/ })).toBeFocused()
 })
 
 test('a converted balance reads about, and every state keeps the slot width', async ({

@@ -3,6 +3,7 @@
 import { Component, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
+import { focusDestination } from '@/system/inputModality'
 
 type Props = { children: ReactNode; onRetry: () => void }
 type State = { failed: boolean }
@@ -32,7 +33,13 @@ export class SheetLoadBoundary extends Component<Props, State> {
         action={
           <Button
             variant="secondary"
-            onClick={() => {
+            onClick={(event) => {
+              // This button goes with the notice: focus to the sheet's
+              // title first, never to the page body.
+              const title = event.currentTarget
+                .closest('dialog')
+                ?.querySelector<HTMLElement>('[data-modal-title]')
+              if (title) focusDestination(title)
               this.setState({ failed: false })
               this.props.onRetry()
             }}

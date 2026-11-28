@@ -456,6 +456,8 @@ test('Enter held on Cancel or Not now never sends', async ({ page }) => {
   await held.getByRole('button', { name: 'Cancel' }).focus()
   await holdKey(page, 'Enter')
   await expect(held).toHaveAttribute('data-phase', 'idle')
+  // Cancel went with the hold: focus is on the tip, not the page body.
+  await expect(held.getByRole('button', { name: 'Tip Ama $1' })).toBeFocused()
   await page.waitForTimeout(400)
   await expect(held).toHaveAttribute('data-phase', 'idle')
 
@@ -467,8 +469,65 @@ test('Enter held on Cancel or Not now never sends', async ({ page }) => {
   await notNow.focus()
   await holdKey(page, 'Enter')
   await expect(live).toHaveAttribute('data-phase', 'idle')
+  expect(await bodyHasFocus(page), 'Not now went').toBe(false)
   await page.waitForTimeout(400)
   await expect(live).toHaveAttribute('data-phase', 'idle')
+})
+
+/** Whether focus fell to the page body (or nowhere). */
+const bodyHasFocus = (page: Page) =>
+  page.evaluate(
+    () => !document.activeElement || document.activeElement === document.body
+  )
+
+test('a toast that leaves with focus gives it back where it came from', async ({
+  page,
+}) => {
+  await open(page)
+  const sent = page.getByRole('button', { name: 'Sent', exact: true })
+  await sent.focus()
+  await page.keyboard.press('Enter')
+  const toast = page.locator('.qt-toast', { hasText: 'You tipped Tomás $3' })
+  // Its own action: the toast leaves, focus goes back to what made it.
+  await toast.getByRole('button', { name: 'Share' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(toast).toHaveCount(0)
+  await expect(sent).toBeFocused()
+  // Pushed out by newer toasts while its action has focus.
+  await page.keyboard.press('Enter')
+  await toast.getByRole('button', { name: 'Share' }).focus()
+  for (let i = 0; i < 3; i += 1)
+    await sent.evaluate((el) => (el as HTMLElement).click())
+  await expect(toast).toHaveCount(0)
+  await expect(sent).toBeFocused()
+})
+
+test('a sheet that closes after its action gives focus back to its opener', async ({
+  page,
+}) => {
+  await open(page)
+  const opener = page.getByRole('button', { name: 'Open the sheet' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: 'Add $10 and tip $3' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(sheet).toBeHidden()
+  await expect(opener).toBeFocused()
+})
+
+test('a link in a menu closes the menu onto its button', async ({ page }) => {
+  await open(page)
+  const trigger = page.getByRole('button', { name: 'Share options' })
+  await trigger.focus()
+  await page.keyboard.press('ArrowDown')
+  const menu = page.getByRole('menu', { name: 'Share options' })
+  const link = menu.getByRole('menuitem', { name: 'Back to the top' })
+  await link.focus()
+  await page.keyboard.press('Enter')
+  await expect(menu).toBeHidden()
+  await expect(trigger).toBeFocused()
 })
 
 test("the hold's countdown band shows on the button in both themes", async ({
