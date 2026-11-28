@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'http'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { listenOnFreePort } from './listen-on-free-port'
 import { waitUntilStopped } from './prefetch-reads'
 
@@ -10,6 +10,7 @@ import { waitUntilStopped } from './prefetch-reads'
 
 let server: Server | undefined
 afterEach(async () => {
+  vi.restoreAllMocks()
   server?.closeAllConnections()
   await new Promise((r) => server?.close(r) ?? r(undefined))
   server = undefined
@@ -29,8 +30,11 @@ describe('waitUntilStopped', () => {
     const base = await listen(() => {
       probes += 1 // Never answers.
     })
+    const limit = vi.spyOn(AbortSignal, 'timeout')
     await waitUntilStopped(base)
     expect(probes).toBe(1)
+    // The probe's own limit, which ends it: 1 s.
+    expect(limit.mock.calls).toEqual([[1000]])
   }, 5000)
 
   it('ends at once when nothing listens', async () => {
