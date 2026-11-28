@@ -266,6 +266,7 @@
   .qt-write__title {
     display: block;
     width: 100%;
+    min-height: var(--qt-hit);
     padding: 0;
     border: 0;
     resize: none;

@@ -430,10 +430,18 @@ test.describe('the editor', () => {
     else await textStyle.click()
     await page.getByRole('menuitem', { name: 'Heading', exact: true }).click()
     await expect(body(page).locator('h2')).toHaveText('One two three.')
+    // Choosing a style returns the caret to the text (on the next frame).
+    await expect(body(page)).toBeFocused()
     // By keyboard: the menu opens on Enter and moves with the arrows.
     await textStyle.focus()
     await page.keyboard.press('Enter')
+    await expect(
+      page.getByRole('menuitem', { name: 'Paragraph' })
+    ).toBeFocused()
     await page.keyboard.press('ArrowDown')
+    await expect(
+      page.getByRole('menuitem', { name: 'Heading', exact: true })
+    ).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(body(page).locator('h2')).toHaveCount(0)
     const focus = page.getByRole('button', { name: 'Focus' })
