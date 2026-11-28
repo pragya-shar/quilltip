@@ -1,3 +1,4 @@
+import { firstName } from '@/system/money/tip'
 import type { SheetDeclarations } from './types'
 
 type Props = { intent?: unknown } | null | undefined
@@ -7,30 +8,6 @@ function text(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.length > 0 && value.length <= max
     ? value
     : null
-}
-
-/**
- * The name a title says: the first word of the display name that has a
- * letter ("🌿 Mara Ito" → "Mara"). None when that word is an address or
- * longer than 20 characters (graphemes): the title then says "the writer". The tip
- * bar's button follows the same rule (system/money/tip); not imported,
- * because this file is in every page's first load.
- */
-function sayable(name: string): string | null {
-  const word = name
-    .trim()
-    .split(/\s+/u)
-    .find((part) => /\p{L}/u.test(part))
-  if (!word || /[@＠]/u.test(word) || characters(word) > 20) return null
-  return word
-}
-
-/** Characters as a reader sees them (graphemes), code points without
- * Intl.Segmenter. */
-function characters(word: string): number {
-  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function')
-    return [...word].length
-  return [...new Intl.Segmenter().segment(word)].length
 }
 
 /**
@@ -44,8 +21,9 @@ function title(props: Props): string {
     const shown = text(amount?.short, 16) ?? text(amount?.display, 16)
     if (intent?.kind === 'tip' && shown) {
       if (intent.passage) return `Tip this line ${shown}`
+      // The writer as the tip bar's button names them.
       const writer = text(intent.writer, 120)
-      if (writer) return `Tip ${sayable(writer) ?? 'the writer'} ${shown}`
+      if (writer) return `Tip ${firstName(writer)} ${shown}`
     }
   } catch {
     // A value whose reading throws is no intent.
