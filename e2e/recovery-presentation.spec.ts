@@ -1,4 +1,4 @@
-import { test, expect } from './helpers/consoleGuard'
+import { test, expect, expectConsoleErrors } from './helpers/consoleGuard'
 
 /**
  * The console errors each fixture state causes on purpose, by exact text:
@@ -34,12 +34,12 @@ test.describe('Failure recovery and route loading', () => {
   })
 
   test.describe(() => {
-    test.use({
-      expectedConsoleErrors: [
+    test.use(
+      expectConsoleErrors(
         ...caught('Article body'),
-        ...caught('Article details'),
-      ],
-    })
+        ...caught('Article details')
+      )
+    )
     test('reader sections recover independently without replacing healthy content', async ({
       page,
     }) => {
@@ -66,12 +66,11 @@ test.describe('Failure recovery and route loading', () => {
 
   for (const state of ['route', 'wallet']) {
     test.describe(() => {
-      test.use({
-        expectedConsoleErrors:
-          state === 'route'
-            ? [...caught('Page'), ROUTE_ERROR]
-            : caught('Wallet'),
-      })
+      test.use(
+        state === 'route'
+          ? expectConsoleErrors(...caught('Page'), ROUTE_ERROR)
+          : expectConsoleErrors(...caught('Wallet'))
+      )
       test(`${state} fallback retains recovery and navigation`, async ({
         page,
       }) => {
@@ -116,7 +115,7 @@ test.describe('Failure recovery and route loading', () => {
   })
 
   test.describe(() => {
-    test.use({ expectedConsoleErrors: caught('Wallet') })
+    test.use(expectConsoleErrors(...caught('Wallet')))
     test('mobile fallback fits and exposes keyboard focus', async ({
       page,
     }) => {
