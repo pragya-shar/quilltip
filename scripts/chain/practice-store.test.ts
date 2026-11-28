@@ -910,7 +910,8 @@ describe("a grant sets the gift's tokens to its cents plus the margin", () => {
           (c) => c.userId === id
         )
       )
-    expect(await cents()).toBeFalsy()
+    // The row exists from the reservation, with no cents until confirmed.
+    expect((await cents())?.grantedCents).toBe(0)
     for (let i = 0; i < 2; i++) {
       await t.mutation(internal.practiceStore.finish, {
         grantId: r.grantId,

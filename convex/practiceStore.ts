@@ -583,6 +583,12 @@ export const reserve = internalMutation({
       }
     }
     if (amount > BigInt(0)) await addGiven(ctx, day, amount)
+    // The cents are counted from the first grant, before it is confirmed:
+    // a tip taken before its confirmation is recorded is counted as spent
+    // against zero cents, so it is refused and the figure never reads more
+    // than can be tipped. The grant's cents are added when it is confirmed.
+    if (args.kind === 'session')
+      await ensurePracticeCents(ctx, args.userId, args.now)
     const grantId = await ctx.db.insert('practiceGrants', {
       userId: args.userId,
       reader,
@@ -695,6 +701,25 @@ export const finish = internalMutation({
     if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
 })
+
+async function ensurePracticeCents(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  now: number
+) {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (!row) {
+    await ctx.db.insert('practiceCents', {
+      userId,
+      grantedCents: 0,
+      spentCents: 0,
+      updatedAt: now,
+    })
+  }
+}
 
 async function addGrantedCents(
   ctx: MutationCtx,

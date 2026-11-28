@@ -7,11 +7,16 @@
  * leaves the gift.
  */
 import { convexTest } from 'convex-test'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import {
+  SETTLE_GRACE_LEDGERS,
+  rejectPair,
+} from '../../convex/lib/chain/tabLedger'
+import {
+  EPOCH,
   LEDGER,
   READER,
   as,
@@ -24,7 +29,9 @@ import {
   ingest,
   modules,
   prepare,
+  receiptStatuses,
   seed,
+  setLedger,
   submit,
   tabEvent,
   tip,
@@ -558,5 +565,165 @@ describe('practice money in cents (a 20% margin in tokens)', () => {
     const own = (await as(t, s.readerId).query(api.balance.session, {}))!
       .tokens[0]!.pots.own
     expect(own.converted).toBe(true)
+  })
+})
+
+describe('practice cents come back when a practice tip is not paid', () => {
+  /** $5 granted at $1 per XLM, 6 XLM with the margin, counted in cents. */
+  async function counted(t: ReturnType<typeof convexTest>) {
+    const s = await seed(t, { open: false })
+    const tokens = BigInt(6) * XLM
+    await ingest(
+      t,
+      ev.deposited(READER, tokens, tokens),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, tokens),
+      sessionGranted(0, tokens, tokens, tokens)
+    )
+    await t.run(async (ctx) => {
+      await ctx.db.insert('practiceCents', {
+        userId: s.readerId,
+        grantedCents: 500,
+        spentCents: 0,
+        updatedAt: Date.now(),
+      })
+    })
+    return s
+  }
+
+  async function books(
+    t: ReturnType<typeof convexTest>,
+    s: Awaited<ReturnType<typeof seed>>
+  ) {
+    const counter = await t.run(
+      async (ctx) => (await ctx.db.query('practiceCents').first())!
+    )
+    const view = await as(t, s.readerId).query(api.balance.session, {})
+    return {
+      spent: counter.spentCents,
+      figure: view?.tokens[0]?.pots.gift.availableCents ?? null,
+      tokens: view?.tokens[0]?.pots.gift.available ?? null,
+    }
+  }
+
+  it('unpaid (the key ended before settlement): the cents and the tokens come back, and a replay changes nothing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await counted(t)
+    await tip(t, s, { cents: 100 })
+    await tip(t, s, { cents: 100 })
+    expect(await books(t, s)).toEqual({
+      spent: 200,
+      figure: 300,
+      tokens: (BigInt(4) * XLM).toString(),
+    })
+    const end = VALID_UNTIL + SETTLE_GRACE_LEDGERS + 10
+    await setLedger(t, end)
+    const skipped = ev.voucherSkipped(BigInt(2) * XLM, 2, { ledger: end })
+    await ingest(t, skipped)
+    expect(await receiptStatuses(t)).toEqual(['UNPAID', 'UNPAID'])
+    const after = {
+      spent: 0,
+      figure: 500,
+      tokens: (BigInt(6) * XLM).toString(),
+    }
+    expect(await books(t, s)).toEqual(after)
+    await ingest(t, skipped)
+    expect(await books(t, s)).toEqual(after)
+  })
+
+  it('unpaid after a part was paid: only the unpaid part comes back', async () => {
+    const t = convexTest(schema, modules)
+    const s = await counted(t)
+    await tip(t, s, { cents: 100 })
+    await tip(t, s, { cents: 100 })
+    // The first $1 is paid; then the key ends.
+    await ingest(
+      t,
+      ev.tabSettled({ keyId: 0, cumulative: XLM, paidAfter: XLM, gross: XLM })
+    )
+    const end = VALID_UNTIL + SETTLE_GRACE_LEDGERS + 10
+    await setLedger(t, end)
+    await ingest(t, ev.voucherSkipped(BigInt(2) * XLM, 2, { ledger: end }))
+    expect(await receiptStatuses(t)).toEqual(['SETTLED', 'UNPAID'])
+    expect(await books(t, s)).toEqual({
+      spent: 100,
+      figure: 400,
+      tokens: (BigInt(5) * XLM).toString(),
+    })
+  })
+
+  it('rejected (excluded from settlement): the cents and the tokens come back, once', async () => {
+    const t = convexTest(schema, modules)
+    const s = await counted(t)
+    await tip(t, s, { cents: 150 })
+    const reject = () =>
+      t.run(async (ctx) => {
+        const v = (await ctx.db.query('tabVouchers').first())!
+        return rejectPair(ctx, v._id, 'test', Date.now())
+      })
+    expect(await reject()).toBe(true)
+    expect(await receiptStatuses(t)).toEqual(['REJECTED'])
+    const after = {
+      spent: 0,
+      figure: 500,
+      tokens: (BigInt(6) * XLM).toString(),
+    }
+    expect(await books(t, s)).toEqual(after)
+    expect(await reject()).toBe(false)
+    expect(await books(t, s)).toEqual(after)
+  })
+
+  it('void (the ledger reset to a new epoch): the cents come back, once', async () => {
+    const t = convexTest(schema, modules)
+    const s = await counted(t)
+    await tip(t, s, { cents: 100 })
+    vi.stubEnv('CHAIN_EPOCH', 'testnet-next')
+    const voided = () =>
+      t.mutation(internal.tabs.voidResetEpoch, { chainEpoch: EPOCH })
+    expect((await voided()).voided).toBe(1)
+    expect(await receiptStatuses(t)).toEqual(['VOID_RESET'])
+    const spent = async () =>
+      (
+        await t.run(
+          async (ctx) => (await ctx.db.query('practiceCents').first())!
+        )
+      ).spentCents
+    expect(await spent()).toBe(0)
+    expect((await voided()).voided).toBe(0)
+    expect(await spent()).toBe(0)
+    // The old epoch's pot holds nothing reserved any more.
+    const a = await account(t)
+    expect(a.outstanding).toBe('0')
+  })
+})
+
+describe('the first grant before its confirmation is recorded', () => {
+  it('counts against zero cents: a tip is refused and the figure reads $0, until the grant is confirmed', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const tokens = BigInt(6) * XLM
+    await ingest(
+      t,
+      ev.deposited(READER, tokens, tokens),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, tokens),
+      sessionGranted(0, tokens, tokens, tokens)
+    )
+    // The row as the reservation writes it: no cents yet.
+    const row = await t.run((ctx) =>
+      ctx.db.insert('practiceCents', {
+        userId: s.readerId,
+        grantedCents: 0,
+        spentCents: 0,
+        updatedAt: Date.now(),
+      })
+    )
+    expect(await errorCode(tip(t, s, { cents: 100 }))).toBe('TAB_OVER_GIFT')
+    const view = await as(t, s.readerId).query(api.balance.session, {})
+    expect(view!.tokens[0]!.pots.gift).toMatchObject({
+      availableCents: 0,
+      converted: false,
+    })
+    // Confirmed: the cents arrive and the tip goes through.
+    await t.run((ctx) => ctx.db.patch(row, { grantedCents: 500 }))
+    await tip(t, s, { cents: 100 })
   })
 })
