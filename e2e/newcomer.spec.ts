@@ -227,7 +227,7 @@ test.describe('the main path: one prompt', () => {
         })
     )
     expect(frame.button).toMatch(/Sent\s*\$1/)
-    expect(frame.caption).toBe('133 tips · ≈ $4.00 ready to tip')
+    expect(frame.caption).toBe('132 tips · ≈ $4.00 ready to tip')
     await expect(line(page)).toHaveAttribute('data-state', /mine/)
     // The check paints: its glyph has a width (it once had none).
     const check = page.locator('[data-line="4"] .qt-mark__check svg')
@@ -245,7 +245,7 @@ test.describe('the main path: one prompt', () => {
     await page.locator('[data-line="6"]').tap()
     await pressTip(page)
     await expect(tipButton(page)).toContainText('Sent')
-    await expect(caption(page)).toHaveText('134 tips · ≈ $3.00 ready to tip')
+    await expect(caption(page)).toHaveText('132 tips · ≈ $3.00 ready to tip')
 
     expect(await prompts(page)).toEqual(['create'])
   })
@@ -667,7 +667,7 @@ test.describe('after the first tip', () => {
     for (const bar of seen) expect(bar).not.toContain('$')
     await expect(tipButton(page)).toContainText('Sent')
     await expect(tipButton(page)).toContainText('$5')
-    await expect(caption(page)).toHaveText('133 tips · ≈ $0.00 ready to tip')
+    await expect(caption(page)).toHaveText('132 tips · ≈ $0.00 ready to tip')
     await expect(
       page.getByRole('status').filter({ hasText: 'Sent $5 to Tomás Reyes' })
     ).toHaveCount(1)
@@ -893,7 +893,7 @@ test.describe('a reader on another phone', () => {
     await expect(sheet(page)).toHaveCount(0)
     // The key came with this press: said once, with the Sent result.
     await expect(page.getByText(READY_NOTE, { exact: true })).toHaveCount(1)
-    await expect(caption(page)).toHaveText('133 tips · ≈ $2.00 ready to tip')
+    await expect(caption(page)).toHaveText('132 tips · ≈ $2.00 ready to tip')
     await expect(line(page)).toHaveAttribute('data-state', /mine/)
     expect(await prompts(page)).toEqual([])
     // The next tip from this phone says nothing more about it.
@@ -929,7 +929,7 @@ test.describe('a reader on another phone', () => {
     await pressTip(page)
     await expect(sheet(page)).toHaveCount(0)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
-    await expect(caption(page)).toHaveText('133 tips · ≈ $2.00 ready to tip')
+    await expect(caption(page)).toHaveText('132 tips · ≈ $2.00 ready to tip')
     // The sign-in stand-in makes no prompt (the real one is one); nothing
     // else asked for the passkey.
     expect(await prompts(page)).toEqual([])

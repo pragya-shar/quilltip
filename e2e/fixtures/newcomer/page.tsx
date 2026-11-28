@@ -70,6 +70,9 @@ const WRITER =
     ? // 120 characters: the sign-in intent's limit for a name.
       'Aleksandra Wiśniewska-Kowalczyk, for the Northwind Industries Holdings reading circle and its long-running weekly letter'
     : 'Tomás Reyes')
+// The article's public count, as the backend labels it from the daily copy
+// (shown from two contributors). A tip's acceptance never changes it.
+const COUNT_LABEL = '132 tips'
 const ONE: MoneyValue = { cents: 100, display: '$1.00', short: '$1' }
 const AMOUNTS: MoneyValue[] = [
   ...(worst
@@ -135,7 +138,6 @@ function Article() {
   const [sending, setSending] = useState<number | null>(null)
   const [phase, setPhase] = useState<TipControlPhase>({ phase: 'idle' })
   const [amount, setAmount] = useState<MoneyValue>(ONE)
-  const [count, setCount] = useState(132)
   const [peek, setPeek] = useState<Peek>(null)
   const [firstSending, setFirstSending] = useState<number | null>(null)
   /** "$1 was not sent.", said once in the alert region when a first tip
@@ -164,7 +166,6 @@ function Article() {
     window.setTimeout(() => {
       // Acceptance: every sign of it on one frame.
       session.spend(value.cents)
-      setCount((c) => c + 1)
       setPhase({ phase: 'sent', amount: value })
       setSending(null)
       if (line !== null) {
@@ -396,7 +397,7 @@ function Article() {
       ) : null}
       <Dock className="qt-newcomer-fixture__dock">
         <span className="qt-newcomer-fixture__caption" data-fixture="caption">
-          {count} tips
+          {COUNT_LABEL}
           {signedIn && first.phase === 'idle'
             ? ` · ≈ ${dollars(s.balanceCents).display} ready to tip`
             : ''}
