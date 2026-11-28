@@ -230,6 +230,17 @@ describe('an intent is validated, bounded and expires', () => {
       title({ intent: { kind: 'follow', writer } })
     expect(named('W'.repeat(120))).toBe(`Follow ${'W'.repeat(120)}`)
     expect(named('W'.repeat(121))).toBe('Sign in to Quilltip')
+    // A tip with no line names its writer under the same limit.
+    const tipped = (writer: string) =>
+      title({
+        intent: {
+          kind: 'tip',
+          writer,
+          amount: { cents: 100, display: '$1.00', short: '$1' },
+        },
+      })
+    expect(tipped('W'.repeat(120))).toBe(`Tip ${'W'.repeat(120)} $1`)
+    expect(tipped('W'.repeat(121))).toBe('Sign in to Quilltip')
   })
 
   it('expires', () => {
