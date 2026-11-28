@@ -146,6 +146,7 @@ export function TipControl({
   const busy =
     holding ||
     state.phase === 'sending' ||
+    state.phase === 'checking' ||
     state.phase === 'sent' ||
     (state.phase === 'other' && state.busy)
   const stuck = state.phase === 'needs-funds' && !onAddMoney
@@ -281,6 +282,7 @@ export function TipControl({
       ) : null}
       <span className="qt-tip__nib" aria-hidden="true">
         {state.phase === 'sending' ||
+        state.phase === 'checking' ||
         (state.phase === 'other' && state.busy) ? (
           <Spinner />
         ) : state.phase === 'sent' ? (

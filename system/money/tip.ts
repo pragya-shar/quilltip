@@ -17,7 +17,12 @@ export type TipControlPhase =
   | { phase: 'holding'; amount: MoneyValue }
   | { phase: 'sending'; amount: MoneyValue }
   | { phase: 'sent'; amount: MoneyValue }
+  /** Refused, confirmed by the server, or stopped before anything was
+   * sent: nothing was paid. */
   | { phase: 'failed'; amount: MoneyValue }
+  /** Sent, and its answer lost: it may have been accepted. The page
+   * reconciles it with the same request; nothing new is sent meanwhile. */
+  | { phase: 'checking'; amount: MoneyValue }
   | { phase: 'offline'; amount: MoneyValue }
   | { phase: 'needs-funds'; amount: MoneyValue; available: MoneyValue | null }
   | {
@@ -121,6 +126,9 @@ export function tipButtonParts(
       return { words: 'Sending', amount: labelAmount(state.amount) }
     case 'sent':
       return { words: 'Sent', amount: labelAmount(state.amount) }
+    // Not known yet: no promise about money, and no new tip.
+    case 'checking':
+      return { words: 'Checking your tip', amount: labelAmount(state.amount) }
     // After a refusal the reader may choose another amount: the button
     // states the amount it will send now, as the amount control does.
     case 'failed':
@@ -165,6 +173,58 @@ export function tipNote(state: TipControlPhase): string | null {
   return state.phase === 'failed'
     ? `That tip did not go through. Your ${labelAmount(state.amount)} is back in your balance. You were not charged.`
     : null
+}
+
+/**
+ * What a tip's failure code means for the reader: three outcomes, never two.
+ * Money back is promised only on a confirmed refusal.
+ * - 'sent': the server had already accepted it (an answer lost, then the
+ *   same submit again).
+ * - 'unknown': the signed tip was sent and no answer came; it may have been
+ *   accepted.
+ * - 'refused': the server refused it, or it stopped before anything was
+ *   signed or sent. Nothing was paid.
+ */
+export type TipOutcome = 'sent' | 'refused' | 'unknown'
+
+/** The codes whose outcome is not read from their form. */
+export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = {
+  // An identical submit was accepted before.
+  TAB_DUPLICATE_REFERENCE: 'sent',
+  // The signed voucher was sent; the answer never came.
+  UNCONFIRMED: 'unknown',
+  // Failed before the submit was saved: it never left this device.
+  ERROR: 'refused',
+  // Prepare could not be reached: nothing was signed.
+  UNREACHABLE: 'refused',
+  // The server's own refusal of the session.
+  UNAUTHENTICATED: 'refused',
+}
+
+/**
+ * The outcome of a failure code. A server refusal (`TAB_*`) and a stop
+ * before signing (`STOPPED_*`) are refusals. Any code this table does not
+ * know is 'unknown': the reader is never told they were not charged on a
+ * guess.
+ */
+export function tipOutcome(code: string): TipOutcome {
+  const listed = TIP_OUTCOMES[code]
+  if (listed) return listed
+  if (code.startsWith('TAB_') || code.startsWith('STOPPED_')) return 'refused'
+  return 'unknown'
+}
+
+/** The control's phase after a failure with `code`. */
+export function phaseAfterFailure(
+  code: string,
+  amount: MoneyValue
+): TipControlPhase {
+  const outcome = tipOutcome(code)
+  return outcome === 'sent'
+    ? { phase: 'sent', amount }
+    : outcome === 'unknown'
+      ? { phase: 'checking', amount }
+      : { phase: 'failed', amount }
 }
 
 /** Said once when the reader cancels a hold. */
