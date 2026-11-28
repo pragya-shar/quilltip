@@ -748,6 +748,37 @@ test.describe('the desk', () => {
     await expect(rows.first()).toContainText('On this device')
   })
 
+  test('a slow account while the desk sends a draft kept here: the desk shows at once, the draft once', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Kept here')
+    await typeInBody(page, 'Not yet in the account.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.goto('/write/new')
+    await expect(body(page)).toBeVisible()
+    // The account answers again, slowly: each save takes 5 s, and the
+    // desk's first page arrives after the desk has begun sending.
+    await control('/__fail?name=write:saveDraft&on=0')
+    await control('/__delay?name=write:saveDraft&ms=5000')
+    await control('/__delay?name=write:deskDrafts&ms=800')
+    await page.goto('/write')
+    await expect(page.getByText('Kept here')).toHaveCount(1, { timeout: 3_000 })
+    await expect(page.locator('.qt-write-desk__loading')).toHaveCount(0)
+    await expect
+      .poll(
+        async () => (await account()).articles.map((a) => words(a.content)),
+        {
+          timeout: 15_000,
+        }
+      )
+      .toContain('Not yet in the account.')
+    await expect(page.getByText('Kept here')).toHaveCount(1)
+  })
+
   test('every draft and every published article is in reach: Show more loads the next page', async ({
     context,
     page,

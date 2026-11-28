@@ -22,6 +22,10 @@ import { DESK_PAGE, deskDraftsQuery, deskPublishedQuery } from './deskQueries'
 /** How long a deleted draft can be brought back before it goes. */
 export const UNDO_MS = 5_000
 
+/** The longest the desk holds the account's list while it sends drafts
+ * kept only on this device (a slow connection never hides new rows). */
+const HOLD_MS = 2_000
+
 export type PublishedRow = {
   id: string
   title: string
@@ -99,7 +103,11 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
       setRecords(await device.deviceRecords(store, local))
       if (!auth.userId) return
       const open = await device.openDraftIds()
-      setHeldDrafts({ rows: latestDrafts.current })
+      // Held only once the account's first page is here (the desk never
+      // waits on the sends to show), and for at most HOLD_MS.
+      const shown = latestDrafts.current
+      if (shown) setHeldDrafts({ rows: shown })
+      const release = setTimeout(() => setHeldDrafts(null), HOLD_MS)
       try {
         await sendWaitingDrafts({
           store,
@@ -110,9 +118,12 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
           storage: local,
         })
         await device.pruneRecords(store, auth.userId, open)
-        if (!cancelled) setRecords(await device.deviceRecords(store, local))
       } finally {
-        // In the same render as the records above.
+        // This device's records, read again whatever the sends did, in
+        // the same render as the account's list let go.
+        const after = await device.deviceRecords(store, local)
+        clearTimeout(release)
+        if (!cancelled) setRecords(after)
         setHeldDrafts(null)
       }
     })()
