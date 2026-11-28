@@ -2,10 +2,13 @@ import type { QueryCtx } from '../../_generated/server'
 import type { Id } from '../../_generated/dataModel'
 
 /**
- * True when the user's address is (or is becoming) their passkey account.
- * That address is the account itself, not a linked wallet: it cannot be
- * replaced by linking a wallet or cleared from the profile, so a session,
- * stolen or not, cannot redirect a writer's tips or a reader's balance.
+ * True when the user's address is (or is becoming) their passkey account:
+ * one that is pending, being deployed or deployed. That address is the
+ * account itself, not a linked wallet: it cannot be replaced by linking a
+ * wallet or cleared from the profile, so a session, stolen or not, cannot
+ * redirect a writer's tips or a reader's balance. An account that ended in
+ * `failed` or `conflict` does not count, so it never locks the person out of
+ * linking a wallet.
  */
 export async function hasPasskeyAccount(
   ctx: QueryCtx,
@@ -15,7 +18,13 @@ export async function hasPasskeyAccount(
     .query('passkeyCredentials')
     .withIndex('by_user', (q) => q.eq('userId', userId))
     .take(10)
-  return rows.some((row) => row.account !== null)
+  return rows.some(
+    (row) =>
+      row.account !== null &&
+      (row.account.stage === 'pending' ||
+        row.account.stage === 'deploying' ||
+        row.account.stage === 'deployed')
+  )
 }
 
 export type PasskeyAccount = {
@@ -33,10 +42,11 @@ export type PasskeyAccount = {
  * without waiting for the deploy:
  *
  * - Control: the row exists only after a verified registration, and the
- *   address comes from a random salt only this backend holds. Nobody can
- *   create a contract at it but this backend, and the sponsor deploys it only
- *   with this passkey as its one signer. A transfer to it before the deploy
- *   lands is kept by the address.
+ *   address is derived from the sponsor's key and a salt. Only the sponsor
+ *   can create a contract at it, because the creation must be authorized by
+ *   the deployer; knowing the salt is not enough. The sponsor deploys it
+ *   only with this passkey as its one signer. A transfer to it before the
+ *   deploy lands is kept by the address.
  * - One owner: a credential id belongs to one user (refused in the creating
  *   transaction), each credential has its own salt, and the address becomes
  *   a verified address only when no other user holds it (`markDeployed`).

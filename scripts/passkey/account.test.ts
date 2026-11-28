@@ -1,10 +1,12 @@
 /**
- * The passkey account's address and deploy payload (convex/lib/passkey/account.ts)
- * against a payload made by smart-account-kit 0.10.0 (the sponsor's fixture).
+ * The passkey account's address and deploy payload (convex/lib/passkey/account.ts):
+ * the sponsor is the deployer, the constructor is the one the account kit
+ * builds (checked against a payload made by smart-account-kit 0.10.0), and
+ * the sponsor's own policy accepts the payload.
  */
 import { describe, expect, it } from 'vitest'
 import { Buffer } from 'buffer'
-import { Address, hash, xdr } from '@stellar/stellar-sdk'
+import { Address, Keypair, hash, xdr } from '@stellar/stellar-sdk'
 import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import fixture from '../chain/fixtures/sponsor-deploy.json'
 import {
@@ -13,7 +15,6 @@ import {
   constructorArgs,
   constructorArgsHash,
   deployPayload,
-  kitDeployer,
   newAccountSalt,
   type AccountCode,
 } from '../../convex/lib/passkey/account'
@@ -36,19 +37,27 @@ const publicKeyRaw = keyData.subarray(0, 65).toString('hex')
 const credentialId = isoBase64URL.fromBuffer(keyData.subarray(65))
 const exe = create.executable as unknown as U<{ toXDR(): Uint8Array }>
 const wasmHash = Buffer.from(exe.value.toXDR()).toString('hex')
-const code: AccountCode = { wasmHash, verifier, passphrase: PASSPHRASE }
-// The kit's default salt (sha256 of the credential id) is the fixture's; a
-// new account gets a random one.
+const SPONSOR = Keypair.random().publicKey()
+const code: AccountCode = {
+  wasmHash,
+  verifier,
+  passphrase: PASSPHRASE,
+  deployer: SPONSOR,
+}
+// The kit's salt (sha256 of the credential id) with the kit's deployer gives
+// the fixture's address; ours uses a random salt and the sponsor.
 const kitSalt = Buffer.from(hash(keyData.subarray(65))).toString('hex')
-const seed = { credentialId, publicKeyRaw, salt: kitSalt }
+const salt = newAccountSalt()
+const seed = { credentialId, publicKeyRaw, salt, deployer: SPONSOR }
 
 describe('passkey account', () => {
-  it('uses the kit deployer', () => {
-    expect(kitDeployer().publicKey()).toBe(fixture.deployer)
-  })
-
-  it('derives the address from the salt as the kit does', () => {
-    expect(accountAddress(kitSalt, PASSPHRASE)).toBe(fixture.contractId)
+  it('derives an address from the salt and the deployer, as the network does', () => {
+    expect(accountAddress(kitSalt, PASSPHRASE, fixture.deployer)).toBe(
+      fixture.contractId
+    )
+    const ours = accountAddress(salt, PASSPHRASE, SPONSOR)
+    expect(ours).not.toBe(accountAddress(salt, PASSPHRASE, fixture.deployer))
+    expect(() => accountAddress(salt, PASSPHRASE, 'not-a-key')).toThrow()
   })
 
   it('gives each new account a random 32-byte salt', () => {
@@ -56,7 +65,7 @@ describe('passkey account', () => {
     expect(salts.size).toBe(50)
     for (const s of salts) expect(s).toMatch(/^[0-9a-f]{64}$/)
     expect(salts.has(kitSalt)).toBe(false)
-    expect(() => accountAddress('ab', PASSPHRASE)).toThrow()
+    expect(() => accountAddress('ab', PASSPHRASE, SPONSOR)).toThrow()
   })
 
   it('builds the same constructor arguments as the kit', () => {
@@ -74,46 +83,65 @@ describe('passkey account', () => {
     expect(constructorArgsHash(credentialId, publicKeyRaw, verifier)).toBe(kit)
   })
 
-  it('accepts the kit creation as the birth of this passkey', () => {
-    expect(checkBirth(func, seed, code)).toBeNull()
-  })
-
-  it('refuses a birth with another signer, code or salt', () => {
-    const otherKey = '04' + 'ab'.repeat(64)
-    expect(checkBirth(func, { ...seed, publicKeyRaw: otherKey }, code)).toBe(
-      'other_signer'
-    )
-    expect(
-      checkBirth(func, seed, {
-        ...code,
-        wasmHash: 'cd'.repeat(32),
-      })
-    ).toBe('other_code')
-    expect(checkBirth(func, { ...seed, salt: 'ab'.repeat(32) }, code)).toBe(
-      'other_address'
-    )
-    const otherId = isoBase64URL.fromBuffer(Buffer.alloc(16, 9))
-    expect(checkBirth(func, { ...seed, credentialId: otherId }, code)).toBe(
-      'other_signer'
-    )
-  })
-
-  it('builds a payload the sponsor accepts for that address', async () => {
-    const p = await deployPayload(seed, code, 1_000_000)
-    expect(p.func).toBe(fixture.func)
-    expect(p.contractId).toBe(fixture.contractId)
+  it("builds the sponsor's own creation, which the sponsor's policy accepts", () => {
+    const p = deployPayload(seed, code)
+    expect(p.contractId).toBe(accountAddress(salt, PASSPHRASE, SPONSOR))
     expect(p.signerKey).toBe(fixture.signerKey)
+    const entry = xdr.SorobanAuthorizationEntry.fromXDR(p.auth[0]!, 'base64')
+    expect((entry.credentials as unknown as { type: string }).type).toBe(
+      'sorobanCredentialsSourceAccount'
+    )
     expect(() =>
       checkDeployPayload({
         func: p.func,
         auth: p.auth,
         wasmHash,
-        deployer: fixture.deployer,
+        deployer: SPONSOR,
         verifier,
         signerKey: p.signerKey,
         expectedContractId: p.contractId,
         passphrase: PASSPHRASE,
       })
     ).not.toThrow()
+    // Another sponsor refuses it: only its own key may create.
+    expect(() =>
+      checkDeployPayload({
+        func: p.func,
+        auth: p.auth,
+        wasmHash,
+        deployer: Keypair.random().publicKey(),
+        verifier,
+        signerKey: p.signerKey,
+        expectedContractId: p.contractId,
+        passphrase: PASSPHRASE,
+      })
+    ).toThrow()
+  })
+
+  it('accepts its own creation as the birth of this passkey, and nothing else', () => {
+    const ours = xdr.HostFunction.fromXDR(
+      deployPayload(seed, code).func,
+      'base64'
+    )
+    expect(checkBirth(ours, seed, code)).toBeNull()
+    const otherKey = '04' + 'ab'.repeat(64)
+    expect(checkBirth(ours, { ...seed, publicKeyRaw: otherKey }, code)).toBe(
+      'other_signer'
+    )
+    expect(checkBirth(ours, seed, { ...code, wasmHash: 'cd'.repeat(32) })).toBe(
+      'other_code'
+    )
+    expect(checkBirth(ours, { ...seed, salt: 'ab'.repeat(32) }, code)).toBe(
+      'other_address'
+    )
+    expect(
+      checkBirth(
+        ours,
+        { ...seed, deployer: Keypair.random().publicKey() },
+        code
+      )
+    ).toBe('other_address')
+    // The kit's own creation, from its public deployer, is not ours.
+    expect(checkBirth(func, seed, code)).toBe('other_address')
   })
 })

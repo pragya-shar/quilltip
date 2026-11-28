@@ -19,6 +19,9 @@ export const PASSKEY_MESSAGES = {
   PASSKEY_NOT_VERIFIED:
     'That passkey could not be checked. Nothing was created.',
   PASSKEY_UNAVAILABLE: 'Passkeys are not set up here.',
+  PASSKEY_PROOF_NEEDED:
+    'Sign in with your password to add a passkey to this account.',
+  PASSWORD_NOT_ACCEPTED: 'That password is not right, so no passkey was added.',
   RATE_LIMITED: 'Too many tries. Wait a minute.',
   SIGN_IN_AGAIN: 'Sign in again to add a passkey.',
 } as const

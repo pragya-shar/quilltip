@@ -25,6 +25,9 @@ export const COSE_ES256 = -7
 /** Lifetime of an issued challenge. */
 export const CHALLENGE_TTL_MS = 5 * 60_000
 export const WEBAUTHN_TIMEOUT_MS = 120_000
+/** WebAuthn credential ids are 16 to 1023 bytes. */
+export const MIN_CREDENTIAL_ID_BYTES = 16
+export const MAX_CREDENTIAL_ID_BYTES = 1023
 
 export type IssuedChallenge = {
   challenge: string
@@ -131,6 +134,12 @@ export async function checkRegistration(
   const info = result.registrationInfo
   if (info.credential.id !== response.id) {
     refuse('PASSKEY_NOT_VERIFIED', 'The credential id does not match.')
+  }
+  // WebAuthn ids are 16 to 1023 bytes; the account's signer (and the
+  // sponsor's check of it) takes no other.
+  const idBytes = isoBase64URL.toBuffer(info.credential.id).length
+  if (idBytes < MIN_CREDENTIAL_ID_BYTES || idBytes > MAX_CREDENTIAL_ID_BYTES) {
+    refuse('PASSKEY_NOT_VERIFIED', 'The credential id is not 16 to 1023 bytes.')
   }
   const raw = convertCOSEtoPKCS(info.credential.publicKey)
   if (raw.length !== 65 || raw[0] !== 0x04) {

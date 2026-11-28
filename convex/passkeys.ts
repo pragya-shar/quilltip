@@ -22,7 +22,12 @@
  * outcome. Convex runs each mutation as a serializable transaction, so a
  * credential id can belong to one user only.
  */
-import { getAuthSessionId, getAuthUserId } from '@convex-dev/auth/server'
+import {
+  getAuthSessionId,
+  getAuthUserId,
+  retrieveAccount,
+} from '@convex-dev/auth/server'
+import { StrKey } from '@stellar/stellar-sdk'
 import { ConvexError, v } from 'convex/values'
 import type {
   AuthenticationResponseJSON,
@@ -70,12 +75,18 @@ import {
 } from './lib/passkey/webauthn'
 import { accountAddress, newAccountSalt } from './lib/passkey/account'
 import {
+  issueSignInChallenge,
+  openSignInChallenge,
+} from './lib/passkey/signInChallenge'
+import {
   PASSKEY_MESSAGES,
   isPasskeyCode,
   type PasskeyCode,
 } from './lib/passkey/messages'
 
 export const PASSKEY_PROVIDER = 'passkey'
+/** Convex Auth's Password provider id (`convex/auth.ts`). */
+const PASSWORD_PROVIDER = 'password'
 /** A session older than this must sign in again before it adds a passkey. */
 export const ADD_PASSKEY_SESSION_MAX_AGE_MS = 10 * 60_000
 /** Challenges issued to everyone, signed out included, per window. */
@@ -258,7 +269,8 @@ export const beginRegistration = mutation({
 export const beginSignIn = mutation({
   args: { origin: v.string() },
   returns: v.object({
-    challengeId: v.id('passkeyChallenges'),
+    /** A signed token, not a stored row: nothing is written until it is used. */
+    challengeId: v.string(),
     expiresAt: v.number(),
     options: v.object({
       challenge: v.string(),
@@ -268,12 +280,27 @@ export const beginSignIn = mutation({
       allowCredentials: v.array(v.object({ id: v.string(), type: v.string() })),
     }),
   }),
-  handler: async (ctx, args) => {
-    const { cfg, challengeId, challenge, expiresAt } = await issue(
-      ctx,
-      'signIn',
-      args.origin
-    )
+  handler: async (_ctx, args) => {
+    // No row and no shared limit: nobody else's traffic can block a sign-in.
+    const cfg = config()
+    if (!originAllowed(cfg, args.origin)) {
+      fail('ORIGIN_NOT_ALLOWED', 'Passkeys are not allowed on this page.')
+    }
+    let issued
+    try {
+      issued = await issueSignInChallenge(
+        process.env,
+        new URL(args.origin).origin,
+        cfg.rpId,
+        Date.now()
+      )
+    } catch (error) {
+      if (error instanceof PasskeyConfigError) {
+        fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
+      }
+      throw error
+    }
+    const { token: challengeId, challenge, expiresAt } = issued
     return {
       challengeId,
       expiresAt,
@@ -407,6 +434,18 @@ const verifiedValidator = v.object({
 })
 
 /**
+ * The sponsor's public key: the deployer of new passkey accounts, so part of
+ * their address. Without it no account can be made here.
+ */
+function accountDeployer(): string {
+  const key = process.env.SPONSOR_PUBLIC_KEY?.trim() ?? ''
+  if (!StrKey.isValidEd25519PublicKey(key)) {
+    fail('PASSKEY_UNAVAILABLE', 'No sponsor key to create accounts with.')
+  }
+  return key
+}
+
+/**
  * The account address's salt: 32 random bytes chosen by the action that
  * verified the registration (`newAccountSalt`), so the address cannot be
  * computed from anything a browser or the chain shows before the deploy.
@@ -444,6 +483,8 @@ async function insertCredential(
 ) {
   const now = Date.now()
   const network = readChainEnv().passphrase
+  // The sponsor creates the account, so its key is part of the address.
+  const deployer = salt ? accountDeployer() : ''
   await ctx.db.insert('authAccounts', {
     userId,
     provider: PASSKEY_PROVIDER,
@@ -463,8 +504,9 @@ async function insertCredential(
     aaguid: verified.aaguid,
     account: salt
       ? {
-          contractId: accountAddress(salt, network),
+          contractId: accountAddress(salt, network, deployer),
           salt,
+          deployer,
           network,
           stage: 'pending',
           attempts: 0,
@@ -594,17 +636,41 @@ export const credentialForSignIn = internalQuery({
   },
 })
 
+/**
+ * Records a verified sign-in: marks its challenge used (a second use of the
+ * same assertion is refused here) and stores the new sign count, together.
+ */
 export const recordSignIn = internalMutation({
   args: {
     rowId: v.id('passkeyCredentials'),
     counter: v.number(),
     backedUp: v.boolean(),
+    nonce: v.string(),
+    origin: v.string(),
+    rpId: v.string(),
+    expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
+    const used = await ctx.db
+      .query('passkeyChallenges')
+      .withIndex('by_challenge', (q) => q.eq('challenge', args.nonce))
+      .first()
+    if (used) fail('CHALLENGE_USED', 'That request was already used.')
+    const now = Date.now()
+    await ctx.db.insert('passkeyChallenges', {
+      purpose: 'signIn',
+      challenge: args.nonce,
+      origin: args.origin,
+      rpId: args.rpId,
+      issuedAt: now,
+      expiresAt: args.expiresAt,
+      usedAt: now,
+      outcome: 'signed-in',
+    })
     await ctx.db.patch(args.rowId, {
       counter: args.counter,
       backedUp: args.backedUp,
-      lastUsedAt: Date.now(),
+      lastUsedAt: now,
     })
   },
 })
@@ -639,10 +705,11 @@ export async function authorizePasskey(
       const response = parseResponse<AuthenticationResponseJSON>(
         params.response
       )
-      const issued = await ctx.runMutation(internal.passkeys.consumeChallenge, {
+      const issued = await openSignInChallenge(
+        process.env,
         challengeId,
-        purpose: 'signIn',
-      })
+        Date.now()
+      )
       const stored = await ctx.runQuery(internal.passkeys.credentialForSignIn, {
         credentialId: response.id,
       })
@@ -654,6 +721,10 @@ export async function authorizePasskey(
         rowId: stored.rowId,
         counter: result.counter,
         backedUp: result.backedUp,
+        nonce: issued.nonce,
+        origin: issued.origin,
+        rpId: issued.rpId,
+        expiresAt: issued.expiresAt,
       })
       return { userId: stored.userId }
     }
@@ -665,13 +736,39 @@ export async function authorizePasskey(
 
 /** Signed in: adds the passkey made with a `beginAddPasskey` challenge. */
 export const addPasskey = action({
-  args: { challengeId: v.string(), response: v.string() },
+  args: {
+    challengeId: v.string(),
+    response: v.string(),
+    /** The account's password: proof of a credential it already has, now. */
+    password: v.string(),
+  },
   returns: v.object({ withAccount: v.boolean() }),
   handler: async (ctx, args): Promise<{ withAccount: boolean }> => {
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
     try {
+      // At the moment of adding, not only when it started: the session still
+      // exists and is young, and the person proves a credential the account
+      // already has. A stolen token alone cannot plant a key.
+      const proof = await ctx.runQuery(internal.passkeys.addProof, {
+        userId,
+        sessionId,
+      })
+      if (!proof.sessionFresh) {
+        fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
+      }
+      if (!proof.passwordAccountId) {
+        fail('PASSKEY_PROOF_NEEDED', 'No credential to prove with.')
+      }
+      try {
+        await retrieveAccount(ctx, {
+          provider: PASSWORD_PROVIDER,
+          account: { id: proof.passwordAccountId, secret: args.password },
+        })
+      } catch {
+        fail('PASSWORD_NOT_ACCEPTED', 'The password did not match.')
+      }
       const response = parseResponse<RegistrationResponseJSON>(args.response)
       const issued = await ctx.runMutation(internal.passkeys.consumeChallenge, {
         challengeId: args.challengeId,
@@ -689,6 +786,28 @@ export const addPasskey = action({
       })
     } catch (error) {
       throw asConvexError(error)
+    }
+  },
+})
+
+/** What `addPasskey` checks at the moment of adding. */
+export const addProof = internalQuery({
+  args: { userId: v.id('users'), sessionId: v.id('authSessions') },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.sessionId)
+    const sessionFresh =
+      !!session &&
+      session.userId === args.userId &&
+      Date.now() - session._creationTime <= ADD_PASSKEY_SESSION_MAX_AGE_MS
+    const password = await ctx.db
+      .query('authAccounts')
+      .withIndex('userIdAndProvider', (q) =>
+        q.eq('userId', args.userId).eq('provider', PASSWORD_PROVIDER)
+      )
+      .first()
+    return {
+      sessionFresh,
+      passwordAccountId: password?.providerAccountId ?? null,
     }
   },
 })
@@ -775,6 +894,12 @@ export const myPasskey = query({
 })
 
 /** Removes challenges that expired more than a day ago (cron). */
+const PRUNE_PAGE = 200
+
+/**
+ * Removes challenges that expired more than a day ago (cron). A full page
+ * schedules the next one at once, so a backlog drains however large it is.
+ */
 export const pruneChallenges = internalMutation({
   args: {},
   returns: v.number(),
@@ -783,8 +908,11 @@ export const pruneChallenges = internalMutation({
     const old = await ctx.db
       .query('passkeyChallenges')
       .withIndex('by_expires', (q) => q.lt('expiresAt', cutoff))
-      .take(200)
+      .take(PRUNE_PAGE)
     for (const row of old) await ctx.db.delete(row._id)
+    if (old.length === PRUNE_PAGE) {
+      await ctx.scheduler.runAfter(0, internal.passkeys.pruneChallenges, {})
+    }
     return old.length
   },
 })

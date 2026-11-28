@@ -34,6 +34,7 @@ import { createServer } from 'net'
 import { homedir, tmpdir } from 'os'
 import { join, resolve } from 'path'
 
+import { Keypair } from '@stellar/stellar-sdk'
 import { ConvexHttpClient } from 'convex/browser'
 
 import { api } from '../../convex/_generated/api'
@@ -341,6 +342,9 @@ async function main(): Promise<number> {
       ['JWT_PRIVATE_KEY', privateKey],
       ['JWKS', jwks],
       ['SITE_URL', baseURL],
+      // The deployer passkey accounts are derived from. Only its public key:
+      // the sponsor stays off here, so nothing is ever deployed.
+      ['SPONSOR_PUBLIC_KEY', Keypair.random().publicKey()],
     ] as const) {
       runOrFail(['x', 'convex', 'env', 'set', name, '--', value], convexEnv)
     }

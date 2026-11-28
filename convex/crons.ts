@@ -51,7 +51,16 @@ crons.interval(
 crons.interval(
   'prune passkey challenges',
   { hours: 6 },
-  internal.passkeys.pruneChallenges
+  internal.passkeys.pruneChallenges,
+  {}
+)
+
+// Restart passkey account deploys whose attempt died while it held the row.
+crons.interval(
+  'sweep stuck passkey deploys',
+  { minutes: 10 },
+  internal.passkeyAccountStore.sweepStuckDeploys,
+  {}
 )
 
 // Refresh the XLM/USD price cache. The browser reads the cached value via

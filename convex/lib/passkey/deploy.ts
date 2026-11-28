@@ -2,13 +2,18 @@
  * Bringing a verified passkey's account into existence, with the network
  * passed in (`convex/passkeyDeploy.ts` wires testnet RPC and the sponsor).
  *
- * An account counts only when its creation transaction installed exactly this
- * passkey (`checkBirth`), whoever sent it. So:
+ * The sponsor is the deployer (its key is private), so only the sponsor can
+ * create a contract at the address. An account counts only when the
+ * sponsor's own stored creation transaction installed exactly this passkey
+ * (`checkBirth`). So:
  * - no contract at the address: build the payload from the verified key and
  *   have the sponsor deploy it;
- * - a contract already there (our earlier attempt, or someone else's): find
- *   its creation and check it; anything else is a conflict and the address is
- *   never recorded as the person's.
+ * - a contract already there: it must be our earlier attempt. Find it from
+ *   the sponsor's stored transaction and check it. A contract with no stored
+ *   creation of ours is a fault: it stops with a code, and the flow never
+ *   adopts it.
+ * - a stored deployer that is no longer the sponsor's key (a rotation before
+ *   the deploy): the address can no longer be created, so it is replaced.
  */
 import type { xdr } from '@stellar/stellar-sdk'
 import {
@@ -21,10 +26,16 @@ import {
 export type Creation = { hash: string; ledger: number; func: xdr.HostFunction }
 
 export type DeployChain = {
-  latestLedger(): Promise<number>
   /** The ledger the account's instance was last written in, or null. */
   instanceLedger(contractId: string): Promise<number | null>
-  /** Contract creations in one ledger that give `contractId`. */
+  /**
+   * The sponsor's own creation of `contractId`, from the hashes it stored
+   * before sending: the creation, `null` when it stored none that landed,
+   * or `'unavailable'` when a stored hash is past the node's history.
+   */
+  ourCreation(contractId: string): Promise<Creation | null | 'unavailable'>
+  /** Fallback when the node no longer has our transaction: the creations
+   * of `contractId` in one ledger, every page. */
   creationsOf(contractId: string, ledger: number): Promise<Creation[]>
   /** The sponsor's deploy (`sponsor.deployAccount`). */
   sponsorDeploy(payload: {
@@ -35,16 +46,13 @@ export type DeployChain = {
   }): Promise<{ txHash: string; ledger: number }>
 }
 
-/** The verified passkey, its stored salt, and the address they give. */
+/** The verified passkey, its stored salt and deployer, and their address. */
 export type DeployTarget = AccountSeed & { contractId: string }
 
 export type DeployOutcome =
   | { kind: 'deployed'; txHash: string; ledger: number }
   | { kind: 'conflict'; reason: string }
   | { kind: 'failed'; error: string; retry: boolean }
-
-/** Signature lifetime of the deployer's entry, in ledgers. */
-export const DEPLOY_AUTH_LEDGERS = 100
 
 /**
  * Error codes that a retry cannot fix. Everything else is tried again later,
@@ -59,6 +67,9 @@ const PERMANENT = new Set([
   'PASSKEY_CONFIG_INVALID',
   'NETWORK_NOT_ALLOWED',
 ])
+
+/** A contract at our address that the sponsor's records do not explain. */
+export const NOT_OUR_CREATION = 'NOT_OUR_CREATION'
 
 function codeOf(error: unknown): string {
   const data = (error as { data?: unknown })?.data
@@ -77,18 +88,26 @@ async function existing(
   code: AccountCode,
   ledger: number
 ): Promise<DeployOutcome> {
-  const creations = await chain.creationsOf(target.contractId, ledger)
-  for (const c of creations) {
-    const reason = checkBirth(c.func, target, code)
-    if (reason === null) {
+  const ours = await chain.ourCreation(target.contractId)
+  if (ours === null) {
+    // Only the sponsor can create here, and it stored no creation that
+    // landed: never adopted, never replaced automatically.
+    return { kind: 'failed', error: NOT_OUR_CREATION, retry: false }
+  }
+  if (ours !== 'unavailable') {
+    const reason = checkBirth(ours.func, target, code)
+    return reason === null
+      ? { kind: 'deployed', txHash: ours.hash, ledger: ours.ledger }
+      : { kind: 'conflict', reason }
+  }
+  // Our transaction is past the node's history: find it in the ledger the
+  // instance was written in, every page, and accept only an exact birth.
+  for (const c of await chain.creationsOf(target.contractId, ledger)) {
+    if (checkBirth(c.func, target, code) === null) {
       return { kind: 'deployed', txHash: c.hash, ledger: c.ledger }
     }
-    return { kind: 'conflict', reason }
   }
-  // Something is at the address but its creation was not in that ledger's
-  // page: only this backend holds the salt, so it is most likely ours. Not a
-  // conflict: look again later.
-  return { kind: 'failed', error: 'BIRTH_NOT_FOUND', retry: true }
+  return { kind: 'failed', error: NOT_OUR_CREATION, retry: false }
 }
 
 export async function runAccountDeploy(
@@ -98,13 +117,13 @@ export async function runAccountDeploy(
 ): Promise<DeployOutcome> {
   const before = await chain.instanceLedger(target.contractId)
   if (before !== null) return existing(chain, target, code, before)
+  if (target.deployer !== code.deployer) {
+    // The sponsor's key changed before the deploy: only the old key could
+    // create at this address. A new salt and the new key give another.
+    return { kind: 'conflict', reason: 'deployer_changed' }
+  }
   try {
-    const latest = await chain.latestLedger()
-    const payload = await deployPayload(
-      target,
-      code,
-      latest + DEPLOY_AUTH_LEDGERS
-    )
+    const payload = deployPayload(target, code)
     if (payload.contractId !== target.contractId) {
       return { kind: 'conflict', reason: 'address_mismatch' }
     }

@@ -1,40 +1,22 @@
 /**
  * A passkey's payment account: an OpenZeppelin smart account whose only
- * signer is the passkey, deployed through `smart-account-kit`'s shared
- * deployer so the kit can find and reconnect to it later.
+ * signer is the passkey.
  *
- * The address is the contract id of (deployer, salt), with a salt of 32
- * random bytes chosen at registration and stored on the credential row
- * (`newAccountSalt`). The deployer's key is public (seeded from a published
- * string), so a salt that could be computed (the kit's default is the
- * credential id's sha256) would let anyone who learns the credential id
- * deploy at the address first with another signer. A random salt makes the
- * address unknowable until this backend deploys it. The cost: the account
- * cannot be found from the passkey alone, only with this backend's record,
- * which `myPasskey` returns to its owner as the kit's birth record. An
- * account still counts only when its creation transaction installed exactly
- * this passkey (`checkBirth`).
+ * The sponsor creates it: the address is the contract id of (the sponsor's
+ * public key, a salt), with a salt of 32 random bytes chosen at
+ * registration. The sponsor's key and the salt are stored on the credential
+ * row. Only the sponsor can create a contract at the address: knowing the
+ * salt (it is public once the creation is sent) is not enough, because the
+ * creation must be authorized by the deployer. The account cannot be found
+ * from the passkey alone, only with this backend's record, which `myPasskey`
+ * returns to its owner as the birth record. An account counts only when the
+ * sponsor's creation transaction installed exactly this passkey
+ * (`checkBirth`).
  */
-import {
-  Address,
-  Keypair,
-  StrKey,
-  authorizeEntry,
-  hash,
-  xdr,
-} from '@stellar/stellar-sdk'
+import { Address, StrKey, hash, xdr } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import { isoBase64URL } from '@simplewebauthn/server/helpers'
 import { accountConstructorArgs } from '../sponsor/policy'
-
-/** `smart-account-kit` 0.10.0 `DEFAULT_DEPLOYER_SEED`: public by design. */
-export const KIT_DEPLOYER_SEED = 'openzeppelin-smart-account-kit'
-
-export function kitDeployer(): Keypair {
-  return Keypair.fromRawEd25519Seed(
-    hash(Buffer.from(KIT_DEPLOYER_SEED)) as unknown as Buffer
-  )
-}
 
 export type AccountCode = {
   /** Allowlisted account WASM hash, hex. */
@@ -42,6 +24,8 @@ export type AccountCode = {
   /** The WebAuthn verifier contract the signer names. */
   verifier: string
   passphrase: string
+  /** The sponsor's public key (G…): the deployer of new accounts. */
+  deployer: string
 }
 
 function credentialBytes(credentialId: string): Buffer {
@@ -58,21 +42,28 @@ function saltBytes(salt: string): Buffer {
   return Buffer.from(salt, 'hex')
 }
 
-function preimageFor(salt: string): xdr.ContractIdPreimage {
+function preimageFor(salt: string, deployer: string): xdr.ContractIdPreimage {
+  if (!StrKey.isValidEd25519PublicKey(deployer)) {
+    throw new Error('The deployer is not an account address.')
+  }
   return xdr.ContractIdPreimage.contractIdPreimageFromAddress(
     new xdr.ContractIdPreimageFromAddress({
-      address: Address.fromString(kitDeployer().publicKey()).toScAddress(),
+      address: Address.fromString(deployer).toScAddress(),
       salt: saltBytes(salt),
     } as never)
   )
 }
 
-/** The account address for a salt on a network. */
-export function accountAddress(salt: string, passphrase: string): string {
+/** The account address for a salt and a deployer on a network. */
+export function accountAddress(
+  salt: string,
+  passphrase: string,
+  deployer: string
+): string {
   const id = xdr.HashIdPreimage.envelopeTypeContractId(
     new xdr.HashIdPreimageContractId({
       networkId: hash(Buffer.from(passphrase)),
-      contractIdPreimage: preimageFor(salt),
+      contractIdPreimage: preimageFor(salt, deployer),
     } as never)
   )
   return StrKey.encodeContract(hash(Buffer.from(id.toXDR())))
@@ -118,11 +109,13 @@ export function constructorArgsHash(
   return Buffer.from(hash(Buffer.from(vec.toXDR()))).toString('hex')
 }
 
-/** What an account is built from: the verified passkey and its salt. */
+/** What an account is built from: the verified passkey, its salt, and the
+ * deployer stored with them. */
 export type AccountSeed = {
   credentialId: string
   publicKeyRaw: string
   salt: string
+  deployer: string
 }
 
 function createArgs(
@@ -130,7 +123,7 @@ function createArgs(
   code: AccountCode
 ): xdr.CreateContractArgsV2 {
   return new xdr.CreateContractArgsV2({
-    contractIdPreimage: preimageFor(seed.salt),
+    contractIdPreimage: preimageFor(seed.salt, seed.deployer),
     executable: xdr.ContractExecutable.contractExecutableWasm(
       Buffer.from(code.wasmHash, 'hex')
     ),
@@ -143,37 +136,20 @@ function createArgs(
 }
 
 /**
- * The deploy payload `{ func, auth }` (base64 XDR), with the deployer's
- * entry signed until `validUntilLedger`, and the signer key the sponsor
- * checks it against. Built here from the verified credential and its stored
- * salt only: no client value reaches it.
+ * The deploy payload `{ func, auth }` (base64 XDR) and the signer key the
+ * sponsor checks it against. The sponsor is the deployer and the
+ * transaction's source, so its one auth entry is a source-account
+ * authorization of exactly this creation: nothing to sign here. Built from
+ * the verified credential, its stored salt and deployer only.
  */
-export async function deployPayload(
+export function deployPayload(
   seed: AccountSeed,
-  code: AccountCode,
-  validUntilLedger: number
-): Promise<{
-  func: string
-  auth: string[]
-  contractId: string
-  signerKey: string
-}> {
+  code: AccountCode
+): { func: string; auth: string[]; contractId: string; signerKey: string } {
   const args = createArgs(seed, code)
   const func = xdr.HostFunction.hostFunctionTypeCreateContractV2(args)
-  const deployer = kitDeployer()
-  const nonce = BigInt.asIntN(
-    64,
-    BigInt('0x' + Buffer.from(randomBytes(8)).toString('hex'))
-  )
-  const unsigned = new xdr.SorobanAuthorizationEntry({
-    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-      new xdr.SorobanAddressCredentials({
-        address: Address.fromString(deployer.publicKey()).toScAddress(),
-        nonce,
-        signatureExpirationLedger: 0,
-        signature: xdr.ScVal.scvVoid(),
-      } as never)
-    ),
+  const auth = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
     rootInvocation: new xdr.SorobanAuthorizedInvocation({
       function:
         xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeCreateContractV2HostFn(
@@ -182,16 +158,10 @@ export async function deployPayload(
       subInvocations: [],
     } as never),
   } as never)
-  const signed = await authorizeEntry(
-    unsigned,
-    deployer,
-    validUntilLedger,
-    code.passphrase
-  )
   return {
     func: func.toXDR('base64'),
-    auth: [signed.toXDR('base64')],
-    contractId: accountAddress(seed.salt, code.passphrase),
+    auth: [auth.toXDR('base64')],
+    contractId: accountAddress(seed.salt, code.passphrase, seed.deployer),
     signerKey: signerKey(seed.credentialId, seed.publicKeyRaw),
   }
 }
@@ -207,7 +177,7 @@ type Union<T> = { type: string; value: T }
 /**
  * Checks a creation (a `CreateContractV2` host function, as found in the
  * transaction that created the account) installed exactly this passkey:
- * the allowlisted code, the kit's deployer and the stored salt, and these
+ * the allowlisted code, the stored deployer and salt, and these
  * constructor arguments. Returns a reason when it did not.
  */
 export function checkBirth(

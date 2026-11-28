@@ -5,13 +5,22 @@
  */
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { StrKey, hash } from '@stellar/stellar-sdk'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { verifiedStellarAddress } from '../../convex/lib/walletVerification'
+import { ADD_PASSKEY_SESSION_MAX_AGE_MS as ADD_AGE_MS } from '../../convex/passkeys'
 import {
   accountAddress,
   newAccountSalt,
@@ -32,13 +41,12 @@ const modules = import.meta.glob('../../convex/**/*.ts')
 const ORIGIN = 'http://localhost:4510'
 const RP = 'localhost'
 const PASSPHRASE = 'Test SDF Network ; September 2015'
+const PASSWORD = 'Correct-horse-9'
 
-/** The kit's default salt for a credential id: what the address must not be. */
-function kitSalt(credentialId: string): string {
-  return Buffer.from(hash(Buffer.from(credentialId, 'base64url'))).toString(
-    'hex'
-  )
-}
+/** The sponsor's public key: the deployer of passkey accounts here. */
+const SPONSOR = Keypair.random().publicKey()
+/** The account kit's public deployer, which no account may use. */
+const KIT_DEPLOYER = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N'
 
 type T = ReturnType<typeof convexTest>
 
@@ -52,11 +60,30 @@ beforeAll(async () => {
   })
   process.env.CONVEX_SITE_URL = 'https://backend.example.test'
   process.env.SITE_URL = ORIGIN
+  process.env.SPONSOR_PUBLIC_KEY = SPONSOR
 })
 
+// Scheduled functions (the deploy) wait: each test drives the store itself.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout'] })
+})
 afterEach(() => {
   vi.useRealTimers()
 })
+
+/** Claims the row's deploy, as the deploy action does first. */
+function claim(t: T, rowId: Id<'passkeyCredentials'>) {
+  return t.mutation(internal.passkeyAccountStore.claimDeploy, { rowId })
+}
+
+function rowOf(t: T, userId: Id<'users'>) {
+  return t.run((ctx) =>
+    ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', userId))
+      .unique()
+  )
+}
 
 const newTest = () => convexTest(schema, modules)
 
@@ -183,13 +210,13 @@ describe('create a passkey account', () => {
     expect(row?.backedUp).toBe(true)
     expect(row?.account?.stage).toBe('pending')
     expect(row?.account?.salt).toMatch(/^[0-9a-f]{64}$/)
+    // Derived from the sponsor's key, which only the sponsor can create with.
+    expect(row?.account?.deployer).toBe(SPONSOR)
     expect(row?.account?.contractId).toBe(
-      accountAddress(row!.account!.salt, PASSPHRASE)
+      accountAddress(row!.account!.salt, PASSPHRASE, SPONSOR)
     )
-    // Not the kit's default (sha256 of the credential id): nobody can compute
-    // the address from the credential id and deploy there first.
     expect(row?.account?.contractId).not.toBe(
-      accountAddress(kitSalt(credential.id), PASSPHRASE)
+      accountAddress(row!.account!.salt, PASSPHRASE, KIT_DEPLOYER)
     )
     expect(StrKey.isValidContract(row!.account!.contractId)).toBe(true)
     expect(await counts(t)).toEqual({
@@ -337,7 +364,7 @@ describe('create a passkey account', () => {
 
   it('refuses an expired challenge', async () => {
     const t = newTest()
-    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
     const r = await registration(t)
     vi.setSystemTime(Date.now() + 5 * 60_000 + 1)
     expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
@@ -500,8 +527,10 @@ describe('the account address', () => {
         .withIndex('by_user', (q) => q.eq('userId', made.userId))
         .unique()
     )
+    await claim(t, row!._id)
     await t.mutation(internal.passkeyAccountStore.markDeployed, {
       rowId: row!._id,
+      contractId: row!.account!.contractId,
       txHash: 'ab'.repeat(32),
       ledger: 100,
       birthWasmHash: 'cd'.repeat(32),
@@ -570,8 +599,10 @@ describe('the account address', () => {
     expect(await of('Public Global Stellar Network ; September 2015')).toBe(
       null
     )
+    await claim(t, row!._id)
     await t.mutation(internal.passkeyAccountStore.markDeployed, {
       rowId: row!._id,
+      contractId: address,
       txHash: 'ab'.repeat(32),
       ledger: 100,
     })
@@ -599,25 +630,36 @@ describe('the account address', () => {
         updatedAt: Date.now(),
       })
     )
+    await claim(t, row!._id)
     expect(
       await t.mutation(internal.passkeyAccountStore.markDeployed, {
         rowId: row!._id,
+        contractId: address,
         txHash: 'ab'.repeat(32),
         ledger: 100,
       })
     ).toBe('address_in_use')
     const user = await t.run((ctx) => ctx.db.get(made.userId))
     expect(verifiedStellarAddress(user, PASSPHRASE)).toBeNull()
+    // Nothing recorded: the attempt still holds the row, to replace it.
     const after = await t.run((ctx) => ctx.db.get(row!._id))
-    expect(after?.account?.stage).toBe('conflict')
+    expect(after?.account?.stage).toBe('deploying')
+    expect(after?.account?.creationTransactionHash).toBeUndefined()
     expect(
-      await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
-    ).toBeNull()
+      await t.mutation(internal.passkeyAccountStore.replaceAddress, {
+        rowId: row!._id,
+        contractId: address,
+        salt: newAccountSalt(),
+        deployer: SPONSOR,
+        reason: 'address_in_use',
+      })
+    ).toBe(true)
+    const replaced = (await rowOf(t, made.userId))!.account!
+    expect(replaced.contractId).not.toBe(address)
+    expect(replaced.stage).toBe('pending')
   })
 
   it('a proven conflict gives the same passkey a new address, never an old one', async () => {
-    // Hold the scheduled deploys: this test reads the stage each step leaves.
-    vi.useFakeTimers({ toFake: ['setTimeout'] })
     const t = newTest()
     const made = await createAccount(t)
     const rowOf = () =>
@@ -629,21 +671,37 @@ describe('the account address', () => {
       )
     const row0 = (await rowOf())!
     const first = row0.account!.contractId
-    const replace = (reason: string, salt = newAccountSalt()) =>
-      t.mutation(internal.passkeyAccountStore.replaceAddress, {
+    // Each replacement acts for the attempt holding the row at its address.
+    const replace = async (reason: string, salt = newAccountSalt()) => {
+      const held = await claim(t, row0._id)
+      const at = held?.contractId ?? (await rowOf())!.account!.contractId
+      return t.mutation(internal.passkeyAccountStore.replaceAddress, {
         rowId: row0._id,
+        contractId: at,
         salt,
+        deployer: SPONSOR,
         reason,
       })
+    }
     // Not proof that the address is someone else's: no new address.
     expect(await replace('address_mismatch')).toBe(false)
+    // The row is still held by that attempt; give it back as failed.
+    await t.mutation(internal.passkeyAccountStore.markFailed, {
+      rowId: row0._id,
+      contractId: first,
+      stage: 'failed',
+      error: 'x',
+      retry: false,
+    })
     expect(await replace('other_signer')).toBe(true)
     const second = (await rowOf())!.account!
     expect(second.contractId).not.toBe(first)
     expect(second.stage).toBe('pending')
     expect(second.attempts).toBe(0)
     expect(second.retired?.map((r) => r.contractId)).toEqual([first])
-    expect(second.contractId).toBe(accountAddress(second.salt, PASSPHRASE))
+    expect(second.contractId).toBe(
+      accountAddress(second.salt, PASSPHRASE, SPONSOR)
+    )
     expect(
       await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
     ).toEqual({
@@ -680,8 +738,10 @@ describe('the account address', () => {
         .withIndex('by_user', (q) => q.eq('userId', made.userId))
         .unique()
     )
+    await claim(t, row!._id)
     await t.mutation(internal.passkeyAccountStore.markFailed, {
       rowId: row!._id,
+      contractId: row!.account!.contractId,
       stage: 'conflict',
       error: 'other_signer',
       retry: false,
@@ -697,7 +757,7 @@ describe('add a passkey to an email account', () => {
       provider: 'password',
       params: {
         email: 'reader@example.test',
-        password: 'Correct-horse-9',
+        password: PASSWORD,
         flow: 'signUp',
       },
     })) as { tokens: { token: string } }
@@ -727,6 +787,7 @@ describe('add a passkey to an email account', () => {
     const result = await as.action(api.passkeys.addPasskey, {
       challengeId: begun.challengeId,
       response: JSON.stringify(made.response),
+      password: PASSWORD,
     })
     expect(result).toEqual({ withAccount: true })
     expect(await counts(t)).toMatchObject({
@@ -755,6 +816,7 @@ describe('add a passkey to an email account', () => {
     const result = await as.action(api.passkeys.addPasskey, {
       challengeId: begun.challengeId,
       response: JSON.stringify(made.response),
+      password: PASSWORD,
     })
     expect(result).toEqual({ withAccount: false })
     expect((await counts(t)).deploys).toBe(0)
@@ -762,7 +824,7 @@ describe('add a passkey to an email account', () => {
 
   it('asks a session older than ten minutes to sign in again', async () => {
     const t = newTest()
-    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
     const who = await emailAccount(t)
     vi.setSystemTime(Date.now() + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
     const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
@@ -792,10 +854,93 @@ describe('add a passkey to an email account', () => {
         elsewhere.action(api.passkeys.addPasskey, {
           challengeId: begun.challengeId,
           response: JSON.stringify(made.response),
+          password: PASSWORD,
         })
       )
     ).toBe('CHALLENGE_NOT_FOUND')
     expect((await counts(t)).credentials).toBe(0)
+  })
+
+  it('needs the password at the moment of adding: a wrong one adds nothing', async () => {
+    const t = newTest()
+    const who = await emailAccount(t)
+    const { as, begun, made } = await add(t, who)
+    expect(
+      await errorCode(
+        as.action(api.passkeys.addPasskey, {
+          challengeId: begun.challengeId,
+          response: JSON.stringify(made.response),
+          password: 'not-the-password-1',
+        })
+      )
+    ).toBe('PASSWORD_NOT_ACCEPTED')
+    expect((await counts(t)).credentials).toBe(0)
+  })
+
+  it('checks the session when the add completes, not only when it starts', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    const who = await emailAccount(t)
+    const { as, begun, made } = await add(t, who)
+    // Begun at once; completed when the session is past ten minutes.
+    vi.setSystemTime(Date.now() + ADD_AGE_MS + 1)
+    expect(
+      await errorCode(
+        as.action(api.passkeys.addPasskey, {
+          challengeId: begun.challengeId,
+          response: JSON.stringify(made.response),
+          password: PASSWORD,
+        })
+      )
+    ).toBe('SIGN_IN_AGAIN')
+    expect((await counts(t)).credentials).toBe(0)
+  })
+
+  it('refuses an add from a session that was signed out after it began', async () => {
+    const t = newTest()
+    const who = await emailAccount(t)
+    const { as, begun, made } = await add(t, who)
+    await t.run((ctx) => ctx.db.delete(who.sessionId as Id<'authSessions'>))
+    const code = await errorCode(
+      as.action(api.passkeys.addPasskey, {
+        challengeId: begun.challengeId,
+        response: JSON.stringify(made.response),
+        password: PASSWORD,
+      })
+    )
+    expect(code === 'SIGN_IN_AGAIN' || code === 'NOT_SIGNED_IN').toBe(true)
+    expect((await counts(t)).credentials).toBe(0)
+  })
+
+  it('refuses a second passkey, at the start and at the end', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    expect(
+      await errorCode(
+        as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+      )
+    ).toBe('PASSKEY_EXISTS')
+    const r = await registration(t)
+    expect(
+      await errorCode(
+        t.mutation(internal.passkeys.attachPasskey, {
+          userId: made.userId,
+          verified: {
+            credentialId: r.credential.id,
+            publicKey: 'x',
+            publicKeyRaw: '04' + 'ab'.repeat(64),
+            counter: 0,
+            backupEligible: true,
+            backedUp: true,
+            aaguid: '0',
+          },
+          userHandle: 'h',
+          rpId: RP,
+          salt: newAccountSalt(),
+        })
+      )
+    ).toBe('PASSKEY_EXISTS')
   })
 
   it('refuses a signed-out caller', async () => {

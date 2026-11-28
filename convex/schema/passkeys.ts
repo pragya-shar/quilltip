@@ -4,8 +4,9 @@ import { v } from 'convex/values'
 /**
  * Passkeys (`convex/passkeys.ts`): one-use WebAuthn challenges, and the
  * verified credentials. A credential is both a way to sign in and the only
- * signer of the person's payment account (a contract address from a random
- * salt chosen at registration). Spread into `convex/schema.ts`.
+ * signer of the person's payment account (a contract address of the
+ * sponsor's key and a random salt chosen at registration). Spread into
+ * `convex/schema.ts`.
  */
 export const passkeyTables = {
   passkeyChallenges: defineTable({
@@ -34,7 +35,9 @@ export const passkeyTables = {
     /** Set on the first use, whatever its outcome. */
     usedAt: v.optional(v.number()),
     outcome: v.optional(v.string()),
-  }).index('by_expires', ['expiresAt']),
+  })
+    .index('by_expires', ['expiresAt'])
+    .index('by_challenge', ['challenge']),
 
   passkeyCredentials: defineTable({
     userId: v.id('users'),
@@ -62,6 +65,8 @@ export const passkeyTables = {
         contractId: v.string(),
         /** The address's salt: 32 random bytes, hex. */
         salt: v.string(),
+        /** The deployer the address is derived from: the sponsor's key (G…). */
+        deployer: v.string(),
         network: v.string(),
         stage: v.union(
           v.literal('pending'),
@@ -98,5 +103,6 @@ export const passkeyTables = {
     lastUsedAt: v.number(),
   })
     .index('by_credential', ['credentialId'])
-    .index('by_user', ['userId']),
+    .index('by_user', ['userId'])
+    .index('by_deploy_stage', ['account.stage', 'account.updatedAt']),
 }

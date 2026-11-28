@@ -15,6 +15,17 @@ describe('passkey config', () => {
     }
   })
 
+  it('never takes an unset site as local on a cloud deployment', () => {
+    expect(() =>
+      passkeyConfig({
+        CONVEX_CLOUD_URL: 'https://tacit-salmon-216.convex.cloud',
+      })
+    ).toThrow('SITE_URL is not set on this deployment.')
+    // A local backend reports its own address: still local.
+    const local = passkeyConfig({ CONVEX_CLOUD_URL: 'http://127.0.0.1:4511' })
+    expect(local.rpId).toBe('localhost')
+  })
+
   it('binds production to its own host and origins', () => {
     const cfg = passkeyConfig({
       SITE_URL: 'https://quilltip.me',
