@@ -66,4 +66,38 @@
     flex-wrap: wrap;
     gap: var(--qt-space-2);
   }
+  .qt-you__choices {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .qt-you__choices > legend {
+    margin-block-end: var(--qt-space-2);
+  }
+  .qt-you__choice {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+    min-height: 44px;
+  }
+  .qt-you__choice > input {
+    inline-size: 20px;
+    block-size: 20px;
+    accent-color: var(--qt-ink);
+  }
+  .qt-you__area {
+    align-items: stretch;
+    padding-block: var(--qt-space-3);
+  }
+  .qt-you__area > textarea {
+    resize: vertical;
+  }
+  .qt-you__hint {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--qt-space-3);
+  }
 }

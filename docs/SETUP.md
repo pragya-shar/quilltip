@@ -198,7 +198,7 @@ the article will be stored permanently.
   for new and existing emails. Mark entries invited with
   `waitlist:invite` (dry run unless `"apply": true`) and send the invitation
   yourself. A new account with the same email marks the entry `joined`.
-- **Feedback:** signed-in people send feedback from `/dashboard/feedback`
+- **Feedback:** signed-in people send feedback from Send feedback on `/you`
   (5 per person per hour). Read it with `feedback:listRecent`.
 - **Usage metrics:** `betaMetrics:getUsageMetrics` is an internal action for
   people with deployment access. It reads each table in pages and excludes

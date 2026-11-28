@@ -15,13 +15,18 @@ import { sheetStack } from '@/shell/sheetStack'
 import { useSignOut } from '@/hooks/auth/useSignOut'
 import { useProfile } from '@/hooks/profile/useProfile'
 import { SITE_HOST } from '@/lib/profile/profileUrl'
-import { DELETE_ACCOUNT_SHEET, PROFILE_SHEET, YOU_PATH } from './sheetIds'
+import {
+  DELETE_ACCOUNT_SHEET,
+  FEEDBACK_SHEET,
+  PROFILE_SHEET,
+  YOU_PATH,
+} from './sheetIds'
 
 /**
  * You: who you are on Quilltip and your account. The profile (photo,
  * name, handle, line) edits in a sheet; Sign out uses the shell's
  * sign-out; Delete account opens a sheet that says what deleting means.
- * Only settings that work are listed.
+ * Send feedback opens a sheet. Only settings that work are listed.
  */
 export function YouView() {
   const view = useProfile()
@@ -101,6 +106,17 @@ export function YouView() {
           title="Name, handle and bio"
           subtitle={`${profile.name} · @${profile.username}`}
           onPress={() => sheetStack.open(PROFILE_SHEET)}
+        />
+      </section>
+
+      <section className="qt-you__section" aria-labelledby="you-help">
+        <Heading level={2} variant="section" id="you-help">
+          Quilltip
+        </Heading>
+        <ListRow
+          title="Send feedback"
+          subtitle="What broke, what confused you, or what you’d like next."
+          onPress={() => sheetStack.open(FEEDBACK_SHEET)}
         />
       </section>
 

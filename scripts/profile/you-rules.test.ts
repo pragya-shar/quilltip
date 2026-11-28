@@ -5,6 +5,12 @@ import { REDIRECTS, redirectFor } from '@/lib/routing/redirects'
 import { handleCheckMessage } from '@/lib/profile/handleEditor'
 import { handleFormatError } from '@/lib/profile/handleRules'
 import { pendingProfile, withPending } from '@/lib/profile/pendingProfile'
+import {
+  FEEDBACK_MAX,
+  FEEDBACK_MIN,
+  feedbackMessageError,
+} from '@/hooks/feedback/useSendFeedback'
+import { FEEDBACK_MAX_LENGTH, FEEDBACK_MIN_LENGTH } from '../../convex/feedback'
 
 const at = (p: string) =>
   redirectFor(new URL(p, 'https://www.quilltip.me'))?.toString() ?? null
@@ -17,6 +23,8 @@ test.each([
   '/profile?tab=nfts',
   '/welcome',
   '/welcome?next=%2Fwrite',
+  '/dashboard/feedback',
+  '/dashboard/feedback?from=%2Fwrite',
 ])('%s moves to You', (p) => {
   expect(at(p)).toBe('https://www.quilltip.me/you')
 })
@@ -91,4 +99,13 @@ test('a pending edit shows at once and a failed one rolls back to the saved valu
   })
   pendingProfile.clear()
   expect(withPending(saved, pendingProfile.get())).toEqual(saved)
+})
+
+test('the feedback form holds the server’s limits', () => {
+  expect(FEEDBACK_MIN).toBe(FEEDBACK_MIN_LENGTH)
+  expect(FEEDBACK_MAX).toBe(FEEDBACK_MAX_LENGTH)
+  expect(feedbackMessageError('too short')).toBe(
+    'Write at least 10 characters so we can act on it.'
+  )
+  expect(feedbackMessageError('  long enough now  ')).toBeNull()
 })

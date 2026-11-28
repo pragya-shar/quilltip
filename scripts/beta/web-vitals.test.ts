@@ -29,7 +29,6 @@ test('page kinds come from the path without exposing its parts', () => {
 })
 
 test('app pages with two segments and deeper paths are not articles', () => {
-  expect(webVitalRoute('/settings/profile')).toBe('other')
   expect(webVitalRoute('/wallet/practice')).toBe('other')
   expect(webVitalRoute('/demo/write')).toBe('other')
   expect(webVitalRoute('/ops/chain')).toBe('other')

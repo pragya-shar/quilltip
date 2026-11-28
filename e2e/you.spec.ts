@@ -246,8 +246,13 @@ test('delete account says what it means and deletes nothing', async ({
   await expect(sheet).toContainText(
     'You cannot delete your account from the app yet.'
   )
-  await expect(sheet).toContainText('Withdraw your balance and your earnings.')
-  await expect(sheet).toContainText('Tips already sent. They are final.')
+  await expect(sheet).toContainText(
+    'If you have a balance or earnings, tell us in your message; we settle them before the account is closed.'
+  )
+  await expect(sheet).not.toContainText(/withdraw/i)
+  await expect(sheet).toContainText(
+    'Tips already sent. They are final and stay in the public record of the test network.'
+  )
   await expect(sheet).toContainText(
     'Permanent copies of your articles. They cannot be removed.'
   )
@@ -262,6 +267,55 @@ test('delete account says what it means and deletes nothing', async ({
   await expect(sheet).toBeHidden()
   expect((await backend(page)).calls).toEqual([])
   expect((await backend(page)).user?.username).toBe('kim')
+})
+
+test('feedback is sent once, in the sheet, with the server’s rules', async ({
+  page,
+}) => {
+  await open(page)
+  await tap(page, page.getByRole('button', { name: /^Send feedback/ }))
+  const sheet = page.getByRole('dialog', { name: 'Send feedback' })
+  await expect(sheet).toBeVisible()
+  await expect(sheet.getByLabel('Something isn’t working')).toBeChecked()
+  await sheet.getByLabel('An idea or request').check()
+  const message = sheet.getByLabel('Tell us more')
+  await message.fill('short')
+  await tap(page, sheet.getByRole('button', { name: 'Send feedback' }))
+  await expect(
+    sheet.getByText('Write at least 10 characters so we can act on it.')
+  ).toBeVisible()
+  await expect(message).toBeFocused()
+  expect(await writes(page, 'feedback:submit')).toEqual([])
+
+  await message.fill('The handle field could say which part is taken.')
+  await message.press('ControlOrMeta+Enter')
+  await expect(
+    sheet.getByRole('heading', { name: 'Thanks. We read every message.' })
+  ).toBeFocused()
+  expect(await writes(page, 'feedback:submit')).toEqual([
+    {
+      name: 'feedback:submit',
+      args: {
+        category: 'idea',
+        message: 'The handle field could say which part is taken.',
+      },
+    },
+  ])
+
+  // Over the hourly limit: the server's words, and nothing is lost.
+  await page.evaluate(() => window.__you.feedbackSent(5))
+  await tap(page, sheet.getByRole('button', { name: 'Send more feedback' }))
+  await sheet
+    .getByLabel('Tell us more')
+    .fill('One more note, past the hourly limit.')
+  await tap(page, sheet.getByRole('button', { name: 'Send feedback' }))
+  // The form's own alert (the shell's toast list is an alert region too).
+  await expect(sheet.locator('form [role="alert"]')).toHaveText(
+    "You've sent a lot of feedback this hour. Try again in 42 minutes."
+  )
+  await expect(sheet.getByLabel('Tell us more')).toHaveValue(
+    'One more note, past the hourly limit.'
+  )
 })
 
 test('signed out, You asks to sign in', async ({ page }) => {

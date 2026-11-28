@@ -25,6 +25,8 @@ export type YouState = {
   /** The next photo upload fails (once). */
   failUpload: boolean
   calls: { name: string; args: unknown }[]
+  /** Feedback sent this hour (the server allows five). */
+  feedbackThisHour: number
 }
 
 const KEY = 'qt-you-backend'
@@ -39,6 +41,7 @@ function fresh(): YouState {
     failNext: null,
     failUpload: false,
     calls: [],
+    feedbackThisHour: 0,
   }
 }
 
@@ -109,7 +112,12 @@ export async function mutate(
   state.calls.push({ name, args })
   save()
   await wait(state.latencyMs)
-  if (!state.user) refuse('Not authenticated')
+  if (!state.user)
+    refuse(
+      name === 'feedback:submit'
+        ? 'Log in to send feedback.'
+        : 'Not authenticated'
+    )
   if (state.failNext === name) {
     update((s) => void (s.failNext = null))
     throw new Error('[CONVEX M] Server Error')
@@ -135,6 +143,19 @@ export async function mutate(
     case 'users:clearAvatar':
       update((s) => void (s.user = { ...user, avatar: null }))
       return null
+    case 'feedback:submit': {
+      // As convex/feedback.ts: 10 to 2,000 characters, five an hour.
+      const message = String(args.message).trim()
+      if (message.length < 10)
+        refuse('Write at least 10 characters so we can act on it.')
+      if (message.length > 2000) refuse('Keep feedback under 2,000 characters.')
+      if (state.feedbackThisHour >= 5)
+        refuse(
+          "You've sent a lot of feedback this hour. Try again in 42 minutes."
+        )
+      update((s) => void (s.feedbackThisHour += 1))
+      return { ok: true }
+    }
     case 'handles:changeHandle': {
       const handle = String(args.handle).trim()
       const message = handleFormatError(handle)

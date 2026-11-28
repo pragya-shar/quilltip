@@ -29,6 +29,7 @@ declare global {
       latency: (ms: number) => void
       failNext: (name: string) => void
       failUpload: () => void
+      feedbackSent: (n: number) => void
     }
   }
 }
@@ -46,6 +47,7 @@ window.__you = {
   latency: (ms) => backend.update((s) => void (s.latencyMs = ms)),
   failNext: (name) => backend.update((s) => void (s.failNext = name)),
   failUpload: () => backend.update((s) => void (s.failUpload = true)),
+  feedbackSent: (n) => backend.update((s) => void (s.feedbackThisHour = n)),
 }
 
 const useReading = (): BalanceReading =>

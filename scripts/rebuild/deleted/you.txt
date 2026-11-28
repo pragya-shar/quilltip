@@ -10,3 +10,6 @@ components/profile/GenericProfileRedirect.tsx
 lib/profile/profileDestination.ts
 lib/profile/welcomeDestination.ts
 e2e/profile-alias-loading.spec.ts
+app/(legacy)/dashboard/feedback
+components/dashboard/DashboardFeedbackContent.tsx
+components/beta/FeedbackForm.tsx

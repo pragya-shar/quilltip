@@ -6,6 +6,10 @@ export const sheets: SheetDeclarations = {
     title: 'Profile',
     load: () => import('@/components/you/sheets/Profile'),
   },
+  'you-feedback': {
+    title: 'Send feedback',
+    load: () => import('@/components/you/sheets/Feedback'),
+  },
   'you-delete': {
     title: 'Delete your account?',
     load: () => import('@/components/you/sheets/DeleteAccount'),
