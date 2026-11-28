@@ -129,9 +129,15 @@ type ReaderContext = {
   ledger: number
 }
 
+/**
+ * The verified reader, their account and the indexer's ledger. `ledger`
+ * false: a request that needs no ledger (stopping a key in Quilltip) works
+ * while the indexer is behind; its answer then carries ledger 0.
+ */
 async function readerContext(
   ctx: MutationCtx,
-  now: number
+  now: number,
+  options: { ledger: boolean } = { ledger: true }
 ): Promise<ReaderContext> {
   const userId = await requireUserId(ctx)
   const chain = requireTabChain()
@@ -151,7 +157,9 @@ async function readerContext(
       'This address has a tab under another account.'
     )
   }
-  const ledger = await currentLedgerEstimate(ctx, chain, now)
+  const ledger = options.ledger
+    ? await currentLedgerEstimate(ctx, chain, now)
+    : await currentLedgerEstimate(ctx, chain, now).catch(() => 0)
   return { chain, user, readerAddress, account, ledger }
 }
 
@@ -191,13 +199,26 @@ function checkKeyParams(
   checkAmount(key.spendLimit, false)
 }
 
-/** Records a key the client will register, so `extractable` is known. */
+/**
+ * Records a key the client will register, so `extractable` is known. A key
+ * this account already registered is refused: one key, one approval.
+ */
 async function declareKey(
   ctx: MutationCtx,
   c: ReaderContext,
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
+  if (c.account) {
+    const publicKey = key.publicKey.toLowerCase()
+    const registered = await ctx.db
+      .query('tabSessionKeys')
+      .withIndex('by_account_key', (q) => q.eq('tabAccountId', c.account!._id))
+      .filter((q) => q.eq(q.field('publicKey'), publicKey))
+      .first()
+    if (registered)
+      tabError('TAB_KEY_ALREADY_REGISTERED', 'This key is already registered.')
+  }
   const account =
     c.account ??
     (await insertTabAccount(ctx, {
@@ -280,7 +301,8 @@ export const prepareRevokeKey = mutation({
   args: { keyId: v.number() },
   handler: async (ctx, args) => {
     const now = Date.now()
-    const c = await readerContext(ctx, now)
+    // Stopping a key needs no ledger: it works while the indexer is behind.
+    const c = await readerContext(ctx, now, { ledger: false })
     const key = c.account ? await tabKey(ctx, c.account._id, args.keyId) : null
     if (!key) tabError('TAB_KEY_UNKNOWN', 'This session key is not registered.')
     await ctx.db.patch(key._id, {
@@ -347,7 +369,10 @@ export const getMyTab = query({
     const keys = await ctx.db
       .query('tabSessionKeys')
       .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
+      // The newest 200 (each renewal adds one), in key id order.
+      .order('desc')
       .take(200)
+      .then((page) => page.reverse())
     const pairs = await ctx.db
       .query('tabVouchers')
       .withIndex('by_pair', (q) => q.eq('tabAccountId', account._id))

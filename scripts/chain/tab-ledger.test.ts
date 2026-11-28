@@ -7457,9 +7457,10 @@ describe('adding money from the balance sheet', () => {
     const s = await seed(t)
     const before = await as(t, s.readerId).query(api.tabs.getMyTab, {})
     expect(before?.keys).toHaveLength(1)
+    // A new device's key: the seed's key is registered already.
     await as(t, s.readerId).mutation(api.tabs.prepareOpen, {
       amount: (BigInt(10) * XLM).toString(),
-      publicKey: SESSION_PUBLIC,
+      publicKey: 'cd'.repeat(32),
       validUntil: VALID_UNTIL,
       spendLimit: (BigInt(50) * XLM).toString(),
       extractable: false,
