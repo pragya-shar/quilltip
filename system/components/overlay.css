@@ -1,3 +1,5 @@
+@layer base, components, surfaces;
+
 @layer components {
   /* Scroll lock while a modal is open (useModal sets the attribute). */
   html {

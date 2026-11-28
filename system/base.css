@@ -3,6 +3,8 @@
  * application root layout (app/(app)/layout.tsx), so these element rules
  * never reach the legacy pages, and theirs never reach these.
  */
+@layer base, components, surfaces;
+
 @layer base {
   *,
   *::before,

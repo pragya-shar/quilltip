@@ -1,4 +1,5 @@
 import { v } from 'convex/values'
+import { nonEditUpdatedAt } from './lib/write/deskRow'
 import { verifiedTipFilter } from './lib/verifiedTips'
 import { query, mutation, internalQuery } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
@@ -428,7 +429,7 @@ export const mintNFT = mutation({
     await ctx.db.patch(args.articleId, {
       hasNft: true,
       nftId,
-      updatedAt: now,
+      ...nonEditUpdatedAt(article, now),
     })
 
     // Update user NFT counts
