@@ -250,20 +250,56 @@ describe('errors are plain and specific', () => {
     expect(authFailure(new Error('x'), 'sign-in', false).message).toBe(
       AUTH_MESSAGES.network
     )
-    expect(authFailure(new Error('InvalidSecret'), 'sign-in')).toEqual({
+    expect(authFailure({ data: 'INVALID_CREDENTIALS' }, 'sign-in')).toEqual({
       field: 'password',
       message: AUTH_MESSAGES.wrongPassword,
     })
-    // A missing account reads the same as a wrong password.
-    expect(authFailure(new Error('InvalidAccountId'), 'sign-in')).toEqual(
-      authFailure(new Error('InvalidSecret'), 'sign-in')
+    expect(authFailure({ data: 'TOO_MANY_ATTEMPTS' }, 'sign-in')).toEqual({
+      field: null,
+      message: AUTH_MESSAGES.tooMany,
+    })
+  })
+
+  it('reads the code, never the text: a production deployment hides plain error text', () => {
+    // What a production deployment sends for a plain error.
+    const hidden = new Error(
+      '[CONVEX A(auth:signIn)] [Request ID: 3f2a9c] Server Error'
     )
+    expect(authFailure(hidden, 'sign-in')).toEqual({
+      field: null,
+      message: AUTH_MESSAGES.generic,
+    })
+    expect(authFailure(hidden, 'create')).toEqual({
+      field: null,
+      message: AUTH_MESSAGES.genericCreate,
+    })
+    // A ConvexError keeps its code in production: the message follows it,
+    // whatever the error's text says.
+    const coded = (code: string) =>
+      Object.assign(
+        new Error('[CONVEX A(auth:signIn)] [Request ID: 3f2a9c] Server Error'),
+        { data: code }
+      )
+    expect(authFailure(coded('EMAIL_IN_USE'), 'create').code).toBe(
+      'email-in-use'
+    )
+    expect(authFailure(coded('INVALID_CREDENTIALS'), 'sign-in').message).toBe(
+      AUTH_MESSAGES.wrongPassword
+    )
+    expect(authFailure(coded('SIGN_UP_RATE_LIMITED'), 'create').message).toBe(
+      AUTH_MESSAGES.tooManyCreate
+    )
+    // The library's own words are not read.
+    expect(authFailure(new Error('InvalidSecret'), 'sign-in').message).toBe(
+      AUTH_MESSAGES.generic
+    )
+    expect(
+      authFailure(new Error('Account a@b.test already exists'), 'create').code
+    ).toBeUndefined()
   })
 
   it('says an email is in use, or a password is too weak, on sign-up', () => {
-    expect(
-      authFailure(new Error('Account test@x.com already exists'), 'create')
-    ).toEqual({
+    expect(authFailure({ data: 'EMAIL_IN_USE' }, 'create')).toEqual({
       field: 'email',
       message: AUTH_MESSAGES.emailInUse,
       code: 'email-in-use',

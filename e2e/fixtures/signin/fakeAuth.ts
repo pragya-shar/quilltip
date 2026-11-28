@@ -82,7 +82,7 @@ async function signIn(
   const password = params_.password ?? ''
   if (params_.flow === 'signUp') {
     if (state.accounts[email])
-      throw new Error(`Account ${email} already exists`)
+      throw Object.assign(new Error('Server Error'), { data: 'EMAIL_IN_USE' })
     if (!passwordMeetsRule(password))
       throw Object.assign(new Error('[CONVEX] Server Error'), {
         data: 'INVALID_PASSWORD',
@@ -92,7 +92,9 @@ async function signIn(
       accounts: { ...state.accounts, [email]: password },
     })
   } else if (state.accounts[email] !== password) {
-    throw new Error('InvalidSecret')
+    throw Object.assign(new Error('Server Error'), {
+      data: 'INVALID_CREDENTIALS',
+    })
   }
   // The token is held; the backend answers it a moment later.
   setTimeout(

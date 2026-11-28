@@ -1,6 +1,9 @@
 /**
  * A failed sign-in or sign-up, said plainly: which field it is about (so
- * focus goes there) and one sentence. Raw server text is never shown.
+ * focus goes there) and one sentence. Raw server text is never shown, and
+ * never read: a production deployment replaces a plain error's text with a
+ * generic one, so the server answers with codes (convex/auth.ts) and only
+ * the code decides the message.
  */
 export type AuthMode = 'sign-in' | 'create'
 
@@ -26,15 +29,18 @@ export const AUTH_MESSAGES = {
   weakPassword: 'Use at least 8 characters.',
   accountExists:
     'You already have an account with this email. Enter its password to sign in.',
+  tooMany:
+    'Too many tries, so you are not signed in and nothing was sent. Try again in an hour, or reset your password.',
+  tooManyCreate:
+    'Too many tries with this email, so no account was made and nothing was sent. Try again in an hour.',
   generic:
     'That did not work, so you are not signed in and nothing was sent. Try again in a moment.',
   genericCreate:
     'That did not work, so no account was made and nothing was sent. Try again in a moment.',
 } as const
 
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message
-  if (typeof error === 'string') return error
+/** The server's code: a `ConvexError` carries it as its data. */
+function codeOf(error: unknown): string | null {
   if (
     typeof error === 'object' &&
     error !== null &&
@@ -42,7 +48,16 @@ function messageOf(error: unknown): string {
     typeof (error as { data: unknown }).data === 'string'
   )
     return (error as { data: string }).data
-  return ''
+  return null
+}
+
+/** Whether the failure is the connection's, as the browser reports it. */
+function isNetwork(error: unknown): boolean {
+  if (error instanceof TypeError) return true
+  const text = error instanceof Error ? error.message.toLowerCase() : ''
+  return /failed to fetch|networkerror|network request failed|load failed|connection lost|websocket/.test(
+    text
+  )
 }
 
 export function authFailure(
@@ -50,38 +65,30 @@ export function authFailure(
   mode: AuthMode,
   online = true
 ): AuthFailure {
-  const raw = messageOf(error)
-  const lower = raw.toLowerCase()
-  if (
-    !online ||
-    error instanceof TypeError ||
-    /failed to fetch|networkerror|network request failed|load failed|connection lost|websocket/.test(
-      lower
-    )
-  )
+  const code = codeOf(error)
+  if (!online || (!code && isNetwork(error)))
     return {
       field: null,
       message:
         mode === 'create' ? AUTH_MESSAGES.networkCreate : AUTH_MESSAGES.network,
     }
   if (mode === 'create') {
-    if (/already exists|already registered|in use|taken/.test(lower))
+    if (code === 'EMAIL_IN_USE')
       return {
         field: 'email',
         message: AUTH_MESSAGES.emailInUse,
         code: 'email-in-use',
       }
-    if (lower.includes('invalid_password') || lower.includes('password'))
+    if (code === 'INVALID_PASSWORD')
       return { field: 'password', message: AUTH_MESSAGES.weakPassword }
+    if (code === 'SIGN_UP_RATE_LIMITED')
+      return { field: null, message: AUTH_MESSAGES.tooManyCreate }
     return { field: null, message: AUTH_MESSAGES.genericCreate }
   }
-  // Signing in: whether the email exists is never told apart from a wrong
-  // password.
-  if (
-    /invalidsecret|invalidaccountid|invalid credentials|invalid password|not found|could not verify/.test(
-      lower
-    )
-  )
+  // Signing in: one code for an unknown email and a wrong password.
+  if (code === 'INVALID_CREDENTIALS')
     return { field: 'password', message: AUTH_MESSAGES.wrongPassword }
+  if (code === 'TOO_MANY_ATTEMPTS')
+    return { field: null, message: AUTH_MESSAGES.tooMany }
   return { field: null, message: AUTH_MESSAGES.generic }
 }

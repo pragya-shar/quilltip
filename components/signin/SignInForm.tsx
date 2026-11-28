@@ -149,11 +149,11 @@ export function SignInForm({
       setWaiting(true)
       return
     }
-    // Creating an account with an email that has one: the password typed
-    // may be that account's (a returning reader who did not switch), so
-    // it signs in with it. If not, the form becomes the sign-in form with
-    // the email kept. Sign-up already says an email is taken, so this
-    // tells nobody more than that.
+    // Creating an account with an email that has one: sign-up refuses it
+    // before reading the password, so the form signs in with the password
+    // typed (a returning reader who did not switch). That is an ordinary
+    // sign-in, and a failed one counts as any failed sign-in does. If it
+    // fails, the form becomes the sign-in form with the email kept.
     if (result.failure.code === 'email-in-use') {
       setMode('sign-in')
       onModeChange?.('sign-in')
