@@ -71,7 +71,8 @@ export function statusWords(status: DraftStatus): string {
 export function statusSentence(status: DraftStatus): string | null {
   switch (status.kind) {
     case 'device':
-      return 'Saved on this device.'
+      // Signed out: where the words are, and what Publish does with them.
+      return 'Saved on this device. Publishing signs you in and keeps it in your account.'
     case 'device-only':
       switch (status.reason) {
         case 'offline':

@@ -516,7 +516,9 @@ describe('signed out', () => {
     await tick(2_000)
     expect(session.status.kind).toBe('device')
     expect(statusWords(session.status)).toBe('On this device')
-    expect(statusSentence(session.status)).toBe('Saved on this device.')
+    expect(statusSentence(session.status)).toBe(
+      'Saved on this device. Publishing signs you in and keeps it in your account.'
+    )
     const stored = await s.store.get(session.localId)
     expect(stored?.ownerId).toBeNull()
     // Signing in alone moves nothing (a shared computer).
