@@ -81,9 +81,14 @@ const outputs = new Map(
 )
 const entry = result.outputs.find((o) => o.kind === 'entry-point')
 const jsName = path.basename(entry.path)
-const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
+// Every stylesheet the build emits: with modules loaded on demand, the
+// page's own styles are not the only CSS output, nor always the first.
+const stylesheets = [...outputs.keys()]
+  .filter((n) => n.endsWith('.css'))
+  .map((n) => `<link rel="stylesheet" href="/${n}">`)
+  .join('')
 
-const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip write fixture</title><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script type="module" src="/${jsName}"></script></body></html>`
+const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip write fixture</title>${stylesheets}</head><body><div id="root"></div><script type="module" src="/${jsName}"></script></body></html>`
 
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 533"><rect width="800" height="533" fill="#d9cfbf"/><rect x="120" y="90" width="560" height="360" fill="#f4efe6"/></svg>`
 
