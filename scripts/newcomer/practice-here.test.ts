@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
+import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import {
   RENEW_EVERY_MS,
-  firstTip,
-  firstTipWriter,
   renewPracticeKeyQuietly,
   resetQuietRenewal,
   tipFromPracticeHere as pressOnThisPhone,
-} from '@/shell/firstTip'
+} from '@/shell/firstTipBar'
 import { sheetStack } from '@/shell/sheetStack'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { FLOW_LIMIT_MS, type TipIntent } from '@/components/newcomer/flow'

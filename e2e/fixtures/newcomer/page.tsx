@@ -17,11 +17,13 @@ import {
   READY_WAIT_MS,
   firstTip,
   firstTipUnderWay,
+} from '../../../shell/firstTip'
+import {
   openFirstTip,
   renewPracticeKeyQuietly,
   tipFromPracticeHere,
   useFirstTip,
-} from '../../../shell/firstTip'
+} from '../../../shell/firstTipBar'
 // (the caption hides its figure until the first tip settles, as the
 // shell's balance does)
 import { tipIntent } from '../../../lib/auth/intent'

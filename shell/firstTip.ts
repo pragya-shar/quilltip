@@ -1,22 +1,17 @@
-import { useSyncExternalStore } from 'react'
-import type {
-  IntentAmount,
-  IntentPassage,
-  SignInIntent,
-} from '@/lib/auth/intent'
-import { knownSheet, sheetStack } from './sheetStack'
+import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
 
 /**
  * A newcomer's first tip: a signed-out press on "Tip this line $1" that
  * makes an account with a passkey and sends that tip. This module is the
- * seam between the tip bar and the first-tip sheet, and it is in every
- * article's first load, so it imports only the sheet stack.
+ * first tip's store. Every page loads it (the balance hides its figure
+ * while a first tip is under way), so it imports nothing; what the tip bar
+ * calls lives in ./firstTipBar.
  *
  * 1. The tip bar's signed-out tip press calls `openFirstTip(intent)` with
  *    the intent it built for sign-in. False: the path is off, or the
  *    intent is not a tip; the bar then opens sign-in as before.
  * 2. After the system prompt the sheet closes and the bar reads this
- *    store (`useFirstTip(articleId)`):
+ *    store (`useFirstTip(articleId)`, in ./firstTipBar):
  *    - `opening`: the tip is taken, not sent. The bar shows "Sending $1"
  *      with `detail` under it; the chosen line shows its band; no count,
  *      balance, mark or row changes.
@@ -136,108 +131,4 @@ export const firstTipWriter = {
     state = next
     emit()
   },
-}
-
-/**
- * Opens the first-tip sheet for a signed-out tip press. Returns false
- * when the passkey path is off or the intent is not a tip: the caller
- * then opens sign-in, exactly as before.
- */
-export function openFirstTip(intent: SignInIntent | null | undefined): boolean {
-  if (!enabled || !intent || intent.kind !== 'tip') return false
-  if (!knownSheet(FIRST_TIP_SHEET)) return false
-  return sheetStack.open(FIRST_TIP_SHEET, { intent })
-}
-
-/** The first tip as this article's bar should show it. */
-export function useFirstTip(articleId: string): FirstTipState {
-  const current = useSyncExternalStore(
-    firstTip.subscribe,
-    firstTip.get,
-    () => IDLE
-  )
-  return 'articleId' in current && current.articleId === articleId
-    ? current
-    : IDLE
-}
-
-let practiceRuns = 0
-
-/**
- * A signed-in reader's tip press on a phone without the practice money's
- * key, while practice money covers the tip: no sheet and no prompt. The
- * bar shows "Sending $1" at once (`opening`); the newcomer package asks
- * the server for this browser's key, then hands the bar exactly this tip
- * (`ready`), or ends in `refused`. False when the path is off or the
- * intent is not a tip: the caller goes on as before.
- */
-export function tipFromPracticeHere(
-  intent: SignInIntent | null | undefined
-): boolean {
-  if (!enabled || !intent || intent.kind !== 'tip') return false
-  const id = `practice-here-${++practiceRuns}`
-  state = {
-    phase: 'opening',
-    id,
-    articleId: intent.articleId,
-    passage: intent.passage,
-    amount: intent.amount,
-    detail: '',
-  }
-  emit()
-  const refuse = () => {
-    if (state.phase !== 'opening' || state.id !== id) return
-    state = { phase: 'refused', id, articleId: intent.articleId }
-    emit()
-  }
-  Promise.all([
-    import('@/components/newcomer/practiceHere'),
-    import('@/components/newcomer/services'),
-  ])
-    .then(([here, services]) =>
-      services
-        .newcomerServices()
-        .then((live) => here.tipFromPracticeHere(intent, live, { id }))
-    )
-    .catch(refuse)
-  return true
-}
-
-let renewing = false
-let lastRenewal = Number.NEGATIVE_INFINITY
-/** One quiet renewal at most this often, however often it is asked. */
-export const RENEW_EVERY_MS = 10 * 60_000
-
-/**
- * Practice money's key on this phone, kept live out of sight. Call it when
- * the app opens for a signed-in reader and when Balance is read. If this
- * browser had the key and it has ended or ends within a day, the newcomer
- * package asks the server for a new one in the background: no sheet, no
- * prompt, no words. A refusal changes nothing now; the next press finds
- * it. A phone that never had the key is left to the sign-in and the press,
- * which say so once.
- */
-export function renewPracticeKeyQuietly(now = Date.now()): void {
-  if (!enabled || renewing || now - lastRenewal < RENEW_EVERY_MS) return
-  renewing = true
-  lastRenewal = now
-  Promise.all([
-    import('@/components/newcomer/practiceHere'),
-    import('@/components/newcomer/services'),
-  ])
-    .then(([here, services]) =>
-      services.newcomerServices().then((live) => here.renewQuietly(live))
-    )
-    .catch(() => {
-      // Nothing to say: the press is the fallback.
-    })
-    .finally(() => {
-      renewing = false
-    })
-}
-
-/** For tests: forget the last quiet renewal. */
-export function resetQuietRenewal() {
-  renewing = false
-  lastRenewal = Number.NEGATIVE_INFINITY
 }
