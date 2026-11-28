@@ -163,8 +163,10 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     // Kept as soon as the sheet's form is there.
     await expect(dialog.getByLabel('Email')).toBeVisible()
     await expect.poll(stored).not.toBeNull()
-    await page.keyboard.press('Escape')
-    // Signed in elsewhere: the tip's page never took its intent back.
+    // Handed to the sign-in pages, then signed in elsewhere: the tip's page
+    // never took its intent back.
+    await press(dialog.getByRole('link', { name: 'Forgot your password?' }))
+    await page.waitForURL(/\/signin\/reset/)
     await page.goto('/signin?returnTo=%2Fsignin')
     await page.getByLabel('Email').fill(EMAIL)
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
@@ -281,6 +283,24 @@ test.describe('above a keyboard', () => {
       // Enter on the email moved on; it sent nothing and said nothing.
       await expect(dialog.getByText('Enter your password.')).toHaveCount(0)
       await page.waitForTimeout(300)
+      // The room the sheet's body leaves and what the block needs, so a
+      // miss on another platform says by how much.
+      console.log(
+        `keep block ${test.info().project.name} ${size.width}x${size.height}: ` +
+          JSON.stringify(
+            await keep.evaluate((el) => {
+              const body = el.closest('.qt-modal__body')!
+              const b = body.getBoundingClientRect()
+              const k = el.getBoundingClientRect()
+              return {
+                body: [Math.round(b.top), Math.round(b.height)],
+                block: [Math.round(k.top), Math.round(k.height)],
+                scrollTop: Math.round(body.scrollTop),
+                scrollHeight: body.scrollHeight,
+              }
+            })
+          )
+      )
       for (const target of [
         password,
         dialog.getByRole('button', { name: 'Create account' }),
@@ -296,31 +316,55 @@ test.describe('above a keyboard', () => {
     })
 })
 
-test('a long line takes three rows, and the form and both buttons stay in view at 360 x 640', async ({
-  page,
-}) => {
-  test.skip(!hasTouch(), 'phone widths')
-  await page.setViewportSize({ width: 360, height: 640 })
-  const dialog = await openFromTip(page, '/article?long-line', false)
-  const line = dialog.locator('.qt-signin-sheet__line')
-  // The whole line is there for a screen reader; three rows are shown.
-  expect((await line.textContent())!.length).toBe(300)
-  const rows = await line.evaluate(
-    (el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
-  )
-  expect(Math.round(rows)).toBe(3)
-  for (const target of [
-    dialog.getByLabel('Email'),
-    dialog.getByLabel('Password', { exact: true }),
-    dialog.getByRole('button', { name: 'Show password' }),
-    dialog.getByRole('button', { name: 'Create account' }),
-    dialog.getByRole('button', { name: 'I have an account' }),
-  ]) {
-    const box = (await target.boundingBox())!
-    expect(box.y).toBeGreaterThanOrEqual(0)
-    expect(box.y + box.height).toBeLessThanOrEqual(640)
-  }
-})
+// At 100% and with the reader's text 10% larger (every size and space is in
+// rem): a phone with a larger text setting, or a platform whose fonts set
+// taller, must still show the form and both buttons without a scroll.
+for (const text of ['100%', '110%'])
+  test(`a long line takes three rows, and the form and both buttons stay in view at 360 x 640, text ${text}`, async ({
+    page,
+  }) => {
+    test.skip(!hasTouch(), 'phone widths')
+    await page.addInitScript((size) => {
+      document.documentElement.style.fontSize = size
+    }, text)
+    await page.setViewportSize({ width: 360, height: 640 })
+    const dialog = await openFromTip(page, '/article?long-line', false)
+    const line = dialog.locator('.qt-signin-sheet__line')
+    // The whole line is there for a screen reader; three rows are shown.
+    expect((await line.textContent())!.length).toBe(300)
+    const rows = await line.evaluate(
+      (el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
+    )
+    expect(Math.round(rows)).toBe(3)
+    console.log(
+      `sheet at 360x640 ${test.info().project.name} text ${text}: ` +
+        JSON.stringify(
+          await dialog.evaluate((el) => {
+            const body = el.querySelector('.qt-modal__body')!
+            const last = [...el.querySelectorAll('button')].find(
+              (b) => b.textContent?.trim() === 'I have an account'
+            )
+            return {
+              dialog: Math.round(el.getBoundingClientRect().height),
+              body: [body.clientHeight, body.scrollHeight],
+              lastBottom:
+                last && Math.round(last.getBoundingClientRect().bottom),
+            }
+          })
+        )
+    )
+    for (const target of [
+      dialog.getByLabel('Email'),
+      dialog.getByLabel('Password', { exact: true }),
+      dialog.getByRole('button', { name: 'Show password' }),
+      dialog.getByRole('button', { name: 'Create account' }),
+      dialog.getByRole('button', { name: 'I have an account' }),
+    ]) {
+      const box = (await target.boundingBox())!
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.y + box.height).toBeLessThanOrEqual(640)
+    }
+  })
 
 test('while the sheet slides in, nothing the reader can press lies outside it', async ({
   page,
@@ -488,6 +532,29 @@ test('an intent built by hand still signs in, on the same page', async ({
   expect(errors).toEqual([])
 })
 
+test('a sheet opened without an intent drops one kept earlier in this tab', async ({
+  page,
+}) => {
+  const stored = () =>
+    page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+  const dialog = await openFromTip(page, '/article?hand-made')
+  await expect(dialog.getByLabel('Email')).toBeVisible()
+  await expect.poll(stored).not.toBeNull()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  // Past the press hold that follows a close.
+  await page.waitForTimeout(500)
+  await press(page.locator('[data-fixture="hand-made"]'))
+  const plain = sheet(page, 'Sign in to Quilltip')
+  await expect(plain.getByLabel('Email')).toBeVisible()
+  await expect.poll(stored).toBeNull()
+  await fill(plain, EMAIL, PASSWORD)
+  await press(plain.getByRole('button', { name: 'Sign in', exact: true }))
+  await expect(plain).toBeHidden()
+  await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+  expect(await stored()).toBeNull()
+})
+
 test.describe('errors are plain, specific and land on their field', () => {
   test('a wrong password says so, on the password field', async ({ page }) => {
     const dialog = await openFromTip(page)
@@ -562,17 +629,19 @@ test.describe('errors are plain, specific and land on their field', () => {
 })
 
 test.describe('the /signin page', () => {
-  test('a full page load between the sheet and signing in still brings the tip back', async ({
+  test('from the sheet through the reset page to /signin, the tip comes back', async ({
     page,
   }) => {
-    await openFromTip(page, '/article?ceiling=75')
+    const dialog = await openFromTip(page, '/article?ceiling=75')
     // The intent is kept in this tab before any sign-in.
     await expect
       .poll(() =>
         page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
       )
       .not.toBeNull()
-    await page.reload()
+    // The sheet's own link hands it to the sign-in pages.
+    await press(dialog.getByRole('link', { name: 'Forgot your password?' }))
+    await page.waitForURL(/\/signin\/reset/)
     await page.goto('/signin?returnTo=%2Farticle%3Fceiling%3D75')
     await page.getByLabel('Email').fill(EMAIL)
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
@@ -589,6 +658,25 @@ test.describe('the /signin page', () => {
         sessionStorage.getItem('quilltip:sign-in-intent')
       )
     ).toBeNull()
+  })
+
+  test('a /signin visit the sheet did not hand an intent to drops it', async ({
+    page,
+  }) => {
+    const stored = () =>
+      page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+    const dialog = await openFromTip(page, '/article?ceiling=75')
+    await expect(dialog.getByLabel('Email')).toBeVisible()
+    await expect.poll(stored).not.toBeNull()
+    await page.keyboard.press('Escape')
+    await page.goto('/signin?returnTo=%2Farticle%3Fceiling%3D75')
+    await expect.poll(stored).toBeNull()
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL(/\/article/)
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+    await expect(page.locator('[data-line-chosen]')).toHaveCount(0)
   })
 
   test('signs in and goes back to the path it came from', async ({ page }) => {

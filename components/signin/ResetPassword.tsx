@@ -8,6 +8,7 @@ import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
 import { focusDestination } from '@/system/inputModality'
 import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
+import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { usePasswordReset } from '@/hooks/auth/usePasswordReset'
 import {
   RESET_CODE_TTL_MINUTES,
@@ -59,6 +60,8 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
       )
     setPrefill({ email: recallResetEmail(), code: fromLink })
     if (fromLink) setStep('verify')
+    // A kept intent the sheet did not hand to this page is not its own.
+    keepHandedIntent({ consume: false })
   }, [])
   useEffect(() => {
     if (formError) focusDestination(notice.current)

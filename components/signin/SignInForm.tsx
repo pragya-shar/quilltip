@@ -15,6 +15,7 @@ import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from './afterSignInSheet'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
+import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
 import {
@@ -146,24 +147,31 @@ export function SignInForm({
     const result = await submit(mode, values)
     if (!result) return
     if (result.ok) {
+      // The intent kept in this tab is this sign-in's.
+      markIntentSignedIn()
       setWaiting(true)
       return
     }
-    // Creating an account with an email that has one: the password typed
-    // may be that account's (a returning reader who did not switch), so
-    // it signs in with it. If not, the form becomes the sign-in form with
-    // the email kept. Sign-up already says an email is taken, so this
-    // tells nobody more than that.
+    // Creating an account with an email that has one (EMAIL_IN_USE): the
+    // form signs in with the password typed, for a returning reader who did
+    // not switch. If that does not sign in, the form becomes the sign-in
+    // form with the email kept, and says why.
     if (result.failure.code === 'email-in-use') {
       setMode('sign-in')
       onModeChange?.('sign-in')
       const again = await submit('sign-in', values)
-      if (again?.ok) {
+      if (!again) return
+      if (again.ok) {
+        markIntentSignedIn()
         setWaiting(true)
         return
       }
       if (password.current) password.current.value = ''
-      setErrors({ password: AUTH_MESSAGES.accountExists })
+      // A sign-in that may not be tried now says so; otherwise the account
+      // exists and its password is what is asked for.
+      if (again.failure.field === 'password')
+        setErrors({ password: AUTH_MESSAGES.accountExists })
+      else setFormError(again.failure.message)
       password.current?.focus()
       return
     }
@@ -307,11 +315,13 @@ export function SignInForm({
           {mode === 'sign-in' ? (
             <div className="qt-signin__row">
               {/* The email typed here fills the reset page (kept in this
-                  tab, never in an address). */}
+                  tab, never in an address), and the kept intent goes with
+                  the person to the sign-in pages. */}
               <span
-                onClickCapture={() =>
+                onClickCapture={() => {
                   rememberResetEmail(email.current?.value ?? '')
-                }
+                  handOverIntent()
+                }}
               >
                 <TextLink href={resetHref(returnTo)} variant="standalone">
                   Forgot your password?

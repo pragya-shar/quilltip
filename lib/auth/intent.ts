@@ -1,5 +1,14 @@
 import { sameSitePath } from './returnPath'
 import { isSigningOut } from '@/shell/signOut/state'
+import {
+  INTENT_KEY,
+  INTENT_TTL_MS,
+  clearIntent,
+  intentStorage as storage,
+  markIntentSignedIn,
+} from './intentStore'
+
+export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
 
 /**
  * What a person was doing when they were asked to sign in (a tip, a kept
@@ -16,6 +25,13 @@ import { isSigningOut } from '@/shell/signOut/state'
  * - After sign-in, the surface that owns the intent's kind takes it back on
  *   the intent's own page with `useResumedIntent(kind)`
  *   (hooks/auth/useResumedIntent), once, and restores its own state.
+ * - An intent belongs to the sign-in that follows it in this tab, and to no
+ *   other: a successful sign-in marks it (`markIntentSignedIn`), and only a
+ *   marked intent is taken back. A sign-in sheet opened without an intent
+ *   drops a kept one; so does a sign-in page, unless the sheet handed it
+ *   over (its link to reset a password; the /signin page uses the hand-over
+ *   up); and so does sign-out. A password reset ends signed out and marks
+ *   nothing.
  *
  * Stored in this tab only (sessionStorage), so it survives a full page
  * load; validated on every read, bounded in size, and dropped after
@@ -83,8 +99,6 @@ type Fields<K extends SignInIntent['kind']> = Omit<
   'kind' | typeof BUILT
 >
 
-export const INTENT_KEY = 'quilltip:sign-in-intent'
-export const INTENT_TTL_MS = 30 * 60_000
 /** Larger than any real intent; anything bigger is refused. */
 export const INTENT_MAX_BYTES = 4096
 const TEXT_MAX = 600
@@ -92,7 +106,13 @@ const ID_MAX = 64
 /** The largest tip a resumed intent may carry, in cents. */
 const AMOUNT_MAX_CENTS = 50_00
 
-type Stored = { v: 1; savedAt: number; intent: SignInIntent }
+type Stored = {
+  v: 1
+  savedAt: number
+  intent: SignInIntent
+  /** Set by the sign-in that followed this intent in this tab. */
+  signedIn?: true
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -221,14 +241,6 @@ function pageOf(path: string): string {
   return cut === -1 ? path : path.slice(0, cut)
 }
 
-function storage(): Storage | null {
-  try {
-    return window.sessionStorage
-  } catch {
-    return null
-  }
-}
-
 /** Where the shell keeps its signed-in marker (shell/signOut/state.ts). */
 function markerStorage(): Storage | null {
   try {
@@ -257,9 +269,9 @@ export function saveIntent(
   }
 }
 
-/** The kept intent, if it is valid and not expired; anything else is
- * cleared. */
-export function readIntent(now = Date.now()): SignInIntent | null {
+/** The kept record, if its intent is valid and not expired; anything else
+ * is cleared. */
+function readStored(now: number): Stored | null {
   const store = storage()
   let text: string | null = null
   try {
@@ -283,30 +295,43 @@ export function readIntent(now = Date.now()): SignInIntent | null {
     now - stored.savedAt <= INTENT_TTL_MS
       ? parseIntent(stored.intent)
       : null
-  if (!intent) clearIntent()
-  return intent
+  if (!intent || !isRecord(stored)) {
+    clearIntent()
+    return null
+  }
+  return {
+    v: 1,
+    savedAt: stored.savedAt as number,
+    intent,
+    ...(stored.signedIn === true ? { signedIn: true as const } : {}),
+  }
+}
+
+/** The kept intent, if it is valid and not expired; anything else is
+ * cleared. */
+export function readIntent(now = Date.now()): SignInIntent | null {
+  return readStored(now)?.intent ?? null
 }
 
 /** The kept intent of this kind for this page (its path, whatever the
- * query), removed once taken. One for another page or kind stays. */
+ * query), once the sign-in that followed it has marked it; removed once
+ * taken. One for another page or kind, or not yet marked, stays. */
 export function takeIntent<K extends SignInIntent['kind']>(
   kind: K,
   at: string,
   now = Date.now()
 ): Extract<SignInIntent, { kind: K }> | null {
-  const intent = readIntent(now)
-  if (!intent || intent.kind !== kind || pageOf(intent.path) !== pageOf(at))
+  const stored = readStored(now)
+  const intent = stored?.intent
+  if (
+    !stored?.signedIn ||
+    !intent ||
+    intent.kind !== kind ||
+    pageOf(intent.path) !== pageOf(at)
+  )
     return null
   clearIntent()
   return intent as Extract<SignInIntent, { kind: K }>
-}
-
-export function clearIntent() {
-  try {
-    storage()?.removeItem(INTENT_KEY)
-  } catch {
-    // Storage blocked: nothing was kept.
-  }
 }
 
 /**
