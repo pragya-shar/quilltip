@@ -56,6 +56,8 @@ export function pageFlow(services: NewcomerServices): Flow {
 export function resetPageFlow() {
   unhide?.()
   unhide = null
+  // Stopped, not only forgotten: its run, timers and lock end now.
+  flow?.stop()
   flow = null
   flowServices = null
 }

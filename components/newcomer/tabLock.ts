@@ -19,7 +19,9 @@ export const LOCK_MAX_MS = 300_000
  * nothing is sent there. Storage that throws (some private windows) takes
  * no lock and refuses nothing. A stamp from the future (a clock moved back,
  * a corrupt value) is stale; the page releases its lock when it goes away
- * (`release` on pagehide, ./pageFlow).
+ * (`release` on pagehide, ./pageFlow). A page that ends without pagehide (a
+ * crash, a tab the phone ends in the background) leaves its stamp: another
+ * tab is told "another tab" until it is LOCK_STALE_MS old. Accepted.
  */
 export function tabLock(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null,

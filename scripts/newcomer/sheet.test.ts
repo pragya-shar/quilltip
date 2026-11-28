@@ -115,7 +115,7 @@ const testnet = (el: Element) => (text(el).match(/testnet/g) ?? []).length
 const notice = (el: Element) =>
   el.querySelector('.qt-newcomer__notice')?.textContent ?? ''
 
-describe('rule 3: true words on every view', () => {
+describe('true words on every view', () => {
   it('$1 of $5: the rest is promised, one testnet sentence', async () => {
     const el = await show(100)
     expect({
@@ -257,7 +257,6 @@ describe('rule 3: true words on every view', () => {
         notSent: true,
         sent: false,
       })
-    // Recorded for the report.
   })
 
   it('the account did not open: true words and one testnet sentence', async () => {
@@ -273,7 +272,7 @@ describe('rule 3: true words on every view', () => {
     }).toMatchObject({ view: 'account-failed', testnet: 1 })
   })
 
-  it('new accounts paused: the passkey is saved, a wallet or Keep reading, no Try again', async () => {
+  it('new accounts paused: no account was made, a wallet or Keep reading, no Try again', async () => {
     answer.openAccount = () =>
       Promise.reject(new NewcomerError('accounts-paused'))
     const el = await show(100)
@@ -281,7 +280,7 @@ describe('rule 3: true words on every view', () => {
     await act(async () => flow.create())
     await settle()
     expect(notice(el)).toBe(
-      'Your passkey is saved, but new accounts are paused right now. Nothing was sent.'
+      'No account was made: new accounts are paused right now. Nothing was sent.'
     )
     expect(buttons(el)).toEqual(['Use a Stellar wallet', 'Keep reading'])
   })
@@ -310,7 +309,7 @@ describe('rule 3: true words on every view', () => {
   })
 })
 
-describe('rule 8: the title, the stylesheet, testnet once', () => {
+describe('the title, the stylesheet, testnet once', () => {
   const title = (writer: string, passage = false) =>
     (sheets['first-tip']!.title as (p: unknown) => string)({
       intent: {

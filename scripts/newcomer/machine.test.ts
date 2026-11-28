@@ -160,7 +160,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('rule 1: nothing before the press, nothing after a cancel', () => {
+describe('nothing before the press, nothing after a cancel', () => {
   it('opening the sheet (twice, as StrictMode does) creates, grants and sends nothing', async () => {
     const r = rig()
     r.flow.open(one)
@@ -238,7 +238,7 @@ describe('rule 1: nothing before the press, nothing after a cancel', () => {
   })
 })
 
-describe('rule 2: one press, at most one account, one grant request, one tip', () => {
+describe('one press, at most one account, one grant request, one tip', () => {
   it('a double press makes one prompt', async () => {
     const cp = manual<CreatedPasskey>()
     const r = rig({ createPasskey: cp.fn })
@@ -528,7 +528,7 @@ describe('rule 2: one press, at most one account, one grant request, one tip', (
   })
 })
 
-describe('rule 6: timers and races', () => {
+describe('the waits and their races', () => {
   it('slow words at 8 s, the end at 30 s, each once; nothing after', async () => {
     const oa = manual<OpenedAccount>()
     const r = rig({ openAccount: oa.fn })
@@ -616,7 +616,7 @@ describe('rule 6: timers and races', () => {
     expect({
       phase: firstTip.get().phase,
       figuresHeld: firstTipUnderWay(),
-    }).toEqual({ phase: 'idle', figuresHeld: false })
+    }).toEqual({ phase: 'refused', figuresHeld: false })
   })
 
   it('settled, dropped and handed for an old id change nothing; settled twice is harmless', () => {
@@ -662,7 +662,7 @@ describe('rule 6: timers and races', () => {
   })
 })
 
-describe('rule 5: what outlives a sign-out', () => {
+describe('nothing of a first tip outlives a sign-out', () => {
   it("after sign-out (no reload), the next person's signed-out press starts fresh, not on the last account's refusal", async () => {
     const r = rig({
       grantGift: vi.fn(() => Promise.reject(new NewcomerError('network'))),
@@ -690,7 +690,7 @@ describe('rule 5: what outlives a sign-out', () => {
   })
 })
 
-describe('rule 5: the mark at sign-out', () => {
+describe('sign-out clears the mark and ends a tip under way', () => {
   it('the sign-out cleanups clear the practice key mark and end a first tip under way', async () => {
     giftMark.set('acct')
     firstTipWriter.set({
@@ -707,7 +707,7 @@ describe('rule 5: the mark at sign-out', () => {
   })
 })
 
-describe('rule 2: Try again and the tab lock', () => {
+describe('Try again takes the tab lock', () => {
   it('Try again while another tab is making an account: told so, nothing asked', async () => {
     const storage = memory()
     const a = rig(
@@ -734,7 +734,7 @@ describe('rule 2: Try again and the tab lock', () => {
   })
 })
 
-describe('rule 4: the practice key out of sight', () => {
+describe('the practice key renewed out of sight', () => {
   it('with the mark set and no key held here for this account, a quiet renewal does nothing', async () => {
     giftMark.set('acct')
     const services = {
@@ -884,15 +884,41 @@ describe('the prepared challenge', () => {
 })
 
 describe('the tab lock lives at most LOCK_MAX_MS', () => {
-  it('stops renewing, so the stamp ages out', async () => {
+  it('stops renewing at its cap while the clock runs, so another tab may take it after', async () => {
     const storage = memory()
-    let t = 1_000_000
-    const a = tabLock(storage, 'tab-a', () => t)
+    const a = tabLock(storage, 'tab-a')
     expect(a.take()).toBe(true)
-    t += LOCK_MAX_MS + LOCK_RENEW_MS
-    await vi.advanceTimersByTimeAsync(LOCK_MAX_MS + 2 * LOCK_RENEW_MS)
-    t += LOCK_STALE_MS
-    const b = tabLock(storage, 'tab-b', () => t)
+    const b = tabLock(storage, 'tab-b')
+    // Renewed while under the cap: the other tab is still refused.
+    await vi.advanceTimersByTimeAsync(LOCK_MAX_MS - LOCK_RENEW_MS)
+    expect(b.take()).toBe(false)
+    // Past the cap the stamp is no longer renewed, and ages out.
+    await vi.advanceTimersByTimeAsync(LOCK_STALE_MS + 2 * LOCK_RENEW_MS)
     expect(b.take()).toBe(true)
+  })
+})
+
+describe('the prepared challenge at the press', () => {
+  it('an answer older than PREPARED_MAX_MS (its refresh fired late) makes no prompt and is asked for again', async () => {
+    const r = rig()
+    r.flow.open(one)
+    await flush()
+    // The page slept: the clock moved, its timers did not run.
+    vi.setSystemTime(Date.now() + PREPARED_MAX_MS + 1)
+    r.flow.create()
+    await flush()
+    expect(r.services.createPasskey).not.toHaveBeenCalled()
+    expect(r.services.prepare).toHaveBeenCalledTimes(2)
+    expect(r.flow.get()).toEqual({ name: 'start', note: null })
+  })
+})
+
+describe("sign-out forgets this browser's practice key", () => {
+  it('the cleanups ask the services to forget it', async () => {
+    const r = rig()
+    installNewcomerServices(r.services as never)
+    const { cleanups } = await import('@/shell/signOut/newcomer')
+    for (const c of cleanups) await c.run({ unfinished: [] })
+    expect(r.services.forgetGiftKey).toHaveBeenCalledTimes(1)
   })
 })

@@ -109,7 +109,11 @@ export const words = {
   accountFailed:
     'Your passkey is saved. Stellar testnet did not confirm the account, and nothing was sent. Try again in a moment.',
   accountsPaused:
-    'Your passkey is saved, but new accounts are paused right now. Nothing was sent.',
+    'No account was made: new accounts are paused right now. Nothing was sent.',
+  // The passkey's registration ran out of time before the account opened.
+  accountExpired: 'The time to open your account ran out. Nothing was sent.',
+  timedOut:
+    'The time to open your account ran out. Make a new passkey to try again.',
   readyTitle: 'Your account is ready',
   refused: {
     'run-out': "Today's practice money has run out, so the tip was not sent.",

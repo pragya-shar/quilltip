@@ -278,7 +278,9 @@ export default function FirstTipBody({
           <p className="qt-newcomer__notice">
             {view.reason === 'paused'
               ? words.accountsPaused
-              : words.accountFailed}
+              : view.reason === 'expired'
+                ? words.accountExpired
+                : words.accountFailed}
           </p>
           <div className="qt-newcomer__actions">
             {view.reason === 'paused' ? (
@@ -469,7 +471,9 @@ export default function FirstTipBody({
                           ? 'exists'
                           : note === 'lost'
                             ? 'lost'
-                            : 'offline'
+                            : note === 'timed-out'
+                              ? 'timedOut'
+                              : 'offline'
                   ]
                 : ''}
             </p>
@@ -504,7 +508,8 @@ export default function FirstTipBody({
                 {words.changeAmount}
               </Button>
             ) : null}
-            {note === 'failed' ? (
+            {/* Signed in already: no sign-in, no other account to make. */}
+            {asGift ? null : note === 'failed' ? (
               <Button
                 variant="quiet"
                 size="l"
@@ -518,7 +523,7 @@ export default function FirstTipBody({
             )}
           </div>
           {fine}
-          {wallet}
+          {asGift ? null : wallet}
         </div>
       )
     }
