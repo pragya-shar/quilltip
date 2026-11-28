@@ -679,7 +679,8 @@ export function HighlightableArticle({
   // heard in the capture phase: the offer may have closed mid-press, and a
   // mouse released off it sends it nothing (#751).
   useEffect(() => {
-    const end = () => offerPressRef.current!.end(performance.now())
+    const end = (event: PointerEvent) =>
+      offerPressRef.current!.end(performance.now(), event.pointerId)
     document.addEventListener('pointerup', end, true)
     document.addEventListener('pointercancel', end, true)
     return () => {
@@ -892,8 +893,8 @@ export function HighlightableArticle({
             type="button"
             className="highlight-touch-offer"
             data-place={touchOffer.place}
-            onPointerDown={() => {
-              offerPressRef.current!.begin(performance.now())
+            onPointerDown={(event) => {
+              offerPressRef.current!.begin(performance.now(), event.pointerId)
             }}
             onClick={() => {
               offerPressRef.current!.reset()

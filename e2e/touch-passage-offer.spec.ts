@@ -480,8 +480,8 @@ test('a press held past the maximum, released with the selection emptied, still 
   await expect(offer).toBeVisible()
   await twoFrames(paragraph)
   await offer.dispatchEvent('pointerdown', { pointerType: 'touch' })
-  // Past OFFER_PRESS_MAX_MS (2000 ms).
-  await page.waitForTimeout(2300)
+  // Past OFFER_PRESS_MAX_MS (5000 ms).
+  await page.waitForTimeout(5300)
   await offer.evaluate(
     (button) =>
       new Promise((resolve) => {

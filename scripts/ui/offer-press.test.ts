@@ -16,7 +16,7 @@ describe('the offer press guard', () => {
 
   it('holds while pressed, up to its maximum age', () => {
     const press = createOfferPress()
-    press.begin(1000)
+    press.begin(1000, 1)
     expect(press.active(1000)).toBe(true)
     expect(press.active(1000 + OFFER_PRESS_MAX_MS - 1)).toBe(true)
     expect(press.active(1000 + OFFER_PRESS_MAX_MS)).toBe(false)
@@ -24,8 +24,8 @@ describe('the offer press guard', () => {
 
   it('holds for the grace after a release, then ends', () => {
     const press = createOfferPress()
-    press.begin(0)
-    press.end(100)
+    press.begin(0, 1)
+    press.end(100, 1)
     expect(press.active(100 + OFFER_PRESS_GRACE_MS - 1)).toBe(true)
     expect(press.active(100 + OFFER_PRESS_GRACE_MS)).toBe(false)
   })
@@ -34,9 +34,9 @@ describe('the offer press guard', () => {
     // A finger that rests on the offer longer than the maximum, then lifts:
     // the selection may empty on that release, and the click follows.
     const press = createOfferPress()
-    press.begin(0)
+    press.begin(0, 1)
     expect(press.active(OFFER_PRESS_MAX_MS + 500)).toBe(false)
-    press.end(OFFER_PRESS_MAX_MS + 500)
+    press.end(OFFER_PRESS_MAX_MS + 500, 1)
     expect(press.active(OFFER_PRESS_MAX_MS + 500)).toBe(true)
     expect(
       press.active(OFFER_PRESS_MAX_MS + 500 + OFFER_PRESS_GRACE_MS - 1)
@@ -48,30 +48,57 @@ describe('the offer press guard', () => {
 
   it('a later release does not move the end the first release set', () => {
     const press = createOfferPress()
-    press.begin(0)
-    press.end(100)
-    press.end(400)
+    press.begin(0, 1)
+    press.end(100, 1)
+    press.end(400, 1)
     expect(press.active(100 + OFFER_PRESS_GRACE_MS)).toBe(false)
   })
 
   it('a release with no press in course does nothing', () => {
     const press = createOfferPress()
-    press.end(0)
-    press.begin(1000)
+    press.end(0, 1)
+    press.begin(1000, 1)
     expect(press.active(1000 + OFFER_PRESS_GRACE_MS)).toBe(true)
   })
 
   it('a new press on the offer starts over', () => {
     const press = createOfferPress()
-    press.begin(0)
-    press.end(100)
-    press.begin(1000)
+    press.begin(0, 1)
+    press.end(100, 1)
+    press.begin(1000, 1)
     expect(press.active(1000 + OFFER_PRESS_GRACE_MS)).toBe(true)
+  })
+
+  it('only the pressing pointer ends the press', () => {
+    const press = createOfferPress()
+    press.begin(0, 1)
+    // A second finger lifts somewhere else: the press goes on.
+    press.end(100, 2)
+    expect(press.active(100 + OFFER_PRESS_GRACE_MS)).toBe(true)
+    // The pressing finger lifts: the grace starts.
+    press.end(200, 1)
+    expect(press.active(200 + OFFER_PRESS_GRACE_MS - 1)).toBe(true)
+    expect(press.active(200 + OFFER_PRESS_GRACE_MS)).toBe(false)
+  })
+
+  it('a mouse press released off the offer ends it: the same pointer', () => {
+    const press = createOfferPress()
+    press.begin(0, 1)
+    press.end(300, 1)
+    expect(press.active(300 + OFFER_PRESS_GRACE_MS)).toBe(false)
+  })
+
+  it('a press whose release never comes still ends by age', () => {
+    const press = createOfferPress()
+    press.begin(0, 1)
+    press.end(100, 7)
+    expect(press.active(OFFER_PRESS_MAX_MS - 1)).toBe(true)
+    expect(press.active(OFFER_PRESS_MAX_MS)).toBe(false)
   })
 
   it('the click or a new press in the article ends it at once', () => {
     const press = createOfferPress()
-    press.begin(0)
+    press.begin(0, 1)
     press.reset()
     expect(press.active(1)).toBe(false)
   })
@@ -98,6 +125,7 @@ const STEPS = [
   'press offer',
   'release at document',
   'cancel at document',
+  'other finger released',
   'release never heard',
   'offer unmounted',
   'click offer',
@@ -110,10 +138,10 @@ type Step = (typeof STEPS)[number]
 function apply(press: OfferPress, step: Step, now: number) {
   switch (step) {
     case 'press offer':
-      return press.begin(now)
+      return press.begin(now, 1)
     case 'release at document':
     case 'cancel at document':
-      return press.end(now)
+      return press.end(now, 1)
     case 'click offer':
     case 'touch in article':
     case 'long press in article':
