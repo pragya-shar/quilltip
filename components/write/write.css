@@ -1,5 +1,7 @@
 /* Write (components/write): the desk, the editor and Read it. Tokens only;
  * state in data-* and aria-* attributes. */
+/* The layer order first: whichever sheet the page links first sets it. */
+@layer base, components, surfaces;
 @layer surfaces {
   /* ---- The desk ---- */
   /* Every Write grid has a track that may shrink below its content: a web
