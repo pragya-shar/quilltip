@@ -90,6 +90,8 @@ import type * as lib_passkey_account from "../lib/passkey/account.js";
 import type * as lib_passkey_accountOf from "../lib/passkey/accountOf.js";
 import type * as lib_passkey_config from "../lib/passkey/config.js";
 import type * as lib_passkey_deploy from "../lib/passkey/deploy.js";
+import type * as lib_passkey_messages from "../lib/passkey/messages.js";
+import type * as lib_passkey_signInChallenge from "../lib/passkey/signInChallenge.js";
 import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
 import type * as lib_rateLimit from "../lib/rateLimit.js";
@@ -245,6 +247,8 @@ declare const fullApi: ApiFromModules<{
   "lib/passkey/accountOf": typeof lib_passkey_accountOf;
   "lib/passkey/config": typeof lib_passkey_config;
   "lib/passkey/deploy": typeof lib_passkey_deploy;
+  "lib/passkey/messages": typeof lib_passkey_messages;
+  "lib/passkey/signInChallenge": typeof lib_passkey_signInChallenge;
   "lib/passkey/webauthn": typeof lib_passkey_webauthn;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
   "lib/rateLimit": typeof lib_rateLimit;
