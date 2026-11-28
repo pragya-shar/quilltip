@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { spawn } from 'child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
@@ -27,6 +27,10 @@ import {
  * picks) and prints the "- Local:" line, as `next start` does. It runs under
  * a shell, so it is a grandchild, as next-server is under `bunx`.
  */
+
+// Most tests here start a server process; on a loaded machine the first
+// start alone took more than vitest's default 5 s.
+vi.setConfig({ testTimeout: 15_000 })
 
 const dir = mkdtempSync(join(tmpdir(), 'perf-app-'))
 const BUILD_ID = 'test-build-id-0001'
