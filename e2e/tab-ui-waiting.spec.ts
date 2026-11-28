@@ -41,6 +41,7 @@ type Waiting = {
   state: string
   acceptedAt: number
   creationTime: number
+  inactive?: boolean
 }
 type State = {
   waiting: Waiting[]
@@ -53,13 +54,18 @@ async function backend(page: Page): Promise<State> {
   return res.json()
 }
 
-/** Settles tips on the stand-in backend: the rows and the total change together. */
-async function settle(page: Page, keep: (tip: Waiting) => boolean) {
-  const state = await backend(page)
-  const waiting = state.waiting.filter(keep)
-  const pendingNet = waiting
-    .reduce((sum, t) => sum + BigInt(t.share), BigInt(0))
-    .toString()
+/**
+ * Puts these tips on the stand-in backend, with the figures that agree with
+ * them, as `getMyTabEarnings` would: the pending net is their sum, the
+ * shortfall line their short part. The rows and the figures change together.
+ */
+async function setWaiting(page: Page, state: State, waiting: Waiting[]) {
+  const sum = (tips: Waiting[]) =>
+    tips
+      .filter((t) => !t.inactive)
+      .reduce((total, t) => total + BigInt(t.share), BigInt(0))
+      .toString()
+  const short = waiting.filter((t) => t.state === 'short' && !t.inactive)
   await page.evaluate(
     (patch) =>
       (
@@ -67,25 +73,28 @@ async function settle(page: Page, keep: (tip: Waiting) => boolean) {
           tabFixture: { control(p: unknown): Promise<unknown> }
         }
       ).tabFixture.control(patch),
-    { waiting, earnings: { ...state.earnings, pendingNet } }
+    {
+      waiting,
+      earnings: {
+        ...state.earnings,
+        pendingNet: sum(waiting),
+        shortfallPairs: short.length > 0 ? 1 : 0,
+        shortfallNet: sum(short),
+      },
+    }
   )
 }
 
+/** Settles tips: those `keep` rejects leave the stand-in backend. */
+async function settle(page: Page, keep: (tip: Waiting) => boolean) {
+  const state = await backend(page)
+  await setWaiting(page, state, state.waiting.filter(keep))
+}
+
+/** New tips arrive at the top. */
 async function arrive(page: Page, tips: Waiting[]) {
   const state = await backend(page)
-  const waiting = [...tips, ...state.waiting]
-  const pendingNet = waiting
-    .reduce((sum, t) => sum + BigInt(t.share), BigInt(0))
-    .toString()
-  await page.evaluate(
-    (patch) =>
-      (
-        window as unknown as {
-          tabFixture: { control(p: unknown): Promise<unknown> }
-        }
-      ).tabFixture.control(patch),
-    { waiting, earnings: { ...state.earnings, pendingNet } }
-  )
+  await setWaiting(page, state, [...tips, ...state.waiting])
 }
 
 const panel = (page: Page) => page.locator('.tab-ui')
