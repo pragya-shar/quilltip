@@ -1,4 +1,6 @@
 /* The Shelf (`/shelf`): Reading, Your tips, Lines you kept. Tokens only. */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-shelf {
     padding-block-end: var(--qt-space-10);

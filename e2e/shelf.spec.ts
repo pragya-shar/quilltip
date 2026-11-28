@@ -364,6 +364,10 @@ test.describe('with script', () => {
     page,
   }) => {
     await seed(page, [PLACE])
+    // A signed-in browser holds its session token while the account loads.
+    await page.addInitScript(() =>
+      localStorage.setItem('__convexAuthJWT_fixture', 'token')
+    )
     await watchShifts(page)
     await page.goto('/shelf?auth=signed-in&delay=800')
     const h1 = page.getByRole('heading', { level: 1, name: 'Shelf' })
@@ -389,6 +393,21 @@ test.describe('with script', () => {
     expect(await shift(page)).toBeLessThanOrEqual(0.05)
   })
 
+  test('while the account loads, a browser with no session token is signed out: no skeletons', async ({
+    page,
+  }) => {
+    await seed(page, [PLACE])
+    await page.goto('/shelf?auth=loading')
+    await expect(
+      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
+    ).toBeVisible()
+    await expect(page.locator('.qt-skeleton')).toHaveCount(0)
+    await expect(
+      page.getByText('Your reading places are saved in this browser.', {
+        exact: false,
+      })
+    ).toBeVisible()
+  })
   test('the account failing never hides this browser’s rows, and Try again asks again', async ({
     page,
   }) => {
