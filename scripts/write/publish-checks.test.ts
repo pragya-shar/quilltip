@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { JSONContent } from '@tiptap/core'
-import { publishCheck, type PublishInput } from '../../lib/drafts/publishChecks'
+import {
+  publishCheck,
+  realTitle,
+  type PublishInput,
+} from '../../lib/drafts/publishChecks'
+import { isPublishBlockedArticleTitle } from '../../convex/lib/articleTitle'
+import { tiptapJsonHasNonEmptyText } from '../../convex/lib/tiptapContent'
 
 const sources = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
 const doc = (...paragraphs: string[]): JSONContent => ({
@@ -36,6 +42,56 @@ describe('the checks before Publish mirror the account’s', () => {
     expect(reasons({ title: '  ' })).toEqual(['title'])
     expect(reasons({ title: 'Untitled' })).toEqual(['title'])
     expect(reasons({ title: 'untitled ' })).toEqual(['title'])
+  })
+
+  it('takes the title rule from the account, and says the real reason', () => {
+    for (const title of [
+      '',
+      'Hi',
+      'It',
+      '故乡',
+      '  a  ',
+      'abc',
+      'Untitled',
+      'The shelf',
+      '   Oak   ',
+    ])
+      expect(realTitle(title), title).toBe(!isPublishBlockedArticleTitle(title))
+    const short = publishCheck({ ...ready, title: 'Hi' }).refusals[0]!
+    expect(short.words).toBe(
+      'Make the title at least 3 characters long. It is the first thing readers see.'
+    )
+    const none = publishCheck({ ...ready, title: 'Untitled' }).refusals[0]!
+    expect(none.words).toBe('Add a title. It is the first thing readers see.')
+  })
+
+  it('takes the body rule from the account', () => {
+    const bodies: JSONContent[] = [
+      doc('…'),
+      doc('42'),
+      doc('🙂'),
+      doc('故乡'),
+      doc('   '),
+      doc(),
+      {
+        type: 'doc',
+        content: [
+          {
+            type: 'resizableImage',
+            attrs: {
+              src: `${sources.storageOrigin}/api/storage/a`,
+              alt: 'A shelf',
+              title: 'Caption words',
+            },
+          },
+        ],
+      },
+    ]
+    for (const body of bodies)
+      expect(
+        reasons({ doc: body }).includes('body'),
+        JSON.stringify(body)
+      ).toBe(!tiptapJsonHasNonEmptyText(body))
   })
 
   it('needs words in the body', () => {

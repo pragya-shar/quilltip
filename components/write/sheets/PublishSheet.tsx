@@ -10,6 +10,7 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
 import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
 import { profileNameError } from '@/lib/profile/profileRules'
+import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { TipsStep } from './TipsStep'
 
@@ -47,8 +48,10 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const formReady = !form || (!nameError && handle.status === 'available')
   const blocked = publish.check.refusals.length > 0
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
+  // Publishing happens only on the Publish button: Enter in a field never
+  // publishes.
+  const noSubmit = (event: FormEvent) => event.preventDefault()
+  const publishNow = () => {
     setTried(true)
     if (blocked || !formReady) return
     void publish.publish(form ? { name, saveHandle: handle.save } : null)
@@ -60,7 +63,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const shownName = form ? name : (publish.user?.name ?? null)
 
   return (
-    <form className="qt-write-publish" onSubmit={submit} noValidate>
+    <form className="qt-write-publish" onSubmit={noSubmit} noValidate>
       {form ? (
         <div className="qt-write-publish__form">
           <p className="qt-write-publish__lead">
@@ -77,7 +80,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           />
           <TextField
             label="Your link"
-            prefix="quilltip.me/@"
+            prefix={WRITER_LINK_PREFIX}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -129,17 +132,28 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         </Notice>
       ) : null}
       {publish.failure ? (
-        <Notice tone="failure" live>
+        <Notice
+          tone={publish.alreadyLive ? 'info' : 'failure'}
+          live
+          action={
+            publish.alreadyLive ? (
+              <Button variant="secondary" href={publish.alreadyLive}>
+                Go to your article
+              </Button>
+            ) : undefined
+          }
+        >
           {publish.failure}
         </Notice>
       ) : null}
-      {blocked ? null : (
+      {blocked || publish.alreadyLive ? null : (
         <Button
-          type="submit"
+          type="button"
           variant="primary"
           size="l"
           block
           loading={publish.busy}
+          onClick={publishNow}
         >
           Publish
         </Button>

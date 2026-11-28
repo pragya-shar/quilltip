@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { Editor, JSONContent } from '@tiptap/core'
-import { IconButton } from '@/system/components/IconButton'
 import { LinkIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
 import { wordCount } from '@/lib/drafts/documentText'
@@ -15,6 +14,7 @@ import { estimateArticleReadingMinutes } from '@/lib/reading-time'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { ImageIcon } from '../writeIcons'
 import { TextStyleMenu } from './TextStyleMenu'
+import { ToolButton } from './ToolButton'
 
 const LIMIT_WORDS: Record<LimitName, string> = {
   size: 'of the size an article can be',
@@ -99,25 +99,19 @@ export function WritingToolbar({
         style={lift ? { transform: `translateY(${-lift}px)` } : undefined}
       >
         <TextStyleMenu editor={editor} disabled={!editable} />
-        <IconButton
+        <ToolButton
           icon={ImageIcon}
           label={
             imageBlocked ? `Add an image. ${imageBlocked}` : 'Add an image'
           }
-          className="qt-write__tool"
-          aria-disabled={!editable || !!imageBlocked || undefined}
-          onClick={() => {
-            if (editable && !imageBlocked) onImage()
-          }}
+          disabled={!editable || !!imageBlocked}
+          onClick={onImage}
         />
-        <IconButton
+        <ToolButton
           icon={LinkIcon}
           label="Add a link"
-          className="qt-write__tool"
-          aria-disabled={!editable || undefined}
-          onClick={() => {
-            if (editable) onLink()
-          }}
+          disabled={!editable}
+          onClick={onLink}
         />
         <button
           type="button"

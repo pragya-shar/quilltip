@@ -117,6 +117,14 @@ export const CodeBlock = Node.create({
           commands.toggleNode(this.name, 'paragraph'),
     }
   },
+
+  // Three backticks and a space start a code block; a language named after
+  // them is dropped, as the reader drops it.
+  addInputRules() {
+    return [
+      textblockTypeInputRule({ find: /^```([a-z]+)?[\s\n]$/, type: this.type }),
+    ]
+  },
 })
 
 /** A level the reader keeps; any other reads as the first, as the reader does. */
@@ -284,7 +292,7 @@ export const VideoEmbed = Node.create({
   },
 
   renderHTML({ node }) {
-    const src = String(node.attrs.src ?? '')
+    const src = safeYoutubeSrc(node.attrs.src) ?? ''
     return [
       'div',
       { class: 'qt-write__video', 'data-video': '', 'data-src': src },

@@ -1,10 +1,17 @@
 'use client'
 
 import type { Editor } from '@tiptap/core'
-import { Menu } from '@/system/components/Menu'
+import { useEditorState } from '@tiptap/react'
+import { Menu, type MenuItem } from '@/system/components/Menu'
 import { TextStyleIcon } from '../writeIcons'
+import { ToolButton } from './ToolButton'
 
-/** Text style: paragraph, two heading sizes, quote and the two lists. */
+/**
+ * Text style: with text selected, Bold, Italic and (on a link) Remove link,
+ * the same commands as the shortcuts; then paragraph, two heading sizes,
+ * quote and the two lists. While the draft cannot be edited here (held or
+ * published) the button is there but does nothing, and says why.
+ */
 export function TextStyleMenu({
   editor,
   disabled,
@@ -12,17 +19,69 @@ export function TextStyleMenu({
   editor: Editor | null
   disabled?: boolean
 }) {
-  const run = (apply: (chain: ReturnType<Editor['chain']>) => void) => () => {
-    if (!editor || disabled) return
-    const chain = editor.chain().focus()
-    apply(chain)
-  }
+  const selection = useEditorState({
+    editor,
+    selector: ({ editor: current }) =>
+      current
+        ? {
+            text: !current.state.selection.empty,
+            bold: current.isActive('bold'),
+            italic: current.isActive('italic'),
+            link: current.isActive('link'),
+          }
+        : null,
+  })
+
+  if (disabled || !editor)
+    return (
+      <ToolButton
+        icon={TextStyleIcon}
+        label={
+          disabled
+            ? 'Text style. This draft cannot be edited here.'
+            : 'Text style'
+        }
+        disabled
+        onClick={() => {}}
+      />
+    )
+
+  const run = (apply: (chain: ReturnType<Editor['chain']>) => void) => () =>
+    apply(editor.chain().focus())
+
+  const marks: MenuItem[] = selection?.text
+    ? [
+        {
+          id: 'bold',
+          label: selection.bold ? 'Not bold' : 'Bold',
+          onSelect: run((c) => c.toggleBold().run()),
+        },
+        {
+          id: 'italic',
+          label: selection.italic ? 'Not italic' : 'Italic',
+          onSelect: run((c) => c.toggleItalic().run()),
+        },
+        ...(selection.link
+          ? [
+              {
+                id: 'unlink',
+                label: 'Remove link',
+                onSelect: run((c) =>
+                  c.extendMarkRange('link').unsetLink().run()
+                ),
+              },
+            ]
+          : []),
+      ]
+    : []
+
   return (
     <Menu
       label="Text style"
       icon={TextStyleIcon}
       className="qt-write__tool"
       items={[
+        ...marks,
         {
           id: 'paragraph',
           label: 'Paragraph',

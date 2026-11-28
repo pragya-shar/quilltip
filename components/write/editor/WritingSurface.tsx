@@ -3,14 +3,16 @@
 import { useEffect } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { Editor, JSONContent } from '@tiptap/core'
+import { pictureFile } from '@/lib/editor/pictureFile'
 import { storedDoc } from '@/lib/editor/storedDoc'
 import { writingExtensions } from '@/lib/editor/writingExtensions'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 
 /**
  * The body, in the reading face (the first line is not set in small caps
- * while writing: no lead-in). Its schema is the reader's allowlist; a pasted or dropped
- * picture file is uploaded, never stored as data.
+ * while writing: no lead-in). Its schema is the reader's allowlist. A
+ * dropped picture file, or a pasted one when the clipboard holds no text,
+ * is uploaded, never stored as data; a paste with text is pasted as text.
  */
 export function WritingSurface({
   initial,
@@ -51,17 +53,14 @@ export function WritingSurface({
         spellcheck: 'true',
       },
       handlePaste: (_view, event) => {
-        const file = [...(event.clipboardData?.files ?? [])].find((f) =>
-          f.type.startsWith('image/')
-        )
+        const file = pictureFile(event.clipboardData, 'paste')
         if (!file) return false
+        event.preventDefault()
         onImageFile(file)
         return true
       },
       handleDrop: (_view, event) => {
-        const file = [...(event.dataTransfer?.files ?? [])].find((f) =>
-          f.type.startsWith('image/')
-        )
+        const file = pictureFile(event.dataTransfer, 'drop')
         if (!file) return false
         event.preventDefault()
         onImageFile(file)

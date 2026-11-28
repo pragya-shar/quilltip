@@ -9,6 +9,11 @@
  * false).
  */
 import type { JSONContent } from '@tiptap/core'
+import {
+  isPlaceholderArticleTitle,
+  isPublishBlockedArticleTitle,
+} from '@/convex/lib/articleTitle'
+import { tiptapJsonHasNonEmptyText } from '@/convex/lib/tiptapContent'
 import { isGeneratedHandle } from '@/lib/profile/handleRules'
 import {
   DocumentTooLarge,
@@ -18,7 +23,6 @@ import {
 import { canonicalJson } from './record'
 import { withoutDerivedAttrs } from './session'
 import { checkLimits, limitReason } from './limits'
-import { wordCount } from './documentText'
 
 export type PublishRefusal =
   | 'title'
@@ -50,10 +54,9 @@ export type PublishCheck = {
   needsNameAndLink: boolean
 }
 
-/** A title the account accepts for publishing. */
+/** A title the account accepts for publishing (its own rule). */
 export function realTitle(title: string): boolean {
-  const t = title.trim()
-  return t.length > 0 && t.toLowerCase() !== 'untitled'
+  return !isPublishBlockedArticleTitle(title)
 }
 
 /** Whether the reader shows this document exactly as stored. */
@@ -81,8 +84,13 @@ export function publishCheck(input: PublishInput): PublishCheck {
       'Part of this draft cannot be edited here, so it cannot be published from here.'
     )
   if (!realTitle(input.title))
-    say('title', 'Add a title. It is the first thing readers see.')
-  if (wordCount(input.doc) === 0)
+    say(
+      'title',
+      isPlaceholderArticleTitle(input.title)
+        ? 'Add a title. It is the first thing readers see.'
+        : 'Make the title at least 3 characters long. It is the first thing readers see.'
+    )
+  if (!tiptapJsonHasNonEmptyText(input.doc))
     say('body', 'Write something first. The article has no words yet.')
 
   const limits = checkLimits(input.title, input.doc, input.sources)

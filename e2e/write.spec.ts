@@ -247,6 +247,12 @@ test.describe('fault journeys', () => {
     ).toBeVisible()
     const { calls } = await account()
     expect(calls.filter((c) => c.name === 'write:saveDraft')).toHaveLength(0)
+    // Read it says why a reader could not be shown it.
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await expect(
+      page.getByText(/Readers could not be shown this draft/)
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Edit' }).click()
     await page.reload()
     await expect(body(page)).toContainText('word word word')
     const length = await body(page).evaluate((el) => el.textContent!.length)
@@ -345,6 +351,14 @@ test.describe('fault journeys', () => {
         'Part of this draft cannot be edited here. Nothing has been changed.'
       )
     ).toBeVisible()
+    // Text style does nothing here, and says why.
+    const style = page.getByRole('button', {
+      name: 'Text style. This draft cannot be edited here.',
+    })
+    await expect(style).toHaveAttribute('aria-disabled', 'true')
+    // Pressed anyway: nothing opens.
+    await style.click({ force: true })
+    await expect(page.getByRole('menu')).toHaveCount(0)
     await page.waitForTimeout(3_000)
     const { articles, calls } = await account()
     expect(calls.filter((c) => c.name === 'write:saveDraft')).toHaveLength(0)
@@ -480,6 +494,150 @@ test.describe('the editor', () => {
     await expect(body(page)).toHaveAttribute('data-focus-mode', 'on')
   })
 
+  test('with words selected, Text style offers Bold, Italic and Remove link, as the shortcuts do', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Styles',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Linked words',
+                    marks: [
+                      { type: 'link', attrs: { href: 'https://example.com' } },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(body(page)).toContainText('Linked words')
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+a')
+    const style = page.getByRole('button', { name: 'Text style', exact: true })
+    await style.click()
+    const bold = page.getByRole('menuitem', { name: 'Bold', exact: true })
+    await expect(bold).toBeVisible()
+    // Its layout height (the menu scales in as it opens).
+    expect(
+      await bold.evaluate((el) => (el as HTMLElement).offsetHeight)
+    ).toBeGreaterThanOrEqual(44)
+    await expect(
+      page.getByRole('menuitem', { name: 'Italic', exact: true })
+    ).toBeVisible()
+    await bold.click()
+    await expect(body(page).locator('strong')).toHaveText('Linked words')
+    await style.click()
+    await expect(
+      page.getByRole('menuitem', { name: 'Not bold', exact: true })
+    ).toBeVisible()
+    await page.getByRole('menuitem', { name: 'Remove link' }).click()
+    await expect(body(page).locator('a')).toHaveCount(0)
+    await expect(body(page)).toContainText('Linked words')
+    // Nothing selected: the marks are not offered.
+    await expect(body(page)).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await style.click()
+    await expect(page.getByRole('menuitem', { name: 'Bold' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  })
+
+  test('pictures: a paste with words is words, signed out a picture is refused in words, one at a time, and it keeps its place', async ({
+    context,
+    page,
+  }) => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    ).toString('base64')
+    const paste = (html: string | null) =>
+      page.evaluate(
+        ({ b64, html }) => {
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+          const data = new DataTransfer()
+          if (html !== null) {
+            data.setData('text/html', html)
+            data.setData('text/plain', 'Pasted words')
+          }
+          data.items.add(new File([bytes], 'p.png', { type: 'image/png' }))
+          document.querySelector('.ProseMirror')!.dispatchEvent(
+            new ClipboardEvent('paste', {
+              clipboardData: data,
+              bubbles: true,
+              cancelable: true,
+            })
+          )
+        },
+        { b64: png, html }
+      )
+    // Signed out: refused in words; the draft is as it was.
+    await startDraft(page)
+    await typeInBody(page, 'Signed out words.')
+    await paste(null)
+    await expect(
+      page.getByText('Sign in to add pictures to a draft.')
+    ).toBeVisible()
+    await expect(body(page)).toHaveText('Signed out words.')
+    expect(
+      (await account()).calls.some((c) => c.name.startsWith('uploadIngress'))
+    ).toBe(false)
+    // Signed in: copying from a page brings words and a picture of them.
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'A picture follows.')
+    await paste('<p>Pasted words</p>')
+    await expect(body(page)).toContainText('Pasted words')
+    await expect(body(page).locator('figure img')).toHaveCount(0)
+    expect(
+      (await account()).calls.some((c) => c.name.startsWith('uploadIngress'))
+    ).toBe(false)
+    // A picture alone, slow: a second is refused; typing before it moves it.
+    await control('/__delay?name=upload&ms=4000')
+    await paste(null)
+    await expect(page.getByText(/Adding the picture/)).toBeVisible()
+    await paste(null)
+    await expect(
+      page.getByText(
+        'One picture at a time. Add the next one when this one is in.'
+      )
+    ).toBeVisible()
+    // The caret to the start of the first line, and type there.
+    await body(page)
+      .locator('p')
+      .first()
+      .click({ position: { x: 1, y: 8 } })
+    await page.keyboard.type('Start. ')
+    await expect(body(page).locator('figure img')).toHaveCount(1, {
+      timeout: 10_000,
+    })
+    await control('/__delay?name=upload&ms=0')
+    const order = await body(page).evaluate((el) =>
+      [...el.children].map((c) =>
+        c.matches('figure') ? 'picture' : (c.textContent ?? '')
+      )
+    )
+    expect(order[0]).toBe('Start. A picture follows.Pasted words')
+    expect(order[1]).toBe('picture')
+  })
+
   test('a picture uploads with progress, and can be stopped', async ({
     context,
     page,
@@ -497,11 +655,11 @@ test.describe('the editor', () => {
     await expect(page.getByText(/Adding the picture/)).toBeVisible()
     await page.getByRole('button', { name: 'Stop' }).click()
     await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
-    await expect(body(page).locator('img')).toHaveCount(0)
+    await expect(body(page).locator('figure img')).toHaveCount(0)
     await control('/__delay?name=upload&ms=0')
     await page.locator('input[type=file]').setInputFiles(file)
-    await expect(body(page).locator('img')).toHaveCount(1)
-    const src = await body(page).locator('img').getAttribute('src')
+    await expect(body(page).locator('figure img')).toHaveCount(1)
+    const src = await body(page).locator('figure img').getAttribute('src')
     expect(src).toMatch(/^http:\/\/127\.0\.0\.1:4300\/api\/storage\//)
   })
 
@@ -601,7 +759,14 @@ test.describe('publishing', () => {
     await sheet.getByLabel('Name').fill('Noor Haddad')
     await sheet.getByLabel('Your link').fill('noor_writes')
     await expect(sheet.getByText('That link is free.')).toBeVisible()
+    // Enter in a field never publishes: only the button does.
+    await sheet.getByLabel('Your link').press('Enter')
+    await sheet.getByLabel('Name').press('Enter')
+    await page.waitForTimeout(500)
     expect((await account()).articles[0]!.published).toBe(false)
+    expect(
+      (await account()).calls.some((c) => c.name === 'write:publish')
+    ).toBe(false)
     await sheet.getByRole('button', { name: 'Publish' }).click()
     await expect(sheet.getByText('Published.')).toBeVisible()
     await sheet.getByRole('button', { name: 'Go to your article' }).click()
@@ -609,7 +774,7 @@ test.describe('publishing', () => {
     await expect(page.getByText('It’s live')).toBeVisible()
     const card = page.getByLabel('The line card')
     await expect(card).toContainText('Oak, put up by someone who meant it.')
-    await expect(card).toContainText('quilltip.me/@noor_writes')
+    await expect(card).toContainText('quilltip.me/noor_writes')
     await page.getByRole('button', { name: 'Copy link' }).click()
     await expect(page.getByText('Link copied.')).toBeVisible()
     await page.getByRole('button', { name: 'Done' }).click()
@@ -671,6 +836,38 @@ test.describe('publishing', () => {
     })
     expect(articles[0]).toMatchObject({ published: true })
     expect(articles[0]).not.toHaveProperty('arweaveStatus')
+  })
+
+  test('published from another tab meanwhile: said so, with the way to the article', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    const other = await context.newPage()
+    await other.goto(new URL(page.url()).pathname)
+    await expect(status(other)).toHaveText('Saved')
+    // This tab opens the sheet; it has not heard yet when the other tab
+    // publishes (the account's copy takes a while to arrive).
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
+    await control('/__delay?name=articles:getArticleById&ms=3000')
+    await other.getByRole('button', { name: 'Publish' }).click()
+    const otherSheet = other.getByRole('dialog', { name: 'Publish' })
+    await otherSheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(otherSheet.getByText('Published.')).toBeVisible()
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(
+      sheet.getByText('This article is already published.')
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('link', { name: 'Go to your article' })
+    ).toHaveAttribute('href', '/kim/the-shelf', { timeout: 10_000 })
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    await control('/__delay?name=articles:getArticleById&ms=0')
+    const { articles } = await account()
+    expect(articles.filter((a) => a.published)).toHaveLength(1)
   })
 
   test('each reason the account would refuse is said before the tap, with no button', async ({

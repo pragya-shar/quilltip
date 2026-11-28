@@ -3,12 +3,23 @@
 /**
  * Adding a picture to the body: a chosen, pasted or dropped image file is
  * checked, made smaller, uploaded to this deployment's storage with
- * progress, and placed at the caret with its size. The writer can stop it.
- * A picture is never stored in the document as data.
+ * progress, and placed where the caret was when it was chosen. That place
+ * moves with the text while the writer keeps typing (`PicturePlace`), and
+ * nothing of it is in the document until the picture is. One picture at a
+ * time: a second while one is on its way is refused, and the writer is
+ * told. The writer can stop it. A picture is never stored as data.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useConvex } from 'convex/react'
 import type { Editor } from '@tiptap/core'
+import { showToast } from '@/system/toast'
+import {
+  clearPicturePlace,
+  markPicturePlace,
+  picturePlace,
+} from '@/lib/editor/extensions/PicturePlace'
+import { checkedImageAttrs } from '@/lib/editor/extensions/ResizableImage'
+import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import {
   compressImage,
   isAbortError,
@@ -20,6 +31,9 @@ export type UploadState =
   | { kind: 'idle' }
   | { kind: 'uploading'; percent: number }
   | { kind: 'failed'; message: string }
+
+export const ONE_AT_A_TIME =
+  'One picture at a time. Add the next one when this one is in.'
 
 async function sizeOf(
   file: File
@@ -34,26 +48,43 @@ async function sizeOf(
   }
 }
 
+let nextPlace = 0
+
 export function useBodyImageUpload(editor: Editor | null) {
   const convex = useConvex()
   const [state, setState] = useState<UploadState>({ kind: 'idle' })
-  const abort = useRef<AbortController | null>(null)
+  const current = useRef<{ controller: AbortController; place: string } | null>(
+    null
+  )
 
-  useEffect(() => () => abort.current?.abort(), [])
+  useEffect(() => () => current.current?.controller.abort(), [])
+
+  const unmark = useCallback(
+    (place: string) => {
+      if (editor && !editor.isDestroyed)
+        editor.view.dispatch(clearPicturePlace(editor.state, place))
+    },
+    [editor]
+  )
 
   const upload = useCallback(
     async (file: File) => {
       if (!editor) return
+      if (current.current) {
+        showToast({ title: ONE_AT_A_TIME, tone: 'info' })
+        return
+      }
       const valid = validateImageUploadFile(file)
       if (!valid.ok) {
         setState({ kind: 'failed', message: valid.error })
         return
       }
-      abort.current?.abort()
       const controller = new AbortController()
-      abort.current = controller
-      // Where the picture goes, as the caret was when it was chosen.
-      const at = editor.state.selection.from
+      const place = `picture-${++nextPlace}`
+      current.current = { controller, place }
+      editor.view.dispatch(
+        markPicturePlace(editor.state, place, editor.state.selection.from)
+      )
       setState({ kind: 'uploading', percent: 0 })
       try {
         const small = await compressImage(file, 1600, 0.82, controller.signal)
@@ -74,16 +105,21 @@ export function useBodyImageUpload(editor: Editor | null) {
           })
           return
         }
-        const placed = editor
-          .chain()
-          .focus()
-          .setTextSelection(Math.min(at, editor.state.doc.content.size))
-          .setResizableImage({
-            src: result.url,
-            width: size?.width,
-            height: size?.height,
-          })
-          .run()
+        const attrs = checkedImageAttrs(
+          { src: result.url, width: size?.width, height: size?.height },
+          deploymentSources()
+        )
+        // Its place now, after the writer's typing; where the caret is when
+        // the text around that place was deleted.
+        const at = picturePlace(editor.state, place)
+        const pos = at ?? editor.state.selection.from
+        const placed =
+          attrs !== null &&
+          editor.commands.insertContentAt(
+            pos,
+            { type: 'resizableImage', attrs },
+            { updateSelection: false }
+          )
         setState(
           placed
             ? { kind: 'idle' }
@@ -102,19 +138,28 @@ export function useBodyImageUpload(editor: Editor | null) {
           message: 'The picture did not upload. Try again.',
         })
       } finally {
-        if (abort.current === controller) abort.current = null
+        unmark(place)
+        if (current.current?.place === place) current.current = null
       }
     },
-    [convex, editor]
+    [convex, editor, unmark]
   )
 
-  const stop = useCallback(() => {
-    abort.current?.abort()
-    abort.current = null
-    setState({ kind: 'idle' })
+  /** A picture cannot be added now (signed out): said in words, and the
+   * draft is left as it is. */
+  const refuse = useCallback((message: string) => {
+    setState({ kind: 'failed', message })
   }, [])
+
+  const stop = useCallback(() => {
+    const running = current.current
+    running?.controller.abort()
+    if (running) unmark(running.place)
+    current.current = null
+    setState({ kind: 'idle' })
+  }, [unmark])
 
   const dismiss = useCallback(() => setState({ kind: 'idle' }), [])
 
-  return { state, upload, stop, dismiss }
+  return { state, upload, refuse, stop, dismiss }
 }

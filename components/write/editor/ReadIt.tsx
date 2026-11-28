@@ -17,10 +17,28 @@ import {
   type Passage,
 } from '@/hooks/read/passageOffsets'
 import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
+import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
+import { checkLimits, limitReason } from '@/lib/drafts/limits'
+import { wordCount } from '@/lib/drafts/documentText'
 import { markSentence } from './markSentence'
 
 const same = (a: string, b: string) =>
   a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim()
+
+/** Why the reader cannot show this draft, in the writer's words. */
+function notShownBecause(
+  title: string,
+  doc: JSONContent,
+  unavailable: 'too-large' | 'invalid'
+): string {
+  if (unavailable === 'too-large') {
+    const over = checkLimits(title, doc, deploymentSources()).over
+    return `Readers could not be shown this draft: it is past what an article can hold. ${limitReason(over ?? 'nodes')}`
+  }
+  return wordCount(doc) === 0
+    ? 'Nothing to read yet. Write something first.'
+    : 'Readers could not be shown this draft as it is. Your words are kept here; change the part that will not show, or remove it.'
+}
 
 /**
  * The draft exactly as a reader gets it (the reader's own sanitiser and
@@ -131,7 +149,13 @@ export function ReadIt({
           dangerouslySetInnerHTML={{ __html: rendered.html }}
         />
       ) : (
-        <Notice tone="info">Nothing to read yet. Write something first.</Notice>
+        <Notice tone="info">
+          {notShownBecause(
+            title,
+            doc,
+            'unavailable' in rendered ? rendered.unavailable : 'invalid'
+          )}
+        </Notice>
       )}
       <p className="qt-visually-hidden" aria-live="polite">
         {cursor >= 0 && sentences[cursor]

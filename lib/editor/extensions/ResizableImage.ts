@@ -106,7 +106,19 @@ export const ResizableImage = Node.create<Options>({
   },
 
   renderHTML({ node }) {
-    const { src, alt, title, width, height } = node.attrs as ImageAttrs
+    // Checked again here: a document opened as stored (past the reading
+    // limits, held) reaches the page without the parse rules above.
+    const checked = checkedImageAttrs(
+      node.attrs as Partial<ImageAttrs>,
+      this.options.sources
+    )
+    if (!checked)
+      return [
+        'figure',
+        { class: 'qt-write__figure', 'data-refused': '' },
+        ['span', { class: 'qt-write__figure-refused' }, 'Picture not shown'],
+      ]
+    const { src, alt, title, width, height } = checked
     const img: [string, Record<string, unknown>] = [
       'img',
       {

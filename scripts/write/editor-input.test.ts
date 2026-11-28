@@ -1,0 +1,434 @@
+// @vitest-environment happy-dom
+/**
+ * What the writer can do by typing and by keys: every input rule and every
+ * shortcut gives a document the reader shows exactly as it is. And the
+ * editor never puts an address the reader refuses into the page, a paste
+ * with words is pasted as words, and a picture keeps its place while the
+ * writer types.
+ */
+import { Editor, type JSONContent } from '@tiptap/core'
+import { afterEach, describe, expect, it } from 'vitest'
+import { sanitizeReadingDoc } from '@/lib/tiptap/sanitizeReadingDoc'
+import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
+import { withoutDerivedAttrs, DraftSession } from '@/lib/drafts/session'
+import { writingExtensions } from '@/lib/editor/writingExtensions'
+import { storedDoc } from '@/lib/editor/storedDoc'
+import { pictureFile } from '@/lib/editor/pictureFile'
+import {
+  clearPicturePlace,
+  markPicturePlace,
+  picturePlace,
+} from '@/lib/editor/extensions/PicturePlace'
+import { documentWords } from '@/lib/drafts/documentText'
+import { newLocalId } from '@/lib/drafts/record'
+import { MemoryStorage, freshStore } from './helpers'
+
+const sources = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
+
+if (!('rules' in CSSStyleSheet.prototype))
+  Object.defineProperty(CSSStyleSheet.prototype, 'rules', {
+    get(this: CSSStyleSheet) {
+      return this.cssRules
+    },
+  })
+
+const editors: Editor[] = []
+afterEach(() => {
+  while (editors.length) editors.pop()!.destroy()
+})
+
+function editor(content?: JSONContent): Editor {
+  const element = document.createElement('div')
+  document.body.appendChild(element)
+  const made = new Editor({
+    element,
+    extensions: writingExtensions({ sources }),
+    content,
+  })
+  editors.push(made)
+  return made
+}
+
+/** What the reader would show, the renderer's own attributes aside. */
+const readerVersion = (doc: JSONContent) =>
+  withoutDerivedAttrs(sanitizeReadingDoc(doc, sources))
+
+function expectReaderShowsExactly(e: Editor) {
+  const doc = storedDoc(e.getJSON())
+  expect(readerVersion(doc)).toEqual(doc)
+  expect(renderReadingHtml(doc, sources).html).toBeTruthy()
+  return doc
+}
+
+/** Types text one character at a time, as the keyboard does, so input
+ * rules run. */
+function type(e: Editor, text: string) {
+  for (const ch of text) {
+    const { from, to } = e.state.selection
+    const handled = e.view.someProp('handleTextInput', (f) =>
+      f(e.view, from, to, ch, () => e.state.tr.insertText(ch, from, to))
+    )
+    if (!handled) e.view.dispatch(e.state.tr.insertText(ch, from, to))
+  }
+}
+
+const mac = /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+
+/** Presses a shortcut written as ProseMirror names it ("Mod-b"). */
+function press(e: Editor, keys: string) {
+  const parts = keys.split('-')
+  const key = parts.pop()!
+  const has = (name: string) => parts.includes(name)
+  const event = new KeyboardEvent('keydown', {
+    key,
+    shiftKey: has('Shift'),
+    altKey: has('Alt'),
+    ctrlKey: has('Ctrl') || (has('Mod') && !mac),
+    metaKey: has('Meta') || (has('Mod') && mac),
+    bubbles: true,
+    cancelable: true,
+  })
+  return e.view.someProp('handleKeyDown', (f) => f(e.view, event)) ?? false
+}
+
+const firstNode = (doc: JSONContent) => doc.content?.[0]
+
+describe('input rules, typed', () => {
+  const rules: [string, (doc: JSONContent) => void][] = [
+    [
+      '## Heading',
+      (d) =>
+        expect(firstNode(d)).toMatchObject({
+          type: 'heading',
+          attrs: { level: 2 },
+        }),
+    ],
+    [
+      '### Subheading',
+      (d) =>
+        expect(firstNode(d)).toMatchObject({
+          type: 'heading',
+          attrs: { level: 3 },
+        }),
+    ],
+    ['#### Small', (d) => expect(firstNode(d)?.type).toBe('heading')],
+    ['# One', (d) => expect(readerVersion(d)).toEqual(d)],
+    ['###### Six', (d) => expect(readerVersion(d)).toEqual(d)],
+    ['> quoted', (d) => expect(firstNode(d)?.type).toBe('blockquote')],
+    ['- item', (d) => expect(firstNode(d)?.type).toBe('bulletList')],
+    ['* item', (d) => expect(firstNode(d)?.type).toBe('bulletList')],
+    ['+ item', (d) => expect(firstNode(d)?.type).toBe('bulletList')],
+    ['1. first', (d) => expect(firstNode(d)?.type).toBe('orderedList')],
+    [
+      '7. seventh',
+      (d) =>
+        expect(firstNode(d)).toMatchObject({
+          type: 'orderedList',
+          attrs: { start: 7 },
+        }),
+    ],
+    ['``` code', (d) => expect(firstNode(d)?.type).toBe('codeBlock')],
+    ['```js code', (d) => expect(firstNode(d)?.type).toBe('codeBlock')],
+    ['--- after', (d) => expect(readerVersion(d)).toEqual(d)],
+    ['**bold** ', (d) => expect(JSON.stringify(d)).toContain('"bold"')],
+    ['*italic* ', (d) => expect(JSON.stringify(d)).toContain('"italic"')],
+    ['_italic_ ', (d) => expect(JSON.stringify(d)).toContain('"italic"')],
+    ['__bold__ ', (d) => expect(JSON.stringify(d)).toContain('"bold"')],
+    ['`code` ', (d) => expect(JSON.stringify(d)).toContain('"code"')],
+    ['~~gone~~ ', (d) => expect(readerVersion(d)).toEqual(d)],
+    ['==marked== ', (d) => expect(readerVersion(d)).toEqual(d)],
+    ['"quotes" -- dash... (c) ', (d) => expect(readerVersion(d)).toEqual(d)],
+  ]
+  for (const [text, check] of rules)
+    it(`"${text}" gives what the reader shows`, () => {
+      const e = editor()
+      e.commands.focus('end')
+      type(e, text)
+      const doc = expectReaderShowsExactly(e)
+      check(doc)
+    })
+
+  it('rules typed inside lists and quotes nest only as the reader shows', () => {
+    const e = editor()
+    e.commands.focus('end')
+    type(e, '> - 1. ## deep')
+    expectReaderShowsExactly(e)
+  })
+})
+
+describe('shortcuts', () => {
+  const shortcuts = [
+    'Mod-b',
+    'Mod-i',
+    'Mod-u',
+    'Mod-e',
+    'Mod-Shift-s',
+    'Mod-Shift-x',
+    'Mod-Shift-h',
+    'Mod-Shift-7',
+    'Mod-Shift-8',
+    'Mod-Shift-9',
+    'Mod-Shift-b',
+    'Mod-Alt-0',
+    'Mod-Alt-1',
+    'Mod-Alt-2',
+    'Mod-Alt-3',
+    'Mod-Alt-4',
+    'Mod-Alt-5',
+    'Mod-Alt-6',
+    'Mod-Alt-c',
+    'Mod-Shift-l',
+    'Mod-Shift-e',
+    'Mod-Shift-r',
+    'Mod-Shift-j',
+    'Shift-Enter',
+    'Mod-Enter',
+    'Enter',
+    'Tab',
+    'Shift-Tab',
+    'Mod-z',
+    'Mod-Shift-z',
+    'Mod-y',
+    'Mod-a',
+    'Backspace',
+    'Delete',
+  ]
+  for (const keys of shortcuts)
+    it(`${keys} on selected words gives what the reader shows`, () => {
+      const e = editor({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'One line.' }] },
+          {
+            type: 'bulletList',
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'a' }] },
+                ],
+              },
+              {
+                type: 'listItem',
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'b' }] },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+      e.commands.setTextSelection({ from: 1, to: 5 })
+      press(e, keys)
+      expectReaderShowsExactly(e)
+      // Inside the second list item too (Tab nests, Shift-Tab lifts).
+      e.commands.setTextSelection(e.state.doc.content.size - 3)
+      press(e, keys)
+      expectReaderShowsExactly(e)
+    })
+
+  it('bold and italic by keys are the same commands the menu runs', () => {
+    const byKeys = editor()
+    byKeys.commands.setContent('<p>Words</p>')
+    byKeys.commands.selectAll()
+    press(byKeys, 'Mod-b')
+    press(byKeys, 'Mod-i')
+    const byMenu = editor()
+    byMenu.commands.setContent('<p>Words</p>')
+    byMenu.commands.selectAll()
+    byMenu.chain().focus().toggleBold().run()
+    byMenu.chain().focus().toggleItalic().run()
+    expect(storedDoc(byKeys.getJSON())).toEqual(storedDoc(byMenu.getJSON()))
+    expect(JSON.stringify(storedDoc(byKeys.getJSON()))).toContain('"bold"')
+  })
+})
+
+describe('the page the editor draws', () => {
+  it('never carries a picture or link address the reader refuses, even from a document opened as stored', () => {
+    const e = editor()
+    // Straight into the editor, as a draft past the reading limits opens.
+    e.commands.setContent({
+      type: 'doc',
+      content: [
+        { type: 'resizableImage', attrs: { src: 'javascript:alert(1)' } },
+        {
+          type: 'resizableImage',
+          attrs: { src: 'https://elsewhere.example/x.png', alt: 'x' },
+        },
+        {
+          type: 'resizableImage',
+          attrs: { src: 'data:image/png;base64,AAAA' },
+        },
+        {
+          type: 'resizableImage',
+          attrs: { src: `${sources.storageOrigin}/api/storage/ok`, alt: 'ok' },
+        },
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'link',
+              marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
+            },
+          ],
+        },
+        { type: 'youtube', attrs: { src: 'javascript:alert(1)' } },
+      ],
+    })
+    const dom = e.view.dom
+    const srcs = [...dom.querySelectorAll('img')].map((img) =>
+      img.getAttribute('src')
+    )
+    expect(srcs).toEqual([`${sources.storageOrigin}/api/storage/ok`])
+    expect(dom.querySelectorAll('[data-refused]')).toHaveLength(3)
+    expect(
+      [...dom.querySelectorAll('a')].map((a) => a.getAttribute('href'))
+    ).toEqual([''])
+    expect(dom.innerHTML).not.toContain('javascript:')
+    expect(dom.innerHTML).not.toContain('data:image')
+  })
+})
+
+describe('a paste or a drop with a picture', () => {
+  const png = new File([new Uint8Array([1, 2, 3])], 'p.png', {
+    type: 'image/png',
+  })
+  const text = new File(['x'], 'x.txt', { type: 'text/plain' })
+  const data = (types: string[], files: File[]) => ({
+    types,
+    files: files as unknown as FileList,
+  })
+
+  it('a paste with words is words: the picture of them is not added', () => {
+    expect(pictureFile(data(['text/html', 'Files'], [png]), 'paste')).toBeNull()
+    expect(
+      pictureFile(data(['text/plain', 'Files'], [png]), 'paste')
+    ).toBeNull()
+  })
+
+  it('a paste of a picture alone is a picture', () => {
+    expect(pictureFile(data(['Files'], [png]), 'paste')).toBe(png)
+  })
+
+  it('a drop of a file that is not a picture is not a picture', () => {
+    expect(pictureFile(data(['Files'], [text]), 'drop')).toBeNull()
+    expect(pictureFile(data(['Files'], [text, png]), 'drop')).toBe(png)
+    expect(pictureFile(null, 'drop')).toBeNull()
+  })
+})
+
+describe('a picture being added', () => {
+  it('keeps its place while the writer types before it, and stores nothing of it', () => {
+    const e = editor()
+    e.commands.setContent('<p>One two.</p>')
+    // The caret after "One".
+    e.view.dispatch(markPicturePlace(e.state, 'p1', 4))
+    const before = storedDoc(e.getJSON())
+    e.commands.insertContentAt(1, 'Zero ')
+    expect(picturePlace(e.state, 'p1')).toBe(9)
+    expect(storedDoc(e.getJSON())).toEqual({
+      ...before,
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Zero One two.' }],
+        },
+      ],
+    })
+    expect(JSON.stringify(e.getJSON())).not.toContain('picture')
+    e.view.dispatch(clearPicturePlace(e.state, 'p1'))
+    expect(picturePlace(e.state, 'p1')).toBeNull()
+  })
+
+  it('loses its place when the text around it is deleted', () => {
+    const e = editor()
+    e.commands.setContent('<p>One two.</p>')
+    e.view.dispatch(markPicturePlace(e.state, 'p1', 4))
+    e.commands.deleteRange({ from: 2, to: 8 })
+    expect(picturePlace(e.state, 'p1')).toBeNull()
+  })
+})
+
+describe('opening a draft the editor would cut short', () => {
+  it('a draft past the reading limits whose parse loses words is held, sends nothing and keeps the original', async () => {
+    const storage = new MemoryStorage()
+    const { store } = await freshStore(storage)
+    // Past the limits (the reader cannot measure it), with a node the
+    // editor does not have.
+    const many = Array.from({ length: 20_001 }, (_, i) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text: `p${i}` }],
+    }))
+    const stored: JSONContent = {
+      type: 'doc',
+      content: [
+        ...many,
+        { type: 'footnote', content: [{ type: 'text', text: 'A note.' }] },
+      ],
+    }
+    const localId = newLocalId()
+    await store.write(
+      {
+        localId,
+        serverId: null,
+        ownerId: null,
+        title: 'Long',
+        doc: stored,
+        rev: 3,
+        baseUpdatedAt: null,
+        baseFingerprint: null,
+        shareLine: null,
+        savedAt: 1,
+        syncedRev: null,
+      },
+      null
+    )
+    const session = await DraftSession.open(
+      { store, storage, userId: null, account: null },
+      { kind: 'local', localId }
+    )
+    expect(session.held).toBe(false)
+    const e = editor(session.editorDoc)
+    session.editorParsed(storedDoc(e.getJSON()))
+    expect(session.held).toBe(true)
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'held',
+    })
+    session.change({ doc: { type: 'doc', content: [] } })
+    await session.close()
+    const kept = await store.get(localId)
+    expect(kept?.doc).toEqual(stored)
+    expect(documentWords(kept!.doc)).toContain('A note.')
+  })
+})
+
+describe('links the reader would refuse', () => {
+  it('are refused when set, so the stored link is always one the reader keeps', () => {
+    const e = editor()
+    e.commands.setContent('<p>word</p>')
+    for (const href of [
+      // Longer than the reader keeps once its letters are written out.
+      `https://example.com/${'é'.repeat(400)}`,
+      // Same-site addresses that read as another host.
+      '/..//evil.example/x',
+      '/.//evil.example/x',
+      '//evil.example/x',
+      'javascript:alert(1)',
+    ]) {
+      e.commands.selectAll()
+      expect(e.chain().focus().setLink({ href }).run(), href).toBe(false)
+      expect(JSON.stringify(storedDoc(e.getJSON())), href).not.toContain('link')
+    }
+    e.commands.selectAll()
+    expect(
+      e
+        .chain()
+        .focus()
+        .setLink({ href: `https://example.com/${'é'.repeat(10)}` })
+        .run()
+    ).toBe(true)
+    expectReaderShowsExactly(e)
+  })
+})

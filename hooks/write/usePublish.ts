@@ -10,7 +10,7 @@
  * (`?live=1` and a one-minute token in this tab only).
  */
 import { useCallback, useState, useSyncExternalStore } from 'react'
-import { useMutation, useQuery } from 'convex/react'
+import { useConvex, useMutation, useQuery } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { refusalCode } from './accountPort'
 import { limitReason } from '@/lib/drafts/limits'
@@ -66,6 +66,7 @@ function plainError(error: unknown): string {
 
 export function usePublish({ session, shareLineLost }: PublishProps) {
   const router = useRouter()
+  const convex = useConvex()
   useSyncExternalStore(
     session.subscribe,
     () => session.version,
@@ -77,6 +78,8 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   const publishDraft = useMutation(api.write.publish)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  /** The account says the article is already published: its address. */
+  const [alreadyLive, setAlreadyLive] = useState<string | null>(null)
   /** The article, once published: the sheet then offers tips and the way
    * to the article. */
   const [published, setPublished] = useState<
@@ -152,12 +155,29 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
           path: buildArticlePublicPath(username, result.slug),
         })
       } catch (error) {
+        if (refusalCode(error)?.code === 'already-published') {
+          // Published already (from another tab or device): say so and
+          // offer the way to it.
+          const id = session.serverId
+          const row = id
+            ? ((await convex
+                .query(api.articles.getArticleById, {
+                  id: id as Id<'articles'>,
+                })
+                .catch(() => null)) as {
+                slug?: string
+                authorUsername?: string
+              } | null)
+            : null
+          if (row?.slug && row.authorUsername)
+            setAlreadyLive(buildArticlePublicPath(row.authorUsername, row.slug))
+        }
         setFailure(plainError(error))
       } finally {
         setBusy(false)
       }
     },
-    [busy, line, publishDraft, session, title, updateProfile, user]
+    [busy, convex, line, publishDraft, session, title, updateProfile, user]
   )
 
   /** Opens the article with the arrival (the token lasts a minute, so it
@@ -186,6 +206,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     shareLineLost,
     busy,
     failure,
+    alreadyLive,
     publish,
     published,
     goToArticle,

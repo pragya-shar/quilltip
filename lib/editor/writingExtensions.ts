@@ -16,6 +16,7 @@ import {
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import { EditorKeymap } from './extensions/EditorKeymap'
+import { PicturePlace } from './extensions/PicturePlace'
 import { ResizableImage } from './extensions/ResizableImage'
 import {
   CodeBlock,
@@ -72,6 +73,7 @@ export function writingExtensions(options: WritingOptions): Extensions {
       showOnlyWhenEditable: true,
     }),
     FocusMode,
+    PicturePlace,
     EditorKeymap.configure({ onLink: options.onLink ?? null }),
   ]
 }

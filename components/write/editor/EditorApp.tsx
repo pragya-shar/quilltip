@@ -30,6 +30,7 @@ import { WritingSurface } from './WritingSurface'
 import { WritingToolbar } from './WritingToolbar'
 
 const ROW_RETRY_MS = 5_000
+const SIGN_IN_FOR_PICTURES = 'Sign in to add pictures to a draft.'
 
 /** The account refused the address itself: it is not a draft id. */
 function isNotADraftId(error: unknown): boolean {
@@ -289,7 +290,11 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             onParsed={(parsed) => session.editorParsed(parsed)}
             onReady={setEditor}
             onLink={openLink}
-            onImageFile={(file) => void upload.upload(file)}
+            onImageFile={(file) =>
+              auth.userId
+                ? void upload.upload(file)
+                : upload.refuse(SIGN_IN_FOR_PICTURES)
+            }
           />
         </div>
       </div>
@@ -302,9 +307,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           onFocus={setFocus}
           onLink={openLink}
           onImage={() => fileInput.current?.click()}
-          imageBlocked={
-            auth.userId ? null : 'Sign in to add pictures to a draft.'
-          }
+          imageBlocked={auth.userId ? null : SIGN_IN_FOR_PICTURES}
         />
       )}
       <input

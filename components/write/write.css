@@ -311,6 +311,15 @@
   .qt-write__body .qt-write__figure {
     margin-inline: 0;
   }
+  /* Where a picture being added will go: a quiet mark in the line. */
+  .qt-write__picture-place {
+    display: inline-block;
+    inline-size: 2px;
+    block-size: 1.2em;
+    margin-inline: 1px;
+    vertical-align: text-bottom;
+    background: var(--qt-line-strong);
+  }
   .qt-write__body .ProseMirror-selectednode {
     outline: 2px solid var(--qt-focus);
     outline-offset: 2px;

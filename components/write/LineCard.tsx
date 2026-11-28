@@ -1,4 +1,5 @@
 import { Avatar } from '@/system/components/Avatar'
+import { writerLink } from '@/lib/drafts/writerLink'
 
 /**
  * The line card: what a shared article shows. The wordmark and the
@@ -22,7 +23,7 @@ export function LineCard({
       <div className="qt-write-card__top">
         <span className="qt-write-card__mark">Quilltip</span>
         {handle ? (
-          <span className="qt-write-card__link">quilltip.me/@{handle}</span>
+          <span className="qt-write-card__link">{writerLink(handle)}</span>
         ) : null}
       </div>
       <blockquote className="qt-write-card__line">
