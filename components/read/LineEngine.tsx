@@ -103,9 +103,35 @@ function keepInView(span: PaintedSpan) {
     window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
 }
 
-/** After the bar has drawn the rows a choice adds (two frames). */
+/** How long a line follows the bar's size after it is chosen. */
+const FOLLOW_BAR_MS = 1000
+let stopFollowing: (() => void) | null = null
+
+/**
+ * After the bar has drawn the rows a choice adds: two frames later, and
+ * again whenever the bar's height changes in the next moment, since on a
+ * busy page its rows can arrive after those two frames.
+ */
 function keepInViewSoon(span: PaintedSpan) {
+  stopFollowing?.()
   requestAnimationFrame(() => requestAnimationFrame(() => keepInView(span)))
+  const dock = document.querySelector('.qt-read__dock')
+  if (!dock) return
+  let height = dock.getBoundingClientRect().height
+  const watch = new ResizeObserver(() => {
+    const now = dock.getBoundingClientRect().height
+    if (now === height) return
+    height = now
+    keepInView(span)
+  })
+  watch.observe(dock)
+  const timer = setTimeout(() => stop(), FOLLOW_BAR_MS)
+  const stop = () => {
+    watch.disconnect()
+    clearTimeout(timer)
+    if (stopFollowing === stop) stopFollowing = null
+  }
+  stopFollowing = stop
 }
 
 /** The block at the reading line, for the place tick. */
@@ -234,8 +260,24 @@ export function LineEngine({
     void document.fonts?.ready.then(() => {
       if (live && !moved) goToSentence()
     })
+    // The pushed header changes the scroll padding as it shows or hides
+    // (`--qt-pushed-header-h` on <html>), often just after the browser
+    // landed: land again at the padding as it is now, unless the reader has
+    // moved. A landing moves up only while the header shows and down only
+    // while it is hidden, so it never changes the header in turn.
+    const html = document.documentElement
+    let padding = getComputedStyle(html).scrollPaddingTop
+    const onPadding = new MutationObserver(() => {
+      const now = getComputedStyle(html).scrollPaddingTop
+      if (now === padding) return
+      padding = now
+      if (moved) onPadding.disconnect()
+      else goToSentence()
+    })
+    onPadding.observe(html, { attributes: true, attributeFilter: ['style'] })
     return () => {
       live = false
+      onPadding.disconnect()
       window.removeEventListener('hashchange', goToSentence)
       for (const type of MOVES) window.removeEventListener(type, onMove)
     }

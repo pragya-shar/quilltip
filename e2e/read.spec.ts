@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 
 // The article view on the application shell, on a fake payments runtime
@@ -52,27 +53,36 @@ async function press(page: Page, target: Locator) {
   else await page.mouse.click(x, y)
 }
 
-/** The middle of `needle` in the body, scrolled to the middle of the screen. */
-async function pointAt(page: Page, needle: string) {
-  return page.evaluate((needle) => {
-    const body = document.getElementById('read-body')!
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const at = node.textContent!.indexOf(needle)
-      if (at < 0) continue
-      const range = document.createRange()
-      const middle = at + Math.floor(needle.length / 2)
-      range.setStart(node, middle)
-      range.setEnd(node, middle + 1)
-      node.parentElement!.scrollIntoView({
-        block: 'center',
-        behavior: 'instant',
-      })
-      const rect = range.getBoundingClientRect()
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-    }
-    throw new Error(`Not in the body: ${needle}`)
-  }, needle)
+/**
+ * The middle of `needle` in the body, scrolled to the middle of the screen
+ * (or only measured, with `scroll: false`). The middle is taken within the
+ * page's scroll padding, which the pushed header changes as it shows or
+ * hides: a second scroll can move the page by half of it.
+ */
+async function pointAt(page: Page, needle: string, { scroll = true } = {}) {
+  return page.evaluate(
+    ([needle, scroll]) => {
+      const body = document.getElementById('read-body')!
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent!.indexOf(needle)
+        if (at < 0) continue
+        const range = document.createRange()
+        const middle = at + Math.floor(needle.length / 2)
+        range.setStart(node, middle)
+        range.setEnd(node, middle + 1)
+        if (scroll)
+          node.parentElement!.scrollIntoView({
+            block: 'center',
+            behavior: 'instant',
+          })
+        const rect = range.getBoundingClientRect()
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      }
+      throw new Error(`Not in the body: ${needle}`)
+    },
+    [needle, scroll] as const
+  )
 }
 
 /**
@@ -95,10 +105,26 @@ async function settled(page: Page) {
 }
 
 /** A tap (touch) or a click (mouse) on a sentence in the text. */
-async function tapLine(page: Page, needle: string) {
-  await pointAt(page, needle)
+/**
+ * Waits until the pushed header watches the scroll and no gesture of the
+ * reader's is under way (`data-scrolling`, where the header marks one),
+ * then until the page is still: its show or hide, and the scroll padding
+ * it sets, have happened.
+ */
+async function headerAtRest(page: Page) {
+  const header = page.locator('.qt-pushed__header')
+  await expect(header).toHaveAttribute('data-watching', '')
+  await expect(header).not.toHaveAttribute('data-scrolling', '')
   await settled(page)
-  const { x, y } = await pointAt(page, needle)
+}
+
+/** A tap on `needle`, brought to the middle first unless `scroll: false`. */
+async function tapLine(page: Page, needle: string, { scroll = true } = {}) {
+  if (scroll) {
+    await pointAt(page, needle)
+    await settled(page)
+  }
+  const { x, y } = await pointAt(page, needle, { scroll: false })
   if (touch(page)) await page.touchscreen.tap(x, y)
   else await page.mouse.click(x, y)
 }
@@ -144,9 +170,12 @@ async function placeHeld(page: Page) {
     .toBe(true)
 }
 
-/** How far the saved sentence sits from the reading line, a third down. */
+/**
+ * How far the saved sentence sits from the reading line, a third down. The
+ * saved offset counts the body's text as the view does, without captions.
+ */
 async function offFromReadingLine(page: Page) {
-  return page.evaluate(() => {
+  return page.evaluate((skip) => {
     const [place] = JSON.parse(
       localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
     )
@@ -154,6 +183,7 @@ async function offFromReadingLine(page: Page) {
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
     let seen = 0
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest(skip)) continue
       const length = node.textContent!.length
       if (seen + length > place.at) {
         const range = document.createRange()
@@ -164,7 +194,7 @@ async function offFromReadingLine(page: Page) {
       seen += length
     }
     return Infinity
-  })
+  }, SKIP_SELECTOR)
 }
 
 /** The external page an article links to, served by the suite. */
@@ -881,7 +911,7 @@ test('a link into the article lands on its paragraph or sentence at one offset, 
 }) => {
   // Paragraph 9 by its id in the HTML (works with no script).
   await open(page, '#s-9-0')
-  await settled(page)
+  await headerAtRest(page)
   const expected = await anchorTopOf(page, 's-9-0')
   expect(expected).toBeGreaterThan(0)
   const top = await page.evaluate(
@@ -895,7 +925,7 @@ test('a link into the article lands on its paragraph or sentence at one offset, 
     window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' })
   )
   await open(page, '#s-1-1')
-  await settled(page)
+  await headerAtRest(page)
   const line = await page.evaluate((line) => {
     const p = document.getElementById('s-1-0')!
     const node = [...p.childNodes].find((n) => n.textContent!.includes(line))!
@@ -1896,7 +1926,7 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   await pointAt(page, 'person next to')
   await settled(page)
   const before = await page.evaluate(() => window.scrollY)
-  await tapLine(page, 'person next to')
+  await tapLine(page, 'person next to', { scroll: false })
   await expect(chosenTick(page)).toHaveCount(1)
   await expect(page.locator('.qt-read__line-actions')).toBeVisible()
   await page.waitForTimeout(500)
