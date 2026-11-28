@@ -5,6 +5,7 @@ import {
   safeImageSrc,
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
+import { shownCoverImage } from '@/lib/tiptap/articleImage'
 
 /**
  * What the reading view shows of a published article: plain data the server
@@ -100,6 +101,18 @@ export function publishedLabel(at: number, now: number = Date.now()): string {
   }).format(date)
 }
 
+/**
+ * The cover readers see, or null: the site's cover rule first
+ * (`shownCoverImage`: a cover from another host counts as none, on the
+ * page and in its cards alike), then the reading view's image rule.
+ */
+export function readCover(
+  cover: string | null | undefined,
+  sources: ReadingSources = deploymentSources()
+): string | null {
+  return safeImageSrc(shownCoverImage(cover), sources)
+}
+
 export function toReadArticle(
   article: PublishedArticle,
   now: number = Date.now(),
@@ -132,7 +145,7 @@ export function toReadArticle(
       ? new Date(article.publishedAt).toISOString()
       : null,
     // Under the same rule as body images: this deployment's storage only.
-    coverImage: safeImageSrc(article.coverImage, sources),
+    coverImage: readCover(article.coverImage, sources),
     tippable: null,
     version: {
       updatedAt: article.updatedAt,

@@ -69,6 +69,38 @@ describe('the article read has a time limit', () => {
     expect(moved.value).toEqual({ kind: 'moved', to: '/tomas-r/ledger' })
   })
 
+  it('a failed moved-handle lookup (undefined) is unreachable, never a 404', async () => {
+    const { value } = await timed(
+      loadArticle('tomas', 'ledger', {
+        article: async () => null,
+        moved: async () => undefined,
+      })
+    )
+    expect(value).toEqual({ kind: 'unreachable' })
+  })
+
+  it("the proxy's own missing answer is a 404 with no lookup of its own", async () => {
+    const moved = vi.fn(async () => '/tomas-r/ledger')
+    const { value } = await timed(
+      loadArticle('tomas', 'ledger', {
+        article: async () => null,
+        moved,
+        proxyMissing: async () => true,
+      })
+    )
+    expect(value).toEqual({ kind: 'missing' })
+    expect(moved).not.toHaveBeenCalled()
+    // Without that answer, the lookup runs as before.
+    const asked = await timed(
+      loadArticle('tomas', 'ledger', {
+        article: async () => null,
+        moved,
+        proxyMissing: async () => false,
+      })
+    )
+    expect(asked.value).toEqual({ kind: 'moved', to: '/tomas-r/ledger' })
+  })
+
   it('a silent moved-handle lookup is unreachable, within the one limit', async () => {
     const { value, ms } = await timed(
       loadArticle('tomas', 'ledger', {
