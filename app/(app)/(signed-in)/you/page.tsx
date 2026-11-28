@@ -6,6 +6,9 @@ import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { YouView } from '@/components/you/YouView'
 
+/** With no script nothing here can load: hide the waiting profile. */
+const NO_SCRIPT_STYLE = '.qt-you{display:none}'
+
 export const metadata: Metadata = {
   title: 'You',
   robots: { index: false, follow: false },
@@ -25,6 +28,7 @@ export default function YouRoute() {
           You
         </Heading>
         <noscript>
+          <style>{NO_SCRIPT_STYLE}</style>
           <p className="qt-you__plain">
             Your profile and account settings need JavaScript. Reading does not.{' '}
             <TextLink href="/">Go to Today</TextLink>
