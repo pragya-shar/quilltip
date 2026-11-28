@@ -312,7 +312,11 @@ test.describe('fault journeys', () => {
     ).toBeVisible()
     await page.getByRole('button', { name: 'Edit' }).click()
     await page.reload()
-    await expect(body(page)).toContainText('word word word')
+    // Opening 900 KB from this device takes 4 to 6 s on a busy machine
+    // (measured); the words must come back, all of them.
+    await expect(body(page)).toContainText('word word word', {
+      timeout: 15_000,
+    })
     const length = await body(page).evaluate((el) => el.textContent!.length)
     expect(length).toBe(big.length)
   })
