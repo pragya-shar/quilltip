@@ -844,7 +844,7 @@ describe('what a publish stores', () => {
     )
   })
 
-  test('only what Write shows is published: the excerpt from the words, no hidden tags or cover', async () => {
+  test('the excerpt comes from the words, tags are not published, and the cover is kept', async () => {
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
       title: 'Kept fields',
@@ -866,8 +866,29 @@ describe('what a publish stores', () => {
     const published = (await row(w, d.id))!
     expect(published.excerpt).toBe('Visible words.')
     expect(published.tags).toEqual([])
-    expect(published.coverImage).toBeUndefined()
+    // The cover is the writer's: kept.
+    expect(published.coverImage).toBe('https://elsewhere.example/cover.png')
     expect(published.searchContent).not.toContain('hidden-tag')
+  })
+
+  test('a cover the writer removed on the sheet is not published', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Covered',
+      content: doc('Visible words.'),
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, {
+        coverImage: 'https://elsewhere.example/cover.png',
+        updatedAt: d.updatedAt,
+      })
+    )
+    await w.writer.mutation(api.write.publish, {
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+      removeCover: true,
+    })
+    expect((await row(w, d.id))!.coverImage).toBeUndefined()
   })
 
   test('past the reading view’s limits, or over 800 KB, it is too large', () => {

@@ -179,6 +179,27 @@
       animation: none;
     }
   }
+  /* The draft's cover on the Publish sheet: 72 px, 10 px corners (no
+   * token sits at 10 px). */
+  .qt-write-publish__cover {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+  }
+  .qt-write-publish__cover-image {
+    flex-shrink: 0;
+    width: 4.5rem;
+    height: 4.5rem;
+    border-radius: 0.625rem;
+    object-fit: cover;
+    background: var(--qt-sunk);
+  }
+  .qt-write-publish__cover-label {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--qt-text-ui);
+    color: var(--qt-ink);
+  }
   .qt-write-desk__more {
     justify-self: start;
   }

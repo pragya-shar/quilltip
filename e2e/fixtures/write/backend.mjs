@@ -368,7 +368,11 @@ const mutations = {
       s.clientIds.set(`${user}:${args.clientId}`, id)
     return { id, updatedAt: at, created: true }
   },
-  'write:publish': (s, user, { id, baseUpdatedAt, permanentCopy }) => {
+  'write:publish': (
+    s,
+    user,
+    { id, baseUpdatedAt, permanentCopy, removeCover }
+  ) => {
     if (!user || !s.users.has(user)) refuse('not-signed-in')
     const u = s.users.get(user)
     const a = s.articles.get(articleArg(id))
@@ -391,6 +395,10 @@ const mutations = {
     a.publishedAt = updatedAt
     a.updatedAt = updatedAt
     a.authorUsername = u.username
+    // As write.publish: tags are not published; the cover is kept unless the
+    // writer removed it on the sheet.
+    a.tags = []
+    if (removeCover === true) delete a.coverImage
     // A permanent copy only when asked for and this deployment stores one.
     if (permanentCopy === true && s.permanentStorage)
       a.arweaveStatus = 'pending'

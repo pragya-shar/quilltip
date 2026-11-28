@@ -1589,6 +1589,67 @@ test.describe('publishing', () => {
     })
   })
 
+  for (const remove of [false, true])
+    test(`a draft from the earlier editor: its cover is shown${remove ? ' and removed' : ' and kept'}, its tags are said to go`, async ({
+      context,
+      page,
+    }) => {
+      await signIn(context, 'u1')
+      const seeded = await fetch(
+        `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            title: 'The shelf',
+            authorId: 'u1',
+            authorUsername: 'kim',
+            coverImage: '/images/shelf.png',
+            tags: ['Wood'],
+            content: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [
+                    { type: 'text', text: 'It was a good shelf. Oak.' },
+                  ],
+                },
+              ],
+            },
+          }),
+        }
+      )
+      const { id } = (await seeded.json()) as { id: string }
+      await page.goto(`/write/${id}`)
+      await expect(body(page)).toContainText('It was a good shelf.')
+      await page.getByRole('button', { name: 'Publish' }).click()
+      const sheet = page.getByRole('dialog', { name: 'Publish' })
+      const cover = sheet.locator('.qt-write-publish__cover')
+      await expect(cover).toContainText('Cover image')
+      await expect(cover.locator('img')).toHaveAttribute(
+        'src',
+        '/images/shelf.png'
+      )
+      await expect(
+        sheet.getByText(
+          'Tags from the earlier editor are not used here and will be removed.'
+        )
+      ).toBeVisible()
+      if (remove) {
+        await press(page, cover.getByRole('button', { name: 'Remove' }))
+        await expect(cover).toHaveCount(0)
+      }
+      await press(page, sheet.getByRole('button', { name: 'Publish' }))
+      await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+      const published = (await account()).articles.find((a) => a._id === id) as
+        | (Article & { coverImage?: string; tags?: string[] })
+        | undefined
+      expect(published?.tags).toEqual([])
+      expect(published?.coverImage).toBe(
+        remove ? undefined : '/images/shelf.png'
+      )
+    })
+
   test('a draft whose time moved without an edit (a mint, a tip) still publishes: never “changed” for a change the writer did not make', async ({
     context,
     page,
