@@ -31,10 +31,21 @@
  * - **Bounds.** Array queries read at most `LIST_LIMIT` rows; aggregates read
  *   at most `AGGREGATE_LIMIT` rows and report `complete: false` beyond that.
  */
-import type { Doc, Id } from '../_generated/dataModel'
+import type {
+  ExpressionOrValue,
+  FilterBuilder,
+  NamedTableInfo,
+} from 'convex/server'
+import type { DataModel, Doc, Id } from '../_generated/dataModel'
 import type { DatabaseReader } from '../_generated/server'
 import { currentChainEpoch } from './chain/env'
 import { enrichWithUser, type PublicUser } from './enrich'
+import {
+  UNACCEPTED_TAB_CHANNEL,
+  UNACCEPTED_TAB_STATUSES,
+} from './unacceptedTabTips'
+
+export { isUnacceptedTabRow } from './unacceptedTabTips'
 
 export type TipRow = Doc<'tips'> | Doc<'highlightTips'>
 export type ContractVersion = 'v1' | 'v2'
@@ -45,6 +56,42 @@ export const LIST_LIMIT = 100
 export const AGGREGATE_LIMIT = 2_000
 /** Largest page a paginated query returns. */
 export const MAX_PAGE_SIZE = 100
+
+/**
+ * Rows a sent-tip read scans at most for one list or page: the filter that
+ * leaves out unaccepted tab tips runs on the scanned rows, so without this a
+ * tipper with many of them would make one read scan all their rows (#739).
+ */
+export const SENT_READ_LIMIT = 1_000
+
+type TipsInfo = NamedTableInfo<DataModel, 'tips'>
+type HighlightTipsInfo = NamedTableInfo<DataModel, 'highlightTips'>
+
+/**
+ * Query filter: not an unaccepted tab tip. The same rule as
+ * `isUnacceptedTabRow`, from the same constants.
+ */
+export function notUnacceptedTabRow(
+  q: FilterBuilder<TipsInfo>
+): ExpressionOrValue<boolean>
+export function notUnacceptedTabRow(
+  q: FilterBuilder<HighlightTipsInfo>
+): ExpressionOrValue<boolean>
+export function notUnacceptedTabRow(
+  q: FilterBuilder<TipsInfo> | FilterBuilder<HighlightTipsInfo>
+): ExpressionOrValue<boolean> {
+  const builder = q as FilterBuilder<TipsInfo>
+  return builder.not(
+    builder.and(
+      builder.eq(builder.field('channel'), UNACCEPTED_TAB_CHANNEL),
+      builder.or(
+        ...UNACCEPTED_TAB_STATUSES.map((status) =>
+          builder.eq(builder.field('status'), status)
+        )
+      )
+    )
+  )
+}
 
 /** Statuses read by counting queries, for both versions. */
 export const PAID_STATUSES = ['CONFIRMED', 'MISMATCH'] as const
@@ -117,6 +164,23 @@ export function paidToExpectedAuthor(
   return (
     !!authorStellarAddress && tip.onChainAuthorAddress === authorStellarAddress
   )
+}
+
+/**
+ * Pagination options for a sent-tip page: the page size clamped, and the rows
+ * read capped at `SENT_READ_LIMIT` (a client may ask for less, not more).
+ */
+export function sentPageOptions<T extends { numItems: number }>(
+  options: T & { maximumRowsRead?: number }
+): T & { maximumRowsRead: number } {
+  return {
+    ...options,
+    numItems: clampPageSize(options.numItems),
+    maximumRowsRead: Math.min(
+      options.maximumRowsRead ?? SENT_READ_LIMIT,
+      SENT_READ_LIMIT
+    ),
+  }
 }
 
 export function clampPageSize(numItems: number): number {
