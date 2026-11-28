@@ -1,7 +1,7 @@
 'use client'
 
 import '../newcomer.css'
-import { use, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { use, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { parseIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
@@ -10,9 +10,11 @@ import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn } from '@/shell/signIn'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
-import { FingerprintIcon, LinkIcon, OpenInBrowserIcon } from '@/system/icons'
+import { TextLink } from '@/system/components/TextLink'
+import { FingerprintIcon } from '@/system/icons'
 import type { TipIntent, View } from '../flow'
 import { pageFlow } from '../pageFlow'
+import { InAppBrowser } from '../InAppBrowser'
 import { newcomerServices } from '../services'
 import { words } from '../words'
 
@@ -116,7 +118,7 @@ export default function FirstTipBody({
   const fine = (
     <p className="qt-newcomer__fine">
       {words.fine}
-      <a href="/terms">{words.terms}</a>.
+      <TextLink href="/terms">{words.terms}</TextLink>.
     </p>
   )
   const haveAccount = (
@@ -371,70 +373,4 @@ export default function FirstTipBody({
       )
     }
   }
-}
-
-/** In an app's own browser: open the system browser on this line. */
-function InAppBrowser() {
-  const [copied, setCopied] = useState(false)
-  const href = typeof window === 'undefined' ? '' : window.location.href
-  return (
-    <>
-      <p className="qt-newcomer__notice">
-        <strong>{words.inAppLead}</strong>
-        {words.inAppRest}
-      </p>
-      <div className="qt-newcomer__actions">
-        <Button
-          variant="primary"
-          size="l"
-          block
-          icon={OpenInBrowserIcon}
-          data-autofocus
-          onClick={() => window.location.assign(systemBrowserUrl(href))}
-        >
-          {words.openInBrowser}
-        </Button>
-        <Button
-          variant="quiet"
-          size="l"
-          block
-          icon={LinkIcon}
-          onClick={() => {
-            void navigator.clipboard?.writeText(href).then(
-              () => setCopied(true),
-              () => setCopied(false)
-            )
-          }}
-        >
-          {words.copyLink}
-        </Button>
-        <p className="qt-newcomer__note" role="status">
-          {copied ? words.linkCopied : ''}
-        </p>
-      </div>
-    </>
-  )
-}
-
-/**
- * A link that leaves an app's own browser for the system's: Android's
- * intent link opens the default browser; on iOS, Safari's own scheme.
- * Elsewhere the page itself.
- */
-export function systemBrowserUrl(
-  href: string,
-  agent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent
-): string {
-  let url: URL
-  try {
-    url = new URL(href)
-  } catch {
-    return href
-  }
-  if (url.protocol !== 'https:') return href
-  if (/Android/i.test(agent))
-    return `intent://${url.host}${url.pathname}${url.search}${url.hash}#Intent;scheme=https;end`
-  if (/iPhone|iPad|iPod/i.test(agent))
-    return `x-safari-https://${url.host}${url.pathname}${url.search}${url.hash}`
-  return href
 }

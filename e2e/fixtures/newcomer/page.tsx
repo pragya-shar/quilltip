@@ -148,13 +148,14 @@ function Article() {
   }, [peek])
 
   const press = (value: MoneyValue) => {
+    const text = chosen === null ? undefined : LINES[chosen]
     const passage =
-      chosen === null
+      chosen === null || text === undefined
         ? null
         : {
-            text: LINES[chosen],
+            text,
             startOffset: chosen * 100,
-            endOffset: chosen * 100 + LINES[chosen].length,
+            endOffset: chosen * 100 + text.length,
           }
     if (!signedIn || firstTip.resumable()) {
       const intent = tipIntent({
@@ -228,6 +229,10 @@ function Article() {
                     : null
               return (
                 <span key={index}>
+                  {/* Stands in for the article view's own way of choosing a
+                      line (a tap on it); the keyboard way is the article
+                      view's and is not part of this fixture. */}
+                  {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
                   <span
                     data-line={index}
                     onClick={() => setChosen(index === chosen ? null : index)}
