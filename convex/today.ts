@@ -11,6 +11,7 @@ import {
   CANDIDATE_PAGES,
   SKIP_READ_LIMIT,
   MORE_LIMIT,
+  MIN_WORDS_AFTER_OPENING,
   cleanExclude,
   countWords,
   compareForWindow,
@@ -206,11 +207,13 @@ export const opening = query({
       ...ranked.filter(({ article }) => skip.has(article._id)),
     ]
 
-    // The opening is an article a reader can tip: the first in this order
-    // whose tips are on and whose writer can receive (`articleTipPayee`).
-    // With none, the newest opens. Today draws no tip control either way:
-    // the article page reads the article's own state when it opens. Every
-    // other article keeps its place in More to read.
+    // The opening is an article a reader can tip and read on in: the first
+    // in this order whose tips are on, whose writer can receive
+    // (`articleTipPayee`) and which has at least MIN_WORDS_AFTER_OPENING
+    // words after its opening (counted from the document this read already
+    // loaded). With none, the newest opens. Today draws no tip control
+    // either way: the article page reads the article's own state when it
+    // opens. Every other article keeps its place in More to read.
     const chain = readChainEnv()
     const writers = new Map<string, Doc<'users'> | null>()
     const writerOf = async (id: Doc<'articles'>['authorId']) => {
@@ -219,7 +222,8 @@ export const opening = query({
     }
     let pick = -1
     for (let i = 0; i < ordered.length && pick < 0; i++) {
-      const { article } = ordered[i]!
+      const { article, opening: text } = ordered[i]!
+      if (text.totalWords - text.shownWords < MIN_WORDS_AFTER_OPENING) continue
       const writer = await writerOf(article.authorId)
       if (!writer?.username.trim()) continue
       if ('payee' in (await articleTipPayee(ctx, article, chain, writer)))

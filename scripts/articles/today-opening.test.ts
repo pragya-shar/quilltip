@@ -12,6 +12,7 @@ import shared from '../../contracts/shared/test-vectors.json'
 import { seedAddress } from '../chain/fixtures'
 import {
   EXCLUDE_LIMIT,
+  MIN_WORDS_AFTER_OPENING,
   MORE_LIMIT,
   PEEK_WORDS,
   WINDOW_MS,
@@ -923,5 +924,83 @@ describe('the opening is an article a reader can tip', () => {
       exclude: [ids[1]!],
     })
     expect(result.opening!.articleId).toBe(ids[1])
+  })
+
+  /** Two writers: `a` and `b`, a day and two days old, with these bodies. */
+  async function pair(
+    t: ReturnType<typeof convexTest>,
+    a: { content: unknown; tips: boolean },
+    b: { content: unknown; tips: boolean }
+  ) {
+    return t.run(async (ctx) => {
+      const ids: Id<'articles'>[] = []
+      for (const [i, x] of [a, b].entries()) {
+        const username = `p${i}`
+        const authorId = await writer(ctx, username)
+        ids.push(
+          await article(
+            ctx,
+            authorId,
+            username,
+            `p${i}`,
+            NOW - (i + 1) * 24 * HOUR,
+            { content: x.content as Doc<'articles'>['content'] },
+            x.tips
+          )
+        )
+      }
+      return ids
+    })
+  }
+
+  test('a short article does not open while a long one with tips on exists', async () => {
+    const t = convexTest(schema, modules)
+    // body(2, 4): 74 words, all shown. body(12, 3): 348 words, 87 shown.
+    expect(openingOf(body(12, 3))!.totalWords - 87).toBeGreaterThanOrEqual(
+      MIN_WORDS_AFTER_OPENING
+    )
+    const [short, long] = await pair(
+      t,
+      { content: body(2, 4), tips: true },
+      { content: body(12, 3), tips: true }
+    )
+    for (let hour = 0; hour < 12; hour++) {
+      const result = await t.query(api.today.opening, {
+        at: NOW + hour * HOUR,
+      })
+      expect(result.opening!.articleId).toBe(long)
+      expect(result.more.map((m) => m.articleId)).toEqual([short])
+    }
+  })
+
+  test('a long article with tips off and a short one with tips on: neither qualifies, so the newest opens', async () => {
+    const t = convexTest(schema, modules)
+    const [newestShort] = await pair(
+      t,
+      { content: body(2, 4), tips: true },
+      { content: body(12, 3), tips: false }
+    )
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.articleId).toBe(newestShort)
+  })
+
+  test('just under the words needed after the opening does not qualify; just enough does', async () => {
+    // Three paragraphs of 29 words shown (87), then paragraphs of 29.
+    const enough = body(3 + Math.ceil(MIN_WORDS_AFTER_OPENING / 29), 3)
+    const under = body(3 + Math.floor(MIN_WORDS_AFTER_OPENING / 29), 3)
+    const left = (doc: unknown) => {
+      const o = openingOf(doc)!
+      return o.totalWords - o.shownWords
+    }
+    expect(left(enough)).toBeGreaterThanOrEqual(MIN_WORDS_AFTER_OPENING)
+    expect(left(under)).toBeLessThan(MIN_WORDS_AFTER_OPENING)
+    const t = convexTest(schema, modules)
+    const [, ok] = await pair(
+      t,
+      { content: under, tips: true },
+      { content: enough, tips: true }
+    )
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.articleId).toBe(ok)
   })
 })
