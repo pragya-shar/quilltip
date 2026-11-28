@@ -195,10 +195,16 @@
     background: var(--qt-sunk);
   }
   .qt-write-publish__cover-label {
+    display: grid;
+    gap: var(--qt-space-1);
     flex: 1;
     min-width: 0;
     font-size: var(--qt-text-ui);
     color: var(--qt-ink);
+  }
+  .qt-write-publish__cover-note {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
   }
   .qt-write-desk__more {
     justify-self: start;

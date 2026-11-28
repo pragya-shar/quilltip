@@ -13,6 +13,10 @@ import { handleBaseFromName } from '@/lib/profile/handleRules'
 import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { CoverThumb } from './CoverThumb'
+import {
+  deploymentSources,
+  safeImageSrc,
+} from '@/lib/tiptap/sanitizeReadingDoc'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { TipsStep } from './TipsStep'
 
@@ -90,6 +94,10 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     void publish.publish(form ? { name, saveHandle: handle.save } : null)
   }
 
+  // The cover as the article page would draw it, or null.
+  const coverShown = publish.cover
+    ? safeImageSrc(publish.cover, deploymentSources())
+    : null
   const shownHandle = form
     ? handle.handle || null
     : (publish.user?.username ?? null)
@@ -149,8 +157,15 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
 
       {publish.cover ? (
         <div className="qt-write-publish__cover">
-          <CoverThumb src={publish.cover} />
-          <span className="qt-write-publish__cover-label">Cover image</span>
+          <CoverThumb src={coverShown} />
+          <span className="qt-write-publish__cover-label">
+            Cover image
+            {coverShown ? null : (
+              <span className="qt-write-publish__cover-note">
+                This image cannot be shown on Quilltip.
+              </span>
+            )}
+          </span>
           <Button variant="quiet" onClick={publish.removeCover}>
             Remove
           </Button>

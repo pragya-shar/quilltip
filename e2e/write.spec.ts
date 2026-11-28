@@ -1650,6 +1650,45 @@ test.describe('publishing', () => {
       )
     })
 
+  test('a cover the article page would not draw: no picture, the line says so, and Remove stays', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'The shelf',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          coverImage: 'https://elsewhere.example/cover.png',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'It was a good shelf. Oak.' }],
+              },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(body(page)).toContainText('It was a good shelf.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const cover = page
+      .getByRole('dialog', { name: 'Publish' })
+      .locator('.qt-write-publish__cover')
+    await expect(cover).toContainText('Cover image')
+    await expect(cover).toContainText('This image cannot be shown on Quilltip.')
+    await expect(cover.locator('img')).toHaveCount(0)
+    await expect(cover.getByRole('button', { name: 'Remove' })).toBeVisible()
+  })
+
   test('a draft whose time moved without an edit (a mint, a tip) still publishes: never “changed” for a change the writer did not make', async ({
     context,
     page,
