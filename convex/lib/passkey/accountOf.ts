@@ -43,6 +43,15 @@ export type PasskeyAccount = {
  *
  * Null when the user has no passkey account, it is on another network, or
  * its birth was found to be someone else's (`conflict`).
+ *
+ * Use it only to pay the grant. Before `deployed`, never show the address,
+ * and never store it, as a verified or receiving address: that is
+ * `users.stellarAddress`, set when the deploy is confirmed. The grant is safe
+ * before then because only the device key it registers can spend the gift,
+ * and a withdrawal pays at most `balance - gift`, so a deploy that later
+ * fails loses at most the gift. After a failed deploy the product says the
+ * account did not open and offers `passkeyAccountStore.retryMyAccount`, not
+ * a balance.
  */
 export async function passkeyAccountOf(
   ctx: QueryCtx,
