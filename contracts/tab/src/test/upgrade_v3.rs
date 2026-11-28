@@ -108,3 +108,91 @@ fn v3_state_reads_as_no_gift_after_an_in_place_upgrade() {
     assert!(f.client().is_granted_key(&fresh, &gid));
     assert_eq!(f.client().gift(&fresh), 5 * XLM);
 }
+
+fn upgrade_to(f: &Fixture, hash: &BytesN<32>) {
+    f.auth(
+        &f.upgrader,
+        "upgrade",
+        (hash.clone(), f.upgrader.clone()).into_val(&f.e),
+    );
+    f.client().upgrade(hash, &f.upgrader);
+}
+
+/// Back to the code without grants, then forward again. The old code spends
+/// and pays out the balance without lowering the stored gift; the new code
+/// then holds the gift to the balance, so it never pays out or holds back
+/// money that is not there, and tokens held still equal what is owed.
+#[test]
+fn a_gift_left_stale_by_a_rollback_never_exceeds_the_balance_after_upgrading_again() {
+    let f = Fixture::with_code(
+        Env::new_with_config(EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        }),
+        Some(V3_WASM),
+    );
+    let new_hash = f.e.upload(QuillTipTab);
+    let old_hash =
+        f.e.deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(&f.e, V3_WASM));
+    upgrade_to(&f, &new_hash);
+    let funder = Address::generate(&f.e);
+    f.mint(&funder, MAX_BALANCE);
+    f.auth(
+        &f.admin,
+        "grant_role",
+        (funder.clone(), ROLE_GRANTOR, f.admin.clone()).into_val(&f.e),
+    );
+    f.client().grant_role(&funder, &ROLE_GRANTOR, &f.admin);
+    let writer = Address::generate(&f.e);
+    let gift = 5 * XLM;
+    let grant = |reader: &Address, key: &ed25519_dalek::SigningKey| -> u32 {
+        let pk = public_key(&f.e, key);
+        let until = f.now() + 7 * DAY;
+        let args = (
+            funder.clone(),
+            reader.clone(),
+            gift,
+            pk.clone(),
+            until,
+            gift,
+        );
+        f.auth_with_transfer(&funder, "grant_session", args.into_val(&f.e), gift);
+        f.client()
+            .grant_session(&funder, reader, &gift, &pk, &until, &gift)
+    };
+    // r1 tips 3 of its gift under the old code, then starts a withdrawal.
+    let r1 = Address::generate(&f.e);
+    let k1 = signing_key("stale-1");
+    let id1 = grant(&r1, &k1);
+    // r3 holds a gift only, and withdraws it under the old code.
+    let r3 = Address::generate(&f.e);
+    f.mint(&r3, MAX_BALANCE);
+    grant(&r3, &signing_key("stale-3"));
+
+    upgrade_to(&f, &old_hash);
+    let s = f.settle(&vec1(&f.e, f.voucher(&r1, &writer, id1, &k1, 3 * XLM)));
+    assert_eq!(s.gross, 3 * XLM);
+    f.withdraw_start(&r1);
+    f.withdraw_start(&r3);
+    f.advance(crate::WITHDRAW_DELAY);
+    assert_eq!(f.withdraw(&r3), gift);
+
+    upgrade_to(&f, &new_hash);
+    // r1: the 2 left were gift; the withdrawal pays nothing and keeps them.
+    assert_eq!(f.withdraw(&r1), 0);
+    assert_eq!(f.client().account(&r1).unwrap().balance, 2 * XLM);
+    assert_eq!(f.client().gift(&r1), 2 * XLM);
+    // r3: own money added after the stale gift is fully withdrawable.
+    f.deposit(&r3, 10 * XLM);
+    assert_eq!(f.client().gift(&r3), 0);
+    f.withdraw_start(&r3);
+    f.advance(crate::WITHDRAW_DELAY);
+    assert_eq!(f.withdraw(&r3), 10 * XLM);
+    assert_eq!(
+        f.balance(&f.tab),
+        f.ledger_sum(
+            &[r1.clone(), r3.clone()],
+            &[writer.clone(), f.treasury.clone()]
+        )
+    );
+}

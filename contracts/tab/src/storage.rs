@@ -11,6 +11,9 @@ use crate::errors::TabError;
 pub const MAX_SETTLE_BATCH: u32 = 32;
 /// Maximum session-key lifetime, in ledgers from registration.
 pub const MAX_KEY_LIFETIME: u32 = 30 * DAY;
+/// Maximum lifetime of a key that a grantor registers (`grant_session`), in
+/// ledgers from registration.
+pub const MAX_GRANT_KEY_LIFETIME: u32 = 7 * DAY;
 /// Ledgers after `valid_until` during which accepted vouchers can still settle.
 pub const SETTLE_GRACE: u32 = 7 * DAY;
 /// Ledgers between `withdraw_start` and the first ledger `withdraw` succeeds.
@@ -49,6 +52,18 @@ pub struct ReaderAccount {
     pub next_key_id: u32,
     /// 0 when no withdrawal is pending.
     pub withdraw_unlock: u32,
+}
+
+/// The granted key a `grant_gift` lands on. A gift always has a key that
+/// can spend it.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GiftKey {
+    /// Raise this live, unrevoked granted key's cap by the gift.
+    Raise(u32),
+    /// Register a new granted key `(public_key, valid_until)`, capped at the
+    /// whole gift after the call: a new phone, or a key that ended.
+    New(BytesN<32>, u32),
 }
 
 #[contracttype]
@@ -198,12 +213,28 @@ fn live_ledgers(e: &Env, valid_until: u32) -> u32 {
     ttl::ledgers_until(e.ledger().sequence(), settle_deadline(valid_until))
 }
 
-/// The unspent gift in a reader's balance (0 when none). Always `<= balance`.
+/// The unspent gift as stored (0 when none). Callers that hold the account
+/// use `gift_within`, which also repairs a gift above the balance.
 pub fn gift(e: &Env, reader: &Address) -> i128 {
     e.storage()
         .persistent()
         .get(&TabKey::Gift(reader.clone()))
         .unwrap_or(0)
+}
+
+/// The unspent gift, never above `balance`. Code without the gift rules
+/// (a rollback to an older version) can spend the balance without lowering
+/// the gift; the stored gift is then lowered to the balance, so the gift
+/// rules never pay out or hold back money that is not there.
+pub fn gift_within(e: &Env, reader: &Address, balance: i128) -> i128 {
+    let gift = gift(e, reader);
+    if gift > balance {
+        let repaired = balance.max(0);
+        set_gift(e, reader, repaired);
+        repaired
+    } else {
+        gift
+    }
 }
 
 pub fn set_gift(e: &Env, reader: &Address, amount: i128) {

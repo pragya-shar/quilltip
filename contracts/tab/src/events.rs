@@ -108,9 +108,11 @@ pub struct Migrated {
     pub to_version: u32,
 }
 
-/// A grantor gave `reader` a balance and registered a device key whose cap is
-/// at most the gift (`grant_session`). `Deposited` and `KeyRegistered` are
-/// published too, as for `open_session`.
+/// A grantor registered a device key that spends gift only: `grant_session`
+/// (a first balance, cap at most the gift), or `grant_gift` with
+/// `GiftKey::New` (cap the whole gift after the call; `amount` may be 0, a
+/// new key for an unspent gift). `KeyRegistered` is published too, and
+/// `Deposited` when `amount > 0`.
 #[contractevent(data_format = "map")]
 pub struct SessionGranted {
     #[topic]
@@ -123,8 +125,8 @@ pub struct SessionGranted {
     pub gift_after: i128,
 }
 
-/// A grantor added to `reader`'s gift (`grant_gift`). `Deposited` is
-/// published too, and `GrantKeyRaised` when a granted key's cap was raised.
+/// A grantor added to `reader`'s gift with `grant_gift` and
+/// `GiftKey::Raise`. `Deposited` and `GrantKeyRaised` are published too.
 #[contractevent(data_format = "map")]
 pub struct GiftGranted {
     #[topic]

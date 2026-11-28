@@ -2,23 +2,29 @@
 //! signature of the reader's own). Invariants:
 //!
 //! - G-1 A grant never reduces, locks or redirects money the reader added:
-//!   every tip spends gift first, a withdrawal pays everything but the unspent
-//!   gift, and no grant lands on an account with a pending withdrawal.
+//!   two pots, a granted key spends the gift only and any other key the
+//!   reader's own money only; a withdrawal pays everything but the unspent
+//!   gift; no gift lands on an account with a pending withdrawal.
 //! - G-2 A granted key spends gift only, at most its cap, and nothing of the
 //!   reader's later deposits; anything more needs a key the reader approved.
+//!   Its life is at most `MAX_GRANT_KEY_LIFETIME`.
 //! - G-3 Only a `grantor` grants; `grant_session` only onto an unused account
 //!   (no balance, no key, no withdrawal), so it cannot be replayed or used to
 //!   put a key on an existing reader.
 //! - G-4 Pause blocks both entry points.
 //! - G-5 Fee and settlement math are unchanged for a granted tip (97.5% and 2.5%).
 //! - G-6 The gift never exceeds the balance; tokens held = balances + claimable.
-//! - G-7 `grant_gift` with a key id raises only a live, unrevoked granted key,
-//!   by exactly the gift; revoking that key never frees the gift for withdrawal.
+//! - G-7 `grant_gift` with `Raise` raises only a live, unrevoked granted key,
+//!   by exactly the gift; with `New` it keys an unspent gift for a reader
+//!   granted before; a gift never lands without a granted key; revoking a
+//!   granted key never frees the gift for withdrawal.
 //! - G-8 A mark never attaches to a key the reader approved: key ids are never
-//!   reused, and only `grant_session` writes a mark, on the reader's first id.
+//!   reused, and only a grantor's call writes a mark, each on a new id.
+//! - G-9 Settle order never decides whether an accepted tip is paid: with
+//!   each pot covering its own tips, every order pays every tip in full.
 use super::*;
 use crate::contract::ROLE_GRANTOR;
-use crate::{assert_tab_err, TabError};
+use crate::{assert_tab_err, GiftKey, TabError, MAX_GRANT_KEY_LIFETIME};
 use proptest::prelude::*;
 use quilltip_shared::fee::tab_fee;
 use quilltip_shared::DAY;
@@ -81,10 +87,11 @@ fn grant(
 }
 
 type TryGift =
-    Result<Result<(), soroban_sdk::ConversionError>, Result<Error, soroban_sdk::InvokeError>>;
+    Result<Result<u32, soroban_sdk::ConversionError>, Result<Error, soroban_sdk::InvokeError>>;
 
+/// A gift that raises the reader's first granted key (id 0).
 fn try_gift(f: &Fixture, funder: &Address, reader: &Address, amount: i128) -> TryGift {
-    try_gift_key(f, funder, reader, amount, None)
+    try_gift_key(f, funder, reader, amount, GiftKey::Raise(0))
 }
 
 fn try_gift_key(
@@ -92,15 +99,20 @@ fn try_gift_key(
     funder: &Address,
     reader: &Address,
     amount: i128,
-    key_id: Option<u32>,
+    key: GiftKey,
 ) -> TryGift {
-    f.auth_with_transfer(
-        funder,
-        "grant_gift",
-        (funder.clone(), reader.clone(), amount, key_id).into_val(&f.e),
-        amount,
-    );
-    f.client().try_grant_gift(funder, reader, &amount, &key_id)
+    let args = (funder.clone(), reader.clone(), amount, key.clone()).into_val(&f.e);
+    if amount > 0 {
+        f.auth_with_transfer(funder, "grant_gift", args, amount);
+    } else {
+        f.auth(funder, "grant_gift", args);
+    }
+    f.client().try_grant_gift(funder, reader, &amount, &key)
+}
+
+/// `GiftKey::New` with `key`, living `life` ledgers.
+fn new_key(f: &Fixture, key: &ed25519_dalek::SigningKey, life: u32) -> GiftKey {
+    GiftKey::New(public_key(&f.e, key), f.now() + life)
 }
 
 fn revoke(f: &Fixture, reader: &Address, key_id: u32) {
@@ -243,6 +255,89 @@ fn g3_no_grant_onto_an_account_in_use_and_no_replay() {
 }
 
 #[test]
+fn g3_a_revoked_grantor_grants_nothing_and_a_grantor_cannot_pass_the_role_on() {
+    let f = Fixture::new();
+    let funder = grantor(&f);
+    let other = Address::generate(&f.e);
+    // A grantor is not an admin of its role.
+    f.auth(
+        &funder,
+        "grant_role",
+        (other.clone(), ROLE_GRANTOR, funder.clone()).into_val(&f.e),
+    );
+    assert!(f
+        .client()
+        .try_grant_role(&other, &ROLE_GRANTOR, &funder)
+        .is_err());
+    assert!(f.client().has_role(&other, &ROLE_GRANTOR).is_none());
+    // Revoked by the admin, it grants nothing.
+    f.auth(
+        &f.admin,
+        "revoke_role",
+        (funder.clone(), ROLE_GRANTOR, f.admin.clone()).into_val(&f.e),
+    );
+    f.client().revoke_role(&funder, &ROLE_GRANTOR, &f.admin);
+    let reader = Address::generate(&f.e);
+    let r = try_grant(
+        &f,
+        &funder,
+        &reader,
+        GIFT,
+        &signing_key("rev"),
+        f.now() + DAY,
+        TIP,
+    );
+    assert_eq!(r.err(), unauthorized());
+    assert!(f.client().account(&reader).is_none());
+}
+
+#[test]
+fn g3_a_grant_above_the_balance_cap_is_refused() {
+    let f = Fixture::new();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    assert_tab_err!(
+        try_grant(
+            &f,
+            &funder,
+            &reader,
+            MAX_BALANCE + 1,
+            &signing_key("cap"),
+            f.now() + DAY,
+            TIP
+        ),
+        TabError::BalanceCapExceeded
+    );
+    grant(&f, &funder, &reader, MAX_BALANCE, &signing_key("cap"), TIP);
+    assert_tab_err!(
+        try_gift(&f, &funder, &reader, MIN_DEPOSIT),
+        TabError::BalanceCapExceeded
+    );
+}
+
+#[test]
+fn g3_no_grant_onto_a_reader_who_only_deposited() {
+    let f = Fixture::new();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    f.mint(&reader, MAX_BALANCE);
+    f.deposit(&reader, 2 * XLM);
+    assert_eq!(f.client().account(&reader).unwrap().next_key_id, 0);
+    assert_tab_err!(
+        try_grant(
+            &f,
+            &funder,
+            &reader,
+            GIFT,
+            &signing_key("dep"),
+            f.now() + DAY,
+            TIP
+        ),
+        TabError::GrantAccountInUse
+    );
+}
+
+#[test]
 fn g1_no_gift_onto_a_pending_withdrawal() {
     let f = Fixture::new();
     let funder = grantor(&f);
@@ -310,7 +405,7 @@ fn g2_granted_key_spends_at_most_its_cap() {
 }
 
 #[test]
-fn g2_granted_key_never_spends_later_deposits() {
+fn g2_granted_key_never_spends_own_money_and_an_own_key_never_spends_the_gift() {
     let f = Fixture::new();
     let funder = grantor(&f);
     let reader = Address::generate(&f.e);
@@ -318,20 +413,33 @@ fn g2_granted_key_never_spends_later_deposits() {
     let writer = Address::generate(&f.e);
     let gk = signing_key("gift-key");
     let gift_key = grant(&f, &funder, &reader, GIFT, &gk, GIFT);
-    // The reader approves a key of their own and spends the whole gift with it.
+    // A key the reader approved, with no own money: the gift is not its pot.
     let (ok, own) = own_key(&f, &reader, "own", 100 * XLM);
-    assert_eq!(tip(&f, &reader, &writer, own, &ok, GIFT).gross, GIFT);
-    assert_eq!(f.client().gift(&reader), 0);
-    // Then the reader adds their own money.
-    f.deposit(&reader, 10 * XLM);
-    // The granted key, with its whole cap unused, cannot touch it.
-    let s = tip(&f, &reader, &writer, gift_key, &gk, TIP);
+    let s = tip(&f, &reader, &writer, own, &ok, TIP);
     assert_eq!((s.settled, s.skipped), (0, 1));
+    assert_eq!(f.client().gift(&reader), GIFT);
+    // The reader adds their own money.
+    f.deposit(&reader, 10 * XLM);
+    // The granted key spends its whole gift and nothing of the own money.
+    assert_eq!(tip(&f, &reader, &writer, gift_key, &gk, GIFT).gross, GIFT);
+    assert_eq!(f.client().gift(&reader), 0);
     assert_eq!(f.client().account(&reader).unwrap().balance, 10 * XLM);
+    // A raised cap reaches only the new gift.
+    try_gift(&f, &funder, &reader, GIFT).unwrap().unwrap();
+    assert_eq!(
+        tip(&f, &reader, &writer, gift_key, &gk, 3 * GIFT).gross,
+        GIFT
+    );
+    assert_eq!(f.client().account(&reader).unwrap().balance, 10 * XLM);
+    // The own key spends own money only.
+    let s = tip(&f, &reader, &writer, own, &ok, 4 * XLM);
+    assert_eq!(s.gross, 4 * XLM);
+    assert_eq!(f.client().account(&reader).unwrap().balance, 6 * XLM);
+    assert_eq!(f.client().gift(&reader), 0);
 }
 
 #[test]
-fn g1_tips_spend_gift_first_and_withdrawal_pays_all_own_money() {
+fn g1_each_key_spends_its_own_pot_and_withdrawal_pays_all_own_money() {
     let f = Fixture::new();
     let funder = grantor(&f);
     let reader = Address::generate(&f.e);
@@ -341,19 +449,19 @@ fn g1_tips_spend_gift_first_and_withdrawal_pays_all_own_money() {
     let gift_key = grant(&f, &funder, &reader, GIFT, &gk, TIP);
     f.deposit(&reader, 10 * XLM);
     assert_eq!(tip(&f, &reader, &writer, gift_key, &gk, TIP).gross, TIP);
-    // An own key's tip spends the rest of the gift before own money.
+    // An own key's tip spends own money; the gift is untouched.
     let (ok, own) = own_key(&f, &reader, "own-g1", 100 * XLM);
     assert_eq!(tip(&f, &reader, &writer, own, &ok, 2 * XLM).gross, 2 * XLM);
-    assert_eq!(f.client().gift(&reader), GIFT - TIP - 2 * XLM);
-    // Withdrawal pays every unit of own money; the gift stays.
+    assert_eq!(f.client().gift(&reader), GIFT - TIP);
+    // Withdrawal pays every unit of own money left; the gift stays.
     let before = f.balance(&reader);
     f.withdraw_start(&reader);
     f.advance(crate::WITHDRAW_DELAY);
-    assert_eq!(f.withdraw(&reader), 10 * XLM);
-    assert_eq!(f.balance(&reader), before + 10 * XLM);
+    assert_eq!(f.withdraw(&reader), 8 * XLM);
+    assert_eq!(f.balance(&reader), before + 8 * XLM);
     let acct = f.client().account(&reader).unwrap();
-    assert_eq!(acct.balance, 2 * XLM);
-    assert_eq!(f.client().gift(&reader), 2 * XLM);
+    assert_eq!(acct.balance, GIFT - TIP);
+    assert_eq!(f.client().gift(&reader), GIFT - TIP);
 }
 
 #[test]
@@ -370,20 +478,20 @@ fn g1_a_gift_alone_cannot_be_withdrawn() {
 }
 
 #[test]
-fn g1_a_withdrawal_never_takes_gift_money_while_a_tip_waits_to_settle() {
-    // An own-key tip the server accepted (it counted the gift as spent first)
-    // settles before or after the withdrawal: either way the withdrawal pays
-    // exactly the reader's own money, and the tip is paid in full.
+fn g1_a_granted_tip_waiting_to_settle_is_paid_in_full_around_a_withdrawal() {
+    // A granted-key tip the server accepted settles before or after the
+    // reader's withdrawal: either way the withdrawal pays exactly the
+    // reader's own money, and the tip is paid in full from the gift.
     for settle_first in [true, false] {
         let f = Fixture::quiet();
         let funder = grantor(&f);
         let reader = Address::generate(&f.e);
         f.mint(&reader, MAX_BALANCE);
         let writer = Address::generate(&f.e);
-        grant(&f, &funder, &reader, GIFT, &signing_key("wait-gift"), GIFT);
+        let gk = signing_key("wait-gift");
+        let gift_key = grant(&f, &funder, &reader, GIFT, &gk, GIFT);
         f.deposit(&reader, 10 * XLM);
-        let (ok, own) = own_key(&f, &reader, "wait-own", 100 * XLM);
-        let voucher = f.voucher(&reader, &writer, own, &ok, 4 * XLM);
+        let voucher = f.voucher(&reader, &writer, gift_key, &gk, 4 * XLM);
         if settle_first {
             assert_eq!(f.settle(&vec1(&f.e, voucher.clone())).gross, 4 * XLM);
         }
@@ -400,6 +508,46 @@ fn g1_a_withdrawal_never_takes_gift_money_while_a_tip_waits_to_settle() {
         assert_eq!(acct.balance, GIFT - 4 * XLM);
         assert_eq!(f.client().gift(&reader), GIFT - 4 * XLM);
     }
+}
+
+#[test]
+fn g1_a_new_granted_key_during_a_pending_withdrawal_leaves_it_unchanged() {
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    f.mint(&reader, MAX_BALANCE);
+    grant(&f, &funder, &reader, GIFT, &signing_key("pw-first"), GIFT);
+    f.deposit(&reader, 10 * XLM);
+    f.withdraw_start(&reader);
+    let unlock = f.client().account(&reader).unwrap().withdraw_unlock;
+    // A gift with money is refused; a new key for the unspent gift is not.
+    assert_tab_err!(
+        try_gift_key(
+            &f,
+            &funder,
+            &reader,
+            GIFT,
+            new_key(&f, &signing_key("pw-a"), DAY)
+        ),
+        TabError::WithdrawPending
+    );
+    let id = try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        0,
+        new_key(&f, &signing_key("pw-b"), DAY),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(f.client().is_granted_key(&reader, &id));
+    assert_eq!(f.client().account(&reader).unwrap().withdraw_unlock, unlock);
+    let before = f.balance(&reader);
+    f.advance(crate::WITHDRAW_DELAY);
+    assert_eq!(f.withdraw(&reader), 10 * XLM);
+    assert_eq!(f.balance(&reader), before + 10 * XLM);
+    assert_eq!(f.client().account(&reader).unwrap().balance, GIFT);
+    assert_eq!(f.client().gift(&reader), GIFT);
 }
 
 #[test]
@@ -481,7 +629,7 @@ fn g8_an_own_key_after_the_granted_key_is_revoked_spends_own_money() {
 }
 
 #[test]
-fn g8_an_own_key_after_a_second_grant_on_a_later_day_spends_own_money() {
+fn g8_an_own_key_after_a_second_grant_and_a_new_granted_key_spends_own_money() {
     let f = Fixture::quiet();
     let funder = grantor(&f);
     let reader = Address::generate(&f.e);
@@ -490,36 +638,164 @@ fn g8_an_own_key_after_a_second_grant_on_a_later_day_spends_own_money() {
     let gk = signing_key("second-day");
     let granted = grant(&f, &funder, &reader, GIFT, &gk, GIFT);
     f.advance(DAY / 2);
-    // A second grant on a later day: with the key raised, and with no key.
-    try_gift_key(&f, &funder, &reader, GIFT, Some(granted))
+    // A second grant on a later day raises the key; a new phone gets a new
+    // granted key for the gift, with no transfer.
+    try_gift(&f, &funder, &reader, GIFT).unwrap().unwrap();
+    let phone = signing_key("new-phone");
+    let second = try_gift_key(&f, &funder, &reader, 0, new_key(&f, &phone, DAY))
         .unwrap()
         .unwrap();
-    try_gift(&f, &funder, &reader, GIFT).unwrap().unwrap();
+    assert_eq!(second, 1);
     // The reader opens a session with their own money.
     let ok = signing_key("own-second");
     let own = f.open_session(&reader, 10 * XLM, &ok, f.now() + 7 * DAY, 100 * XLM);
     assert!(!f.client().is_granted_key(&reader, &own));
-    // It spends the gift first (3 x 5 XLM), then own money, and every unit.
+    // It spends own money only, at most all of it.
     let s = tip(&f, &reader, &writer, own, &ok, 3 * GIFT + 4 * XLM);
-    assert_eq!(s.gross, 3 * GIFT + 4 * XLM);
-    assert_eq!(f.client().gift(&reader), 0);
-    assert_eq!(f.client().account(&reader).unwrap().balance, 6 * XLM);
-    // Only one key was ever marked: the first.
+    assert_eq!(s.gross, 10 * XLM);
+    assert_eq!(f.client().gift(&reader), 2 * GIFT);
+    assert_eq!(f.client().account(&reader).unwrap().balance, 2 * GIFT);
+    // Only the grantor's keys were marked.
     for id in 0..f.client().account(&reader).unwrap().next_key_id {
-        assert_eq!(f.client().is_granted_key(&reader, &id), id == granted);
+        assert_eq!(
+            f.client().is_granted_key(&reader, &id),
+            id == granted || id == second
+        );
     }
 }
 
 #[test]
-fn grant_gift_adds_practice_money_with_no_key() {
+fn g7_a_gift_never_lands_without_a_granted_key() {
+    let f = Fixture::new();
+    let funder = grantor(&f);
+    // A reader never granted, with a key of their own as id 0.
+    let (stranger, _, _) = f.reader(10 * XLM, 10 * XLM);
+    assert_tab_err!(
+        try_gift(&f, &funder, &stranger, GIFT),
+        TabError::GrantKeyNotLive
+    );
+    assert_tab_err!(
+        try_gift_key(
+            &f,
+            &funder,
+            &stranger,
+            GIFT,
+            new_key(&f, &signing_key("s"), DAY)
+        ),
+        TabError::GrantNotStarted
+    );
+    let nobody = Address::generate(&f.e);
+    assert_tab_err!(
+        try_gift_key(&f, &funder, &nobody, 0, new_key(&f, &signing_key("n"), DAY)),
+        TabError::GrantNotStarted
+    );
+    assert_eq!(f.client().gift(&stranger), 0);
+    // A granted reader: a raise with no amount moves nothing.
+    let reader = Address::generate(&f.e);
+    grant(&f, &funder, &reader, GIFT, &signing_key("first"), TIP);
+    assert_tab_err!(
+        try_gift_key(&f, &funder, &reader, 0, GiftKey::Raise(0)),
+        TabError::GrantNothingToKey
+    );
+    // After the first key ended, a raise is refused and a new key is the way.
+    f.advance(DAY + DAY / 24 + 1);
+    assert_tab_err!(
+        try_gift(&f, &funder, &reader, GIFT),
+        TabError::GrantKeyNotLive
+    );
+    let id = try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        0,
+        new_key(&f, &signing_key("again"), DAY),
+    )
+    .unwrap()
+    .unwrap();
+    // KeyRegistered and SessionGranted, no transfer.
+    assert_eq!(f.tab_events().len(), 2);
+    assert!(f.client().is_granted_key(&reader, &id));
+    assert_eq!(
+        f.client().session_key(&reader, &id).unwrap().spend_limit,
+        GIFT
+    );
+    assert_eq!(f.client().gift(&reader), GIFT);
+    assert_eq!(f.client().account(&reader).unwrap().balance, GIFT);
+}
+
+#[test]
+fn g7_a_new_key_needs_an_unspent_gift_when_nothing_is_added() {
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    let writer = Address::generate(&f.e);
+    let gk = signing_key("spent");
+    let id = grant(&f, &funder, &reader, GIFT, &gk, GIFT);
+    assert_eq!(tip(&f, &reader, &writer, id, &gk, GIFT).gross, GIFT);
+    assert_tab_err!(
+        try_gift_key(&f, &funder, &reader, 0, new_key(&f, &signing_key("x"), DAY)),
+        TabError::GrantNothingToKey
+    );
+    // With an amount, the new key is capped at the whole gift after the call.
+    let id2 = try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        GIFT,
+        new_key(&f, &signing_key("y"), DAY),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        f.client().session_key(&reader, &id2).unwrap().spend_limit,
+        GIFT
+    );
+    assert_eq!(f.client().gift(&reader), GIFT);
+}
+
+#[test]
+fn g2_a_granted_key_lives_at_most_seven_days() {
     let f = Fixture::new();
     let funder = grantor(&f);
     let reader = Address::generate(&f.e);
-    let gk = signing_key("first");
-    grant(&f, &funder, &reader, GIFT, &gk, TIP);
-    try_gift(&f, &funder, &reader, GIFT).unwrap().unwrap();
-    assert_eq!(f.client().gift(&reader), 2 * GIFT);
-    assert_eq!(f.client().account(&reader).unwrap().next_key_id, 1);
+    let k = signing_key("life");
+    assert_eq!(MAX_GRANT_KEY_LIFETIME, 7 * DAY);
+    let too_long = f.now() + MAX_GRANT_KEY_LIFETIME + 1;
+    assert_tab_err!(
+        try_grant(&f, &funder, &reader, GIFT, &k, too_long, GIFT),
+        TabError::InvalidKeyExpiry
+    );
+    let id = try_grant(
+        &f,
+        &funder,
+        &reader,
+        GIFT,
+        &k,
+        f.now() + MAX_GRANT_KEY_LIFETIME,
+        GIFT,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(id, 0);
+    assert_tab_err!(
+        try_gift_key(
+            &f,
+            &funder,
+            &reader,
+            0,
+            new_key(&f, &k, MAX_GRANT_KEY_LIFETIME + 1)
+        ),
+        TabError::InvalidKeyExpiry
+    );
+    try_gift_key(
+        &f,
+        &funder,
+        &reader,
+        0,
+        new_key(&f, &k, MAX_GRANT_KEY_LIFETIME),
+    )
+    .unwrap()
+    .unwrap();
 }
 
 #[test]
@@ -590,7 +866,7 @@ fn g7_a_second_grant_adds_to_the_counter_and_raises_the_same_key() {
         4 * XLM
     );
     assert_eq!(f.client().gift(&reader), XLM);
-    try_gift_key(&f, &funder, &reader, GIFT, Some(key_id))
+    try_gift_key(&f, &funder, &reader, GIFT, GiftKey::Raise(key_id))
         .unwrap()
         .unwrap();
     // Deposited, GrantKeyRaised and GiftGranted.
@@ -615,7 +891,7 @@ fn g7_only_a_live_granted_key_is_raised() {
     // A key the reader approved, and a key that does not exist.
     for id in [own, 7] {
         assert_tab_err!(
-            try_gift_key(&f, &funder, &reader, GIFT, Some(id)),
+            try_gift_key(&f, &funder, &reader, GIFT, GiftKey::Raise(id)),
             TabError::GrantKeyNotLive
         );
     }
@@ -626,7 +902,7 @@ fn g7_only_a_live_granted_key_is_raised() {
     // A granted key past its end.
     f.advance(DAY + DAY / 24 + 1);
     assert_tab_err!(
-        try_gift_key(&f, &funder, &reader, GIFT, Some(gift_key)),
+        try_gift_key(&f, &funder, &reader, GIFT, GiftKey::Raise(gift_key)),
         TabError::GrantKeyNotLive
     );
     // A revoked granted key.
@@ -634,7 +910,7 @@ fn g7_only_a_live_granted_key_is_raised() {
     let rk = grant(&f, &funder, &other, GIFT, &signing_key("rk"), GIFT);
     revoke(&f, &other, rk);
     assert_tab_err!(
-        try_gift_key(&f, &funder, &other, GIFT, Some(rk)),
+        try_gift_key(&f, &funder, &other, GIFT, GiftKey::Raise(rk)),
         TabError::GrantKeyNotLive
     );
     // Nothing moved on any refusal.
@@ -662,15 +938,132 @@ fn g2_a_granted_key_spends_gift_only_up_to_its_settle_deadline() {
     let key_id = try_grant(&f, &funder, &reader, GIFT, &gk, valid_until, GIFT)
         .unwrap()
         .unwrap();
-    let (ok, own) = own_key(&f, &reader, "own-deadline", 100 * XLM);
-    assert_eq!(tip(&f, &reader, &writer, own, &ok, 4 * XLM).gross, 4 * XLM);
+    assert_eq!(
+        tip(&f, &reader, &writer, key_id, &gk, 4 * XLM).gross,
+        4 * XLM
+    );
     f.deposit(&reader, 10 * XLM);
     f.e.ledger()
         .set_sequence_number(crate::storage::settle_deadline(valid_until));
     assert!(f.client().is_granted_key(&reader, &key_id));
     // At the last ledger it may settle, the granted key still spends gift only.
-    assert_eq!(tip(&f, &reader, &writer, key_id, &gk, 3 * XLM).gross, XLM);
+    assert_eq!(tip(&f, &reader, &writer, key_id, &gk, 7 * XLM).gross, XLM);
     assert_eq!(f.client().account(&reader).unwrap().balance, 10 * XLM);
+    // One ledger later it settles nothing, though its Session entry is kept
+    // alive past the deadline (anyone can extend an entry on the network).
+    let session = crate::storage::TabKey::Session(reader.clone(), key_id);
+    f.e.as_contract(&f.tab, || {
+        f.e.storage().temporary().extend_ttl(&session, 100, 100)
+    });
+    f.advance(1);
+    assert!(f.client().session_key(&reader, &key_id).is_some());
+    let other_writer = Address::generate(&f.e);
+    let s = tip(&f, &reader, &other_writer, key_id, &gk, TIP);
+    assert_eq!((s.settled, s.skipped), (0, 1));
+    assert_eq!(f.client().account(&reader).unwrap().balance, 10 * XLM);
+}
+
+// ----- Settle order (G-9) -----
+
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    /// One `settle` call per voucher.
+    Settler,
+    /// One `settle_own` call per voucher, by its writer.
+    Writer,
+    /// All vouchers in one `settle` batch.
+    Batch,
+}
+
+/// Two granted keys and one own key, each tip within its pot as the server
+/// reserves it (gift 5: 2 and 3 on the granted keys; own 6: 6 on the own
+/// key), then settled in `order` along `route`.
+fn mixed_batch(order: [usize; 3], route: Route) {
+    let f = Fixture::quiet();
+    let funder = grantor(&f);
+    let reader = Address::generate(&f.e);
+    f.mint(&reader, MAX_BALANCE);
+    let ga = signing_key("mix-gift-a");
+    let gb = signing_key("mix-gift-b");
+    let ok = signing_key("mix-own");
+    let a = grant(&f, &funder, &reader, GIFT, &ga, GIFT);
+    let b = try_gift_key(&f, &funder, &reader, 0, new_key(&f, &gb, DAY))
+        .unwrap()
+        .unwrap();
+    let own = f.open_session(&reader, 6 * XLM, &ok, f.now() + 7 * DAY, 100 * XLM);
+    let writers = [
+        Address::generate(&f.e),
+        Address::generate(&f.e),
+        Address::generate(&f.e),
+    ];
+    let tips = [(a, &ga, 2 * XLM), (b, &gb, 3 * XLM), (own, &ok, 6 * XLM)];
+    let vouchers: std::vec::Vec<Voucher> = tips
+        .iter()
+        .zip(writers.iter())
+        .map(|((id, key, amount), w)| {
+            let v = f.voucher(&reader, w, *id, key, *amount);
+            f.accept(&v, key, &f.acceptor)
+        })
+        .collect();
+    let mut own_left = 6 * XLM;
+    let mut gift_left = GIFT;
+    let mut paid = |i: usize, gross: i128| {
+        assert_eq!(gross, tips[i].2, "tip {i} short in {order:?} by {route:?}");
+        if i == 2 {
+            own_left -= gross;
+        } else {
+            gift_left -= gross;
+        }
+        assert_eq!(f.client().gift(&reader), gift_left);
+        let bal = f.client().account(&reader).unwrap().balance;
+        // A granted key never touched own money, an own key never the gift.
+        assert_eq!(bal - f.client().gift(&reader), own_left);
+    };
+    match route {
+        Route::Settler => {
+            for i in order {
+                let s = f.settle(&vec1(&f.e, vouchers[i].clone()));
+                paid(i, s.gross);
+            }
+        }
+        Route::Writer => {
+            for i in order {
+                let s = f.settle_own(&writers[i], &vec1(&f.e, vouchers[i].clone()));
+                paid(i, s.gross);
+            }
+        }
+        Route::Batch => {
+            let mut batch = Vec::new(&f.e);
+            for i in order {
+                batch.push_back(vouchers[i].clone());
+            }
+            let s = f.settle(&batch);
+            assert_eq!((s.settled, s.gross), (3, 11 * XLM), "{order:?}");
+        }
+    }
+    for (i, w) in writers.iter().enumerate() {
+        let gross = tips[i].2;
+        assert_eq!(f.client().claimable(w), gross - tab_fee(0, gross).unwrap());
+    }
+    assert_eq!(f.client().gift(&reader), 0);
+    assert_eq!(f.client().account(&reader).unwrap().balance, 0);
+}
+
+#[test]
+fn g9_every_settle_order_pays_every_accepted_tip_in_full() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in orders {
+        for route in [Route::Settler, Route::Writer, Route::Batch] {
+            mixed_batch(order, route);
+        }
+    }
 }
 
 // ----- Accounting across any order of operations -----
@@ -722,6 +1115,7 @@ proptest! {
         let writer = Address::generate(&f.e);
         let gk = signing_key("prop-gift");
         let ok = signing_key("prop-own");
+        let gk2 = signing_key("prop-gift-2");
         let mut gift_key: Option<u32> = None;
         let mut gift_key_until = 0u32;
         let mut gift_key_revoked = false;
@@ -746,16 +1140,23 @@ proptest! {
                     }
                 }
                 Op::Gift(a, raise) => {
-                    let key = if raise { gift_key } else { None };
-                    let live = key.is_some() && !gift_key_revoked && f.now() <= gift_key_until;
+                    // A raise of the first granted key, or a new granted key.
+                    let key = if raise {
+                        GiftKey::Raise(gift_key.unwrap_or(0))
+                    } else {
+                        GiftKey::New(public_key(&f.e, &gk2), f.now() + 2 * DAY)
+                    };
+                    let live = gift_key.is_some() && !gift_key_revoked && f.now() <= gift_key_until;
                     let r = try_gift_key(&f, &funder, &reader, a, key);
-                    if !pending(&f) && (key.is_none() || live) && m.own + m.gift + a <= MAX_BALANCE {
+                    let keyed = gift_key.is_some() && (!raise || live);
+                    if !pending(&f) && keyed && m.own + m.gift + a <= MAX_BALANCE {
                         prop_assert!(r.is_ok());
                         m.gift += a;
-                        if key.is_some() {
+                        if raise {
                             m.granted_cap += a;
                         }
                     } else {
+                        // G-7: a gift never lands without a granted key.
                         prop_assert!(r.is_err());
                     }
                 }
@@ -786,14 +1187,14 @@ proptest! {
                     cum[slot] += a;
                     let s = tip(&f, &reader, &writer, key_id, key, cum[slot]);
                     let g = s.gross;
+                    // G-1 and G-2: each key spends its own pot only.
                     if granted {
                         prop_assert!(g <= m.gift, "a granted key spent more than the gift");
                         m.gift -= g;
                         m.granted_spent += g;
                     } else {
-                        let from_gift = g.min(m.gift);
-                        m.gift -= from_gift;
-                        m.own -= g - from_gift;
+                        prop_assert!(g <= m.own, "an own key spent the gift");
+                        m.own -= g;
                     }
                 }
                 Op::WithdrawStart => {
