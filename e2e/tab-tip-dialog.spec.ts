@@ -1269,3 +1269,191 @@ test.describe('presets, headings and refusals', () => {
     ).toBeVisible()
   })
 })
+
+test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
+  type Geometry = {
+    loading: boolean
+    dialog: number
+    field: number
+    presets: number
+    estimate: number
+    estimateHeight: number
+    maxLine: number
+    tabArea: number
+    walletSend: number | null
+  } | null
+
+  /**
+   * Before the page loads: the tip dialog's geometry on every animation
+   * frame, kept when it changes. Positions are in the dialog's content (its
+   * scroll aside); the dialog's own top is in the viewport.
+   */
+  function recordFrames() {
+    const frames: { t: number; g: Geometry }[] = []
+    ;(window as unknown as { __frames: typeof frames }).__frames = frames
+    let last = ''
+    const round = (v: number) => Math.round(v * 2) / 2
+    const read = (): Geometry => {
+      const dialog = document.querySelector('.tip-dialog')
+      if (!dialog) return null
+      const box = dialog.getBoundingClientRect()
+      const at = (el: Element | null | undefined) =>
+        el
+          ? round(el.getBoundingClientRect().top - box.top + dialog.scrollTop)
+          : -1
+      const height = (el: Element | null | undefined) =>
+        el ? round(el.getBoundingClientRect().height) : 0
+      const form = dialog.querySelector('.tip-v2-form')
+      const estimate = form?.querySelector('.pay-amount')
+      const tabArea = form?.querySelector(
+        ':scope > .tip-tab, :scope > .tip-tab-line'
+      )
+      const walletSend = [...(form?.querySelectorAll('button') ?? [])].find(
+        (b) =>
+          /^Send .*tip( from your wallet)?$/.test(b.textContent?.trim() ?? '')
+      )
+      return {
+        loading: !!dialog.querySelector('.tip-v2-loading'),
+        dialog: round(box.top),
+        field: at(form?.querySelector('.tip-input')),
+        presets: at(form?.querySelector('.tip-presets')),
+        estimate: at(estimate),
+        estimateHeight: height(estimate),
+        maxLine: height(form?.querySelector('.tip-v2-tab-max')),
+        tabArea: height(tabArea),
+        walletSend: walletSend ? at(walletSend) : null,
+      }
+    }
+    const tick = () => {
+      const g = read()
+      const key = JSON.stringify(g)
+      if (key !== last) {
+        frames.push({ t: performance.now(), g })
+        last = key
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  }
+  /** The frames since the form first showed. */
+  const formFrames = async (page: Page) =>
+    (
+      await page.evaluate(
+        () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
+      )
+    )
+      .map((f) => f.g)
+      .filter((g): g is NonNullable<Geometry> => !!g && g.field >= 0)
+
+  const DOUBLE =
+    'html{font-size:32px!important}.tip-dialog,.tip-dialog *{font-size:200%!important}'
+
+  for (const [width, large] of [
+    [320, true],
+    [375, false],
+    [768, false],
+    [1440, false],
+  ] as const) {
+    test.describe(`at ${width} px${large ? ' with doubled text' : ''}`, () => {
+      test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
+
+      const start = async (page: Page, state: string, query = '') => {
+        await page.addInitScript(recordFrames)
+        if (large) {
+          await page.addInitScript((css) => {
+            addEventListener('DOMContentLoaded', () => {
+              const style = document.createElement('style')
+              style.textContent = css
+              document.head.append(style)
+            })
+          }, DOUBLE)
+        }
+        const errors = await open(page, state, query)
+        return { errors, dialog: await openDialog(page, 'article') }
+      }
+
+      for (const state of ['tip-ready', 'tip-no-tab']) {
+        test(`${state}: one shape from the first paint (#701)`, async ({
+          page,
+        }) => {
+          const { errors, dialog } = await start(page, state)
+          if (state === 'tip-ready') {
+            await expect(tabSection(dialog)).toBeVisible()
+          } else {
+            await expect(dialog.locator('.tip-tab-line')).not.toHaveClass(
+              /tip-tab-loading/
+            )
+          }
+          await page.waitForTimeout(500)
+          const frames = await formFrames(page)
+          expect(frames.length).toBeGreaterThan(0)
+          expect(frames.filter((g) => g.loading)).toEqual([])
+          // Every frame since the form showed has the same geometry.
+          expect(new Set(frames.map((g) => JSON.stringify(g))).size).toBe(1)
+          if (state === 'tip-ready')
+            expect(frames[0]!.maxLine).toBeGreaterThan(0)
+          expect(errors).toEqual([])
+        })
+      }
+
+      for (const [state, query] of [
+        ['tip-ready', 'myTab=late'],
+        ['tip-key-none', ''],
+      ] as const) {
+        test(`${state}${query ? ` (${query})` : ''}: one change, nothing above it moves (#701)`, async ({
+          page,
+        }) => {
+          const { errors, dialog } = await start(page, state, query)
+          await expect(tabSection(dialog)).toBeVisible({ timeout: 10_000 })
+          await page.waitForTimeout(500)
+          const frames = await formFrames(page)
+          const shapes = [...new Set(frames.map((g) => JSON.stringify(g)))].map(
+            (k) => JSON.parse(k) as NonNullable<Geometry>
+          )
+          expect(shapes.length).toBeLessThanOrEqual(2)
+          const above = (g: NonNullable<Geometry>) => ({
+            dialog: g.dialog,
+            field: g.field,
+            presets: g.presets,
+            estimate: g.estimate,
+            estimateHeight: g.estimateHeight,
+            maxLine: g.maxLine,
+          })
+          for (const g of shapes) expect(above(g)).toEqual(above(shapes[0]!))
+          expect(errors).toEqual([])
+        })
+      }
+
+      test('getMyTab never answers: the form shows, the wallet tip works (#701)', async ({
+        page,
+      }) => {
+        const { errors, dialog } = await start(page, 'tip-ready', 'myTab=never')
+        await expect(dialog.locator('.tip-input')).toBeVisible()
+        await expect(dialog.locator('.tip-v2-loading')).toHaveCount(0)
+        await dialog.getByRole('button', { name: '$2', exact: true }).click()
+        await expect(
+          dialog.getByRole('button', { name: /^Send \$2 tip/ })
+        ).toBeVisible()
+        expect(errors).toEqual([])
+      })
+
+      test('signed out: the form shows with no loading state (#701)', async ({
+        page,
+      }) => {
+        const { errors, dialog } = await start(
+          page,
+          'tip-signed-out',
+          'auth=out'
+        )
+        await expect(
+          dialog.getByRole('button', { name: /Sign in/ })
+        ).toBeVisible()
+        const all = await page.evaluate(
+          () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
+        )
+        expect(all.filter((f) => f.g?.loading)).toEqual([])
+        expect(errors).toEqual([])
+      })
+    })
+  }
+})

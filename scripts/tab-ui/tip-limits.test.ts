@@ -10,6 +10,8 @@ import {
   tabTipLimitsAt,
   tabTipPresets,
   tabTipStroops,
+  tabMaxSentence,
+  tabTipMaxOf,
   type TabTipLimits,
 } from '../../lib/tab-ui/tip-limits'
 
@@ -207,5 +209,46 @@ describe('presets', () => {
       }
     }
     expect(broken).toEqual([])
+  })
+})
+
+describe('the tab maximum line (#701)', () => {
+  // The dialog reserves the line with the sentence for getMyTab's limits
+  // before the tab section loads; the section then reports its maximum from
+  // the same limits. Both go through tabTipMaxOf and tabMaxSentence, so the
+  // reserved text is the text shown.
+  it('is the sentence the tab section reports, for the same limits', () => {
+    const reserved = tabTipMaxOf(limits(), NOW)
+    expect(reserved).toEqual({
+      cents: maxCentsWithin(BigInt(5) * XLM, 0.13),
+      stroops: (BigInt(5) * XLM).toString(),
+    })
+    const shown = {
+      cents: tabTipLimitsAt(limits(), NOW).tipMaxCents!,
+      stroops: limits().tipMax,
+    }
+    expect(tabMaxSentence(reserved!)).toBe(tabMaxSentence(shown))
+    expect(tabMaxSentence(reserved!)).toBe(
+      'Tab tips go up to 5 XLM, worth about $0.65 if this were real XLM.'
+    )
+  })
+
+  it('reserves nothing without a fresh price, as the section shows nothing', () => {
+    expect(tabTipMaxOf(limits({ priceUsd: null }), NOW)).toBeNull()
+    expect(
+      tabTipMaxOf(limits({ priceFetchedAt: NOW - MAX_AGE - 1 }), NOW)
+    ).toBeNull()
+  })
+
+  it('takes the limit as Convex sets it, at its largest', () => {
+    // TAB_TIP_MAX is a Convex setting: the line holds whatever it is. The
+    // dollar figure stops at MAX_TIP_CENTS ($10,000), as maxCentsWithin does.
+    const big = limits({
+      tipMax: (BigInt(1_000_000) * XLM).toString(),
+      tipMaxCents: maxCentsWithin(BigInt(1_000_000) * XLM, 0.13),
+    })
+    expect(tabMaxSentence(tabTipMaxOf(big, NOW)!)).toBe(
+      'Tab tips go up to 1,000,000 XLM, worth about $10,000 if this were real XLM.'
+    )
   })
 })

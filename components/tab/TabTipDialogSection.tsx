@@ -18,16 +18,21 @@ import { formatCents } from '@/lib/tip/v2/amount'
 import {
   checkTabTipAmount,
   nextLimitsChange,
-  tabTipLimitsAt,
+  tabTipMaxOf,
   type TabTipAmountCheck,
   type TabTipMax,
 } from '@/lib/tab-ui/tip-limits'
 import { TabTipAvailabilityNotice } from './TabTipAvailabilityNotice'
-import { TabTipDialogSkeleton } from './TabTipDialogSkeleton'
+import {
+  TabTipDialogSkeleton,
+  type TabTipPlaceholder,
+} from './TabTipDialogSkeleton'
 import { TabTipOutcomeNotice } from './TabTipOutcomeNotice'
 
 /**
  * Where the tab section stands, for the dialog around it:
+ * - `loading`: the section is still finding out (#701); the dialog keeps
+ *   the shape it expected until another phase arrives.
  * - `unavailable`: no quick tip here (no tab, no key on this device, …);
  *   the wallet tip is the primary action.
  * - `ready`: the tab can send the dialog's amount; its button is primary.
@@ -37,6 +42,7 @@ import { TabTipOutcomeNotice } from './TabTipOutcomeNotice'
  *   shows only this section.
  */
 export type TabTipDialogPhase =
+  | 'loading'
   | 'unavailable'
   | 'ready'
   | 'blocked'
@@ -60,6 +66,11 @@ export type TabTipDialogProps = TabTipTarget & {
   /** Closes the dialog after a result. */
   onDone?: () => void
   onAccepted?: (receiptId: string) => void
+  /**
+   * The shape to hold while the section loads: what the dialog expects from
+   * the reader's tab (#701). Defaults to the one "no tab" line.
+   */
+  placeholder?: TabTipPlaceholder
 }
 
 function limitCopy(
@@ -104,6 +115,7 @@ export function TabTipDialogSection({
   onInvalidAmount,
   onDone,
   onAccepted,
+  placeholder = { shape: 'line' },
   ...target
 }: TabTipDialogProps) {
   const tip = useTabTip(target)
@@ -145,19 +157,21 @@ export function TabTipDialogSection({
   const result = outcome?.kind === 'accepted' || outcome?.kind === 'unconfirmed'
   const phase: TabTipDialogPhase = running
     ? 'busy'
-    : result
-      ? 'result'
-      : ready
-        ? check && !check.ok
-          ? 'blocked'
-          : 'ready'
-        : 'unavailable'
+    : availability.kind === 'loading'
+      ? 'loading'
+      : result
+        ? 'result'
+        : ready
+          ? check && !check.ok
+            ? 'blocked'
+            : 'ready'
+          : 'unavailable'
 
   // While the tab can send, the dialog's presets follow its maximum at the
   // current price; a stale price offers no tab maximum.
-  const maxCents =
-    ready && limits ? tabTipLimitsAt(limits, now).tipMaxCents : null
-  const tipMax = limits?.tipMax ?? null
+  const max = ready && limits ? tabTipMaxOf(limits, now) : null
+  const maxCents = max?.cents ?? null
+  const tipMax = max?.stroops ?? null
   useEffect(
     () =>
       onMaxChange?.(
@@ -217,7 +231,7 @@ export function TabTipDialogSection({
     return null
   }
   if (availability.kind === 'loading') {
-    return <TabTipDialogSkeleton />
+    return <TabTipDialogSkeleton {...placeholder} amountCents={amountCents} />
   }
   if (availability.kind === 'tab-none') {
     return (
