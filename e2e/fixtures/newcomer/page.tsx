@@ -39,6 +39,8 @@ import { session, useSession } from './session'
 // and the line its band; on `ready` the bar sends the tip once through
 // its own controller and the line floods on acceptance.
 //   ?acceptMs=  the fixture server's time to accept a tip (default 450)
+//   ?timing=1   shows the first tip's timing marks on the page (for a
+//               walk on a phone, where no script can read them)
 //   (and the services' own parameters, ./services.ts)
 
 const params = new URLSearchParams(location.search)
@@ -117,6 +119,7 @@ function Article() {
       }
       setPeek({ first: isFirst })
       performance.mark('qt:first-tip:sent')
+      if (params.get('timing') === '1') window.setTimeout(showTiming, 50)
       window.setTimeout(() => setPhase({ phase: 'idle' }), 1600)
     }, acceptMs)
   }
@@ -299,6 +302,27 @@ function Article() {
       </Dock>
     </article>
   )
+}
+
+/** The first tip's marks as seconds from the press, on the page. */
+function showTiming() {
+  const at = (name: string) =>
+    performance.getEntriesByName(name, 'mark')[0]?.startTime ?? null
+  const press = at('qt:first-tip:press')
+  if (press === null) return
+  const parts = (['passkey', 'ready', 'sent'] as const).map((name) => {
+    const t = at(`qt:first-tip:${name}`)
+    return `${name} ${t === null ? '-' : ((t - press) / 1000).toFixed(2)} s`
+  })
+  let box = document.getElementById('fixture-timing')
+  if (!box) {
+    box = document.createElement('pre')
+    box.id = 'fixture-timing'
+    box.style.cssText =
+      'position:fixed;top:60px;left:8px;z-index:9999;margin:0;padding:6px 8px;font:12px ui-monospace,monospace;background:#fff;color:#000;border:1px solid #000'
+    document.body.append(box)
+  }
+  box.textContent = `from the press: ${parts.join(' · ')}`
 }
 
 createRoot(document.getElementById('root')!).render(

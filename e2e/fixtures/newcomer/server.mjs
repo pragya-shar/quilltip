@@ -56,7 +56,14 @@ const outputs = new Map(
 const entry = path.basename(
   result.outputs.find((o) => o.kind === 'entry-point').path
 )
-const css = [...outputs.keys()].filter((n) => n.endsWith('.css'))
+// The entry's stylesheet first: it declares the cascade layers' order,
+// which a lazily loaded sheet's stylesheet must not set by coming first.
+const entryCss = entry.replace(/\.js$/, '.css')
+const css = [...outputs.keys()]
+  .filter((n) => n.endsWith('.css'))
+  .sort((a, b) =>
+    a === entryCss ? -1 : b === entryCss ? 1 : a.localeCompare(b)
+  )
 
 const html = (title) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title>${css.map((n) => `<link rel="stylesheet" href="/${n}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}"></script></body></html>`
