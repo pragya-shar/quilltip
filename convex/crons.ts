@@ -48,6 +48,12 @@ crons.interval(
   internal.walletLink.pruneWalletChallenges
 )
 
+crons.interval(
+  'prune passkey challenges',
+  { hours: 6 },
+  internal.passkeys.pruneChallenges
+)
+
 // Refresh the XLM/USD price cache. The browser reads the cached value via
 // xlmPrice.getCachedXlmPrice rather than calling Coingecko/Coincap/Binance/
 // Kraken directly, which collapses the CSP allowlist and amortises oracle

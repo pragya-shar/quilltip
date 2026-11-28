@@ -1,10 +1,12 @@
+import { ConvexCredentials } from '@convex-dev/auth/providers/ConvexCredentials'
 import { Password } from '@convex-dev/auth/providers/Password'
 import { convexAuth } from '@convex-dev/auth/server'
 import { ConvexError } from 'convex/values'
 import { internal } from './_generated/api'
-import type { MutationCtx } from './_generated/server'
+import type { ActionCtx, MutationCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
+import { PASSKEY_PROVIDER, authorizePasskey } from './passkeys'
 import { classifyNewAccount } from './lib/internalAccounts'
 import {
   PASSWORD_MIN_LENGTH,
@@ -102,6 +104,13 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
         },
       },
     } as typeof password,
+    // A passkey: create an account, or sign in (convex/passkeys.ts). The
+    // session and its refresh are Convex Auth's own, as for a password.
+    ConvexCredentials({
+      id: PASSKEY_PROVIDER,
+      authorize: (params, ctx) =>
+        authorizePasskey(params, ctx as unknown as ActionCtx),
+    }),
   ],
   callbacks: {
     async afterUserCreatedOrUpdated(ctx, { userId, existingUserId, profile }) {

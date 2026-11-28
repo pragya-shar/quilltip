@@ -6,6 +6,7 @@ import { syncReadingRoomWriter } from './lib/readingRoomIndex'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { syncAvatarUploadReference } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
+import { hasPasskeyAccount } from './lib/passkey/accountOf'
 import { profileBioError, profileNameError } from '../lib/profile/profileRules'
 
 // Get the current authenticated user
@@ -67,6 +68,12 @@ export const updateProfile = mutation({
     if (args.stellarAddress) {
       throw new ConvexError(
         'Verify the wallet to link it: connect it and approve the request in your wallet.'
+      )
+    }
+    // A passkey account's address is the account, not a linked wallet.
+    if ('stellarAddress' in args && (await hasPasskeyAccount(ctx, userId))) {
+      throw new ConvexError(
+        'This address is your Quilltip account. It cannot be removed.'
       )
     }
 
