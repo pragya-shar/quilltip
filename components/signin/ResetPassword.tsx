@@ -8,7 +8,7 @@ import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
 import { focusDestination } from '@/system/inputModality'
 import { useEarlySubmit } from '@/components/auth/useEarlySubmit'
-import { markIntentSignedIn } from '@/lib/auth/intentStore'
+import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { usePasswordReset } from '@/hooks/auth/usePasswordReset'
 import {
   RESET_CODE_TTL_MINUTES,
@@ -60,6 +60,8 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
       )
     setPrefill({ email: recallResetEmail(), code: fromLink })
     if (fromLink) setStep('verify')
+    // A kept intent the sheet did not hand to this page is not its own.
+    keepHandedIntent({ consume: false })
   }, [])
   useEffect(() => {
     if (formError) focusDestination(notice.current)
@@ -114,11 +116,7 @@ export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
     if (Object.keys(found).length > 0) return focusFirst(found)
     const result = await setNewPassword(values)
     if (result === null) return
-    if (result === 'done') {
-      // A reset signs in: the intent kept in this tab is this sign-in's.
-      markIntentSignedIn()
-      return setStep('done')
-    }
+    if (result === 'done') return setStep('done')
     if (result.field) {
       setErrors({ [result.field]: result.message })
       focusFirst({ [result.field]: result.message })

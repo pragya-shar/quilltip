@@ -163,8 +163,10 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     // Kept as soon as the sheet's form is there.
     await expect(dialog.getByLabel('Email')).toBeVisible()
     await expect.poll(stored).not.toBeNull()
-    await page.keyboard.press('Escape')
-    // Signed in elsewhere: the tip's page never took its intent back.
+    // Handed to the sign-in pages, then signed in elsewhere: the tip's page
+    // never took its intent back.
+    await press(dialog.getByRole('link', { name: 'Forgot your password?' }))
+    await page.waitForURL(/\/signin\/reset/)
     await page.goto('/signin?returnTo=%2Fsignin')
     await page.getByLabel('Email').fill(EMAIL)
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
@@ -627,17 +629,19 @@ test.describe('errors are plain, specific and land on their field', () => {
 })
 
 test.describe('the /signin page', () => {
-  test('a full page load between the sheet and signing in still brings the tip back', async ({
+  test('from the sheet through the reset page to /signin, the tip comes back', async ({
     page,
   }) => {
-    await openFromTip(page, '/article?ceiling=75')
+    const dialog = await openFromTip(page, '/article?ceiling=75')
     // The intent is kept in this tab before any sign-in.
     await expect
       .poll(() =>
         page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
       )
       .not.toBeNull()
-    await page.reload()
+    // The sheet's own link hands it to the sign-in pages.
+    await press(dialog.getByRole('link', { name: 'Forgot your password?' }))
+    await page.waitForURL(/\/signin\/reset/)
     await page.goto('/signin?returnTo=%2Farticle%3Fceiling%3D75')
     await page.getByLabel('Email').fill(EMAIL)
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
@@ -654,6 +658,25 @@ test.describe('the /signin page', () => {
         sessionStorage.getItem('quilltip:sign-in-intent')
       )
     ).toBeNull()
+  })
+
+  test('a /signin visit the sheet did not hand an intent to drops it', async ({
+    page,
+  }) => {
+    const stored = () =>
+      page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+    const dialog = await openFromTip(page, '/article?ceiling=75')
+    await expect(dialog.getByLabel('Email')).toBeVisible()
+    await expect.poll(stored).not.toBeNull()
+    await page.keyboard.press('Escape')
+    await page.goto('/signin?returnTo=%2Farticle%3Fceiling%3D75')
+    await expect.poll(stored).toBeNull()
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL(/\/article/)
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+    await expect(page.locator('[data-line-chosen]')).toHaveCount(0)
   })
 
   test('signs in and goes back to the path it came from', async ({ page }) => {

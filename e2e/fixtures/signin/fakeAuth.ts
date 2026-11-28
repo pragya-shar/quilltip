@@ -81,12 +81,13 @@ async function signIn(
   }
   const password = params_.password ?? ''
   if (params_.flow === 'signUp') {
-    if (state.accounts[email])
-      throw Object.assign(new Error('Server Error'), { data: 'EMAIL_IN_USE' })
+    // As the server: the rule first, then whether the email is in use.
     if (!passwordMeetsRule(password))
       throw Object.assign(new Error('[CONVEX] Server Error'), {
         data: 'INVALID_PASSWORD',
       })
+    if (state.accounts[email])
+      throw Object.assign(new Error('Server Error'), { data: 'EMAIL_IN_USE' })
     write({
       ...state,
       accounts: { ...state.accounts, [email]: password },

@@ -11,6 +11,7 @@ import {
   REFRESH_START_WAIT_MS,
   leaveWhenQuiet,
 } from '@/lib/auth/leaveWhenQuiet'
+import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { sameSitePath } from '@/lib/auth/returnPath'
 import { resolvedPath, servedByShellHere } from '@/lib/routing/legacyRoutes'
 import { SignInForm } from './SignInForm'
@@ -93,6 +94,11 @@ export function SignInPage({
   useEffect(() => {
     if (arrivedSignedIn) goBack('replace')
   }, [arrivedSignedIn, goBack])
+  useEffect(() => {
+    // A kept intent the sheet did not hand to this page is not this
+    // sign-in's: dropped. A handed one is kept for this visit only.
+    keepHandedIntent({ consume: true })
+  }, [])
   useEffect(() => {
     const id = window.setTimeout(() => setWaitedLong(true), HELD_WAIT_MS)
     return () => window.clearTimeout(id)

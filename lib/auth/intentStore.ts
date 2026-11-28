@@ -1,9 +1,10 @@
 /**
- * Where a sign-in intent is kept (this tab's sessionStorage), and the two
- * acts the sign-in forms need without the intent rules (lib/auth/intent):
- * dropping a kept intent, and marking it as the one the sign-in that just
- * succeeded followed. Reading an intent back always validates it in full
- * (`takeIntent`), so a mark on a damaged record gives nothing back.
+ * Where a sign-in intent is kept (this tab's sessionStorage), and what the
+ * sign-in forms and pages do with it without the intent rules
+ * (lib/auth/intent): drop it, hand it from the sheet to the sign-in pages,
+ * and mark it as the one the sign-in that just succeeded followed. Reading
+ * an intent back always validates it in full (`takeIntent`), so a flag on a
+ * damaged record gives nothing back.
  */
 export const INTENT_KEY = 'quilltip:sign-in-intent'
 export const INTENT_TTL_MS = 30 * 60_000
@@ -24,33 +25,77 @@ export function clearIntent() {
   }
 }
 
+type Flags = { signedIn?: true; handedOver?: true }
+
+/** The kept record, when it is fresh; anything else is dropped. */
+function freshRecord(now: number): (Record<string, unknown> & Flags) | null {
+  const store = intentStorage()
+  try {
+    const text = store?.getItem(INTENT_KEY)
+    if (!text) return null
+    const stored = JSON.parse(text) as unknown
+    const record =
+      typeof stored === 'object' && stored !== null
+        ? (stored as Record<string, unknown> & Flags)
+        : null
+    const savedAt = record?.savedAt
+    if (
+      record &&
+      record.v === 1 &&
+      typeof savedAt === 'number' &&
+      now - savedAt >= 0 &&
+      now - savedAt <= INTENT_TTL_MS
+    )
+      return record
+  } catch {
+    // Unreadable: dropped below.
+  }
+  clearIntent()
+  return null
+}
+
+function write(record: Record<string, unknown>) {
+  try {
+    intentStorage()?.setItem(INTENT_KEY, JSON.stringify(record))
+  } catch {
+    clearIntent()
+  }
+}
+
 /**
  * Marks the kept intent as followed by a sign-in that has just succeeded in
  * this tab: the only intent `takeIntent` gives back. An expired or
  * unreadable record is dropped instead.
  */
 export function markIntentSignedIn(now = Date.now()) {
-  const store = intentStorage()
-  try {
-    const text = store?.getItem(INTENT_KEY)
-    if (!text) return
-    const stored = JSON.parse(text) as unknown
-    const fresh =
-      typeof stored === 'object' &&
-      stored !== null &&
-      (stored as { v?: unknown }).v === 1 &&
-      typeof (stored as { savedAt?: unknown }).savedAt === 'number' &&
-      now - (stored as { savedAt: number }).savedAt >= 0 &&
-      now - (stored as { savedAt: number }).savedAt <= INTENT_TTL_MS
-    if (!fresh) {
-      clearIntent()
-      return
-    }
-    store?.setItem(
-      INTENT_KEY,
-      JSON.stringify({ ...(stored as object), signedIn: true })
-    )
-  } catch {
+  const record = freshRecord(now)
+  if (record) write({ ...record, signedIn: true })
+}
+
+/**
+ * The sheet hands its intent to the sign-in pages: set when the person
+ * leaves the sheet by its link to reset a password. Only a handed intent
+ * survives a sign-in page (`keepHandedIntent`).
+ */
+export function handOverIntent(now = Date.now()) {
+  const record = freshRecord(now)
+  if (record) write({ ...record, handedOver: true })
+}
+
+/**
+ * On a sign-in page: an intent the sheet did not hand over is not this
+ * page's, and is dropped. The /signin page also uses the hand-over up
+ * (`consume`), so a later visit to it keeps nothing.
+ */
+export function keepHandedIntent({ consume }: { consume: boolean }) {
+  const record = freshRecord(Date.now())
+  if (!record) return
+  if (!record.handedOver) {
     clearIntent()
+    return
+  }
+  if (consume) {
+    const { handedOver: _used, ...rest } = record
+    write(rest)
   }
 }

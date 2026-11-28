@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { AUTH_MESSAGES, authFailure } from '@/lib/auth/authErrors'
+import { handOverIntent, keepHandedIntent } from '@/lib/auth/intentStore'
 import {
   INTENT_KEY,
   INTENT_TTL_MS,
@@ -176,6 +177,33 @@ describe('an intent is validated, bounded and expires', () => {
     saveIntent(tip, 0)
     markIntentSignedIn(INTENT_TTL_MS + 1)
     expect(store.getItem(INTENT_KEY)).toBeNull()
+  })
+
+  it('a sign-in page keeps only an intent the sheet handed to it, once', () => {
+    // Not handed over: the reset page and the /signin page both drop it.
+    saveIntent(tip)
+    keepHandedIntent({ consume: false })
+    expect(store.getItem(INTENT_KEY)).toBeNull()
+    saveIntent(tip)
+    keepHandedIntent({ consume: true })
+    expect(store.getItem(INTENT_KEY)).toBeNull()
+    // Handed over by the sheet's reset link: the reset page keeps it, the
+    // /signin page keeps it and uses the hand-over up, a later visit drops it.
+    saveIntent(tip)
+    handOverIntent()
+    keepHandedIntent({ consume: false })
+    expect(readIntent()).toEqual(tip)
+    keepHandedIntent({ consume: true })
+    expect(readIntent()).toEqual(tip)
+    keepHandedIntent({ consume: true })
+    expect(store.getItem(INTENT_KEY)).toBeNull()
+    // A handed intent still needs its sign-in's mark to be taken.
+    saveIntent(tip)
+    handOverIntent()
+    keepHandedIntent({ consume: true })
+    expect(takeIntent('tip', tip.path)).toBeNull()
+    markIntentSignedIn()
+    expect(takeIntent('tip', tip.path)).toEqual(tip)
   })
 
   it('lives 30 minutes', () => {

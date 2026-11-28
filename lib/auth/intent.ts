@@ -27,8 +27,11 @@ export { INTENT_KEY, INTENT_TTL_MS, clearIntent, markIntentSignedIn }
  *   (hooks/auth/useResumedIntent), once, and restores its own state.
  * - An intent belongs to the sign-in that follows it in this tab, and to no
  *   other: a successful sign-in marks it (`markIntentSignedIn`), and only a
- *   marked intent is taken back. A sign-in sheet or page opened without an
- *   intent drops a kept one, and so does sign-out.
+ *   marked intent is taken back. A sign-in sheet opened without an intent
+ *   drops a kept one; so does a sign-in page, unless the sheet handed it
+ *   over (its link to reset a password; the /signin page uses the hand-over
+ *   up); and so does sign-out. A password reset ends signed out and marks
+ *   nothing.
  *
  * Stored in this tab only (sessionStorage), so it survives a full page
  * load; validated on every read, bounded in size, and dropped after
