@@ -9,6 +9,7 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
 import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
 import { profileNameError } from '@/lib/profile/profileRules'
+import { handleBaseFromName } from '@/lib/profile/handleRules'
 import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
@@ -24,6 +25,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const publish = usePublish(props)
   const handle = useHandleEditor('')
   const [name, setName] = useState('')
+  // Until the writer types a link of their own, it follows the name (the
+  // same check as a typed one; saved only by Publish).
+  const [linkTyped, setLinkTyped] = useState(false)
   const [tried, setTried] = useState(false)
   // A second tap never presses what a result put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(
@@ -93,7 +97,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             label="Name"
             autoComplete="name"
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value)
+              if (!linkTyped)
+                handle.setValue(handleBaseFromName(event.target.value) ?? '')
+            }}
             error={tried ? nameError : null}
             maxLength={50}
           />
@@ -109,7 +117,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             autoCorrect="off"
             spellCheck={false}
             value={handle.value}
-            onChange={(event) => handle.setValue(event.target.value)}
+            onChange={(event) => {
+              handle.setValue(event.target.value)
+              // Cleared: the name suggests one again.
+              setLinkTyped(event.target.value.trim() !== '')
+            }}
             error={linkError}
             errorAnnouncement="live"
             hint={
