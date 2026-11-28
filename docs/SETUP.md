@@ -371,7 +371,8 @@ over 1 hour; about once an hour while settlement is held),
 `TAB_SETTLER_KEY_EXPIRING` (unsettled value within 2 days of a window end),
 `TAB_SETTLER_BALANCE_LOW` (settler account under 50 XLM),
 `TAB_SETTLER_PAIR_PARKED` (a confirmed settlement skipped a pair for a reason
-the settler does not handle; it waits for the reader's next deposit),
+the settler does not handle; the fallback puts it back an hour later, at most
+6 times; `tabSettlement:parkedPairs` shows the count and the oldest),
 `TAB_SETTLER_REJECTED` and `TAB_SETTLER_RUN_FAILED`.
 
 Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and

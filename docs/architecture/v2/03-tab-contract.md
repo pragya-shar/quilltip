@@ -434,11 +434,19 @@ when any of these holds:
   applied every ledger up to the end of the window.
 - A pair that a confirmed settlement skipped for a reason the settler does
   not handle (`NOT_ACCEPTED`, or a code it does not know), or did not answer
-  for at all, is parked like a short one: it waits until the reader deposits
-  again, its receipts stay accepted and the reader's reservation stays, and
-  `TAB_SETTLER_PAIR_PARKED` is logged. Sent again it would be skipped again
-  ahead of pairs that can settle. If nothing changes before its settle
-  window ends, it becomes `UNPAID` like any pair.
+  for at all, is parked: its receipts stay accepted, the reader's reservation
+  stays, and `TAB_SETTLER_PAIR_PARKED` is logged. Sent again at once it would
+  be skipped again ahead of pairs that can settle. The fallback run puts it
+  back in the queue one hour after it was parked, after every pair that was
+  never parked, at most 6 times; the reader's next deposit puts it back as
+  well. After the sixth return it stays parked, and if nothing changes
+  before its settle window ends, it becomes `UNPAID` like any pair. The
+  writer's earnings read counts parked pairs apart from short ones
+  (`parkedPairs`, `oldestParkedAt`), and `tabSettlement:parkedPairs` gives
+  operators the count and the oldest. The writer's latest countersigned
+  voucher for a parked pair stays available
+  (`tabs:getLatestVouchersForWriter`), so the writer can submit it with
+  `settle_own` ([section 3.7](#37-liveness-and-disputes)).
 - A pair whose voucher fails the pre-checks, or fails simulation on its own
   for a reason that voucher causes (an invalid signature, `AccountMissing`,
   `Overflow`), becomes `REJECTED` for review. A failure that every voucher
