@@ -257,12 +257,22 @@ function expectReadable(doc: JSONContent, label: string) {
     doc
   )
   expect(checkLimits('T', doc, sources).over, label).toBeNull()
-  const hasContent = (doc.content ?? []).length > 0
+  // Something a reader can read or see: text, a picture or a video. With
+  // none (empty paragraphs only) the reader shows its not-available state.
+  const readable = (node: JSONContent): boolean =>
+    node.type === 'text'
+      ? /\S/.test(node.text ?? '')
+      : node.type === 'resizableImage' || node.type === 'youtube'
+        ? true
+        : (node.content ?? []).some(readable)
   const rendered = renderReadingHtml(doc, sources)
-  if (hasContent) {
+  if (readable(doc)) {
     expect('unavailable' in rendered && rendered.unavailable, label).toBe(false)
     expect(rendered.html, label).toBeTruthy()
-  }
+  } else
+    expect('unavailable' in rendered && rendered.unavailable, label).toBe(
+      'invalid'
+    )
 }
 
 describe('the reader shows every document the editor makes', () => {
