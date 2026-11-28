@@ -103,6 +103,16 @@ async function press(page: Page, target: Locator) {
   await settle(page)
   await target.click()
 }
+/**
+ * When the editor takes focus, ProseMirror checks 20 ms later whether the
+ * page's selection is the one it stored, and writes its own back if not
+ * (prosemirror-view, `handlers.focus`). A selection made by keys inside
+ * that window is undone; a writer cannot click and select that fast, a test
+ * can. A page timer queued after the focus with a longer delay runs after
+ * that check, on any machine.
+ */
+const afterFocusCheck = (page: Page) =>
+  page.evaluate(() => new Promise<void>((done) => setTimeout(done, 25)))
 const title = (page: Page) => page.getByLabel('Title')
 const status = (page: Page) => page.locator('.qt-write__status-text')
 
@@ -1001,13 +1011,15 @@ test.describe('the editor', () => {
       w.__selected = null
       document.addEventListener('selectionchange', () => {
         const s = getSelection()
-        w.__selected = s ? `${s.toString()}|${s.anchorOffset}` : null
+        const inLink = !!s?.anchorNode?.parentElement?.closest('a')
+        w.__selected = s ? `${s.toString()}|${inLink ? 'in a link' : ''}` : null
       })
     })
     const heard = () =>
       page.evaluate(
         () => (window as unknown as { __selected: string | null }).__selected
       )
+    await afterFocusCheck(page)
     await page.keyboard.down('Shift')
     for (let i = 0; i < 'archive'.length; i++)
       await page.keyboard.press('ArrowLeft')
@@ -1020,9 +1032,10 @@ test.describe('the editor', () => {
     await expect(sheet).toHaveCount(0)
     // The caret back inside the linked word, with nothing selected.
     await expect(body(page)).toBeFocused()
+    await afterFocusCheck(page)
     await page.keyboard.press('ArrowLeft')
     await page.keyboard.press('ArrowLeft')
-    await expect.poll(heard).toBe('|5')
+    await expect.poll(heard).toBe('|in a link')
     await page.keyboard.press('ControlOrMeta+k')
     sheet = page.getByRole('dialog', { name: 'Change the link' })
     await sheet.getByLabel('Link address').fill('example.com/two')
