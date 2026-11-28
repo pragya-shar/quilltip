@@ -91,6 +91,7 @@ export const passkeyTables = {
             v.object({
               contractId: v.string(),
               salt: v.string(),
+              deployer: v.optional(v.string()),
               reason: v.string(),
               at: v.number(),
             })

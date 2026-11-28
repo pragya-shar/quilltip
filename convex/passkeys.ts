@@ -251,6 +251,9 @@ export const beginRegistration = mutation({
     options: creationOptionsValidator,
   }),
   handler: async (ctx, args) => {
+    // Before the ceremony: with no sponsor key no account can be made, so
+    // the device must not be left with a passkey for nothing.
+    accountDeployer()
     const userHandle = newUserHandle()
     const username = await newReaderHandle(ctx)
     const { cfg, challengeId, challenge, expiresAt } = await issue(
@@ -656,6 +659,13 @@ export const recordSignIn = internalMutation({
       .withIndex('by_challenge', (q) => q.eq('challenge', args.nonce))
       .first()
     if (used) fail('CHALLENGE_USED', 'That request was already used.')
+    // The count against the stored one, here, where it is written: two
+    // sign-ins at once cannot both pass against an older count.
+    const row = await ctx.db.get(args.rowId)
+    if (!row) fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
+    if ((args.counter > 0 || row.counter > 0) && args.counter <= row.counter) {
+      fail('PASSKEY_NOT_RECOGNIZED', 'The sign count did not go up.')
+    }
     const now = Date.now()
     await ctx.db.insert('passkeyChallenges', {
       purpose: 'signIn',

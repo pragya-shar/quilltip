@@ -189,13 +189,20 @@ export const deploy = internalAction({
         code
       )
     } catch (error) {
-      const reason = error instanceof ConfigError ? error.code : 'DEPLOY_FAILED'
-      outcome = { kind: 'failed', error: reason, retry: false }
+      // A setting no retry can fix stops; anything else (the network, the
+      // node) is tried again, under the attempt ceiling.
+      const config = error instanceof ConfigError
+      outcome = {
+        kind: 'failed',
+        error: config ? error.code : 'DEPLOY_FAILED',
+        retry: !config,
+      }
     }
     // One mutation applies the outcome, for this attempt only.
     await ctx.runMutation(internal.passkeyAccountStore.finishDeploy, {
       rowId: args.rowId,
       contractId: target.contractId,
+      attempt: target.attempts,
       outcome:
         outcome.kind === 'deployed'
           ? {

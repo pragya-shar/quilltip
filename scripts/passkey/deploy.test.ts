@@ -16,6 +16,7 @@ import {
 } from '../../convex/lib/passkey/account'
 import {
   NOT_OUR_CREATION,
+  OUR_CREATION_DIFFERS,
   runAccountDeploy,
   type DeployChain,
 } from '../../convex/lib/passkey/deploy'
@@ -116,7 +117,7 @@ describe('runAccountDeploy', () => {
     expect(c.sponsorDeploy).not.toHaveBeenCalled()
   })
 
-  it('reports a conflict for our stored creation with another signer (our own fault)', async () => {
+  it('stops as a fault when our own stored creation does not match: never replaced', async () => {
     const c = chain({
       instanceLedger: async () => 900,
       ourCreation: async () => ({
@@ -127,9 +128,14 @@ describe('runAccountDeploy', () => {
     })
     const other = { ...target, publicKeyRaw: '04' + 'ab'.repeat(64) }
     expect(await runAccountDeploy(c, other, code)).toEqual({
-      kind: 'conflict',
-      reason: 'other_signer',
+      kind: 'failed',
+      error: OUR_CREATION_DIFFERS,
+      retry: false,
     })
+    // The settings changed after our send (another account code): the same.
+    expect(
+      await runAccountDeploy(c, target, { ...code, wasmHash: 'cd'.repeat(32) })
+    ).toEqual({ kind: 'failed', error: OUR_CREATION_DIFFERS, retry: false })
   })
 
   it('falls back to the ledger, every page, when our transaction is past the history', async () => {

@@ -10,8 +10,8 @@
  *   have the sponsor deploy it;
  * - a contract already there: it must be our earlier attempt. Find it from
  *   the sponsor's stored transaction and check it. A contract with no stored
- *   creation of ours is a fault: it stops with a code, and the flow never
- *   adopts it.
+ *   creation of ours, or ours not matching, is a fault: it stops with a
+ *   code, and the flow never adopts or replaces it.
  * - a stored deployer that is no longer the sponsor's key (a rotation before
  *   the deploy): the address can no longer be created, so it is replaced.
  */
@@ -70,6 +70,8 @@ const PERMANENT = new Set([
 
 /** A contract at our address that the sponsor's records do not explain. */
 export const NOT_OUR_CREATION = 'NOT_OUR_CREATION'
+/** Our own stored creation, not matching this passkey and the settings. */
+export const OUR_CREATION_DIFFERS = 'OUR_CREATION_DIFFERS'
 
 function codeOf(error: unknown): string {
   const data = (error as { data?: unknown })?.data
@@ -95,10 +97,12 @@ async function existing(
     return { kind: 'failed', error: NOT_OUR_CREATION, retry: false }
   }
   if (ours !== 'unavailable') {
-    const reason = checkBirth(ours.func, target, code)
-    return reason === null
+    // Our own creation that does not match this passkey and the current
+    // settings (they changed after the send, or a fault of ours): a fault
+    // that stops, never a replacement of an address holding our account.
+    return checkBirth(ours.func, target, code) === null
       ? { kind: 'deployed', txHash: ours.hash, ledger: ours.ledger }
-      : { kind: 'conflict', reason }
+      : { kind: 'failed', error: OUR_CREATION_DIFFERS, retry: false }
   }
   // Our transaction is past the node's history: find it in the ledger the
   // instance was written in, every page, and accept only an exact birth.

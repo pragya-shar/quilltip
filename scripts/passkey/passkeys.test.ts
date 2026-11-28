@@ -34,6 +34,7 @@ import {
 import {
   DEPLOY_LEASE_MS,
   MAX_DEPLOY_ATTEMPTS,
+  WALLET_LINKED,
 } from '../../convex/passkeyAccountStore'
 import { hasPasskeyAccount } from '../../convex/lib/passkey/accountOf'
 import {
@@ -76,6 +77,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
 })
+
+/** The attempt that holds the row now (the count its claim returned). */
+async function attemptOf(t: T, rowId: Id<'passkeyCredentials'>) {
+  return (await t.run((ctx) => ctx.db.get(rowId)))!.account!.attempts
+}
 
 /** Claims the row's deploy, as the deploy action does first. */
 function claim(t: T, rowId: Id<'passkeyCredentials'>) {
@@ -577,14 +583,73 @@ describe('limits', () => {
     expect(await t.mutation(internal.passkeys.pruneChallenges, {})).toBe(50)
   })
 
+  it('issues sign-in challenges only to an allowed origin', async () => {
+    const t = newTest()
+    expect(
+      await errorCode(
+        t.mutation(api.passkeys.beginSignIn, { origin: 'https://evil.example' })
+      )
+    ).toBe('ORIGIN_NOT_ALLOWED')
+  })
+
+  it('refuses a sign count that does not go up, where it is recorded', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = (await rowOf(t, made.userId))!
+    const record = (counter: number, nonce: string) =>
+      t.mutation(internal.passkeys.recordSignIn, {
+        rowId: row._id,
+        counter,
+        backedUp: true,
+        nonce,
+        origin: ORIGIN,
+        rpId: RP,
+        expiresAt: Date.now() + 60_000,
+      })
+    await record(7, 'n1')
+    // A second sign-in that passed against an older count loses here.
+    expect(await errorCode(record(6, 'n2'))).toBe('PASSKEY_NOT_RECOGNIZED')
+    expect((await rowOf(t, made.userId))!.counter).toBe(7)
+  })
+
+  it('asks an account with no password and no passkey for proof it cannot give', async () => {
+    const t = newTest()
+    const userId = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'nopass1',
+        usernameLower: 'nopass1',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    const sessionId = await t.run((ctx) =>
+      ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: Date.now() + 60 * 60_000,
+      })
+    )
+    const as = t.withIdentity({ subject: `${userId}|${sessionId}` })
+    expect(
+      await errorCode(
+        as.action(api.passkeys.addPasskey, {
+          challengeId: 'x',
+          response: '{}',
+          password: 'anything-1',
+        })
+      )
+    ).toBe('PASSKEY_PROOF_NEEDED')
+  })
+
   it('makes no account without the sponsor key the address is derived from', async () => {
     const t = newTest()
     const saved = process.env.SPONSOR_PUBLIC_KEY
     process.env.SPONSOR_PUBLIC_KEY = ''
     try {
-      const r = await registration(t)
+      // Refused before the ceremony: no passkey is left on the device.
       expect(
-        await errorCode(register(t, r.begun.challengeId, r.response))
+        await errorCode(
+          t.mutation(api.passkeys.beginRegistration, { origin: ORIGIN })
+        )
       ).toBe('PASSKEY_UNAVAILABLE')
       expect((await counts(t)).users).toBe(0)
     } finally {
@@ -605,7 +670,7 @@ describe('the deploy record', () => {
         (f) => f.name.includes('passkeyDeploy') && f.state.kind === 'pending'
       )
     )
-  const finish = (
+  const finish = async (
     t: T,
     rowId: Id<'passkeyCredentials'>,
     contractId: string,
@@ -617,6 +682,7 @@ describe('the deploy record', () => {
   ) =>
     t.mutation(internal.passkeyAccountStore.finishDeploy, {
       rowId,
+      attempt: await attemptOf(t, rowId),
       contractId,
       outcome:
         outcome.kind === 'deployed'
@@ -704,6 +770,7 @@ describe('the deploy record', () => {
     expect(
       await t.mutation(internal.passkeyAccountStore.markFailed, {
         rowId: row._id,
+        attempt: await attemptOf(t, row._id),
         contractId: other,
         stage: 'failed',
         error: 'x',
@@ -731,6 +798,7 @@ describe('the deploy record', () => {
     expect(
       await t.mutation(internal.passkeyAccountStore.replaceAddress, {
         rowId: row._id,
+        attempt: await attemptOf(t, row._id),
         contractId: address,
         salt: newAccountSalt(),
         deployer: SPONSOR,
@@ -773,6 +841,7 @@ describe('the deploy record', () => {
       expect(
         await t.mutation(internal.passkeyAccountStore.replaceAddress, {
           rowId: row._id,
+          attempt: await attemptOf(t, row._id),
           contractId: address,
           salt,
           deployer: SPONSOR,
@@ -890,6 +959,191 @@ describe('the deploy record', () => {
     })
   })
 
+  it('a wallet linked while the account had failed keeps the address: the deploy ends', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'SPONSOR_FAILED',
+      retry: false,
+    })
+    // The person (or whoever holds the session) links a wallet now.
+    const wallet = Keypair.random().publicKey()
+    await t.run((ctx) =>
+      ctx.db.patch(made.userId, {
+        stellarAddress: wallet,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+    // A retry claims nothing: the row ends, the wallet stays the address.
+    expect(await claim(t, row._id)).toBeNull()
+    expect((await rowOf(t, made.userId))!.account).toMatchObject({
+      stage: 'conflict',
+      error: WALLET_LINKED,
+    })
+    const user = await t.run((ctx) => ctx.db.get(made.userId))
+    expect(verifiedStellarAddress(user, PASSPHRASE)).toBe(wallet)
+    // And the wallet is not locked in: the owner may still change it.
+    expect(await t.run((ctx) => hasPasskeyAccount(ctx, made.userId))).toBe(
+      false
+    )
+  })
+
+  it('never overwrites a verified address at deploy', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    await claim(t, row._id)
+    const wallet = Keypair.random().publicKey()
+    await t.run((ctx) =>
+      ctx.db.patch(made.userId, {
+        stellarAddress: wallet,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    )
+    await finish(t, row._id, address, {
+      kind: 'deployed',
+      txHash: 'ab'.repeat(32),
+      ledger: 9,
+    })
+    const user = await t.run((ctx) => ctx.db.get(made.userId))
+    expect(verifiedStellarAddress(user, PASSPHRASE)).toBe(wallet)
+  })
+
+  it('guards the address only while it is, or is becoming, the account', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    const guarded = () => t.run((ctx) => hasPasskeyAccount(ctx, made.userId))
+    expect(await guarded()).toBe(true) // pending
+    await claim(t, row._id)
+    expect(await guarded()).toBe(true) // deploying
+    await finish(t, row._id, address, {
+      kind: 'deployed',
+      txHash: 'ab'.repeat(32),
+      ledger: 9,
+    })
+    expect(await guarded()).toBe(true) // deployed at the verified address
+    // The verified address is something else: nothing to guard.
+    await t.run((ctx) =>
+      ctx.db.patch(made.userId, {
+        stellarAddress: Keypair.random().publicKey(),
+      })
+    )
+    expect(await guarded()).toBe(false)
+  })
+
+  it('an older attempt at the same address is stale once a newer one claimed', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    const { made, row, address } = await fresh(t)
+    const first = await claim(t, row._id)
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+    const second = await claim(t, row._id)
+    expect(second!.attempts).toBe(first!.attempts + 1)
+    const older = await t.mutation(internal.passkeyAccountStore.finishDeploy, {
+      rowId: row._id,
+      contractId: address,
+      attempt: first!.attempts,
+      outcome: { kind: 'failed', error: 'x', retry: false },
+      salt: newAccountSalt(),
+      deployer: SPONSOR,
+    })
+    expect(older).toBe('stale')
+    expect((await rowOf(t, made.userId))!.account!.stage).toBe('deploying')
+  })
+
+  it('holds the lease longer than any action, and to the second', async () => {
+    expect(DEPLOY_LEASE_MS).toBeGreaterThan(10 * 60_000)
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    const { row } = await fresh(t)
+    await claim(t, row._id)
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS - 1_000)
+    expect(await claim(t, row._id)).toBeNull()
+  })
+
+  it('stops sweeping an account at the attempt ceiling', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    const { made, row } = await fresh(t)
+    await claim(t, row._id)
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        account: {
+          ...row.account!,
+          stage: 'deploying',
+          attempts: MAX_DEPLOY_ATTEMPTS,
+          updatedAt: Date.now(),
+        },
+      })
+    )
+    vi.setSystemTime(Date.now() + DEPLOY_LEASE_MS + 1_000)
+    expect(
+      await t.mutation(internal.passkeyAccountStore.sweepStuckDeploys, {})
+    ).toBe(0)
+    expect((await rowOf(t, made.userId))!.account).toMatchObject({
+      stage: 'failed',
+      error: 'DEPLOY_STUCK',
+    })
+  })
+
+  it('pays no grant to an address the sponsor records do not explain, and keeps the deployer of a retired one', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    await claim(t, row._id)
+    await finish(t, row._id, address, {
+      kind: 'failed',
+      error: 'NOT_OUR_CREATION',
+      retry: false,
+    })
+    expect(
+      await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+    ).toBeNull()
+    const b = await fresh(t)
+    await claim(t, b.row._id)
+    await finish(t, b.row._id, b.address, {
+      kind: 'conflict',
+      reason: 'deployer_changed',
+    })
+    expect((await rowOf(t, b.made.userId))!.account!.retired![0]).toMatchObject(
+      {
+        contractId: b.address,
+        deployer: SPONSOR,
+      }
+    )
+  })
+
+  it('retries an attempt that met a network error', async () => {
+    const t = newTest()
+    const { made, row } = await fresh(t)
+    const saved = { ...process.env }
+    process.env.STELLAR_RPC_URL = 'http://127.0.0.1:9'
+    process.env.SPONSOR_ACCOUNT_WASM_HASH = 'ab'.repeat(32)
+    process.env.SPONSOR_ACCOUNT_VERIFIER = StrKey.encodeContract(
+      Buffer.alloc(32, 3)
+    )
+    try {
+      const before = (await scheduledDeploys(t)).length
+      await t.action(internal.passkeyDeploy.deploy, { rowId: row._id })
+      expect((await rowOf(t, made.userId))!.account).toMatchObject({
+        stage: 'failed',
+        error: 'DEPLOY_FAILED',
+      })
+      expect((await scheduledDeploys(t)).length).toBe(before + 1)
+    } finally {
+      for (const k of [
+        'STELLAR_RPC_URL',
+        'SPONSOR_ACCOUNT_WASM_HASH',
+        'SPONSOR_ACCOUNT_VERIFIER',
+      ]) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+    }
+  })
+
   it('an account that ended failed or in conflict blocks no wallet link', async () => {
     const t = newTest()
     for (const stage of ['failed', 'conflict'] as const) {
@@ -900,6 +1154,7 @@ describe('the deploy record', () => {
       await claim(t, row._id)
       await t.mutation(internal.passkeyAccountStore.markFailed, {
         rowId: row._id,
+        attempt: await attemptOf(t, row._id),
         contractId: address,
         stage,
         error: 'x',
@@ -1015,6 +1270,7 @@ describe('the account address', () => {
     await claim(t, row!._id)
     await t.mutation(internal.passkeyAccountStore.markDeployed, {
       rowId: row!._id,
+      attempt: await attemptOf(t, row!._id),
       contractId: row!.account!.contractId,
       txHash: 'ab'.repeat(32),
       ledger: 100,
@@ -1087,6 +1343,7 @@ describe('the account address', () => {
     await claim(t, row!._id)
     await t.mutation(internal.passkeyAccountStore.markDeployed, {
       rowId: row!._id,
+      attempt: await attemptOf(t, row!._id),
       contractId: address,
       txHash: 'ab'.repeat(32),
       ledger: 100,
@@ -1119,6 +1376,7 @@ describe('the account address', () => {
     expect(
       await t.mutation(internal.passkeyAccountStore.markDeployed, {
         rowId: row!._id,
+        attempt: await attemptOf(t, row!._id),
         contractId: address,
         txHash: 'ab'.repeat(32),
         ledger: 100,
@@ -1133,6 +1391,7 @@ describe('the account address', () => {
     expect(
       await t.mutation(internal.passkeyAccountStore.replaceAddress, {
         rowId: row!._id,
+        attempt: await attemptOf(t, row!._id),
         contractId: address,
         salt: newAccountSalt(),
         deployer: SPONSOR,
@@ -1162,6 +1421,7 @@ describe('the account address', () => {
       const at = held?.contractId ?? (await rowOf())!.account!.contractId
       return t.mutation(internal.passkeyAccountStore.replaceAddress, {
         rowId: row0._id,
+        attempt: await attemptOf(t, row0._id),
         contractId: at,
         salt,
         deployer: SPONSOR,
@@ -1173,12 +1433,13 @@ describe('the account address', () => {
     // The row is still held by that attempt; give it back as failed.
     await t.mutation(internal.passkeyAccountStore.markFailed, {
       rowId: row0._id,
+      attempt: await attemptOf(t, row0._id),
       contractId: first,
       stage: 'failed',
       error: 'x',
       retry: false,
     })
-    expect(await replace('other_signer')).toBe(true)
+    expect(await replace('deployer_changed')).toBe(true)
     const second = (await rowOf())!.account!
     expect(second.contractId).not.toBe(first)
     expect(second.stage).toBe('pending')
@@ -1195,10 +1456,10 @@ describe('the account address', () => {
       deployed: false,
     })
     // A retired salt is never used again.
-    expect(await replace('other_code', row0.account!.salt)).toBe(false)
+    expect(await replace('address_in_use', row0.account!.salt)).toBe(false)
     // Three addresses in all; after that the conflict stays.
-    expect(await replace('other_code')).toBe(true)
-    expect(await replace('other_code')).toBe(false)
+    expect(await replace('address_in_use')).toBe(true)
+    expect(await replace('address_in_use')).toBe(false)
     expect((await rowOf())!.account!.retired).toHaveLength(2)
   })
 
@@ -1226,6 +1487,7 @@ describe('the account address', () => {
     await claim(t, row!._id)
     await t.mutation(internal.passkeyAccountStore.markFailed, {
       rowId: row!._id,
+      attempt: await attemptOf(t, row!._id),
       contractId: row!.account!.contractId,
       stage: 'conflict',
       error: 'other_signer',

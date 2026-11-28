@@ -17,12 +17,13 @@
  * - `checkReadiness` (internal, cron): the readiness check below.
  *
  * Order of checks: sign-in; `sponsorConfig` (testnet guard, `SPONSOR_ENABLED`,
- * contracts, account code, deployer, public address); the arguments; the
+ * contracts, account code, verifier, public address); the arguments; the
  * per-user and global limits; readiness (the first point where the secret is
  * read); then signing.
  *
- * Readiness fails closed: the secret parses and derives `SPONSOR_PUBLIC_KEY`;
- * the deployer is the account kit's; the account holds more than the floor;
+ * Readiness fails closed: the secret parses and derives `SPONSOR_PUBLIC_KEY`
+ * (the sponsor is also the deployer of passkey accounts); the account holds
+ * more than the floor;
  * the allowlisted account code exists on the network; and a transaction
  * signed by the sponsor simulates the Tab's `config`, whose token must be
  * `TOKEN_CONTRACT_ID`. Entries refuse (`SPONSOR_NOT_READY`) unless the latest

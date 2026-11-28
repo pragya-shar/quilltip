@@ -1,30 +1,38 @@
 import type { QueryCtx } from '../../_generated/server'
 import type { Id } from '../../_generated/dataModel'
+import { isStellarAddressVerified } from '../walletVerification'
+import { NOT_OUR_CREATION, OUR_CREATION_DIFFERS } from './deploy'
 
 /**
- * True when the user's address is (or is becoming) their passkey account:
- * one that is pending, being deployed or deployed. That address is the
- * account itself, not a linked wallet: it cannot be replaced by linking a
- * wallet or cleared from the profile, so a session, stolen or not, cannot
- * redirect a writer's tips or a reader's balance. An account that ended in
- * `failed` or `conflict` does not count, so it never locks the person out of
- * linking a wallet.
+ * True while the user's address is, or is becoming, their passkey account:
+ * an account pending or being deployed, or deployed at exactly the user's
+ * verified address. That address is the account itself, not a linked
+ * wallet: it cannot be replaced by linking a wallet or cleared from the
+ * profile, so a session, stolen or not, cannot redirect a writer's tips or
+ * a reader's balance. An account that ended `failed` or `conflict`, or a
+ * deployed one that is not the verified address, does not count: it never
+ * locks the person out of their own wallet.
  */
 export async function hasPasskeyAccount(
   ctx: QueryCtx,
   userId: Id<'users'>
 ): Promise<boolean> {
+  const user = await ctx.db.get(userId)
   const rows = await ctx.db
     .query('passkeyCredentials')
     .withIndex('by_user', (q) => q.eq('userId', userId))
     .take(10)
-  return rows.some(
-    (row) =>
-      row.account !== null &&
-      (row.account.stage === 'pending' ||
-        row.account.stage === 'deploying' ||
-        row.account.stage === 'deployed')
-  )
+  return rows.some((row) => {
+    const a = row.account
+    if (!a) return false
+    if (a.stage === 'pending' || a.stage === 'deploying') return true
+    return (
+      a.stage === 'deployed' &&
+      !!user &&
+      user.stellarAddress === a.contractId &&
+      isStellarAddressVerified(user, a.network)
+    )
+  })
 }
 
 export type PasskeyAccount = {
@@ -51,8 +59,9 @@ export type PasskeyAccount = {
  *   transaction), each credential has its own salt, and the address becomes
  *   a verified address only when no other user holds it (`markDeployed`).
  *
- * Null when the user has no passkey account, it is on another network, or
- * its birth was found to be someone else's (`conflict`).
+ * Null when the user has no passkey account, it is on another network, it
+ * ended in `conflict`, or a contract at its address is not explained by the
+ * sponsor's records.
  *
  * Use it only to pay the grant. Before `deployed`, never show the address,
  * and never store it, as a verified or receiving address: that is
@@ -75,6 +84,10 @@ export async function passkeyAccountOf(
   for (const row of rows) {
     const a = row.account
     if (!a || a.network !== network || a.stage === 'conflict') continue
+    // A contract the sponsor's records do not explain is not the person's.
+    if (a.error === NOT_OUR_CREATION || a.error === OUR_CREATION_DIFFERS) {
+      continue
+    }
     return {
       contractId: a.contractId,
       network: a.network,
