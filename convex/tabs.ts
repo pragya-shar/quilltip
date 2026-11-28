@@ -9,6 +9,7 @@
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { ConvexError, v } from 'convex/values'
+import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
@@ -22,7 +23,11 @@ import { isHexOfLength } from './lib/chain/ids'
 import {
   MAX_KEY_LIFETIME_LEDGERS,
   currentLedgerEstimate,
-  expireUnacceptedTabTips,
+  TAB_UNACCEPTED_LOOKBACK_MS,
+  TAB_UNACCEPTED_MAX_PAGES,
+  TAB_UNACCEPTED_PAGE,
+  expireUnacceptedTabTipsPage,
+  unacceptedTabTipCutoff,
   insertTabAccount,
   pairOutstanding,
   prepareTabTip,
@@ -476,16 +481,109 @@ export const sweepUnpaid = internalMutation({
 })
 
 /**
- * Expires tab tips that were prepared but never accepted (#706). The
- * `expire unaccepted tab tips` cron runs it; see `expireUnacceptedTabTips`.
+ * Expires tab tips that were prepared but never accepted (#706), one page of
+ * one table per call (`expireUnacceptedTabTipsPage`).
+ *
+ * The `expire unaccepted tab tips` cron starts a pass with no arguments. A
+ * pass reads the `PREPARED` rows created in the window `[cutoff - lookbackMs,
+ * cutoff)` (default lookback 24 hours), `tips` first, then `highlightTips`.
+ * Each call reads one page of `limit` index rows (default 100) and schedules
+ * the next page with the same window, for at most `maxPages` pages per table
+ * (default 5). So a call reads at most 100 index rows and one receipt lookup
+ * per tab row, and a pass at most 500 index rows per table, however large
+ * the tables are.
+ *
+ * Operators: rows older than the window are left alone by the cron. To
+ * expire an older backlog once, run it with a wider `lookbackMs` (and a
+ * larger `maxPages` if the warning below says the cap was hit), for example
+ * `{"lookbackMs": 2592000000, "maxPages": 50}` for 30 days.
  */
 export const expireUnacceptedTips = internalMutation({
-  args: { limit: v.optional(v.number()) },
-  handler: async (ctx, args) =>
-    expireUnacceptedTabTips(ctx, {
-      now: Date.now(),
-      limit: Math.min(Math.max(1, Math.floor(args.limit ?? 100)), 500),
-    }),
+  args: {
+    table: v.optional(v.union(v.literal('tips'), v.literal('highlightTips'))),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    cutoff: v.optional(v.number()),
+    lookbackMs: v.optional(v.number()),
+    limit: v.optional(v.number()),
+    maxPages: v.optional(v.number()),
+    page: v.optional(v.number()),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    table: 'tips' | 'highlightTips'
+    cutoff: number
+    lookbackMs: number
+    expired: number
+    kept: number
+    capped: boolean
+    next: {
+      table: 'tips' | 'highlightTips'
+      cursor: string | null
+      page: number
+    } | null
+  }> => {
+    const now = Date.now()
+    const table = args.table ?? 'tips'
+    const cutoff = args.cutoff ?? unacceptedTabTipCutoff(now)
+    const whole = (value: number | undefined, fallback: number, max: number) =>
+      Math.min(Math.max(1, Math.floor(value ?? fallback)), max)
+    const lookbackMs = whole(
+      args.lookbackMs,
+      TAB_UNACCEPTED_LOOKBACK_MS,
+      Number.MAX_SAFE_INTEGER
+    )
+    const limit = whole(args.limit, TAB_UNACCEPTED_PAGE, 500)
+    const maxPages = whole(args.maxPages, TAB_UNACCEPTED_MAX_PAGES, 1000)
+    const pageIndex = Math.max(0, Math.floor(args.page ?? 0))
+    const page = await expireUnacceptedTabTipsPage(ctx, {
+      table,
+      from: cutoff - lookbackMs,
+      cutoff,
+      cursor: args.cursor ?? null,
+      numItems: limit,
+      now,
+    })
+    // Either case means an operator should look; no value moves in either.
+    if (page.kept.length > 0) {
+      console.warn(
+        '[tabs] prepared tab tips with a receipt were left alone; the row and its receipt are out of step',
+        { table, ids: page.kept }
+      )
+    }
+    const capped = page.continueCursor !== null && pageIndex + 1 >= maxPages
+    if (capped) {
+      console.warn(
+        '[tabs] the unaccepted tab tip expiry reached its page cap; older PREPARED rows in the window were not read',
+        { table, pages: maxPages, limit, cutoff, lookbackMs }
+      )
+    }
+    const next =
+      page.continueCursor !== null && !capped
+        ? { table, cursor: page.continueCursor, page: pageIndex + 1 }
+        : table === 'tips'
+          ? { table: 'highlightTips' as const, cursor: null, page: 0 }
+          : null
+    if (next) {
+      await ctx.scheduler.runAfter(0, internal.tabs.expireUnacceptedTips, {
+        ...next,
+        cutoff,
+        lookbackMs,
+        limit,
+        maxPages,
+      })
+    }
+    return {
+      table,
+      cutoff,
+      lookbackMs,
+      expired: page.expired,
+      kept: page.kept.length,
+      capped,
+      next,
+    }
+  },
 })
 
 /**

@@ -8938,7 +8938,8 @@ describe('tab activity not accepted here (#647)', () => {
 /**
  * Tab tips prepared but never accepted (#706): a refused or abandoned submit
  * leaves the row `PREPARED`; the expiry cron moves it to `EXPIRED` once no
- * submit can accept it any more (300 s after prepare, plus the margin).
+ * submit can accept it any more (300 s after prepare, plus the margin). A
+ * call reads one bounded page and schedules the next page of the pass.
  */
 describe('tab tips that were never accepted (#706)', () => {
   /** Prepare lifetime (300 s) plus the margin (300 s), from prepare. */
@@ -8947,8 +8948,44 @@ describe('tab tips that were never accepted (#706)', () => {
   async function tipRow(t: T, id: Id<'tips'> | Id<'highlightTips'>) {
     return t.run(async (ctx) => (await ctx.db.get(id))!)
   }
-  const expire = (t: T, limit?: number) =>
-    t.mutation(internal.tabs.expireUnacceptedTips, limit ? { limit } : {})
+  type StepArgs = {
+    table?: 'tips' | 'highlightTips'
+    cursor?: string | null
+    cutoff?: number
+    lookbackMs?: number
+    limit?: number
+    maxPages?: number
+    page?: number
+  }
+  const step = (t: T, args: StepArgs) =>
+    t.mutation(internal.tabs.expireUnacceptedTips, args)
+
+  /**
+   * One cron run: the first call, then each page it schedules, called here
+   * in turn (the test clock does not run scheduled functions).
+   */
+  async function pass(
+    t: T,
+    options: Omit<StepArgs, 'table' | 'cursor' | 'page'> = {}
+  ) {
+    let result = await step(t, options)
+    const steps = [result]
+    while (result.next) {
+      if (steps.length > 100) throw new Error('the pass did not end')
+      result = await step(t, {
+        ...options,
+        ...result.next,
+        cutoff: result.cutoff,
+        lookbackMs: result.lookbackMs,
+      })
+      steps.push(result)
+    }
+    return {
+      expired: steps.reduce((n, s) => n + s.expired, 0),
+      kept: steps.reduce((n, s) => n + s.kept, 0),
+      steps,
+    }
+  }
 
   it('a refused submit (acceptor key not listed) leaves PREPARED and nothing taken; the cron then expires it once', async () => {
     const t = convexTest(schema, modules)
@@ -8968,12 +9005,12 @@ describe('tab tips that were never accepted (#706)', () => {
 
     // Not yet: a submit at 300 s may still accept it, and the margin follows.
     vi.setSystemTime(prepared.createdAt + LIFETIME_AND_MARGIN)
-    expect(await expire(t)).toEqual({ expired: 0, kept: 0 })
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
     expect((await tipRow(t, p.prepareId)).status).toBe('PREPARED')
 
     const past = prepared.createdAt + LIFETIME_AND_MARGIN + 1
     vi.setSystemTime(past)
-    expect(await expire(t)).toEqual({ expired: 1, kept: 0 })
+    expect(await pass(t)).toMatchObject({ expired: 1, kept: 0 })
     const row = await tipRow(t, p.prepareId)
     expect(row.status).toBe('EXPIRED')
     expect(row.failureReason).toBe(TAB_NOT_ACCEPTED)
@@ -8981,7 +9018,7 @@ describe('tab tips that were never accepted (#706)', () => {
     expect(row.tabReceiptId).toBeUndefined()
     expect((await account(t)).outstanding).toBe(before)
     // Idempotent.
-    expect(await expire(t)).toEqual({ expired: 0, kept: 0 })
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
   })
 
   it('does not expire a tip whose submit is in flight at 299 s', async () => {
@@ -8990,10 +9027,10 @@ describe('tab tips that were never accepted (#706)', () => {
     const p = await prepare(t, s)
     const { createdAt } = await tipRow(t, p.prepareId)
     vi.setSystemTime(createdAt + 299_000)
-    expect(await expire(t)).toEqual({ expired: 0, kept: 0 })
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
     await submit(t, s, p)
     vi.setSystemTime(createdAt + LIFETIME_AND_MARGIN + 3_600_000)
-    expect(await expire(t)).toEqual({ expired: 0, kept: 0 })
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
     expect((await tipRow(t, p.prepareId)).status).toBe('ACCEPTED')
     expect(await receiptStatuses(t)).toEqual(['ACCEPTED'])
   })
@@ -9004,15 +9041,15 @@ describe('tab tips that were never accepted (#706)', () => {
     const p = await prepare(t, s)
     const { createdAt } = await tipRow(t, p.prepareId)
     vi.setSystemTime(createdAt + 300_000)
-    const [accepted, run] = await Promise.all([submit(t, s, p), expire(t)])
+    const [accepted, run] = await Promise.all([submit(t, s, p), pass(t)])
     expect(accepted.status).toBe('ACCEPTED')
-    expect(run).toEqual({ expired: 0, kept: 0 })
+    expect(run).toMatchObject({ expired: 0, kept: 0 })
     vi.setSystemTime(createdAt + LIFETIME_AND_MARGIN + 1)
-    expect(await expire(t)).toEqual({ expired: 0, kept: 0 })
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
     expect((await tipRow(t, p.prepareId)).status).toBe('ACCEPTED')
   })
 
-  it('keeps a PREPARED row that has a receipt for its client reference', async () => {
+  it('keeps and logs a PREPARED row that has a receipt for its client reference', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const p = await prepare(t, s)
@@ -9024,13 +9061,18 @@ describe('tab tips that were never accepted (#706)', () => {
         tabReceiptId: undefined,
       })
     })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { createdAt } = await tipRow(t, p.prepareId)
     vi.setSystemTime(createdAt + LIFETIME_AND_MARGIN + 1)
-    expect(await expire(t)).toEqual({ expired: 0, kept: 1 })
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 1 })
     expect((await tipRow(t, p.prepareId)).status).toBe('PREPARED')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('out of step'), {
+      table: 'tips',
+      ids: [p.prepareId],
+    })
   })
 
-  it('expires passage tab tips too, leaves wallet tips in flight alone, and is bounded per run', async () => {
+  it('expires passage tab tips too, leaves wallet tips in flight alone, and reads one page per call', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     const article1 = await prepare(t, s)
@@ -9052,13 +9094,106 @@ describe('tab tips that were never accepted (#706)', () => {
     })
     const { createdAt } = await tipRow(t, passage.prepareId)
     vi.setSystemTime(createdAt + LIFETIME_AND_MARGIN + 1)
-    // One per table per run.
-    expect(await expire(t, 1)).toEqual({ expired: 2, kept: 0 })
-    expect(await expire(t, 1)).toEqual({ expired: 1, kept: 0 })
-    expect(await expire(t, 1)).toEqual({ expired: 0, kept: 0 })
+    // One row per call: each tips page holds one of the three PREPARED rows
+    // (two tab rows and the wallet row), then highlightTips holds the passage.
+    const run = await pass(t, { limit: 1 })
+    expect(run.expired).toBe(3)
+    const tipsSteps = run.steps.filter((s) => s.table === 'tips')
+    expect(tipsSteps.length).toBeGreaterThanOrEqual(3)
+    expect(tipsSteps.every((s) => s.expired <= 1)).toBe(true)
+    expect(
+      run.steps
+        .filter((s) => s.table === 'highlightTips')
+        .reduce((n, s) => n + s.expired, 0)
+    ).toBe(1)
     for (const p of [article1, article2, passage]) {
       expect((await tipRow(t, p.prepareId)).status).toBe('EXPIRED')
     }
     expect((await tipRow(t, walletId)).status).toBe('PREPARED')
+    // The first call schedules the next page with the same cutoff.
+    const scheduled = await t.run((ctx) =>
+      ctx.db.system.query('_scheduled_functions').collect()
+    )
+    expect(scheduled[0]?.args[0]).toMatchObject({
+      table: 'tips',
+      page: 1,
+      cutoff: run.steps[0]!.cutoff,
+      lookbackMs: 24 * 60 * 60 * 1000,
+      limit: 1,
+      maxPages: 5,
+    })
+  })
+
+  it('150 kept rows older than a stale one do not hold it back: it expires in the same run, on the second page', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const accepted = await prepare(t, s)
+    await submit(t, s, accepted)
+    const stale = await prepare(t, s)
+    const staleRow = await tipRow(t, stale.prepareId)
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.get(accepted.prepareId as Id<'tips'>))!
+      const { _id, _creationTime, ...rest } = row
+      void _id
+      void _creationTime
+      for (let i = 0; i < 150; i += 1) {
+        await ctx.db.insert('tips', {
+          ...rest,
+          status: 'PREPARED',
+          requestId: `kept-${i}`,
+          clientRef: i.toString(16).padStart(32, '0'),
+          createdAt: staleRow.createdAt - 1_000 - i,
+        })
+      }
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.setSystemTime(staleRow.createdAt + LIFETIME_AND_MARGIN + 1)
+    const run = await pass(t)
+    expect(run.steps.map((s) => [s.table, s.expired, s.kept])).toEqual([
+      ['tips', 0, 100],
+      ['tips', 1, 50],
+      ['highlightTips', 0, 0],
+    ])
+    expect((await tipRow(t, stale.prepareId)).status).toBe('EXPIRED')
+    // The next run reads them again and changes nothing.
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 150 })
+  })
+
+  it('leaves a stale row older than the 24-hour window to an operator run with a wider window', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s)
+    const { createdAt } = await tipRow(t, p.prepareId)
+    const day = 24 * 60 * 60 * 1000
+    vi.setSystemTime(createdAt + LIFETIME_AND_MARGIN + day + 1)
+    expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
+    expect((await tipRow(t, p.prepareId)).status).toBe('PREPARED')
+    expect(await pass(t, { lookbackMs: 2 * day })).toMatchObject({
+      expired: 1,
+    })
+    expect((await tipRow(t, p.prepareId)).status).toBe('EXPIRED')
+  })
+
+  it('reads at most 5 pages of a table per run, warns at the cap, and expires the rest next run', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const prepared = []
+    for (let i = 0; i < 7; i += 1) prepared.push(await prepare(t, s))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const last = await tipRow(t, prepared[6]!.prepareId)
+    vi.setSystemTime(last.createdAt + LIFETIME_AND_MARGIN + 1)
+    const first = await pass(t, { limit: 1 })
+    expect(first.expired).toBe(5)
+    expect(
+      first.steps.filter((s) => s.table === 'tips').map((s) => s.capped)
+    ).toEqual([false, false, false, false, true])
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('page cap'),
+      expect.objectContaining({ table: 'tips', pages: 5, limit: 1 })
+    )
+    expect(await pass(t, { limit: 1 })).toMatchObject({ expired: 2 })
+    for (const p of prepared) {
+      expect((await tipRow(t, p.prepareId)).status).toBe('EXPIRED')
+    }
   })
 })
