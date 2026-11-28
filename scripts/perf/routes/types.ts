@@ -30,15 +30,20 @@ export type PageLoadBudget = {
    * reported, not gated. The desktop profile is never gated. */
   lcpMobileMs?: number
   /**
-   * `false` only on a signed-in route whose largest paint is drawn from the
-   * browser's session (the session lives in the browser, so the server HTML
-   * cannot hold who is here or their figures). The check then reports, and
+   * `false` only on a route whose largest paint is drawn from what the
+   * browser holds: a signed-in route's session (the server HTML cannot hold
+   * who is here or their figures), or the Write desk's drafts kept on this
+   * device. The check then reports, and
    * does not gate, "LCP element is not in the server HTML"; every other
    * budget stays gated, and the server HTML must still hold the page's
    * heading and reserve the space, so nothing moves when the session
    * resolves (CLS stays gated). Public routes keep the rule.
    */
   lcpInServerHtml?: false
+  /** With `lcpInServerHtml: false` on a public route: its largest paint is
+   * drawn from what this device keeps (the Write desk's drafts, written
+   * signed out too), which no server can know. */
+  deviceHeld?: true
 }
 
 export type PageLoadRoute = {

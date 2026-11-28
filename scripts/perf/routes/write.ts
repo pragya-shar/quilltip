@@ -14,6 +14,25 @@ export const routes: PerfRoutes = {
   // Their first response with JavaScript off (a plain page that says Write
   // needs it, never indexed): scripts/app-checks/write.ts.
   noScript: ['/write', '/write/[id]'],
-  // No page-load or font entries: these are not reading pages, and the
-  // reading face is measured on the article.
+  // The desk, signed out at first load. Its content is this device's drafts
+  // (kept in the browser, written signed out too), so the server cannot know
+  // whether the desk is empty: the server HTML holds the heading and the
+  // skeleton that keeps the space, and the largest paint (the empty desk's
+  // line, or the draft last edited) comes after the device read. Budgets:
+  // the measured run plus a margin (see the pull request).
+  pageLoad: [
+    {
+      name: 'write desk',
+      path: '/write',
+      budget: {
+        htmlKb: 60,
+        cssKb: 40,
+        fontKb: 101,
+        cls: 0.05,
+        lcpInServerHtml: false,
+        deviceHeld: true,
+      },
+    },
+  ],
+  // No font entries: the reading face is measured on the article.
 }
