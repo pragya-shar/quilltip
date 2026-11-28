@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TabServicesContext } from '../../hooks/tab/TabServicesContext'
 import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
@@ -29,6 +29,7 @@ import {
   type SessionKeyStore,
 } from '../../lib/stellar/v2/tab'
 import { writePendingOperation } from '../../lib/tab-ui/device-memory'
+import { KeyStepTimeout, deviceKeyWithinLimit } from '../../lib/tab-ui/key-step'
 import type { MyTab, MyTabTips, TabServices } from '../../lib/tab-ui/types'
 import {
   FakeTabServer,
@@ -363,16 +364,17 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
  * The real key store, with the first `generate` (or `getByPublicKey`)
- * replaced: `hang` never settles, `late` stores a real key after `lateMs`.
- * `forgetDelayMs` holds every deletion back, so a late key stays listed for
- * a while after it arrives. `list` slows the reads of the keys once a key
- * was generated: the first one never settles (`hang-once`), or each one
- * waits that many ms.
+ * replaced: `hang` never settles, `reject` fails at once, `late` stores a
+ * real key after `lateMs`. `forgetDelayMs` holds every deletion back, so a
+ * late key stays listed for a while after it arrives. `list` slows the
+ * reads of the keys once a key was generated: the first one never settles
+ * (`hang-once`), or each one waits that many ms. `hangNextList()` makes the
+ * next read of the keys never settle.
  */
 function slowStore(
   real: SessionKeyStore,
   plan: {
-    generate?: 'hang' | { lateMs: number }
+    generate?: 'hang' | 'reject' | { lateMs: number }
     read?: 'hang'
     forgetDelayMs?: number
     list?: 'hang-once' | number
@@ -384,6 +386,7 @@ function slowStore(
   let readCalls = 0
   let generated = false
   let listHung = false
+  let hangNext = false
   const store: SessionKeyStore = {
     ...real,
     generate: (scope) => {
@@ -397,11 +400,17 @@ function slowStore(
         return key
       }
       if (plan.generate === 'hang') return new Promise(() => {})
+      if (plan.generate === 'reject')
+        return Promise.reject(new Error('The key could not be stored.'))
       return wait(plan.generate.lateMs)
         .then(() => real.generate(scope))
         .then((key) => (late.key = key))
     },
     list: (scope) => {
+      if (hangNext) {
+        hangNext = false
+        return new Promise(() => {})
+      }
       if (generated && plan.list === 'hang-once' && !listHung) {
         listHung = true
         return new Promise(() => {})
@@ -422,7 +431,15 @@ function slowStore(
       if (publicKey === late.key?.info.publicKey) late.removed = true
     },
   }
-  return { store, late, removed, calls: () => ({ generateCalls, readCalls }) }
+  return {
+    store,
+    late,
+    removed,
+    calls: () => ({ generateCalls, readCalls }),
+    hangNextList: () => {
+      hangNext = true
+    },
+  }
 }
 
 function failureOf(op: Op) {
@@ -567,6 +584,85 @@ describe('the device key step has a time limit (#700)', () => {
     expect(world.prepared).toHaveLength(1)
     expect(world.prepared).not.toContain(slow.removed[0])
     expect(await keysIn(real)).toEqual(world.prepared)
+  })
+
+  it('a re-read of the keys that never settles after a reused key stops at the limit, keeps that key, and the retry reuses it', async () => {
+    const real = createSessionKeyStore(db)
+    // A pending key from an earlier attempt: its public key may have been sent.
+    const pending = (await real.generate(SCOPE)).info.publicKey
+    const world = newWorld(openTab())
+    const slow = slowStore(real, {})
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys?.length === 1)
+    slow.hangNextList()
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(failureOf(out.op!)).toEqual({
+      poll: 'FAILED',
+      failure: FAILURE_COPY.keyTimedOut,
+    })
+    expect(world.prepared).toEqual([])
+    await wait(LIMIT_MS)
+    expect(slow.removed).toEqual([])
+    expect(await keysIn(real)).toEqual([pending])
+
+    act(() => out.op!.retry())
+    await until(() => world.calls.length === 1)
+    expect(world.prepared).toEqual([pending])
+    expect(slow.calls()).toEqual({ generateCalls: 0, readCalls: 2 })
+    expect(await keysIn(real)).toEqual([pending])
+  })
+
+  it('a key step that fails before the limit keeps the general copy', async () => {
+    const world = newWorld(openTab())
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { generate: 'reject' })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(failureOf(out.op!)).toEqual({
+      poll: 'FAILED',
+      failure: FAILURE_COPY.notSent,
+    })
+    expect(slow.calls().generateCalls).toBe(1)
+    expect(world.prepared).toEqual([])
+    expect(world.calls).toEqual([])
+    expect(await keysIn(real)).toEqual([])
+  })
+
+  it('with no limit from the services, the key step stops at 10 s and not before', async () => {
+    vi.useFakeTimers()
+    try {
+      const store: SessionKeyStore = {
+        ...createSessionKeyStore(db),
+        generate: () => new Promise<SessionKey>(() => {}),
+      }
+      let outcome: unknown = 'pending'
+      void deviceKeyWithinLimit({
+        store,
+        scope: SCOPE,
+        localKeys: [],
+        refresh: async () => {},
+      }).then(
+        () => (outcome = 'key'),
+        (error: unknown) => (outcome = error)
+      )
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(outcome).toBe('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toBeInstanceOf(KeyStepTimeout)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('an attempt that ends early has listed its key first, so a retry reuses it and makes no second key', async () => {
