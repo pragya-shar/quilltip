@@ -40,6 +40,7 @@ import type { TipFirstPaint } from './tipFirstPaint'
 import { tipOutcome } from './tipOutcome'
 import { amountWithin } from './amountWithin'
 import { saveReturnTop } from './returnLine'
+import { TESTNET_SENTENCE, markTipAcceptedHere } from './testnet'
 
 /** The arrival after a first publish: loaded only when it is armed. */
 const LiveArrivalSlot = dynamic(
@@ -309,6 +310,9 @@ export function TipBar({
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
+    // This device has had a tip accepted: the first-tip testnet line goes
+    // from the next page load (the shell's pre-paint mark), never now.
+    markTipAcceptedHere()
     const line = pressed.current?.passage ?? null
     onSent({ requestId: state.requestId, amount: state.amount, passage: line })
     // The receipt's code loads now, so it is there by the press.
@@ -696,6 +700,22 @@ export function TipBar({
     // The shell's dock: it reports its height, so toasts sit above the
     // bar and never cover a control the reader needs next.
     <Dock className="qt-read__dock">
+      {/* Before this device's first accepted tip, for a signed-in reader
+          who can tip here: the testnet fact, above the dock's rows, from
+          the first paint (shown or hidden by marks set before paint). On
+          the reader's own article, or once tips prove off, it keeps its
+          room unseen, so the bar never changes size under the reader. */}
+      {article.tippable !== false ? (
+        // The system's testnet line (`TestnetNote`'s class), with marks.
+        <p
+          className="qt-testnet qt-read__testnet-first"
+          {...(notTippable || tip.unavailable === 'own-article'
+            ? { 'data-unseen': '', 'aria-hidden': true }
+            : {})}
+        >
+          {TESTNET_SENTENCE}
+        </p>
+      ) : null}
       {arrivalArmed ? (
         <LiveArrivalSlot
           article={article}

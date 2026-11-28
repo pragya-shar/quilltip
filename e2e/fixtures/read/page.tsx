@@ -32,6 +32,13 @@ const query = new URLSearchParams(location.search)
 // holds a session token: every scenario but a signed-out visitor.
 if (query.get('pay') !== 'signed-out')
   document.documentElement.setAttribute('data-session', 'held')
+// And its device mark: a tip was accepted on this device before.
+try {
+  if (localStorage.getItem('quilltip:tip-accepted-here') === '1')
+    document.documentElement.setAttribute('data-tip-accepted-here', '')
+} catch {
+  // Storage blocked: as a device with no tip yet.
+}
 
 /**
  * The money layer's public tip terms as the server read them, for the tip

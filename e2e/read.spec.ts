@@ -963,6 +963,44 @@ test('the body is a labelled region whose keys are named once they work, and the
   expect(parseFloat(target)).toBeGreaterThanOrEqual(44)
 })
 
+test('the testnet sentence is above the bar before the first tip on this device, and goes on the next load', async ({
+  page,
+}) => {
+  const SENTENCE = 'Quilltip runs on Stellar testnet. Tips are practice money.'
+  const line = page.locator('.qt-read__dock .qt-read__testnet-first')
+  await open(page)
+  // Before any press that moves value, for a reader with a balance.
+  await expect(line).toBeVisible()
+  await expect(line).toHaveText(SENTENCE)
+  const dock = await page.locator('.qt-read__dock').boundingBox()
+  const said = await line.boundingBox()
+  expect(said!.y).toBeLessThan(dock!.y + 40)
+  await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  // Never removed under the reader: it stays for this page.
+  await expect(line).toBeVisible()
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toBeVisible()
+  await expect(line).toBeHidden()
+})
+
+test('the testnet sentence is not in the bar signed out, on the own article or with tips off', async ({
+  page,
+}) => {
+  const line = page.locator('.qt-read__dock .qt-read__testnet-first')
+  for (const query of ['&pay=signed-out', '&pay=own-article', '&tippable=no']) {
+    await open(page, query)
+    await expect(page.locator('.qt-read__dock')).toBeVisible()
+    await expect(line, query).toBeHidden()
+  }
+})
+
 test('every control on the tip bar is at least 44 by 44', async ({ page }) => {
   await open(page)
   await tapLine(page, 'person next to')

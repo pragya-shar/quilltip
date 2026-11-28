@@ -10,10 +10,7 @@ import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
 import { firstName } from '@/system/money/tip'
 import type { ReceiptProps } from '../receipt'
-
-/** The testnet sentence, the same words wherever money is shown. */
-const TESTNET_SENTENCE =
-  'Quilltip runs on Stellar testnet. Tips are practice money.'
+import { TESTNET_SENTENCE } from '../testnet'
 
 /**
  * The receipt for a tip the server accepted: what was sent, to whom, for
