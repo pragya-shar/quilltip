@@ -4,17 +4,24 @@
  *
  * Code on the page may warn before it unloads while something of its own
  * is on its way: the backend client while one of its requests is pending,
- * and the auth library while it refreshes the session token, which it
- * starts the moment the backend confirms a sign-in. The sign-in page
- * therefore asks the page itself whether leaving now would warn: it
- * dispatches a `beforeunload` that can be cancelled and looks whether any
- * listener cancelled it. It asks again every PROBE_EVERY_MS until nothing
- * objects, at most QUIET_WAIT_MS, then navigates. No warning is ever
- * silenced; past the limit the navigation goes anyway, and on a very slow
+ * and the auth library while it refreshes the session token. It refreshes
+ * once on each page, a few milliseconds after the backend confirms the
+ * token the page holds: after a sign-in, and on a page load with a stored
+ * token. The sign-in page therefore asks the page itself whether leaving
+ * now would warn: it dispatches a `beforeunload` that can be cancelled and
+ * looks whether any listener cancelled it. It asks again every
+ * PROBE_EVERY_MS. With `awaitGuardMs`, a page that is quiet so far waits
+ * that long for the refresh to begin, then for it to end; a quiet moment
+ * before the refresh has begun is not enough, because the refresh can
+ * start between the question and the browser's own unload. At most
+ * QUIET_WAIT_MS in all, then it navigates. No warning is ever silenced;
+ * past the limit the navigation goes anyway, and on a very slow
  * connection the browser may then still ask.
  */
 export const QUIET_WAIT_MS = 2_000
 export const PROBE_EVERY_MS = 25
+/** How long a quiet page waits for the auth library's refresh to begin. */
+export const REFRESH_START_WAIT_MS = 600
 
 /**
  * Set on every probe, so a listener can tell a probe from a real unload.
@@ -38,10 +45,15 @@ export function wouldWarn(target: EventTarget): boolean {
 export async function leaveWhenQuiet(
   go: () => void,
   limitMs = QUIET_WAIT_MS,
-  target: EventTarget | null = typeof window === 'undefined' ? null : window
+  target: EventTarget | null = typeof window === 'undefined' ? null : window,
+  awaitGuardMs = 0
 ): Promise<void> {
   const started = Date.now()
-  while (target && wouldWarn(target) && Date.now() - started < limitMs)
+  let warned = false
+  while (target && Date.now() - started < limitMs) {
+    if (wouldWarn(target)) warned = true
+    else if (warned || Date.now() - started >= awaitGuardMs) break
     await new Promise((resolve) => setTimeout(resolve, PROBE_EVERY_MS))
+  }
   go()
 }

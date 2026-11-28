@@ -61,6 +61,11 @@ function treeFromEnv(): LegacyRouteTree {
 
 const TREE = treeFromEnv()
 
+/** Whether a legacy page serves `href` in this build. */
+export function servedByLegacyHere(href: string): boolean {
+  return servedByLegacy(href, TREE)
+}
+
 /**
  * How a link from the shell prefetches its target (system/components/AppLink):
  * - `never`: a legacy page. Crossing root layouts is a full page load, and a

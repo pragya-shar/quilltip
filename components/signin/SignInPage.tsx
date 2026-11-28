@@ -1,13 +1,49 @@
 'use client'
 
 import './signin.css'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useRouter } from 'next/navigation'
 import { Heading } from '@/system/components/Heading'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
-import { leaveWhenQuiet } from '@/lib/auth/leaveWhenQuiet'
+import {
+  QUIET_WAIT_MS,
+  REFRESH_START_WAIT_MS,
+  leaveWhenQuiet,
+} from '@/lib/auth/leaveWhenQuiet'
 import { sameSitePath } from '@/lib/auth/returnPath'
+import { servedByLegacyHere } from '@/lib/routing/legacyRoutes'
 import { SignInForm } from './SignInForm'
+
+/**
+ * Goes back to `destination` once signed in. A page of the shell is reached
+ * inside the app: the same client already holds the new session, and no
+ * unload happens, so nothing can ask "Leave page?". A legacy page has its
+ * own layout and client, so it needs a full page load; that load waits
+ * until the auth library's refresh of the new token has begun and ended
+ * (`leaveWhenQuiet`), since the library asks "Leave page?" while it runs.
+ */
+function useGoBack(destination: string) {
+  const router = useRouter()
+  return useCallback(
+    (how: 'push' | 'replace') => {
+      if (!servedByLegacyHere(destination)) {
+        router[how](destination)
+        return
+      }
+      void leaveWhenQuiet(
+        () =>
+          how === 'replace'
+            ? window.location.replace(destination)
+            : window.location.assign(destination),
+        QUIET_WAIT_MS,
+        window,
+        REFRESH_START_WAIT_MS
+      )
+    },
+    [router, destination]
+  )
+}
 
 /** How long a held session token may keep the form hidden while auth has
  * not answered; after that the form shows, so a slow backend never leaves
@@ -22,9 +58,8 @@ const HEADINGS: Record<AuthMode, string> = {
 /**
  * The /signin page's working part: the heading and the same form as the
  * sheet. After a sign-in it goes back to the page the person came from (a
- * same-site path only), with a full page load so a page from either layout
- * gets the new session; that page shows any kept intent ready, and acts on
- * nothing. Someone who is already signed in never sees the form: the page
+ * same-site path only; `useGoBack`); that page shows any kept intent
+ * ready, and acts on nothing. Someone who is already signed in never sees the form: the page
  * replaces itself with the way back. `children` is the no-script note,
  * shown under the heading.
  */
@@ -39,6 +74,7 @@ export function SignInPage({
 }) {
   const phase = useAuthPhase()
   const destination = sameSitePath(returnTo)
+  const goBack = useGoBack(destination)
   const [mode, setMode] = useState<AuthMode>(initialMode)
   // Whether the person was already signed in when the page opened; a
   // sign-in made here hands over to the form's own return.
@@ -49,9 +85,8 @@ export function SignInPage({
       setArrivedSignedIn(phase === 'signed-in')
   }, [arrivedSignedIn, phase])
   useEffect(() => {
-    if (arrivedSignedIn)
-      void leaveWhenQuiet(() => window.location.replace(destination))
-  }, [arrivedSignedIn, destination])
+    if (arrivedSignedIn) goBack('replace')
+  }, [arrivedSignedIn, goBack])
   useEffect(() => {
     const id = window.setTimeout(() => setWaitedLong(true), HELD_WAIT_MS)
     return () => window.clearTimeout(id)
@@ -79,9 +114,7 @@ export function SignInPage({
             <SignInForm
               initialMode={initialMode}
               onModeChange={setMode}
-              onSignedIn={() =>
-                void leaveWhenQuiet(() => window.location.assign(destination))
-              }
+              onSignedIn={() => goBack('push')}
               returnTo={destination}
             />
           </>

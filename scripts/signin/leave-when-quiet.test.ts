@@ -52,6 +52,35 @@ describe('leaving the sign-in page', () => {
     expect(go).toHaveBeenCalledTimes(2)
   })
 
+  it('waiting for a guard, a page quiet so far waits for it to begin and end', async () => {
+    // The refresh begins 60 ms in and runs 80 ms: quiet at the start is
+    // not enough.
+    const t0 = Date.now()
+    const busy = () => {
+      const at = Date.now() - t0
+      return at >= 60 && at < 140
+    }
+    const go = vi.fn()
+    await leaveWhenQuiet(go, 2_000, pageWithGuard(busy), 600)
+    expect(go).toHaveBeenCalledTimes(1)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(140)
+    expect(Date.now() - t0).toBeLessThan(600)
+  })
+
+  it('waiting for a guard that never begins, goes once the wait is over', async () => {
+    const go = vi.fn()
+    const t0 = Date.now()
+    await leaveWhenQuiet(
+      go,
+      2_000,
+      pageWithGuard(() => false),
+      120
+    )
+    expect(go).toHaveBeenCalledTimes(1)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(100)
+    expect(Date.now() - t0).toBeLessThan(1_000)
+  })
+
   it('asks without silencing anything: the guard still warns on a real unload', () => {
     const target = pageWithGuard(() => true)
     expect(wouldWarn(target)).toBe(true)
