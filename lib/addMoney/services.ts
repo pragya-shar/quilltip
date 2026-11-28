@@ -57,6 +57,9 @@ export type Reading = {
   deviceKeyId: number | null
   /** The indexer's latest ledger, for dates; null when unknown. */
   ledger: LedgerClock | null
+  /** A first tip with a passkey (no wallet) can go through now: the one
+   * public answer the newcomer sheet reads too. */
+  passkeyTipAvailable?: boolean
 }
 
 export type WalletRow = {

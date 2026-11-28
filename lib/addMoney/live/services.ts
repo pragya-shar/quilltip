@@ -209,6 +209,7 @@ function useDevice(
 function useLiveReading(): Reading | undefined {
   const session = useQuery(api.balance.session, {})
   const tab = useQuery(api.tabs.getMyTab, {})
+  const passkey = useQuery(api.sponsorStore.passkeyTipAvailable, {})
   const address = session?.wallet?.address ?? null
   const ledger = session?.ledger ?? null
   const serverKeys = tab === undefined ? undefined : (tab?.keys ?? [])
@@ -236,7 +237,7 @@ function useLiveReading(): Reading | undefined {
     } catch {
       retired = []
     }
-    return readingFromSession(session, {
+    const reading = readingFromSession(session, {
       address,
       keys: (tab?.keys ?? []).map((k) => ({
         keyId: k.keyId,
@@ -251,7 +252,8 @@ function useLiveReading(): Reading | undefined {
       device: device.kind,
       deviceKeyId: device.keyId,
     })
-  }, [session, tab, address, device])
+    return { ...reading, passkeyTipAvailable: passkey === true }
+  }, [session, tab, address, device, passkey])
 }
 
 /** The Tab call for an operation, with the server's prepare. */

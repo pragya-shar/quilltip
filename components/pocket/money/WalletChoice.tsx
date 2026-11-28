@@ -33,6 +33,7 @@ export function WalletChoice({
   onChoose,
   onNoWallet,
   pendingId,
+  note = null,
 }: {
   title: string
   load: () => Promise<WalletRow[]>
@@ -40,6 +41,8 @@ export function WalletChoice({
   /** "No wallet on this phone?": the reader cannot connect one here. */
   onNoWallet: () => void
   pendingId: string | null
+  /** One line under the rows for a reader who may have no wallet. */
+  note?: string | null
 }) {
   const [rows, setRows] = useState<WalletRow[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -125,6 +128,7 @@ export function WalletChoice({
           ))}
         </ul>
       ) : null}
+      {note ? <p className="qt-add__fine">{note}</p> : null}
       <p className="qt-add__fine">
         Connecting shares your address. It does not send money. Keep your
         recovery phrase private; Quilltip will never ask for it.

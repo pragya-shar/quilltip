@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { quickTipsRows, thisDevice } from '@/lib/addMoney/devices'
+import {
+  quickTipsRows,
+  shortQuickTipsRows,
+  thisDevice,
+} from '@/lib/addMoney/devices'
 import type { DeviceKey, Reading } from '@/lib/addMoney/services'
 
 const DAY = 17_280
@@ -117,5 +121,30 @@ describe('quick tips in Balance', () => {
     expect(thisDevice(reading({ device: 'storage-unavailable' }), NOW)).toEqual(
       { kind: 'unavailable' }
     )
+  })
+})
+
+describe('the short list of devices', () => {
+  it('shows this device first, then the most recent others, five in all, with 25 keys', () => {
+    const keys = [
+      ...Array.from({ length: 24 }, (_, i) => key({ keyId: i + 1 })),
+      key({ keyId: 0, here: true }),
+      key({ keyId: 30, revoked: true }),
+    ]
+    const all = quickTipsRows(reading({ keys }), NOW)
+    const { rows, more } = shortQuickTipsRows(all)
+    expect(rows.map((r) => r.key.keyId)).toEqual([0, 24, 23, 22, 21])
+    expect(more).toBe(true)
+    // Turned off and not yet confirmed: only under "Show all".
+    expect(rows.some((r) => r.unconfirmed)).toBe(false)
+    expect(all.some((r) => r.key.keyId === 30)).toBe(true)
+  })
+
+  it('has nothing more to show with five or fewer', () => {
+    const all = quickTipsRows(
+      reading({ keys: [key({ keyId: 1 }), key({ keyId: 2 })] }),
+      NOW
+    )
+    expect(shortQuickTipsRows(all).more).toBe(false)
   })
 })

@@ -71,3 +71,20 @@ export function quickTipsRows(reading: Reading, now: number): DeviceRow[] {
         Number(b.key.here) - Number(a.key.here) || b.key.keyId - a.key.keyId
     )
 }
+
+/** How many devices Balance lists before "Show all". */
+export const SHORT_LIST = 5
+
+/**
+ * The short list: this device first, then the most recent others, five in
+ * all; approvals turned off (confirmed or not) wait for "Show all". `more`
+ * says whether "Show all" has anything to add.
+ */
+export function shortQuickTipsRows(
+  rows: DeviceRow[],
+  limit = SHORT_LIST
+): { rows: DeviceRow[]; more: boolean } {
+  const live = rows.filter((r) => !r.unconfirmed)
+  const short = live.slice(0, limit)
+  return { rows: short, more: rows.length > short.length }
+}

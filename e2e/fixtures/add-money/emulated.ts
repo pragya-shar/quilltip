@@ -14,6 +14,8 @@
  *   ?other-key        another device has quick tips
  *   ?slow             the network takes 25 s to confirm
  *   ?closing          a withdrawal of the balance is under way
+ *   ?passkey          a first tip with a passkey is available
+ *   ?many=<n>         n other devices have quick tips
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
@@ -97,6 +99,17 @@ if (device === 'ready' || device === 'expired' || device === 'unchecked')
     here: true,
     retired: false,
   })
+for (let i = 0; i < Number(params.get('many') ?? 0); i++)
+  startKeys.push({
+    keyId: 100 + i,
+    publicKey: (200 + i).toString(16).padStart(2, '0').repeat(32),
+    validUntilLedger: ledger.sequence + 6 * DAY,
+    revoked: false,
+    spendLimit: (BigInt(50) * XLM).toString(),
+    acceptedTotal: '0',
+    here: false,
+    retired: false,
+  })
 if (params.has('other-key'))
   startKeys.push({
     keyId: 1,
@@ -126,6 +139,7 @@ let reading: Reading = {
   device,
   deviceKeyId: device === 'ready' ? 0 : null,
   ledger,
+  passkeyTipAvailable: params.has('passkey'),
 }
 const listeners = new Set<() => void>()
 function set(next: Partial<Reading>) {

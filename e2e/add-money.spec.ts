@@ -443,6 +443,9 @@ test.describe('turning quick tips off', () => {
     )
     await expect(sheet(page)).not.toContainText('nothing changed')
     await press(sheet(page).getByRole('button', { name: 'Done' }))
+    // Turned off and not yet confirmed: out of the short list, under Show
+    // all, where Confirm in wallet stays.
+    await press(page.getByRole('button', { name: 'Show all' }))
     await expect(
       page.locator('.qt-quick__device').first().getByRole('button', {
         name: 'Confirm in wallet',
@@ -506,4 +509,37 @@ test('the smallest amount is a whole dollar a quarter above the contract floor',
   await s.getByLabel('Amount in dollars').fill('1.5')
   await press(s.getByRole('button', { name: /^Review/ }))
   await expect(s).toContainText('The smallest you can add is $2.')
+})
+
+test('Balance lists five devices, this one first, then Show all', async ({
+  page,
+}) => {
+  await open(page, 'device=ready&many=25', '/balance')
+  const rows = page.locator('.qt-quick__device')
+  await expect(rows).toHaveCount(5)
+  await expect(rows.first()).toContainText('This device')
+  await press(page.getByRole('button', { name: 'Show all' }))
+  await expect(rows).toHaveCount(26)
+})
+
+test('the wallet choice says what a wallet is for, and names the passkey path only when it is on', async ({
+  page,
+}) => {
+  await open(page, 'balance=0')
+  await toReview(page)
+  await press(
+    sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+  )
+  await expect(sheet(page)).toContainText(
+    'A wallet holds your own testnet XLM; it is how you add money here.'
+  )
+  await expect(sheet(page)).not.toContainText('passkey')
+  await open(page, 'balance=0&passkey')
+  await toReview(page)
+  await press(
+    sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+  )
+  await expect(sheet(page)).toContainText(
+    'Practice money with a passkey needs no wallet.'
+  )
 })

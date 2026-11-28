@@ -37,6 +37,7 @@ import {
 import {
   NOTHING_ADDED,
   TESTNET_FOOT,
+  noWalletLine,
   replacesLine,
   feeRow,
   feeSpoken,
@@ -494,6 +495,7 @@ export function AddMoneyFlow({
         pendingId={step.pendingId}
         onChoose={(row) => choose(row, step.purpose)}
         onNoWallet={() => setStep({ at: 'stop', why: 'no-wallet' })}
+        note={noWalletLine(reading?.passkeyTipAvailable === true)}
       />
     )
   } else if (step.at === 'link') {

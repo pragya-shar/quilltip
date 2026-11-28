@@ -16,6 +16,19 @@ export function networkName(
   return 'Stellar testnet'
 }
 
+/**
+ * Under the wallet choice, for a reader who may have no wallet: what a
+ * wallet is for here, and, only while the passkey path is on, that it
+ * needs none.
+ */
+export function noWalletLine(passkeyTipAvailable: boolean): string {
+  const wallet =
+    'A wallet holds your own testnet XLM; it is how you add money here.'
+  return passkeyTipAvailable
+    ? `${wallet} Practice money with a passkey needs no wallet.`
+    : wallet
+}
+
 /** The one testnet line, at the foot of the sheet where money comes in. */
 export const TESTNET_FOOT =
   'Quilltip runs on Stellar testnet. Tips are practice money.'

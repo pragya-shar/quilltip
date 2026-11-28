@@ -7,6 +7,7 @@ import {
   feeRow,
   formatUntil,
   networkName,
+  noWalletLine,
   replacesLine,
   signingLine,
 } from '@/lib/addMoney/words'
@@ -65,6 +66,17 @@ describe('the consent, from the prepared request', () => {
   it('writes the time on a 24 hour clock', () => {
     expect(formatUntil(new Date(Date.UTC(2026, 11, 4, 9, 5)), 'UTC')).toBe(
       'Fri 4 Dec, 09:05'
+    )
+  })
+})
+
+describe('the line for a reader with no wallet', () => {
+  it('says what a wallet is for, and offers no passkey path while it is off', () => {
+    expect(noWalletLine(false)).toBe(
+      'A wallet holds your own testnet XLM; it is how you add money here.'
+    )
+    expect(noWalletLine(true)).toBe(
+      'A wallet holds your own testnet XLM; it is how you add money here. Practice money with a passkey needs no wallet.'
     )
   })
 })

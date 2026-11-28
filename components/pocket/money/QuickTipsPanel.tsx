@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
@@ -9,7 +10,11 @@ import {
   formatTokenAmount,
 } from '@/lib/payments/money'
 import { keyUntil } from '@/lib/addMoney/consent'
-import { quickTipsRows, thisDevice } from '@/lib/addMoney/devices'
+import {
+  quickTipsRows,
+  shortQuickTipsRows,
+  thisDevice,
+} from '@/lib/addMoney/devices'
 import { unconfirmedStops } from '@/lib/payments/signOutStop'
 import type { AddMoneyServices } from '@/lib/addMoney/services'
 import {
@@ -43,11 +48,14 @@ function used(
  */
 export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
   const reading = services.useReading()
+  const [showAll, setShowAll] = useState(false)
   if (!reading || reading.status === 'none' || !reading.address) return null
   const now = services.now()
   const device = thisDevice(reading, now)
   if (!device) return null
-  const rows = quickTipsRows(reading, now)
+  const all = quickTipsRows(reading, now)
+  const short = shortQuickTipsRows(all)
+  const rows = showAll ? all : short.rows
   // Keys a sign-out here asked Quilltip to stop, without a confirmation.
   const notStopped = reading.userId ? unconfirmedStops(reading.userId) : []
   const line =
@@ -80,7 +88,7 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
           Renew now
         </Button>
       ) : null}
-      {rows.length > 0 ? (
+      {all.length > 0 ? (
         <>
           <h3 className="qt-add__heading">Quick tips on your devices</h3>
           <ul className="qt-quick__devices">
@@ -141,6 +149,11 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
               )
             })}
           </ul>
+          {!showAll && short.more ? (
+            <Button variant="quiet" onClick={() => setShowAll(true)}>
+              Show all
+            </Button>
+          ) : null}
           <p className="qt-add__fine">{LEDGER_FINE_PRINT}</p>
         </>
       ) : null}
