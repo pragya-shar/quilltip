@@ -468,10 +468,12 @@ describe('read-only CLI', () => {
       facts?: (call: number) => Partial<LiveReadFacts>
       buildFails?: boolean
       logFails?: boolean
+      lock?: 'free' | 'busy' | 'takeover'
     } = {}
   ) {
     const spawned: string[][] = []
     const built: string[] = []
+    const locked: string[] = []
     const logged: Record<string, unknown>[] = []
     const out: string[] = []
     let calls = 0
@@ -509,9 +511,43 @@ describe('read-only CLI', () => {
           }
           logged.push(entry)
         },
+        lock: (request) => {
+          locked.push(
+            `lock ${request.deployment} ${request.operation}${request.takeOver ? ' take-over' : ''}`
+          )
+          if (options.lock === 'busy') {
+            throw new NetworkGuardError('live run lock', [
+              {
+                code: 'LIVE_LOCK_BUSY',
+                message:
+                  'Another live run holds it: live-window convex-run chain/indexer:redispatch, pid 4242 on host-a (user op) since 2026-12-20T08:59:00.000Z.',
+              },
+            ])
+          }
+          const holder = {
+            tool: 'live-read' as const,
+            operation: request.operation,
+            deployment: request.deployment,
+            pid: 1,
+            host: 'host-a',
+            user: 'op',
+            startedAt: '2026-12-20T09:00:00.000Z',
+            nonce: 'n',
+          }
+          return {
+            holder,
+            replaced:
+              options.lock === 'takeover'
+                ? { ...holder, tool: 'live-window' as const, pid: 4242 }
+                : null,
+            release: () => {
+              locked.push('release')
+            },
+          }
+        },
       }
     )
-    return { code, spawned, built, logged, out: out.join('\n') }
+    return { code, spawned, built, locked, logged, out: out.join('\n') }
   }
 
   it('check is a dry mode: no build, no Convex call, one log line', () => {
@@ -600,8 +636,50 @@ describe('read-only CLI', () => {
       logFails: true,
     })
     expect(result.code).toBe(1)
+    // No build; `close` is a no-op without one.
+    expect(result.built.filter((b) => b.startsWith('build'))).toEqual([])
+    expect(result.spawned).toEqual([])
+    expect(result.locked.at(-1)).toBe('release')
+  })
+
+  it('takes the run lock before the build and releases it after', () => {
+    const result = cli(['run', ...tabRun(`{"reader":"${READER}"}`)])
+    expect(result.code).toBe(0)
+    expect(result.locked).toEqual([
+      `lock ${LIVE} read chain/tabReconcile:run`,
+      'release',
+    ])
+    // The lock label never holds the arguments.
+    expect(result.locked.join(' ')).not.toContain(READER)
+  })
+
+  it('runs nothing while another live run holds the lock', () => {
+    const result = cli(['run', 'chain/config:getChainConfig'], {
+      lock: 'busy',
+    })
+    expect(result.code).toBe(1)
     expect(result.built).toEqual([])
     expect(result.spawned).toEqual([])
+    expect(result.out).toContain('LIVE_LOCK_BUSY')
+    expect(result.out).toContain('pid 4242 on host-a')
+    expect(result.logged.map((e) => [e.event, e.codes])).toEqual([
+      ['refused', ['LIVE_LOCK_BUSY']],
+    ])
+  })
+
+  it('logs a takeover, and passes --take-over-lock on', () => {
+    const result = cli(
+      ['run', '--take-over-lock', 'chain/config:getChainConfig'],
+      { lock: 'takeover' }
+    )
+    expect(result.code).toBe(0)
+    expect(result.locked[0]).toBe(
+      `lock ${LIVE} read chain/config:getChainConfig take-over`
+    )
+    const takeover = result.logged.find((e) => e.event === 'takeover')
+    expect(takeover?.replaced).toContain('live-window')
+    expect(takeover?.replaced).toContain('pid 4242')
+    expect(result.spawned).toHaveLength(1)
   })
 
   it('prints usage for anything else', () => {
