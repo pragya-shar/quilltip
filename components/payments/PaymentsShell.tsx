@@ -39,6 +39,12 @@ import { PaymentsBoundary } from './PaymentsBoundary'
 export const FIRST_RETRY_MS = 5_000
 export const MAX_RETRY_MS = 5 * 60 * 1000
 
+/** How the shell loads the engine's code: one call per attempt (a test can
+ * answer each attempt itself). */
+export const engineCode = {
+  load: () => import('./PaymentsEngine'),
+}
+
 export function PaymentsShell() {
   const { isAuthenticated, isLoading } = useConvexAuth()
   const pathname = usePathname()
@@ -46,6 +52,9 @@ export function PaymentsShell() {
   const [wanted, setWanted] = useState(false)
   // Bumped to remount the engine after a failure.
   const [attempt, setAttempt] = useState(0)
+  // The attempt a load belongs to, read when its answer arrives: a failure
+  // that lands after Try again belongs to the attempt before it.
+  const attemptRef = useRef(0)
   const [failedAt, setFailedAt] = useState<number | null>(null)
   const delay = useRef(FIRST_RETRY_MS)
 
@@ -102,36 +111,43 @@ export function PaymentsShell() {
   useEffect(() => {
     if (!load || failedAt !== null) return
     let alive = true
+    const own = attemptRef.current
     paymentsStore.set({ engine: 'loading' })
     // After first paint: the page and its text come first.
     const id = window.setTimeout(() => {
-      import('./PaymentsEngine')
+      engineCode
+        .load()
         .then((m) => {
           if (!alive) return
           setEngine(() => m.PaymentsEngine)
           paymentsStore.set({ engine: 'ready' })
         })
         .catch(() => {
-          if (!alive) return
-          paymentsStore.fail()
+          if (!alive || attemptRef.current !== own) return
+          // The failure first, then the store: a Try again that the store's
+          // listeners start at once comes after it, so it wins.
           setFailedAt(Date.now())
+          paymentsStore.fail()
         })
     }, 0)
     return () => {
       alive = false
       window.clearTimeout(id)
     }
-  }, [load, failedAt])
+    // Each Try again is a new attempt, even when the failure it answers has
+    // not been rendered yet (failedAt still null).
+  }, [load, failedAt, attempt])
 
   const onError = useCallback(() => {
-    paymentsStore.fail()
     setFailedAt(Date.now())
+    paymentsStore.fail()
   }, [])
 
   // Try again after a delay, and at once on navigation.
   const retry = useCallback(() => {
     setFailedAt(null)
-    setAttempt((n) => n + 1)
+    attemptRef.current += 1
+    setAttempt(attemptRef.current)
     paymentsStore.set({ engine: Engine ? 'ready' : 'idle' })
   }, [Engine])
   useEffect(() => {
