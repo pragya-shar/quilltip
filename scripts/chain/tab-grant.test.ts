@@ -175,6 +175,23 @@ describe('the gift in the ledger', () => {
     expect((await account(t)).gift).toBe((GIFT * BigInt(2) - paid).toString())
   })
 
+  it('an older SessionGranted for a new key still marks its key and leaves a newer gift', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // A new key for the gift (amount 0), indexed after a newer gift.
+    const register = ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT)
+    const keyed = sessionGranted(1, BigInt(0), GIFT)
+    await ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT * BigInt(2)),
+      grantKeyRaised(0, GIFT * BigInt(2)),
+      giftGranted(GIFT, GIFT * BigInt(2))
+    )
+    await ingest(t, register, keyed)
+    expect((await account(t)).gift).toBe((GIFT * BigInt(2)).toString())
+    expect((await keyRow(t, 1)).granted).toBe(true)
+  })
+
   it('a reconciliation sets the gift from the contract, and an older gift event does not undo it', async () => {
     const t = convexTest(schema, modules)
     await granted(t)
