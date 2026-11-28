@@ -122,6 +122,33 @@ async function recover() {
     fail(`recovery: the article answered ${response.status} after the memory`)
 }
 
+/**
+ * Checks Today's answer while the backend cannot answer: a shell route keeps
+ * its plain unreachable page, with 200, `noindex` and `no-store`, within one
+ * read limit (it reads once, and the proxy never checks it).
+ */
+function expectTodayFallback(
+  label: string,
+  result: Awaited<ReturnType<typeof timedFetch>>
+) {
+  const { response, body, whole } = result
+  const bound = PUBLIC_READ_TIMEOUT_MS + MARGIN_MS
+  log(
+    label,
+    `${response.status}  whole ${Math.round(whole)} ms  (bound ${bound} ms)`
+  )
+  if (response.status !== 200)
+    fail(`${label}: status ${response.status}, expected 200`)
+  if (!body.includes(FALLBACK_TEXT)) fail(`${label}: no fallback message`)
+  if (!/<meta name="robots" content="noindex"/.test(body))
+    fail(`${label}: the fallback is not marked noindex`)
+  if (!(response.headers.get('cache-control') ?? '').includes('no-store'))
+    fail(
+      `${label}: Cache-Control is "${response.headers.get('cache-control')}"`
+    )
+  if (whole > bound) fail(`${label}: whole page after ${Math.round(whole)} ms`)
+}
+
 /** Checks a 503 outage response: status, headers, body, and its timing. */
 function expectOutage(
   label: string,
@@ -251,23 +278,16 @@ async function main() {
       fail(
         `HEAD during an outage: ${head.response.status}, body "${head.body}"`
       )
-    // Today reads once, within one read limit, and stays 200.
-    const home = await timedFetch(TODAY.path)
-    const homeBound = PUBLIC_READ_TIMEOUT_MS + MARGIN_MS
-    log(
-      'silent backend, Today',
-      `${home.response.status}  whole ${Math.round(home.whole)} ms  (bound ${homeBound} ms)`
-    )
-    if (home.response.status !== 200 || !home.body.includes(FALLBACK_TEXT))
-      fail(`Today during an outage: status ${home.response.status}`)
-    if (home.whole > homeBound)
-      fail(
-        `Today during an outage: whole page after ${Math.round(home.whole)} ms`
-      )
-    for (const [engine, browser] of browsers)
+    expectTodayFallback('silent backend, Today', await timedFetch(TODAY.path))
+    for (const [engine, browser] of browsers) {
+      // Today is first and the proxy never checks it, so the outage is
+      // declared again for each engine's pass: the writer page's 60 s
+      // "found" window outlasts the 5 s memory.
+      await timedFetch(READING.article)
       await readableWithoutScripts(browser, engine, 'silent backend', (path) =>
         path === TODAY.path ? 200 : 503
       )
+    }
     await sleep(500)
     log(
       'silent backend, backend requests still open',
@@ -367,6 +387,11 @@ async function main() {
         await timedFetch(READING.article),
         mode === 'slow' ? OUTAGE_BOUND_MS : MARGIN_MS
       )
+      if (mode !== 'paused')
+        expectTodayFallback(
+          `${name} backend, Today`,
+          await timedFetch(TODAY.path)
+        )
       await recover()
     }
 
