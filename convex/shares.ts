@@ -75,6 +75,23 @@ export const MAX_SHAREABLE_SENTENCES = 10_000
 export const SHARE_CODE_LENGTH = 8
 /** 32 characters: a to z without l and o, and 2 to 9. */
 export const SHARE_CODE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'
+
+const SHARE_CODE_SHAPE = new RegExp(
+  `^[${SHARE_CODE_ALPHABET}]{${SHARE_CODE_LENGTH}}$`
+)
+
+/**
+ * A code as a link carries it, read as a share code: trimmed and
+ * lowercased, and null unless it is exactly `SHARE_CODE_LENGTH` characters
+ * of `SHARE_CODE_ALPHABET`. Checked before any database call, so no value
+ * of the argument (an emoji cut in half, a very long string) reaches an
+ * index lookup.
+ */
+export function shareCodeOf(value: string): string | null {
+  if (value.length > 64) return null
+  const code = value.trim().toLowerCase()
+  return SHARE_CODE_SHAPE.test(code) ? code : null
+}
 /** Labels the canonical code's keyed hash input. */
 export const CANONICAL_CODE_SCHEME = 'quilltip-share-v1'
 /**
@@ -498,7 +515,8 @@ export const resolve = query({
   args: { code: v.string() },
   returns: resolvedValidator,
   handler: async (ctx, args) => {
-    const code = args.code.slice(0, 64).trim().toLowerCase()
+    const code = shareCodeOf(args.code)
+    if (code === null) return null
     const row = await ctx.db
       .query('shares')
       .withIndex('by_code', (q) => q.eq('code', code))

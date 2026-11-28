@@ -11,12 +11,10 @@
  * never fails the tip. Nothing here touches the amount, the receipt or the
  * writer's money.
  */
+import { shareCodeOf } from '../../shares'
 import type { Id } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
 import type { TipRow } from '../tipReads'
-
-/** The longest code read, as `shares.resolve` reads it. */
-const MAX_CODE_CHARACTERS = 64
 
 export async function recordShareSource(
   ctx: MutationCtx,
@@ -27,8 +25,9 @@ export async function recordShareSource(
   }
 ): Promise<boolean> {
   if (typeof args.shareCode !== 'string') return false
-  const code = args.shareCode.slice(0, MAX_CODE_CHARACTERS).trim().toLowerCase()
-  if (code.length === 0) return false
+  // The shape first, before any database call (`shareCodeOf`).
+  const code = shareCodeOf(args.shareCode)
+  if (code === null) return false
   const row = (await ctx.db.get(args.prepareId)) as TipRow | null
   if (
     !row ||
