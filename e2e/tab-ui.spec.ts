@@ -3,8 +3,10 @@ import AxeBuilder from '@axe-core/playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 
+import { expectFixtureReady } from './fixtures/tab-ui/ready'
 import { SCENARIOS } from './fixtures/tab-ui/scenarios'
 import { contrastScan, surfaceColours } from './helpers/lightSurface'
+import { expectNoticeTookFocus } from './helpers/noticeFocus'
 
 /**
  * The tab screens (issue #449) in every state, against the fixture page on
@@ -49,7 +51,14 @@ const EXPECT: Record<string, string | RegExp> = {
   'home-settlement-off': 'Quick tips are paused on Stellar testnet',
   'home-settlement-off-none': 'Quick tips are paused on Stellar testnet',
   'home-settlement-off-open': 'Quick tips are paused on Stellar testnet',
-  'home-closing': /Your balance unlocks around/,
+  'home-not-ready': 'Quick tips are paused on Stellar testnet',
+  'home-closing': 'Your withdrawal is waiting to unlock',
+  'home-closing-overdue': 'Unlocks soon',
+  'home-short': 'Your tab is short',
+  'wallet-short': 'Waiting for balance',
+  'wallet-funded': 'Settling',
+  'wallet-zero': 'Settling',
+  'wallet-short-tab-loading': 'Loading your tips…',
   'home-withdraw-ready': 'Your balance is ready to withdraw',
   'home-closed': 'Your tab is closed',
   'key-none': 'Quick tips aren’t set up on this device',
@@ -66,6 +75,7 @@ const EXPECT: Record<string, string | RegExp> = {
   'tip-splits': /Quick tips don’t work for this article/,
   'tip-no-tab': 'You don’t have an open tab',
   'tip-closing': 'Your tab is closing',
+  'tip-short': 'Your tab is short',
   'tip-key-none': 'Quick tips aren’t set up on this device',
   'tip-key-gone': 'This device’s quick-tip key is gone',
   'tip-key-expired': 'Quick tips on this device have expired',
@@ -76,6 +86,7 @@ const EXPECT: Record<string, string | RegExp> = {
   'tip-key-revoked': 'Quick tips are off for this device',
   'tip-key-unchecked': 'Quick tips can’t be checked right now',
   'tip-settlement-off': 'Quick tips are unavailable right now',
+  'tip-not-ready': 'Quick tips are unavailable right now',
   'tip-settlement-off-no-tab': 'Quick tips are unavailable right now',
   'tip-signed-out': 'Sign in to continue',
   'tip-v2-disabled': 'Quick tips are unavailable right now',
@@ -98,7 +109,7 @@ async function open(page: Page, id: string, session?: string) {
     if (message.type() === 'error') errors.push(message.text())
   })
   await page.goto(`/?state=${id}${session ? `&session=${session}` : ''}`)
-  await expect(page.getByTestId('fixture-state')).toBeVisible()
+  await expectFixtureReady(page)
   return errors
 }
 
@@ -382,6 +393,26 @@ test('settlement off with tips waiting: says they settle when quick tips are bac
   ).toBeVisible()
 })
 
+test('keys not ready, settlement on (#692): the same holds, exits stay, and no settle promise', async ({
+  page,
+}) => {
+  await open(page, 'home-not-ready')
+  await expect(
+    visibleText(page, 'Quick tips are paused on Stellar testnet')
+  ).toBeVisible()
+  await expect(
+    visibleText(page, /can’t tip from your tab or add funds to it/)
+  ).toBeVisible()
+  // A tip waits, but whether it settles depends on the key at fault.
+  await expect(
+    visibleText(page, /Tips you already sent from your tab are recorded/)
+  ).toHaveCount(0)
+  for (const name of ['Top up', 'Set up quick tips', 'Renew quick tips'])
+    await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Close tab' })).toBeVisible()
+  expect((await backend(page)).calls).toEqual([])
+})
+
 // --- Keys: this device, and each quick tip key state -------------------------
 
 for (const id of ['key-expired', 'key-stopped']) {
@@ -504,6 +535,119 @@ test('recent tab tips label every receipt status', async ({ page }) => {
     'Cleared by reset',
   ])
 })
+
+// --- Accepted tips on a short tab (#643) --------------------------------------
+// While the tab is short, an accepted tip waits for a top-up: it reads like a
+// parked one, with no amount or time. The WebKit project runs this block too
+// (its name matches "keyboard and screen readers").
+
+const WAITING = 'Waiting for balance'
+const TIMED = 'Settles at 5 XLM to this writer, or after 6 hours'
+const ACCEPTED_TITLE = 'The quiet economics of attention'
+const SETTLED_TITLE = 'Why marginalia matter'
+
+for (const width of [375, 1440]) {
+  test.describe(`short-tab wording at ${width}px, keyboard and screen readers`, () => {
+    test.use({ viewport: { width, height: 900 } })
+
+    test('a short tab: the accepted tip waits for a top-up, the settled one is settled', async ({
+      page,
+    }) => {
+      await open(page, 'home-short')
+      const accepted = page
+        .locator('.tab-tip-row')
+        .filter({ hasText: ACCEPTED_TITLE })
+      await expect(accepted.locator('.pay-status')).toHaveText(WAITING)
+      expect(await accepted.ariaSnapshot()).toContain(WAITING)
+      const history = page.locator(
+        'section[aria-labelledby="tab-history-title"]'
+      )
+      expect(await history.ariaSnapshot()).not.toContain(TIMED)
+      await expect(history.getByText(TIMED)).toHaveCount(0)
+      await expect(
+        page
+          .locator('.tab-tip-row')
+          .filter({ hasText: SETTLED_TITLE })
+          .locator('.pay-status')
+      ).toHaveText('Settled')
+    })
+
+    test('a funded tab: the accepted tip keeps its settling time', async ({
+      page,
+    }) => {
+      await open(page, 'home-open')
+      const accepted = page
+        .locator('.tab-tip-row')
+        .filter({ hasText: ACCEPTED_TITLE })
+      await expect(accepted.locator('.pay-status')).toHaveText('Settling')
+      expect(await accepted.ariaSnapshot()).toContain(TIMED)
+      // In this state the settled tip is the second row.
+      await expect(
+        page
+          .locator('.tab-tip-row')
+          .filter({ hasText: 'Notes on slow reading' })
+          .locator('.pay-status')
+      ).toHaveText('Settled')
+    })
+
+    for (const [id, label, note] of [
+      [
+        'wallet-short',
+        WAITING,
+        'This tip is recorded, but the tab ran short. It settles after the next top-up.',
+      ],
+      [
+        'wallet-funded',
+        'Settling',
+        `Sent from a tab and not settled yet. ${TIMED}.`,
+      ],
+      // Available exactly 0: the tab covers its tips, so it is not short.
+      [
+        'wallet-zero',
+        'Settling',
+        `Sent from a tab and not settled yet. ${TIMED}.`,
+      ],
+    ] as const) {
+      test(`${id}: the history row and its receipt agree`, async ({ page }) => {
+        await open(page, id)
+        const row = page
+          .locator('.account-tip-row')
+          .filter({ hasText: ACCEPTED_TITLE })
+        await expect(row).toContainText(label)
+        await row.getByRole('button', { name: /^Receipt for/ }).press('Enter')
+        const receipt = page.getByRole('dialog', { name: 'Tip receipt' })
+        await expect(receipt).toBeVisible()
+        const tree = await receipt.ariaSnapshot()
+        expect(tree).toContain(label)
+        expect(tree).toContain(note)
+        if (id === 'wallet-short') expect(tree).not.toContain(TIMED)
+        await page.keyboard.press('Escape')
+        await expect(receipt).toBeHidden()
+        const settled = page
+          .locator('.account-tip-row')
+          .filter({ hasText: SETTLED_TITLE })
+        await expect(settled).toContainText('Settled')
+      })
+    }
+
+    test('while the tab is still loading, the history waits and shows no timed wording', async ({
+      page,
+    }) => {
+      await open(page, 'wallet-short-tab-loading')
+      const loading = page.getByRole('status').filter({
+        hasText: 'Loading your tips…',
+      })
+      await expect(loading).toBeVisible()
+      // The tips are known; only the tab is not. Nothing renders early.
+      await page.waitForTimeout(500)
+      await expect(page.locator('.account-tip-row')).toHaveCount(0)
+      await expect(page.getByText(/Settles at 5 XLM/)).toHaveCount(0)
+      expect(await page.locator('.tab-ui').ariaSnapshot()).not.toContain(
+        'Settles at 5 XLM'
+      )
+    })
+  })
+}
 
 test('Read more links have a 44px hit area at 375px', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 900 })
@@ -642,7 +786,13 @@ test('while the tab is closing, the free balance is not offered for quick tips (
   page,
 }) => {
   await open(page, 'home-closing')
-  await expect(visibleText(page, /Your balance unlocks around/)).toBeVisible()
+  await expect(
+    visibleText(page, 'Your withdrawal is waiting to unlock')
+  ).toBeVisible()
+  // The date shows twice: beside the balance and in the timeline (#671).
+  await expect(
+    page.locator('.tab-ui').getByText(/Unlocks around /)
+  ).toHaveCount(2)
   const balance = page.getByRole('region', { name: 'Balance' })
   await expect(balance.getByText('Free to tip', { exact: true })).toHaveCount(0)
   await expect(
@@ -651,9 +801,24 @@ test('while the tab is closing, the free balance is not offered for quick tips (
   await expect(
     balance.getByText('Comes back to you', { exact: true })
   ).toBeVisible()
+  // Beside the figure: when it unlocks and what to do then (#671).
   await expect(
-    balance.getByText(/Your tab is closing, so quick tips are off\./)
+    balance.getByText(
+      /^Unlocks around .+\. Come back then and choose Withdraw to move it to your wallet\. Quick tips are off while your tab closes\.$/
+    )
   ).toBeVisible()
+  // The withdrawal timeline comes before the tip history on a closing tab,
+  // and after it on an open one.
+  const closeFirst = () =>
+    page.evaluate(() => {
+      const close = document.getElementById('tab-close-title')!
+      const history = document.getElementById('tab-history-title')!
+      return Boolean(
+        close.compareDocumentPosition(history) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    })
+  expect(await closeFirst()).toBe(true)
   // An open tab still offers it.
   await page.goto('/?state=home-open')
   await expect(
@@ -661,6 +826,41 @@ test('while the tab is closing, the free balance is not offered for quick tips (
       exact: true,
     })
   ).toBeVisible()
+  expect(await closeFirst()).toBe(false)
+})
+
+test('after the estimated day, a closing tab says "soon", never a past date (#671)', async ({
+  page,
+}) => {
+  await open(page, 'home-closing-overdue')
+  const balance = page.getByRole('region', { name: 'Balance' })
+  await expect(
+    balance.getByText(
+      'Unlocks soon. Check back and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.',
+      { exact: true }
+    )
+  ).toBeVisible()
+  const timeline = page.getByRole('list', { name: 'Withdrawal' })
+  await expect(
+    timeline.getByText('Unlocks soon', { exact: true })
+  ).toBeVisible()
+  await expect(page.locator('.tab-ui').getByText(/Unlocks around/)).toHaveCount(
+    0
+  )
+  await expect(page.getByRole('button', { name: /^Withdraw / })).toHaveCount(0)
+})
+
+test('once a closing tab unlocks, the balance note says so and names Withdraw (#671)', async ({
+  page,
+}) => {
+  await open(page, 'home-withdraw-ready')
+  const balance = page.getByRole('region', { name: 'Balance' })
+  await expect(
+    balance.getByText('Unlocked. Choose Withdraw to move it to your wallet.', {
+      exact: true,
+    })
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Withdraw' })).toBeVisible()
 })
 
 test('the stats cover the same tips in XLM, dollars and count (#552)', async ({
@@ -897,4 +1097,48 @@ test('collect: wallet refusal and waiting for confirmation', async ({
   await page.getByRole('button', { name: /^Collect / }).click()
   await expect(visibleText(page, /Waiting for confirmation/)).toBeVisible()
   await shot(page, 'collect-checking')
+})
+
+test.describe('refusal focus', () => {
+  for (const how of ['click', 'Enter'] as const) {
+    const press = async (page: Page, name: RegExp) => {
+      const button = page.getByRole('button', { name })
+      await expect(button).toBeVisible()
+      if (how === 'click') return button.click()
+      await button.focus()
+      await page.keyboard.press('Enter')
+    }
+
+    test(`a refused quick tip takes focus on the refusal title (${how})`, async ({
+      page,
+    }) => {
+      await open(page, 'tip-over-balance')
+      await press(page, /from tab$/)
+      // The testnet label and the detail, read with a space between them.
+      await expectNoticeTookFocus(
+        page,
+        page.locator('.tab-ui'),
+        'Not enough in your tab',
+        { level: 4, description: /^Stellar testnet (Your tab|Top up)/ }
+      )
+    })
+
+    test(`a refused top-up takes focus on the refusal title (${how})`, async ({
+      page,
+    }) => {
+      await open(page, 'op-paused')
+      await page.getByRole('button', { name: 'Top up', exact: true }).click()
+      await page.getByLabel('Amount in XLM').fill('2')
+      await press(page, /^Add /)
+      await expectNoticeTookFocus(
+        page,
+        page.locator('.tab-ui'),
+        'Payments are paused',
+        {
+          level: 3,
+          description: /^Quilltip has paused new payments on Stellar testnet\./,
+        }
+      )
+    })
+  }
 })

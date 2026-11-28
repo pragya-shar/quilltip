@@ -17,7 +17,7 @@ import {
 } from './backend'
 import { FIXTURE_WRITER } from './constants'
 
-export type View = 'home' | 'tip' | 'collect' | 'stats'
+export type View = 'home' | 'tip' | 'collect' | 'stats' | 'wallet'
 
 export type DeviceSetup =
   | 'none'
@@ -81,6 +81,26 @@ function history(s: FixtureState) {
   s.oldestUnsettledAt = NOW - 20 * 60_000
 }
 
+/**
+ * A tab whose tips still settling exceed its balance (#617): 1 XLM in the
+ * tab, 1.3 XLM settling, for example after a settlement paid outside the
+ * app. Nothing more can settle until the reader tops up.
+ */
+function short(s: FixtureState) {
+  open(s, 1)
+  s.tips = [
+    tipRow(0, 'ACCEPTED', {
+      amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
+      acceptedAt: NOW - 30 * 60_000,
+    }),
+    tipRow(1, 'SHORTFALL', {
+      amount: ((BigInt(5) * XLM) / BigInt(10)).toString(),
+    }),
+    tipRow(2, 'SETTLED'),
+  ]
+  recomputeTab(s)
+}
+
 function writer(
   s: FixtureState,
   o: Partial<NonNullable<FixtureState['earnings']>> = {}
@@ -132,6 +152,62 @@ const S: Scenario[] = [
     view: 'home',
     device: 'ready',
     seed: (s) => open(s, 10),
+  },
+  {
+    id: 'home-short',
+    title: 'Open tab, tips still settling exceed the balance',
+    view: 'home',
+    device: 'ready',
+    seed: short,
+  },
+  {
+    id: 'wallet-short',
+    title: 'Wallet tip history and receipts, tab short (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: short,
+  },
+  {
+    id: 'wallet-short-tab-loading',
+    title: 'Wallet tip history, tab short, tab still loading (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: (s) => {
+      short(s)
+      s.tabPending = true
+    },
+  },
+  {
+    id: 'wallet-zero',
+    title: 'Wallet tip history, tab holds exactly what its tips need (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: (s) => {
+      // 0.8 XLM in the tab, 0.8 XLM settling: available is exactly 0.
+      openTab(s, (BigInt(8) * XLM) / BigInt(10))
+      s.tips = [
+        tipRow(0, 'ACCEPTED', {
+          amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
+          acceptedAt: NOW - 30 * 60_000,
+        }),
+        tipRow(2, 'SETTLED'),
+      ]
+      recomputeTab(s)
+    },
+  },
+  {
+    id: 'wallet-funded',
+    title: 'Wallet tip history and receipts, tab covers its tips (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: (s) => {
+      open(s, 10)
+      s.tips = [
+        tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 }),
+        tipRow(2, 'SETTLED'),
+      ]
+      recomputeTab(s)
+    },
   },
   {
     id: 'home-loading',
@@ -268,6 +344,18 @@ const S: Scenario[] = [
     },
   },
   {
+    id: 'home-not-ready',
+    title: 'Settlement on, keys not ready, a tip waiting',
+    view: 'home',
+    device: 'ready',
+    seed: (s) => {
+      open(s)
+      s.tabReady = false
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      recomputeTab(s)
+    },
+  },
+  {
     id: 'home-settlement-off-none',
     title: 'Settlement off, no tab yet',
     view: 'home',
@@ -295,6 +383,20 @@ const S: Scenario[] = [
       open(s, 12)
       s.tab!.status = 'CLOSING'
       s.tab!.withdrawUnlockLedger = LEDGER + 2 * DAY
+    },
+  },
+  {
+    // The estimated day has passed, the unlock ledger has not: the latest
+    // ledger read is two days old (#671).
+    id: 'home-closing-overdue',
+    title: 'Closing: the estimate has passed, the ledger has not',
+    view: 'home',
+    device: 'ready',
+    seed: (s) => {
+      open(s, 12)
+      s.tab!.status = 'CLOSING'
+      s.tab!.withdrawUnlockLedger = LEDGER + 10
+      s.clockLagMs = 2 * 86_400_000
     },
   },
   {
@@ -728,6 +830,13 @@ const S: Scenario[] = [
     },
   },
   {
+    id: 'tip-short',
+    title: 'Quick tip: the tab is short',
+    view: 'tip',
+    device: 'ready',
+    seed: short,
+  },
+  {
     id: 'tip-key-limit',
     title: 'Quick tip: key limit',
     view: 'tip',
@@ -876,6 +985,16 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s)
       s.settlementEnabled = false
+    },
+  },
+  {
+    id: 'tip-not-ready',
+    title: 'Quick tip: settlement on, keys not ready',
+    view: 'tip',
+    device: 'ready',
+    seed: (s) => {
+      open(s)
+      s.tabReady = false
     },
   },
   {

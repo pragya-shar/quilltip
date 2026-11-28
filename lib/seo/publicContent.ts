@@ -1,9 +1,20 @@
 import { cache } from 'react'
 import { unstable_cache } from 'next/cache'
-import { fetchQuery } from 'convex/nextjs'
+import { headers } from 'next/headers'
 import type { FunctionArgs } from 'convex/server'
 import { api } from '@/convex/_generated/api'
 import { PUBLIC_READ_TIMEOUT_MS } from '@/lib/seo/publicReadTimeout'
+import {
+  ARTICLE_ROUTE_HEADER,
+  parseArticleRoute,
+  type ArticleRoute,
+} from '@/lib/seo/articleRoute'
+import { publicQuery, ReadTimeout } from '@/lib/seo/publicQuery'
+import {
+  READ_DEADLINE_HEADER,
+  pageReadLimitMs,
+  parseReadDeadline,
+} from '@/lib/seo/readDeadline'
 import {
   PROFILE_ARTICLES_PER_PAGE,
   toProfileArticlesPage,
@@ -19,18 +30,24 @@ import {
 /** Thrown inside the cached read so a missing article is never cached. */
 class ArticleMissing extends Error {}
 
-class ReadTimeout extends Error {
-  constructor() {
-    super(`Public read took longer than ${PUBLIC_READ_TIMEOUT_MS} ms`)
-  }
+/**
+ * How long one of this page's reads may take: what is left of the deadline
+ * the proxy stamped (#609), at least 500 ms, at most the read limit. Without
+ * a deadline (a request the proxy did not check), the full read limit.
+ */
+async function pageReadLimit(): Promise<number> {
+  return pageReadLimitMs(
+    parseReadDeadline((await headers()).get(READ_DEADLINE_HEADER))
+  )
 }
 
 /**
- * Settles with `read`, or rejects with ReadTimeout after the limit. Applied
- * outside the cache, so a timeout is never stored; a read that finishes later
- * still fills the cache for the next request.
+ * Settles with `read`, or rejects with ReadTimeout after `limitMs`. Used
+ * around the cached reads, outside the cache, so a timeout is never stored.
+ * Inside the cache each request is aborted at the full read limit, and a
+ * rejected read is not cached either.
  */
-async function withinLimit<T>(read: Promise<T>): Promise<T> {
+async function withinLimit<T>(read: Promise<T>, limitMs: number): Promise<T> {
   // A read that loses the race may still reject; nobody is waiting for it.
   read.catch(() => {})
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -38,10 +55,7 @@ async function withinLimit<T>(read: Promise<T>): Promise<T> {
     return await Promise.race([
       read,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new ReadTimeout()),
-          PUBLIC_READ_TIMEOUT_MS
-        )
+        timer = setTimeout(() => reject(new ReadTimeout(limitMs)), limitMs)
       }),
     ])
   } finally {
@@ -50,10 +64,12 @@ async function withinLimit<T>(read: Promise<T>): Promise<T> {
 }
 
 /**
- * Seconds a server copy of a published article may be reused. The reader page
- * subscribes to the live article on load, so a newer edit replaces this copy
- * in the browser right away; the cache only spares the backend round trip that
- * delays the first HTML.
+ * Seconds a server copy of a published article may be reused. A copy is used
+ * only while the article's version matches (see getPublishedArticle), so an
+ * edit, an unpublish or a replacement takes effect at once; this limit bounds
+ * the data the version does not cover, such as tip totals and the writer's
+ * name. The reader page subscribes to the live article on load, so those
+ * update in the browser right away.
  */
 const PUBLISHED_ARTICLE_REVALIDATE_SECONDS = 60
 
@@ -84,24 +100,74 @@ function cachedFor<Args extends unknown[], Result>(
   }
 }
 
+async function fetchPublishedArticle(
+  username: string,
+  slug: string,
+  limitMs: number
+) {
+  const article = await publicQuery(limitMs, api.articles.getArticleBySlug, {
+    username,
+    slug,
+  })
+  // Not cached: a newly published article must appear immediately.
+  if (article === null) throw new ArticleMissing()
+  return article
+}
+
+/** Keyed by the article's version too, so a changed article is read again. */
 const fetchPublishedArticleCached = cachedFor(
-  async (username: string, slug: string) => {
-    const article = await fetchQuery(api.articles.getArticleBySlug, {
-      username,
-      slug,
-    })
-    // Not cached: a newly published article must appear immediately.
-    if (article === null) throw new ArticleMissing()
-    return article
-  },
-  'published-article-v2',
+  (username: string, slug: string, _version: string) =>
+    fetchPublishedArticle(username, slug, PUBLIC_READ_TIMEOUT_MS),
+  'published-article-v3',
   PUBLISHED_ARTICLE_REVALIDATE_SECONDS
 )
+
+/**
+ * Whether the article is published now, and its version. The proxy has asked
+ * already on a full page load and passes its answer in a request header;
+ * a request the proxy did not check carries none, so the page asks here. A check
+ * that runs out of time here rejects, and the page shows its fallback.
+ */
+async function currentArticleRoute(
+  username: string,
+  slug: string,
+  limitMs: number
+): Promise<ArticleRoute | { kind: 'moved' }> {
+  const fromProxy = parseArticleRoute(
+    (await headers()).get(ARTICLE_ROUTE_HEADER)
+  )
+  if (fromProxy) return fromProxy
+  return publicQuery(limitMs, api.publicRoutes.resolvePublicRoute, {
+    username,
+    slug,
+  })
+}
+
+/**
+ * Whether the proxy already answered "missing" for this page (#609). It
+ * checks moved handles in the same read, so the page then needs no
+ * moved-handle lookup of its own and answers not found at once.
+ */
+export async function proxyAnsweredMissing(): Promise<boolean> {
+  return (await headers()).get(ARTICLE_ROUTE_HEADER) === 'missing'
+}
 
 export const getPublishedArticle = cache(
   async (username: string, slug: string) => {
     try {
-      return await withinLimit(fetchPublishedArticleCached(username, slug))
+      const limitMs = await pageReadLimit()
+      const route = await currentArticleRoute(username, slug, limitMs)
+      // Missing or moved; the page checks for a moved handle itself.
+      if (route.kind === 'missing' || route.kind === 'moved') return null
+      // A cached copy only for the version just confirmed. Otherwise (the
+      // proxy's check ran out of time, or the backend has no versions) read
+      // directly: a hidden article never comes back from the cache.
+      return await (route.kind === 'found' && route.version
+        ? withinLimit(
+            fetchPublishedArticleCached(username, slug, route.version),
+            limitMs
+          )
+        : fetchPublishedArticle(username, slug, limitMs))
     } catch (error) {
       if (error instanceof ArticleMissing) return null
       console.error('Server article fetch failed', error)
@@ -112,8 +178,10 @@ export const getPublishedArticle = cache(
 
 export const getPublicProfile = cache(async (username: string) => {
   try {
-    return await withinLimit(
-      fetchQuery(api.users.getUserByUsername, { username })
+    return await publicQuery(
+      await pageReadLimit(),
+      api.users.getUserByUsername,
+      { username }
     )
   } catch (error) {
     console.error('Server profile fetch failed', error)
@@ -128,12 +196,10 @@ export const getPublicProfile = cache(async (username: string) => {
 export const getPublicProfileArticles = cache(
   async (username: string, page: number) => {
     try {
-      const data = await withinLimit(
-        fetchQuery(api.articles.listArticles, {
-          author: username,
-          page,
-          limit: PROFILE_ARTICLES_PER_PAGE,
-        })
+      const data = await publicQuery(
+        await pageReadLimit(),
+        api.articles.listArticles,
+        { author: username, page, limit: PROFILE_ARTICLES_PER_PAGE }
       )
       return toProfileArticlesPage(data)
     } catch (error) {
@@ -145,17 +211,21 @@ export const getPublicProfileArticles = cache(
 
 /**
  * When a writer page is missing, checks whether the handle moved (an earlier
- * handle or different letter case). Returns the new path, or null.
+ * handle or different letter case). Returns the new path, null when the
+ * handle did not move, or undefined when the lookup failed or ran out of
+ * time: the page then shows its readable fallback, never a 404, because an
+ * earlier handle must not answer 404 only because the backend was slow (#609).
  */
 export async function movedPublicPath(
   username: string,
   slug: string | undefined,
   searchParams: Record<string, string | string[] | undefined>
-): Promise<string | null> {
+): Promise<string | null | undefined> {
   try {
-    // Out of time: treated as not moved, so the missing page answers 404.
-    const route = await withinLimit(
-      fetchQuery(api.publicRoutes.resolvePublicRoute, { username, slug })
+    const route = await publicQuery(
+      await pageReadLimit(),
+      api.publicRoutes.resolvePublicRoute,
+      { username, slug }
     )
     if (route.kind !== 'moved') return null
     const base = `/${encodeURIComponent(route.username)}`
@@ -171,7 +241,7 @@ export async function movedPublicPath(
     const search = query.toString()
     return search ? `${path}?${search}` : path
   } catch {
-    return null
+    return undefined
   }
 }
 
@@ -182,7 +252,7 @@ export async function movedPublicPath(
  */
 const fetchReadingRoomCached = cachedFor(
   async (args: FunctionArgs<typeof api.articles.listArticles>) =>
-    fetchQuery(api.articles.listArticles, args),
+    publicQuery(PUBLIC_READ_TIMEOUT_MS, api.articles.listArticles, args),
   'reading-room-list-v2',
   PUBLISHED_ARTICLE_REVALIDATE_SECONDS
 )
@@ -191,7 +261,10 @@ export const getReadingRoomList = cache(
   async (args: FunctionArgs<typeof api.articles.listArticles>) => {
     if (args.search || args.bookmarkIds) return undefined
     try {
-      return await withinLimit(fetchReadingRoomCached(args))
+      return await withinLimit(
+        fetchReadingRoomCached(args),
+        await pageReadLimit()
+      )
     } catch (error) {
       console.error('Server reading room fetch failed', error)
       return undefined
