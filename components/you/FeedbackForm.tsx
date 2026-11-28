@@ -16,10 +16,24 @@ import {
  * message. The message's error shows after a send, with focus on the
  * field; Ctrl or ⌘ + Enter sends. Sent, it says so and takes focus.
  */
-export function FeedbackForm({ pagePath }: { pagePath?: string }) {
+/** What a request to delete the account says, until the person edits it. */
+export const DELETE_REQUEST_MESSAGE = 'Please delete my Quilltip account.'
+
+export function FeedbackForm({
+  pagePath,
+  request,
+}: {
+  pagePath?: string
+  /** Opened from Delete account: a deletion request from this account. */
+  request?: 'delete'
+}) {
   const send = useSendFeedback()
-  const [category, setCategory] = useState<FeedbackCategory>('bug')
-  const [message, setMessage] = useState('')
+  const [category, setCategory] = useState<FeedbackCategory>(
+    request === 'delete' ? 'other' : 'bug'
+  )
+  const [message, setMessage] = useState(
+    request === 'delete' ? DELETE_REQUEST_MESSAGE : ''
+  )
   const [messageError, setMessageError] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -53,6 +67,24 @@ export function FeedbackForm({ pagePath }: { pagePath?: string }) {
     setMessage('')
     setSent(true)
   }
+
+  if (sent && request === 'delete')
+    return (
+      <div className="qt-you__form" role="status">
+        <h3
+          ref={thanks}
+          tabIndex={-1}
+          className="qt-heading"
+          data-variant="title"
+        >
+          Your request is saved.
+        </h3>
+        <p className="qt-you__plain">
+          It is stored with this account for the Quilltip team. Your account
+          stays as it is until they act on it.
+        </p>
+      </div>
+    )
 
   if (sent)
     return (
@@ -148,7 +180,7 @@ export function FeedbackForm({ pagePath }: { pagePath?: string }) {
         </p>
       </div>
       <Button type="submit" variant="primary" block loading={sending}>
-        Send feedback
+        {request === 'delete' ? 'Send the request' : 'Send feedback'}
       </Button>
     </form>
   )

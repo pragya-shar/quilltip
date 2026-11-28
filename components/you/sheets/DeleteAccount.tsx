@@ -2,29 +2,31 @@
 
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
-import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { LEGAL_CONTACT_EMAIL } from '@/lib/copy/legal-shared'
 import { POCKET } from '@/shell/navigation'
+import { sheetStack } from '@/shell/sheetStack'
+import { FEEDBACK_SHEET } from '../sheetIds'
 
 /**
- * Delete account: how to ask, what deleting removes and what it cannot.
- * Quilltip cannot delete an account from the app yet, so this sheet
- * has no delete button: it says how to ask, and nothing here deletes
- * anything. When the backend can delete safely, a typed confirmation and
- * the button arrive here, never on a link.
+ * Delete account: what deleting removes and what it cannot, and the one
+ * thing the person can do now, which is to ask. Quilltip cannot delete an
+ * account from the app yet, so nothing here deletes: "Ask to delete my
+ * account" opens the feedback form as a deletion request from this
+ * account. When the backend can delete safely, a typed confirmation and a
+ * real delete arrive here, never on a link.
  */
 export default function DeleteAccountSheet({ close }: SheetBodyProps) {
+  const ask = () => {
+    close()
+    sheetStack.open(FEEDBACK_SHEET, { request: 'delete' })
+  }
   return (
     <div className="qt-you__delete">
       <p className="qt-you__plain">
-        You cannot delete your account from the app yet. To ask us to delete it,
-        write to{' '}
-        <TextLink href={`mailto:${LEGAL_CONTACT_EMAIL}`}>
-          {LEGAL_CONTACT_EMAIL}
-        </TextLink>{' '}
-        from the email address on your account.
+        Quilltip cannot delete an account from the app yet. You can ask: the
+        request is stored with this account for the Quilltip team.
       </p>
 
       <p className="qt-you__plain">
@@ -54,10 +56,16 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       </ul>
       <p className="qt-you__plain">Deleting cannot be undone.</p>
 
-      <TestnetNote />
-      <Button variant="secondary" block onClick={close}>
-        Keep my account
+      <Button variant="secondary" block onClick={ask}>
+        Ask to delete my account
       </Button>
+      <p className="qt-you__plain">
+        You can also write to{' '}
+        <TextLink href={`mailto:${LEGAL_CONTACT_EMAIL}`}>
+          {LEGAL_CONTACT_EMAIL}
+        </TextLink>{' '}
+        from the email address on your account.
+      </p>
     </div>
   )
 }

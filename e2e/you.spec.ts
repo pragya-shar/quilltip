@@ -232,7 +232,7 @@ test('sign out uses the shell’s sign-out and lands on Today', async ({
   ).toBeNull()
 })
 
-test('delete account says what it means and deletes nothing', async ({
+test('delete account says what it means, deletes nothing, and its one action is to ask', async ({
   page,
 }) => {
   await open(page)
@@ -241,10 +241,10 @@ test('delete account says what it means and deletes nothing', async ({
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   await tap(page, page.getByRole('button', { name: 'Delete account' }))
-  const sheet = page.getByRole('dialog', { name: 'Delete your account?' })
+  const sheet = page.getByRole('dialog', { name: 'Delete your account' })
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText(
-    'You cannot delete your account from the app yet.'
+    'Quilltip cannot delete an account from the app yet. You can ask: the request is stored with this account for the Quilltip team.'
   )
   await expect(sheet).toContainText(
     'An account that holds money cannot be deleted: a balance, or earnings on their way or ready to withdraw.'
@@ -261,15 +261,41 @@ test('delete account says what it means and deletes nothing', async ({
   )
   await expect(sheet).not.toContainText('the articles you published')
   await expect(sheet).toContainText('Deleting cannot be undone.')
-  await expect(sheet).toContainText('Testnet')
-  // No button deletes anything; the only action keeps the account.
-  await expect(sheet.getByRole('button', { name: /delete/i })).toHaveCount(0)
+  await expect(sheet).not.toContainText(/testnet/i)
+  // One action, and it asks: no button says it deletes.
+  await expect(sheet.getByRole('button')).toHaveCount(2)
+  await expect(sheet.getByRole('button', { name: 'Close' })).toHaveCount(1)
+  await expect(
+    sheet.getByRole('button', { name: 'Ask to delete my account' })
+  ).toHaveCount(1)
   await expect(
     sheet.getByRole('link', { name: 'legal@quilltip.me' })
   ).toHaveAttribute('href', 'mailto:legal@quilltip.me')
-  await tap(page, sheet.getByRole('button', { name: 'Keep my account' }))
-  await expect(sheet).toBeHidden()
   expect((await backend(page)).calls).toEqual([])
+
+  await tap(
+    page,
+    sheet.getByRole('button', { name: 'Ask to delete my account' })
+  )
+  await expect(sheet).toBeHidden()
+  const ask = page.getByRole('dialog', { name: 'Ask to delete your account' })
+  await expect(ask).toBeVisible()
+  await expect(ask.getByLabel('Something else')).toBeChecked()
+  await expect(ask.getByLabel('Tell us more')).toHaveValue(
+    'Please delete my Quilltip account.'
+  )
+  await tap(page, ask.getByRole('button', { name: 'Send the request' }))
+  await expect(ask.getByRole('status')).toContainText('Your request is saved.')
+  await expect(ask).toContainText(
+    'It is stored with this account for the Quilltip team. Your account stays as it is until they act on it.'
+  )
+  await expect(ask).not.toContainText(/we read every/i)
+  const sent = await writes(page, 'feedback:submit')
+  expect(sent).toHaveLength(1)
+  expect(sent[0]!.args).toMatchObject({
+    category: 'other',
+    message: 'Please delete my Quilltip account.',
+  })
   expect((await backend(page)).user?.username).toBe('kim')
 })
 

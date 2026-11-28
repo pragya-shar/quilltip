@@ -7,11 +7,14 @@ export const sheets: SheetDeclarations = {
     load: () => import('@/components/you/sheets/Profile'),
   },
   'you-feedback': {
-    title: 'Send feedback',
+    title: (props) =>
+      (props as { request?: string } | null)?.request === 'delete'
+        ? 'Ask to delete your account'
+        : 'Send feedback',
     load: () => import('@/components/you/sheets/Feedback'),
   },
   'you-delete': {
-    title: 'Delete your account?',
+    title: 'Delete your account',
     load: () => import('@/components/you/sheets/DeleteAccount'),
   },
 }
