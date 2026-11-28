@@ -18,7 +18,7 @@ export function TipButtonSkeleton() {
     <>
       <span
         aria-hidden
-        className={`tip-trigger-placeholder inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-[var(--ui-radius)] border border-transparent px-4 py-2 font-ui text-sm font-medium ${pulse}`}
+        className={`tip-trigger-placeholder inline-flex h-9 items-center justify-center gap-2 rounded-[var(--ui-radius)] border border-transparent px-4 py-2 font-ui text-sm font-medium ${pulse}`}
       >
         <span className="invisible size-4 shrink-0" />
         <span className="invisible">{TIP_ARTICLE_LABEL}</span>

@@ -1958,6 +1958,15 @@ test.describe('the testnet label where a tip is offered (#691)', () => {
         const height = () =>
           area.evaluate((node) => node.getBoundingClientRect().height)
         const loading = await height()
+        // The button's box, relative to the area. A button that loses the
+        // reader's styling (#669's wrappers) gets a different one.
+        const boxOf = (selector: string) =>
+          area.evaluate((node, sel) => {
+            const a = node.getBoundingClientRect()
+            const b = node.querySelector(sel)!.getBoundingClientRect()
+            return [b.x - a.x, b.y - a.y, b.width, b.height]
+          }, selector)
+        const placeholder = await boxOf('.tip-trigger-placeholder')
         // Every size the area takes from the release on, before each paint.
         await area.evaluate((node) => {
           const state = window as unknown as {
@@ -1974,6 +1983,7 @@ test.describe('the testnet label where a tip is offered (#691)', () => {
         })
         await expectLabelled(button)
         expect(await height()).toBeCloseTo(loading, 1)
+        expect(await boxOf('button.tip-trigger')).toEqual(placeholder)
         const seen = await page.evaluate(
           () =>
             (window as unknown as { __tipAreaHeights: number[] })
