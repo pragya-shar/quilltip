@@ -6,7 +6,10 @@ import {
   linkPrefetch,
   prefetchFor,
   servedByLegacy,
+  resolvedPath,
+  servedByShell,
   shellSegments,
+  treeFromEnv,
   type LegacyRouteTree,
 } from '@/lib/routing/legacyRoutes'
 import { legacyRouteTree } from '@/lib/routing/legacyRouteTree'
@@ -169,5 +172,80 @@ describe('links to pages behind the route check', () => {
     expect(
       linkPrefetch('/tomas', { home: true, segments: [], writer: true })
     ).toBe('never')
+  })
+})
+
+describe('going back after a sign-in: inside the app only to the shell', () => {
+  const tree: LegacyRouteTree = {
+    home: false,
+    segments: ['dashboard', 'write'],
+    writer: true,
+  }
+
+  it('the shell’s own paths, named by the build, go inside the app', () => {
+    for (const href of ['/', '/pocket', '/pocket/', '/shelf?x=1', '/signin#a'])
+      expect(servedByShell(href, tree), href).toBe(true)
+  })
+
+  it('legacy pages, writers and unknown paths take the full load', () => {
+    for (const href of [
+      '/dashboard/stats',
+      '/write',
+      '/tomas',
+      '/tomas/an-article',
+      '/not-a-reserved-segment',
+      '/favicon.ico',
+    ])
+      expect(servedByShell(href, tree), href).toBe(false)
+  })
+
+  it('judges the path the browser will reach, not the text', () => {
+    for (const href of [
+      '/today/../dashboard/balance',
+      '/./dashboard/balance',
+      '/pocket/%2e%2e/dashboard/balance',
+      '/pocket/%2E%2E/dashboard/balance',
+      '/pocket/../tomas/an-article',
+    ])
+      expect(servedByShell(href, tree), href).toBe(false)
+    expect(servedByShell('/dashboard/../pocket', tree)).toBe(true)
+    expect(resolvedPath('/today/../dashboard/balance?x=1#y')).toBe(
+      '/dashboard/balance?x=1#y'
+    )
+    expect(resolvedPath('/pocket/%2e%2e/write')).toBe('/write')
+    expect(resolvedPath('//evil.example/x')).toBeNull()
+    expect(resolvedPath('https://evil.example/')).toBeNull()
+  })
+
+  it('matches as the router does: case kept, one segment, nothing encoded', () => {
+    for (const href of [
+      '/POCKET',
+      '/Shelf',
+      '/pocket/x',
+      '/pocket/..%2fdashboard',
+      '/pocket/..%2Fdashboard',
+      '/%70ocket',
+    ])
+      expect(servedByShell(href, tree), href).toBe(false)
+  })
+
+  it('a home the legacy tree serves is not the shell’s', () => {
+    expect(servedByShell('/', { ...tree, home: true })).toBe(false)
+  })
+
+  it('another site, or no tree from the build, is never the shell’s', () => {
+    for (const href of [
+      '//evil.example/pocket',
+      '/\\evil.example',
+      'https://x/',
+    ])
+      expect(servedByShell(href, tree), href).toBe(false)
+    expect(servedByShell('/pocket', null)).toBe(false)
+    expect(servedByShell('/', null)).toBe(false)
+    expect(treeFromEnv(undefined)).toBeNull()
+    expect(treeFromEnv('not json')).toBeNull()
+    expect(
+      treeFromEnv('{"home":false,"segments":["write"],"writer":true}')
+    ).toEqual({ home: false, segments: ['write'], writer: true })
   })
 })
