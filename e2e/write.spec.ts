@@ -928,6 +928,30 @@ test.describe('publishing', () => {
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
   })
 
+  test('a press inside Publish, then the place changes under it most of a second later: a tap right then is held; 500 ms on, taps work', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const card = sheet.getByLabel('The line card')
+    await expect(card).toBeVisible()
+    await settle(page)
+    await card.click()
+    await page.waitForTimeout(600)
+    await countPresses(page)
+    await moveTo(page, '/write')
+    await changed(page, `!!document.querySelector('dialog[data-closing]')`)
+    await page.mouse.click(195, 420)
+    await expect(sheet).toHaveCount(0)
+    expect(await presses(page)).toBe(0)
+    await page.waitForTimeout(500)
+    await page.mouse.click(195, 420)
+    expect(await presses(page)).toBe(1)
+  })
+
   test('the route changes while Publish is saving the writer’s name: the sheet closes and nothing is published', async ({
     context,
     page,
@@ -1529,6 +1553,34 @@ test.describe('turning tips on after publishing', () => {
     expect((await chainOf())!.submissions).toHaveLength(1)
     await page.waitForTimeout(500)
     await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
+    await expect(page).toHaveURL(/\/kim\/the-shelf/)
+  })
+
+  test('a wallet that connects late: the picker closes long after the press, and a tap under it right then is held; 500 ms on, it works', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'slow-connect' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    const row = page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+    await expect(row).toBeVisible()
+    await settle(page)
+    const go = sheet.getByRole('button', { name: 'Go to your article' })
+    const at = await centre(go)
+    await row.click()
+    await countPresses(page)
+    // The picker has gone, some 900 ms after the press inside it.
+    await changed(
+      page,
+      `![...document.querySelectorAll('dialog[open]')].some((d) => d.textContent?.includes('Choose your wallet'))`
+    )
+    await page.mouse.click(at.x, at.y)
+    await page.waitForTimeout(500)
+    expect(await presses(page)).toBe(0)
+    await expect(page).toHaveURL(/\/write\//)
+    await go.click()
     await expect(page).toHaveURL(/\/kim\/the-shelf/)
   })
 

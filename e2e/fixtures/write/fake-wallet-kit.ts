@@ -1,6 +1,6 @@
 // lib/stellar/v2/wallet-kit for the write fixture: a wallet that signs
 // with the suite's own test key, or refuses, is closed, is on another
-// account or another network, as the spec asks. It writes the kit's own
+// account or another network, or answers late, as the spec asks. It writes the kit's own
 // storage keys as the real kit does, so the suite can check they go.
 import { TransactionBuilder, type Transaction } from '@stellar/stellar-sdk'
 import { WalletError } from '../../../lib/stellar/v2/wallet-errors'
@@ -58,6 +58,9 @@ export const wallet = {
     const mode = fixtureMode('qt_wallet')
     if (mode === 'close')
       throw new WalletError('cancelled', 'The wallet window was closed')
+    // The wallet takes a moment to connect: the picker closes well after
+    // the press that chose it.
+    if (mode === 'slow-connect') await new Promise((r) => setTimeout(r, 700))
     const option = OPTIONS.find((o) => o.id === walletId) ?? OPTIONS[3]!
     connection = {
       address: (mode === 'other-account' ? OTHER : WRITER).publicKey(),
