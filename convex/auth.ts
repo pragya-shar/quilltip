@@ -26,12 +26,13 @@ export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
 export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS'
 
-// Sign-up attempts, counted whether or not the email has an account, so the
-// count tells nothing about which emails have one.
-export const SIGN_UP_PER_EMAIL_LIMIT = 10
+// Sign-up attempts per email, counted whether or not the email has an
+// account, so the count tells nothing about which emails have one. There is
+// no count across all emails: it would let one caller stop every sign-up.
+// Convex functions do not see the caller's address, so nothing here limits
+// one caller across many emails.
+export const SIGN_UP_PER_EMAIL_LIMIT = 5
 export const SIGN_UP_PER_EMAIL_WINDOW_MS = 60 * 60 * 1000
-export const SIGN_UP_GLOBAL_LIMIT = 300
-export const SIGN_UP_GLOBAL_WINDOW_MS = 10 * 60 * 1000
 
 /**
  * Before a sign-up: counts the attempt, then says whether a password
@@ -51,13 +52,6 @@ export const beginSignUp = internalMutation({
       SIGN_UP_PER_EMAIL_WINDOW_MS
     )
     if (!perEmail.ok) return 'limited'
-    const global = await consumeFixedWindow(
-      ctx,
-      'sign-up:global',
-      SIGN_UP_GLOBAL_LIMIT,
-      SIGN_UP_GLOBAL_WINDOW_MS
-    )
-    if (!global.ok) return 'limited'
     const account = await ctx.db
       .query('authAccounts')
       .withIndex('providerAndAccountId', (q) =>
@@ -106,6 +100,7 @@ const password = Password({
 // merges over the provider when it materializes it.
 type CredentialsOptions = {
   authorize: NonNullable<typeof password.authorize>
+  crypto?: { hashSecret: (secret: string) => Promise<string> }
 }
 const passwordOptions = (password as unknown as { options: CredentialsOptions })
   .options
@@ -133,14 +128,23 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             }
           }
           if (params.flow === 'signUp') {
+            // The rule first: a password that breaks it gets the same answer
+            // for every email and does not spend the count.
+            const secret = params.password
+            if (typeof secret !== 'string' || !passwordMeetsRule(secret))
+              throw new ConvexError('INVALID_PASSWORD')
             const email = typeof params.email === 'string' ? params.email : ''
             const state = await ctx.runMutation(internal.auth.beginSignUp, {
               email,
             })
             if (state === 'limited') throw new ConvexError(SIGN_UP_RATE_LIMITED)
-            // Refused before the library compares any password with the
-            // account's: sign-up only ever makes new accounts.
-            if (state === 'in-use') throw new ConvexError(EMAIL_IN_USE)
+            if (state === 'in-use') {
+              // Sign-up only ever makes new accounts: refused before any
+              // password is compared with the account's. One hash, as a new
+              // account costs, so the answer takes the same time.
+              await passwordOptions.crypto?.hashSecret(secret)
+              throw new ConvexError(EMAIL_IN_USE)
+            }
             return baseAuthorize(params, ctx)
           }
           if (params.flow === 'signIn') {

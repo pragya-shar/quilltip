@@ -143,8 +143,8 @@ test('sign-up for an email that has an account is refused before the password is
     answers.push(await failure(signUp(t, email, `other passphrase ${attempt}`)))
   // Refused every time: first as an email in use, then by the count of
   // sign-up attempts for this email. Never an account, never tokens.
-  expect(answers.slice(0, 9)).toEqual(Array(9).fill('EMAIL_IN_USE'))
-  expect(new Set(answers.slice(9))).toEqual(new Set(['SIGN_UP_RATE_LIMITED']))
+  expect(answers.slice(0, 4)).toEqual(Array(4).fill('EMAIL_IN_USE'))
+  expect(new Set(answers.slice(4))).toEqual(new Set(['SIGN_UP_RATE_LIMITED']))
   // The account's own password is refused too, and gets no tokens.
   expect(await failure(signUp(t, email, password))).not.toBeNull()
   expect(await t.run((ctx) => ctx.db.query('users').collect())).toHaveLength(1)
@@ -218,8 +218,10 @@ test('after EMAIL_IN_USE, the form signs in through sign-in, which counts failed
 
 test('sign-up attempts are counted per email, with or without an account', async () => {
   const t = newTest()
-  for (let attempt = 0; attempt < 10; attempt++)
-    await signUp(t, 'counted@example.test', 'abc').catch(() => null)
+  for (let attempt = 0; attempt < 5; attempt++)
+    await signUp(t, 'counted@example.test', `passphrase ${attempt}`).catch(
+      () => null
+    )
   expect(
     await failure(signUp(t, 'counted@example.test', 'a fine passphrase'))
   ).toBe('SIGN_UP_RATE_LIMITED')
@@ -227,6 +229,14 @@ test('sign-up attempts are counted per email, with or without an account', async
   expect(
     await failure(signUp(t, 'COUNTED@example.test', 'a fine passphrase'))
   ).toBe('SIGN_UP_RATE_LIMITED')
+  // A password that breaks the rule does not spend the count.
+  for (let attempt = 0; attempt < 8; attempt++)
+    expect(await failure(signUp(t, 'rule@example.test', 'short'))).toBe(
+      'INVALID_PASSWORD'
+    )
+  expect(
+    (await signUp(t, 'rule@example.test', 'a fine passphrase')).tokens
+  ).toBeTruthy()
   // Another email is not affected.
   expect(
     (await signUp(t, 'other@example.test', 'a fine passphrase')).tokens
