@@ -6,7 +6,8 @@
 import { convexTest } from 'convex-test'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { StrKey } from '@stellar/stellar-sdk'
+import { StrKey, hash } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -27,6 +28,13 @@ const modules = import.meta.glob('../../convex/**/*.ts')
 const ORIGIN = 'http://localhost:4510'
 const RP = 'localhost'
 const PASSPHRASE = 'Test SDF Network ; September 2015'
+
+/** The kit's default salt for a credential id: what the address must not be. */
+function kitSalt(credentialId: string): string {
+  return Buffer.from(hash(Buffer.from(credentialId, 'base64url'))).toString(
+    'hex'
+  )
+}
 
 type T = ReturnType<typeof convexTest>
 
@@ -168,8 +176,14 @@ describe('create a passkey account', () => {
     expect(row?.backupEligible).toBe(true)
     expect(row?.backedUp).toBe(true)
     expect(row?.account?.stage).toBe('pending')
+    expect(row?.account?.salt).toMatch(/^[0-9a-f]{64}$/)
     expect(row?.account?.contractId).toBe(
-      accountAddress(credential.id, PASSPHRASE)
+      accountAddress(row!.account!.salt, PASSPHRASE)
+    )
+    // Not the kit's default (sha256 of the credential id): nobody can compute
+    // the address from the credential id and deploy there first.
+    expect(row?.account?.contractId).not.toBe(
+      accountAddress(kitSalt(credential.id), PASSPHRASE)
     )
     expect(StrKey.isValidContract(row!.account!.contractId)).toBe(true)
     expect(await counts(t)).toEqual({
@@ -256,6 +270,19 @@ describe('create a passkey account', () => {
       /PASSKEY_(NOT_VERIFIED|INVALID)/
     )
     expect((await counts(t)).users).toBe(0)
+  })
+
+  it('refuses a key that is not on the curve: an account nobody could sign for', async () => {
+    const t = newTest()
+    const r = await registration(t, { offCurve: true })
+    expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
+      'PASSKEY_NOT_VERIFIED'
+    )
+    expect(await counts(t)).toMatchObject({
+      users: 0,
+      credentials: 0,
+      deploys: 0,
+    })
   })
 
   it('refuses an expired challenge', async () => {
@@ -431,7 +458,7 @@ describe('the account address', () => {
       birthConstructorArgsHash: 'ef'.repeat(32),
     })
     const user = await t.run((ctx) => ctx.db.get(made.userId))
-    const address = accountAddress(made.credential.id, PASSPHRASE)
+    const address = row!.account!.contractId
     expect(verifiedStellarAddress(user, PASSPHRASE)).toBe(address)
     const mine = await t
       .withIdentity({ subject: `${made.userId}|${made.sessionId}` })

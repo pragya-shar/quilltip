@@ -22,9 +22,19 @@ const signer = (create.constructorArgs[0]!.value as unknown as xdr.ScVal[])[0]!
 const keyData = Buffer.from(
   (signer[2]!.value as unknown as { value: Uint8Array }).value
 )
+// The kit payload's salt is the kit default, sha256 of the credential id;
+// the account code takes any stored salt, so the fixture still fits.
+const kitSalt = Buffer.from(
+  (
+    create.contractIdPreimage as unknown as U<{
+      salt: { toXDR(): Uint8Array }
+    }>
+  ).value.salt.toXDR()
+).toString('hex')
 const target = {
   credentialId: isoBase64URL.fromBuffer(keyData.subarray(65)),
   publicKeyRaw: keyData.subarray(0, 65).toString('hex'),
+  salt: kitSalt,
   contractId: fixture.contractId,
 }
 const exe = create.executable as unknown as U<{ toXDR(): Uint8Array }>
@@ -59,6 +69,17 @@ describe('runAccountDeploy', () => {
     const sent = vi.mocked(c.sponsorDeploy).mock.calls[0]![0]
     expect(sent.func).toBe(fixture.func)
     expect(sent.contractId).toBe(fixture.contractId)
+    expect(sent.signerKey).toBe(fixture.signerKey)
+  })
+
+  it('reports a conflict for an account at the address with another salt', async () => {
+    const c = chain({
+      instanceLedger: async () => 900,
+      creationsOf: async () => [{ hash: 'ee'.repeat(32), ledger: 900, func }],
+    })
+    expect(
+      await runAccountDeploy(c, { ...target, salt: 'ab'.repeat(32) }, code)
+    ).toEqual({ kind: 'conflict', reason: 'other_address' })
   })
 
   it('accepts an account already created with exactly this passkey', async () => {
@@ -109,6 +130,21 @@ describe('runAccountDeploy', () => {
       txHash: 'dd'.repeat(32),
       ledger: 1001,
     })
+  })
+
+  it('looks again later when the send is pending or the sponsor not ready', async () => {
+    for (const pending of ['SPONSOR_PENDING', 'SPONSOR_NOT_READY']) {
+      const c = chain({
+        sponsorDeploy: vi.fn(async () => {
+          throw Object.assign(new Error('x'), { data: { code: pending } })
+        }),
+      })
+      expect(await runAccountDeploy(c, target, code)).toEqual({
+        kind: 'failed',
+        error: pending,
+        retry: true,
+      })
+    }
   })
 
   it('retries a passing failure and not a refusal', async () => {

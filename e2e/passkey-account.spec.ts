@@ -11,6 +11,7 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
+import { StrKey, hash } from '@stellar/stellar-sdk'
 import { accountAddress } from '../convex/lib/passkey/account'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
@@ -172,7 +173,13 @@ test.describe('passkey account', () => {
     const ids = await auth.credentialIds()
     expect(ids, 'exactly one passkey made').toHaveLength(1)
     const mine = await myPasskey(page)
-    expect(mine?.account?.contractId).toBe(accountAddress(ids[0]!, PASSPHRASE))
+    const address = mine?.account?.contractId ?? ''
+    expect(StrKey.isValidContract(address)).toBe(true)
+    // The address comes from a random salt, not from the credential id.
+    const kitDefault = Buffer.from(
+      hash(Buffer.from(ids[0]!, 'base64url'))
+    ).toString('hex')
+    expect(address).not.toBe(accountAddress(kitDefault, PASSPHRASE))
 
     // Another device with the same (synced) passkey.
     const other = await browser.newContext({

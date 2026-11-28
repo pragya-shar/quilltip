@@ -61,7 +61,7 @@ import {
   parseResponse,
   type VerifiedRegistration,
 } from './lib/passkey/webauthn'
-import { accountAddress } from './lib/passkey/account'
+import { accountAddress, newAccountSalt } from './lib/passkey/account'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** A session older than this must sign in again before it adds a passkey. */
@@ -354,6 +354,18 @@ const verifiedValidator = v.object({
   aaguid: v.string(),
 })
 
+/**
+ * The account address's salt: 32 random bytes chosen by the action that
+ * verified the registration (`newAccountSalt`), so the address cannot be
+ * computed from anything a browser or the chain shows before the deploy.
+ */
+const saltValidator = v.string()
+function checkSalt(salt: string) {
+  if (!/^[0-9a-f]{64}$/.test(salt) || /^0+$/.test(salt)) {
+    fail('PASSKEY_INVALID', 'Unknown passkey step.')
+  }
+}
+
 async function refuseKnownCredential(ctx: MutationCtx, credentialId: string) {
   const known = await ctx.db
     .query('passkeyCredentials')
@@ -376,7 +388,7 @@ async function insertCredential(
   verified: VerifiedRegistration,
   userHandle: string,
   rpId: string,
-  withAccount: boolean
+  salt: string | null
 ) {
   const now = Date.now()
   const network = readChainEnv().passphrase
@@ -397,9 +409,10 @@ async function insertCredential(
     backupEligible: verified.backupEligible,
     backedUp: verified.backedUp,
     aaguid: verified.aaguid,
-    account: withAccount
+    account: salt
       ? {
-          contractId: accountAddress(verified.credentialId, network),
+          contractId: accountAddress(salt, network),
+          salt,
           network,
           stage: 'pending',
           attempts: 0,
@@ -409,7 +422,7 @@ async function insertCredential(
     createdAt: now,
     lastUsedAt: now,
   })
-  if (withAccount) {
+  if (salt) {
     await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, { rowId })
   }
   return rowId
@@ -421,9 +434,11 @@ export const createAccount = internalMutation({
     verified: verifiedValidator,
     userHandle: v.string(),
     rpId: v.string(),
+    salt: saltValidator,
   },
   returns: v.id('users'),
   handler: async (ctx, args) => {
+    checkSalt(args.salt)
     await refuseKnownCredential(ctx, args.verified.credentialId)
     for (const [key, max, ms] of [
       ['passkey-accounts:hour', ACCOUNTS_PER_HOUR, 60 * 60_000],
@@ -448,7 +463,7 @@ export const createAccount = internalMutation({
       args.verified,
       args.userHandle,
       args.rpId,
-      true
+      args.salt
     )
     // convex/auth.ts's after-create steps match by email; this account has
     // none, so there is nothing to run.
@@ -467,9 +482,11 @@ export const attachPasskey = internalMutation({
     verified: verifiedValidator,
     userHandle: v.string(),
     rpId: v.string(),
+    salt: saltValidator,
   },
   returns: v.object({ withAccount: v.boolean() }),
   handler: async (ctx, args) => {
+    checkSalt(args.salt)
     const user = await ctx.db.get(args.userId)
     if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
     await refuseKnownCredential(ctx, args.verified.credentialId)
@@ -488,7 +505,7 @@ export const attachPasskey = internalMutation({
       args.verified,
       args.userHandle,
       args.rpId,
-      withAccount
+      withAccount ? args.salt : null
     )
     return { withAccount }
   },
@@ -552,6 +569,7 @@ export async function authorizePasskey(
         verified,
         userHandle: issued.userHandle!,
         rpId: issued.rpId,
+        salt: newAccountSalt(),
       })
       return { userId }
     }
@@ -605,6 +623,7 @@ export const addPasskey = action({
         verified,
         userHandle: issued.userHandle!,
         rpId: issued.rpId,
+        salt: newAccountSalt(),
       })
     } catch (error) {
       throw asConvexError(error)

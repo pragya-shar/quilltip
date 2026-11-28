@@ -26,6 +26,7 @@ export const target = internalQuery({
     return {
       credentialId: row.credentialId,
       publicKeyRaw: row.publicKeyRaw,
+      salt: row.account.salt,
       contractId: row.account.contractId,
       network: row.account.network,
       stage: row.account.stage,

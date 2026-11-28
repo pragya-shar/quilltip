@@ -4,8 +4,8 @@ import { v } from 'convex/values'
 /**
  * Passkeys (`convex/passkeys.ts`): one-use WebAuthn challenges, and the
  * verified credentials. A credential is both a way to sign in and the only
- * signer of the person's payment account (a contract address derived from the
- * credential id). Spread into `convex/schema.ts`.
+ * signer of the person's payment account (a contract address from a random
+ * salt chosen at registration). Spread into `convex/schema.ts`.
  */
 export const passkeyTables = {
   passkeyChallenges: defineTable({
@@ -55,6 +55,8 @@ export const passkeyTables = {
       v.null(),
       v.object({
         contractId: v.string(),
+        /** The address's salt: 32 random bytes, hex. */
+        salt: v.string(),
         network: v.string(),
         stage: v.union(
           v.literal('pending'),

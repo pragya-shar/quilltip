@@ -14,6 +14,7 @@ import {
   constructorArgsHash,
   deployPayload,
   kitDeployer,
+  newAccountSalt,
   type AccountCode,
 } from '../../convex/lib/passkey/account'
 import { checkDeployPayload } from '../../convex/lib/sponsor/policy'
@@ -36,14 +37,26 @@ const credentialId = isoBase64URL.fromBuffer(keyData.subarray(65))
 const exe = create.executable as unknown as U<{ toXDR(): Uint8Array }>
 const wasmHash = Buffer.from(exe.value.toXDR()).toString('hex')
 const code: AccountCode = { wasmHash, verifier, passphrase: PASSPHRASE }
+// The kit's default salt (sha256 of the credential id) is the fixture's; a
+// new account gets a random one.
+const kitSalt = Buffer.from(hash(keyData.subarray(65))).toString('hex')
+const seed = { credentialId, publicKeyRaw, salt: kitSalt }
 
 describe('passkey account', () => {
   it('uses the kit deployer', () => {
     expect(kitDeployer().publicKey()).toBe(fixture.deployer)
   })
 
-  it('derives the kit address from the credential id', () => {
-    expect(accountAddress(credentialId, PASSPHRASE)).toBe(fixture.contractId)
+  it('derives the address from the salt as the kit does', () => {
+    expect(accountAddress(kitSalt, PASSPHRASE)).toBe(fixture.contractId)
+  })
+
+  it('gives each new account a random 32-byte salt', () => {
+    const salts = new Set(Array.from({ length: 50 }, () => newAccountSalt()))
+    expect(salts.size).toBe(50)
+    for (const s of salts) expect(s).toMatch(/^[0-9a-f]{64}$/)
+    expect(salts.has(kitSalt)).toBe(false)
+    expect(() => accountAddress('ab', PASSPHRASE)).toThrow()
   })
 
   it('builds the same constructor arguments as the kit', () => {
@@ -62,32 +75,42 @@ describe('passkey account', () => {
   })
 
   it('accepts the kit creation as the birth of this passkey', () => {
-    expect(checkBirth(func, credentialId, publicKeyRaw, code)).toBeNull()
+    expect(checkBirth(func, seed, code)).toBeNull()
   })
 
   it('refuses a birth with another signer, code or salt', () => {
     const otherKey = '04' + 'ab'.repeat(64)
-    expect(checkBirth(func, credentialId, otherKey, code)).toBe('other_signer')
+    expect(checkBirth(func, { ...seed, publicKeyRaw: otherKey }, code)).toBe(
+      'other_signer'
+    )
     expect(
-      checkBirth(func, credentialId, publicKeyRaw, {
+      checkBirth(func, seed, {
         ...code,
         wasmHash: 'cd'.repeat(32),
       })
     ).toBe('other_code')
+    expect(checkBirth(func, { ...seed, salt: 'ab'.repeat(32) }, code)).toBe(
+      'other_address'
+    )
     const otherId = isoBase64URL.fromBuffer(Buffer.alloc(16, 9))
-    expect(checkBirth(func, otherId, publicKeyRaw, code)).toBe('other_address')
+    expect(checkBirth(func, { ...seed, credentialId: otherId }, code)).toBe(
+      'other_signer'
+    )
   })
 
   it('builds a payload the sponsor accepts for that address', async () => {
-    const p = await deployPayload(credentialId, publicKeyRaw, code, 1_000_000)
+    const p = await deployPayload(seed, code, 1_000_000)
     expect(p.func).toBe(fixture.func)
     expect(p.contractId).toBe(fixture.contractId)
+    expect(p.signerKey).toBe(fixture.signerKey)
     expect(() =>
       checkDeployPayload({
         func: p.func,
         auth: p.auth,
         wasmHash,
         deployer: fixture.deployer,
+        verifier,
+        signerKey: p.signerKey,
         expectedContractId: p.contractId,
         passphrase: PASSPHRASE,
       })

@@ -11,7 +11,12 @@
  *   never recorded as the person's.
  */
 import type { xdr } from '@stellar/stellar-sdk'
-import { checkBirth, deployPayload, type AccountCode } from './account'
+import {
+  checkBirth,
+  deployPayload,
+  type AccountCode,
+  type AccountSeed,
+} from './account'
 
 export type Creation = { hash: string; ledger: number; func: xdr.HostFunction }
 
@@ -26,14 +31,12 @@ export type DeployChain = {
     func: string
     auth: string[]
     contractId: string
+    signerKey: string
   }): Promise<{ txHash: string; ledger: number }>
 }
 
-export type DeployTarget = {
-  credentialId: string
-  publicKeyRaw: string
-  contractId: string
-}
+/** The verified passkey, its stored salt, and the address they give. */
+export type DeployTarget = AccountSeed & { contractId: string }
 
 export type DeployOutcome =
   | { kind: 'deployed'; txHash: string; ledger: number }
@@ -43,7 +46,11 @@ export type DeployOutcome =
 /** Signature lifetime of the deployer's entry, in ledgers. */
 export const DEPLOY_AUTH_LEDGERS = 100
 
-/** Error codes that a retry cannot fix. */
+/**
+ * Error codes that a retry cannot fix. Everything else is tried again later,
+ * among them `SPONSOR_PENDING` (sent, not yet confirmed: the next attempt
+ * finds the account at its address) and `SPONSOR_NOT_READY`.
+ */
 const PERMANENT = new Set([
   'SPONSOR_DISABLED',
   'SPONSOR_CONFIG_INVALID',
@@ -72,12 +79,7 @@ async function existing(
 ): Promise<DeployOutcome> {
   const creations = await chain.creationsOf(target.contractId, ledger)
   for (const c of creations) {
-    const reason = checkBirth(
-      c.func,
-      target.credentialId,
-      target.publicKeyRaw,
-      code
-    )
+    const reason = checkBirth(c.func, target, code)
     if (reason === null) {
       return { kind: 'deployed', txHash: c.hash, ledger: c.ledger }
     }
@@ -96,8 +98,7 @@ export async function runAccountDeploy(
   try {
     const latest = await chain.latestLedger()
     const payload = await deployPayload(
-      target.credentialId,
-      target.publicKeyRaw,
+      target,
       code,
       latest + DEPLOY_AUTH_LEDGERS
     )

@@ -78,6 +78,8 @@ export type CreateOptions = {
   credentialId?: Uint8Array
   /** Another credential's key (a forged registration). */
   keys?: CryptoKeyPair
+  /** Report a public key whose point is not on the curve (Y changed). */
+  offCurve?: boolean
 }
 
 export async function createCredential(
@@ -93,6 +95,7 @@ export async function createCredential(
   const rawPub = new Uint8Array(
     await crypto.subtle.exportKey('raw', keys.publicKey)
   )
+  if (o.offCurve) rawPub[64] = rawPub[64]! ^ 1
   const cose = isoCBOR.encode(
     new Map<number, number | Uint8Array>([
       [1, 2],

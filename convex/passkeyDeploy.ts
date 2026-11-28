@@ -4,9 +4,10 @@
  * and `passkeys.attachPasskey`). The decisions are in
  * `lib/passkey/deploy.ts`; this file wires testnet RPC and the sponsor.
  *
- * Settings: `SPONSOR_ACCOUNT_WASM_HASH` (the allowlisted account code),
- * `SPONSOR_ACCOUNT_DEPLOYER` (must be the kit's shared deployer), and
- * `PASSKEY_WEBAUTHN_VERIFIER` (the verifier contract the signer names).
+ * Settings, shared with the sponsor: `SPONSOR_ACCOUNT_WASM_HASH` (the
+ * allowlisted account code), `SPONSOR_ACCOUNT_DEPLOYER` (must be the kit's
+ * shared deployer), and `SPONSOR_ACCOUNT_VERIFIER` (the verifier contract
+ * the signer names).
  */
 import {
   Contract,
@@ -39,13 +40,13 @@ class ConfigError extends Error {
 
 function accountCode(passphrase: string): AccountCode {
   const wasmHash = process.env.SPONSOR_ACCOUNT_WASM_HASH?.trim().toLowerCase()
-  const verifier = process.env.PASSKEY_WEBAUTHN_VERIFIER?.trim()
+  const verifier = process.env.SPONSOR_ACCOUNT_VERIFIER?.trim()
   const deployer = process.env.SPONSOR_ACCOUNT_DEPLOYER?.trim()
   if (!wasmHash || !/^[0-9a-f]{64}$/.test(wasmHash)) {
     throw new ConfigError('SPONSOR_ACCOUNT_WASM_HASH is not set.')
   }
   if (!verifier || !StrKey.isValidContract(verifier)) {
-    throw new ConfigError('PASSKEY_WEBAUTHN_VERIFIER is not a contract.')
+    throw new ConfigError('SPONSOR_ACCOUNT_VERIFIER is not a contract.')
   }
   if (deployer !== kitDeployer().publicKey()) {
     throw new ConfigError('SPONSOR_ACCOUNT_DEPLOYER is not the kit deployer.')
