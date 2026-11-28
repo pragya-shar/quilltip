@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import type { Editor, JSONContent } from '@tiptap/core'
+import { TextSelection } from '@tiptap/pm/state'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
@@ -461,7 +462,19 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
                   marks: [{ type: 'link', attrs: { href } }],
                 })
                 .run()
-            else editor.chain().focus().setLink({ href }).run()
+            else {
+              // The linked words stay; the caret goes to their end, so the
+              // next key writes after the link instead of over it.
+              const chain = editor.chain().focus()
+              if (link.current) chain.extendMarkRange('link')
+              chain
+                .setLink({ href })
+                .command(({ tr }) => {
+                  tr.setSelection(TextSelection.create(tr.doc, tr.selection.to))
+                  return true
+                })
+                .run()
+            }
           }
           setLink({ open: false, current: null })
         }}
