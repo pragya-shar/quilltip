@@ -1,11 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useConvex, useQuery } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
-import { DoneIcon, ShareIcon } from '@/system/icons'
+import { DoneIcon, LinkIcon, ShareIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -17,7 +17,12 @@ import {
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
-import { shareArticle, shownAddress } from '@/lib/drafts/shareArticle'
+import {
+  canShareSheet,
+  copyLink,
+  shareArticle,
+  shownAddress,
+} from '@/lib/drafts/shareArticle'
 import { showToast } from '@/system/toast'
 
 const shorten = (address: string) =>
@@ -30,19 +35,27 @@ const shorten = (address: string) =>
  * checking until the account has confirmed it, on once it has, paused when
  * the address tips go to is no longer confirmed. A refusal, a failure or a
  * request that did not complete leaves the article published with tips off
- * and offers the action again. Going to the article is always possible.
+ * and offers the action again. Going to the article is always possible,
+ * as the last and quietest action. Just published, the sheet also shows the
+ * line card, Share the line (the system's share sheet) and Copy link.
  */
 export function TipsStep({
   articleId,
   title,
   path,
   onGo,
+  line = null,
+  card = null,
 }: {
   articleId: string
   title: string
   /** The article's address on this site, once known. */
   path: string | null
   onGo: () => void
+  /** The share line, sent with the link by Share the line. */
+  line?: string | null
+  /** The line card, just published. */
+  card?: ReactNode
 }) {
   const convex = useConvex()
   const id = articleId as Id<'articles'>
@@ -133,9 +146,8 @@ export function TipsStep({
   }
 
   const url = path ? new URL(path, window.location.origin).href : null
-  const share = async () => {
-    if (!url) return
-    const outcome = await shareArticle(url, title)
+  const [sheet] = useState(() => canShareSheet())
+  const said = (outcome: string) => {
     if (outcome === 'copied') showToast({ title: 'Link copied.' })
     else if (outcome === 'failed')
       showToast({
@@ -143,28 +155,43 @@ export function TipsStep({
         tone: 'info',
       })
   }
+  const share = async () => {
+    if (url) said(await shareArticle(url, { title, line }))
+  }
+  const copy = async () => {
+    if (url) said(await copyLink(url))
+  }
 
   return (
     <div className="qt-write-publish" ref={settle}>
       <p className="qt-write-live__title" ref={heading} tabIndex={-1}>
         <Icon icon={DoneIcon} size={20} />
-        Published.
+        Published
       </p>
       {url ? (
         <>
           <p className="qt-write-publish__address">{shownAddress(url)}</p>
+          {card}
           <div className="qt-write-publish__actions">
+            {sheet ? (
+              <Button
+                variant="primary"
+                size="l"
+                block
+                icon={ShareIcon}
+                onClick={() => void share()}
+              >
+                Share the line
+              </Button>
+            ) : null}
             <Button
-              variant="primary"
+              variant={sheet ? 'secondary' : 'primary'}
               size="l"
               block
-              icon={ShareIcon}
-              onClick={() => void share()}
+              icon={LinkIcon}
+              onClick={() => void copy()}
             >
-              Share
-            </Button>
-            <Button variant="secondary" size="l" block onClick={onGo}>
-              Go to your article
+              Copy link
             </Button>
           </div>
         </>
@@ -205,12 +232,10 @@ export function TipsStep({
           </Button>
         </div>
       ) : null}
-      {url ? null : (
-        // The address is not known yet: the way to the article still is.
-        <Button variant="secondary" size="l" block onClick={onGo}>
-          Go to your article
-        </Button>
-      )}
+      {/* Last and quiet: the way to the article, known address or not. */}
+      <Button variant="quiet" size="l" block onClick={onGo}>
+        Go to your article
+      </Button>
     </div>
   )
 }

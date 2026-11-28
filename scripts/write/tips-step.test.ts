@@ -61,7 +61,12 @@ vi.mock('@/components/write/sheets/tips/registerTips', () => ({
   },
 }))
 
-import { shareArticle, shownAddress } from '@/lib/drafts/shareArticle'
+import {
+  canShareSheet,
+  copyLink,
+  shareArticle,
+  shownAddress,
+} from '@/lib/drafts/shareArticle'
 import { TipsStep } from '@/components/write/sheets/TipsStep'
 
 const record = (status: string | null, registered = false) => ({
@@ -180,7 +185,7 @@ describe('the Tips step', () => {
     expect(text()).toContain('On. You keep 97.5% of every tip.')
   })
 
-  it('published: the address first, then Share and the way to the article, then tips', async () => {
+  it('published: the address, Copy link, the tips, then the way to the article last', async () => {
     h.registration = record(null)
     await draw()
     const address = host.querySelector('.qt-write-publish__address')
@@ -188,9 +193,29 @@ describe('the Tips step', () => {
     const names = [...host.querySelectorAll('button')].map((b) =>
       (b.textContent ?? '').trim()
     )
-    expect(names.indexOf('Share')).toBe(0)
-    expect(names.indexOf('Go to your article')).toBe(1)
-    expect(names.indexOf('Turn on tips')).toBeGreaterThan(1)
+    // No system share sheet here: Copy link is the first action.
+    expect(names.includes('Share the line')).toBe(false)
+    expect(names.indexOf('Copy link')).toBe(0)
+    expect(names.indexOf('Turn on tips')).toBeGreaterThan(0)
+    expect(names.at(-1)).toBe('Go to your article')
+  })
+
+  it('published, with a system share sheet: Share the line comes first', async () => {
+    Object.defineProperty(navigator, 'share', {
+      value: async () => {},
+      configurable: true,
+    })
+    try {
+      h.registration = record(null)
+      await draw()
+      const names = [...host.querySelectorAll('button')].map((b) =>
+        (b.textContent ?? '').trim()
+      )
+      expect(names.slice(0, 2)).toEqual(['Share the line', 'Copy link'])
+      expect(names.at(-1)).toBe('Go to your article')
+    } finally {
+      Reflect.deleteProperty(navigator, 'share')
+    }
   })
 })
 
@@ -200,29 +225,65 @@ describe('sharing the published article', () => {
   it('the system share sheet where there is one; closing it is no failure', async () => {
     const shared: unknown[] = []
     expect(
-      await shareArticle(url, 'The shelf', {
-        share: async (data) => void shared.push(data),
-      })
+      await shareArticle(
+        url,
+        { title: 'The shelf', line: null },
+        {
+          share: async (data) => void shared.push(data),
+        }
+      )
     ).toBe('shared')
     expect(shared).toEqual([{ title: 'The shelf', url }])
     const closed = Object.assign(new Error('closed'), { name: 'AbortError' })
     expect(
-      await shareArticle(url, 'The shelf', {
-        share: () => Promise.reject(closed),
-        clipboard: { writeText: () => Promise.reject(new Error('no')) },
-      })
+      await shareArticle(
+        url,
+        { title: 'The shelf', line: null },
+        {
+          share: () => Promise.reject(closed),
+          clipboard: { writeText: () => Promise.reject(new Error('no')) },
+        }
+      )
     ).toBe('closed')
   })
 
   it('otherwise the address copied; with neither, said so', async () => {
     const copied: string[] = []
     expect(
-      await shareArticle(url, 'The shelf', {
-        clipboard: { writeText: async (text) => void copied.push(text) },
-      })
+      await shareArticle(
+        url,
+        { title: 'The shelf', line: null },
+        {
+          clipboard: { writeText: async (text) => void copied.push(text) },
+        }
+      )
     ).toBe('copied')
     expect(copied).toEqual([url])
-    expect(await shareArticle(url, 'The shelf', {})).toBe('failed')
+    expect(
+      await shareArticle(url, { title: 'The shelf', line: null }, {})
+    ).toBe('failed')
     expect(shownAddress(url)).toBe('quilltip.example/kim/the-shelf')
+  })
+
+  it('shares the line with the link, and copies only the link', async () => {
+    const shared: unknown[] = []
+    const line = 'It was a good shelf.'
+    expect(
+      await shareArticle(
+        url,
+        { title: 'The shelf', line },
+        { share: async (data) => void shared.push(data) }
+      )
+    ).toBe('shared')
+    expect(shared).toEqual([{ title: 'The shelf', text: `“${line}”`, url }])
+    const copied: string[] = []
+    const clipboard = {
+      writeText: async (text: string) => void copied.push(text),
+    }
+    expect(await copyLink(url, { clipboard })).toBe('copied')
+    expect(copied).toEqual([url])
+    expect(await copyLink(url, {})).toBe('failed')
+    expect(canShareSheet({ share: async () => {} })).toBe(true)
+    expect(canShareSheet({})).toBe(false)
   })
 })

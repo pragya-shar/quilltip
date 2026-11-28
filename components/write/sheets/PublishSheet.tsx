@@ -53,6 +53,15 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         title={publish.published.title}
         path={publish.published.path}
         onGo={publish.goToArticle}
+        line={publish.line}
+        card={
+          <LineCard
+            line={publish.line}
+            handle={publish.user?.username ?? (handle.handle || null)}
+            name={publish.user?.name ?? (name || null)}
+            title={publish.published.title}
+          />
+        }
       />
     )
 

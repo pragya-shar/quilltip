@@ -1453,27 +1453,44 @@ test.describe('publishing', () => {
       (await account()).calls.some((c) => c.name === 'write:publish')
     ).toBe(false)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    await expect(sheet.getByText('Published.')).toBeVisible()
-    // The article's address, then Share, then the way to it.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    // The article's address, the line card, Share the line (where the
+    // browser has a share sheet) and Copy link, the tips, and last the way
+    // to the article.
     await expect(
       sheet.getByText(`${new URL(BASE).host}/noor_writes/the-shelf`)
     ).toBeVisible()
+    await expect(sheet.getByLabel('The line card')).toContainText(
+      'Oak, put up by someone who meant it.'
+    )
     const order = await sheet
       .getByRole('button')
       .evaluateAll((buttons) =>
         buttons.map((b) => (b.textContent ?? '').trim()).filter(Boolean)
       )
-    expect(order.indexOf('Share')).toBeLessThan(
-      order.indexOf('Go to your article')
+    const shares = await page.evaluate(() => typeof navigator.share)
+    expect(order.includes('Share the line')).toBe(shares === 'function')
+    if (shares === 'function')
+      expect(order.indexOf('Share the line')).toBeLessThan(
+        order.indexOf('Copy link')
+      )
+    expect(order.indexOf('Copy link')).toBeLessThan(
+      order.indexOf('Turn on tips')
     )
+    expect(order.at(-1)).toBe('Go to your article')
+    await press(page, sheet.getByRole('button', { name: 'Copy link' }))
+    await expect(page.getByText('Link copied.')).toBeVisible()
     await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
     await expect(page).toHaveURL(/\/noor_writes\/the-shelf$/)
     await expect(page.getByText('It’s live')).toBeVisible()
-    const card = page.getByLabel('The line card')
+    // The article's own card and Copy link (the closing sheet has both).
+    const live = page.getByRole('region', { name: 'It’s live' })
+    const card = live.getByLabel('The line card')
     await expect(card).toContainText('Oak, put up by someone who meant it.')
     await expect(card).toContainText('quilltip.me/noor_writes')
-    await page.getByRole('button', { name: 'Copy link' }).click()
-    await expect(page.getByText('Link copied.')).toBeVisible()
+    await live.getByRole('button', { name: 'Copy link' }).click()
+    // The sheet's own copy may still be saying so.
+    await expect(page.getByText('Link copied.').last()).toBeVisible()
     await page.getByRole('button', { name: 'Done' }).click()
     await expect(page.getByText('It’s live')).toHaveCount(0)
     await page.reload()
@@ -1483,8 +1500,9 @@ test.describe('publishing', () => {
       users: { _id: string; name: string; username: string }[]
     }
     expect(articles[0]!.published).toBe(true)
+    // The name as typed last; the link as the writer typed it.
     expect(users.find((u) => u._id === 'u3')).toMatchObject({
-      name: 'Noor Haddad',
+      name: 'Noor A. Haddad',
       username: 'noor_writes',
     })
   })
@@ -1574,12 +1592,12 @@ test.describe('publishing', () => {
     await page.mouse.click(at.x, at.y)
     await changed(
       page,
-      `document.querySelector('dialog[open]')?.textContent?.includes('Published.')`
+      `document.querySelector('dialog[open] .qt-write-live__title') !== null`
     )
     await page.mouse.click(at.x, at.y)
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       page.getByRole('dialog', { name: 'Choose your wallet' })
     ).toHaveCount(0)
@@ -1675,7 +1693,7 @@ test.describe('publishing', () => {
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     const { articles, calls } = await account()
     const publish = calls.find((c) => c.name === 'write:publish')!
     expect(publish.args).toMatchObject({
@@ -1704,7 +1722,9 @@ test.describe('publishing', () => {
     await other.getByRole('button', { name: 'Publish' }).click()
     const otherSheet = other.getByRole('dialog', { name: 'Publish' })
     await press(other, otherSheet.getByRole('button', { name: 'Publish' }))
-    await expect(otherSheet.getByText('Published.')).toBeVisible()
+    await expect(
+      otherSheet.getByText('Published', { exact: true })
+    ).toBeVisible()
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(
       sheet.getByText('This article is already published.')
@@ -1777,7 +1797,7 @@ test.describe('publishing', () => {
     expect(before.articles[0]!.published).toBe(false)
     expect(before.calls.some((c) => c.name === 'write:publish')).toBe(false)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     expect((await account()).articles[0]!.published).toBe(true)
   })
 
@@ -1793,7 +1813,7 @@ test.describe('publishing', () => {
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     const { articles } = await account()
     const id = articles[0]!._id
     // The address followed the account under the sheet.
@@ -1936,7 +1956,7 @@ test.describe('turning tips on after publishing', () => {
       sheet.getByText('Off until you turn them on, right after publishing')
     ).toBeVisible()
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText('Tips are off for this article until you turn them on.')
     ).toBeVisible()
@@ -2462,7 +2482,7 @@ test.describe('turning tips on after publishing', () => {
     await page.keyboard.down('Enter')
     for (let i = 0; i < 5; i++) await page.keyboard.down('Enter')
     await page.keyboard.up('Enter')
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     expect(
       (await account()).calls.filter((c) => c.name === 'write:publish')
     ).toHaveLength(1)
@@ -2508,7 +2528,7 @@ test.describe('turning tips on after publishing', () => {
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     // After publishing the same words: nothing was promised, nothing is
     // taken back.
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText('Tips are not available here yet.')
     ).toBeVisible()
@@ -2536,7 +2556,7 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
         'Tips are off. To turn them on, first confirm the address they are paid to.'

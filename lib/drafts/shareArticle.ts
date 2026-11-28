@@ -1,23 +1,37 @@
 /**
  * Sharing a published article: the system's share sheet where the browser
- * has one, otherwise the address copied. What happened, in the writer's
- * terms: shared (or the sheet was closed, which is no failure), copied, or
- * neither (the address is on screen to copy by hand).
+ * has one, with the share line as its text, otherwise the address copied.
+ * What happened, in the writer's terms: shared (or the sheet was closed,
+ * which is no failure), copied, or neither (the address is on screen to
+ * copy by hand).
  */
 export type ShareOutcome = 'shared' | 'closed' | 'copied' | 'failed'
 
+type ShareData = { title?: string; text?: string; url?: string }
 type Platform = {
-  share?: (data: { title?: string; url?: string }) => Promise<void>
-  canShare?: (data: { title?: string; url?: string }) => boolean
+  share?: (data: ShareData) => Promise<void>
+  canShare?: (data: ShareData) => boolean
   clipboard?: { writeText: (text: string) => Promise<void> }
+}
+
+const browser = (): Platform =>
+  typeof navigator === 'undefined' ? {} : navigator
+
+/** Whether this browser has a system share sheet. */
+export function canShareSheet(platform: Platform = browser()): boolean {
+  return typeof platform.share === 'function'
 }
 
 export async function shareArticle(
   url: string,
-  title: string,
-  platform: Platform = typeof navigator === 'undefined' ? {} : navigator
+  { title, line }: { title: string; line: string | null },
+  platform: Platform = browser()
 ): Promise<ShareOutcome> {
-  const data = { title: title.trim() || undefined, url }
+  const data: ShareData = {
+    title: title.trim() || undefined,
+    ...(line ? { text: `“${line}”` } : {}),
+    url,
+  }
   if (platform.share && (platform.canShare?.(data) ?? true)) {
     try {
       await platform.share(data)
@@ -27,6 +41,14 @@ export async function shareArticle(
       if ((error as { name?: string })?.name === 'AbortError') return 'closed'
     }
   }
+  return copyLink(url, platform)
+}
+
+/** The address copied, or `failed` (it is on screen to copy by hand). */
+export async function copyLink(
+  url: string,
+  platform: Platform = browser()
+): Promise<'copied' | 'failed'> {
   try {
     await platform.clipboard?.writeText(url)
     return platform.clipboard ? 'copied' : 'failed'
