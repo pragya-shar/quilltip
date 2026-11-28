@@ -996,9 +996,11 @@ test.describe('the editor', () => {
     await typeInBody(page, 'One fish. Two fish.')
     await page.keyboard.press('Enter')
     await page.keyboard.type('Red fish.')
-    // The caret goes to the middle of the first line.
-    await body(page).getByText('One fish. Two fish.').click()
-    await page.keyboard.press('Home')
+    // The caret goes to the start of the first line (a click at its left
+    // edge: Home does not move a caret on macOS), then four letters in.
+    await body(page)
+      .getByText('One fish. Two fish.')
+      .click({ position: { x: 1, y: 8 } })
     for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight')
     const stored = () =>
       page.evaluate(
@@ -1546,10 +1548,10 @@ test.describe('publishing', () => {
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published.')).toBeVisible()
-    // The sheet held the device address.
-    expect(new URL(page.url()).pathname).toBe(draftAddress)
     const { articles } = await account()
     const id = articles[0]!._id
+    // The address followed the account under the sheet.
+    expect(new URL(page.url()).pathname).toBe(`/write/${id}`)
     await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
     await expect(page).toHaveURL(/\/kim\/the-shelf/)
     // Back reaches the article's own address, even where this browser
@@ -2248,7 +2250,7 @@ test.describe('turning tips on after publishing', () => {
     await expect(status(page)).toHaveText('Saved')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
-    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // Before publishing: nothing promised.
     await expect(
       sheet.getByText('Tips are not available here yet.')
     ).toBeVisible()

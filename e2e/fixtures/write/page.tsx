@@ -98,10 +98,24 @@ if (document.cookie.split('; ').includes('qt_faces=1'))
         next: "'Literata Fixture Italic Next'",
         italic: true,
       },
+      extended: {
+        first: "'Literata Fixture Ext'",
+        next: "'Literata Fixture Ext Next'",
+        italic: false,
+      },
+      extendedItalic: {
+        first: "'Literata Fixture Ext Italic'",
+        next: "'Literata Fixture Ext Italic Next'",
+        italic: true,
+      },
     },
     lists: {
-      '--qt-face-read': ['latin', 'Quilltip Read Fallback'],
-      '--qt-face-read-italic': ['latinItalic', 'Quilltip Read Italic Fallback'],
+      '--qt-face-read': ['latin', 'extended', 'Quilltip Read Fallback'],
+      '--qt-face-read-italic': [
+        'latinItalic',
+        'extendedItalic',
+        'Quilltip Read Italic Fallback',
+      ],
     },
   })
 
