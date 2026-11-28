@@ -359,7 +359,12 @@ test('a tip on a line is sent once, keeps the line in view, and has a receipt', 
   await expect(sheet).toContainText(LINES.gate)
   await expect(sheet).toContainText('to Tomás Reyes for this line')
   await expect(sheet).toContainText('Final')
-  await expect(sheet).toContainText('Testnet. Practice money only.')
+  // The split, by the server's rule, and the one testnet sentence.
+  await expect(sheet).toContainText('To Tomás$0.975 (97.5%)')
+  await expect(sheet).toContainText('To Quilltip$0.025 (2.5%)')
+  await expect(sheet).toContainText(
+    'Quilltip runs on Stellar testnet. Tips are practice money.'
+  )
   await expect(sheet.locator('[data-modal-title]')).toBeFocused()
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
   await expect(sheet).toBeHidden()
