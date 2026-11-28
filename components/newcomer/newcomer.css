@@ -23,12 +23,13 @@
     overflow: hidden;
   }
   /* The amount on a button is the amount sent: never cut. On a narrow
-   * phone the primary wraps to two centred lines instead. */
-  .qt-newcomer .qt-button[data-variant='primary'] {
+   * phone, or with large text, a button wraps to centred lines instead,
+   * every way out included ("I have an account" at 200%). */
+  .qt-newcomer .qt-button {
     height: auto;
     padding-block: var(--qt-space-2);
   }
-  .qt-newcomer .qt-button[data-variant='primary'] .qt-button__label {
+  .qt-newcomer .qt-button .qt-button__label {
     overflow: visible;
     white-space: normal;
     text-wrap: balance;
