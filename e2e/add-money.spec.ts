@@ -30,6 +30,7 @@ const log = (page: Page) =>
     sent: string[]
     tips: number
     stopped: number[]
+    forgotten: number[]
   }>
 const answer = (page: Page, next: string) =>
   page.evaluate((n) => {
@@ -471,6 +472,35 @@ test.describe('turning quick tips off', () => {
     await press(s.getByRole('button', { name: 'Confirm in wallet' }))
     await expect(s).toContainText('Quick tips are off for this device.')
     expect((await log(page)).signed).toEqual(['revoke_key:1'])
+  })
+
+  test('when Quilltip cannot be told, the wallet still turns it off, and the words say so', async ({
+    page,
+  }) => {
+    await open(page, 'device=ready&connected&stop-fails', '/balance')
+    await press(
+      page
+        .locator('.qt-quick__device')
+        .first()
+        .getByRole('button', { name: 'Turn off' })
+    )
+    await answer(page, 'decline')
+    await press(
+      sheet(page).getByRole('button', { name: 'Turn off quick tips' })
+    )
+    // The stop failed, and the wallet was asked all the same.
+    await expect(sheet(page)).toContainText(
+      'Quilltip could not turn it off right now. Confirm in your wallet to turn it off on Stellar testnet.'
+    )
+    await press(sheet(page).getByRole('button', { name: 'Confirm in wallet' }))
+    await expect(sheet(page)).toContainText(
+      'Quick tips are off for this device.'
+    )
+    const after = await log(page)
+    expect(after.stopped).toEqual([])
+    expect(after.signed).toHaveLength(1)
+    // Off on the network only: this browser's copy goes too.
+    expect(after.forgotten).toEqual([Number(after.signed[0]!.split(':')[1])])
   })
 
   test('declined in the wallet: never "nothing changed", and Confirm in wallet stays', async ({

@@ -119,3 +119,75 @@ describe('stopping a key in Quilltip', () => {
     expect(tab).toMatchObject({ keyId: 0, revoked: true, revokedInApp: true })
   })
 })
+
+describe('a live key past the newest 200', () => {
+  it('is listed, while turned-off keys fill the newest 200', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    for (let batch = 0; batch < 41; batch++) {
+      const events = []
+      for (let i = 1; i <= 5; i++) {
+        const keyId = batch * 5 + i
+        events.push(
+          ev.keyRegistered(READER, keyId, undefined, undefined, {
+            ledger: LEDGER + keyId,
+          })
+        )
+      }
+      await ingest(t, ...events)
+    }
+    // Every renewal but the last was retired; key 0 stays live.
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('tabSessionKeys').collect()
+      for (const row of rows)
+        if (row.keyId >= 1 && row.keyId <= 204)
+          await ctx.db.patch(row._id, { revoked: true })
+    })
+    const reader = as(t, s.readerId)
+    const listed = (await reader.query(api.tabs.getMyTab, {}))!.keys.map(
+      (k) => k.keyId
+    )
+    const devices = (
+      (await reader.query(api.balance.session, {})) as {
+        devices: { keyId: number }[]
+      }
+    ).devices.map((d) => d.keyId)
+    for (const ids of [listed, devices]) {
+      expect(ids).toContain(0)
+      expect(ids).toContain(205)
+      expect(ids).toEqual([...ids].sort((a, b) => a - b))
+    }
+  })
+})
+
+describe('a request priced in dollars', () => {
+  const key = {
+    publicKey: OTHER_PUBLIC,
+    validUntil: VALID_UNTIL,
+    spendLimit: (BigInt(50) * XLM).toString(),
+    extractable: false,
+  }
+  const age = async (t: ReturnType<typeof convexTest>, ms: number) =>
+    t.run(async (ctx) => {
+      const price = await ctx.db.query('xlmPriceCache').first()
+      await ctx.db.patch(price!._id, { fetchedAt: Date.now() - ms })
+    })
+
+  it('is prepared only while the price is younger than a tip’s, by the server’s clock', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const amount = (BigInt(10) * XLM).toString()
+    await age(t, 29 * 60_000)
+    await reader.mutation(api.tabs.prepareDeposit, { amount })
+    await age(t, 31 * 60_000)
+    for (const call of [
+      reader.mutation(api.tabs.prepareDeposit, { amount }),
+      reader.mutation(api.tabs.prepareOpen, { amount, ...key }),
+      reader.mutation(api.tabs.prepareRegisterKey, key),
+    ])
+      expect(await errorCode(call)).toBe('TAB_PRICE_UNAVAILABLE')
+    // Stopping a key is not priced: it works with any price.
+    await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
+  })
+})

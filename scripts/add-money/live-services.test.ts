@@ -296,7 +296,17 @@ describe('the live services stop and retire keys', () => {
       { keyId: 1, publicKey: old.info.publicKey },
       { keyId: 2, publicKey: fresh.info.publicKey },
     ])
-    await h.services.retireOtherKeys(READER, fresh.info.publicKey)
+    noteSentKey(
+      TAB,
+      READER,
+      {
+        publicKey: fresh.info.publicKey,
+        hash: 'fresh',
+        maxTime: Math.floor(NOW / 1000) + 300,
+      },
+      h.storage
+    )
+    await h.services.retireAfterBind(READER)
     expect(h.calls).toEqual([
       { name: 'tabs:prepareRevokeKey', args: { keyId: 1 } },
     ])
@@ -324,7 +334,17 @@ describe('the live services stop and retire keys', () => {
       },
       h.storage
     )
-    await h.services.retireOtherKeys(READER, fresh.info.publicKey)
+    noteSentKey(
+      TAB,
+      READER,
+      {
+        publicKey: fresh.info.publicKey,
+        hash: 'fresh',
+        maxTime: Math.floor(NOW / 1000) + 300,
+      },
+      h.storage
+    )
+    await h.services.retireAfterBind(READER)
     expect(
       await h.store.getByPublicKey(h.scope, later.info.publicKey)
     ).not.toBeNull()
@@ -346,7 +366,17 @@ describe('the live services stop and retire keys', () => {
       { keyId: 1, publicKey: old.info.publicKey },
       { keyId: 2, publicKey: fresh.info.publicKey },
     ])
-    await h.services.retireOtherKeys(READER, fresh.info.publicKey)
+    noteSentKey(
+      TAB,
+      READER,
+      {
+        publicKey: fresh.info.publicKey,
+        hash: 'fresh',
+        maxTime: Math.floor(NOW / 1000) + 300,
+      },
+      h.storage
+    )
+    await h.services.retireAfterBind(READER)
     expect(await h.store.get(h.scope, 1)).not.toBeNull()
   })
 })
@@ -439,5 +469,137 @@ describe('the server’s refusals in the reader’s words', () => {
   it('uses none of the words readers never see', () => {
     for (const code of [...ADD_MONEY_REFUSAL_CODES, 'SOMETHING_NEW'])
       expect(refusalWords(code)).not.toMatch(/\b(tab|ledger|contract)\b/i)
+  })
+})
+
+describe('one device key is registered once', () => {
+  // The contract gives a second registration of one public key a new key
+  // id with its own cap; until the indexer lists the first, only this
+  // browser's note of sent keys can stop a second.
+  async function sentOnce(poll: 'TIMEOUT' | 'FAILED') {
+    const h = harness({ poll })
+    const p = await h.services.prepare(addWithKey, READER)
+    const hash = await h.services.submit(await h.services.approve(p, READER), p)
+    const result = await h.services.poll(
+      hash,
+      p.maxTime,
+      new AbortController().signal
+    )
+    return { h, p, result }
+  }
+
+  it('keeps the note when a poll only timed out, so a retry uses a new key', async () => {
+    const { h, p, result } = await sentOnce('TIMEOUT')
+    expect(result).toBe('TIMEOUT')
+    expect(sentKeyRequests(TAB, READER, h.storage)).toHaveLength(1)
+    const retry = await h.services.prepare(addWithKey, READER)
+    expect(retry.key!.publicKey).not.toBe(p.key!.publicKey)
+  })
+
+  it('clears the note when the network reports the request failed', async () => {
+    const { h, p, result } = await sentOnce('FAILED')
+    expect(result).toBe('FAILED')
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+    // Never registered: the same key may be offered again.
+    const retry = await h.services.prepare(addWithKey, READER)
+    expect(retry.key!.publicKey).toBe(p.key!.publicKey)
+  })
+
+  it('keeps the note when the poll was given up (the sheet closed)', async () => {
+    const h = harness({ poll: 'FAILED' })
+    const p = await h.services.prepare(addWithKey, READER)
+    const hash = await h.services.submit(await h.services.approve(p, READER), p)
+    const abort = new AbortController()
+    abort.abort()
+    await h.services.poll(hash, p.maxTime, abort.signal)
+    expect(sentKeyRequests(TAB, READER, h.storage)).toHaveLength(1)
+  })
+
+  it('refuses to sign a key another page already sent', async () => {
+    const h = harness()
+    // Two pages prepared before either sent: both name the unsent key.
+    const first = await h.services.prepare(addWithKey, READER)
+    const second = await h.services.prepare(addWithKey, READER)
+    expect(second.key!.publicKey).toBe(first.key!.publicKey)
+    await h.services.submit(await h.services.approve(first, READER), first)
+    const error = await h.services.approve(second, READER).catch((e) => e)
+    expect((error as StepError).failure).toMatchObject({ kind: 'refused' })
+    expect(h.sent).toHaveLength(1)
+  })
+
+  it('sends nothing from a browser that cannot keep the note', async () => {
+    const h = harness()
+    const p = await h.services.prepare(addWithKey, READER)
+    const signed = await h.services.approve(p, READER)
+    h.storage.setItem = () => {
+      throw new Error('quota')
+    }
+    const error = await h.services.submit(signed, p).catch((e) => e)
+    expect((error as StepError).failure).toMatchObject({ kind: 'refused' })
+    expect(h.sent).toEqual([])
+  })
+})
+
+describe('retiring keeps the newest key by the order sent', () => {
+  it('keeps the key sent last, whichever page retires', async () => {
+    const h = harness()
+    const old = await h.store.generate(h.scope)
+    const first = await h.store.generate(h.scope)
+    const second = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 1, publicKey: old.info.publicKey },
+      { keyId: 2, publicKey: first.info.publicKey },
+      { keyId: 3, publicKey: second.info.publicKey },
+    ])
+    for (const [key, hash] of [
+      [first, 'h1'],
+      [second, 'h2'],
+    ] as const)
+      noteSentKey(
+        TAB,
+        READER,
+        {
+          publicKey: key.info.publicKey,
+          hash,
+          maxTime: Math.floor(NOW / 1000) + 300,
+        },
+        h.storage
+      )
+    // Retired by the sheet that sent the first key: the second is kept.
+    await h.services.retireAfterBind(READER)
+    expect(h.calls.map((c) => c.args.keyId).sort()).toEqual([1, 2])
+    expect(await h.store.get(h.scope, 3)).not.toBeNull()
+  })
+
+  it('never deletes an unbound key that was sent, however late', async () => {
+    const h = harness()
+    const old = await h.store.generate(h.scope)
+    const fresh = await h.store.generate(h.scope)
+    const late = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 1, publicKey: old.info.publicKey },
+      { keyId: 2, publicKey: fresh.info.publicKey },
+    ])
+    // Sent long ago, past its time bound and its grace, never listed.
+    noteSentKey(
+      TAB,
+      READER,
+      { publicKey: late.info.publicKey, hash: 'late', maxTime: 0 },
+      h.storage
+    )
+    noteSentKey(
+      TAB,
+      READER,
+      {
+        publicKey: fresh.info.publicKey,
+        hash: 'fresh',
+        maxTime: Math.floor(NOW / 1000) + 300,
+      },
+      h.storage
+    )
+    await h.services.retireAfterBind(READER)
+    expect(
+      await h.store.getByPublicKey(h.scope, late.info.publicKey)
+    ).not.toBeNull()
   })
 })

@@ -40,6 +40,7 @@ describe('sign-out ends quick tips in this browser', () => {
     const storage = memoryStorage()
     storage.setItem(`quilltip-tab-seen-keys:${TAB}|${READER}`, '[1]')
     storage.setItem(`quilltip-tab-seen-keys:${OTHER_TAB}|${READER}`, '[2]')
+    storage.setItem(`quilltip-tab-sent-keys:${TAB}|${READER}`, '[]')
     storage.setItem('unrelated', 'kept')
 
     await forgetDeviceKeys(TAB, { indexedDB, storage })
@@ -59,6 +60,10 @@ describe('sign-out ends quick tips in this browser', () => {
     expect(
       storage.getItem(`quilltip-tab-seen-keys:${OTHER_TAB}|${READER}`)
     ).toBe('[2]')
+    // The notes of sent requests go with the keys.
+    expect(
+      storage.getItem(`quilltip-tab-sent-keys:${TAB}|${READER}`)
+    ).toBeNull()
     expect(storage.getItem('unrelated')).toBe('kept')
   })
 

@@ -99,3 +99,18 @@ describe('requests that register this device key', () => {
     })
   })
 })
+
+describe('a failed request clears its own note only', () => {
+  it('for the reader who sent it, and no other request', async () => {
+    const { clearSentHash } = await import('@/lib/addMoney/keyRequests')
+    const storage = memoryStorage()
+    noteSentKey(TAB, READER, sent('aa'), storage)
+    noteSentKey(TAB, READER, sent('bb'), storage)
+    noteSentKey(TAB, OTHER, sent('cc'), storage)
+    clearSentHash(TAB, 'h-aa', storage)
+    expect(
+      sentKeyRequests(TAB, READER, storage).map((r) => r.publicKey)
+    ).toEqual(['bb'])
+    expect(sentKeyRequests(TAB, OTHER, storage)).toHaveLength(1)
+  })
+})

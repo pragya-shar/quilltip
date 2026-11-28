@@ -24,6 +24,8 @@ const fake = vi.hoisted(() => ({
   user: 'reader-1',
   /** The signer answers `checking` while the session has no ledger. */
   checkWithLedger: false,
+  /** How often the engine asked the signer to retire older keys. */
+  retires: 0,
   /** What the signer was asked to send, in order. */
   sends: [] as {
     requestId: string
@@ -125,6 +127,10 @@ vi.mock('@/lib/payments/live/signer', () => ({
       fake.checkWithLedger && !clock
         ? { state: 'checking', keyId: null, view: 'unchecked' }
         : { state: 'ready', keyId: 1, view: 'ready' },
+    retireAfterBind: async () => {
+      fake.retires++
+      return []
+    },
     send: (entry: OutboxEntry) => {
       fake.sends.push({
         requestId: entry.requestId,
@@ -412,6 +418,15 @@ describe('PaymentsEngine tip()', () => {
 })
 
 describe('a device whose approval cannot be checked yet', () => {
+  it('retires older keys after it reads the device, with no sheet open', async () => {
+    start()
+    fake.retires = 0
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.retires).toBeGreaterThan(0), {
+      timeout: 3000,
+    })
+  })
+
   it('waits as checking with no setup asked and nothing sent, then turns ready when a ledger answers', async () => {
     start()
     fake.checkWithLedger = true
