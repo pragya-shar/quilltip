@@ -95,6 +95,8 @@ test.describe('a kept intent comes back, and nothing is sent', () => {
     await expect(
       page.getByText('Two drafts on this device are waiting in Write.')
     ).toBeVisible()
+    // A notice never covers the sheet: it showed only once the sheet left.
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
   })
 
@@ -164,9 +166,7 @@ test.describe('errors are plain, specific and land on their field', () => {
     await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
     const field = dialog.getByLabel('Password', { exact: true })
     await expect(field).toHaveAttribute('aria-invalid', 'true')
-    await expect(dialog).toContainText(
-      'That email and password do not match. Try again, or reset your password.'
-    )
+    await expect(dialog).toContainText('That email and password do not match.')
     await expect.poll(async () => (await activeId(page)).name).toBe('password')
     await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
   })
@@ -179,7 +179,7 @@ test.describe('errors are plain, specific and land on their field', () => {
     await fill(dialog, EMAIL, 'Another1password')
     await press(dialog.getByRole('button', { name: 'Create account' }))
     await expect(dialog).toContainText(
-      'An account with this email already exists. Sign in with it instead.'
+      'An account with this email already exists, so no new account was made. Sign in with it instead.'
     )
     await expect.poll(async () => (await activeId(page)).name).toBe('email')
   })
@@ -191,7 +191,7 @@ test.describe('errors are plain, specific and land on their field', () => {
     await fill(dialog, EMAIL, PASSWORD)
     await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
     await expect(dialog).toContainText(
-      'We could not reach Quilltip. Check your connection and try again.'
+      'We could not reach Quilltip, so you are not signed in and nothing was sent. Check your connection and try again.'
     )
     await expect
       .poll(async () => (await activeId(page)).text)
@@ -238,6 +238,35 @@ test.describe('errors are plain, specific and land on their field', () => {
 })
 
 test.describe('the /signin page', () => {
+  test('a full page load between the sheet and signing in still brings the tip back', async ({
+    page,
+  }) => {
+    await openFromTip(page, '/article?ceiling=75')
+    // The intent is kept in this tab before any sign-in.
+    await expect
+      .poll(() =>
+        page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+      )
+      .not.toBeNull()
+    await page.reload()
+    await page.goto('/signin?returnTo=%2Farticle%3Fceiling%3D75')
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL(/\/article/)
+    await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+    await expect(page.locator('[data-line-chosen]')).toHaveCount(1)
+    // Within the ceiling ($0.75): the largest choice at or below it.
+    await expect(tipButton(page)).toHaveText('Tip this line $0.50')
+    await expect(tipButton(page)).toHaveAttribute('data-sends', '0')
+    // Taken once: gone from storage.
+    expect(
+      await page.evaluate(() =>
+        sessionStorage.getItem('quilltip:sign-in-intent')
+      )
+    ).toBeNull()
+  })
+
   test('signs in and goes back to the path it came from', async ({ page }) => {
     await page.goto('/signin?returnTo=%2Farticle')
     await page.getByLabel('Email').fill(EMAIL)
@@ -271,7 +300,7 @@ test.describe('resetting a password', () => {
     await page.goto('/signin')
     await page.getByLabel('Email', { exact: true }).fill(EMAIL)
     // The email typed there fills the reset page.
-    await press(page.getByRole('link', { name: 'Forgot password?' }))
+    await press(page.getByRole('link', { name: 'Forgot your password?' }))
     await page.waitForURL(/\/signin\/reset$/)
     await expect(page.getByLabel('Email', { exact: true })).toHaveValue(EMAIL)
     await press(page.getByRole('button', { name: 'Send a code' }))

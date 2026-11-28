@@ -9,15 +9,24 @@ export type AuthFailure = {
   message: string
 }
 
+/**
+ * Every failure says plainly what did not happen: a sign-in sent nothing,
+ * and a failed sign-up made no account and sent nothing.
+ */
 export const AUTH_MESSAGES = {
-  network: 'We could not reach Quilltip. Check your connection and try again.',
-  wrongPassword:
-    'That email and password do not match. Try again, or reset your password.',
+  network:
+    'We could not reach Quilltip, so you are not signed in and nothing was sent. Check your connection and try again.',
+  networkCreate:
+    'We could not reach Quilltip, so no account was made and nothing was sent. Check your connection and try again.',
+  wrongPassword: 'That email and password do not match.',
   emailInUse:
-    'An account with this email already exists. Sign in with it instead.',
+    'An account with this email already exists, so no new account was made. Sign in with it instead.',
   weakPassword:
     'Use at least 8 characters, with an uppercase letter, a lowercase letter and a number.',
-  generic: 'That did not work. Try again in a moment.',
+  generic:
+    'That did not work, so you are not signed in and nothing was sent. Try again in a moment.',
+  genericCreate:
+    'That did not work, so no account was made and nothing was sent. Try again in a moment.',
 } as const
 
 function messageOf(error: unknown): string {
@@ -47,13 +56,17 @@ export function authFailure(
       lower
     )
   )
-    return { field: null, message: AUTH_MESSAGES.network }
+    return {
+      field: null,
+      message:
+        mode === 'create' ? AUTH_MESSAGES.networkCreate : AUTH_MESSAGES.network,
+    }
   if (mode === 'create') {
     if (/already exists|already registered|in use|taken/.test(lower))
       return { field: 'email', message: AUTH_MESSAGES.emailInUse }
     if (lower.includes('invalid_password') || lower.includes('password'))
       return { field: 'password', message: AUTH_MESSAGES.weakPassword }
-    return { field: null, message: AUTH_MESSAGES.generic }
+    return { field: null, message: AUTH_MESSAGES.genericCreate }
   }
   // Signing in: whether the email exists is never told apart from a wrong
   // password.

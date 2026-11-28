@@ -44,12 +44,14 @@
     cursor: pointer;
   }
   .qt-signin__switch,
+  .qt-signin__fine,
   .qt-signin__terms {
     margin: 0;
     font-size: var(--qt-text-ui);
     line-height: var(--qt-lh-ui);
     color: var(--qt-ink-2);
   }
+  .qt-signin__fine,
   .qt-signin__terms {
     font-size: var(--qt-text-ui-s);
   }

@@ -11,6 +11,7 @@ import { showToast } from '@/system/toast'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
 import { runAfterSignIn } from '@/lib/auth/afterSignIn'
+import { afterSignInSheet } from './afterSignInSheet'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
@@ -76,9 +77,12 @@ export function SignInForm({
     let live = true
     void runAfterSignIn().then((notices) => {
       if (!live) return
-      for (const title of notices) showToast({ title, tone: 'done' })
       setWaiting(false)
       done.current()
+      // A notice never covers the sign-in sheet: it waits for it to close.
+      afterSignInSheet(() => {
+        for (const title of notices) showToast({ title, tone: 'done' })
+      })
     })
     return () => {
       live = false
@@ -213,11 +217,14 @@ export function SignInForm({
               }
             >
               <TextLink href="/signin/reset" variant="standalone">
-                Forgot password?
+                Forgot your password?
               </TextLink>
             </span>
           ) : null}
         </div>
+        {mode === 'create' ? (
+          <p className="qt-signin__fine">Creating an account sends no money.</p>
+        ) : null}
         <Button
           type="submit"
           variant="primary"
@@ -231,7 +238,7 @@ export function SignInForm({
       {waiting ? null : (
         <>
           <p className="qt-signin__switch">
-            {mode === 'sign-in' ? 'New to Quilltip?' : 'Have an account?'}{' '}
+            {mode === 'sign-in' ? 'New here?' : 'Have an account?'}{' '}
             <button
               type="button"
               className="qt-signin__text-button"
