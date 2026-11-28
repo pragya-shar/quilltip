@@ -101,3 +101,10 @@
     gap: var(--qt-space-3);
   }
 }
+
+@layer surfaces {
+  .qt-you__sign-out {
+    display: flex;
+    padding-block: var(--qt-space-2);
+  }
+}

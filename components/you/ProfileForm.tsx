@@ -8,7 +8,11 @@ import { showToast } from '@/system/toast'
 import { useAvatarEditor } from '@/hooks/profile/useAvatarEditor'
 import { useHandleField } from '@/hooks/profile/useHandleField'
 import { useSaveProfile } from '@/hooks/profile/useSaveProfile'
-import { HANDLE_MAX_LENGTH } from '@/lib/profile/handleRules'
+import {
+  HANDLE_MAX_LENGTH,
+  handleBaseFromName,
+  isGeneratedHandle,
+} from '@/lib/profile/handleRules'
 import {
   PROFILE_BIO_MAX_LENGTH,
   PROFILE_NAME_MAX_LENGTH,
@@ -21,6 +25,11 @@ import type { ProfileFields } from '@/lib/profile/pendingProfile'
  * The profile form: photo, name, handle and one line. Save closes the sheet
  * at once and the change shows on You while it saves; a part that fails is
  * taken back and a notice says which part and what shows now.
+ *
+ * A new account's name and handle were made up by Quilltip: the fields
+ * start empty, and until the person edits the handle it follows the name
+ * they type ("Ada Reader" suggests @ada_reader). An empty handle keeps the
+ * made-up one.
  */
 export function ProfileForm({
   saved,
@@ -31,10 +40,14 @@ export function ProfileForm({
   shown: ProfileFields
   close: () => void
 }) {
-  const [name, setName] = useState(saved.name)
+  const fresh = isGeneratedHandle(saved.username)
+  const [name, setName] = useState(
+    fresh && saved.name === saved.username ? '' : saved.name
+  )
   const [bio, setBio] = useState(saved.bio)
   const [tried, setTried] = useState(false)
-  const handle = useHandleField(saved.username)
+  const [handleEdited, setHandleEdited] = useState(false)
+  const handle = useHandleField(fresh ? '' : saved.username)
   const save = useSaveProfile()
   const avatar = useAvatarEditor()
   const fileInput = useRef<HTMLInputElement>(null)
@@ -107,7 +120,11 @@ export function ProfileForm({
         maxLength={PROFILE_NAME_MAX_LENGTH}
         autoComplete="name"
         error={nameError}
-        onChange={(event) => setName(event.target.value)}
+        onChange={(event) => {
+          setName(event.target.value)
+          if (fresh && !handleEdited)
+            handle.setValue(handleBaseFromName(event.target.value) ?? '')
+        }}
       />
       <TextField
         label="Handle"
@@ -127,7 +144,10 @@ export function ProfileForm({
             ? handle.message
             : undefined
         }
-        onChange={(event) => handle.setValue(event.target.value)}
+        onChange={(event) => {
+          setHandleEdited(true)
+          handle.setValue(event.target.value)
+        }}
       />
       <TextField
         label="One line about you"

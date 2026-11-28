@@ -4,7 +4,8 @@
  * sign-out watch. The backend, Convex hooks, auth actions, the photo upload,
  * next/link and next/navigation are stand-ins (see server.mjs).
  *
- *   ?seed=signed-in (default) | signed-out   a fresh backend
+ *   ?seed=signed-in (default) | signed-out | new   a fresh backend (new: an
+ *   account as sign-up makes it, with no name and a made-up handle)
  *   /                                         a stand-in Today, for sign-out
  */
 import { createRoot } from 'react-dom/client'
@@ -39,6 +40,8 @@ const seed = params.get('seed')
 if (seed) {
   backend.reset((s) => {
     if (seed === 'signed-out') s.user = null
+    if (seed === 'new' && s.user)
+      s.user = { ...s.user, name: '', username: 'q1af2e7b996544ff888a' }
   })
   history.replaceState(null, '', location.pathname)
 }

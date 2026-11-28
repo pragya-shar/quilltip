@@ -35,7 +35,7 @@ const profileSheet = (page: Page) =>
   page.getByRole('dialog', { name: 'Profile' })
 
 async function openProfile(page: Page) {
-  await tap(page, page.getByRole('button', { name: /^Name, handle and bio/ }))
+  await tap(page, page.getByRole('button', { name: /^Name, handle and line/ }))
   await expect(profileSheet(page)).toBeVisible()
   await expect(profileSheet(page).getByLabel('Name')).toBeVisible()
 }
@@ -47,7 +47,7 @@ test('You lists what works and nothing else', async ({ page }) => {
     head(page).getByRole('link', { name: 'quilltip.me/kim' })
   ).toHaveAttribute('href', '/kim')
   await expect(
-    page.getByRole('button', { name: /^Name, handle and bio/ })
+    page.getByRole('button', { name: /^Name, handle and line/ })
   ).toContainText('Kim Moreau · @kim')
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
   await expect(
@@ -250,9 +250,8 @@ test('delete account says what it means and deletes nothing', async ({
     'If you have a balance or earnings, tell us in your message; we settle them before the account is closed.'
   )
   await expect(sheet).not.toContainText(/withdraw/i)
-  await expect(sheet).toContainText(
-    'Tips already sent. They are final and stay in the public record of the test network.'
-  )
+  await expect(sheet).toContainText('Tips already sent. They are final.')
+  await expect(sheet).not.toContainText(/public record/i)
   await expect(sheet).toContainText(
     'Permanent copies of your articles. They cannot be removed.'
   )
@@ -323,7 +322,49 @@ test('signed out, You asks to sign in', async ({ page }) => {
   await expect(page.getByText('Sign in to see your account.')).toBeVisible()
   await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
     'href',
-    '/signin?next=%2Fyou'
+    '/signin?returnTo=%2Fyou'
   )
   await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0)
+})
+
+test('a new account is asked to choose a name and handle, not shown a made-up one', async ({
+  page,
+}) => {
+  await open(page, 'new')
+  await expect(head(page)).toContainText('Your account')
+  await expect(head(page)).not.toContainText('q1af2e7b996544ff888a')
+  await expect(head(page).getByRole('link')).toHaveCount(0)
+  await tap(
+    page,
+    page.getByRole('button', { name: /^Choose your name and handle/ })
+  )
+  const sheet = profileSheet(page)
+  await expect(sheet.getByLabel('Name')).toHaveValue('')
+  await expect(sheet.getByLabel('Handle')).toHaveValue('')
+  // The handle follows the name until it is edited.
+  await sheet.getByLabel('Name').fill('Ada Reader')
+  await expect(sheet.getByLabel('Handle')).toHaveValue('ada_reader')
+  await expect(sheet).toContainText('quilltip.me/ada_reader is free.')
+  await tap(page, sheet.getByRole('button', { name: 'Save' }))
+  await expect(sheet).toBeHidden()
+  await expect(head(page)).toContainText('Ada Reader')
+  await expect(
+    head(page).getByRole('link', { name: 'quilltip.me/ada_reader' })
+  ).toBeVisible()
+  await expect
+    .poll(async () => (await backend(page)).user?.username)
+    .toBe('ada_reader')
+  expect((await backend(page)).user?.name).toBe('Ada Reader')
+})
+
+test('a handle edited by hand stops following the name', async ({ page }) => {
+  await open(page, 'new')
+  await tap(
+    page,
+    page.getByRole('button', { name: /^Choose your name and handle/ })
+  )
+  const sheet = profileSheet(page)
+  await sheet.getByLabel('Handle').fill('ada')
+  await sheet.getByLabel('Name').fill('Ada Reader')
+  await expect(sheet.getByLabel('Handle')).toHaveValue('ada')
 })

@@ -44,10 +44,7 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
         What it cannot remove
       </Heading>
       <ul className="qt-you__list">
-        <li>
-          Tips already sent. They are final and stay in the public record of the
-          test network.
-        </li>
+        <li>Tips already sent. They are final.</li>
         <li>Permanent copies of your articles. They cannot be removed.</li>
       </ul>
       <p className="qt-you__plain">Deleting cannot be undone.</p>

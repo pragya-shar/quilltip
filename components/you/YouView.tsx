@@ -1,7 +1,7 @@
 'use client'
 
-import { useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { useAuthActions } from '@convex-dev/auth/react'
 import { Avatar } from '@/system/components/Avatar'
 import { Button } from '@/system/components/Button'
 import { EmptyState } from '@/system/components/EmptyState'
@@ -9,11 +9,12 @@ import { Heading } from '@/system/components/Heading'
 import { ListRow } from '@/system/components/ListRow'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
-import { showToast } from '@/system/toast'
-import { openSignIn } from '@/shell/signIn'
+import { openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
-import { useSignOut } from '@/hooks/auth/useSignOut'
+import { SignOutControl } from '@/shell/signOut/SignOutControl'
 import { useProfile } from '@/hooks/profile/useProfile'
+import { clearIntent } from '@/lib/auth/intent'
+import { isGeneratedHandle } from '@/lib/profile/handleRules'
 import { SITE_HOST } from '@/lib/profile/profileUrl'
 import {
   DELETE_ACCOUNT_SHEET,
@@ -24,15 +25,19 @@ import {
 
 /**
  * You: who you are on Quilltip and your account. The profile (photo,
- * name, handle, line) edits in a sheet; Sign out uses the shell's
- * sign-out; Delete account opens a sheet that says what deleting means.
- * Send feedback opens a sheet. Only settings that work are listed.
+ * name, handle, line) edits in a sheet; Sign out is the shell's control
+ * (it says first what sign-out would strand, then runs the cleanups);
+ * Delete account opens a sheet that says what deleting means. Send
+ * feedback opens a sheet. Only settings that work are listed.
+ *
+ * A new account has no name and a handle Quilltip made up: until the
+ * person chooses, the page says "Your account" and asks them to choose,
+ * instead of showing the made-up handle as their name.
  */
 export function YouView() {
   const view = useProfile()
-  const signOut = useSignOut()
+  const { signOut } = useAuthActions()
   const router = useRouter()
-  const [signingOut, setSigningOut] = useState(false)
 
   if (view.status === 'loading')
     return (
@@ -58,10 +63,7 @@ export function YouView() {
                 if (openSignIn()) event.preventDefault()
               }}
             >
-              <Button
-                variant="primary"
-                href={`/signin?next=${encodeURIComponent(YOU_PATH)}`}
-              >
+              <Button variant="primary" href={signInHref(YOU_PATH)}>
                 Sign in
               </Button>
             </span>
@@ -71,30 +73,32 @@ export function YouView() {
     )
 
   const { profile } = view
-  const leave = async () => {
-    if (signingOut) return
-    setSigningOut(true)
-    try {
-      await signOut()
-      router.push('/')
-    } catch {
-      setSigningOut(false)
-      showToast({
-        title: 'You are still signed in. Try again.',
-        tone: 'failure',
-      })
-    }
+  const chosen = !isGeneratedHandle(profile.username)
+  const named = chosen || profile.name !== profile.username
+  const signOutHere = async () => {
+    // Nothing the person was about to do waits for the next person.
+    clearIntent()
+    await signOut()
   }
 
   return (
     <div className="qt-you">
       <div className="qt-you__head">
-        <Avatar name={profile.name} src={profile.avatar} size={56} decorative />
+        <Avatar
+          name={named ? profile.name : 'You'}
+          src={profile.avatar}
+          size={56}
+          decorative
+        />
         <div className="qt-you__who">
-          <p className="qt-you__name">{profile.name}</p>
-          <TextLink href={`/${encodeURIComponent(profile.username)}`}>
-            {`${SITE_HOST}/${profile.username}`}
-          </TextLink>
+          <p className="qt-you__name">
+            {named ? profile.name : 'Your account'}
+          </p>
+          {chosen ? (
+            <TextLink href={`/${encodeURIComponent(profile.username)}`}>
+              {`${SITE_HOST}/${profile.username}`}
+            </TextLink>
+          ) : null}
         </div>
       </div>
 
@@ -102,11 +106,19 @@ export function YouView() {
         <Heading level={2} variant="section" id="you-profile">
           Profile
         </Heading>
-        <ListRow
-          title="Name, handle and bio"
-          subtitle={`${profile.name} · @${profile.username}`}
-          onPress={() => sheetStack.open(PROFILE_SHEET)}
-        />
+        {chosen ? (
+          <ListRow
+            title="Name, handle and line"
+            subtitle={`${profile.name} · @${profile.username}`}
+            onPress={() => sheetStack.open(PROFILE_SHEET)}
+          />
+        ) : (
+          <ListRow
+            title="Choose your name and handle"
+            subtitle="Your handle is the link to your page."
+            onPress={() => sheetStack.open(PROFILE_SHEET)}
+          />
+        )}
       </section>
 
       <section className="qt-you__section" aria-labelledby="you-help">
@@ -124,10 +136,12 @@ export function YouView() {
         <Heading level={2} variant="section" id="you-account">
           Account
         </Heading>
-        <ListRow
-          title={signingOut ? 'Signing out…' : 'Sign out'}
-          onPress={() => void leave()}
-        />
+        <div className="qt-you__sign-out">
+          <SignOutControl
+            signOut={signOutHere}
+            onSignedOut={() => router.push('/')}
+          />
+        </div>
         <ListRow
           title={<span className="qt-you__danger">Delete account</span>}
           onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
