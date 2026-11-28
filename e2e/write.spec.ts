@@ -1590,7 +1590,7 @@ test.describe('publishing', () => {
   })
 
   for (const remove of [false, true])
-    test(`a draft from the earlier editor: its cover is shown${remove ? ' and removed' : ' and kept'}, its tags are said to go`, async ({
+    test(`a draft from the earlier editor: its cover and its tags are shown, and ${remove ? 'removed' : 'kept'}`, async ({
       context,
       page,
     }) => {
@@ -1630,21 +1630,21 @@ test.describe('publishing', () => {
         'src',
         '/images/shelf.png'
       )
-      await expect(
-        sheet.getByText(
-          'Tags from the earlier editor are not used here and will be removed.'
-        )
-      ).toBeVisible()
+      const tags = sheet.locator('.qt-write-publish__tags')
+      await expect(tags).toContainText('Tags')
+      await expect(tags).toContainText('Wood')
       if (remove) {
         await press(page, cover.getByRole('button', { name: 'Remove' }))
         await expect(cover).toHaveCount(0)
+        await press(page, tags.getByRole('button', { name: 'Remove' }))
+        await expect(tags).toHaveCount(0)
       }
       await press(page, sheet.getByRole('button', { name: 'Publish' }))
       await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
       const published = (await account()).articles.find((a) => a._id === id) as
         | (Article & { coverImage?: string; tags?: string[] })
         | undefined
-      expect(published?.tags).toEqual([])
+      expect(published?.tags).toEqual(remove ? [] : ['Wood'])
       expect(published?.coverImage).toBe(
         remove ? undefined : '/images/shelf.png'
       )

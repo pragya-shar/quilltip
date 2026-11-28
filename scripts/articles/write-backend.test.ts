@@ -844,7 +844,7 @@ describe('what a publish stores', () => {
     )
   })
 
-  test('the excerpt comes from the words, tags are not published, and the cover is kept', async () => {
+  test('the excerpt comes from the words; tags and the cover are kept', async () => {
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
       title: 'Kept fields',
@@ -865,11 +865,40 @@ describe('what a publish stores', () => {
     })
     const published = (await row(w, d.id))!
     expect(published.excerpt).toBe('Visible words.')
-    expect(published.tags).toEqual([])
-    // The cover is the writer's: kept.
+    // Tags and the cover are the writer's: kept.
+    expect(published.tags).toEqual(['hidden-tag'])
     expect(published.coverImage).toBe('https://elsewhere.example/cover.png')
-    expect(published.searchContent).not.toContain('hidden-tag')
   })
+
+  for (const remove of [false, true])
+    test(`tags the writer ${remove ? 'removed' : 'kept'} on the sheet are ${remove ? 'not ' : ''}in the public read and in search`, async () => {
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'Harbour Lights',
+        content: doc('The lamps come on at dusk.'),
+      })
+      await w.t.run((ctx) =>
+        ctx.db.patch(d.id, { tags: ['Lighthouses'], updatedAt: d.updatedAt })
+      )
+      await w.writer.mutation(api.write.publish, {
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+        ...(remove ? { removeTags: true } : {}),
+      })
+      const published = (await row(w, d.id))!
+      const read = (await w.t.query(api.articles.getArticleBySlug, {
+        username: published.authorUsername,
+        slug: published.slug,
+      })) as { tags?: string[] } | null
+      expect(read?.tags ?? []).toEqual(remove ? [] : ['Lighthouses'])
+      const found = await w.t.query(api.articles.listArticles, {
+        search: 'Lighthouses',
+      })
+      const ids = (found as { articles: { _id: string }[] }).articles.map(
+        (a) => a._id
+      )
+      expect(ids.includes(d.id)).toBe(!remove)
+    })
 
   test('a cover the writer removed on the sheet is not published', async () => {
     const w = await setup()
@@ -1322,11 +1351,11 @@ describe('review: publish rules and steps', () => {
     )
     expect(listed).toMatchObject({ title: 'Harbour Lights' })
     const published = (await row(w, d.id))!
-    // The words are searched; an earlier editor's excerpt and tags, which
-    // Write does not show, are not published.
+    // The words and the writer's tags are searched; the excerpt comes from
+    // the words, not from an earlier editor.
     expect(published.searchContent).toContain('The lamps come on at dusk.')
+    expect(published.searchContent).toContain('Essays')
     expect(published.searchContent).not.toContain('Notes from the pier')
-    expect(published.searchContent).not.toContain('Essays')
   })
 
   test('a draft save keeps the stored excerpt and tags in the search text', async () => {

@@ -202,6 +202,16 @@
     font-size: var(--qt-text-ui);
     color: var(--qt-ink);
   }
+  .qt-write-publish__tags {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+  }
+  .qt-write-publish__tags-list {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
   .qt-write-publish__cover-note {
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-2);

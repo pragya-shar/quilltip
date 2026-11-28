@@ -171,6 +171,19 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           </Button>
         </div>
       ) : null}
+      {publish.tags.length ? (
+        <div className="qt-write-publish__tags">
+          <span className="qt-write-publish__cover-label">
+            Tags
+            <span className="qt-write-publish__tags-list">
+              {publish.tags.join(', ')}
+            </span>
+          </span>
+          <Button variant="quiet" onClick={publish.removeTags}>
+            Remove
+          </Button>
+        </div>
+      ) : null}
       <LineCard
         line={publish.line}
         handle={shownHandle}
@@ -182,12 +195,6 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           ? 'The line you chose is no longer in the article, so the first full sentence is shown. To choose another, use Read it and tap a sentence.'
           : 'The line people see when the article is shared. To change it, use Read it and tap another sentence.'}
       </p>
-
-      {publish.hasTags ? (
-        <p className="qt-write-publish__note">
-          Tags from the earlier editor are not used here and will be removed.
-        </p>
-      ) : null}
 
       <div className="qt-write-publish__rows">
         <div className="qt-write-publish__row">

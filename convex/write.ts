@@ -7,9 +7,9 @@
  *   `baseUpdatedAt`, and a newer save is never overwritten (`draft-changed`),
  *   so one device can never silently replace another's words; with `clientId` a repeated create
  *   returns the draft it already made. It never touches the excerpt, tags,
- *   cover image or writer notes; `publish` sets the excerpt from the words,
- *   clears the tags (nothing shows them), and keeps the cover image unless
- *   `removeCover` is set.
+ *   cover image or writer notes; `publish` sets the excerpt from the words
+ *   and keeps the tags and the cover image, unless `removeTags` or
+ *   `removeCover` is set (the writer's choice on the Publish sheet).
  * - `publish` requires the `updatedAt` the writer last saw, so the text
  *   published is the text on their screen; it refuses a document that is too
  *   large, stores the document's reading form (`publishedDocument`), and
@@ -344,6 +344,8 @@ export const publish = mutation({
     permanentCopy: v.optional(v.boolean()),
     /** The writer pressed Remove on the draft's cover. */
     removeCover: v.optional(v.boolean()),
+    /** The writer pressed Remove on the draft's tags. */
+    removeTags: v.optional(v.boolean()),
   },
   returns: v.object({
     id: v.id('articles'),
@@ -404,20 +406,20 @@ export const publish = mutation({
       permanentStorageEnabled() &&
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
-    // The excerpt comes from the words. Tags, which no part of Quilltip
-    // shows, are not published (the sheet says they are removed). A cover
-    // image is the writer's: kept, unless they removed it on the sheet.
+    // The excerpt comes from the words. Tags and a cover image are the
+    // writer's: kept, unless they removed them on the Publish sheet.
     const excerpt = firstLineOf(content) || undefined
+    const tags = args.removeTags ? [] : (article.tags ?? [])
     await ctx.db.patch(article._id, {
       published: true,
       publishedAt: updatedAt,
       content,
       excerpt,
-      tags: [],
+      tags,
       ...(args.removeCover ? { coverImage: undefined } : {}),
       readTime: estimateArticleReadingMinutes(content),
       searchContent: buildSearchContent(article.title, excerpt, {
-        tags: [],
+        tags,
         content,
       }),
       ...(slug !== article.slug ? { slug } : {}),

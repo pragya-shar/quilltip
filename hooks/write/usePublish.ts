@@ -107,15 +107,17 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     link === undefined ? undefined : link?.state === 'verified'
   )
   // What an earlier editor set on the draft, which Write does not edit: a
-  // cover image (kept, unless the writer removes it here) and tags (never
-  // published; the sheet says they go).
+  // cover image and tags, both kept unless the writer removes them here.
   const row = useQuery(
     api.articles.getArticleById,
     serverId ? { id: serverId as Id<'articles'> } : 'skip'
   ) as { coverImage?: string; tags?: string[] } | null | undefined
   const [coverRemoved, setCoverRemoved] = useState(false)
   const cover = coverRemoved ? null : row?.coverImage?.trim() || null
-  const hasTags = (row?.tags?.length ?? 0) > 0
+  const [tagsRemoved, setTagsRemoved] = useState(false)
+  const tags = tagsRemoved
+    ? []
+    : (row?.tags ?? []).map((tag) => tag.trim()).filter(Boolean)
   const loading = user === undefined || link === undefined || !tipsWords
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
@@ -164,6 +166,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
                 baseUpdatedAt: at,
                 permanentCopy: false,
                 ...(coverRemoved ? { removeCover: true } : {}),
+                ...(tagsRemoved ? { removeTags: true } : {}),
               })
             // The words the writer saw, as saved: a retry publishes these or
             // nothing.
@@ -240,6 +243,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
       convex,
       coverRemoved,
       line,
+      tagsRemoved,
       publishDraft,
       session,
       title,
@@ -290,7 +294,9 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     cover,
     /** Takes the cover off this article when it is published. */
     removeCover: () => setCoverRemoved(true),
-    /** The draft has tags from the earlier editor (not published). */
-    hasTags,
+    /** The draft's tags, unless removed here. */
+    tags,
+    /** Takes the tags off this article when it is published. */
+    removeTags: () => setTagsRemoved(true),
   }
 }
