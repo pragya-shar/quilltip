@@ -129,7 +129,7 @@ export const TAB_HISTORY = {
   to: (name: string) => `To ${name}`,
   readMore: 'Read more',
   /** The settler's rule (convex/lib/chain/settler.ts), not a fixed wait. */
-  accepted: 'Settles at 5 XLM to this writer, or after 6 hours',
+  accepted: 'Settles on Stellar testnet, usually within a minute',
 } as const
 
 export const TAB_CLOSE = {
@@ -168,7 +168,7 @@ export const TAB_SETTLEMENT = {
 export const TAB_TIP = {
   heading: 'Tip from your tab',
   noPrompt:
-    'No wallet prompt. Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old.',
+    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
   /** After the amount: "12.5 XLM free in your tab". */
   freeSuffix: 'free in your tab',
   amountLabel: 'Tip amount',

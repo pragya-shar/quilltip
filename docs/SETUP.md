@@ -334,9 +334,16 @@ cached XLM price no older than 30 minutes, and the acceptor public key in the
 Tab's `acceptor_keys` (read by the hourly `refresh chain config` cron; a
 mismatch logs `TAB_ACCEPTOR_MISMATCH` and refuses acceptance).
 
-**Tab settler.** The `settle due tab vouchers` cron (`tabSettler:settleDue`,
-every 10 minutes) holds the `settler` lease and submits at most one
-`Tab.settle` of up to 32 vouchers at a time: closing tabs first, then the
+**Tab settler.** An accepted tab tip schedules one settler run
+(`tabSettler:settleDue`) 15 seconds later; the `settle due tab vouchers` cron
+runs the same action every minute as the fallback, for pairs older than 30
+seconds. No setting is needed. `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay
+(1000 to 600000); `TAB_SETTLE_AFTER_ACCEPT_MS=off` holds settlement for
+maintenance (closing tabs and keys within 2 days of their window end still
+settle), and removing it resumes it. `TAB_SETTLE_DUE_AGE_MS` and
+`TAB_SETTLE_DUE_AMOUNT` change the cron's thresholds. A run holds the
+`settler` lease and submits at most one `Tab.settle` of up to 32 vouchers; a
+run that left pairs due starts the next at once: closing tabs first, then the
 soonest key window end, then the oldest receipt. It verifies each voucher with
 the shared encoder, simulates, and splits a failing batch until the failing
 voucher is isolated; that voucher becomes `REJECTED` for review. The signed
@@ -344,7 +351,7 @@ envelope is recorded before it is sent, so a run that stops halfway is resumed
 by the next one. Receipts of a pair whose key window
 (`valid_until + 7 days`) ended unsettled become `UNPAID`, for open and closed
 tabs alike, and the reader's reservation is released. Log codes:
-`TAB_SETTLER_LAG` (oldest due receipt over 6 h, again over 24 h),
+`TAB_SETTLER_LAG` (oldest unsettled receipt over 5 minutes, again over 1 hour),
 `TAB_SETTLER_KEY_EXPIRING` (unsettled value within 2 days of a window end),
 `TAB_SETTLER_BALANCE_LOW` (settler account under 50 XLM),
 `TAB_SETTLER_REJECTED` and `TAB_SETTLER_RUN_FAILED`.

@@ -31,22 +31,36 @@ import { networkIdOf, verifyEd25519, voucherPayloadBytes } from './voucher'
 export const MAX_SETTLE_BATCH = 32
 /** Final state of a settlement record (not a tip status). */
 export const SETTLEMENT_CONFIRMED = 'CONFIRMED' as const
-/** Due when the oldest unsettled receipt is older than this (3.8, rule 1). */
-export const DUE_AGE_MS = 6 * 60 * 60 * 1000
+/**
+ * Due for the fallback run when the oldest unsettled receipt is older than
+ * this (3.8, rule 1): twice the delay of the run an acceptance schedules, so
+ * the fallback settles only what that run left.
+ */
+export const DUE_AGE_MS = 30_000
 /** Due when the unsettled amount reaches this (3.8, rule 2). */
 export const DUE_AMOUNT = BigInt(50_000_000)
 
 /**
  * The two due thresholds (3.8, rules 1 and 2). The defaults are the
  * constants above; a deployment sets `TAB_SETTLE_DUE_AGE_MS` and
- * `TAB_SETTLE_DUE_AMOUNT` (base units) to settle sooner. Zero makes every
- * unsettled pair due by that rule.
+ * `TAB_SETTLE_DUE_AMOUNT` (base units) to change them. Zero makes every
+ * unsettled pair due by that rule. A null amount turns the amount rule off.
  */
-export type DueRule = { ageMs: number; amount: bigint }
+export type DueRule = { ageMs: number; amount: bigint | null }
 
 export const DEFAULT_DUE_RULE: DueRule = {
   ageMs: DUE_AGE_MS,
   amount: DUE_AMOUNT,
+}
+
+/**
+ * The rule while settlement is held: neither age nor amount makes a pair
+ * due. Closing tabs and keys near the end of their window still settle,
+ * because waiting there can cost a writer the tip.
+ */
+export const HOLD_DUE_RULE: DueRule = {
+  ageMs: Number.POSITIVE_INFINITY,
+  amount: null,
 }
 
 /**
@@ -69,8 +83,8 @@ export function dueRuleFromEnv(
 }
 /** Due, and settled first after closing tabs, this close to the window end. */
 export const EXPIRING_LEDGERS = 2 * DAY_LEDGERS
-/** Settler lag alerts (3.7). */
-export const LAG_ALERT_MS = [6 * 60 * 60 * 1000, 24 * 60 * 60 * 1000] as const
+/** Settler lag alerts (3.7): the oldest unsettled receipt is this old. */
+export const LAG_ALERT_MS = [5 * 60 * 1000, 60 * 60 * 1000] as const
 /** Settler account balance alert (3.8). */
 export const BALANCE_ALERT_STROOPS = BigInt(500_000_000)
 /** Seconds between building a settlement and its upper time bound. */
@@ -259,6 +273,8 @@ export type CycleResult = {
   rejected: number
   resumed: number
   swept: number
+  /** Due pairs this run did not reach: more than one batch was due. */
+  remainingDue: number
 }
 
 // ---------------------------------------------------------------------------
@@ -281,7 +297,9 @@ export function dueReasons(
   ) {
     reasons.push('age')
   }
-  if (BigInt(c.unsettledAmount) >= rule.amount) reasons.push('amount')
+  if (rule.amount !== null && BigInt(c.unsettledAmount) >= rule.amount) {
+    reasons.push('amount')
+  }
   return reasons
 }
 
@@ -623,6 +641,7 @@ export async function runSettlementCycle(
     rejected: 0,
     resumed: 0,
     swept: 0,
+    remainingDue: 0,
   }
   if (!(await deps.ledger.acquireLease(deps.holder))) {
     return { ...result, status: 'busy' }
@@ -677,8 +696,10 @@ export async function runSettlementCycle(
     )
     const rejections: Array<{ voucherId: string; reason: string }> = []
     const checked: SettleCandidate[] = []
+    let reached = 0
     for (const c of ordered) {
       if (checked.length >= MAX_SETTLE_BATCH) break
+      reached++
       const reason = precheck(c, deps)
       if (reason === 'stale') continue
       if (reason)
@@ -688,6 +709,7 @@ export async function runSettlementCycle(
         })
       else checked.push(c)
     }
+    result.remainingDue = ordered.length - reached
 
     // 5. Simulate, bisecting on failure. A failure no single voucher explains
     // stops the run without rejecting anything.

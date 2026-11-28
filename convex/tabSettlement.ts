@@ -20,10 +20,17 @@ import {
   rejectVouchers,
   selectSettlementCandidates,
 } from './lib/chain/settlementStore'
-import { requestSettlement } from './lib/chain/settleSchedule'
+import {
+  requestDrain as scheduleDrain,
+  requestSettlement,
+} from './lib/chain/settleSchedule'
 import { sweepExpiredPairs, tabError } from './lib/chain/tabLedger'
 
-/** Longer than a run (resolve, simulate, send and poll), shorter than the cron. */
+/**
+ * Longer than a run (resolve, simulate, send and poll). A run that starts
+ * while another holds the lease ends as `busy`; a run that stopped without
+ * releasing it blocks settlement for at most this long.
+ */
 export const SETTLER_LEASE_TTL_MS = 8 * 60 * 1000
 export const SWEEP_LIMIT = 200
 
@@ -55,6 +62,12 @@ export const requestFollowUp = internalMutation({
   args: { followUp: v.number() },
   handler: async (ctx, args) =>
     requestSettlement(ctx, Date.now(), { followUp: args.followUp }),
+})
+
+/** A settler run that left pairs due starts the next one with no delay. */
+export const requestDrain = internalMutation({
+  args: { followUp: v.number() },
+  handler: async (ctx, args) => scheduleDrain(ctx, { followUp: args.followUp }),
 })
 
 export const releaseSettlerLease = internalMutation({

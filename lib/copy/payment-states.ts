@@ -284,7 +284,7 @@ export const RESULT_COPY: Record<
   accepted: {
     title: 'Tip sent from your tab',
     detail:
-      'Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old. Your tab balance already counts it.',
+      'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
   },
   shortfall: {
     title: 'Waiting for the tab balance',

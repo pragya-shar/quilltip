@@ -1784,8 +1784,8 @@ describe('settlement soon after acceptance', () => {
     )
   }
 
-  it('schedules one settler run per window when configured', async () => {
-    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '15000')
+  it('schedules one settler run 15 seconds out by default, one per window', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await tip(t, s, { cents: 10 })
@@ -1808,26 +1808,67 @@ describe('settlement soon after acceptance', () => {
     expect(lease!.expiresAt > Date.now() + 14_000).toBe(true)
   })
 
-  it('schedules nothing when unset, out of range, or settlement is off', async () => {
+  it('uses the delay a deployment sets', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '20000')
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await tip(t, s, { cents: 10 })
-    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '50')
+    const [run] = await scheduled(t)
+    const delay = run!.scheduledTime - Date.now()
+    expect(delay > 19_000 && delay <= 20_001).toBe(true)
+  })
+
+  it('schedules nothing while held, or while settlement is off', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', 'off')
     await tip(t, s, { cents: 10 })
+    expect(await scheduled(t)).toHaveLength(0)
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(
+      await t.mutation(internal.tabSettlement.requestFollowUp, { followUp: 1 })
+    ).toBe(false)
     expect(await scheduled(t)).toHaveLength(0)
   })
 
-  it('reports how long settlement normally takes, for the lag notice', async () => {
+  it('schedules nothing for a refused tip or a repeated submit', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    const slow = await as(t, s.readerId).query(api.balance.session, {})
-    expect(slow!.settlement.expectedWithinMs).toBe(6 * 3_600_000 + 600_000)
-    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '15000')
+    // A tip the server refuses is not accepted, so no run follows it.
+    const refused = await prepare(t, s, { cents: 10 })
+    expect(
+      await errorCode(submit(t, s, refused, { signature: '00'.repeat(64) }))
+    ).not.toBe('no error')
+    expect(await scheduled(t)).toHaveLength(0)
+    const p = await prepare(t, s, { cents: 10 })
+    await submit(t, s, p)
+    expect(await scheduled(t)).toHaveLength(1)
+    // The same submit again returns the same acceptance and schedules nothing,
+    // also after the window.
+    vi.advanceTimersByTime(15_001)
+    await submit(t, s, p)
+    expect(await scheduled(t)).toHaveLength(1)
+  })
+
+  it('reports how long settlement normally takes, for the lag notice', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    // The default: the 15 second window plus a minute for the transaction.
     const fast = await as(t, s.authorId).query(api.earnings.mine, {})
     expect(fast!.settlement).toEqual({
       enabled: true,
       expectedWithinMs: 75_000,
     })
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '20000')
+    const set = await as(t, s.readerId).query(api.balance.session, {})
+    expect(set!.settlement.expectedWithinMs).toBe(80_000)
+    // Held: the fallback's age plus its interval, so a held tip reads as late.
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', 'off')
+    const held = await as(t, s.readerId).query(api.balance.session, {})
+    expect(held!.settlement.expectedWithinMs).toBe(30_000 + 60_000)
   })
 })
 

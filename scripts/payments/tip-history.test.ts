@@ -81,7 +81,7 @@ describe('every status the backend writes has a label (#547)', () => {
   it('explains tab receipts on the receipt, for the reader and the writer', () => {
     expect(receiptStatusNote({ status: 'SETTLED' })).toBeNull()
     expect(receiptStatusNote({ status: 'ACCEPTED' })).toMatch(
-      /not settled yet\. Settles at 5 XLM to this writer, or after 6 hours\./
+      /not settled yet\. Settles on Stellar testnet, usually within a minute\./
     )
     expect(receiptStatusNote({ status: 'SHORTFALL' })).toMatch(/next top-up/)
     expect(receiptStatusNote({ status: 'UNPAID', direction: 'sent' })).toMatch(

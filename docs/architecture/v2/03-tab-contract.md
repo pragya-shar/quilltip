@@ -370,7 +370,7 @@ dependency on Convex is stated, not removed.
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Pause                              | No effect on settlement or exits (I-27).                                                                                                                                                                                                                                                                                                                      |
 | Reader withdraws before settlement | The withdrawal waits `WITHDRAW_DELAY` (3 days). Convex settles every pair of a closing account first.                                                                                                                                                                                                                                                         |
-| Settler outage                     | The design tolerates an outage of up to `WITHDRAW_DELAY` − 6 h (about 2.75 days) with no writer action, and up to `SETTLE_GRACE` (7 days) with `settle_own`. Alerts fire at 6 h of settler lag and again at 24 h.                                                                                                                                             |
+| Settler outage                     | The design tolerates an outage of up to `WITHDRAW_DELAY` (3 days) with no writer action, and up to `SETTLE_GRACE` (7 days) with `settle_own`. Alerts fire at 5 minutes of settler lag and again at 1 hour.                                                                                                                                                    |
 | Key expires before settlement      | Convex stops accepting 1 day before `valid_until`. The settler orders due pairs by the soonest end of the settle window (`valid_until + SETTLE_GRACE`) and alerts while unsettled value is within 2 days of it. Once the window has ended, the remaining receipts become `UNPAID`, whatever the account status, and the reader's reserved amount is released. |
 | Short balance                      | Convex refuses vouchers beyond `balance − outstanding`. If one settles short anyway, the shortfall stays collectable by the same voucher after a deposit.                                                                                                                                                                                                     |
 | Shortfall ordering                 | When several writers are owed from one short balance, the settler pays receipts in order of `ACCEPTED` time, oldest first. This is a stated rule, not a contract invariant.                                                                                                                                                                                   |
@@ -378,15 +378,25 @@ dependency on Convex is stated, not removed.
 
 ## 3.8 Settlement policy (Convex settler)
 
-**Cadence.** A cron runs every 10 minutes. It holds a single-flight lease, so
-only one settlement or automatic-claim submission is in flight per settler
-account.
+**Cadence.** An accepted tip schedules one settler run 15 seconds later; tips
+accepted inside those 15 seconds join the same run, and the first acceptance
+after it starts the next. A run settles every pair that is ready when it
+starts. A run that confirmed a full batch and left pairs due starts the next
+run at once, up to 20 runs in a row. A cron runs every minute as the
+fallback, by the due rules below, so a pair that a lost run left settles
+within about two minutes. Every run holds a single-flight lease, so only one
+settlement or automatic-claim submission is in flight per settler account.
 
-**When a pair is due.** A `(reader, key_id, writer)` pair is due when any of
-these holds:
+`TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The value
+`off` holds settlement, for maintenance: no run follows an acceptance, and
+the cron applies rules 3 and 4 only.
 
-1. Its oldest unsettled receipt is older than 6 h.
-2. Its unsettled amount is at least 50,000,000 stroops (5 XLM).
+**When a pair is due for the cron.** A `(reader, key_id, writer)` pair is due
+when any of these holds:
+
+1. Its oldest unsettled receipt is older than 30 s (`TAB_SETTLE_DUE_AGE_MS`).
+2. Its unsettled amount is at least 50,000,000 stroops (5 XLM)
+   (`TAB_SETTLE_DUE_AMOUNT`).
 3. The reader has a pending withdrawal.
 4. The key is within 2 days of the end of its settle window.
 
