@@ -120,11 +120,16 @@
   .qt-today__item-first {
     unicode-bidi: plaintext;
   }
-  /* A clamped box (display: -webkit-box) in WebKit aligns left whatever
-   * its direction, so right-to-left text in one is aligned right here. */
-  .qt-today__clamp:dir(rtl),
+  /* WebKit lays a clamped box (display: -webkit-box) out left to right
+   * whatever its direction, so right-to-left text is a plain block cut at
+   * its last line instead (no ellipsis). */
+  .qt-today__item-title > .qt-today__clamp:dir(rtl) {
+    display: block;
+    max-height: 3lh;
+  }
   .qt-today__item-first:dir(rtl) {
-    text-align: right;
+    display: block;
+    max-height: 2lh;
   }
   .qt-today__opening .qt-heading {
     margin: 0;
