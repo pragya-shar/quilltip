@@ -629,8 +629,12 @@ test.describe('the other ways in', () => {
       'data-mode',
       'sign-in'
     )
+    // The sign-in sheet keeps the tip's title (the first sheet may still be
+    // leaving behind it).
     await expect(
-      page.getByRole('dialog', { name: 'Tip this line $1' })
+      page
+        .getByRole('dialog', { name: 'Tip this line $1' })
+        .filter({ has: page.locator('[data-fixture="sign-in"]') })
     ).toBeVisible()
     expect(await prompts(page)).toEqual([])
   })
