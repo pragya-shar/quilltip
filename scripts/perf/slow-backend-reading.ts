@@ -149,6 +149,19 @@ function expectTodayFallback(
   if (whole > bound) fail(`${label}: whole page after ${Math.round(whole)} ms`)
 }
 
+/**
+ * Declares the outage afresh, so a full 5 s memory starts now. An answer from
+ * the memory does not lengthen it, so while one comes back (within the
+ * margin), this waits for the memory to end and asks again.
+ */
+async function declareOutage() {
+  for (let tries = 0; tries < 10; tries++) {
+    if ((await timedFetch(READING.article)).whole > MARGIN_MS) return
+    await sleep(1000)
+  }
+  fail('the outage could not be declared afresh in 10 tries')
+}
+
 /** Checks a 503 outage response: status, headers, body, and its timing. */
 function expectOutage(
   label: string,
@@ -200,9 +213,12 @@ async function readableWithoutScripts(
   state: string,
   expectedStatus: (path: string) => number,
   /** A URL of the same page, for a cache key of its own. */
-  urlFor: (path: string) => string = (path) => path
+  urlFor: (path: string) => string = (path) => path,
+  /** Runs before each page loads. */
+  before: (path: string) => Promise<unknown> = async () => {}
 ) {
   for (const { path } of PAGES) {
+    await before(path)
     const context = await browser.newContext({
       viewport: { width: 375, height: 812 },
       javaScriptEnabled: false,
@@ -279,15 +295,18 @@ async function main() {
         `HEAD during an outage: ${head.response.status}, body "${head.body}"`
       )
     expectTodayFallback('silent backend, Today', await timedFetch(TODAY.path))
-    for (const [engine, browser] of browsers) {
-      // Today is first and the proxy never checks it, so the outage is
-      // declared again for each engine's pass: the writer page's 60 s
-      // "found" window outlasts the 5 s memory.
-      await timedFetch(READING.article)
-      await readableWithoutScripts(browser, engine, 'silent backend', (path) =>
-        path === TODAY.path ? 200 : 503
+    // The outage is declared again right before each page the proxy checks:
+    // the writer page's 60 s "found" window outlasts the 5 s memory, and a
+    // browser start or Today's read under load can use up those 5 s.
+    for (const [engine, browser] of browsers)
+      await readableWithoutScripts(
+        browser,
+        engine,
+        'silent backend',
+        (path) => (path === TODAY.path ? 200 : 503),
+        undefined,
+        (path) => (path === TODAY.path ? Promise.resolve() : declareOutage())
       )
-    }
     await sleep(500)
     log(
       'silent backend, backend requests still open',
