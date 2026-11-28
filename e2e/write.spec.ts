@@ -305,8 +305,14 @@ test.describe('fault journeys', () => {
     ).toBeVisible()
     const { calls } = await account()
     expect(calls.filter((c) => c.name === 'write:saveDraft')).toHaveLength(0)
-    // Read it says why a reader could not be shown it.
-    await page.getByRole('button', { name: 'Read it' }).click()
+    // Read it says why a reader could not be shown it. The paste left the
+    // page at the end of the words, the top bar slid away: a scroll up
+    // brings it back, as for a writer.
+    const readIt = page.getByRole('button', { name: 'Read it' })
+    await page.mouse.move(180, 400)
+    await page.mouse.wheel(0, -600)
+    await expect(readIt).toBeInViewport()
+    await readIt.click()
     await expect(
       page.getByText(/Readers could not be shown this draft/)
     ).toBeVisible()
