@@ -520,32 +520,41 @@ describe('route checks for one path, one at a time (#630)', () => {
 })
 
 describe('the read limit on real timers', () => {
+  // The /articles check makes two reads, each ended by its limit (it has no
+  // route budget), so this test does 2 * 1500 = 3000 ms of real work. Its
+  // timeout gives five times that for a loaded machine. Liveness only: the
+  // assertions are on order and outcome.
+  const REAL_TIMER_TEST_MS = 5 * 2 * PUBLIC_READ_TIMEOUT_MS
   // The tests above replace AbortSignal.timeout with a signal a fake timer
   // aborts. This one keeps the real one: the real signal reaches the real
   // fetch call, publicQuery reads its abort as a read timeout, and its
   // reason is the one the stub gives. It asserts the outcome and the order;
   // the read limit is PUBLIC_READ_TIMEOUT_MS, so it takes two real limits.
-  it('a silent backend: both reads are aborted in turn, and the page answers 503', async () => {
-    vi.useRealTimers()
-    vi.mocked(AbortSignal.timeout).mockRestore()
-    backend.mode = 'silent'
-    const response = await request('/articles')
-    expect(response.status).toBe(503)
-    expect(backend.events).toEqual([
-      'read 1 start',
-      'read 1 aborted',
-      'read 2 start',
-      'read 2 aborted',
-    ])
-    const stub = timeoutReason()
-    for (const signal of backend.signals) {
-      expect(signal?.aborted).toBe(true)
-      const reason: unknown = signal!.reason
-      expect(reason).toBeInstanceOf(DOMException)
-      expect((reason as DOMException).name).toBe(stub.name)
-      expect(Object.getPrototypeOf(reason)).toBe(Object.getPrototypeOf(stub))
-    }
-  }, 15_000)
+  it(
+    'a silent backend: both reads are aborted in turn, and the page answers 503',
+    async () => {
+      vi.useRealTimers()
+      vi.mocked(AbortSignal.timeout).mockRestore()
+      backend.mode = 'silent'
+      const response = await request('/articles')
+      expect(response.status).toBe(503)
+      expect(backend.events).toEqual([
+        'read 1 start',
+        'read 1 aborted',
+        'read 2 start',
+        'read 2 aborted',
+      ])
+      const stub = timeoutReason()
+      for (const signal of backend.signals) {
+        expect(signal?.aborted).toBe(true)
+        const reason: unknown = signal!.reason
+        expect(reason).toBeInstanceOf(DOMException)
+        expect((reason as DOMException).name).toBe(stub.name)
+        expect(Object.getPrototypeOf(reason)).toBe(Object.getPrototypeOf(stub))
+      }
+    },
+    REAL_TIMER_TEST_MS
+  )
 })
 
 describe('an outage', () => {
