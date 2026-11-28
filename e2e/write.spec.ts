@@ -1463,7 +1463,7 @@ test.describe('publishing', () => {
     expect((await account()).articles).toHaveLength(1)
   })
 
-  test('the account takes the draft while Publish is open: the sheet stays, and the address follows once it closes', async ({
+  test('the account takes the draft while Publish is open: the address follows at once, and the sheet stays', async ({
     page,
   }) => {
     await startDraft(page)
@@ -1486,15 +1486,60 @@ test.describe('publishing', () => {
       timeout: 10_000,
     })
     await expect.poll(async () => (await account()).articles.length).toBe(1)
-    await page.waitForTimeout(1_000)
-    // The same place: the address does not change under the sheet.
+    const { articles } = await account()
+    // The address is the article's now, as the same page view: the sheet
+    // stays open over it.
+    await expect(page).toHaveURL(new RegExp(`/write/${articles[0]!._id}$`))
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible()
-    await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
     await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
-    const { articles } = await account()
-    await expect(page).toHaveURL(new RegExp(`/write/${articles[0]!._id}$`))
-    expect(articles[0]!.published).toBe(false)
+    expect((await account()).articles[0]!.published).toBe(false)
+  })
+
+  test('a late reading face: the editor keeps its face while the address changes, and a change of page upgrades it', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await context.addCookies([
+      { name: 'qt_faces', value: '1', url: BASE },
+      { name: 'qt_font_delay', value: '1500', url: BASE },
+    ])
+    const lead = () =>
+      page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue('--qt-face-read')
+          .split(',')[0]!
+          .trim()
+          .replace(/["']/g, '')
+      )
+    await startDraft(page)
+    // The page started before the face arrived; the face loads later under
+    // its second name, ready for the next change of page.
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-reading-faces-loaded',
+      /\blatin\b/,
+      { timeout: 15_000 }
+    )
+    expect(await lead()).toBe('Literata Fixture')
+    const face = () =>
+      body(page).evaluate((el) => getComputedStyle(el).fontFamily)
+    const before = await face()
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Words while the face is late.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet).toBeVisible()
+    // The account takes the draft: the address changes in the same view.
+    await expect(page).toHaveURL(/\/write\/k[0-9a-z]+$/, { timeout: 10_000 })
+    await expect(sheet).toBeVisible()
+    expect(await lead()).toBe('Literata Fixture')
+    expect(await face()).toBe(before)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    // A real change of page upgrades the face, as everywhere else.
+    await moveTo(page, '/write')
+    await expect.poll(lead).toBe('Literata Fixture Next')
   })
 })
 

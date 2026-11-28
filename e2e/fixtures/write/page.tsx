@@ -70,6 +70,29 @@ function Page() {
   return <Fragment key={pathname}>{route(pathname)}</Fragment>
 }
 
+// `qt_faces=1`: what the root layout writes from system/fonts.ts, with the
+// fixture's family names (fixture.css), so the shell upgrades the reading
+// faces at a change of page as the app does.
+if (document.cookie.split('; ').includes('qt_faces=1'))
+  document.documentElement.dataset.readingFaces = JSON.stringify({
+    pairs: {
+      latin: {
+        first: "'Literata Fixture'",
+        next: "'Literata Fixture Next'",
+        italic: false,
+      },
+      latinItalic: {
+        first: "'Literata Fixture Italic'",
+        next: "'Literata Fixture Italic Next'",
+        italic: true,
+      },
+    },
+    lists: {
+      '--qt-face-read': ['latin', 'Quilltip Read Fallback'],
+      '--qt-face-read-italic': ['latinItalic', 'Quilltip Read Italic Fallback'],
+    },
+  })
+
 createRoot(document.getElementById('root')!).render(
   <BalanceSourceContext.Provider value={useFixtureBalance}>
     <AppShell

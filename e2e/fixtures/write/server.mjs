@@ -197,13 +197,18 @@ Bun.serve({
       reset(run)
       return json({ ok: true })
     }
-    if (url.pathname.startsWith('/fonts/'))
+    if (url.pathname.startsWith('/fonts/')) {
+      // `qt_font_delay=<ms>`: fonts arrive late, so the page starts in the
+      // fallback face.
+      const late = Number(jar.qt_font_delay ?? 0)
+      if (late > 0) await new Promise((r) => setTimeout(r, late))
       return new Response(
         await readFile(
           path.join(root, 'system/fonts', path.basename(url.pathname))
         ),
         { headers: { 'Content-Type': 'font/woff2' } }
       )
+    }
     const output = outputs.get(url.pathname.slice(1))
     if (output)
       return new Response(output, {
