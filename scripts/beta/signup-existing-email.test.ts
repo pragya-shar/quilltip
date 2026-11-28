@@ -202,33 +202,56 @@ describe('sign-up attempts', () => {
     )
   })
 
-  test('the per-email limit applies with and without an account, and recovers', async () => {
+  test('refusals for an existing account are counted, then limited, and recover', async () => {
     expect(SIGN_UP_PER_EMAIL_LIMIT).toBe(5)
     const t = await withAccount()
-    // The account's own sign-up counted once.
-    for (let i = 1; i < SIGN_UP_PER_EMAIL_LIMIT; i++) {
+    // The account's own creation was not counted.
+    for (let i = 0; i < SIGN_UP_PER_EMAIL_LIMIT; i++) {
       expect(await signUp(t, WRONG(i))).toEqual(EMAIL_IN_USE)
     }
     expect(await signUp(t, PASSWORD)).toEqual(LIMITED)
-    // Case and spacing variants share the count.
-    expect(await signUp(t, PASSWORD, ' Reader@Example.test ')).toEqual(LIMITED)
-
-    // An email without an account: the same answer once its count is used.
-    const fresh = 'fresh@example.test'
-    await t.run(async (ctx) => {
-      await ctx.db.insert('rateLimits', {
-        key: `sign-up:${fresh}`,
-        windowStart: Date.now(),
-        count: SIGN_UP_PER_EMAIL_LIMIT,
-      })
-    })
-    expect(await signUp(t, PASSWORD, fresh)).toEqual(LIMITED)
-    // The sign-up limit never touches sign-in.
+    // The limit never touches sign-in.
     expect(gotTokens(await signIn(t, PASSWORD))).toBe(true)
-
     await windowsPass(t)
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
-    expect(gotTokens(await signUp(t, PASSWORD, fresh))).toBe(true)
+  })
+
+  test('a new email is never counted, so variants cannot keep it from signing up', async () => {
+    const t = newTest()
+    const fresh = 'fresh@example.test'
+    // A stranger spends the normalized count through a case and space
+    // variant: the first try makes that variant's own account, the rest are
+    // refusals counted against "fresh@example.test".
+    for (let i = 0; i < SIGN_UP_PER_EMAIL_LIMIT + 3; i++) {
+      await signUp(t, WRONG(i), ' Fresh@Example.test ')
+    }
+    expect(await signUp(t, PASSWORD, ' Fresh@Example.test ')).toEqual(LIMITED)
+    // The real person's address has no account: it signs up.
+    const own = await signUp(t, PASSWORD, fresh)
+    expect(gotTokens(own)).toBe(true)
+    expect(gotTokens(await signIn(t, PASSWORD, fresh))).toBe(true)
+  })
+
+  test('an account stored in mixed case is found by its own id', async () => {
+    // Stored ids keep the case they were given. If the lookup were
+    // normalized without the stored ids, this account would not be found:
+    // its refusals would not be counted, and the sign-up would reach the
+    // library. See the comment at the lookup in convex/auth.ts.
+    const t = newTest()
+    const stored = 'Old.Reader@Example.test'
+    expect(gotTokens(await signUp(t, PASSWORD, stored))).toBe(true)
+    for (let i = 0; i < 10; i++) await signIn(t, WRONG(i), stored)
+    expect(gotTokens(await signIn(t, PASSWORD, stored))).toBe(false)
+    for (let i = 0; i < SIGN_UP_PER_EMAIL_LIMIT; i++) {
+      expect(await signUp(t, PASSWORD, stored)).toEqual(EMAIL_IN_USE)
+    }
+    expect(await signUp(t, PASSWORD, stored)).toEqual(LIMITED)
+    const counts = await t.run(async (ctx) =>
+      (await ctx.db.query('rateLimits').collect()).map((r) => [r.key, r.count])
+    )
+    expect(counts).toEqual([
+      ['sign-up:old.reader@example.test', SIGN_UP_PER_EMAIL_LIMIT],
+    ])
   })
 
   test('there is no count across emails', async () => {
@@ -241,9 +264,8 @@ describe('sign-up attempts', () => {
     const keys = await t.run(async (ctx) =>
       (await ctx.db.query('rateLimits').collect()).map((r) => r.key)
     )
-    expect(keys.every((k) => /^sign-up:user\d+@example\.test$/.test(k))).toBe(
-      true
-    )
+    // New accounts are not counted and their holds are released.
+    expect(keys).toEqual([])
   })
 })
 
@@ -324,7 +346,7 @@ describe('a used-up sign-up count', () => {
       })
     )
     const t = await withAccount()
-    for (let i = 1; i < SIGN_UP_PER_EMAIL_LIMIT; i++) await signUp(t, WRONG(i))
+    for (let i = 0; i < SIGN_UP_PER_EMAIL_LIMIT; i++) await signUp(t, WRONG(i))
     expect(await signUp(t, PASSWORD)).toEqual(LIMITED)
 
     // Sign-in still works.
@@ -481,7 +503,7 @@ describe('sign-up only creates', () => {
     const t = newTest()
     expect(gotTokens(await signUp(t, PASSWORD))).toBe(true)
     const before = await tableSizes(t)
-    for (let i = 1; i < SIGN_UP_PER_EMAIL_LIMIT; i++) {
+    for (let i = 0; i < SIGN_UP_PER_EMAIL_LIMIT; i++) {
       expect(await signUp(t, i % 2 ? PASSWORD : WRONG(i))).toEqual(EMAIL_IN_USE)
     }
     expect(await signUp(t, PASSWORD)).toEqual(LIMITED)

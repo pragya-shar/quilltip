@@ -26,11 +26,14 @@ export const PASSWORD_RESET_INVALID_CODE = 'PASSWORD_RESET_INVALID_CODE'
 export const EMAIL_IN_USE = 'EMAIL_IN_USE'
 export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
 
-// Sign-up attempts per email, counted whether or not the email has an
-// account, so the count tells nothing about which emails have one. There is
-// no count across all emails: it would let one caller stop every sign-up.
-// Convex functions do not see the caller's address, so nothing here limits
-// one caller across many emails.
+// Sign-up refusals per normalized email: only answers for an email that
+// already has an account (or is being created), never a new account's
+// answer, so nobody can keep a free address from being registered. A
+// refusal already says the email is in use, so its count tells nothing more.
+// There is no count across all emails: it would let one caller stop every
+// sign-up. A new email is bounded by what it costs: each one creates a real
+// account (one hash and its writes), and the hold below covers two at once.
+// Convex functions do not see the caller's address.
 export const SIGN_UP_PER_EMAIL_LIMIT = 5
 export const SIGN_UP_PER_EMAIL_WINDOW_MS = 60 * 60 * 1000
 
@@ -81,41 +84,49 @@ function withoutCreateOnly(secret: string): string {
 }
 
 /**
- * Before a sign-up: counts the attempt, then says whether a password
- * account exists for this email (the account id Convex Auth uses: the
- * email as given). Sign-up for such an email is refused before the
- * password is read; signing in to that account goes through sign-in.
+ * Before a sign-up: says whether a password account exists for this email,
+ * by the account id Convex Auth uses (the email as given). An email in use
+ * is answered as such, whatever the password; signing in to it goes through
+ * sign-in. Only these answers are counted.
  *
- * The library creates the account in a later, separate transaction, and for
- * an id that exists by then it compares the password and signs in. So a new
- * id is held here, in this transaction, until `endSignUp`: a second sign-up
- * for the same id in the meantime is answered as in use.
+ * The library creates the account in a later, separate transaction. A new
+ * id is held here, in this transaction, until `endSignUp`, so a second
+ * sign-up for the same id in the meantime is answered as in use.
  */
 export const beginSignUp = internalMutation({
   args: { email: v.string() },
   returns: v.union(v.literal('new'), v.literal('in-use'), v.literal('limited')),
   handler: async (ctx, { email }) => {
-    const key = normalizeEmail(email) ?? 'invalid'
-    const perEmail = await consumeFixedWindow(
-      ctx,
-      `sign-up:${key}`,
-      SIGN_UP_PER_EMAIL_LIMIT,
-      SIGN_UP_PER_EMAIL_WINDOW_MS
-    )
-    if (!perEmail.ok) return 'limited'
+    const refuse = async () => {
+      const perEmail = await consumeFixedWindow(
+        ctx,
+        `sign-up:${normalizeEmail(email) ?? 'invalid'}`,
+        SIGN_UP_PER_EMAIL_LIMIT,
+        SIGN_UP_PER_EMAIL_WINDOW_MS
+      )
+      return perEmail.ok ? ('in-use' as const) : ('limited' as const)
+    }
+    // Exactly the stored id, never a normalized form: stored ids keep the
+    // case and spaces they were given, and a lookup that misses one lets the
+    // sign-up through to the library. Pinned by the test "an account stored
+    // in mixed case is found by its own id" (scripts/beta/
+    // signup-existing-email.test.ts). Normalize the lookup only together with
+    // the profile email and every stored id.
     const account = await ctx.db
       .query('authAccounts')
       .withIndex('providerAndAccountId', (q) =>
         q.eq('provider', 'password').eq('providerAccountId', email)
       )
       .unique()
-    if (account) return 'in-use'
+    if (account) return await refuse()
     const now = Date.now()
     const claim = await ctx.db
       .query('rateLimits')
       .withIndex('by_key', (q) => q.eq('key', claimKey(email)))
       .unique()
-    if (claim && now - claim.windowStart < SIGN_UP_CLAIM_MS) return 'in-use'
+    if (claim && now - claim.windowStart < SIGN_UP_CLAIM_MS) {
+      return await refuse()
+    }
     if (claim) await ctx.db.patch(claim._id, { windowStart: now, count: 1 })
     else {
       await ctx.db.insert('rateLimits', {
@@ -226,13 +237,13 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
             const state = await ctx.runMutation(internal.auth.beginSignUp, {
               email,
             })
-            if (state === 'limited') throw new ConvexError(SIGN_UP_RATE_LIMITED)
-            if (state === 'in-use') {
-              // Sign-up only ever makes new accounts: refused before any
-              // password is compared with the account's. One hash, as a new
-              // account costs, so the answer takes the same time.
+            if (state !== 'new') {
+              // Sign-up only ever makes new accounts. Both refusals take one
+              // hash, as a new account costs, so they take the same time.
               await passwordOptions.crypto.hashSecret(secret)
-              throw new ConvexError(EMAIL_IN_USE)
+              throw new ConvexError(
+                state === 'limited' ? SIGN_UP_RATE_LIMITED : EMAIL_IN_USE
+              )
             }
             try {
               return await baseAuthorize(
