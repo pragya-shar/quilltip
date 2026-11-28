@@ -12,6 +12,7 @@ import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
 import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from './afterSignInSheet'
+import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
@@ -49,9 +50,12 @@ function check(mode: AuthMode, email: string, password: string): FieldErrors {
 export function SignInForm({
   initialMode = 'sign-in',
   onSignedIn,
+  returnTo,
 }: {
   initialMode?: AuthMode
   onSignedIn: () => void
+  /** Where the person goes back to; carried to the reset page. */
+  returnTo?: string
 }) {
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [errors, setErrors] = useState<FieldErrors>({})
@@ -216,7 +220,7 @@ export function SignInForm({
                 rememberResetEmail(email.current?.value ?? '')
               }
             >
-              <TextLink href="/signin/reset" variant="standalone">
+              <TextLink href={resetHref(returnTo)} variant="standalone">
                 Forgot your password?
               </TextLink>
             </span>

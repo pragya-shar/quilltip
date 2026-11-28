@@ -39,7 +39,12 @@ const stand = (auth, navigation = path.join(system, 'navigation.ts')) => ({
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
   target: 'browser',
-  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    // As next.config.ts sets it once app/(app) has a sign-in page.
+    'process.env.NEXT_PUBLIC_SIGN_IN_PATH': '"/signin"',
+    'process.env': '{}',
+  },
   plugins: [stand(path.join(here, 'fakeAuth.ts'))],
 })
 if (!result.success) throw new AggregateError(result.logs)
@@ -55,7 +60,12 @@ const ssr = await Bun.build({
   entrypoints: [path.join(here, 'static.tsx')],
   target: 'bun',
   outdir: path.join(tmpdir(), 'quilltip-signin-fixture-ssr'),
-  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    // As next.config.ts sets it once app/(app) has a sign-in page.
+    'process.env.NEXT_PUBLIC_SIGN_IN_PATH': '"/signin"',
+    'process.env': '{}',
+  },
   plugins: [
     {
       name: 'no-css',

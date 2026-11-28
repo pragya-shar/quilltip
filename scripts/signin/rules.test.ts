@@ -16,10 +16,12 @@ import {
 } from '@/lib/auth/intent'
 import {
   RETURN_PATH_MAX,
+  legacyReturnPathFrom,
   returnPathFrom,
   sameSitePath,
 } from '@/lib/auth/returnPath'
 import { CONFIRM_MS, authPhase } from '@/lib/auth/session'
+import { resetHref } from '@/components/signin/resetHref'
 import { makeRedirector } from '@/lib/routing/redirects'
 import { redirects as signinRedirects } from '@/lib/routing/redirects/signin'
 import { beginSigningOut, endSigningOut } from '@/lib/auth/signOutGuard'
@@ -88,13 +90,36 @@ describe('return paths are same-site paths only', () => {
     expect(sameSitePath({ toString: () => '/x' })).toBe('/')
   })
 
-  it('reads returnTo, then next, then redirect, skipping unsafe ones', () => {
-    const params = (o: Record<string, string>) => ({
-      get: (k: string) => o[k] ?? null,
-    })
-    expect(returnPathFrom(params({ returnTo: '/a', next: '/b' }))).toBe('/a')
-    expect(returnPathFrom(params({ returnTo: '//x', next: '/b' }))).toBe('/b')
-    expect(returnPathFrom(params({ redirect: 'https://x' }))).toBe('/')
+  const params = (o: Record<string, string>) => ({
+    get: (k: string) => o[k] ?? null,
+  })
+
+  it('reads returnTo only on /signin and /signin/reset, checked again', () => {
+    expect(returnPathFrom(params({ returnTo: '/a' }))).toBe('/a')
+    expect(returnPathFrom(params({ returnTo: '/a?b=1' }))).toBe('/a?b=1')
+    expect(returnPathFrom(params({ returnTo: '//x' }))).toBe('/')
+    expect(returnPathFrom(params({ returnTo: '/%2F%2Fx' }))).toBe('/')
+    // next and redirect were never written to /signin.
+    expect(returnPathFrom(params({ next: '/b' }))).toBe('/')
+    expect(returnPathFrom(params({ redirect: '/b' }))).toBe('/')
+  })
+
+  it('reads the three older names on links to the older pages', () => {
+    expect(legacyReturnPathFrom(params({ returnTo: '/a', next: '/b' }))).toBe(
+      '/a'
+    )
+    expect(legacyReturnPathFrom(params({ returnTo: '//x', next: '/b' }))).toBe(
+      '/b'
+    )
+    expect(legacyReturnPathFrom(params({ redirect: '/c' }))).toBe('/c')
+    expect(legacyReturnPathFrom(params({ redirect: 'https://x' }))).toBe('/')
+  })
+
+  it('writes the way back to the reset page, and back to sign in', () => {
+    expect(resetHref()).toBe('/signin/reset')
+    expect(resetHref('/')).toBe('/signin/reset')
+    expect(resetHref('/a/b')).toBe('/signin/reset?returnTo=%2Fa%2Fb')
+    expect(resetHref('//evil.example')).toBe('/signin/reset')
   })
 })
 

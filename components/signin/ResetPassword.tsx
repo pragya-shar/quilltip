@@ -1,5 +1,6 @@
 'use client'
 
+import { signInHref } from '@/shell/signIn'
 import './signin.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Button } from '@/system/components/Button'
@@ -30,7 +31,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  * land on their field; a message about the whole step takes focus. It ends
  * with signing in with the new password.
  */
-export function ResetPassword() {
+export function ResetPassword({ returnTo = '/' }: { returnTo?: string }) {
   const [step, setStep] = useState<Step>('request')
   const [errors, setErrors] = useState<Errors>({})
   const [formError, setFormError] = useState<string | null>(null)
@@ -126,7 +127,12 @@ export function ResetPassword() {
         <p className="qt-signin__status" ref={heading} tabIndex={-1}>
           Your password is changed. Sign in with it.
         </p>
-        <Button variant="primary" size="l" block href="/signin">
+        <Button
+          variant="primary"
+          size="l"
+          block
+          href={signInHref(returnTo === '/' ? undefined : returnTo)}
+        >
           Sign in
         </Button>
       </div>

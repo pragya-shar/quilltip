@@ -1,3 +1,5 @@
+import { getSafeReturnPath } from './safeReturnPath'
+
 /**
  * Where a person goes back to after signing in: a path on this site and
  * nothing else. Refused, with the fallback returned instead: anything that
@@ -49,14 +51,26 @@ export function sameSitePath(raw: unknown, fallback = '/'): string {
   return fallback
 }
 
-/** The return path from a sign-in page's query: `returnTo`, then `next`,
- * then `redirect` (the names older links use). */
+/** The way back from `/signin` and `/signin/reset`: their `returnTo`, as
+ * `signInHref` (shell/signIn.ts) writes it, checked again on read by the
+ * same function and then by `sameSitePath`; `/` otherwise. */
 export function returnPathFrom(params: {
+  get(name: string): string | null
+}): string {
+  return sameSitePath(getSafeReturnPath(params.get('returnTo')))
+}
+
+/** The return path on a link to an older sign-in page (`/login`,
+ * `/register`, `/forgot-password`, `/reset-password`): `returnTo`, `next`
+ * or `redirect`, the three names the older pages read and wrote. Only the
+ * redirects to `/signin` read these; they write `returnTo`. */
+export function legacyReturnPathFrom(params: {
   get(name: string): string | null
 }): string {
   for (const name of ['returnTo', 'next', 'redirect']) {
     const value = params.get(name)
-    if (value !== null && sameSitePath(value, '') !== '') return value.trim()
+    const safe = sameSitePath(getSafeReturnPath(value, ''), '')
+    if (safe !== '') return safe
   }
   return '/'
 }

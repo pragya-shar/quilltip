@@ -293,6 +293,32 @@ test.describe('the /signin page', () => {
     })
 })
 
+test.describe('the way back is returnTo', () => {
+  test('next is not read on /signin: it goes to Today', async ({ page }) => {
+    await page.goto('/signin?next=%2Farticle')
+    await page.getByLabel('Email').fill(EMAIL)
+    await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+    await press(page.getByRole('button', { name: 'Sign in', exact: true }))
+    await page.waitForURL((url) => url.pathname === '/')
+  })
+
+  test('it is carried through a password reset and back to sign in', async ({
+    page,
+  }) => {
+    await page.goto('/signin?returnTo=%2Farticle')
+    await expect(
+      page.getByRole('link', { name: 'Forgot your password?' })
+    ).toHaveAttribute('href', '/signin/reset?returnTo=%2Farticle')
+    await page.goto('/signin/reset?returnTo=%2Farticle#code=12345678')
+    await page.getByLabel('Email', { exact: true }).fill(EMAIL)
+    await page.getByLabel('New password').fill('Brand1newpass')
+    await press(page.getByRole('button', { name: 'Change password' }))
+    await expect(
+      page.locator('#content').getByRole('link', { name: 'Sign in' })
+    ).toHaveAttribute('href', '/signin?returnTo=%2Farticle')
+  })
+})
+
 test.describe('resetting a password', () => {
   test('asks for a code, then a new password, then sign in with it', async ({
     page,
