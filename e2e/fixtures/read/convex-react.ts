@@ -45,7 +45,8 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
         : null
     case 'users:getCurrentUser':
       return ME
-    case 'highlights:getArticleHighlights':
+    // The reader's own kept lines: the id, offsets and text only.
+    case 'highlights:getMyKeptLines':
       if (!kept) return NO_ROWS
       // Found in the rendered text once it is on the page.
       if (!keptRows && document.getElementById('read-body'))
@@ -66,7 +67,8 @@ function keptRow() {
     const at = node.textContent!.indexOf(KEPT_LINE.text)
     if (at >= 0)
       return {
-        ...KEPT_LINE,
+        _id: KEPT_LINE._id,
+        text: KEPT_LINE.text,
         startOffset: seen + at,
         endOffset: seen + at + KEPT_LINE.text.length,
       }
