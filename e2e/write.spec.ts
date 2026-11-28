@@ -463,6 +463,18 @@ test.describe('the account and the session', () => {
     await expect(page.getByText('This draft is not here.')).toHaveCount(0)
     await expect(body(page)).toHaveCount(0)
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await expect(
+      page.getByRole('button', { name: 'Sign in as Kim' })
+    ).toBeVisible()
+    // The sheet is told this is to save this draft (the sign-in package's
+    // `draft` intent).
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __signInProps: unknown }).__signInProps
+      )
+    ).toMatchObject({
+      intent: { kind: 'draft', path: new URL(page.url()).pathname },
+    })
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     await expect(body(page)).toHaveText('Words before the session ended.')
     await expect(status(page)).toHaveText('Saved')

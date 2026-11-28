@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { publishIntent } from '../../lib/drafts/signInIntent'
+import { draftIntent, publishIntent } from '../../lib/drafts/signInIntent'
 
 describe('the publish intent handed to the sign-in sheet', () => {
   it('names the editor address and the draft, as the sign-in package checks them', () => {
@@ -24,5 +24,14 @@ describe('the publish intent handed to the sign-in sheet', () => {
     expect(
       publishIntent({ path: '/write/x', draftId: 'x'.repeat(65) })
     ).toBeNull()
+  })
+
+  it('the draft intent: the same fields, its own kind', () => {
+    expect(draftIntent({ path: '/write/k123?x=1', draftId: 'k123' })).toEqual({
+      kind: 'draft',
+      path: '/write/k123',
+      draftId: 'k123',
+    })
+    expect(draftIntent({ path: 'nope', draftId: 'k123' })).toBeNull()
   })
 })

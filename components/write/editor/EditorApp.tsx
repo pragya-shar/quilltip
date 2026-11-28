@@ -14,7 +14,7 @@ import { firstPage } from '@/shell/firstPage'
 import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { rememberPublish, takePublishIntent } from '@/lib/drafts/publishIntent'
-import { publishIntent } from '@/lib/drafts/signInIntent'
+import { draftIntent, publishIntent } from '@/lib/drafts/signInIntent'
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import type { AccountRow } from '@/lib/drafts/accountErrors'
@@ -147,7 +147,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
    * the same as before, whose session the account said had ended). */
   const signIn = useCallback(() => {
     const path = window.location.pathname
-    if (!openSignIn()) {
+    const intent = session
+      ? draftIntent({ path, draftId: session.localId })
+      : null
+    if (!openSignIn(intent)) {
       window.location.assign(signInHref(path))
       return
     }
