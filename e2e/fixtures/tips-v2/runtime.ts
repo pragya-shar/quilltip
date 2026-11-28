@@ -684,6 +684,8 @@ export function useAuth() {
 
 // --- Reload: a tip this browser started before the page loaded ---------------
 
+// Runs on every load, a reload too: a test that reloads with `reload=` gets
+// the stored tip back. No test does today; see storeBasketOnce.
 export function seedReload() {
   const kind = SCENARIO.reload
   if (!kind) return
