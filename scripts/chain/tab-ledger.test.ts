@@ -3656,11 +3656,33 @@ function countingDb(ctx: QueryCtx, count: { reads: number }): QueryCtx {
 
 describe('the writer’s tab tips waiting to settle (#740)', () => {
   type Cursor = { acceptedAt: number; creationTime: number }
-  const waiting = (
+  /**
+   * The release owner's rule (#740): a row says nothing about the reader (no
+   * name, address, key id or receipt sequence). Every row of every page read
+   * here has exactly these fields; a new one fails until it is judged safe.
+   */
+  const ROW_FIELDS = [
+    'acceptedAt',
+    'articleSlug',
+    'articleTitle',
+    'passage',
+    'receiptId',
+    'share',
+    'state',
+  ]
+  const waiting = async (
     t: T,
     userId: Id<'users'>,
     args: { before?: Cursor; limit?: number } = {}
-  ) => as(t, userId).query(api.tabActivity.getMyWaitingTabTips, args)
+  ) => {
+    const page = await as(t, userId).query(
+      api.tabActivity.getMyWaitingTabTips,
+      args
+    )
+    for (const row of page?.tips ?? [])
+      expect(Object.keys(row).sort()).toEqual(ROW_FIELDS)
+    return page
+  }
   const pendingNet = async (t: T, s: Seeded) =>
     (await as(t, s.authorId).query(api.tabActivity.getMyTabEarnings, {}))
       ?.pendingNet
@@ -3733,16 +3755,8 @@ describe('the writer’s tab tips waiting to settle (#740)', () => {
       netOf(BigInt(1_000_000)).toString(),
     ])
     expect(sumShares(first!.tips)).toBe(await pendingNet(t, s))
-    // Nothing about the reader.
-    expect(Object.keys(first!.tips[0]!).sort()).toEqual([
-      'acceptedAt',
-      'articleSlug',
-      'articleTitle',
-      'passage',
-      'receiptId',
-      'share',
-      'state',
-    ])
+    // Nothing about the reader: `waiting` checks every row's fields.
+    expect(first!.tips.length).toBeGreaterThan(0)
     const [settledEarlier] = (await receiptsBySeq(t)).filter(
       (r) => r.keyId === 1
     )
