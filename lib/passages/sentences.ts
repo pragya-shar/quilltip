@@ -158,20 +158,24 @@ const TEXT_BLOCK_TYPES = new Set([
 ])
 
 /**
- * Line ends and control characters as a browser keeps them when it parses
- * the page: CRLF and CR become LF, and C0 controls other than tab and LF are
- * dropped. So offsets counted here match offsets counted in the page's text.
+ * Line ends and control characters as the reading view shows them: its
+ * sanitizer turns CRLF and CR into LF and removes C0 controls other than tab
+ * and LF before it renders, so offsets counted here match offsets counted in
+ * the rendered text. This is the reading view's rule, not the browser's: an
+ * HTML parser turns CRLF and CR into LF and drops NUL in body text, but keeps
+ * other C0 controls (they are parse errors), and a text node rendered by
+ * script is never parsed at all.
  */
 const LINE_END = /\r\n?/g
 const DROPPED_CONTROLS = /[\u0000-\u0008\u000B-\u001F]/g
 
-function asPageText(text: string): string {
+function asReadingText(text: string): string {
   return text.replace(LINE_END, '\n').replace(DROPPED_CONTROLS, '')
 }
 
 /**
  * The text an article's offsets and sentence indexes are counted in: each
- * text node as the page shows it (`asPageText`).
+ * text node as the reading view shows it (`asReadingText`).
  */
 export function canonicalText(content: unknown): CanonicalText {
   let text = ''
@@ -184,7 +188,7 @@ export function canonicalText(content: unknown): CanonicalText {
     if (!node || typeof node !== 'object') return
     const record = node as Node
     if (record.type === 'text' && typeof record.text === 'string') {
-      const nodeText = asPageText(record.text)
+      const nodeText = asReadingText(record.text)
       if (nodeText.length === 0) return
       if (!current || currentKey !== block) {
         current = { start: text.length, end: text.length, gaps: [] }

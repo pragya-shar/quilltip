@@ -278,7 +278,7 @@ describe('rule details', () => {
     )
   })
 
-  test('line ends and controls count as the page shows them: CRLF and CR as LF, other C0 dropped', () => {
+  test('line ends and controls count as the reading view shows them: CRLF and CR as LF, other C0 dropped', () => {
     const stored = canonicalText(
       para('One.\r\nTwo.\rThree.\u0000\tFour.\u0007\nFive.')
     )

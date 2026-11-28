@@ -4346,8 +4346,8 @@
       ]
     },
     {
-      "name": "CRLF, CR and NUL as the page shows them",
-      "note": "Stored text with CRLF, CR, NUL and BEL counts as a browser keeps it: CRLF and CR as LF, C0 controls other than tab and LF dropped, a paragraph of controls only adds nothing. The legacy highlight offsets (convex/lib/tiptapContent.ts) still count the stored characters.",
+      "name": "CRLF, CR and NUL as the reading view shows them",
+      "note": "Stored text with CRLF, CR, NUL and BEL counts as the reading view shows it, after its sanitizer: CRLF and CR as LF, C0 controls other than tab and LF removed, a paragraph of controls only adds nothing. The rule is the reading view's, not the HTML parser's, which keeps BEL and other C0 controls. The legacy highlight offsets (convex/lib/tiptapContent.ts) still count the stored characters.",
       "highlightOffsetsDiffer": true,
       "content": {
         "type": "doc",
