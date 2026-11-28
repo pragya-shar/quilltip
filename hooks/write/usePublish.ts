@@ -50,6 +50,37 @@ function plainError(error: unknown): string {
   return 'Publishing did not work. Nothing was published. Try again.'
 }
 
+/** How long Publish waits for the account's copy after a refusal whose
+ * only cause may be the account's time. */
+const HEAR_ROW_MS = 3_000
+
+/**
+ * The session's base once it has heard the account's copy at `updatedAt`
+ * and found its own words there; null if it does not within
+ * `HEAR_ROW_MS` (or the refusal gave no time).
+ */
+function baseReaches(
+  session: DraftSession,
+  updatedAt: number | undefined
+): Promise<number | null> {
+  if (updatedAt === undefined) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const check = () => {
+      if (session.record.baseUpdatedAt !== updatedAt) return false
+      done(updatedAt)
+      return true
+    }
+    const done = (value: number | null) => {
+      clearTimeout(timer)
+      stop()
+      resolve(value)
+    }
+    const timer = setTimeout(() => done(null), HEAR_ROW_MS)
+    const stop = session.subscribe(() => void check())
+    check()
+  })
+}
+
 export function usePublish({ session, shareLineLost }: PublishProps) {
   const router = useRouter()
   const convex = useConvex()
@@ -143,12 +174,30 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
                 connectionState?: () => { isWebSocketConnected: boolean }
               }
             ).connectionState?.().isWebSocketConnected ?? true,
-          publish: (id, base) =>
-            publishDraft({
-              id: id as Id<'articles'>,
-              baseUpdatedAt: base,
-              permanentCopy: false,
-            }),
+          publish: async (id, base) => {
+            const send = (at: number) =>
+              publishDraft({
+                id: id as Id<'articles'>,
+                baseUpdatedAt: at,
+                permanentCopy: false,
+              })
+            try {
+              return await send(base)
+            } catch (error) {
+              // The account's time moved since this device's last save. The
+              // saving model hears the account's copy through its
+              // subscription: if that copy holds exactly the words saved
+              // here (a change that was not to the text: a mint, a tip), it
+              // takes the account's time as its base, and Publish asks once
+              // more at it. Otherwise the refusal stands: the draft changed
+              // somewhere else, and the editor says so.
+              const refusal = refusalCode(error)
+              if (refusal?.code !== 'draft-changed') throw error
+              const moved = await baseReaches(session, refusal.updatedAt)
+              if (moved === null) throw error
+              return send(moved)
+            }
+          },
         })
         if (outcome.kind === 'left') return
         if (outcome.kind === 'offline') {

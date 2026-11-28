@@ -15,6 +15,7 @@
 //   /__chain?v2=0&confirmMs=1500              tips on chain off; confirm delay
 //   /__chain?outcome=failed|expired           how a sent request ends
 //   /__chain?payoutOutdated=1                 tips go to an unconfirmed address
+//   /__touch?id=X                             move a draft's time, not its words
 //   /__reset                                  a fresh run
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
@@ -209,6 +210,13 @@ Bun.serve({
         ...article,
       })
       return json({ id })
+    }
+    // As a mint or a confirmed tip does: the account's time for the draft
+    // moves, its title and words do not.
+    if (url.pathname === '/__touch') {
+      const a = s.articles.get(url.searchParams.get('id'))
+      if (a) a.updatedAt = Math.max(Date.now(), a.updatedAt + 1)
+      return json({ ok: Boolean(a), updatedAt: a?.updatedAt ?? null })
     }
     if (url.pathname === '/__reset') {
       reset(run)

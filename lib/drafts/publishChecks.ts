@@ -133,7 +133,7 @@ export function publishRefusalWords(
     case 'already-published':
       return 'This article is already published.'
     case 'draft-changed':
-      return 'Your latest words were still being saved. Nothing was published. Try again in a moment.'
+      return 'This draft was changed somewhere else since it was saved here. Nothing was published.'
     case 'document-too-large':
       return `${limitReason('size')} Nothing was published.`
     case 'document-not-readable':

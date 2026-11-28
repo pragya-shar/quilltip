@@ -1507,6 +1507,37 @@ test.describe('publishing', () => {
     })
   })
 
+  test('a draft whose time moved without an edit (a mint, a tip) still publishes: never “changed” for a change the writer did not make', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    const id = (await account()).articles[0]!._id
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Off until you turn them on, right after publishing')
+    ).toBeVisible()
+    // The account's time moves just before the press, and the editor hears
+    // the account's copy late, so the first ask is refused as changed.
+    await control('/__delay?name=articles:getArticleById&ms=1500')
+    await control(`/__touch?id=${id}`)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const [article] = (await account()).articles
+    expect(article!.published).toBe(true)
+    expect(words(article!.content)).toBe('It was a good shelf. Oak.')
+    await expect(sheet.getByText(/changed somewhere else/)).toHaveCount(0)
+    // Asked twice: refused at the old time, published at the account's.
+    expect(
+      (await account()).calls.filter((c) => c.name === 'write:publish')
+    ).toHaveLength(2)
+  })
+
   test('the link’s answer arrives as the writer reaches for Publish: nothing under it moves, and the press lands', async ({
     context,
     page,
