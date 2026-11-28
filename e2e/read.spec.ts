@@ -1899,8 +1899,8 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   await press(page, page.getByRole('button', { name: 'Clear the line' }))
   await expect(chosenTick(page)).toHaveCount(0)
 
-  // A line just above the bar's top edge: the rows a choice adds would
-  // cover it, so it comes up, to just above the bar.
+  // A line partly under the bar as it is now: choosing it brings it up, to
+  // just above the bar (with whatever rows the choice adds).
   const where = await page.evaluate(() => {
     const bar = document
       .querySelector('.qt-read__dock')!
@@ -1915,9 +1915,10 @@ test('choosing a line moves the page only when the bar would cover it', async ({
       range.setStart(node, at)
       range.setEnd(node, at + needle.length)
       const rect = range.getBoundingClientRect()
-      // Its bottom 10 px above the bar as it is now.
+      // Its bottom 6 px under the bar's top edge: covered, with the
+      // middle of the words still above it for the tap.
       window.scrollBy({
-        top: rect.bottom - (bar.top - 10),
+        top: rect.bottom - (bar.top + 6),
         behavior: 'instant',
       })
       return true
