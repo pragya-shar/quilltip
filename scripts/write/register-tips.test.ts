@@ -112,6 +112,7 @@ beforeEach(async () => {
 afterEach(() => {
   if (walletPicker.isOpen()) walletPicker.cancel()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('turning tips on', () => {
@@ -301,21 +302,26 @@ describe('leaving, and what the wallet hands back', () => {
   })
 
   it('a picker left open past the request’s time bound closes; the wallet is not asked', async () => {
-    // Real time: a bound long enough to see the picker open on a busy
-    // machine, short enough for the test.
-    const { convex } = account({ seconds: 3 })
+    // The clock is the test's: the picker opens however long loading takes
+    // on a busy machine, and only then does time pass the bound.
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      shouldAdvanceTime: true,
+    })
+    const { convex } = account({ seconds: 60 })
     const signed = vi.spyOn(wallet, 'signTransaction')
     const step = registerTips({ articleId: ARTICLE, convex, onPhase: () => {} })
     await vi.waitFor(() => expect(walletPicker.isOpen()).toBe(true), {
-      timeout: 2_500,
+      timeout: 8_000,
     })
+    await vi.advanceTimersByTimeAsync(61_000)
     await expect(step).resolves.toMatchObject({
       status: 'failed',
       code: 'TIMED_OUT',
     })
     expect(walletPicker.isOpen()).toBe(false)
     expect(signed).not.toHaveBeenCalled()
-  }, 10_000)
+  }, 15_000)
 
   it('a wallet that changes the request before signing: nothing is sent', async () => {
     const { convex, calls } = account()
