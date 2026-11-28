@@ -676,12 +676,14 @@ test.describe('receipts and money sheets', () => {
     // as soon as the sheet has gone (inside the 400 ms hold).
     // Measured where the sheet rests: below 40rem it slides in, and a
     // place read mid-slide is not where the press lands.
+    // The sheet's own slide only: a placeholder's shimmer or a spinner
+    // inside never finishes, and a removed one is cancelled.
     const settled = (sheet: Locator) =>
       sheet.evaluate((el) =>
         Promise.all(
-          el
-            .getAnimations({ subtree: true })
-            .map((animation) => animation.finished)
+          (el.querySelector('.qt-modal__panel')?.getAnimations() ?? []).map(
+            (animation) => animation.finished.catch(() => undefined)
+          )
         )
       )
     const twice = async (target: Locator, sheet: Locator) => {
