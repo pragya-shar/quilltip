@@ -376,6 +376,15 @@ export function createFlow(deps: Deps) {
       )
     },
 
+    /** The most a first tip can be: the smaller of the per-tip limit and
+     * the gift, both from the server's answer. Null until it answers, or
+     * with no practice money. */
+    firstTipLimit: (): Prepared['gift'] | null => {
+      const offer = prepared
+      if (!offer || offer.mode === 'none') return null
+      return offer.perTip.cents < offer.gift.cents ? offer.perTip : offer.gift
+    },
+
     /** Whether the primary can create a passkey now. */
     canCreate: () => Boolean(prepared) && view.name === 'start',
 
@@ -394,6 +403,15 @@ export function createFlow(deps: Deps) {
         )
         return
       }
+      // Never send more than a first tip can be (the sheet says so and
+      // offers no primary; this is the guard behind it).
+      if (
+        intent &&
+        prepared.mode !== 'none' &&
+        intent.amount.cents >
+          Math.min(prepared.gift.cents, prepared.perTip.cents)
+      )
+        return
       if (!lock.take()) {
         set({ name: 'other-tab' })
         return

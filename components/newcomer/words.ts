@@ -25,6 +25,8 @@ export const words = {
       ' to tip with.',
     ] as const,
   create: (tip: string) => `Create a passkey and tip ${tip}`,
+  overLimit: (limit: string) => `A first tip can be up to ${limit}.`,
+  changeAmount: 'Change the amount',
   createOnly: 'Create a passkey',
   waitingForPasskey: 'Waiting for your passkey',
   haveAccount: 'I have an account',

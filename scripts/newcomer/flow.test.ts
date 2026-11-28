@@ -4,6 +4,7 @@ import {
   firstTip,
   firstTipUnderWay,
   firstTipWriter,
+  HANDED_LIMIT_MS,
   SLOW_AFTER_MS,
 } from '@/shell/firstTip'
 import {
@@ -34,6 +35,7 @@ const intent = tipIntent({
 }) as TipIntent
 
 const gift = { cents: 500, display: '$5.00', short: '$5' }
+const perTip = gift
 
 /** A promise the test settles by hand. */
 function later<T>() {
@@ -55,7 +57,7 @@ function setup(
   const calls: string[] = []
   const services: NewcomerServices = {
     support: () => 'yes',
-    prepare: vi.fn(async () => ({ create: 'challenge', mode, gift })),
+    prepare: vi.fn(async () => ({ create: 'challenge', mode, gift, perTip })),
     createPasskey: vi.fn(() => {
       calls.push('createPasskey')
       return Promise.resolve({ passkey: 'pk' })
@@ -146,7 +148,7 @@ describe('the start sheet', () => {
     const prepare = vi
       .fn()
       .mockRejectedValueOnce(new NewcomerError('network'))
-      .mockResolvedValueOnce({ create: 'c2', mode: 'grant', gift })
+      .mockResolvedValueOnce({ create: 'c2', mode: 'grant', gift, perTip })
     const s = await opened(setup({ prepare }))
     expect(s.flow.get()).toEqual({ name: 'start', note: 'offline' })
     s.flow.create()
@@ -160,6 +162,7 @@ describe('the start sheet', () => {
       create: 'c',
       mode: 'none' as const,
       gift,
+      perTip,
       unavailable: 'paused' as const,
     }))
     const s = await opened(setup({ prepare }))
@@ -649,6 +652,7 @@ describe('what the independent read found', () => {
       create: 'c',
       mode: 'none' as const,
       gift,
+      perTip,
     }))
     const s = await opened(
       setup({ prepare, openAccount: vi.fn(() => account.promise) })
@@ -704,5 +708,56 @@ describe('the overall end', () => {
     for (let i = 0; i < 3; i++) await tick()
     s.timers.find((t) => t.ms === FLOW_LIMIT_MS)!.run()
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+  })
+})
+
+describe('the figures hold, phase by phase', () => {
+  const base = {
+    id: 'p',
+    articleId: 'a1',
+    passage: null,
+    amount: { cents: 100, display: '$1.00', short: '$1' },
+  }
+  it.each([
+    [{ phase: 'idle' as const }, false],
+    [{ ...base, phase: 'opening' as const, detail: '' }, true],
+    [{ ...base, phase: 'ready' as const }, true],
+    [{ phase: 'handed' as const, id: 'p', articleId: 'a1' }, true],
+    [{ phase: 'refused' as const, id: 'p', articleId: 'a1' }, false],
+  ])('%o holds: %s', (state, held) => {
+    firstTipWriter.set(state)
+    expect(firstTipUnderWay()).toBe(held)
+  })
+
+  it('a handed tip the bar never settles stops holding at its limit', () => {
+    vi.useFakeTimers()
+    try {
+      firstTipWriter.set({ ...base, phase: 'ready' })
+      firstTip.handed('p')
+      expect(firstTipUnderWay()).toBe(true)
+      vi.advanceTimersByTime(HANDED_LIMIT_MS)
+      expect(firstTipUnderWay()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('above what a first tip can be', () => {
+  it('keeps the amount as asked and makes no prompt', async () => {
+    const fifty = tipIntent({
+      path: '/tomas/ledger',
+      articleId: 'a1',
+      passage: null,
+      amount: { cents: 5000, display: '$50.00', short: '$50' },
+      writer: 'Tomás Reyes',
+    }) as TipIntent
+    const s = setup()
+    s.flow.open(fifty)
+    await tick()
+    expect(s.flow.firstTipLimit()).toEqual(gift)
+    s.flow.create()
+    expect(s.services.createPasskey).not.toHaveBeenCalled()
+    expect(s.flow.intent()?.amount).toEqual(fifty.amount)
   })
 })

@@ -486,6 +486,34 @@ test.describe('when it stops', () => {
   })
 })
 
+test.describe('above what a first tip can be', () => {
+  test('$50 pressed: kept as asked, no primary, the limit said, a way back', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?data=worst')
+    await page.getByRole('button', { name: /Change amount/ }).tap()
+    await page.getByRole('radio', { name: /\$50/ }).tap()
+    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$50/)
+    await page.waitForTimeout(400)
+    await tipButton(page).tap()
+    const primary = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$50/,
+    })
+    await expect(primary).toHaveAttribute('aria-disabled', 'true')
+    await expect(sheet(page)).toContainText('A first tip can be up to $5.')
+    // A press on it does nothing (Playwright itself refuses to tap a
+    // control marked unavailable, so it is forced here).
+    await primary.tap({ force: true })
+    expect(await prompts(page)).toEqual([])
+    await sheet(page).getByRole('button', { name: 'Change the amount' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$50/)
+  })
+})
+
 test.describe('the two-prompt fallback', () => {
   test('two prompts: the passkey, then this tip and the $5', async ({
     page,

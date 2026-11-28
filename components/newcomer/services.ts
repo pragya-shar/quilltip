@@ -30,6 +30,9 @@ export type Prepared = {
   mode: GiftMode
   /** The practice money a new account gets ("$5"). */
   gift: Money
+  /** The per-tip limit (the money layer's, from the server). A first tip
+   * is at most the smaller of this and the gift. */
+  perTip: Money
   /** Why there is none, when `mode` is 'none'. */
   unavailable?: 'run-out' | 'paused'
 }

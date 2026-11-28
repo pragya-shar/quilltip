@@ -380,6 +380,12 @@ export default function FirstTipBody({
       const note = view.name === 'start' ? view.note : null
       const offlineFirst = note === 'offline' && !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
+      // Above what a first tip can be (an old link, a stale tab): the
+      // amount stays as asked, the primary is off, and one sentence says
+      // the limit, with the way back to the amount.
+      const limit = flow.firstTipLimit()
+      const over = Boolean(limit && intent.amount.cents > limit.cents)
+      const overWords = limit ? words.overLimit(short(limit)) : ''
       return (
         <div className="qt-newcomer" data-view={view.name}>
           {to}
@@ -407,6 +413,11 @@ export default function FirstTipBody({
             </p>
           )}
           <div className="qt-newcomer__actions">
+            {over ? (
+              <p id="qt-newcomer-over" className="qt-newcomer__note">
+                {overWords}
+              </p>
+            ) : null}
             {/* Above the primary: in a sheet that grows from the bottom,
                 a line here moves neither the primary nor what is under it. */}
             <p
@@ -432,7 +443,14 @@ export default function FirstTipBody({
               block
               icon={FingerprintIcon}
               loading={waiting}
-              aria-describedby={note ? 'qt-newcomer-note' : undefined}
+              aria-describedby={
+                note
+                  ? 'qt-newcomer-note'
+                  : over
+                    ? 'qt-newcomer-over'
+                    : undefined
+              }
+              unavailable={over ? overWords : undefined}
               // Straight to the system prompt: nothing awaited first.
               onClick={() => flow.create()}
             >
@@ -445,6 +463,11 @@ export default function FirstTipBody({
                     : words.create(tip)}
             </Button>
 
+            {over ? (
+              <Button variant="quiet" size="l" block onClick={close}>
+                {words.changeAmount}
+              </Button>
+            ) : null}
             {note === 'failed' ? (
               <Button
                 variant="quiet"

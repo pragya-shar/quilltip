@@ -69,6 +69,7 @@ export const fixtureServices: NewcomerServices = {
       create: { challenge: random(32), handle: 'reader-7f3k' },
       mode,
       gift: { cents: 500, display: '$5.00', short: '$5' },
+      perTip: { cents: 500, display: '$5.00', short: '$5' },
       unavailable:
         mode === 'none'
           ? ((params.get('unavailable') as 'run-out' | 'paused') ?? 'run-out')
