@@ -727,3 +727,78 @@ describe('the first grant before its confirmation is recorded', () => {
     await tip(t, s, { cents: 100 })
   })
 })
+
+describe('the first minute: a tip right after the grant', () => {
+  /** The first grant's row as the reservation writes it, and its events. */
+  async function reservedAndLanded(t: ReturnType<typeof convexTest>) {
+    const s = await seed(t, { open: false })
+    const tokens = BigInt(6) * XLM
+    const grantId = await t.run(async (ctx) => {
+      await ctx.db.insert('practiceCents', {
+        userId: s.readerId,
+        grantedCents: 0,
+        spentCents: 0,
+        updatedAt: Date.now(),
+      })
+      return ctx.db.insert('practiceGrants', {
+        userId: s.readerId,
+        reader: READER,
+        kind: 'session',
+        amount: tokens.toString(),
+        cents: 500,
+        day: '2026-11-28',
+        status: 'pending',
+        txHash: 'ab'.repeat(32),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    })
+    await ingest(
+      t,
+      ev.deposited(READER, tokens, tokens),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, tokens),
+      sessionGranted(0, tokens, tokens, tokens)
+    )
+    return { s, grantId }
+  }
+
+  const finish = (
+    t: ReturnType<typeof convexTest>,
+    grantId: Awaited<ReturnType<typeof reservedAndLanded>>['grantId']
+  ) =>
+    t.mutation(internal.practiceStore.finish, {
+      grantId,
+      txHash: 'ab'.repeat(32),
+      keyId: 0,
+      now: Date.now(),
+    })
+
+  const figure = async (
+    t: ReturnType<typeof convexTest>,
+    s: Awaited<ReturnType<typeof seed>>
+  ) =>
+    (await as(t, s.readerId).query(api.balance.session, {}))!.tokens[0]!.pots
+      .gift.availableCents
+
+  it('confirmed, then the tip in the next call is accepted', async () => {
+    const t = convexTest(schema, modules)
+    const { s, grantId } = await reservedAndLanded(t)
+    await finish(t, grantId)
+    await tip(t, s, { cents: 100 })
+    expect(await figure(t, s)).toBe(400)
+  })
+
+  it('finished late: the figure is $0 until then, then the tip is accepted once', async () => {
+    const t = convexTest(schema, modules)
+    const { s, grantId } = await reservedAndLanded(t)
+    // Before the confirmation is recorded the figure never reads above $0.
+    expect(await figure(t, s)).toBe(0)
+    await finish(t, grantId)
+    expect(await figure(t, s)).toBe(500)
+    await tip(t, s, { cents: 100 })
+    // The reconciler finishing it again changes nothing.
+    await finish(t, grantId)
+    expect(await figure(t, s)).toBe(400)
+    expect(await receiptStatuses(t)).toEqual(['ACCEPTED'])
+  })
+})

@@ -219,6 +219,8 @@ function env(over: Record<string, string | undefined>) {
     PRACTICE_TREASURY_SECRET: treasury.secret(),
     SPONSOR_ENABLED: 'true',
     SETTLEMENT_ENABLED: 'true',
+    // No index runs here: a grant does not wait for one.
+    PRACTICE_INDEX_WAIT_MS: '0',
     ...over,
   }
   for (const [k, v] of Object.entries(base)) vi.stubEnv(k, v ?? '')
@@ -1665,5 +1667,63 @@ describe('a daily grant whose tokens are already there', () => {
       ctx.db.query('practiceCents').first()
     )
     expect(cents?.grantedCents).toBe(1000)
+  })
+})
+
+describe('the first minute: grantFirst resolves with its cents recorded', () => {
+  const cents = (t: T) =>
+    t.run(async (ctx) => (await ctx.db.query('practiceCents').first())!)
+
+  it('when it resolves, the cents are recorded; ready says whether the index has the grant', async () => {
+    const s = await setup()
+    const g = await first(s.as)
+    expect(g.code).toBe('ALLOWED')
+    expect((await cents(s.t)).grantedCents).toBe(500)
+    // No index ran here: the client is told to wait on the session.
+    expect((g.value as { ready: boolean }).ready).toBe(false)
+  })
+
+  it('ready is true once the index has applied the grant ledger', async () => {
+    const s = await setup()
+    const chain = readChainEnv()
+    await s.t.run(async (ctx) => {
+      const now = Date.now()
+      await ctx.db.insert('chainCursor', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1001,
+        lastLedgerCloseTime: Math.floor(now / 1000),
+        latestLedger: 1001,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: now,
+      })
+    })
+    const g = await first(s.as)
+    expect(g.value).toMatchObject({ ready: true })
+  })
+
+  it('finished late by the reconciler: the sheet is told to wait, never refused, and then gets the grant with its cents', async () => {
+    const s = await setup()
+    node.send = 'throws'
+    const pending = await first(s.as)
+    expect(pending.code).toBe('PRACTICE_PENDING')
+    // Counted against no cents until confirmed: the figure reads $0.
+    expect((await cents(s.t)).grantedCents).toBe(0)
+    // Asking again while it is pending: wait, not a refusal.
+    expect((await first(s.as)).code).toBe('PRACTICE_PENDING')
+    const [row] = await grants(s.t)
+    await s.t.run(async (ctx) =>
+      ctx.db.patch(row!._id, { updatedAt: Date.now() - 200_000 })
+    )
+    node.get = 'success'
+    await s.t.action(internal.practice.reconcile, {})
+    expect((await cents(s.t)).grantedCents).toBe(500)
+    const again = await first(s.as)
+    expect(again.code).toBe('ALLOWED')
+    expect(again.value).toMatchObject({ txHash: row!.txHash, keyId: 0 })
+    // Counted once.
+    expect((await cents(s.t)).grantedCents).toBe(500)
   })
 })

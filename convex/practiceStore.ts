@@ -932,3 +932,16 @@ export const acknowledgeAlerts = internalMutation({
     return { events, grants }
   },
 })
+
+/** True when the index has applied every event up to `ledger`. */
+export const indexedThrough = internalQuery({
+  args: { ledger: v.number() },
+  handler: async (ctx, args): Promise<boolean> => {
+    // Practice money is testnet only (`practiceConfig`).
+    const cursor = await ctx.db
+      .query('chainCursor')
+      .withIndex('by_network', (q) => q.eq('network', 'TESTNET'))
+      .first()
+    return cursor !== null && cursor.lastLedger >= args.ledger
+  },
+})
