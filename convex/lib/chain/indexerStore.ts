@@ -20,7 +20,11 @@ import {
 import type { RawRpcEvent } from './rpc'
 import { CORE_EVENT_HANDLERS } from './coreEventHandlers'
 import { NFT_EVENT_HANDLERS } from './nftEventHandlers'
-import { TAB_EVENT_HANDLERS, fenceEventAccount } from './tabEventHandlers'
+import {
+  TAB_EVENT_HANDLERS,
+  fenceEventAccount,
+  laterEventHandled,
+} from './tabEventHandlers'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
 
 /** About one hour of ledgers. Beyond this lag the cursor is `LAGGING`. */
@@ -271,11 +275,10 @@ export async function redispatchPending(
   for (const doc of pending) {
     const role = roleOf(doc.contractId, args.roles)
     if (!role) continue
+    // Handled after a later event of its reader: out of chain order.
+    const outOfOrder = role === 'tab' && (await laterEventHandled(ctx, doc))
     const handled = await dispatch(ctx, doc, role, args.now, budget)
-    // Handled later than the events after it: out of chain order.
-    if (role === 'tab') {
-      await fenceEventAccount(ctx, doc, 'redispatch', args.now)
-    }
+    if (outOfOrder) await fenceEventAccount(ctx, doc, 'redispatch', args.now)
     if (handled !== 'pending') {
       await ctx.db.patch(doc._id, { handled: handledFor(handled) })
       resolved++

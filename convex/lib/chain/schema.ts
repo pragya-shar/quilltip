@@ -728,7 +728,9 @@ export const chainTables = {
     .index('by_event_id', ['eventId'])
     .index('by_type_ledger', ['type', 'ledger'])
     .index('by_tx', ['txHash'])
-    .index('by_handled', ['handled'])
+    // Chain order within a state: a re-dispatch takes pending events oldest
+    // first.
+    .index('by_handled', ['handled', 'eventId'])
     .index('by_client_ref', ['clientRef']),
 
   chainCursor: defineTable({

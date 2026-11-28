@@ -692,10 +692,11 @@ describe('events out of chain order fence the account', () => {
     await tip(t, s, { cents: 100, keyId: 1 })
   })
 
-  it('a re-dispatch of a stored Tab event fences its reader', async () => {
+  it('a re-dispatch of a Tab event after a later event of its reader was handled fences its reader', async () => {
     const t = convexTest(schema, modules)
     const s = await granted(t)
-    // A Tab event left pending (no handler then), dispatched later.
+    // The first Tab event left pending (no handler then), dispatched after
+    // the reader's later events.
     await t.run(async (ctx) => {
       const e = (await ctx.db.query('chainEvents').first())!
       await ctx.db.patch(e._id, { handled: 'pending' })
@@ -707,5 +708,45 @@ describe('events out of chain order fence the account', () => {
     expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
       'TAB_RECONCILE_PENDING'
     )
+  })
+
+  it('a re-dispatch in chain order, with no later event of the reader handled, does not fence', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    // The reader's last event, and then every event, left pending: each is
+    // dispatched before any later one.
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('chainEvents').collect()
+      const last = rows.reduce((a, b) => (a.eventId > b.eventId ? a : b))
+      await ctx.db.patch(last._id, { handled: 'pending' })
+    })
+    await t.mutation(internal.chain.indexer.redispatch, {})
+    expect((await account(t)).orderFence).toBeUndefined()
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('chainEvents').collect()) {
+        await ctx.db.patch(row._id, { handled: 'pending' })
+      }
+    })
+    await t.mutation(internal.chain.indexer.redispatch, {})
+    expect((await account(t)).orderFence).toBeUndefined()
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'no error'
+    )
+  })
+
+  it("another reader's later handled event does not fence a re-dispatch", async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const other = Keypair.random().publicKey()
+    await ingest(t, ev.deposited(other, XLM, XLM, { ledger: LEDGER + 50 }))
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('chainEvents').collect()
+      const mine = rows
+        .filter((r) => r.topics[1] === READER || r.topics[2] === READER)
+        .reduce((a, b) => (a.eventId > b.eventId ? a : b))
+      await ctx.db.patch(mine._id, { handled: 'pending' })
+    })
+    await t.mutation(internal.chain.indexer.redispatch, {})
+    expect((await account(t)).orderFence).toBeUndefined()
   })
 })

@@ -814,14 +814,47 @@ export async function fenceEventAccount(
   reason: string,
   now: number
 ): Promise<void> {
+  const reader = eventReader(doc)
+  if (!reader) return
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  if (account) await fence(ctx, account, reason, now)
+}
+
+/** The reader a Tab event names: second topic, third for grant events. */
+export function eventReader(doc: Doc<'chainEvents'>): string | null {
   const grant = doc.type === 'session_granted' || doc.type === 'gift_granted'
   const raw = doc.topics[grant ? 2 : 1]
-  if (
-    typeof raw !== 'string' ||
-    (!StrKey.isValidEd25519PublicKey(raw) && !StrKey.isValidContract(raw))
-  ) {
-    return
-  }
-  const account = await tabAccountForReader(ctx, raw, doc.chainEpoch)
-  if (account) await fence(ctx, account, reason, now)
+  return typeof raw === 'string' &&
+    (StrKey.isValidEd25519PublicKey(raw) || StrKey.isValidContract(raw))
+    ? raw
+    : null
+}
+
+/** Later events a re-dispatch looks through for one of the same reader. */
+export const LATER_EVENTS_CHECKED = 2000
+
+/**
+ * Whether an event of `doc`'s reader, later in chain order and on the same
+ * contract and epoch, has already been handled (any state but `pending`):
+ * handling `doc` now is then out of chain order. Past
+ * `LATER_EVENTS_CHECKED` later events it answers yes.
+ */
+export async function laterEventHandled(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>
+): Promise<boolean> {
+  const reader = eventReader(doc)
+  if (!reader) return false
+  const later = await ctx.db
+    .query('chainEvents')
+    .withIndex('by_event_id', (q) => q.gt('eventId', doc.eventId))
+    .take(LATER_EVENTS_CHECKED + 1)
+  if (later.length > LATER_EVENTS_CHECKED) return true
+  return later.some(
+    (row) =>
+      row.handled !== 'pending' &&
+      row.chainEpoch === doc.chainEpoch &&
+      row.contractId === doc.contractId &&
+      eventReader(row) === reader
+  )
 }
