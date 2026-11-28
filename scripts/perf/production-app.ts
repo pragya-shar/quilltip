@@ -70,14 +70,6 @@ export async function guessPort(
   throw new Error(`No free port in ${first}-${last} after 100 tries`)
 }
 
-/**
- * The callers' old port choice, until they move to `portVar`: the port in
- * `envName`, or a guess.
- */
-export async function perfPort(envName: string): Promise<number> {
-  return portFromEnv(envName) ?? guessPort()
-}
-
 /** The error a start throws when its port was taken by another server. */
 export class PortTakenError extends Error {
   constructor(

@@ -5,7 +5,7 @@ import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { listenOnFreePort } from './listen-on-free-port'
-import { perfPort } from './production-app'
+import { guessPort, PortTakenError, withGuessedPort } from './production-app'
 
 /**
  * perf:unpublish-refresh (unpublish-refresh.ts) starts its app through
@@ -16,6 +16,10 @@ import { perfPort } from './production-app'
  * fixture backend when probed, and never answers an article, so the check is
  * still running when it gets SIGINT. Like `next start`, it binds PORT (0 for
  * a port it picks) and prints the "- Local:" line.
+ *
+ * The check's fixture backend must be given its port (PERF_CONVEX_PORT)
+ * before it starts, as a build is: that port is a guess, and a run whose
+ * backend finds it taken starts again on another guess.
  */
 
 const work = mkdtempSync(join(tmpdir(), 'unpublish-start-'))
@@ -59,14 +63,26 @@ afterEach(() => {
 interface Run {
   check: ChildProcess
   stderr: () => string
+  stdout: () => string
   exited: Promise<number | null>
 }
 
-async function runCheck(env: Record<string, string>): Promise<Run> {
+/** Starts the check, once its fixture backend listens on a guessed port. */
+function runCheck(
+  env: Record<string, string>,
+  guess?: () => Promise<number>
+): Promise<Run> {
+  return withGuessedPort((port) => runCheckOn(port, env), { guess })
+}
+
+async function runCheckOn(
+  backendPort: number,
+  env: Record<string, string>
+): Promise<Run> {
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
-    PERF_CONVEX_PORT: String(await perfPort('UNSET_PORT_FOR_TEST')),
+    PERF_CONVEX_PORT: String(backendPort),
     STAND_IN_BUILD: BUILD_ID,
     ...env,
   }
@@ -79,12 +95,26 @@ async function runCheck(env: Record<string, string>): Promise<Run> {
   })
   cleanups.push(() => check.kill('SIGKILL'))
   let stderr = ''
+  let stdout = ''
   check.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
-  check.stdout!.resume()
   const exited = new Promise<number | null>((resolve) =>
     check.once('exit', (code) => resolve(code))
   )
-  return { check, stderr: () => stderr, exited }
+  await new Promise<void>((resolve, reject) => {
+    check.stdout!.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString()
+      if (
+        stdout.includes(`Fixture backend listening on 127.0.0.1:${backendPort}`)
+      )
+        resolve()
+    })
+    void exited.then(() =>
+      stderr.includes(`Fixture backend could not listen on ${backendPort}`)
+        ? reject(new PortTakenError(backendPort))
+        : resolve()
+    )
+  })
+  return { check, stderr: () => stderr, stdout: () => stdout, exited }
 }
 
 /** The run's exit code, or a failure when it does not end within `ms`. */
@@ -153,3 +183,19 @@ test('the check stops when the app does not query its fixture backend', async ()
   expect(await endsWithin(run, 15_000)).not.toBe(0)
   expect(run.stderr()).toContain('did not query the fixture backend')
 }, 20_000)
+
+test("a fixture backend port taken at the backend's bind is guessed again", async () => {
+  // The backend listens on 127.0.0.1; a server holds the first guess there.
+  const holder = createServer((socket) => socket.destroy())
+  const held = await listenOnFreePort(holder, '127.0.0.1')
+  cleanups.push(() => holder.close())
+  const guesses = [held, await guessPort()]
+  const second = guesses[1]
+  const run = await runCheck({}, async () => guesses.shift()!)
+  expect(guesses).toEqual([])
+  expect(run.stdout()).toContain(
+    `Fixture backend listening on 127.0.0.1:${second}`
+  )
+  run.check.kill('SIGINT')
+  await endsWithin(run, 10_000)
+}, 30_000)
