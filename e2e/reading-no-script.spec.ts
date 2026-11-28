@@ -96,3 +96,19 @@ test('/shelf: with no script, the balance item is a link to sign in', async ({
   await expect(item).toHaveAttribute('href', signInPathFromRoutes())
   await expect(nav.getByText('Balance', { exact: true })).toBeHidden()
 })
+
+test('/shelf: with no script, it says the shelf needs JavaScript and reading does not', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Shelf' })
+  ).toBeVisible()
+  await expect(
+    page.getByText(/needs JavaScript to show\. Reading does not\./)
+  ).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Go to Today' })).toHaveAttribute(
+    'href',
+    '/'
+  )
+})

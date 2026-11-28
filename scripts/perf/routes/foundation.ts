@@ -8,15 +8,10 @@ export const routes: PerfRoutes = {
   // are in every first load. Budget: that measurement plus 2, rounded up.
   // Moving the backend client out of public first loads brings it toward
   // the 150 KB target.
-  firstLoad: [
-    { route: '/system/reading', budgetKb: 183, access: 'public' },
-    // The placeholder until the Shelf package's page replaces it: the same
-    // shell as the reading sample, so the same budget until its first
-    // measurement (then that plus 2).
-    { route: '/shelf', budgetKb: 183, access: 'public' },
-  ],
+  firstLoad: [{ route: '/system/reading', budgetKb: 183, access: 'public' }],
   // e2e/reading-no-script.spec.ts, in the "reading without scripts" check.
-  noScript: ['/system/reading', '/system/unreachable', '/shelf'],
+  // `/shelf` is the Shelf package's now (scripts/perf/routes/shelf.ts).
+  noScript: ['/system/reading', '/system/unreachable'],
   unmeasured: [
     {
       route: '/system',

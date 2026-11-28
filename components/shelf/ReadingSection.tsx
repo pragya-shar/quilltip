@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { prefetchFor } from '@/lib/routing/legacyRoutes'
 import { Heading } from '@/system/components/Heading'
 import { IconButton } from '@/system/components/IconButton'
 import { CloseIcon } from '@/system/icons'
@@ -36,7 +37,11 @@ export function ReadingSection({
             const percent = Math.round(place.percent * 100)
             return (
               <li key={place.articleId} className="qt-shelf__item">
-                <Link href={place.href} className="qt-shelf__link">
+                <Link
+                  href={place.href}
+                  prefetch={prefetchFor(place.href)}
+                  className="qt-shelf__link"
+                >
                   <span className="qt-shelf__title">{place.title}</span>
                   {place.sentence ? (
                     <span className="qt-shelf__quote">“{place.sentence}”</span>

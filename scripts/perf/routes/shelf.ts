@@ -13,6 +13,9 @@ export const routes: PerfRoutes = {
     // To be set from the first CI measurement.
     { route: '/shelf', access: 'public', budgetKb: 195 },
   ],
+  // Its first response with no script: e2e/reading-no-script.spec.ts, in
+  // the shell's "reading without scripts" check.
+  noScript: ['/shelf'],
   pageLoad: [
     {
       name: 'shelf',
