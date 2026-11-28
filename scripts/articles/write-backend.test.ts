@@ -800,51 +800,272 @@ describe('write.publish', () => {
   })
 })
 
-describe('the reading check (sanitiser seam)', () => {
-  const sanitizer = (input: unknown) => {
-    const d = structuredClone(input) as { content: Array<{ attrs?: unknown }> }
-    if (JSON.stringify(input).includes('"too-many"')) {
-      const error = new Error('too large')
-      error.name = 'DocumentTooLarge'
-      throw error
-    }
-    for (const node of d.content) delete node.attrs
+describe('the reading check', () => {
+  const STORAGE = 'https://quiet-otter-123.convex.cloud'
+  const upload = (id: string) => `${STORAGE}/api/storage/${id}`
+  beforeEach(() => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+  })
+
+  /** A document as the editor writes it, with every node the reader shows. */
+  const editorDoc = () => ({
+    type: 'doc',
+    content: [
+      {
+        type: 'heading',
+        attrs: { level: 2 },
+        content: [{ type: 'text', text: 'Morning crossing' }],
+      },
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'The ferry leaves at ' },
+          { type: 'text', text: 'seven', marks: [{ type: 'bold' }] },
+          { type: 'text', text: '. ' },
+          {
+            type: 'text',
+            text: 'The timetable',
+            marks: [
+              { type: 'link', attrs: { href: 'https://example.org/ferry' } },
+              { type: 'italic' },
+            ],
+          },
+          { type: 'hardBreak' },
+          { type: 'text', text: 'is on the pier.' },
+        ],
+      },
+      { type: 'paragraph' },
+      {
+        type: 'bulletList',
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Tea' }] },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'orderedList',
+        attrs: { start: 1, type: null },
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'One' }] },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'blockquote',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Quoted.' }] },
+        ],
+      },
+      {
+        type: 'codeBlock',
+        attrs: { language: null },
+        content: [{ type: 'text', text: 'leave()' }],
+      },
+      { type: 'horizontalRule' },
+      // Two images: the reader adds lazy loading to the second.
+      {
+        type: 'resizableImage',
+        attrs: { src: upload('a'), alt: 'Pier', width: '640', height: 480 },
+      },
+      { type: 'image', attrs: { src: upload('b'), alt: null, title: null } },
+      {
+        type: 'youtube',
+        attrs: { src: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', start: 0 },
+      },
+    ],
+  })
+
+  /** `editorDoc` with one top-level node replaced. */
+  const withNode = (node: unknown) => {
+    const d = editorDoc()
+    d.content.splice(2, 1, node as (typeof d.content)[number])
     return d
   }
 
-  test('a clean document passes', () => {
-    expect(checkReadingDocument(doc('Clean.'), sanitizer)).toEqual({ ok: true })
+  test('a document as the editor writes it is readable, though the reader normalises it', () => {
+    expect(checkReadingDocument(editorDoc())).toEqual({ ok: true })
+    // Attributes outside the allowlist are dropped, not refused.
+    expect(
+      checkReadingDocument(
+        withNode({
+          type: 'paragraph',
+          attrs: { onclick: 'x', textAlign: 'left' },
+          content: [{ type: 'text', text: 'Hi.' }],
+        })
+      )
+    ).toEqual({ ok: true })
   })
 
-  test('an attribute outside the allowlist is not readable', () => {
-    const dirty = {
-      type: 'doc',
-      content: [
-        {
-          type: 'paragraph',
-          attrs: { onclick: 'x' },
-          content: [{ type: 'text', text: 'Hi.' }],
-        },
-      ],
-    }
-    expect(checkReadingDocument(dirty, sanitizer)).toEqual({
+  test.each([
+    [
+      'a node the reader does not render',
+      {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'x' }] },
+            ],
+          },
+        ],
+      },
+    ],
+    ['an empty unknown node', { type: 'mention', attrs: { id: 'u1' } }],
+    [
+      'a node where the reader does not take it',
+      {
+        type: 'listItem',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Loose' }] },
+        ],
+      },
+    ],
+    [
+      'an image from another host',
+      {
+        type: 'resizableImage',
+        attrs: { src: 'https://tracker.example/p.png' },
+      },
+    ],
+    [
+      'an embed that is not a video',
+      { type: 'youtube', attrs: { src: 'https://example.org/embed/x' } },
+    ],
+    [
+      'a link to a script address',
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: 'Click',
+            marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
+          },
+        ],
+      },
+    ],
+    [
+      'a mark the reader does not render',
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'Bright', marks: [{ type: 'highlight' }] },
+        ],
+      },
+    ],
+    [
+      'marks inside code',
+      {
+        type: 'codeBlock',
+        content: [{ type: 'text', text: 'x', marks: [{ type: 'bold' }] }],
+      },
+    ],
+  ])('%s is not readable', (_name, node) => {
+    expect(checkReadingDocument(withNode(node))).toEqual({
       ok: false,
       code: 'document-not-readable',
     })
   })
 
-  test('a document the sanitiser finds too large, or over 800 KB, is too large', () => {
-    expect(checkReadingDocument(doc('too-many'), sanitizer)).toEqual({
+  test('a document past the reading limits, or over 800 KB, is too large', () => {
+    const many = {
+      type: 'doc',
+      content: Array.from({ length: 21 }, () => ({
+        type: 'youtube',
+        attrs: { src: 'https://youtu.be/dQw4w9WgXcQ' },
+      })),
+    }
+    expect(checkReadingDocument(many)).toEqual({
       ok: false,
       code: 'document-too-large',
     })
     expect(
-      checkReadingDocument(doc('x'.repeat(MAX_DOCUMENT_JSON_BYTES)), sanitizer)
+      checkReadingDocument(doc('x'.repeat(MAX_DOCUMENT_JSON_BYTES)))
     ).toEqual({ ok: false, code: 'document-too-large' })
   })
 
-  test('with no sanitiser wired, only the size is checked', () => {
-    expect(checkReadingDocument(doc('Hi.'), null)).toEqual({ ok: true })
+  test('an image is refused when this deployment has no storage origin', () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', '')
+    expect(checkReadingDocument(editorDoc())).toEqual({
+      ok: false,
+      code: 'document-not-readable',
+    })
+  })
+
+  test('write.publish checks the stored document at the named revision', async () => {
+    const w = await setup()
+    const clean = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: editorDoc(),
+    })
+    vi.advanceTimersByTime(10)
+    const dirty = await w.writer.mutation(api.write.saveDraft, {
+      id: clean.id,
+      baseUpdatedAt: clean.updatedAt,
+      title: 'Morning crossing',
+      content: withNode({ type: 'mention', attrs: { id: 'u1' } }),
+    })
+    // The clean revision is no longer the stored one.
+    expect(
+      await errorCode(
+        w.writer.mutation(api.write.publish, {
+          id: clean.id,
+          baseUpdatedAt: clean.updatedAt,
+        })
+      )
+    ).toBe('draft-changed')
+    // The stored revision is the one checked: refused, and nothing changes.
+    const before = await row(w, clean.id)
+    expect(
+      await errorCode(
+        w.writer.mutation(api.write.publish, {
+          id: clean.id,
+          baseUpdatedAt: dirty.updatedAt,
+        })
+      )
+    ).toBe('document-not-readable')
+    expect(await row(w, clean.id)).toEqual(before)
+    // Saved clean again, the new revision publishes.
+    vi.advanceTimersByTime(10)
+    const fixed = await w.writer.mutation(api.write.saveDraft, {
+      id: clean.id,
+      baseUpdatedAt: dirty.updatedAt,
+      title: 'Morning crossing',
+      content: editorDoc(),
+    })
+    const published = await w.writer.mutation(api.write.publish, {
+      id: clean.id,
+      baseUpdatedAt: fixed.updatedAt,
+    })
+    expect(published.id).toBe(clean.id)
+    const after = (await row(w, clean.id))!
+    expect(after.published).toBe(true)
+    expect(after.content).toEqual(editorDoc())
+  })
+
+  test('write.saveDraft refuses a document past the reading limits', async () => {
+    const w = await setup()
+    const many = {
+      type: 'doc',
+      content: Array.from({ length: 201 }, (_, i) => ({
+        type: 'resizableImage',
+        attrs: { src: upload(String(i)) },
+      })),
+    }
+    expect(
+      await errorCode(
+        w.writer.mutation(api.write.saveDraft, { title: 'T', content: many })
+      )
+    ).toBe('draft-too-large')
   })
 })
 

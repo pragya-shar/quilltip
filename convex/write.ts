@@ -10,10 +10,9 @@
  *   cover image or writer notes.
  * - `publish` requires the `updatedAt` the writer last saw, so the text
  *   published is the text on their screen; it refuses a document that is too
- *   large, and makes a permanent copy only when `permanentCopy` is true. The
- *   readability refusal (`document-not-readable`) cannot fire yet:
- *   `READING_SANITIZER` (`convex/lib/write/document.ts`) is null until the
- *   article view's sanitiser is in this tree.
+ *   large, and one the reading view would show less of than was written
+ *   (`document-not-readable`, `convex/lib/write/document.ts`), and makes a
+ *   permanent copy only when `permanentCopy` is true.
  *
  * Errors are `ConvexError({ code })`, with the codes named on each function.
  * `articles.saveDraft` and `articles.publishArticle` stay as they are for the
@@ -314,8 +313,8 @@ export const saveDraft = mutation({
  * copy is made only when `permanentCopy` is true and this deployment stores
  * articles permanently. Errors: `not-signed-in`, `draft-not-found`,
  * `already-published`, `draft-changed` (with the server's `updatedAt`),
- * `document-too-large`, `document-not-readable` (not before the reading
- * sanitiser is wired), and the rules `articles.publishArticle` applies:
+ * `document-too-large`, `document-not-readable` (the reading view would show
+ * less than the stored document holds), and the rules `articles.publishArticle` applies:
  * `wallet-not-verified` (no verified receiving wallet), `title-required`
  * (with `minLength`: empty, "Untitled" or shorter), `body-empty` (no text),
  * `username-required`. No excerpt or other preview is required.

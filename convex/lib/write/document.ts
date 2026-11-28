@@ -2,31 +2,62 @@
  * Checks on a draft's TipTap document for the Write backend (`convex/write.ts`).
  *
  * - Size: a document whose JSON is over `MAX_DOCUMENT_JSON_BYTES` (UTF-8) is
- *   refused on save and on publish.
- * - Readability (publish): once wired, the stored document must come out of
- *   the reading sanitiser unchanged, so what is published is exactly what
- *   readers get. The sanitiser is passed in (`READING_SANITIZER` by default).
- *   `READING_SANITIZER` is null until the article view's sanitiser is in this
- *   tree, so today only the size is checked and `document-not-readable`
- *   never fires; wiring it is one line here.
+ *   refused on save and on publish, and so is one past the reading view's
+ *   limits (`READING_LIMITS` in `lib/tiptap/sanitizeReadingDoc.ts`).
+ * - Readability (publish): the stored document goes through the reading
+ *   sanitiser (`sanitizeReadingDoc`), and it must lose nothing a reader would
+ *   see: every node, every character of text, every mark, and every image,
+ *   embed and link address the sanitiser accepts. A document that would show
+ *   less than the writer wrote is refused (`document-not-readable`).
+ *
+ *   Normalising is not a loss, so it is not refused: an attribute outside the
+ *   allowlist or at its default is dropped, a dimension written as digits
+ *   becomes a number, a heading level outside 2 to 4 reads as 2, `image` reads
+ *   as `resizableImage`, an embed address is rebuilt from its video id, and the
+ *   renderer's own attributes (`loading`, anchors) are added. Readers get the
+ *   sanitised form in every case.
  */
+import type { JSONContent } from '@tiptap/core'
 import { articleReadingText, countWords } from '../../../lib/reading-time'
+import {
+  DocumentTooLarge,
+  READING_NODE_ALIASES,
+  sanitizeReadingDoc,
+  type ReadingSources,
+} from '../../../lib/tiptap/sanitizeReadingDoc'
 
 export const MAX_DOCUMENT_JSON_BYTES = 800 * 1024
 /** Longest first line shown on the desk. */
 export const FIRST_LINE_MAX = 200
 
 /**
- * Returns the reading form of a document, or throws an error named
- * `DocumentTooLarge` when the document is past the reading limits.
+ * Returns the reading form of a document, or throws `DocumentTooLarge` (or
+ * an error of that name) when the document is past the reading limits.
  */
 export type ReadingSanitizer = (content: unknown) => unknown
 
 /**
- * The reading sanitiser (`sanitizeReadingDoc` from `lib/tiptap`), wired here
- * once it is in this tree. Null: only the size is checked.
+ * This deployment's file storage, the origin of `ctx.storage.getUrl`
+ * addresses (`CONVEX_CLOUD_URL`), read at call time. The app reads the same
+ * origin from `NEXT_PUBLIC_CONVEX_URL` (`deploymentSources`).
  */
-export const READING_SANITIZER: ReadingSanitizer | null = null
+export function storageSources(): ReadingSources {
+  try {
+    const url = new URL(process.env.CONVEX_CLOUD_URL ?? '')
+    return {
+      storageOrigin:
+        url.protocol === 'https:' || url.protocol === 'http:'
+          ? url.origin
+          : null,
+    }
+  } catch {
+    return { storageOrigin: null }
+  }
+}
+
+/** The reading view's sanitiser, with this deployment's storage. */
+export const READING_SANITIZER: ReadingSanitizer = (content) =>
+  sanitizeReadingDoc(content as JSONContent, storageSources())
 
 export type ReadingCheck =
   | { ok: true }
@@ -123,51 +154,101 @@ export function documentShapeProblem(
   return null
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== typeof b || a === null || b === null) return false
-  if (typeof a !== 'object') return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  if (Array.isArray(a)) {
-    const other = b as unknown[]
-    return (
-      a.length === other.length && a.every((x, i) => deepEqual(x, other[i]))
-    )
+type Json = Record<string, unknown>
+
+const isJson = (value: unknown): value is Json =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Blocks that show nothing while empty; an empty one is not counted. */
+const EMPTY_BLOCKS = new Set([
+  'paragraph',
+  'heading',
+  'blockquote',
+  'bulletList',
+  'orderedList',
+  'listItem',
+  'codeBlock',
+])
+
+/** The mark types of a text node, sorted; a refused link is no mark. */
+function markKey(marks: unknown): string {
+  if (!Array.isArray(marks)) return ''
+  const types = new Set<string>()
+  for (const mark of marks) {
+    if (!isJson(mark) || typeof mark.type !== 'string') continue
+    types.add(mark.type)
   }
-  const ka = Object.keys(a as object).filter(
-    (k) => (a as Record<string, unknown>)[k] !== undefined
-  )
-  const kb = Object.keys(b as object).filter(
-    (k) => (b as Record<string, unknown>)[k] !== undefined
-  )
-  if (ka.length !== kb.length) return false
-  return ka.every((k) =>
-    deepEqual(
-      (a as Record<string, unknown>)[k],
-      (b as Record<string, unknown>)[k]
+  return [...types].sort().join(',')
+}
+
+/**
+ * What a reader sees of a document, in order: each text with its marks, each
+ * leaf node (image, embed, break, rule, or any unknown one), and the opening
+ * and closing of each block that holds something. Attribute values are not
+ * part of it, except through the sanitiser dropping a node or mark whose
+ * address it refuses.
+ */
+function readingAtoms(content: unknown): string[] {
+  const atoms: string[] = []
+  const visit = (node: unknown) => {
+    if (!isJson(node) || typeof node.type !== 'string') return
+    const type = Object.prototype.hasOwnProperty.call(
+      READING_NODE_ALIASES,
+      node.type
     )
+      ? READING_NODE_ALIASES[node.type]!
+      : node.type
+    if (type === 'text') {
+      if (typeof node.text === 'string' && node.text !== '')
+        atoms.push(`text:${markKey(node.marks)}:${node.text}`)
+      return
+    }
+    const children = Array.isArray(node.content) ? node.content : []
+    if (children.length === 0) {
+      if (!EMPTY_BLOCKS.has(type)) atoms.push(`leaf:${type}`)
+      return
+    }
+    const before = atoms.length
+    atoms.push(`open:${type}`)
+    children.forEach(visit)
+    // A block whose children show nothing shows nothing.
+    if (atoms.length === before + 1 && EMPTY_BLOCKS.has(type)) atoms.pop()
+    else atoms.push(`close:${type}`)
+  }
+  visit(content)
+  return atoms
+}
+
+function sameAtoms(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((atom, i) => atom === b[i])
+}
+
+/** The sanitiser's refusal of a document past the reading limits. */
+function isTooLarge(error: unknown): boolean {
+  return (
+    error instanceof DocumentTooLarge ||
+    (error instanceof Error && error.name === 'DocumentTooLarge')
   )
 }
 
 /** Whether a document may be published as stored. */
 export function checkReadingDocument(
   content: unknown,
-  sanitize: ReadingSanitizer | null = READING_SANITIZER
+  sanitize: ReadingSanitizer = READING_SANITIZER
 ): ReadingCheck {
   if (isDocumentTooLarge(content)) {
     return { ok: false, code: 'document-too-large' }
   }
-  if (!sanitize) return { ok: true }
   let reading: unknown
   try {
     reading = sanitize(content)
   } catch (error) {
-    if (error instanceof Error && error.name === 'DocumentTooLarge') {
+    if (isTooLarge(error)) {
       return { ok: false, code: 'document-too-large' }
     }
     throw error
   }
-  return deepEqual(reading, content)
+  return sameAtoms(readingAtoms(reading), readingAtoms(content))
     ? { ok: true }
     : { ok: false, code: 'document-not-readable' }
 }
@@ -175,14 +256,13 @@ export function checkReadingDocument(
 /** Whether a sanitiser refuses a document as too large (for saving). */
 export function sanitizerFindsTooLarge(
   content: unknown,
-  sanitize: ReadingSanitizer | null = READING_SANITIZER
+  sanitize: ReadingSanitizer = READING_SANITIZER
 ): boolean {
-  if (!sanitize) return false
   try {
     sanitize(content)
     return false
   } catch (error) {
-    return error instanceof Error && error.name === 'DocumentTooLarge'
+    return isTooLarge(error)
   }
 }
 
