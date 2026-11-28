@@ -8,7 +8,8 @@ import type {
 /**
  * One fixture page, from its query string:
  * - `auth`: signed-out (default), signed-in, loading (never answers);
- * - `tips`: ready (default), empty, not-connected, unavailable;
+ * - `tips`: ready (default: four tips), empty, unavailable;
+ * - `you`: named (default) or unnamed: the signed-in person's name;
  * - `kept`: ready (default), more (a second page after "Show more"),
  *   empty, unavailable, throw (the account's query throws while rendering,
  *   until the page sets `window.__shelfKeptFails = false`);
@@ -17,7 +18,8 @@ import type {
  */
 export type ShelfState = {
   auth: 'signed-out' | 'signed-in' | 'loading'
-  tips: 'ready' | 'empty' | 'not-connected' | 'unavailable'
+  tips: 'ready' | 'empty' | 'unavailable'
+  you: 'named' | 'unnamed'
   kept: 'ready' | 'more' | 'empty' | 'unavailable' | 'throw'
   long: boolean
   delay: number
@@ -31,7 +33,8 @@ export function shelfState(search: string): ShelfState {
       : fallback
   return {
     auth: pick('auth', ['signed-in', 'loading'], 'signed-out'),
-    tips: pick('tips', ['empty', 'not-connected', 'unavailable'], 'ready'),
+    tips: pick('tips', ['empty', 'unavailable'], 'ready'),
+    you: pick('you', ['unnamed'], 'named'),
     kept: pick('kept', ['more', 'empty', 'unavailable', 'throw'], 'ready'),
     long: q.get('long') === '1',
     delay: Number(q.get('delay') ?? 300) || 0,
@@ -65,11 +68,35 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       status: 'not-paid',
       at: NOW - 3 * 24 * 60 * 60 * 1000,
     },
+    {
+      id: 'tipfixture0003',
+      counterparty: { name: 'Noor Haddad', username: 'noor' },
+      article: {
+        title: 'The last keeper of the Ras al-Hadd light',
+        href: '/noor/ras-al-hadd',
+      },
+      passage: 'He kept it so the dark would know someone was awake.',
+      amount: { cents: 100, display: '$1.00' },
+      status: 'on-chain',
+      at: NOW - 5 * 24 * 60 * 60 * 1000,
+    },
+    {
+      id: 'tipfixture0004',
+      counterparty: { name: 'Ama Mensah', username: 'ama' },
+      article: { title: 'A city that sleeps at noon', href: '/ama/noon' },
+      passage: 'An older tip, which only Balance lists.',
+      amount: { cents: 100, display: '$1.00' },
+      status: 'on-chain',
+      at: NOW - 8 * 24 * 60 * 60 * 1000,
+    },
   ]
 }
 
+/** The signed-in person's name, worst case with `long`. */
+export const YOU_NAME = (state: ShelfState) =>
+  state.long ? `Priya ${LONG}` : 'Priya Lambert'
+
 export function tipsView(state: ShelfState): ShelfTipsView {
-  if (state.tips === 'not-connected') return { status: 'not-connected' }
   if (state.tips === 'unavailable') return { status: 'unavailable' }
   const items = state.tips === 'empty' ? [] : fixtureTips(state)
   return {

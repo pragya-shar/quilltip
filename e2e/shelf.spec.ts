@@ -257,6 +257,49 @@ test.describe('with script', () => {
     )
   })
 
+  test('signed in: the three newest tips, then All in Balance', async ({
+    page,
+  }) => {
+    await page.goto('/shelf?auth=signed-in')
+    await expect(tips(page).getByRole('listitem')).toHaveCount(3)
+    await expect(
+      tips(page).getByText('An older tip, which only Balance lists.')
+    ).toHaveCount(0)
+    await tips(page).getByRole('button', { name: 'All in Balance' }).click()
+    await expect(page.getByRole('dialog', { name: 'Balance' })).toBeVisible()
+  })
+
+  test('the way to You: the avatar at the heading, named for what it opens', async ({
+    page,
+  }) => {
+    await page.goto('/shelf?auth=signed-in')
+    const you = page.getByRole('link', { name: 'You and settings' })
+    await expect(you).toHaveAttribute('href', '/you')
+    // The picture is 30 px; the target is 44.
+    const box = (await you.boundingBox())!
+    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    // On the heading's line, at its right, clear of the heading's text.
+    const heading = page.getByRole('heading', { level: 1, name: 'Shelf' })
+    const h = (await heading.boundingBox())!
+    expect(
+      Math.abs(box.y + box.height / 2 - (h.y + h.height / 2))
+    ).toBeLessThan(4)
+    expect(box.x + box.width).toBeLessThanOrEqual(
+      await page.evaluate(() => document.documentElement.clientWidth)
+    )
+    // No name given: a neutral mark, with no letter.
+    await page.goto('/shelf?auth=signed-in&you=unnamed')
+    const neutral = page.getByRole('link', { name: 'You and settings' })
+    await expect(neutral).toBeVisible()
+    await expect(neutral).toHaveText('')
+    // Signed out: no way to You on the Shelf.
+    await page.goto('/shelf')
+    await expect(
+      page.getByRole('link', { name: 'You and settings' })
+    ).toHaveCount(0)
+  })
+
   test('signed in: kept lines open at their line, come off with Undo', async ({
     page,
   }) => {
@@ -316,17 +359,15 @@ test.describe('with script', () => {
     ).toHaveCount(0)
   })
 
-  test('honest states: tips not connected yet, empty, or not loading', async ({
-    page,
-  }) => {
+  test('honest states: empty, or not loading', async ({ page }) => {
     await seed(page, [PLACE])
-    await page.goto('/shelf?auth=signed-in&tips=not-connected&kept=empty')
+    await page.goto('/shelf?auth=signed-in&tips=empty&kept=empty')
     await expect(tips(page)).toContainText(
-      'Your tips are listed in your balance for now.'
+      'Lines you tip land here, each with its receipt.'
     )
     await expect(
-      tips(page).getByRole('button', { name: 'Open your balance' })
-    ).toBeVisible()
+      tips(page).getByRole('button', { name: 'All in Balance' })
+    ).toHaveCount(0)
     await expect(kept(page)).toContainText(
       'Lines you keep while reading land here.'
     )

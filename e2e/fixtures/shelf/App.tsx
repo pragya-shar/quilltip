@@ -15,6 +15,7 @@ import {
 import type { KeptLine, KeptView } from '../../../components/shelf/types'
 import {
   KEPT_SECOND_PAGE,
+  YOU_NAME,
   fixtureKept,
   keptStatus,
   tipsView,
@@ -81,6 +82,15 @@ export function FixtureApp({ state }: { state: ShelfState }) {
           throw new Error('Kept lines failed')
         const status = keptStatus(state)
         return status === 'ready' ? { status, items, ...page } : { status }
+      },
+      useYou: (signedIn) => {
+        const answered = useAnswered()
+        if (!signedIn) return null
+        if (!answered) return undefined
+        return {
+          name: state.you === 'unnamed' ? null : YOU_NAME(state),
+          avatar: null,
+        }
       },
       useRemoveKept: () => ({
         remove: async (id) => {

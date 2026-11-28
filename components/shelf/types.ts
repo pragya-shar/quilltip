@@ -30,8 +30,6 @@ export type ShelfTip = {
 /** The reader's tips: a page of the money layer's reader activity. */
 export type ShelfTipsView =
   | { status: 'loading' }
-  /** The money layer is not part of this build yet. */
-  | { status: 'not-connected' }
   | { status: 'unavailable' }
   | {
       status: 'ready'
@@ -63,3 +61,6 @@ export type KeptView =
       loadingMore: boolean
       loadMore(): void
     }
+
+/** The signed-in person on the way to You (`shelf.you`). */
+export type YouMark = { name: string | null; avatar: string | null }

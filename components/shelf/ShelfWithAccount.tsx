@@ -7,6 +7,7 @@ import { AccountSkeleton } from './AccountSkeleton'
 import { FailedNotice } from './FailedNotice'
 import { KeptSection } from './KeptSection'
 import { ShelfEmpty } from './ShelfEmpty'
+import { ShelfYouLink } from './ShelfYouLink'
 import { SignedOutNote } from './SignedOutNote'
 import type { ReadingPlace } from './places'
 import { useShelfSource } from './source'
@@ -103,20 +104,18 @@ export function ShelfWithAccount({
   const hasKept =
     signedIn && keptShown.status === 'ready' && keptShown.items.length > 0
   const empty =
-    !loading &&
-    !failed &&
-    places.length === 0 &&
-    !hasTips &&
-    !hasKept &&
-    !(signedIn && tips.status === 'not-connected')
+    !loading && !failed && places.length === 0 && !hasTips && !hasKept
 
   // Signed out, the Shelf is this browser's reading places and one
   // sentence, below them so it never moves them.
   const signedOutNote = auth === 'signed-out' ? <SignedOutNote /> : null
 
+  const you = <ShelfYouLink signedIn={signedIn} />
+
   if (empty)
     return (
       <div className="qt-shelf__body">
+        {you}
         <ShelfEmpty />
         {signedOutNote}
       </div>
@@ -124,6 +123,7 @@ export function ShelfWithAccount({
 
   return (
     <div className="qt-shelf__body">
+      {you}
       {failed ? <FailedNotice onRetry={onRetry} /> : null}
       {reading}
       {signedOutNote}

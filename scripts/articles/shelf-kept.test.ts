@@ -143,3 +143,35 @@ test(`a page reads at most ${KEPT_PAGE_LIMIT} lines, and the next page goes on f
   const all = [...big.page, ...next.page].map((line) => line.text)
   expect(new Set(all).size).toBe(KEPT_PAGE_LIMIT + 10)
 })
+
+test('the way to You reads the caller’s own name and avatar, and nothing else', async () => {
+  const t = convexTest(schema, modules)
+  const [named, unnamed] = await t.run(async (ctx) => [
+    await ctx.db.insert('users', {
+      email: 'priya@example.test',
+      username: 'priya',
+      name: '  Priya Lambert ',
+      avatar: '/avatars/priya.png',
+      bio: 'private to the profile',
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+    await ctx.db.insert('users', {
+      email: 'anon@example.test',
+      username: 'anon',
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  ])
+  expect(await t.query(api.shelf.you, {})).toBeNull()
+  expect(
+    await t
+      .withIdentity({ subject: `${named}|session` })
+      .query(api.shelf.you, {})
+  ).toEqual({ name: 'Priya Lambert', avatar: '/avatars/priya.png' })
+  expect(
+    await t
+      .withIdentity({ subject: `${unnamed}|session` })
+      .query(api.shelf.you, {})
+  ).toEqual({ name: null, avatar: null })
+})

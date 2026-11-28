@@ -1,11 +1,17 @@
 'use client'
 
-import { useConvexAuth, useMutation, usePaginatedQuery } from 'convex/react'
+import {
+  useConvexAuth,
+  useMutation,
+  usePaginatedQuery,
+  useQuery,
+} from 'convex/react'
 import { useMemo } from 'react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { ShelfSource } from '@/components/shelf/source'
-import type { KeptView, ShelfTipsView } from '@/components/shelf/types'
+import type { KeptView, ShelfTipsView, YouMark } from '@/components/shelf/types'
+import { useActivity } from '@/hooks/payments/useActivity'
 
 function useAuth() {
   const { isLoading, isAuthenticated } = useConvexAuth()
@@ -13,12 +19,31 @@ function useAuth() {
 }
 
 /**
- * The reader's tips. The money layer's activity is not part of this build
- * yet, so the Shelf says where tips are listed for now. When it lands, this
- * reads `useActivity('reader')` and maps each item to `ShelfTip`.
+ * The reader's tips: the money layer's reader activity (`activity.mine`,
+ * role reader: the caller's own tips from their own balance account,
+ * newest first, at most 50 a page), as the balance sheet reads it. The
+ * Shelf shows the newest three; the receipt opens with the layer's item.
  */
-function useTips(): ShelfTipsView {
-  return { status: 'not-connected' }
+function useTips(signedIn: boolean): ShelfTipsView {
+  const activity = useActivity('reader')
+  return useMemo((): ShelfTipsView => {
+    if (!signedIn || activity.status === 'loading')
+      return signedIn
+        ? { status: 'loading' }
+        : { status: 'ready', items: [], receiptProps: () => null }
+    if (activity.status === 'unavailable') return { status: 'unavailable' }
+    const items = activity.items.filter((item) => item.role === 'reader')
+    return {
+      status: 'ready',
+      items,
+      receiptProps: (id) => ({ item: items.find((item) => item.id === id) }),
+    }
+  }, [activity, signedIn])
+}
+
+/** The signed-in person's name and avatar (`shelf.you`), for the way to You. */
+function useYou(signedIn: boolean): YouMark | null | undefined {
+  return useQuery(api.shelf.you, signedIn ? {} : 'skip')
 }
 
 /** A page of kept lines at a time (`shelf.keptLines`, at most 50 a page). */
@@ -67,10 +92,11 @@ function useRemoveKept() {
   )
 }
 
-/** The live Shelf: Convex auth and kept lines; the money layer later. */
+/** The live Shelf: Convex auth, the money layer's tips, kept lines. */
 export const liveShelf: ShelfSource = {
   useAuth,
   useTips,
   useKept,
+  useYou,
   useRemoveKept,
 }

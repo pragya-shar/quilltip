@@ -69,3 +69,29 @@ export const keptLines = query({
     }
   },
 })
+
+/**
+ * The Shelf's way to You: the caller's own name and avatar, nothing else.
+ * One read of the caller's user document. Null when signed out. `name` is
+ * null when the person gave none (the link then shows a neutral mark).
+ */
+export const you = query({
+  args: {},
+  returns: v.union(
+    v.null(),
+    v.object({
+      name: v.union(v.string(), v.null()),
+      avatar: v.union(v.string(), v.null()),
+    })
+  ),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return null
+    const user = await ctx.db.get(userId)
+    if (!user) return null
+    return {
+      name: user.name?.trim() || null,
+      avatar: user.avatar?.trim() || null,
+    }
+  },
+})
