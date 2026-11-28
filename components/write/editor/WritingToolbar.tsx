@@ -127,12 +127,12 @@ export function WritingToolbar({
             >
               {Math.round(limit.share * 100)}% {LIMIT_WORDS[limit.name]}
             </span>
-          ) : (
+          ) : words > 0 ? (
             <>
               {words.toLocaleString('en-GB')} {words === 1 ? 'word' : 'words'} ·{' '}
               {minutes} min
             </>
-          )}
+          ) : null}
         </span>
       </div>
     </Dock>

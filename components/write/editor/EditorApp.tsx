@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
+import { editableDoc } from '@/lib/editor/storedDoc'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
@@ -83,7 +84,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   }, [session, draft.version])
   useEffect(() => {
     draft.onReplace((doc: JSONContent, nextTitle: string) => {
-      editor?.commands.setContent(doc, { emitUpdate: false })
+      editor?.commands.setContent(editableDoc(doc), { emitUpdate: false })
       setTitle(nextTitle)
     })
   }, [draft, editor])
@@ -410,6 +411,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
               session.change({ title: next })
             }}
             onEnter={() => editor?.commands.focus('start')}
+            // A new draft starts at its title: the writer asked to write.
+            focusOnOpen={address.kind === 'new' && editable}
           />
           <WritingSurface
             key={session.localId}

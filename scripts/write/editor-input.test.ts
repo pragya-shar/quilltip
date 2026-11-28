@@ -12,7 +12,7 @@ import { sanitizeReadingDoc } from '@/lib/tiptap/sanitizeReadingDoc'
 import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 import { withoutDerivedAttrs, DraftSession } from '@/lib/drafts/session'
 import { writingExtensions } from '@/lib/editor/writingExtensions'
-import { storedDoc } from '@/lib/editor/storedDoc'
+import { editableDoc, storedDoc } from '@/lib/editor/storedDoc'
 import { pictureFile } from '@/lib/editor/pictureFile'
 import {
   clearPicturePlace,
@@ -21,7 +21,7 @@ import {
 } from '@/lib/editor/extensions/PicturePlace'
 import { documentWords } from '@/lib/drafts/documentText'
 import { checkLimits } from '@/lib/drafts/limits'
-import { newLocalId } from '@/lib/drafts/record'
+import { EMPTY_DOC, newLocalId } from '@/lib/drafts/record'
 import { MemoryStorage, freshStore } from './helpers'
 
 const sources = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
@@ -538,5 +538,25 @@ describe('nesting the account stores', () => {
     const stored = storedDoc(e.getJSON())
     expect(documentWords(stored)).toContain('linked words')
     expect(checkLimits('T', stored, sources).over).toBeNull()
+  })
+})
+
+describe('a new draft', () => {
+  it('opens with one empty paragraph, where the caret and "Start writing" go', () => {
+    const e = editor(editableDoc(EMPTY_DOC))
+    const first = e.view.dom.querySelector('p')
+    expect(first).not.toBeNull()
+    expect(first!.classList.contains('is-editor-empty')).toBe(true)
+    expect(first!.getAttribute('data-placeholder')).toBe('Start writing')
+    // Nothing a reader would see: the opening check finds no difference.
+    expect(documentWords(storedDoc(e.getJSON()))).toBe('')
+  })
+
+  it('leaves a document with blocks as it is', () => {
+    const doc: JSONContent = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hi' }] }],
+    }
+    expect(editableDoc(doc)).toBe(doc)
   })
 })

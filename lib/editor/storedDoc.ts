@@ -40,3 +40,13 @@ export function storedDoc(json: JSONContent): JSONContent {
   const doc = clean(json)
   return { type: 'doc', content: doc.content ?? [] }
 }
+
+/**
+ * A document as the editor opens it: an empty one (a new draft is stored
+ * with no blocks) gets one empty paragraph, the place the caret and the
+ * "Start writing" line go. Nothing else changes.
+ */
+export function editableDoc(doc: JSONContent): JSONContent {
+  if (doc.content?.length) return doc
+  return { ...doc, type: 'doc', content: [{ type: 'paragraph' }] }
+}

@@ -4,7 +4,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { EditorContent, useEditor, type UseEditorOptions } from '@tiptap/react'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { pictureFile } from '@/lib/editor/pictureFile'
-import { storedDoc } from '@/lib/editor/storedDoc'
+import { editableDoc, storedDoc } from '@/lib/editor/storedDoc'
 import { writingExtensions } from '@/lib/editor/writingExtensions'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { showToast } from '@/system/toast'
@@ -66,7 +66,7 @@ export const WritingSurface = memo(
         onLink: () => handlers.current.onLink(),
         onTooDeep: sayTooDeep,
       }),
-      content: initial,
+      content: editableDoc(initial),
       editable,
       editorProps: {
         // The system's reading typography, on the editable element itself so
