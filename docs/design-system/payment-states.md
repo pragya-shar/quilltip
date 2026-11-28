@@ -646,6 +646,14 @@ Notes:
   `estimateCaption={ESTIMATE.tabCaption}`:
   "The exact amount shows once you send." Once prepare returns, show its
   exact figures instead: never an estimate where an exact figure exists.
+  With no estimate to show (an amount out of range, or no XLM price), pass
+  `unavailable` with the reason instead of dropping the block: the rows keep
+  their labels, and each figure shows "–" and reads "Not available". The
+  caption is the reason:
+  "No estimate for this amount." or
+  "No estimate without an XLM price."
+  Pass `reserve` with every caption the place can show, so the caption keeps
+  its height when it changes (#701).
   `coreTipSplit` mirrors the Core rule for that preview only: the fee is
   `floor(gross × 250 / 10,000)` and the author side gets the remainder
   (I-1). A 40-stroop tip splits 39 and 1.

@@ -2060,7 +2060,7 @@ test.describe('the estimate keeps its shape (#701)', () => {
         const tree = await dialog.locator('.pay-amount').ariaSnapshot()
         expect(tree).toMatch(/To the author\s+- definition: Not available/)
         expect(tree).toMatch(/Platform fee\s+- definition: Not available/)
-        expect(tree).not.toContain('—')
+        expect(tree).not.toContain('–')
         await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
           ESTIMATE.noAmount
         )

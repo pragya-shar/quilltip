@@ -93,7 +93,7 @@ export function AmountSummary({
   const figure = (amount: BaseUnits, shown: string | undefined) =>
     unavailable !== undefined ? (
       <span className="pay-xlm pay-amount-figure" data-none="">
-        <span aria-hidden="true">—</span>
+        <span aria-hidden="true">–</span>
         <span className="sr-only">{ESTIMATE.none}</span>
       </span>
     ) : shown === undefined ? (
