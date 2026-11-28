@@ -314,31 +314,55 @@ test.describe('above a keyboard', () => {
     })
 })
 
-test('a long line takes three rows, and the form and both buttons stay in view at 360 x 640', async ({
-  page,
-}) => {
-  test.skip(!hasTouch(), 'phone widths')
-  await page.setViewportSize({ width: 360, height: 640 })
-  const dialog = await openFromTip(page, '/article?long-line', false)
-  const line = dialog.locator('.qt-signin-sheet__line')
-  // The whole line is there for a screen reader; three rows are shown.
-  expect((await line.textContent())!.length).toBe(300)
-  const rows = await line.evaluate(
-    (el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
-  )
-  expect(Math.round(rows)).toBe(3)
-  for (const target of [
-    dialog.getByLabel('Email'),
-    dialog.getByLabel('Password', { exact: true }),
-    dialog.getByRole('button', { name: 'Show password' }),
-    dialog.getByRole('button', { name: 'Create account' }),
-    dialog.getByRole('button', { name: 'I have an account' }),
-  ]) {
-    const box = (await target.boundingBox())!
-    expect(box.y).toBeGreaterThanOrEqual(0)
-    expect(box.y + box.height).toBeLessThanOrEqual(640)
-  }
-})
+// At 100% and with the reader's text 10% larger (every size and space is in
+// rem): a phone with a larger text setting, or a platform whose fonts set
+// taller, must still show the form and both buttons without a scroll.
+for (const text of ['100%', '110%'])
+  test(`a long line takes three rows, and the form and both buttons stay in view at 360 x 640, text ${text}`, async ({
+    page,
+  }) => {
+    test.skip(!hasTouch(), 'phone widths')
+    await page.addInitScript((size) => {
+      document.documentElement.style.fontSize = size
+    }, text)
+    await page.setViewportSize({ width: 360, height: 640 })
+    const dialog = await openFromTip(page, '/article?long-line', false)
+    const line = dialog.locator('.qt-signin-sheet__line')
+    // The whole line is there for a screen reader; three rows are shown.
+    expect((await line.textContent())!.length).toBe(300)
+    const rows = await line.evaluate(
+      (el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
+    )
+    expect(Math.round(rows)).toBe(3)
+    console.log(
+      `sheet at 360x640 ${test.info().project.name} text ${text}: ` +
+        JSON.stringify(
+          await dialog.evaluate((el) => {
+            const body = el.querySelector('.qt-modal__body')!
+            const last = [...el.querySelectorAll('button')].find(
+              (b) => b.textContent?.trim() === 'I have an account'
+            )
+            return {
+              dialog: Math.round(el.getBoundingClientRect().height),
+              body: [body.clientHeight, body.scrollHeight],
+              lastBottom:
+                last && Math.round(last.getBoundingClientRect().bottom),
+            }
+          })
+        )
+    )
+    for (const target of [
+      dialog.getByLabel('Email'),
+      dialog.getByLabel('Password', { exact: true }),
+      dialog.getByRole('button', { name: 'Show password' }),
+      dialog.getByRole('button', { name: 'Create account' }),
+      dialog.getByRole('button', { name: 'I have an account' }),
+    ]) {
+      const box = (await target.boundingBox())!
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.y + box.height).toBeLessThanOrEqual(640)
+    }
+  })
 
 test('while the sheet slides in, nothing the reader can press lies outside it', async ({
   page,
