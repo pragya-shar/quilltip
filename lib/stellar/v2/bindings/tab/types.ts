@@ -19,7 +19,8 @@ export const TabError = {
    */
   32 : { message: "BalanceCapExceeded" },
   /**
-   * `valid_until` is not in `(now, now + MAX_KEY_LIFETIME]`.
+   * `valid_until` is not in `(now, now + MAX_KEY_LIFETIME]`, or for a key a
+   * grantor registers, not in `(now, now + MAX_GRANT_KEY_LIFETIME]`.
    */
   33 : { message: "InvalidKeyExpiry" },
   /**
@@ -43,7 +44,7 @@ export const TabError = {
    */
   38 : { message: "WrongWriter" },
   /**
-   * `withdraw_start` with a zero balance.
+   * `withdraw_start` with no balance above the unspent gift.
    */
   39 : { message: "NothingToWithdraw" },
   /**
@@ -87,9 +88,20 @@ export const TabError = {
    */
   49 : { message: "GrantAccountInUse" },
   /**
-   * `grant_gift` with a `key_id` that is not a live, unrevoked granted key.
+   * `grant_gift` with `GiftKey::Raise` of a key that is not a live,
+   * unrevoked granted key.
    */
-  50 : { message: "GrantKeyNotLive" }
+  50 : { message: "GrantKeyNotLive" },
+  /**
+   * `grant_gift` with `GiftKey::New` for a reader with no earlier
+   * `grant_session`.
+   */
+  51 : { message: "GrantNotStarted" },
+  /**
+   * `grant_gift` with no amount, other than `GiftKey::New` onto an
+   * unspent gift.
+   */
+  52 : { message: "GrantNothingToKey" }
 }
 
 /**
@@ -189,8 +201,8 @@ export interface AcceptorSetEvent {
 }
 
 /**
- * A grantor added to `reader`'s gift (`grant_gift`). `Deposited` is
- * published too, and `GrantKeyRaised` when a granted key's cap was raised.
+ * A grantor added to `reader`'s gift with `grant_gift` and
+ * `GiftKey::Raise`. `Deposited` and `GrantKeyRaised` are published too.
  */
 export interface GiftGrantedEvent {
   name: "GiftGranted";
@@ -241,9 +253,11 @@ export interface GrantKeyRaisedEvent {
 }
 
 /**
- * A grantor gave `reader` a balance and registered a device key whose cap is
- * at most the gift (`grant_session`). `Deposited` and `KeyRegistered` are
- * published too, as for `open_session`.
+ * A grantor registered a device key that spends gift only: `grant_session`
+ * (a first balance, cap at most the gift), or `grant_gift` with
+ * `GiftKey::New` (cap the whole gift after the call; `amount` may be 0, a
+ * new key for an unspent gift). `KeyRegistered` is published too, and
+ * `Deposited` when `amount > 0`.
  */
 export interface SessionGrantedEvent {
   name: "SessionGranted";
@@ -293,6 +307,21 @@ export interface WithdrawCancelledEvent {
     balance?: bigint;
   };
 }
+
+/**
+ * The granted key a `grant_gift` lands on. A gift always has a key that
+ * can spend it.
+ */
+ export type GiftKey =
+  /**
+   * Raise this live, unrevoked granted key's cap by the gift.
+   */
+  { tag: "Raise"; values: readonly [number] } |
+  /**
+   * Register a new granted key `(public_key, valid_until)`, capped at the
+   * whole gift after the call: a new phone, or a key that ended.
+   */
+  { tag: "New"; values: readonly [Uint8Array, number] };
 
 /**
  * Struct: Voucher
