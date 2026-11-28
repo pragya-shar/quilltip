@@ -103,11 +103,12 @@ export const listArticleTips = query({
  * Public tip statistics for an article.
  *
  * - `totalsBaseUnits`: gross per token from `chainArticles.totals`, which
- *   includes v2 tips made outside the app. Empty until the article is
+ *   includes v2 tips made outside the app but never a tab tip (tab tips are
+ *   paid through the Tab contract, not Core). Empty until the article is
  *   registered.
  * - `totalTips`, `totalAmountUsd`, `uniqueTippers`, `byVersion`: from the
- *   paid tip rows (v1 and v2), at most `AGGREGATE_LIMIT` rows; `complete` is
- *   false when there are more.
+ *   paid tip rows (`countsAsPaid`: v1, v2 wallet and settled tab tips), at
+ *   most `AGGREGATE_LIMIT` rows; `complete` is false when there are more.
  */
 export const getArticleTipStats = query({
   args: {

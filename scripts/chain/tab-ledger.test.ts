@@ -34,7 +34,7 @@ import {
 import { hexToBytes, bytesToHex } from '../../convex/lib/chain/ids'
 import { formatUsd, formatXlmFromStroops } from '../../lib/copy/network-status'
 import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
-import { AGGREGATE_LIMIT } from '../../convex/lib/tipReads'
+import { AGGREGATE_LIMIT, countsAsPaid } from '../../convex/lib/tipReads'
 import {
   creditAuthorEarnings,
   roundCents,
@@ -1429,6 +1429,33 @@ describe('writer earnings summary with tab tips (#552)', () => {
       // 97.5 % of 35 cents.
       estimatedUsd: 0.34125,
       complete: true,
+    })
+  })
+
+  it('a settled tab tip counts as paid with no verifiedAt; article stats count it, the Core totals do not (#707)', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10 })
+    await tip(t, s, { cents: 25 })
+    await settleAll(t, BigInt(3_500_000))
+    const tab = (await t.run((ctx) => ctx.db.query('tips').collect())).filter(
+      (row) => row.channel === 'tab'
+    )
+    expect(tab.map((row) => row.status)).toEqual(['SETTLED', 'SETTLED'])
+    for (const row of tab) {
+      // Paid by the settlement, never by a verified transaction of its own.
+      expect(row.verifiedAt).toBeUndefined()
+      expect(row.earningsAppliedAt).toBeTypeOf('number')
+      expect(countsAsPaid(row)).toBe(true)
+    }
+    // The article's tip rows include them; Core's totals never see a tab tip.
+    expect(
+      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+    ).toMatchObject({
+      totalTips: 2,
+      totalAmountUsd: 0.35,
+      byVersion: { v1: 0, v2: 2 },
+      totalsBaseUnits: {},
     })
   })
 
