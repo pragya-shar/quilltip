@@ -859,6 +859,26 @@ describe('one key for every count', () => {
   })
 })
 
+describe('reset requests that are not addresses', () => {
+  test('share one count, whatever their length', async () => {
+    const t = newTest()
+    for (const typed of ['not an address', 'x'.repeat(5000), 'a@b'])
+      await askReset(t, typed)
+    await askReset(t, 'Real.Reader@Example.test')
+    const keys = await t.run(async (ctx) =>
+      (await ctx.db.query('rateLimits').collect())
+        .filter((r) => r.key.startsWith('password-reset:'))
+        .map((r) => [r.key, r.count])
+        .sort()
+    )
+    expect(keys).toEqual([
+      ['password-reset:global', 4],
+      ['password-reset:invalid', 3],
+      ['password-reset:real.reader@example.test', 1],
+    ])
+  })
+})
+
 describe('the dry run pages', () => {
   test(`a page holds at most ${EMAIL_KEY_PLAN_PAGE} rows, however many are asked for`, async () => {
     const t = newTest()

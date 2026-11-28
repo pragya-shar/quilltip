@@ -1,7 +1,7 @@
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import { internalAction, internalMutation } from './_generated/server'
-import { emailKey } from './lib/email'
+import { emailKey, normalizeEmail } from './lib/email'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { deliverResetEmail } from './lib/passwordResetEmail'
 
@@ -17,8 +17,10 @@ export const consumeRequest = internalMutation({
   args: { email: v.string() },
   returns: v.boolean(),
   handler: async (ctx, args) => {
-    // Counted under the lookup key, as sign-up's refusals are.
-    const email = emailKey(args.email)
+    // An address is counted under its lookup key, as sign-up's refusals
+    // are; anything that is not an address (by `normalizeEmail`'s shape and
+    // length check, at most 254 characters) shares the one 'invalid' count.
+    const email = normalizeEmail(args.email) ? emailKey(args.email) : 'invalid'
     const perEmail = await consumeFixedWindow(
       ctx,
       `password-reset:${email}`,
