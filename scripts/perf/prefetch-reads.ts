@@ -31,16 +31,15 @@ import {
   resetFixtureBackendReads,
   startFixtureBackend,
 } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 import { READING } from './no-script-reading'
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
 )
@@ -104,7 +103,7 @@ async function stopApp(app: Awaited<ReturnType<typeof startProductionApp>>) {
   if (!app) return
   // The helper's kill() stops the app's whole process group.
   app.kill()
-  await waitUntilStopped(BASE_URL)
+  await waitUntilStopped(app.baseUrl)
 }
 
 /**
@@ -141,7 +140,11 @@ async function main() {
       // This run's id: the app's server sends it on every read, and the
       // fixture backend counts only reads that carry it.
       fixtureRun.token = process.env.PERF_RUN_TOKEN = randomUUID()
-      const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+      const app = await startProductionApp({
+        portVar: 'PERF_APP_PORT',
+        backend,
+      })
+      if (app) BASE_URL = app.baseUrl
       const browser = await (engine === 'webkit' ? webkit : chromium).launch()
       try {
         const page = await browser.newPage({

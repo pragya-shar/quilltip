@@ -78,6 +78,9 @@ function signedCall(xdr: string) {
 
 test('renders nothing while payments v2 is off', async ({ page }) => {
   await open(page, 'state=hidden')
+  // The panel renders with the fixture's main area: once that is there, an
+  // empty count means the panel rendered nothing.
+  await expect(page.locator('main.locked-main')).toBeAttached()
   await expect(page.getByRole('region', { name: /Tips/ })).toHaveCount(0)
 })
 

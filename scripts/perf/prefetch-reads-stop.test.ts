@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'http'
-import type { AddressInfo } from 'net'
 import { afterEach, describe, expect, it } from 'vitest'
+import { listenOnFreePort } from './listen-on-free-port'
 import { waitUntilStopped } from './prefetch-reads'
 
 /**
@@ -17,8 +17,7 @@ afterEach(async () => {
 
 async function listen(handler: Parameters<typeof createServer>[1]) {
   server = createServer(handler)
-  await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r))
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  return `http://127.0.0.1:${await listenOnFreePort(server, '127.0.0.1')}`
 }
 
 describe('waitUntilStopped', () => {

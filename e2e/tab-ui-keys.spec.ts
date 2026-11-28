@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import AxeBuilder from '@axe-core/playwright'
 import path from 'node:path'
 
 import { expectFixtureReady } from './fixtures/tab-ui/ready'
@@ -162,3 +163,190 @@ test('two browser tabs tipping at once: both land, one after a retry, the pair a
     snapshot.calls.filter((c) => c === 'submitTip').length
   ).toBeGreaterThanOrEqual(2)
 })
+
+// --- The device key step's time limit (#700) ---------------------------------
+
+/**
+ * The fixture shortens the limit to 1.5 s and stalls the operation's first
+ * key step: in `op-key-stall` its `generate` never settles, in
+ * `op-key-late` it stores its key 3.5 s after it started, and in
+ * `op-key-probe-stall` the Ed25519 support check inside it never settles.
+ * The retry uses the real key store.
+ */
+const KEY_TIMED_OUT = {
+  title: 'Quick tips could not be set up on this device',
+  detail:
+    'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.',
+}
+
+type KeyStepLog = {
+  generateCalls: number
+  late: string | null
+  removed: string[]
+}
+type Fixture = {
+  keyStepLog(): KeyStepLog
+  localKeys(): Promise<string[]>
+}
+const keyStepLog = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { tabFixture: Fixture }).tabFixture.keyStepLog()
+  )
+const localKeys = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { tabFixture: Fixture }).tabFixture.localKeys()
+  )
+
+type Keys = { calls: string[]; tab: { keys: { publicKey: string | null }[] } }
+const backendKeys = (page: Page) => backend(page) as unknown as Promise<Keys>
+
+async function axe(page: Page) {
+  const results = await new AxeBuilder({ page })
+    .include('.tab-ui')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze()
+  return results.violations.map(
+    (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`
+  )
+}
+
+/**
+ * The kit's failed state at the limit, as assistive technology gets it: the
+ * title takes focus and reads the rest as its description, so the live
+ * regions stay empty, and "Try again" is the next stop. A tab open shows its
+ * amount with the testnet label before the detail; a new key has no amount
+ * and no label.
+ */
+async function expectKeyTimedOut(
+  page: Page,
+  { amount }: { amount: string | null }
+) {
+  const progress = page.locator('.tab-ui .pay-progress')
+  const title = progress.getByRole('heading', {
+    name: KEY_TIMED_OUT.title,
+    level: 3,
+  })
+  await expect(title).toBeVisible({ timeout: 10_000 })
+  await expect(progress).toHaveAttribute('data-phase', 'failed')
+  await expect(title).toBeFocused()
+  await expect(title).toHaveAccessibleDescription(
+    amount
+      ? `${amount} Stellar testnet ${KEY_TIMED_OUT.detail}`
+      : KEY_TIMED_OUT.detail
+  )
+  const tree = await progress.ariaSnapshot()
+  console.log(`aria tree, ${test.info().project.name}:\n${tree}`)
+  expect(tree).toContain(`- heading "${KEY_TIMED_OUT.title}" [level=3]`)
+  expect(tree).toContain(`- paragraph: ${KEY_TIMED_OUT.detail}`)
+  expect(tree).toContain('- button "Try again"')
+  if (amount) expect(tree).toContain('Stellar testnet')
+  else expect(tree).not.toContain('Stellar testnet')
+  // Longer than the 120 ms before a live region gets its text.
+  await page.waitForTimeout(400)
+  await expect(progress.getByRole('alert')).toHaveText('')
+  await expect(progress.getByRole('status')).toHaveText('')
+  // Safari's Tab skips buttons and links with default settings; Option+Tab
+  // reaches them.
+  const webkit = page.context().browser()?.browserType().name() === 'webkit'
+  await page.keyboard.press(webkit ? 'Alt+Tab' : 'Tab')
+  await expect(
+    progress.getByRole('button', { name: 'Try again' })
+  ).toBeFocused()
+}
+
+for (const width of [375, 1440]) {
+  test(`a key step that never finishes stops at the limit with nothing sent, and Try again opens the tab with one key (#700, ${width} px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors = await open(page, 'op-key-stall')
+    await page.getByRole('button', { name: 'Open a tab' }).click()
+    await page.getByRole('button', { name: 'Open tab with 10 XLM' }).click()
+    await expect(text(page, 'Checking the details…')).toBeVisible()
+    await expectKeyTimedOut(page, { amount: '10 XLM' })
+    if (width === 375) await shot(page, 'op-key-stall')
+    expect(await axe(page)).toEqual([])
+    // Nothing was prepared, signed or sent, and no key is stored.
+    expect((await backendKeys(page)).calls).toEqual([])
+    expect(await localKeys(page)).toEqual([])
+
+    await page.keyboard.press('Enter')
+    await expect(text(page, 'Your tab is open')).toBeVisible({
+      timeout: 10_000,
+    })
+    const state = await backendKeys(page)
+    expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
+      'prepare:open_session',
+    ])
+    const keys = await localKeys(page)
+    expect(keys).toHaveLength(1)
+    expect(state.tab.keys.map((k) => k.publicKey)).toEqual(keys)
+    expect((await keyStepLog(page)).generateCalls).toBe(2)
+    expect(errors).toEqual([])
+  })
+
+  test(`a key that arrives after the limit is deleted and never used, and Try again sets up one key (#700, ${width} px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors = await open(page, 'op-key-late')
+    await page
+      .getByRole('button', { name: 'Set up quick tips' })
+      .first()
+      .click()
+    await expectKeyTimedOut(page, { amount: null })
+    expect((await backendKeys(page)).calls).toEqual([])
+    // The retry starts before the first key arrives.
+    expect((await keyStepLog(page)).late).toBeNull()
+    await page.keyboard.press('Enter')
+    await expect(text(page, 'Quick tips are on for this device')).toBeVisible({
+      timeout: 10_000,
+    })
+    // The first key arrives later and is deleted.
+    await expect
+      .poll(async () => (await keyStepLog(page)).removed.length, {
+        timeout: 10_000,
+      })
+      .toBe(1)
+    const log = await keyStepLog(page)
+    expect(log.late).not.toBeNull()
+    expect(log.removed).toEqual([log.late])
+    const state = await backendKeys(page)
+    expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
+      'prepare:register_key',
+    ])
+    const keys = await localKeys(page)
+    expect(keys).toHaveLength(1)
+    expect(keys).not.toContain(log.late)
+    expect(state.tab.keys.map((k) => k.publicKey)).toEqual(keys)
+    expect(errors).toEqual([])
+  })
+
+  test(`a support check that never finishes stops at the limit, and Try again runs a new one in the same page (#700, ${width} px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const errors = await open(page, 'op-key-probe-stall')
+    await page
+      .getByRole('button', { name: 'Set up quick tips' })
+      .first()
+      .click()
+    await expectKeyTimedOut(page, { amount: null })
+    expect((await backendKeys(page)).calls).toEqual([])
+    expect(await localKeys(page)).toEqual([])
+    // No reload: the retry's own support check and key.
+    await page.keyboard.press('Enter')
+    await expect(text(page, 'Quick tips are on for this device')).toBeVisible({
+      timeout: 10_000,
+    })
+    const state = await backendKeys(page)
+    expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
+      'prepare:register_key',
+    ])
+    const keys = await localKeys(page)
+    expect(keys).toHaveLength(1)
+    expect(state.tab.keys.map((k) => k.publicKey)).toEqual(keys)
+    expect((await keyStepLog(page)).generateCalls).toBe(2)
+    expect(errors).toEqual([])
+  })
+}

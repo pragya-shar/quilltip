@@ -8,9 +8,11 @@ import {
   TAB_DB_NAME,
   closeTabDb,
   createSessionKeyStore,
+  supportsWebCryptoEd25519,
 } from '../../../lib/stellar/v2/tab'
 import { noteSeenKeyIds } from '../../../lib/tab-ui/device-memory'
 import { FIXTURE_READER, FIXTURE_TAB } from './constants'
+import { traceKeyCalls } from './key-steps'
 import { SCENARIOS, type DeviceSetup } from './scenarios'
 import { createFixtureServices } from './services'
 
@@ -57,7 +59,13 @@ async function clearDevice() {
 
 export async function seedDevice(kind: DeviceSetup) {
   noteBoot(`device setup: ${kind}`)
-  await setUpDevice(kind)
+  // Each WebCrypto call and key store write is a step too (#658).
+  const untrace = traceKeyCalls(noteBoot)
+  try {
+    await setUpDevice(kind)
+  } finally {
+    untrace()
+  }
   noteBoot('device ready')
 }
 
@@ -95,6 +103,10 @@ async function setUpDevice(kind: DeviceSetup) {
       noteSeenKeyIds(FIXTURE_TAB, FIXTURE_READER, [keyId])
     return
   }
+  // The library checks Ed25519 support on its first key and keeps the
+  // answer; checking first keeps that check apart in the steps (#658).
+  noteBoot('key support check')
+  noteBoot(`key support checked: ${await supportsWebCryptoEd25519()}`)
   const key = await store.generate(scope)
   noteBoot('key generated')
   if (kind === 'pending') return
@@ -107,9 +119,17 @@ async function setUpDevice(kind: DeviceSetup) {
     await store.markUnusable(scope, key.info.publicKey, 'ledger_mismatch')
 }
 
-export const services = createFixtureServices({ session, state: stateId })
+export const services = createFixtureServices({
+  session,
+  state: stateId,
+  keyStep: scenario?.keyStep,
+})
 ;(window as unknown as { tabFixture: unknown }).tabFixture = {
   snapshot: services.snapshot,
+  /** The operations' key store calls, and the keys this browser holds (#700). */
+  keyStepLog: () => services.keyStepLog,
+  localKeys: async () =>
+    (await services.keyStore().list(scope)).map((k) => k.info.publicKey),
   control: (patch: Record<string, unknown>) =>
     fetch(`/api/control?session=${encodeURIComponent(session!)}`, {
       method: 'POST',
