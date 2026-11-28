@@ -36,6 +36,7 @@ import {
   type TipsRegistrar,
 } from '@/lib/drafts/tipsRegistrar'
 import { setTipsWalletDisconnect } from '@/lib/drafts/tipsWallet'
+import { noUsableWallet, setNoUsableWallet } from './pickerChoice'
 
 /** The id of the wallet picker sheet (shell/sheets/write.ts). */
 export const WALLET_SHEET = 'write-wallet'
@@ -61,10 +62,16 @@ function tidyKitStorage() {
  * network would refuse it anyway.
  */
 async function chooseWallet(signal: AbortSignal | undefined, untilMs: number) {
+  setNoUsableWallet(false)
   const chosen = openWalletPicker()
   const cancelWhenClosed = () => {
-    if (!sheetStack.isOpen(WALLET_SHEET) && walletPicker.isOpen())
-      walletPicker.cancel()
+    if (sheetStack.isOpen(WALLET_SHEET) || !walletPicker.isOpen()) return
+    // Closed with no wallet that works here: the step says so.
+    if (noUsableWallet())
+      walletPicker.reject(
+        new WalletError('no-wallet', 'No wallet that works here')
+      )
+    else walletPicker.cancel()
   }
   const cancel = () => {
     if (walletPicker.isOpen()) walletPicker.cancel()

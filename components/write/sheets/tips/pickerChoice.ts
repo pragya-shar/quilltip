@@ -29,3 +29,16 @@ export async function settleChosen(
   forgetRememberedWallet(storage())
   return false
 }
+
+/**
+ * Whether the open picker found no wallet that works in this browser: set
+ * by the picker once its list is known. However it then closes (Not now,
+ * Close, Escape), the step is told "no wallet", not "closed".
+ */
+let noneUsable = false
+export function setNoUsableWallet(value: boolean) {
+  noneUsable = value
+}
+export function noUsableWallet(): boolean {
+  return noneUsable
+}

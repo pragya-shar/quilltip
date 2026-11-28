@@ -8,7 +8,11 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
-import { settleChosen } from './tips/pickerChoice'
+import {
+  noUsableWallet,
+  setNoUsableWallet,
+  settleChosen,
+} from './tips/pickerChoice'
 import type { WalletOption } from '@/lib/stellar/v2/wallet'
 import { WalletError } from '@/lib/stellar/v2/wallet-errors'
 
@@ -72,7 +76,12 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
   // wallet the writer can use (never an install link or a row that
   // cannot work here).
   useEffect(() => {
-    if (options) first.current?.focus()
+    if (!options) return
+    first.current?.focus()
+    setNoUsableWallet(
+      orderWallets(options, { canInstallExtensions: !touchOnly() }).usable
+        .length === 0
+    )
   }, [options])
 
   useEffect(() => {
@@ -91,12 +100,12 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
   }, [close])
 
   // Closed without a choice (Escape, Close, Not now): nothing is chosen.
-  // With no wallet that works here, the step is told so.
-  const noneUsable = useRef(false)
+  // With no wallet that works here, the step is told so (registerTips
+  // reads `noUsableWallet` when this sheet closes).
   useEffect(
     () => () => {
       if (settled.current || !walletPicker.isOpen()) return
-      if (noneUsable.current) walletPicker.reject(noWallet())
+      if (noUsableWallet()) walletPicker.reject(noWallet())
       else walletPicker.cancel()
     },
     []
@@ -127,7 +136,6 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
   const { usable, install } = orderWallets(options, {
     canInstallExtensions: !touchOnly(),
   })
-  noneUsable.current = usable.length === 0
   return (
     <div className="qt-write-wallets" ref={settle}>
       <p className="qt-write-wallets__lead">
