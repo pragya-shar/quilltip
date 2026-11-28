@@ -63,6 +63,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   const updateProfile = useMutation(api.users.updateProfile)
   const publishDraft = useMutation(api.write.publish)
   const [busy, setBusy] = useState(false)
+  const running = useRef(false)
   const [failure, setFailure] = useState<string | null>(null)
   // The sheet is open while this hook is mounted: a publish never happens
   // after the writer has left it.
@@ -116,7 +117,10 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
         saveHandle: () => Promise<{ username: string } | { error: string }>
       } | null
     ) => {
-      if (busy) return
+      // One publish per press, however fast the presses come: the ref
+      // holds before React has drawn the busy state.
+      if (running.current) return
+      running.current = true
       setBusy(true)
       setFailure(null)
       try {
@@ -217,10 +221,11 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
         }
         setFailure(plainError(error))
       } finally {
+        running.current = false
         setBusy(false)
       }
     },
-    [busy, convex, line, publishDraft, session, title, updateProfile, user]
+    [convex, line, publishDraft, session, title, updateProfile, user]
   )
 
   /** Opens the article with the arrival (the token lasts a minute, so it
