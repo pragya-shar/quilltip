@@ -34,6 +34,7 @@ import {
   type SponsorServer,
 } from '../../convex/lib/sponsor/run'
 import deploy from './fixtures/sponsor-deploy.json'
+import { sponsorBirth } from './fixtures/sponsorBirth'
 
 const PASSPHRASE = 'Test SDF Network ; September 2015'
 const contract = (seed: number) => StrKey.encodeContract(Buffer.alloc(32, seed))
@@ -49,7 +50,6 @@ const cfg = (over: Partial<SponsorConfig> = {}): SponsorConfig => ({
   dailyBudgetStroops: BigInt(20_000_000_000),
   minBalanceStroops: FLOOR,
   accountWasmHash: WASM,
-  accountDeployer: null,
   accountVerifier: null,
   publicKey: Keypair.random().publicKey(),
   ...over,
@@ -503,21 +503,32 @@ describe('when a missing transaction is known not to have landed', () => {
 })
 
 describe('runDeploy', () => {
-  const payload = {
-    func: deploy.func,
-    auth: deploy.auth,
-    contractId: deploy.contractId,
-    signerKey: deploy.signerKey,
-  }
+  // The sponsor is the deployer: the payload is its own creation.
+  const SPONSOR = Keypair.random().publicKey()
+  const payload = sponsorBirth(SPONSOR)
   const withDeploy = (o: FakeOptions = {}) => {
     const f = fake(o)
     f.d.cfg = cfg({
       accountWasmHash: WASM,
-      accountDeployer: deploy.deployer,
       accountVerifier: deploy.verifier,
+      publicKey: SPONSOR,
     })
     return f
   }
+
+  it("refuses the kit's payload from its public deployer, and another sponsor's", async () => {
+    const kit = {
+      func: deploy.func,
+      auth: deploy.auth,
+      contractId: deploy.contractId,
+      signerKey: deploy.signerKey,
+    }
+    const f = withDeploy()
+    expect(await code(runDeploy(f.d, kit))).toBe('SPONSOR_DEPLOY_REFUSED')
+    const other = sponsorBirth(Keypair.random().publicKey())
+    expect(await code(runDeploy(f.d, other))).toBe('SPONSOR_DEPLOY_REFUSED')
+    expect(f.sent).toEqual([])
+  })
 
   it('deploys the allowlisted account', async () => {
     expect(await code(runDeploy(withDeploy().d, payload))).toBe('ALLOWED')
