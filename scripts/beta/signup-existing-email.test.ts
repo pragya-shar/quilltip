@@ -18,6 +18,11 @@ import {
   signUpSecret,
 } from '../../convex/auth'
 
+// Each sign-up and sign-in here hashes a password (scrypt), and a test may
+// make thirty of them: give these tests more than the default 5 s on a
+// shared runner.
+vi.setConfig({ testTimeout: 30_000 })
+
 const modules = import.meta.glob('../../convex/**/*.ts')
 const newTest = () => convexTest(schema, modules)
 type T = ReturnType<typeof newTest>
