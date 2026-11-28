@@ -225,14 +225,25 @@ const queries = {
     if (!a || a.authorId !== user) return null
     const c = s.chain.get(articleId)
     const last = c?.submissions.at(-1) ?? null
+    const registered = c?.registration?.status === 'REGISTERED'
     return {
       v2Enabled: s.chainV2,
       network: 'testnet',
       published: a.published,
-      registration: c?.registration ?? null,
-      submission: last
-        ? { id: last.id, status: last.status, needsReview: false }
+      registration: c?.registration
+        ? { ...c.registration, authorAddress: WRITER.publicKey() }
         : null,
+      submission: last
+        ? {
+            id: last.id,
+            status: last.status,
+            maxTime: last.prepared.maxTime,
+            needsReview: false,
+            canRetry: ['FAILED', 'EXPIRED'].includes(last.status),
+          }
+        : null,
+      // The writer's confirmed address is no longer the one tips go to.
+      payoutOutdated: registered && s.payoutOutdated === true,
     }
   },
 }
@@ -395,11 +406,19 @@ const mutations = {
     if (c.registration?.status === 'REGISTERED')
       fail('ALREADY_REGISTERED', 'Tips are already enabled for this article.')
     const prior = c.submissions.find((x) => x.requestId === requestId)
-    const open = c.submissions.find((x) =>
-      ['PREPARED', 'SUBMITTED'].includes(x.status)
+    // As the account: a sent request is open, and a prepared one until its
+    // time bound.
+    const nowSeconds = Math.floor(Date.now() / 1000)
+    const open = c.submissions.find(
+      (x) =>
+        x.status === 'SUBMITTED' ||
+        (x.status === 'PREPARED' && nowSeconds <= x.prepared.maxTime)
     )
     if (!prior && open)
-      fail('SUBMISSION_OPEN', 'A request for this article is still open.')
+      fail(
+        'PENDING',
+        'A transaction for this article is still in progress. Wait for it to finish.'
+      )
     const ref = articleRef(articleId)
     const submission = prior ?? {
       id: newId('c'),
@@ -435,8 +454,14 @@ const mutations = {
       if (!sub) continue
       sub.status = 'SUBMITTED'
       sub.txHash = txHash
-      // The indexer confirms it from the network a moment later.
+      // The indexer reads it from the network a moment later: confirmed,
+      // or (as a control asks) failed or expired.
+      const outcome = s.chainOutcome ?? 'confirmed'
       setTimeout(() => {
+        if (outcome === 'failed' || outcome === 'expired') {
+          sub.status = outcome === 'failed' ? 'FAILED' : 'EXPIRED'
+          return
+        }
         sub.status = 'CONFIRMED'
         c.registration = {
           status: 'REGISTERED',

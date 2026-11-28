@@ -1114,6 +1114,183 @@ test.describe('turning tips on after publishing', () => {
     expect((await chainOf())!.submissions).toHaveLength(1)
   })
 
+  const chooseFreighter = (page: Page) =>
+    page
+      .getByRole('dialog', { name: 'Choose your wallet' })
+      .getByRole('button', { name: /Freighter/ })
+      .click()
+
+  for (const outcome of ['failed', 'expired'] as const)
+    test(`sent, then the network ${outcome === 'failed' ? 'fails it' : 'lets it expire'}: tips off, said so, and the action again`, async ({
+      context,
+      page,
+    }) => {
+      await control(`/__chain?outcome=${outcome}&confirmMs=1500`)
+      const sheet = await publishAs(context, page)
+      await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+      await chooseFreighter(page)
+      await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
+      await expect(
+        sheet.getByText('Tips are off: the request was sent but not confirmed.')
+      ).toBeVisible({ timeout: 10_000 })
+      await expect(
+        sheet.getByRole('button', { name: 'Try again: turn on tips' })
+      ).toBeVisible()
+      await expect(sheet.getByText('On. You keep')).toHaveCount(0)
+    })
+
+  test('the wallet sheet closed before its body loads: nothing chosen, the article always reachable', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    // Every script loaded from here on is slow.
+    await page.route(/\.js(\?|$)/, async (route) => {
+      await new Promise((r) => setTimeout(r, 2_500))
+      await route.continue()
+    })
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeEnabled()
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible({ timeout: 10_000 })
+    await page.keyboard.press('Escape')
+    await expect(
+      sheet.getByText(
+        'Nothing was signed. Your article is published; tips are off.'
+      )
+    ).toBeVisible({ timeout: 10_000 })
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeEnabled()
+    await page.unroute(/\.js(\?|$)/)
+  })
+
+  test('a wallet on another account, then Try again: the picker opens again, and the right wallet turns tips on', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'other-account' })
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await chooseFreighter(page)
+    await expect(sheet.getByText(/Switch your wallet to/)).toBeVisible()
+    expect(await kitKeys(page)).toEqual([])
+    await context.addCookies([
+      { name: 'qt_wallet', value: 'approve', url: BASE },
+    ])
+    await sheet.getByRole('button', { name: 'Try again: turn on tips' }).click()
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('a wallet on another network: refused, nothing signed, and Try again asks for the wallet again', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallet: 'other-network' })
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await chooseFreighter(page)
+    await expect(sheet.getByText(/Switch your wallet to/)).toBeVisible()
+    await expect(
+      sheet.getByText(/Your article is published; tips are off./)
+    ).toBeVisible()
+    expect((await chainOf())!.registration).toBeNull()
+    await sheet.getByRole('button', { name: 'Try again: turn on tips' }).click()
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await page.keyboard.press('Escape')
+  })
+
+  test('the network fee is said before the wallet approves, and a fee past the ceiling is refused', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, {
+      qt_wallet: 'slow',
+      qt_fee: '120000',
+    })
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText(/Network fee: 0\.01201 XLM on Stellar testnet\./)
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    // Another article; the network asks too much.
+    await page.keyboard.press('Escape')
+    await context.addCookies([{ name: 'qt_fee', value: '20000000', url: BASE }])
+    const second = await publishAs(context, page)
+    await second.getByRole('button', { name: 'Turn on tips' }).click()
+    await chooseFreighter(page)
+    await expect(
+      second.getByText('The network asked for too high a fee')
+    ).toBeVisible()
+    await expect(
+      second.getByText(
+        /It asked for 2\.00001 XLM; this step allows up to 1 XLM\. Nothing was signed\./
+      )
+    ).toBeVisible()
+    await expect(
+      second.getByRole('button', { name: 'Try again: turn on tips' })
+    ).toBeVisible()
+  })
+
+  test('registered, but paying an address no longer confirmed: paused, with the way to confirm it', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await chooseFreighter(page)
+    await expect(
+      sheet.getByText('On. You keep 97.5% of every tip.')
+    ).toBeVisible({ timeout: 10_000 })
+    await control('/__chain?payoutOutdated=1')
+    await expect(
+      sheet.getByText(/^Paused\. Tips for this article go to/)
+    ).toBeVisible({
+      timeout: 5_000,
+    })
+    await expect(
+      sheet.getByRole('link', { name: 'Confirm your receiving address' })
+    ).toHaveAttribute('href', '/dashboard/wallet')
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+  })
+
+  test('a reload before signing: the wallet step was not finished; pressing too soon says when to try', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await sheet.getByRole('button', { name: 'Turn on tips' }).click()
+    await expect(
+      page.getByRole('dialog', { name: 'Choose your wallet' })
+    ).toBeVisible()
+    await page.reload()
+    await expect(page.getByText('This article is published.')).toBeVisible()
+    await expect(
+      page.getByText(/^The wallet step was not finished/)
+    ).toBeVisible()
+    await expect(page.getByText('Checking that tips are on.')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Try again: turn on tips' }).click()
+    await expect(
+      page.getByText(
+        /The request from before is still open\. Try again after \d\d:\d\d\./
+      )
+    ).toBeVisible()
+  })
+
   test('where tips cannot be turned on, the sheet says so and offers nothing', async ({
     context,
     page,

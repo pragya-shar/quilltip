@@ -20,8 +20,11 @@ const server: RpcLike = {
       latestLedger: 1,
       _parsed: true,
       events: [],
-      transactionData: new SorobanDataBuilder(),
-      minResourceFee: '0',
+      // The resource fee the network asks (`qt_fee`, in stroops).
+      transactionData: new SorobanDataBuilder().setResourceFee(
+        fixtureMode('qt_fee') || '0'
+      ),
+      minResourceFee: fixtureMode('qt_fee') || '0',
       result: { auth: [], retval: xdr.ScVal.scvVoid() },
     }) as unknown as rpc.Api.SimulateTransactionResponse,
   sendTransaction: async (tx) => {

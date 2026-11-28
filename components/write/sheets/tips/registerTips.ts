@@ -4,21 +4,31 @@
  * writer's confirmed receiving address as the signer, the configured
  * contract and network); the request is checked against this site's own
  * settings before the wallet is asked; the writer chooses a wallet in
- * Quilltip's picker, which must be on that address and network; the wallet
+ * Quilltip's picker, which must be on that address and network; the fee
+ * the network asks is shown and must be under the ceiling; the wallet
  * signs; the transaction is sent and recorded. The account confirms it
  * from the network afterwards: until then the sheet says "checking".
  * Loaded only after the press (the Stellar client and the wallet kit).
+ *
+ * A connection this step made is ended when the step ends without sending
+ * (a wrong account, a refusal, a closed picker), so the next press asks
+ * again and nothing of the wallet kit stays behind.
  */
+import { TransactionBuilder } from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { runArticleAction } from '@/lib/stellar/v2/article-actions'
 import { v2Runtime } from '@/lib/stellar/v2/chain-runtime'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
-import { openWalletPicker } from '@/lib/stellar/v2/wallet-picker'
-import { isWalletError } from '@/lib/stellar/v2/wallet-errors'
+import { openWalletPicker, walletPicker } from '@/lib/stellar/v2/wallet-picker'
+import { WalletError, isWalletError } from '@/lib/stellar/v2/wallet-errors'
 import { forgetRememberedWallet } from '@/lib/wallet/remembered-wallet'
 import { sheetStack } from '@/shell/sheetStack'
-import type { TipsRegistrar } from '@/lib/drafts/tipsRegistrar'
+import {
+  FEE_CEILING_STROOPS,
+  feeRefusal,
+  type TipsRegistrar,
+} from '@/lib/drafts/tipsRegistrar'
 import { setTipsWalletDisconnect } from '@/lib/drafts/tipsWallet'
 
 /** The id of the wallet picker sheet (shell/sheets/write.ts). */
@@ -37,6 +47,27 @@ function tidyKitStorage() {
   if (!wallet.getConnection()) forgetRememberedWallet(storage())
 }
 
+/**
+ * Opens the picker and settles its request however the sheet goes: a
+ * choice, or nothing chosen when the sheet closes (also before its body
+ * has loaded, or when it cannot open at all).
+ */
+async function chooseWallet() {
+  const chosen = openWalletPicker()
+  const cancelWhenClosed = () => {
+    if (!sheetStack.isOpen(WALLET_SHEET) && walletPicker.isOpen())
+      walletPicker.cancel()
+  }
+  const opened = sheetStack.open(WALLET_SHEET)
+  const stop = sheetStack.subscribe(cancelWhenClosed)
+  if (!opened) cancelWhenClosed()
+  try {
+    return await chosen
+  } finally {
+    stop()
+  }
+}
+
 const registerTips: TipsRegistrar = async ({ articleId, convex, onPhase }) => {
   setTipsWalletDisconnect(() => wallet.disconnect())
   let runtime: ReturnType<typeof v2Runtime>
@@ -45,10 +76,15 @@ const registerTips: TipsRegistrar = async ({ articleId, convex, onPhase }) => {
   } catch {
     return {
       status: 'failed',
+      code: 'NOT_CONFIGURED',
       title: 'Tips cannot be turned on on this site yet',
       detail: 'Nothing was signed or sent.',
     }
   }
+  // A connection made by this step, and a fee past the ceiling.
+  let connected = false
+  let feeTooHigh: string | null = null
+  let submitted = false
   try {
     const result = await runArticleAction({
       convexArticleId: articleId,
@@ -59,20 +95,35 @@ const registerTips: TipsRegistrar = async ({ articleId, convex, onPhase }) => {
           articleId: articleId as Id<'articles'>,
           requestId: crypto.randomUUID(),
         }),
-      connect: async () => {
+      connect: async (signer) => {
+        // A wallet already connected on the receiving address signs; one
+        // on another address is not used: the picker opens.
         const current = wallet.getConnection()
-        if (current) return current.address
-        const chosen = openWalletPicker()
-        sheetStack.open(WALLET_SHEET)
+        if (current?.address === signer) return current.address
         try {
-          return (await chosen).address
+          const connection = await chooseWallet()
+          connected = true
+          return connection.address
         } catch (error) {
           if (isWalletError(error, 'cancelled')) return null
           throw error
         }
       },
-      sign: async (xdr, signer) =>
-        (await wallet.signTransaction(xdr, { address: signer })).signedTxXdr,
+      sign: async (xdr, signer) => {
+        // What the network asks as a fee, said before the wallet is asked,
+        // and refused past the ceiling (nothing is signed then).
+        const fee = TransactionBuilder.fromXDR(
+          xdr,
+          runtime.config.passphrase
+        ).fee
+        onPhase('signing', { feeStroops: fee })
+        if (Number(fee) > FEE_CEILING_STROOPS) {
+          feeTooHigh = fee
+          throw new WalletError('cancelled', 'The fee is above the ceiling')
+        }
+        return (await wallet.signTransaction(xdr, { address: signer }))
+          .signedTxXdr
+      },
       recordSubmitted: async (submissionId, txHash) => {
         await convex.mutation(api.chain.submissions.recordSubmitted, {
           submissionId: submissionId as Id<'chainSubmissions'>,
@@ -83,20 +134,33 @@ const registerTips: TipsRegistrar = async ({ articleId, convex, onPhase }) => {
         await convex.mutation(api.chain.submissions.recordSendFailed, {
           submissionId: submissionId as Id<'chainSubmissions'>,
           reason,
-          ...(detail ? { detail } : {}),
+          ...(feeTooHigh
+            ? { detail: 'fee_above_ceiling' }
+            : detail
+              ? { detail }
+              : {}),
         })
       },
       onPhase: (phase) => onPhase(phase),
     })
-    if (result.status === 'submitted') return { status: 'submitted' }
+    if (result.status === 'submitted') {
+      submitted = true
+      return { status: 'submitted' }
+    }
+    if (feeTooHigh) return feeRefusal(feeTooHigh)
     if (result.status === 'cancelled') return { status: 'cancelled' }
     return {
       status: 'failed',
+      code: result.code,
       title: result.message.title,
       detail: result.message.detail,
     }
   } finally {
     sheetStack.close(WALLET_SHEET)
+    if (walletPicker.isOpen()) walletPicker.cancel()
+    // Nothing sent: the connection this step made goes, so the next press
+    // asks again (another wallet, another account).
+    if (connected && !submitted) await wallet.disconnect().catch(() => {})
     tidyKitStorage()
   }
 }

@@ -12,6 +12,8 @@
 //   /__seed (POST JSON article)               add an article to the run
 //   /__permanent?on=1                         permanent storage on
 //   /__chain?v2=0&confirmMs=1500              tips on chain off; confirm delay
+//   /__chain?outcome=failed|expired           how a sent request ends
+//   /__chain?payoutOutdated=1                 tips go to an unconfirmed address
 //   /__reset                                  a fresh run
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
@@ -149,6 +151,10 @@ Bun.serve({
       s.chainV2 = url.searchParams.get('v2') !== '0'
       if (url.searchParams.has('confirmMs'))
         s.confirmAfterMs = Number(url.searchParams.get('confirmMs'))
+      if (url.searchParams.has('outcome'))
+        s.chainOutcome = url.searchParams.get('outcome')
+      if (url.searchParams.has('payoutOutdated'))
+        s.payoutOutdated = url.searchParams.get('payoutOutdated') === '1'
       return json({ ok: true })
     }
     if (url.pathname === '/__permanent') {

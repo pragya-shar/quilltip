@@ -76,6 +76,8 @@ export const wallet = {
       throw new WalletError('rejected', 'User declined the request')
     if (mode === 'other-network')
       throw new WalletError('wrong-network', 'The wallet is on another network')
+    // The writer takes a moment to approve.
+    if (mode === 'slow') await new Promise((r) => setTimeout(r, 1500))
     const tx = TransactionBuilder.fromXDR(xdr, PASSPHRASE) as Transaction
     tx.sign(WRITER)
     return { signedTxXdr: tx.toXDR(), signerAddress: address }

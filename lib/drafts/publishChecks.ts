@@ -108,7 +108,7 @@ export function publishCheck(input: PublishInput): PublishCheck {
   if (!input.addressConfirmed)
     say(
       'no-address',
-      'Readers can tip as soon as an article is live, so publishing needs a receiving address for your tips that you have confirmed. Your account does not have one yet.'
+      'Publishing needs a receiving address for your tips that you have confirmed: you turn tips on right after publishing, and they go there. Your account does not have one yet.'
     )
   if (!input.saved && !input.held)
     say(
