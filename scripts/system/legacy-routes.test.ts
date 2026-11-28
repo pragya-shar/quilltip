@@ -183,7 +183,7 @@ describe('going back after a sign-in: inside the app only to the shell', () => {
   }
 
   it('the shell’s own paths, named by the build, go inside the app', () => {
-    for (const href of ['/', '/pocket', '/shelf?x=1', '/signin#a', '/POCKET'])
+    for (const href of ['/', '/pocket', '/pocket/', '/shelf?x=1', '/signin#a'])
       expect(servedByShell(href, tree), href).toBe(true)
   })
 
@@ -215,6 +215,18 @@ describe('going back after a sign-in: inside the app only to the shell', () => {
     expect(resolvedPath('/pocket/%2e%2e/write')).toBe('/write')
     expect(resolvedPath('//evil.example/x')).toBeNull()
     expect(resolvedPath('https://evil.example/')).toBeNull()
+  })
+
+  it('matches as the router does: case kept, one segment, nothing encoded', () => {
+    for (const href of [
+      '/POCKET',
+      '/Shelf',
+      '/pocket/x',
+      '/pocket/..%2fdashboard',
+      '/pocket/..%2Fdashboard',
+      '/%70ocket',
+    ])
+      expect(servedByShell(href, tree), href).toBe(false)
   })
 
   it('a home the legacy tree serves is not the shell’s', () => {

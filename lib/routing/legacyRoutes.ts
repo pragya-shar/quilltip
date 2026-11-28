@@ -64,10 +64,12 @@ export function resolvedPath(href: string): string | null {
 
 /**
  * Whether the shell itself serves `href`, judged on the path the browser
- * will reach (`resolvedPath`): `/` when no legacy page does, or a first
- * segment the registry reserves and the tree does not serve. Pure. Anything
- * else (a writer's page, an unknown segment, another site) is not the
- * shell's. With no tree known (`null`), nothing is.
+ * will reach (`resolvedPath`), as the router matches it (case kept): `/`
+ * when no legacy page does, or one first segment the registry reserves and
+ * the tree does not serve, with nothing below it. A deeper path, an encoded
+ * character, a writer's page, an unknown segment or another site is not
+ * known to be the shell's, since a path below a shell segment can still be
+ * matched by a legacy route. With no tree known (`null`), nothing is.
  */
 export function servedByShell(
   href: string,
@@ -76,9 +78,11 @@ export function servedByShell(
   const path = tree ? resolvedPath(href) : null
   if (!tree || !path) return false
   const pathname = path.split(/[?#]/)[0] ?? '/'
-  const first = pathname.split('/').filter(Boolean)[0]?.toLowerCase()
-  if (!first) return !tree.home
-  return shellSegments(tree).has(first)
+  if (pathname.includes('%')) return false
+  const parts = pathname.split('/').filter(Boolean)
+  if (parts.length === 0) return !tree.home
+  if (parts.length > 1) return false
+  return shellSegments(tree).has(parts[0]!)
 }
 
 /** The build's tree, or null when the build did not pass one. */
