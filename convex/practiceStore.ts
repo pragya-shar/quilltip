@@ -252,7 +252,11 @@ export const reserve = internalMutation({
  * reservation. Only while the grant is pending and unsigned.
  */
 export const setValidUntil = internalMutation({
-  args: { grantId: v.id('practiceGrants'), validUntil: v.number(), now: v.number() },
+  args: {
+    grantId: v.id('practiceGrants'),
+    validUntil: v.number(),
+    now: v.number(),
+  },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending' || row.txHash) {

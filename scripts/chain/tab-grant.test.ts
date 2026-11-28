@@ -163,7 +163,12 @@ describe('the gift in the ledger', () => {
     const paid = BigInt(6) * XLM
     await ingest(
       t,
-      ev.tabSettled({ keyId: 0, cumulative: paid, paidAfter: paid, gross: paid })
+      ev.tabSettled({
+        keyId: 0,
+        cumulative: paid,
+        paidAfter: paid,
+        gross: paid,
+      })
     )
     expect((await account(t)).gift).toBe((GIFT * BigInt(2) - paid).toString())
     await ingest(t, stale)
@@ -375,7 +380,12 @@ describe('acceptance with a granted key', () => {
     const paid = (BigInt(450) * XLM) / BigInt(100)
     await ingest(
       t,
-      ev.tabSettled({ keyId: 0, cumulative: paid, paidAfter: paid, gross: paid })
+      ev.tabSettled({
+        keyId: 0,
+        cumulative: paid,
+        paidAfter: paid,
+        gross: paid,
+      })
     )
     expect((await account(t)).gift).toBe((GIFT - paid).toString())
   })

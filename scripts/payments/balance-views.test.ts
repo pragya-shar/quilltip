@@ -253,7 +253,9 @@ describe('optimistic balance and reconciliation', () => {
           pots: {
             gift: { available: '0', availableCents: 0 },
             own: {
-              available: (BigInt(200_000_000) - BigInt(tip.estimate)).toString(),
+              available: (
+                BigInt(200_000_000) - BigInt(tip.estimate)
+              ).toString(),
               availableCents: 0,
             },
           },

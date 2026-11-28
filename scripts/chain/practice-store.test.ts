@@ -368,7 +368,7 @@ describe('a gift raises the granted key', () => {
     expect(r.newKey).toBe(false)
   })
 
-  it('with no live granted key (revoked, ending, or the reader\'s own), it needs a device key and makes a new granted key', async () => {
+  it("with no live granted key (revoked, ending, or the reader's own), it needs a device key and makes a new granted key", async () => {
     const t = convexTest(schema, modules)
     for (const key of [
       { revoked: true },

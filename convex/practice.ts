@@ -704,7 +704,9 @@ export const grantDaily = action({
     const userId = await requireUser(ctx)
     return grant(ctx, userId, {
       kind: 'gift',
-      ...(args.devicePublicKey ? { devicePublicKey: args.devicePublicKey } : {}),
+      ...(args.devicePublicKey
+        ? { devicePublicKey: args.devicePublicKey }
+        : {}),
     })
   },
 })

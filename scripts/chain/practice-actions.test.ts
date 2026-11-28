@@ -489,7 +489,7 @@ describe('a new granted key for the unspent gift', () => {
     })
   }
 
-  it('keys the signed-in reader\'s own account with the presented device key, moves no money, and answers again with the same grant', async () => {
+  it("keys the signed-in reader's own account with the presented device key, moves no money, and answers again with the same grant", async () => {
     const s = await setup()
     await first(s.as)
     await withGift(s)
@@ -531,8 +531,11 @@ describe('a new granted key for the unspent gift', () => {
       ).code
     ).toBe('NOT_SIGNED_IN')
     expect(
-      (await outcome(as.action(api.practice.grantKey, { devicePublicKey: 'zz' })))
-        .code
+      (
+        await outcome(
+          as.action(api.practice.grantKey, { devicePublicKey: 'zz' })
+        )
+      ).code
     ).toBe('PRACTICE_INVALID')
   })
 })
