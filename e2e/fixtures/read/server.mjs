@@ -40,6 +40,13 @@ const result = await Bun.build({
         build.onResolve({ filter: /^next\/link$/ }, () => ({
           path: path.join(system, 'link.tsx'),
         }))
+        // The sign-in package's sheet declarations (the real sheet and its
+        // auth client), replaced by the system fixture's stand-in, as there.
+        build.onResolve({ filter: /^\.\/signin$/ }, (args) =>
+          args.importer.endsWith(path.join('shell', 'sheets', 'index.ts'))
+            ? { path: path.join(system, 'demoSignIn.ts') }
+            : undefined
+        )
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))

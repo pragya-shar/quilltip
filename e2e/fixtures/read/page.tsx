@@ -6,13 +6,10 @@ import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
-import { registerSheet } from '../../../shell/sheetRegistry'
-import { SIGN_IN_SHEET } from '../../../shell/signIn'
 import { ArticleView } from '../../../components/read/ArticleView'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
-import { DemoSignInSheet } from '../system/DemoSignInSheet'
 import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
@@ -66,8 +63,8 @@ const tipTerms =
         ? LOW_TERMS
         : TERMS
 
-if (query.get('signin') === 'sheet')
-  registerSheet(SIGN_IN_SHEET, DemoSignInSheet)
+// `?signin=sheet`: the sign-in sheet is the system fixture's stand-in,
+// declared in place of shell/sheets/signin.ts (server.mjs).
 
 const readNext = [
   {

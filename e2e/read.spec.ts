@@ -129,6 +129,16 @@ async function tapLine(page: Page, needle: string, { scroll = true } = {}) {
   else await page.mouse.click(x, y)
 }
 
+/** Marks the kept intent as the sign-in that follows it does. */
+async function signedIn(page: Page) {
+  await page.evaluate(() => {
+    const key = 'quilltip:sign-in-intent'
+    const stored = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    if (stored)
+      sessionStorage.setItem(key, JSON.stringify({ ...stored, signedIn: true }))
+  })
+}
+
 async function server(page: Page) {
   const response = await page.request.get(`/api/tips?run=${run}`)
   return (await response.json()) as {
@@ -1431,6 +1441,8 @@ test('after sign-in the intent is taken once: the line is chosen, the amount kep
   // Back from sign-in, signed in, with a $2.50 ceiling: $2 is offered.
   await page.evaluate((stored) => {
     stored.intent.amount = { cents: 250, display: '$2.50', short: '$2.50' }
+    // As the sign-in that follows marks it.
+    stored.signedIn = true
     sessionStorage.setItem('quilltip:sign-in-intent', JSON.stringify(stored))
   }, stored)
   // A full page load, signed in, on the intent's own page.
@@ -1475,6 +1487,7 @@ test('a signed-out Keep is kept after sign-in, once, across a full load', async 
     }[]
   expect(await mutations()).toEqual([])
   // Signed in, back on the article: the line is chosen and kept.
+  await signedIn(page)
   await open(page)
   await expect(page.locator('.qt-read__dock .qt-keep')).toHaveAttribute(
     'aria-pressed',
@@ -1894,6 +1907,7 @@ test('a line chosen again after sign-in waits for a taken press, which tips the 
     sessionStorage.getItem('quilltip:sign-in-intent')
   )
   expect(stored).not.toBeNull()
+  await signedIn(page)
   // Back signed in. The session answers at 1 s and resumes the intent; the
   // money layer arrives at 2 s; the reader presses the article's tip first.
   await page.goto(

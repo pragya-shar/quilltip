@@ -405,11 +405,12 @@ export function TipBar({
    * Set up quick tips on this device, carrying the tip the reader meant: the
    * sign-in contract's tip intent (this line, this amount as a ceiling), kept
    * for this tab, so the article chooses the line again on return with the
-   * amount ready and sends nothing.
+   * amount ready and sends nothing. The reader is signed in already, so the
+   * intent is marked as held by a signed-in session at once.
    */
   const setUpToTip = (amount: Money | null) => {
     void intents()
-      .then(({ tipIntent, saveIntent }) => {
+      .then(({ tipIntent, saveIntent, markIntentSignedIn }) => {
         if (!amount) return
         const intent = tipIntent({
           path: article.href,
@@ -422,8 +423,8 @@ export function TipBar({
           },
           writer: article.writer.name,
         })
-        if (intent) {
-          saveIntent(intent)
+        if (intent && saveIntent(intent)) {
+          markIntentSignedIn()
           saveReturnTop(article.href)
         }
       })
