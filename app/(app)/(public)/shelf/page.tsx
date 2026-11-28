@@ -1,4 +1,6 @@
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
+import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import '@/components/shelf/shelf.css'
 import { ShelfFrame } from '@/components/shelf/ShelfFrame'
 import { ShelfLive } from '@/components/shelf/ShelfLive'
@@ -14,9 +16,10 @@ export const metadata: Metadata = {
  * the account, so the sections are drawn in the browser; the server page
  * says so to a reader with no script.
  */
-export default function ShelfPage() {
+export default async function ShelfPage() {
+  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined
   return (
-    <ShelfFrame>
+    <ShelfFrame nonce={nonce}>
       <ShelfLive />
     </ShelfFrame>
   )

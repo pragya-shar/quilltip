@@ -11,6 +11,19 @@
     margin: 0 var(--qt-space-1) var(--qt-space-3);
     color: var(--qt-ink-2);
   }
+  /* The empty Shelf drawn on the server for a first visitor. Hidden before
+   * the first paint when this browser has a reading place or holds a
+   * session (the sections draw those), and with no script, where the note
+   * above says the Shelf needs one. */
+  :root[data-today-place] .qt-shelf__body[data-first-paint],
+  :root[data-session='held'] .qt-shelf__body[data-first-paint] {
+    display: none;
+  }
+  @media (scripting: none) {
+    .qt-shelf__body[data-first-paint] {
+      display: none;
+    }
+  }
   .qt-shelf__loading,
   .qt-shelf__body {
     display: flex;

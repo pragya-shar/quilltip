@@ -1,18 +1,26 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
-import { Button } from '@/system/components/Button'
-import { EmptyState } from '@/system/components/EmptyState'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { showToast } from '@/system/toast'
-import { ShelfIcon } from '@/system/icons'
+import { hasAuthToken } from '@/shell/prePaint'
 import { AccountSkeleton } from './AccountSkeleton'
 import { FailedNotice } from './FailedNotice'
 import { KeptSection } from './KeptSection'
+import { ShelfEmpty, SignedOutNote } from './ShelfEmpty'
 import type { ReadingPlace } from './places'
 import { useShelfSource } from './source'
 import { TipsSection } from './TipsSection'
 import type { KeptLine, KeptView } from './types'
 import { offerUndo } from './undo'
+
+const noSubscribe = () => () => {}
+const tokenHeld = () => {
+  try {
+    return hasAuthToken(window.localStorage)
+  } catch {
+    return false
+  }
+}
 
 /**
  * The Shelf with the account's rows: Reading (passed in, from this browser)
@@ -32,7 +40,12 @@ export function ShelfWithAccount({
   onRetry: () => void
 }) {
   const source = useShelfSource()
-  const auth = source.useAuth()
+  // While auth loads, a browser that holds no session token is signed out:
+  // it keeps the empty Shelf the server drew instead of passing through
+  // skeletons it would never fill.
+  const held = useSyncExternalStore(noSubscribe, tokenHeld, () => false)
+  const answered = source.useAuth()
+  const auth = answered === 'loading' && !held ? 'signed-out' : answered
   const signedIn = auth === 'signed-in'
   const tips = source.useTips(signedIn)
   const kept = source.useKept(signedIn)
@@ -98,27 +111,12 @@ export function ShelfWithAccount({
 
   // Signed out, the Shelf is this browser's reading places and one
   // sentence, below them so it never moves them.
-  const signedOutNote =
-    auth === 'signed-out' ? (
-      <p className="qt-shelf__signed-out">
-        Your reading places are saved in this browser. Sign in to keep lines and
-        see your tips.
-      </p>
-    ) : null
+  const signedOutNote = auth === 'signed-out' ? <SignedOutNote /> : null
 
   if (empty)
     return (
       <div className="qt-shelf__body">
-        <EmptyState
-          icon={ShelfIcon}
-          title="Your shelf fills itself."
-          body="Anything you start reading waits here at your sentence, with no account needed. Lines you keep and tip land here too."
-          action={
-            <Button href="/" variant="secondary">
-              Find something to read
-            </Button>
-          }
-        />
+        <ShelfEmpty />
         {signedOutNote}
       </div>
     )
