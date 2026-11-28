@@ -71,8 +71,10 @@ export function passkeyConfig(
   }
   if (site && !origins.includes(site)) origins.push(site)
 
+  // A local site, on localhost or 127.0.0.1, always uses the relying party
+  // localhost: an IP address cannot be one.
   const rpId = (env.PASSKEY_RP_ID?.trim().toLowerCase() ||
-    (site ? new URL(site).hostname : 'localhost')) as string
+    (site && !isLocal(site) ? new URL(site).hostname : 'localhost')) as string
   if (!HOST.test(rpId)) {
     throw new PasskeyConfigError('PASSKEY_RP_ID is not a host name.')
   }

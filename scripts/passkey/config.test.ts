@@ -7,7 +7,12 @@ import { originAllowed, passkeyConfig } from '../../convex/lib/passkey/config'
 
 describe('passkey config', () => {
   it('uses localhost for a local or unset site, any local port', () => {
-    for (const env of [{}, { SITE_URL: 'http://localhost:4510' }]) {
+    for (const env of [
+      {},
+      { SITE_URL: 'http://localhost:4510' },
+      // A site served on the loopback address still uses localhost.
+      { SITE_URL: 'http://127.0.0.1:4515' },
+    ]) {
       const cfg = passkeyConfig(env)
       expect(cfg.rpId).toBe('localhost')
       expect(originAllowed(cfg, 'http://localhost:4511')).toBe(true)
