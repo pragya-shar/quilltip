@@ -14,6 +14,7 @@ import {
   READ_BODY_ID,
   READ_MARGIN_ID,
   READ_TITLE_ID,
+  islandArticle,
   type ReadArticle,
   type ReadNextItem,
 } from './readModel'
@@ -145,7 +146,7 @@ export function ArticleView({
         {/* The tip bar's first paint, from the server: no payments code
             loads with the page. */}
         <ReaderIsland
-          article={article}
+          article={islandArticle(article)}
           tip={tipFirstPaint(article.id, tipTerms)}
         />
       </div>

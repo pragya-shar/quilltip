@@ -39,7 +39,7 @@ import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import { takeLiveArrival } from './liveArrival'
 import { paintPassages, type PaintedSpan } from './paintPassages'
-import { READ_BODY_ID, READ_MARGIN_ID, type ReadArticle } from './readModel'
+import { READ_BODY_ID, READ_MARGIN_ID, type IslandArticle } from './readModel'
 import type { IntentPassage } from './signInIntent'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
@@ -168,7 +168,7 @@ export function LineEngine({
   onArrival,
   api,
 }: {
-  article: ReadArticle
+  article: IslandArticle
   /** A tip holds the chosen line: it can be neither changed nor let go. */
   locked: boolean
   kept: PaintedSpan[]

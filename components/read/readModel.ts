@@ -41,6 +41,33 @@ export type ReadArticle = {
   version: { updatedAt?: number; contentVersion?: number }
 }
 
+/**
+ * What the browser's islands read of the article: the server page passes
+ * only these, so the rest (dates, cover, avatar) is not sent twice in the
+ * page's server payload.
+ */
+export type IslandArticle = Pick<
+  ReadArticle,
+  'id' | 'slug' | 'title' | 'href' | 'tippable' | 'version'
+> & { writer: Pick<ReadArticle['writer'], 'name' | 'firstName' | 'username'> }
+
+export function islandArticle(article: ReadArticle): IslandArticle {
+  const { id, slug, title, href, tippable, version, writer } = article
+  return {
+    id,
+    slug,
+    title,
+    href,
+    tippable,
+    version,
+    writer: {
+      name: writer.name,
+      firstName: writer.firstName,
+      username: writer.username,
+    },
+  }
+}
+
 export type ReadNextItem = {
   id: string
   title: string

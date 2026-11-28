@@ -13,7 +13,7 @@ import {
   type TipTarget,
 } from '@/hooks/read/payments'
 import type { ChosenLine } from './LineEngine'
-import type { ReadArticle } from './readModel'
+import type { IslandArticle } from './readModel'
 
 /** What the money layer says for the tip bar, once its code has loaded. */
 export type LiveTipValue = {
@@ -24,7 +24,7 @@ export type LiveTipValue = {
 }
 
 export type LiveTipProps = {
-  article: ReadArticle
+  article: IslandArticle
   passage: ChosenLine | null
   /** Each new reading, and null when this unmounts. */
   onLive: (live: LiveTipValue | null) => void

@@ -33,7 +33,7 @@ import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
-import type { ReadArticle } from './readModel'
+import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 
 /** The arrival after a first publish: loaded only when it is armed. */
@@ -61,7 +61,7 @@ export type SentTip = {
 }
 
 type TipBarProps = {
-  article: ReadArticle
+  article: IslandArticle
   /** What the server knows: the amount the button states first. */
   firstPaint: TipFirstPaint
   /** The money layer, once its code has loaded (`LiveTip`); else null. */

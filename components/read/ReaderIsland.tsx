@@ -21,7 +21,7 @@ import type { ChosenLine, LineEngineApi } from './LineEngine'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
 import { loadLiveTip } from './liveTipLoader'
 import type { PaintedSpan } from './paintPassages'
-import { READ_BODY_ID, type ReadArticle } from './readModel'
+import { READ_BODY_ID, type IslandArticle } from './readModel'
 import { TipBar, type SentTip } from './TipBar'
 import type { TipFirstPaint } from './tipFirstPaint'
 
@@ -46,7 +46,7 @@ export function ReaderIsland({
   article,
   tip,
 }: {
-  article: ReadArticle
+  article: IslandArticle
   /** The tip bar's first paint, from the server. */
   tip: TipFirstPaint
 }) {
