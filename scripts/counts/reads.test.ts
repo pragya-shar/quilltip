@@ -385,6 +385,21 @@ describe('passages.byWriter', () => {
   })
 })
 
+describe('tippers no longer known', () => {
+  test('count as one contributor together: two such tips alone are not public', async () => {
+    const w = await world()
+    await tipLine(w, w.gone, 2)
+    await tipLine(w, w.gone, 2)
+    await publish(w)
+    expect(await lines(w)).toEqual({ lines: [] })
+    expect(await articleFigures(w)).toEqual({
+      label: 'tips',
+      count: 2,
+      dollars: null,
+    })
+  })
+})
+
 describe('two daily copies isolate no one', () => {
   test('a day of tips changes only a count and whole dollars, never cents', async () => {
     const w = await world()
