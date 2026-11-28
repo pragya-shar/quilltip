@@ -8,10 +8,12 @@ import { Icon } from '@/system/components/Icon'
 import { IconButton } from '@/system/components/IconButton'
 import { Notice } from '@/system/components/Notice'
 import { CloseIcon, EditIcon, ReadItIcon } from '@/system/icons'
+import { showToast } from '@/system/toast'
 import { firstPage } from '@/shell/firstPage'
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
+import { hasSentence } from '@/lib/drafts/shareLine'
 import { EditorFrame } from '../EditorFrame'
 import { AccountRowWatch } from './AccountRowWatch'
 import { EditorNotices } from './EditorNotices'
@@ -42,6 +44,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     open: false,
     current: null,
   })
+  /** The chosen share line went with an edit (the Publish sheet says so). */
+  const [shareLineLost, setShareLineLost] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const upload = useBodyImageUpload(editor)
 
@@ -71,6 +75,16 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     editor?.commands.setFocusMode(focus)
   }, [editor, focus])
 
+  // After every edit the share line is looked up again by its words.
+  const shareLine = session?.record.shareLine?.text ?? null
+  const currentDoc = session?.editorDoc
+  useEffect(() => {
+    if (!session || !shareLine || session.held || session.locked) return
+    if (hasSentence(currentDoc, shareLine)) return
+    session.setShareLine(null)
+    setShareLineLost(true)
+  }, [session, shareLine, currentDoc])
+
   const close = useCallback(async () => {
     await draft.close()
     if (firstPage.navigated()) router.back()
@@ -90,7 +104,29 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     <IconButton icon={CloseIcon} label="Close" onClick={() => void close()} />
   )
 
-  if (!session || session.loading) return <EditorFrame close={closeButton} />
+  // The account's copy is followed from the start: an article id with no
+  // copy on this device opens only once it arrives.
+  const rowWatch =
+    auth.userId && session?.serverId ? (
+      <RowBoundary
+        key={session.serverId}
+        onError={() => draft.accountRow(null)}
+      >
+        <AccountRowWatch
+          serverId={session.serverId}
+          userId={auth.userId}
+          onRow={draft.accountRow}
+        />
+      </RowBoundary>
+    ) : null
+
+  if (!session || session.loading)
+    return (
+      <>
+        {rowWatch}
+        <EditorFrame close={closeButton} />
+      </>
+    )
 
   const status = session.status
   if (draft.hidden || status.kind === 'gone')
@@ -134,15 +170,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       status={<EditorStatus status={status} />}
       actions={actions}
     >
-      {auth.userId && session.serverId ? (
-        <RowBoundary onError={() => draft.accountRow(null)}>
-          <AccountRowWatch
-            serverId={session.serverId}
-            userId={auth.userId}
-            onRow={draft.accountRow}
-          />
-        </RowBoundary>
-      ) : null}
+      {rowWatch}
       <div className="qt-write__column" data-reading={reading || undefined}>
         <EditorNotices
           notice={session.notice}
@@ -153,7 +181,22 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           onStopUpload={upload.stop}
           onDismissUpload={upload.dismiss}
         />
-        {reading ? <ReadIt title={title} doc={doc} /> : null}
+        {reading ? (
+          <ReadIt
+            title={title}
+            doc={doc}
+            shareLine={shareLine}
+            onChoose={(text) => {
+              session.setShareLine({ text })
+              setShareLineLost(false)
+              showToast({
+                title: 'Share line chosen',
+                description: 'It goes on the card when you publish.',
+                tone: 'done',
+              })
+            }}
+          />
+        ) : null}
         <div className="qt-write__writing" hidden={reading}>
           <TitleField
             value={title}
@@ -169,6 +212,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             initial={doc}
             editable={editable}
             onChange={(next) => session.change({ doc: next })}
+            onParsed={(parsed) => session.editorParsed(parsed)}
             onReady={setEditor}
             onLink={openLink}
             onImageFile={(file) => void upload.upload(file)}

@@ -175,6 +175,15 @@ export class FakeAccount implements AccountPort {
     return null
   }
 
+  /** When false, the account's copy is not read before an update (as a
+   * subscription-only editor would behave). */
+  reads = true
+
+  readRow = async (id: string): Promise<AccountRow | null> => {
+    if (!this.reads) return Promise.reject(new Error('Not read'))
+    return this.row(id)
+  }
+
   /** Another device saves this draft. */
   editElsewhere(id: string, title: string, content: JSONContent) {
     const row = this.rows.get(id)!

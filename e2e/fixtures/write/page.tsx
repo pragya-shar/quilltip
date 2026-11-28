@@ -8,6 +8,7 @@ import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { PushedScreen } from '../../../shell/PushedScreen'
 import { BalanceSourceContext } from '../../../shell/balance'
+import { SignOutWatch } from '../../../shell/SignOutWatch'
 import { WriteDesk } from '../../../components/write/WriteDesk'
 import { EditorScreen } from '../../../components/write/EditorScreen'
 import { NeedsScript } from '../../../components/write/NeedsScript'
@@ -60,6 +61,7 @@ createRoot(document.getElementById('root')!).render(
         <>
           <SheetHost />
           <ToastRegion />
+          <SignOutWatch />
         </>
       }
     >

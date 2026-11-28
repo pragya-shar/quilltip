@@ -100,6 +100,8 @@ Bun.serve({
     }
     if (url.pathname === '/__upload' && request.method === 'POST') {
       const bytes = await request.arrayBuffer()
+      const wait = s.delays.get('upload') ?? 0
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
       const storageId = newId('s')
       s.uploads.set(storageId, {
         bytes,

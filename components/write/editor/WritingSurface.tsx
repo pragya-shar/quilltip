@@ -16,6 +16,7 @@ export function WritingSurface({
   initial,
   editable,
   onChange,
+  onParsed,
   onReady,
   onLink,
   onImageFile,
@@ -23,6 +24,8 @@ export function WritingSurface({
   initial: JSONContent
   editable: boolean
   onChange: (doc: JSONContent) => void
+  /** The editor's parse of `initial`, once, for the opening check. */
+  onParsed: (doc: JSONContent) => void
   onReady: (editor: Editor | null) => void
   onLink: () => void
   onImageFile: (file: File) => void
@@ -65,6 +68,7 @@ export function WritingSurface({
         return true
       },
     },
+    onCreate: ({ editor: created }) => onParsed(storedDoc(created.getJSON())),
     onUpdate: ({ editor: current }) => onChange(storedDoc(current.getJSON())),
   })
 

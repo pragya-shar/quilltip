@@ -291,6 +291,39 @@ describe('no silent overwrite', () => {
     expect(s.account.rows.size).toBe(1)
   })
 
+  it('an update is never sent over a change made elsewhere that this editor has not heard of', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('start'))
+    // Another device saves; this editor's subscription has not delivered it.
+    s.account.editElsewhere(id, 'River', doc('saved elsewhere'))
+    session.change({ doc: doc('typed here') })
+    await tick(2_000)
+    await tick(0)
+    expect(s.account.calls.filter((c) => c.id === id)).toHaveLength(0)
+    expect(documentWords(s.account.row(id)!.content)).toBe('saved elsewhere')
+    expect(session.notice?.kind).toBe('kept-both')
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
+    expect(texts.sort()).toEqual(['saved elsewhere', 'typed here'])
+  })
+
+  it('an update waits when the account copy cannot be read', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('start'))
+    s.account.reads = false
+    session.change({ doc: doc('typed here') })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'failed',
+    })
+    s.account.reads = true
+    await tick(2_000)
+    expect(documentWords(s.account.row(id)!.content)).toBe('typed here')
+  })
+
   it('the account refusing a stale base also keeps both', async () => {
     const s = await setup()
     const { id, session } = await accountDraft(s, doc('base'))

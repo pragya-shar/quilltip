@@ -80,7 +80,7 @@ export function useDrafts(auth: Auth) {
       const sent = await sendWaitingDrafts({
         store,
         userId: auth.userId,
-        account: makeAccountPort(convex),
+        account: makeAccountPort(convex, auth.userId),
         readRow: makeRowReader(convex, auth.userId),
         open,
         storage: storage.safeLocalStorage(),
@@ -129,7 +129,7 @@ export function useDrafts(auth: Auth) {
         import('@/lib/drafts/deviceStore'),
       ])
     const store = await writeStore(auth.userId)
-    const port = makeAccountPort(convex)
+    const port = makeAccountPort(convex, auth.userId)
     for (const draft of ownerless) {
       if (!draft.localId) continue
       const session = await DraftSession.open(

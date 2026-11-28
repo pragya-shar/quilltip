@@ -62,6 +62,10 @@ export type AccountPort = {
   /** The id of a draft whose title and body have this fingerprint, if the
    * account has one: a create whose answer never arrived. */
   findCreated?(fingerprint: string): Promise<string | null>
+  /** The account's copy now (null: not this writer's draft). Read before
+   * each update, so a change made elsewhere since this editor last heard
+   * is never written over. Throws when it cannot be read. */
+  readRow?(serverId: string): Promise<AccountRow | null>
 }
 
 /** The account refused: the draft changed since this text's base. */
@@ -699,6 +703,7 @@ export class DraftSession {
           const found = await this.findEarlierCreate()
           if (found) continue
         }
+        if (this.record.serverId && !(await this.accountStillOurs())) return
         this.known.add(fp)
         if (!this.record.serverId) {
           this.record.createFingerprint = fp
@@ -759,6 +764,44 @@ export class DraftSession {
         outcome.value.id
       )
     }
+  }
+
+  /**
+   * Reads the account's copy before an update. False when the update must
+   * not go: the copy changed elsewhere (both are kept), is gone, is
+   * published, or could not be read (tried again later).
+   */
+  private async accountStillOurs(): Promise<boolean> {
+    const read = this.account?.readRow
+    const id = this.record.serverId
+    if (!read || !id) return true
+    let row: AccountRow | null
+    try {
+      row = await read(id)
+    } catch {
+      this.accountTrouble = 'failed'
+      this.onChange()
+      this.scheduleRetry()
+      return false
+    }
+    if (this.record.serverId !== id) return false
+    if (!row) {
+      await this.fork('account-gone')
+      return false
+    }
+    if (row.published) {
+      this.locked = true
+      this.onChange()
+      return false
+    }
+    const fp = fingerprint(row.title, row.content)
+    if (!this.known.has(fp)) {
+      await this.fork('account-changed')
+      return false
+    }
+    if (fp === this.record.baseFingerprint)
+      this.record.baseUpdatedAt = row.updatedAt
+    return true
   }
 
   private within(
@@ -999,20 +1042,41 @@ export class DraftSession {
     this.onChange()
   }
 
-  /** Rule for opening: hold a document the editor would cut short. */
+  /**
+   * Rule for opening: hold a document the editor would cut short. The
+   * reader's sanitiser shows what the editor keeps; past the reading limits
+   * it cannot say, and the editor's own parse decides (`editorParsed`).
+   */
   private checkOpening(stored: JSONContent) {
     const version = editorVersion(stored, this.sources)
-    if (
-      version === null ||
-      documentSignature(version) !== documentSignature(stored)
-    ) {
-      this.held = true
-      this.notice = { kind: 'held' }
-      this.editorDoc = version ?? EMPTY_DOC
-      if (!this.record.original) this.record.original = stored
+    if (version === null) {
+      this.editorDoc = stored
+      return
+    }
+    if (documentSignature(version) !== documentSignature(stored)) {
+      this.hold(stored, version)
     } else {
       this.editorDoc = version
     }
+  }
+
+  private hold(stored: JSONContent, version: JSONContent) {
+    this.held = true
+    this.notice = { kind: 'held' }
+    this.editorDoc = version
+    if (!this.record.original) this.record.original = stored
+  }
+
+  /**
+   * The editor's parse of the document it was given. When words or media
+   * would go (possible only for a document past the reading limits, which
+   * the sanitiser cannot measure), the draft is held as on opening.
+   */
+  editorParsed(parsed: JSONContent) {
+    if (this.held || this.locked || this.loading) return
+    if (documentSignature(parsed) === documentSignature(this.editorDoc)) return
+    this.hold(this.record.doc, parsed)
+    this.onChange()
   }
 
   /**

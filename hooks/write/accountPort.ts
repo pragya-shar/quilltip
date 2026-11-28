@@ -88,8 +88,12 @@ export function toAccountRow(
   }
 }
 
-export function makeAccountPort(convex: ConvexReactClient): AccountPort {
+export function makeAccountPort(
+  convex: ConvexReactClient,
+  userId: string
+): AccountPort {
   return {
+    readRow: makeRowReader(convex, userId),
     async save(request) {
       try {
         const id = await convex.mutation(api.articles.saveDraft, {

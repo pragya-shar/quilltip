@@ -1,0 +1,551 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import {
+  auditControlContrast,
+  auditHitAreas,
+  auditTextContrast,
+  horizontalOverflow,
+} from './helpers/systemAudit'
+
+// Write on the fixture account (e2e/fixtures/write). The rule above every
+// other: a writer's words are never lost. Each fault journey ends with the
+// exact words typed, read back from where they must be.
+
+const BASE = 'http://127.0.0.1:4300'
+
+type Node = { type?: string; text?: string; content?: Node[] }
+type Article = {
+  _id: string
+  title: string
+  content: Node
+  published: boolean
+  authorId: string
+}
+
+/** The words of a stored document, one line per block. */
+function words(doc: Node | undefined): string {
+  if (!doc) return ''
+  const blocks: string[] = []
+  const inline = (n: Node): string =>
+    n.type === 'text' ? (n.text ?? '') : (n.content ?? []).map(inline).join('')
+  for (const block of doc.content ?? []) blocks.push(inline(block))
+  return blocks.join('\n').trim()
+}
+
+let run = ''
+test.beforeEach(async ({ context }, info) => {
+  run = `${info.project.name}-${info.testId}-${Date.now()}`
+  await context.addCookies([{ name: 'qt_run', value: run, url: BASE }])
+})
+
+const signIn = (context: BrowserContext, user: string) =>
+  context.addCookies([{ name: 'qt_user', value: user, url: BASE }])
+
+async function control(path: string) {
+  const join = path.includes('?') ? '&' : '?'
+  await fetch(`${BASE}${path}${join}run=${encodeURIComponent(run)}`)
+}
+
+async function account(): Promise<{
+  articles: Article[]
+  calls: { name: string; args: { id?: string } }[]
+}> {
+  return (await fetch(`${BASE}/__state?run=${encodeURIComponent(run)}`)).json()
+}
+
+const body = (page: Page) => page.getByRole('textbox', { name: 'Article' })
+const title = (page: Page) => page.getByLabel('Title')
+const status = (page: Page) => page.locator('.qt-write__status-text')
+
+async function startDraft(page: Page) {
+  await page.goto('/write/new')
+  await expect(body(page)).toBeVisible()
+  await expect(page).toHaveURL(/\/write\/l-[0-9a-f-]{36}$/)
+}
+
+async function typeInBody(page: Page, text: string) {
+  await body(page).click()
+  await page.keyboard.type(text)
+}
+
+test.describe('fault journeys', () => {
+  test('1. type, reload within 100 ms: the words are back', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    const typed = 'The kettle knows before I do.'
+    await typeInBody(page, typed)
+    await page.waitForTimeout(50)
+    await page.reload()
+    await expect(body(page)).toHaveText(typed)
+  })
+
+  test('2. type, close the page without beforeunload, reopen: the words are back', async ({
+    context,
+  }) => {
+    const page = await context.newPage()
+    await startDraft(page)
+    const typed = 'Closed without asking.'
+    await typeInBody(page, typed)
+    // Past the device delay, as the rule promises.
+    await page.waitForTimeout(400)
+    const at = page.url()
+    await page.close({ runBeforeUnload: false })
+    const again = await context.newPage()
+    await again.goto(at)
+    await expect(body(again)).toHaveText(typed)
+  })
+
+  test('3. offline for 60 s while typing, then back: the account has the editor’s words', async ({
+    context,
+    page,
+  }) => {
+    test.setTimeout(150_000)
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Offline')
+    await typeInBody(page, 'Before the train. ')
+    await expect(status(page)).toHaveText('Saved')
+    await context.setOffline(true)
+    await page.keyboard.type('In the tunnel. ')
+    await expect(status(page)).toHaveText(
+      'Saved on this device. Not yet saved to your account.'
+    )
+    await page.waitForTimeout(30_000)
+    await page.keyboard.type('Still under.')
+    await page.waitForTimeout(30_000)
+    await context.setOffline(false)
+    await expect(status(page)).toHaveText('Saved', { timeout: 40_000 })
+    const typed = 'Before the train. In the tunnel. Still under.'
+    await expect(body(page)).toHaveText(typed)
+    const { articles } = await account()
+    expect(articles).toHaveLength(1)
+    expect(words(articles[0]!.content)).toBe(typed)
+  })
+
+  test('4. the account fails for 30 s: saved on this device, then saved', async ({
+    context,
+    page,
+  }) => {
+    test.setTimeout(120_000)
+    await signIn(context, 'u1')
+    await control('/__fail?name=articles:saveDraft&on=1')
+    await startDraft(page)
+    const typed = 'Kept here while the account is down.'
+    await title(page).fill('Failing')
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText(
+      'Saved on this device. Not yet saved to your account.'
+    )
+    await page.waitForTimeout(30_000)
+    await control('/__fail?name=articles:saveDraft&on=0')
+    await expect(status(page)).toHaveText('Saved', { timeout: 40_000 })
+    const { articles } = await account()
+    expect(articles).toHaveLength(1)
+    expect(words(articles[0]!.content)).toBe(typed)
+  })
+
+  test('5. a save slower than the time limit, then answered: one article', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    // The suite's limit is 3 s; the account answers after 6 s.
+    await control('/__delay?name=articles:saveDraft&ms=6000')
+    await startDraft(page)
+    await title(page).fill('Slow')
+    const typed = 'Slow but sure.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText(
+      'Saved on this device. Not yet saved to your account.',
+      { timeout: 10_000 }
+    )
+    await expect(status(page)).toHaveText('Saved', { timeout: 20_000 })
+    const { articles, calls } = await account()
+    expect(articles).toHaveLength(1)
+    const creates = calls.filter(
+      (c) => c.name === 'articles:saveDraft' && !c.args.id
+    )
+    expect(creates).toHaveLength(1)
+    expect(words(articles[0]!.content)).toBe(typed)
+    await expect(page).toHaveURL(new RegExp(`/write/${articles[0]!._id}$`))
+  })
+
+  test('6. two devices typing in one draft: nothing overwritten, both on the desk', async ({
+    browser,
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Shared')
+    await typeInBody(page, 'Start.')
+    await expect(status(page)).toHaveText('Saved')
+    const id = page.url().split('/').pop()!
+    const other = await browser.newContext()
+    await other.addCookies([
+      { name: 'qt_run', value: run, url: BASE },
+      { name: 'qt_user', value: 'u1', url: BASE },
+    ])
+    const second = await other.newPage()
+    await second.goto(`/write/${id}`)
+    await expect(body(second)).toHaveText('Start.')
+    await body(page).click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(' From the phone.')
+    await body(second).click()
+    await second.keyboard.press('End')
+    await second.keyboard.type(' From the laptop.')
+    await expect
+      .poll(async () => (await account()).articles.length, { timeout: 15_000 })
+      .toBe(2)
+    // One of the two says what happened.
+    await expect
+      .poll(
+        async () =>
+          (await page.getByText('Both versions are kept').count()) +
+          (await second.getByText('Both versions are kept').count())
+      )
+      .toBe(1)
+    await expect
+      .poll(
+        async () =>
+          (await account()).articles.map((a) => words(a.content)).sort(),
+        { timeout: 15_000 }
+      )
+      .toEqual(['Start. From the laptop.', 'Start. From the phone.'])
+    await page.goto('/write')
+    await expect(page.getByText('Shared (this device)')).toBeVisible()
+    await other.close()
+  })
+
+  test('7. a 900 KB paste: kept on this device, not sent, and the reason said', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Big')
+    await body(page).click()
+    const big = 'word '.repeat(180_000).trim()
+    await page.evaluate((text) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', text)
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, big)
+    await expect(status(page)).toHaveText(
+      'Saved on this device. Not yet saved to your account.',
+      { timeout: 15_000 }
+    )
+    await expect(
+      page.getByText(/too large to save to your account/)
+    ).toBeVisible()
+    const { calls } = await account()
+    expect(calls.filter((c) => c.name === 'articles:saveDraft')).toHaveLength(0)
+    await page.reload()
+    await expect(body(page)).toContainText('word word word')
+    const length = await body(page).evaluate((el) => el.textContent!.length)
+    expect(length).toBe(big.length)
+  })
+
+  test('8. signed out: write, reload, sign in, add to the account; nothing published', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await expect(status(page)).toHaveText('New draft')
+    await title(page).fill('Morning')
+    const typed = 'Written before signing in.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText('Saved on this device')
+    await page.reload()
+    await expect(body(page)).toHaveText(typed)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+    expect((await account()).articles).toHaveLength(0)
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect.poll(async () => (await account()).articles.length).toBe(1)
+    const { articles, calls } = await account()
+    expect(words(articles[0]!.content)).toBe(typed)
+    expect(articles[0]!.published).toBe(false)
+    expect(calls.some((c) => c.name === 'articles:publishArticle')).toBe(false)
+  })
+
+  test('9. sign out with unsaved words; another writer does not see them; the first does', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=articles:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Private words')
+    const typed = 'Not yet in the account.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText(
+      'Saved on this device. Not yet saved to your account.'
+    )
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    await page.evaluate(() =>
+      (
+        window as unknown as { __fixtureSignIn: (u: string | null) => void }
+      ).__fixtureSignIn(null)
+    )
+    await page.waitForTimeout(500)
+    await signIn(context, 'u2')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+    await expect(page.getByText('Private words')).toHaveCount(0)
+    await control('/__fail?name=articles:saveDraft&on=0')
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    // The desk sends what the closed editor could not.
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([typed])
+  })
+
+  test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    const content = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Before.' }] },
+        { type: 'footnote', content: [{ type: 'text', text: 'A note.' }] },
+      ],
+    }
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Old draft',
+          content,
+          authorId: 'u1',
+          authorUsername: 'kim',
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(
+      page.getByText(
+        'Part of this draft cannot be edited here. Nothing has been changed.'
+      )
+    ).toBeVisible()
+    await page.waitForTimeout(3_000)
+    const { articles, calls } = await account()
+    expect(calls.filter((c) => c.name === 'articles:saveDraft')).toHaveLength(0)
+    expect(articles[0]!.content).toEqual(content)
+  })
+})
+
+test.describe('the desk', () => {
+  test('empty, then a draft, then delete with Undo', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+    await startDraft(page)
+    await title(page).fill('A small thing')
+    await typeInBody(page, 'The kettle knows before I do.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.goto('/write')
+    const card = page.getByRole('article', { name: 'A small thing' })
+    await expect(card).toContainText('6 words · Continue writing')
+    await card.getByRole('button', { name: 'More for A small thing' }).click()
+    await page.getByRole('menuitem', { name: 'Delete draft' }).click()
+    await expect(page.getByText('“A small thing” deleted.')).toBeVisible()
+    await page.getByRole('button', { name: 'Undo' }).click()
+    await expect(card).toBeVisible()
+    await page.waitForTimeout(5_500)
+    expect((await account()).articles).toHaveLength(1)
+    await card.getByRole('button', { name: 'More for A small thing' }).click()
+    await page.getByRole('menuitem', { name: 'Delete draft' }).click()
+    await expect
+      .poll(async () => (await account()).articles.length, {
+        timeout: 10_000,
+      })
+      .toBe(0)
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+  })
+
+  test('drafts only on this device come first, marked', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('In the account')
+    await typeInBody(page, 'Saved there.')
+    await expect(status(page)).toHaveText('Saved')
+    await control('/__fail?name=articles:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Only here')
+    await typeInBody(page, 'Not there yet.')
+    await expect(status(page)).toHaveText(
+      'Saved on this device. Not yet saved to your account.'
+    )
+    await startDraft(page)
+    await title(page).fill('Newest')
+    await typeInBody(page, 'Last edited.')
+    await page.waitForTimeout(400)
+    await page.goto('/write')
+    const rows = page
+      .getByRole('list', { name: 'Other drafts' })
+      .getByRole('link')
+    await expect(rows.first()).toContainText('Only here')
+    await expect(rows.first()).toContainText('On this device')
+  })
+})
+
+test.describe('the editor', () => {
+  test('toolbar by touch and keyboard, Focus and the count', async ({
+    page,
+  }, info) => {
+    await startDraft(page)
+    await title(page).fill('Tools')
+    await typeInBody(page, 'One two three.')
+    await expect(page.locator('.qt-write__count')).toHaveText('3 words · 1 min')
+    const textStyle = page.getByRole('button', { name: 'Text style' })
+    if (info.project.use.hasTouch) await textStyle.tap()
+    else await textStyle.click()
+    await page.getByRole('menuitem', { name: 'Heading', exact: true }).click()
+    await expect(body(page).locator('h2')).toHaveText('One two three.')
+    // By keyboard: the menu opens on Enter and moves with the arrows.
+    await textStyle.focus()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await expect(body(page).locator('h2')).toHaveCount(0)
+    const focus = page.getByRole('button', { name: 'Focus' })
+    await focus.click()
+    await expect(focus).toHaveAttribute('aria-pressed', 'true')
+    await expect(body(page)).toHaveAttribute('data-focus-mode', 'on')
+  })
+
+  test('a picture uploads with progress, and can be stopped', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'A picture follows.')
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    )
+    const file = { name: 'shelf.png', mimeType: 'image/png', buffer: png }
+    await control('/__delay?name=upload&ms=4000')
+    await page.locator('input[type=file]').setInputFiles(file)
+    await expect(page.getByText(/Adding the picture/)).toBeVisible()
+    await page.getByRole('button', { name: 'Stop' }).click()
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+    await expect(body(page).locator('img')).toHaveCount(0)
+    await control('/__delay?name=upload&ms=0')
+    await page.locator('input[type=file]').setInputFiles(file)
+    await expect(body(page).locator('img')).toHaveCount(1)
+    const src = await body(page).locator('img').getAttribute('src')
+    expect(src).toMatch(/^http:\/\/127\.0\.0\.1:4300\/api\/storage\//)
+  })
+
+  test('Read it: tap a sentence, the dashed line, kept after reload', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Shelf')
+    await typeInBody(
+      page,
+      'I stopped buying books. Most of them, it turned out, I had kept for one sentence.'
+    )
+    await page.getByRole('button', { name: 'Read it' }).click()
+    const reading = page.getByRole('document', {
+      name: 'Your article as a reader sees it',
+    })
+    await reading.getByText('Most of them').click()
+    await expect(page.getByText('Share line chosen')).toBeVisible()
+    const line = reading.locator('mark[data-state="share-line"]')
+    await expect(line).toHaveText(
+      'Most of them, it turned out, I had kept for one sentence.'
+    )
+    await page.waitForTimeout(400)
+    await page.reload()
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await expect(
+      page
+        .getByRole('document', { name: 'Your article as a reader sees it' })
+        .locator('mark[data-state="share-line"]')
+    ).toHaveText('Most of them, it turned out, I had kept for one sentence.')
+  })
+
+  test('the earlier editor’s backup becomes a draft on first open', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await page.evaluate(() =>
+      localStorage.setItem(
+        'quilltip_draft_backup',
+        JSON.stringify({
+          title: 'From the old editor',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Kept across the change.' }],
+              },
+            ],
+          },
+          savedAt: Date.now(),
+        })
+      )
+    )
+    await page.reload()
+    await expect(page.getByText('From the old editor')).toBeVisible()
+    expect(
+      await page.evaluate(() => localStorage.getItem('quilltip_draft_backup'))
+    ).toBeNull()
+  })
+})
+
+test.describe('the system rules', () => {
+  test('contrast, hit areas and no sideways scroll on the desk and the editor', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('Audit')
+    await typeInBody(page, 'Words to audit.')
+    await expect(status(page)).toHaveText('Saved')
+    for (const path of ['/write', page.url()]) {
+      await page.goto(path)
+      await page.waitForTimeout(800)
+      expect(await auditTextContrast(page), path).toEqual([])
+      expect(await auditControlContrast(page), path).toEqual([])
+      expect(await auditHitAreas(page), path).toEqual([])
+      const overflow = await horizontalOverflow(page)
+      expect(overflow.scrollWidth, path).toBeLessThanOrEqual(overflow.width)
+    }
+  })
+})

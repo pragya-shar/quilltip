@@ -76,7 +76,10 @@ function openTarget(address: DraftAddress, newId: string): OpenTarget {
 
 export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   const convex = useConvex()
-  const account = useMemo(() => makeAccountPort(convex), [convex])
+  const account = useMemo(
+    () => (auth.userId ? makeAccountPort(convex, auth.userId) : null),
+    [convex, auth.userId]
+  )
   const [session, setSession] = useState<DraftSession | null>(null)
   const [version, setVersion] = useState(0)
   const replaceRef = useRef<(doc: JSONContent, title: string) => void>(() => {})
@@ -103,7 +106,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
         {
           store,
           userId: auth.userId,
-          account: auth.userId ? account : null,
+          account,
           storage: safeLocalStorage(),
           sources: deploymentSources(),
           timeoutMs: saveTimeoutMs(),
@@ -126,10 +129,12 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addressKey, auth.loading])
 
-  // Sign-in and sign-out while the draft is open.
+  // Sign-in and sign-out while the draft is open. Signing out stores the
+  // draft on this device at once.
   useEffect(() => {
     if (!session || auth.loading) return
-    session.setAccount(auth.userId, auth.userId ? account : null)
+    if (!auth.userId) void session.flushDevice()
+    session.setAccount(auth.userId, account)
   }, [session, auth.loading, auth.userId, account])
 
   // Hold the draft open in this tab, so no other tab removes or sends it;
