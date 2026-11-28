@@ -1429,7 +1429,8 @@ test.describe('publishing', () => {
     await typeInBody(page, 'Written signed out. Then published.')
     await expect(status(page)).toHaveText('On this device')
     await page.getByRole('button', { name: 'Publish' }).click()
-    // No intent of Write's own making: the sign-in sheet refuses those.
+    // The sheet is told it is for publishing this draft, in the sign-in
+    // package's own shape.
     await expect(
       page.getByRole('button', { name: 'Sign in as Kim' })
     ).toBeVisible()
@@ -1437,7 +1438,13 @@ test.describe('publishing', () => {
       await page.evaluate(
         () => (window as unknown as { __signInProps: unknown }).__signInProps
       )
-    ).toEqual({})
+    ).toEqual({
+      intent: {
+        kind: 'publish',
+        path: new URL(page.url()).pathname,
+        draftId: new URL(page.url()).pathname.split('/').pop(),
+      },
+    })
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
@@ -1504,7 +1511,8 @@ test.describe('publishing', () => {
     await typeInBody(page, 'Written signed out. Then published.')
     await expect(status(page)).toHaveText('On this device')
     await page.getByRole('button', { name: 'Publish' }).click()
-    // No intent of Write's own making: the sign-in sheet refuses those.
+    // The sheet is told it is for publishing this draft, in the sign-in
+    // package's own shape.
     await expect(
       page.getByRole('button', { name: 'Sign in as Kim' })
     ).toBeVisible()
@@ -1512,7 +1520,13 @@ test.describe('publishing', () => {
       await page.evaluate(
         () => (window as unknown as { __signInProps: unknown }).__signInProps
       )
-    ).toEqual({})
+    ).toEqual({
+      intent: {
+        kind: 'publish',
+        path: new URL(page.url()).pathname,
+        draftId: new URL(page.url()).pathname.split('/').pop(),
+      },
+    })
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({

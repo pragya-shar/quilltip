@@ -14,6 +14,7 @@ import { firstPage } from '@/shell/firstPage'
 import { SIGN_IN_SHEET, openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { rememberPublish, takePublishIntent } from '@/lib/drafts/publishIntent'
+import { publishIntent } from '@/lib/drafts/signInIntent'
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import type { AccountRow } from '@/lib/drafts/accountErrors'
@@ -231,12 +232,12 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const openPublish = useCallback(async () => {
     if (!session) return
     if (!auth.userId) {
-      // Write keeps the Publish press itself (this tab, a few minutes) and
-      // hands the sign-in sheet no intent of its own making: the sheet
-      // takes only intents built by the sign-in package.
+      // The press is kept here (this tab, a few minutes) and the sheet is
+      // told what it is for (lib/drafts/signInIntent.ts).
       rememberPublish(session.localId)
       const path = window.location.pathname
-      if (!openSignIn()) window.location.assign(signInHref(path))
+      if (!openSignIn(publishIntent({ path, draftId: session.localId })))
+        window.location.assign(signInHref(path))
       return
     }
     if (session.record.ownerId === null) await session.addToAccount()
