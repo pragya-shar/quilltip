@@ -91,13 +91,28 @@ with every byte that finishes before the paint (see below).
   - The tip flow loads after the page (the tip skeleton shows until then, as
     before). The Stellar config check no longer imports a schema library
     (about 30 KB).
-  - The public article read is cached for 60 s and the proxy reuses a "found"
-    route check for 60 s per instance, so article HTML no longer waits for two
-    backend round trips (about 500 ms to under 20 ms on a warm cache).
-    Missing articles are never cached, and no cached copy is used once it is
-    more than 60 s old, so an unpublished article leaves the server HTML within
-    a minute. The page subscribes to the live article on load, so edits still
-    appear at once.
+  - The public article read is cached for 60 s, so article HTML on a warm
+    cache waits for one backend round trip instead of two. That round trip is
+    the proxy's route check, which reads two index entries and returns the
+    article's version (its id and `updatedAt`). The page uses its cached copy
+    only while that version matches, so an unpublished, edited or replaced
+    article and a changed handle take effect on the next load (#613). Missing
+    articles are never cached, and no copy is used once it is more than 60 s
+    old, which bounds tip totals and the writer's name. A request the proxy
+    did not check carries no version, and the page asks for it itself. The
+    page subscribes to the live article on load, so edits also appear at once
+    in an open tab.
+  - Cost of #613: before it, the proxy reused a "found" check for 60 s per
+    instance, so a warm load made no backend call (about 500 ms to under 20 ms
+    for the two calls together). A warm load now makes the route check every
+    time. Writer pages still reuse a "found" check, because the page reads the
+    writer itself.
+  - Client navigations and link prefetches also run the proxy's route check:
+    under `next start`, Next.js removes the RSC header before the proxy runs,
+    so the proxy's skip for RSC requests does not apply. Each prefetched
+    article link therefore makes one route check per view. On a fixture
+    build, a second view of `/articles` in Chromium made 4 route checks and
+    no other backend call; before #613 it would have made none.
 - **Every page:** the root 404 screen imported the writer-not-found page and the
   full site header, so every route downloaded dialog and menu code. That
   screen now loads on demand.
@@ -652,7 +667,7 @@ What each public page waits for on the server before its first byte:
 | `/`                  | nothing (the page does not fetch)                                      |
 | `/articles`          | the first page of the article list (cached 60 s)                       |
 | `/{username}`        | the proxy's route check, then the writer and their articles (together) |
-| `/{username}/{slug}` | the proxy's route check (reused 60 s), then the article (cached 60 s)  |
+| `/{username}/{slug}` | the proxy's route check, then the article (cached 60 s per version)    |
 
 Costs:
 
@@ -670,9 +685,15 @@ scripts: the site header, "… could not be loaded right now." and a plain "Try
 again" link to the same URL. With scripts, the live query keeps trying and
 replaces the fallback. The worst-case first byte is 1.5 s on `/articles`, 3 s
 on a writer or article page (route check, then the page's reads), and 4.5 s for
-a missing writer or article whose moved-handle lookup also runs out. A timeout
-is never cached; a read that finishes after its page gave up still fills the
-cache for the next reader.
+a missing writer or article whose moved-handle lookup also runs out. Client
+navigations wait the same. A timeout is never cached; a read that finishes after its page gave up still
+fills the cache for the next reader.
+
+An article page uses its cached copy only for the version the route check has
+just confirmed (#613). When that check runs out of time or fails, the page
+reads the article directly and never serves a cached copy of unknown
+freshness: with the backend down, a reader gets the fallback even when a copy
+is cached, and an article seen as hidden never comes back from the cache.
 
 The fallback answers 200, because a page cannot set its own status once it
 renders. It carries `<meta name="robots" content="noindex">`, and dynamic
@@ -717,7 +738,7 @@ secrets:
 1. Build with `NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3299`.
 2. The script starts a stand-in for the public queries on port 3299, serving
    synthetic data (`scripts/perf/convex-fixture.ts`), and `next start` on
-   port 3199.
+   `PERF_APP_PORT` or a free port. See [Starting the app](#starting-the-app).
 3. For each route it reads the server HTML, then loads the page in Chromium on
    mobile (Slow 4G and 4x CPU applied through the DevTools protocol) and on
    desktop: one unmeasured warm-up load, then three measured loads.
@@ -767,6 +788,43 @@ secrets:
 The same CI job first runs `bun run perf:first-load`, which budgets each
 route's first-load JavaScript and refuses wallet, SDK and contract code there.
 See [First-load JavaScript](#first-load-javascript).
+
+### Starting the app
+
+The perf checks, `bun run test:e2e:csp`, `bun run test:e2e:early-taps` and the
+sign-in suite (`bun run test:e2e:auth`) start `next start` through one helper,
+`scripts/perf/production-app.ts`. It:
+
+1. uses the port in the check's variable (`PERF_APP_PORT`, `CSP_APP_PORT`,
+   `EARLY_TAPS_APP_PORT` or `AUTH_E2E_PORT`), or a free port;
+2. stops when that port already answers, when `next start` exits before it
+   answers, when the server serves another build than `.next/BUILD_ID`, or
+   when the app does not answer at `localhost`, where Next.js requests its
+   own rewrites;
+3. for a check with the fixture backend, stops unless the app queries that
+   backend;
+4. gives each request to the starting app 2 s, and stops the app's whole
+   process group when the check ends, fails, or gets SIGINT or SIGTERM.
+
+With `PERF_BASE_URL` set, `perf:budget`, `perf:font-fallbacks` and
+`perf:unpublish-refresh` start no app and use the server at that address. The
+sign-in suite always starts its own.
+
+#### Two checks at once
+
+Each check takes a free app port, so two checks on one machine do not share
+an app. The fixture backend's address is part of the build
+(`NEXT_PUBLIC_CONVEX_URL`), so two checks with a fixture backend need two
+builds, each in its own checkout, for two backend ports. Give each check the
+port its build uses in `PERF_CONVEX_PORT`:
+
+```bash
+NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3301 bun run build
+PERF_CONVEX_PORT=3301 bun run perf:unpublish-refresh
+```
+
+A check whose `PERF_CONVEX_PORT` is not the backend port of its build stops
+with that reason before it measures.
 
 ### Why LCP time is not gated
 
@@ -902,14 +960,21 @@ after the build. It runs `next experimental-analyze --output`, then for `/`,
    | -------------------- | -----: | -------: |
    | `/`                  | 211 KB | 208.7 KB |
    | `/login`             | 202 KB | 199.2 KB |
-   | `/articles`          | 216 KB | 213.8 KB |
-   | `/[username]/[slug]` | 219 KB | 216.7 KB |
+   | `/articles`          | 217 KB | 216.4 KB |
+   | `/[username]/[slug]` | 220 KB | 219.4 KB |
 
    Each budget is the measured size plus about 2 KB (CI measures about
    0.2 KB more than a local build), so removing a lazy boundary (the mobile
    menu, the account menu) or a few KB of growth fails; raise a budget in the
    change that needs it. A size failure lists the route's ten largest
    first-load modules.
+
+   The two article routes were raised by 1 KB when the v1 payment code was
+   removed (#451). Their module bytes fell (333 B on the article page), but
+   the bundler split the shared code into one more first-load file with the
+   same chunk-group membership; the overage is that file's overhead. CI on
+   the base: 215.7 and 218.8 KB, 15 and 16 files. After the removal: 216.4
+   and 219.4 KB, 16 and 17 files.
 
 2. Lists the source modules in the route's first load from the analyzer's
    data (the bootstrap and render chunk groups; on-demand chunks are left
@@ -1026,8 +1091,9 @@ loads its scripts.
   `WAITLIST_MIN_FILL_MS`, so a held submit would be dropped there.
 - **Mobile menu.** The sheet is a native `<dialog>` in the server HTML. Before
   the scripts run, the header button opens it as a popover
-  (`popovertarget`, action `show`); an inline script at the start of `<body>`
-  closes the popover when focus leaves it (`lib/navigation/earlyMenu.ts`). An
+  (`popovertarget`, action `show`); an inline script in the header, just
+  before the menu button, closes the popover when focus leaves it and records
+  whether the reader left it open (`lib/navigation/earlyMenu.ts`). An
   inline script in `<head>` instead changes when Chrome runs the page's
   chunks: first paint about 0.9 s earlier and React about 0.9 s later on this
   profile, the same trade-off as #538. Once the scripts run, the button opens

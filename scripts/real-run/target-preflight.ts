@@ -161,7 +161,6 @@ function clientConfig() {
     tabContractId: env.NEXT_PUBLIC_TAB_CONTRACT_ID,
     nftContractId: env.NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID,
     tokenContractId: env.NEXT_PUBLIC_TOKEN_CONTRACT_ID,
-    v1NftContractId: env.NEXT_PUBLIC_NFT_CONTRACT_ID,
   })
   return { config, convexUrl: env.NEXT_PUBLIC_CONVEX_URL ?? '' }
 }

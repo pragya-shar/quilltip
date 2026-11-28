@@ -69,6 +69,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
     why: 'reads no file',
   },
   {
+    from: 'e2e/fixtures/article-images/server.mjs',
+    constructs: 2,
+    to: ['public/images/quilltip-cover.jpg'],
+    why: 'the cover image it serves, and public/ at request time',
+  },
+  {
     from: 'e2e/fixtures/balance/playwright.config.ts',
     constructs: 0,
     why: 'has no globalSetup',
@@ -79,6 +85,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
     from: 'scripts/run-fixture-e2e.ts',
     constructs: 2,
     why: 'starts each suite server and Playwright, both inputs already',
+  },
+  {
+    from: 'e2e/article-images.spec.ts',
+    constructs: 1,
+    to: ['public/images/quilltip-cover.jpg'],
+    why: 'the cover image it uploads',
   },
   { from: 'e2e/wallet-connect.spec.ts', constructs: 1, why: AXE },
   { from: 'e2e/wallet-coverage.spec.ts', constructs: 1, why: AXE },
