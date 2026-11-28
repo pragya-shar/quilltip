@@ -1,17 +1,16 @@
-import { Sheet } from '../../../system/components/Sheet'
-import type { SheetComponentProps } from '../../../shell/sheetRegistry'
+import type { SheetBodyProps } from '../../../shell/sheets/types'
 
-/** A stand-in for the Pocket's receipt sheet: it names the item it got. */
-export function ReceiptStandIn({
-  open,
-  onClose,
+/**
+ * A stand-in for the body of the Pocket's receipt sheet ('pocket-receipt',
+ * declared in shell/sheets): the fixture build loads it in place of the
+ * real body, and it names the item it got.
+ */
+export default function ReceiptStandIn({
   props,
-}: SheetComponentProps<{ item?: { id: string } }>) {
+}: SheetBodyProps<{ item?: { id: string } } | undefined>) {
   return (
-    <Sheet open={open} onClose={onClose} title="Receipt">
-      <p data-receipt-item={props?.item?.id ?? ''}>
-        Receipt for {props?.item?.id ?? 'nothing'}
-      </p>
-    </Sheet>
+    <p data-receipt-item={props?.item?.id ?? ''}>
+      Receipt for {props?.item?.id ?? 'nothing'}
+    </p>
   )
 }
