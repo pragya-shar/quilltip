@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { Sheet } from '@/system/components/Sheet'
 import { watchInputModality } from '@/system/inputModality'
+import { modalHistory } from '@/system/modalHistory'
 import {
   prepareReadingFaces,
   upgradeAtPageChange,
@@ -33,15 +34,21 @@ export function SheetHost() {
   // From the first page on, so the press that opens the first sheet is
   // known (Safari focuses no pressed control: the sheet's opener).
   useEffect(() => watchInputModality(), [])
-  useEffect(() => {
-    const onPop = () => appHistory.popstate()
-    window.addEventListener('popstate', onPop, true)
-    return () => window.removeEventListener('popstate', onPop, true)
-  }, [])
   // A change of path after the first page is an in-app navigation.
   const pathname = usePathname()
   const firstPath = useRef(pathname)
   const lastPath = useRef(pathname)
+  useEffect(() => {
+    // A page loaded on a sheet's history entry (a reload) steps off it.
+    modalHistory()?.settle()
+    // Back that stays on this page closes a sheet (system/modalHistory.ts):
+    // it leaves no page, so where the header's back goes is unchanged.
+    const onPop = () => {
+      if (window.location.pathname !== lastPath.current) appHistory.popstate()
+    }
+    window.addEventListener('popstate', onPop, true)
+    return () => window.removeEventListener('popstate', onPop, true)
+  }, [])
   // The reading faces: loaded under their second names when idle, and put
   // first at a change of page, before it paints, while no sheet or panel
   // is on screen (system/readingFaceUpgrade.ts).

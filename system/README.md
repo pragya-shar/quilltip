@@ -341,7 +341,18 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    where the page put it. Lazily loaded sheets keep focus on the title after
    their body arrives. `e2e/helpers/modalFocus.ts` checks a modal by its role
    and its own `aria-labelledby`.
-5. **Focus after a payment starts.** Safari does not focus a button on
+5. **Back closes what is on top.** An open sheet or dialog is one history
+   entry at the same address (`useModal`, through `system/modalHistory.ts`).
+   The browser's Back closes the topmost one through its `onClose`, and the
+   page and its scroll position stay. A close by its own controls (Close,
+   Escape, an action, a drag) takes the entry away, so a later Back leaves
+   the page. A sheet opened from inside a sheet adds an entry, and Back
+   closes them in order. A sheet that opens in the same task as another
+   closes takes its entry over. A sheet opened before the person did
+   anything on the page (a deep link) adds none. A surface does nothing for
+   this: every sheet and dialog built on `Sheet`, `Dialog` or `useModal` gets
+   it. Never call `history.back()` to close a sheet.
+6. **Focus after a payment starts.** Safari does not focus a button on
    click, so never rely on the pressed button holding focus. When a tip or
    any money act starts, move focus to its status ("Sending $1"); when it
    finishes, to the result ("Sent $1 to Tomás", or the reason it failed),
@@ -351,7 +362,7 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    "Focus is on the body" is no test: in Safari a press on plain text leaves
    it there too. The change is read once, by focus: no live region repeats
    it. `TipControl` does all of this; a surface's own money sheets must too.
-6. **No pointer press lands for 400 ms after a modal closes.** What the
+7. **No pointer press lands for 400 ms after a modal closes.** What the
    shell guarantees, for every `Sheet`, `Dialog` and modal built on
    `useModal` (`@/system/pressGuard`), with no conditions on why it closed:
    - When any modal closes or unmounts, for any reason (its Close, a
@@ -381,21 +392,21 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    force. The tests: `scripts/system/sheet-press-guard.test.ts` (the real
    `Sheet` and `Dialog`) and `scripts/system/press-guard.test.ts`.
 
-7. **A new path closes the sheets.** When the path changes, every open
+8. **A new path closes the sheets.** When the path changes, every open
    sheet closes: a link followed from a sheet never leaves it over the new
    page. Open a sheet after navigating, not before.
-8. **Toasts survive a modal.** The toast region is one element that moves
+9. **Toasts survive a modal.** The toast region is one element that moves
    into the top modal and back; a toast keeps its time and is announced
    once. Every tap passes through a toast to what is under it, except on
    its one action; focus on the action pauses it (no hover needed).
 
-9. **A field error is read once.** On submit, move focus to the first
-   invalid `TextField`; its error comes with it (`aria-describedby`,
-   "invalid"). When focus stays elsewhere (a server answer while the reader
-   is on the button), pass `errorAnnouncement="live"`: a polite live region,
-   present from the start, says it. Never both.
+10. **A field error is read once.** On submit, move focus to the first
+    invalid `TextField`; its error comes with it (`aria-describedby`,
+    "invalid"). When focus stays elsewhere (a server answer while the reader
+    is on the button), pass `errorAnnouncement="live"`: a polite live region,
+    present from the start, says it. Never both.
 
-10. **A list of choices opens on the first usable one.** A menu, a
+11. **A list of choices opens on the first usable one.** A menu, a
     radio group or a list in a sheet puts focus on the first choice the
     reader can use, never a disabled or unavailable one (`Menu` items take
     `disabled`; arrow keys skip them too).

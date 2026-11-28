@@ -7,6 +7,7 @@ import {
   recentlyPressed,
   watchInputModality,
 } from '../inputModality'
+import { modalHistory } from '../modalHistory'
 import { modalStack } from '../modalStack'
 import { holdPresses, noteModalOpened } from '../pressGuard'
 
@@ -43,6 +44,9 @@ export function focusables(root: HTMLElement): HTMLElement[] {
  *   that element is gone (never the page body); if the page moved focus
  *   elsewhere while it closed, focus stays there.
  * - The page behind does not scroll (iOS Safari included).
+ * - It is one history entry: the browser's Back closes it, through
+ *   `onClose`, and a close by its own controls takes the entry away
+ *   (system/modalHistory.ts).
  * - For 400 ms after it closes or unmounts, for any reason, pointer clicks
  *   on the page do nothing, except inside a modal opened after the close
  *   (system/pressGuard.ts). In development, React's StrictMode runs the
@@ -92,6 +96,7 @@ export function useModal(
     // (system/pressGuard.ts).
     noteModalOpened(dialog)
     modalStack.push(dialog)
+    modalHistory()?.opened(dialog, () => closeRef.current())
     const first =
       dialog.querySelector<HTMLElement>('[data-autofocus]') ??
       dialog.querySelector<HTMLElement>('[data-modal-title]')
@@ -139,6 +144,7 @@ export function useModal(
       unfit?.()
       dialog.removeEventListener('cancel', onCancel)
       dialog.removeEventListener('keydown', onKey)
+      modalHistory()?.closed(dialog)
       openCount -= 1
       if (openCount === 0) delete root.dataset.scrollLocked
       dialog.dataset.closing = ''

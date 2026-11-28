@@ -587,6 +587,62 @@ test('a declared sheet opens before its code has loaded, then fills in', async (
   await expect(sheet).toBeHidden()
 })
 
+test('Back closes the Balance sheet and keeps the page where it was', async ({
+  page,
+}) => {
+  test.skip(wide(), 'The Balance is a panel on a desktop')
+  await page.goto('/shelf')
+  await page.evaluate(() => {
+    const main = document.querySelector('main')!
+    const block = document.createElement('div')
+    block.style.height = '3000px'
+    main.append(block)
+    window.scrollTo(0, 449)
+  })
+  const at = () => page.evaluate(() => Math.round(window.scrollY))
+  const start = await at()
+  await press(nav(page).getByRole('link', { name: /^Balance/ }))
+  const sheet = page.getByRole('dialog', { name: 'Balance' })
+  await expect(sheet).toBeVisible()
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(/\/shelf$/)
+  expect(await at()).toBe(start)
+})
+
+test('a sheet closed by its own control leaves no entry for Back', async ({
+  page,
+}) => {
+  test.skip(wide(), 'The Balance is a panel on a desktop')
+  await page.goto('/sheets')
+  await page.goto('/shelf')
+  await press(nav(page).getByRole('link', { name: /^Balance/ }))
+  const sheet = page.getByRole('dialog', { name: 'Balance' })
+  await expect(sheet).toBeVisible()
+  await press(sheet.getByRole('button', { name: 'Close' }))
+  await expect(sheet).toBeHidden()
+  await page.goBack()
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
+test('Back closes a sheet over a sheet, then the one under it', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const outer = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(outer.getByText('Loaded on demand for $3.')).toBeVisible()
+  await press(outer.getByRole('button', { name: 'Open another sheet' }))
+  const inner = page.getByRole('dialog', { name: 'A sheet over a sheet' })
+  await expect(inner.getByText('Loaded on demand.')).toBeVisible()
+  await page.goBack()
+  await expect(inner).toBeHidden()
+  await expect(outer).toBeVisible()
+  await page.goBack()
+  await expect(outer).toBeHidden()
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
 test('a sheet whose code fails to load says so and tries again', async ({
   page,
 }) => {

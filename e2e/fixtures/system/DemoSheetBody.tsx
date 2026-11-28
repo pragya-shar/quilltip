@@ -1,4 +1,5 @@
 import type { SheetBodyProps } from '../../../shell/sheets'
+import { sheetStack } from '../../../shell/sheetStack'
 
 /** A lazily loaded sheet body for the fixture. */
 export default function DemoSheetBody({
@@ -15,6 +16,14 @@ export default function DemoSheetBody({
         onClick={close}
       >
         Done
+      </button>
+      <button
+        type="button"
+        className="qt-button"
+        data-variant="secondary"
+        onClick={() => sheetStack.open('demo-inner')}
+      >
+        Open another sheet
       </button>
     </div>
   )
