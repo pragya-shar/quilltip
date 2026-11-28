@@ -9,6 +9,15 @@ test.skip(
   'Needs a production build (bun scripts/app-checks/run.ts)'
 )
 
+// Messages a browser logs about the page's own deliberate settings, not
+// faults. Exact text only.
+const KNOWN = new Set([
+  // The viewport's interactive-widget=resizes-content keeps fixed controls
+  // above Android Chrome's keyboard (app/(app)/layout.tsx); WebKit does not
+  // know the key and ignores it, saying so as an error.
+  'Viewport argument key "interactive-widget" not recognized and ignored.',
+])
+
 for (const [name, path] of [
   ['Today', '/'],
   ['an article', '/system/reading'],
@@ -18,7 +27,8 @@ for (const [name, path] of [
     const errors: string[] = []
     const vercel: string[] = []
     page.on('console', (message) => {
-      if (message.type() === 'error') errors.push(message.text())
+      if (message.type() === 'error' && !KNOWN.has(message.text()))
+        errors.push(message.text())
     })
     page.on('pageerror', (error) => errors.push(error.message))
     page.on('request', (request) => {
