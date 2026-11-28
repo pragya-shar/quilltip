@@ -46,7 +46,13 @@ type Step =
   | { at: 'review'; prepared: PreparedRequest; preparedAt: number }
   | { at: 'wallets'; pendingId: string | null }
   | { at: 'signing'; prepared: PreparedRequest }
-  | { at: 'setting-up'; prepared: PreparedRequest; slow: boolean }
+  | {
+      at: 'setting-up'
+      prepared: PreparedRequest
+      slow: boolean
+      /** This request's own confirmation; Done waits for it. */
+      polled: 'SUCCESS' | null
+    }
   | { at: 'done'; until: string }
   | { at: 'no-wallet' }
   /** No usable price: no cap can be stated in dollars. */
@@ -155,15 +161,16 @@ export function QuickTipsFlow({
     else prepare()
   }, [step.at, reading, variant, limitReached, prepare])
 
-  // Confirmed when the server lists the new approval.
+  // Done when this request is confirmed and the server lists its key.
   useEffect(() => {
-    if (step.at !== 'setting-up' || !reading) return
+    if (step.at !== 'setting-up' || step.polled !== 'SUCCESS' || !reading)
+      return
     const key = step.prepared.key!
     if (
       reading.keys.some((k) => k.publicKey?.toLowerCase() === key.publicKey)
     ) {
-      if (reading.address)
-        void services.retireOtherKeys(reading.address, key.publicKey)
+      // The newest sent key is kept, by the order sent.
+      if (reading.address) void services.retireAfterBind(reading.address)
       setStep({
         at: 'done',
         until: consentFigures(key, step.prepared.clock, reading.priceUsd).until,
@@ -189,7 +196,7 @@ export function QuickTipsFlow({
         .then(async (signed) => {
           // Cancelled while the wallet was open: never sent.
           if (!isCurrent(n)) return
-          setStep({ at: 'setting-up', prepared, slow: false })
+          setStep({ at: 'setting-up', prepared, slow: false, polled: null })
           const hash = await services.submit(signed, prepared)
           const result = await services.poll(
             hash,
@@ -199,6 +206,10 @@ export function QuickTipsFlow({
           if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' })
           else if (result === 'TIMEOUT') fail({ kind: 'expired' })
+          else
+            setStep((s) =>
+              s.at === 'setting-up' ? { ...s, polled: 'SUCCESS' } : s
+            )
         })
         .catch((error) => isCurrent(n) && fail(asFailure(error)))
     },

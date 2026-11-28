@@ -92,9 +92,18 @@ type Step =
       hash: string | null
       /** This request's own confirmation; Added waits for it. */
       polled: 'SUCCESS' | null
+      before: string
       slow: boolean
     }
-  | { at: 'added'; request: Request; until: string | null }
+  | {
+      at: 'added'
+      request: Request
+      until: string | null
+      /** The device key it registered, if any: "on" once it is listed. */
+      publicKey: string | null
+      /** What the balance could tip with before: the figure waits for it. */
+      before: string
+    }
   | { at: 'problem'; view: FailureView; request: Request | null }
 
 /**
@@ -128,7 +137,6 @@ export function AddMoneyFlow({
   const left = useRef(false)
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
-  const pollAbort = useRef<AbortController | null>(null)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
 
@@ -147,8 +155,9 @@ export function AddMoneyFlow({
   // after it, and a connection this sheet made and did not use goes.
   useEffect(
     () => () => {
+      // A poll under way runs on: a failure it finds ends the confirming
+      // state at once (its note goes), even with the sheet closed.
       left.current = true
-      pollAbort.current?.abort()
       if (madeConnection.current) void services.disconnect()
     },
     [services]
@@ -282,19 +291,18 @@ export function AddMoneyFlow({
             prepared,
             hash: null,
             polled: null,
+            before: reading.available,
             slow: false,
           })
           const hash = await services.submit(signed, prepared)
           if (left.current) return
           setStep((s) => (s.at === 'adding' ? { ...s, hash } : s))
-          const abort = new AbortController()
-          pollAbort.current = abort
           const result = await services.poll(
             hash,
             prepared.maxTime,
-            abort.signal
+            new AbortController().signal
           )
-          if (left.current || abort.signal.aborted) return
+          if (left.current) return
           if (result === 'FAILED') fail({ kind: 'failed' }, request)
           else if (result === 'TIMEOUT') fail({ kind: 'expired' }, request)
           else
@@ -334,18 +342,10 @@ export function AddMoneyFlow({
   useEffect(() => {
     if (step.at !== 'adding' || step.polled !== 'SUCCESS' || !reading) return
     {
-      // The older approvals go once the new one is listed; if it is not
-      // listed yet, the payments engine retires them when it is.
-      const listed =
-        step.prepared.key &&
-        reading.keys.some(
-          (k) => k.publicKey?.toLowerCase() === step.prepared.key!.publicKey
-        )
-      if (listed && reading.address)
-        void services.retireOtherKeys(
-          reading.address,
-          step.prepared.key!.publicKey
-        )
+      // The older approvals go once a sent key is bound, the newest kept
+      // (by the order sent, as the payments engine does).
+      if (step.prepared.key && reading.address)
+        void services.retireAfterBind(reading.address)
       const until = step.prepared.key
         ? consentFigures(
             step.prepared.key,
@@ -353,7 +353,13 @@ export function AddMoneyFlow({
             reading.priceUsd
           ).until
         : null
-      setStep({ at: 'added', request: step.request, until })
+      setStep({
+        at: 'added',
+        request: step.request,
+        until,
+        publicKey: step.prepared.key?.publicKey ?? null,
+        before: step.before,
+      })
     }
   }, [step, reading, services])
   useEffect(() => {
@@ -789,15 +795,22 @@ export function AddMoneyFlow({
           <Icon icon={DoneIcon} size={20} /> Added{' '}
           {formatMoney(step.request.cents)}.
         </p>
-        {availableMoney ? (
+        {/* The figure once the balance read back shows this deposit. */}
+        {availableMoney && reading?.available !== step.before ? (
           <div className="qt-add__figure">
             <MoneyFigure value={availableMoney} size="m" />
             <span className="qt-add__fine">ready to tip</span>
           </div>
-        ) : null}
-        {step.until ? (
+        ) : (
+          <p className="qt-add__fine">Your balance shows it in a moment.</p>
+        )}
+        {step.until && step.publicKey ? (
           <p className="qt-add__body">
-            Quick tips are on for this device until {step.until}.
+            {reading?.keys.some(
+              (k) => k.publicKey?.toLowerCase() === step.publicKey
+            )
+              ? `Quick tips are on for this device until ${step.until}.`
+              : 'Quick tips turn on for this device in a moment.'}
           </p>
         ) : null}
         <Button variant="primary" size="l" block onClick={close}>

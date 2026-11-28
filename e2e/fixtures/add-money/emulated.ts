@@ -17,6 +17,7 @@
  *   ?passkey          a first tip with a passkey is available
  *   ?many=<n>         n other devices have quick tips
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
+ *   ?stop-fails       Quilltip cannot be told to stop a key (it is behind)
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
@@ -70,6 +71,8 @@ type Log = {
   stopped: number[]
   /** Keys this browser replaced with a newer approval. */
   retired: number[]
+  /** Keys this browser's copy was deleted of after a turn off on chain. */
+  forgotten: number[]
 }
 
 declare global {
@@ -79,7 +82,14 @@ declare global {
 }
 window.__wallet = {
   next: 'approve',
-  log: { signed: [], sent: [], tips: 0, stopped: [], retired: [] },
+  log: {
+    signed: [],
+    sent: [],
+    tips: 0,
+    stopped: [],
+    retired: [],
+    forgotten: [],
+  },
 }
 
 const now = () => Date.now()
@@ -392,10 +402,14 @@ export const emulatedServices: AddMoneyServices = {
     }
     return 'SUCCESS'
   },
-  async retireOtherKeys(_address, keepPublicKey) {
-    const older = reading.keys.filter(
-      (k) => k.here && !k.revoked && k.publicKey !== keepPublicKey
+  async retireAfterBind() {
+    // The newest key this browser holds is kept; the older ones retire.
+    const here = reading.keys.filter((k) => k.here && !k.revoked)
+    const newest = here.reduce<DeviceKey | null>(
+      (a, k) => (!a || k.keyId > a.keyId ? k : a),
+      null
     )
+    const older = here.filter((k) => k !== newest)
     window.__wallet.log.retired.push(...older.map((k) => k.keyId))
     set({
       keys: reading.keys.map((k) =>
@@ -405,8 +419,17 @@ export const emulatedServices: AddMoneyServices = {
       ),
     })
   },
+  async forgetKey(keyId) {
+    window.__wallet.log.forgotten.push(keyId)
+  },
   async stopKey(keyId) {
     await pause(150)
+    if (params.has('stop-fails'))
+      throw new StepError({
+        kind: 'refused',
+        message:
+          'Quilltip is catching up with Stellar testnet. Try again in a minute.',
+      })
     window.__wallet.log.stopped.push(keyId)
     const keys = reading.keys.map((k) =>
       k.keyId === keyId ? { ...k, revoked: true } : k

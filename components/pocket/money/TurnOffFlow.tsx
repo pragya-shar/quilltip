@@ -175,8 +175,14 @@ export function TurnOffFlow({
           prepared.maxTime,
           new AbortController().signal
         )
+        if (result === 'SUCCESS') {
+          // Off on the network: this browser's copy goes too (Quilltip may
+          // not have been told, so its stop did not delete it).
+          await services.forgetKey(keyId, address).catch(() => {})
+          if (!left.current) setStep({ at: 'done' })
+          return
+        }
         if (left.current) return
-        if (result === 'SUCCESS') setStep({ at: 'done' })
         else setStep({ at: 'unconfirmed', prepared, note: null, stopped })
       })
       .catch((error) => {

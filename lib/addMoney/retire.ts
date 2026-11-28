@@ -7,17 +7,13 @@
  *
  * A key is deleted here only after Quilltip confirmed its stop; when the
  * server cannot be told, the key and the request stay noted and the next
- * pass tries again. A key still confirming for a later request is never
- * retired. Never throws.
+ * pass tries again. An unbound key whose request was sent (confirming, or
+ * past its time bound unseen) is never deleted: it has no id to stop yet.
+ * Never throws.
  */
 import type { SessionKeyScope, SessionKeyStore } from '@/lib/stellar/v2/tab'
 import { noteRetiredKeyIds } from './forgetKeys'
-import {
-  clearSentKey,
-  retirementDue,
-  sentKeyRequests,
-  stillConfirming,
-} from './keyRequests'
+import { clearSentKey, retirementDue, sentKeyRequests } from './keyRequests'
 
 type Stop = (keyId: number) => Promise<unknown>
 
@@ -30,20 +26,22 @@ export async function retireOthers(input: {
   now: number
   storage?: Storage | null
 }): Promise<number[]> {
-  const { scope, store, stop, now, storage } = input
+  const { scope, store, stop, storage } = input
   const tab = scope.tabContractId
   const reader = scope.readerAddress
   const keep = input.keep.toLowerCase()
   try {
-    const sent = sentKeyRequests(tab, reader, storage)
-    const confirming = new Set(
-      sent.filter((r) => stillConfirming(r, now)).map((r) => r.publicKey)
+    // An unbound key whose request was sent is kept, confirming or not: it
+    // has no key id to stop yet, and its request may have landed. Only a
+    // key never sent is deleted without a stop.
+    const sent = new Set(
+      sentKeyRequests(tab, reader, storage).map((r) => r.publicKey)
     )
     const older = (await store.list(scope))
       .map((k) => k.info)
       .filter((k) => {
         const key = k.publicKey.toLowerCase()
-        return key !== keep && !(k.keyIds.length === 0 && confirming.has(key))
+        return key !== keep && !(k.keyIds.length === 0 && sent.has(key))
       })
     const stopped: number[] = []
     let complete = true

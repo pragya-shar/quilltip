@@ -197,11 +197,14 @@ export type AddMoneyServices = {
    * holds it. Throws `StepError`. */
   stopKey(keyId: number, address: string): Promise<void>
   /**
-   * After a new approval is confirmed: this browser's older keys are
-   * stopped in Quilltip and deleted here, so one browser never holds two
-   * live approvals. No wallet step. Best effort; never throws.
+   * Once a key this browser sent is bound: this browser's older keys are
+   * stopped in Quilltip and deleted here, the newest sent key kept, so one
+   * browser never holds two live approvals. No wallet step. Best effort;
+   * never throws.
    */
-  retireOtherKeys(address: string, keepPublicKey: string): Promise<void>
+  retireAfterBind(address: string): Promise<void>
+  /** Deletes this browser's copy of a key the network has turned off. */
+  forgetKey(keyId: number, address: string): Promise<void>
   /** Client time, ms. */
   now(): number
 }

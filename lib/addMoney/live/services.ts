@@ -65,7 +65,7 @@ import {
   sentKeyRequests,
   sentPublicKeys,
 } from '../keyRequests'
-import { retireAfterBind, retireOthers } from '../retire'
+import { retireAfterBind } from '../retire'
 import { refusalWords } from '../refusals'
 
 /** Ledgers close about every 5 seconds. */
@@ -652,7 +652,22 @@ export function createLiveServices(
       if (prepared.payload.kind !== 'tx')
         throw new StepError({ kind: 'not-ours' })
       const payload = prepared.payload
-      // The device key in the call must be one this browser holds.
+      // The device key in the call must be one this browser holds, and one
+      // no request was sent for yet: the contract gives a second
+      // registration of the same public key a new key id with its own cap,
+      // and until the indexer lists the first, the server cannot tell
+      // (another tab, say, prepared with the same unsent key).
+      if (
+        prepared.key &&
+        sentPublicKeys(
+          sentKeyRequests(c.tabContractId, address, deps.storage())
+        ).has(prepared.key.publicKey.toLowerCase())
+      )
+        throw new StepError({
+          kind: 'refused',
+          message:
+            'This device’s approval was already sent from another page. Try again for a new request.',
+        })
       if (prepared.key) {
         const held = await deps
           .keys()
@@ -697,9 +712,12 @@ export function createLiveServices(
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
       const { hash, source } = deps.parse(signedCall.signedXdr, c)
       // Noted before it is sent: a request that may register this device's
-      // key is confirming from now, even if this page closes.
-      if (prepared.key)
-        noteSentKey(
+      // key is confirming from now, even if this page closes. A browser
+      // that cannot keep the note cannot keep quick tips: nothing would
+      // stop it registering one key twice.
+      if (
+        prepared.key &&
+        !noteSentKey(
           c.tabContractId,
           source,
           {
@@ -709,6 +727,12 @@ export function createLiveServices(
           },
           deps.storage()
         )
+      )
+        throw new StepError({
+          kind: 'refused',
+          message:
+            'This browser cannot keep quick tips. Add money only, or use another browser.',
+        })
       const refused = () => {
         if (prepared.key)
           clearSentKey(
@@ -756,15 +780,14 @@ export function createLiveServices(
         // Stopped in Quilltip either way.
       }
     },
-    async retireOtherKeys(address, keepPublicKey) {
+    async retireAfterBind(address) {
       try {
-        await retireOthers({
+        await retireAfterBind({
           scope: {
             tabContractId: deps.config().tabContractId,
             readerAddress: address,
           },
           store: deps.keys(),
-          keep: keepPublicKey,
           stop: stopOnServer,
           now: deps.now(),
           storage: deps.storage(),
@@ -773,11 +796,23 @@ export function createLiveServices(
         // Best effort: the payments engine retires on its next read too.
       }
     },
+    async forgetKey(keyId, address) {
+      try {
+        const c = deps.config()
+        const scope = { tabContractId: c.tabContractId, readerAddress: address }
+        const held = await deps.keys().get(scope, keyId)
+        if (held) await deps.keys().forget(scope, held.info.publicKey)
+      } catch {
+        // Nothing held here.
+      }
+    },
     async poll(hash, maxTime, signal) {
       const c = deps.config()
       const result = await deps.poll(hash, maxTime, signal, c)
-      // Failed, or past its time bound unseen: it can never register a key.
-      if (result !== 'SUCCESS' && !signal.aborted)
+      // Failed on the network: it never registered its key. A time-out only
+      // means it was not seen by its time bound, so the note stays and the
+      // key reads as confirming; a retry then uses a new key.
+      if (result === 'FAILED' && !signal.aborted)
         clearSentHash(c.tabContractId, hash, deps.storage())
       return result
     },

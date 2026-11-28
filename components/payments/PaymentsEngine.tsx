@@ -281,7 +281,9 @@ export function PaymentsEngine() {
     void signer
       .deviceState(session.devices, session.ledger, Date.now())
       .then((reading) => {
-        if (alive) setReadingState({ key, reading })
+        // A late answer for a reader no longer bound acts on nothing.
+        if (!alive) return
+        setReadingState({ key, reading })
         // A new approval this browser sent is bound now: its older keys
         // go, even when the sheet that sent it was closed meanwhile.
         return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))

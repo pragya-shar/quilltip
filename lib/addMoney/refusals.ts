@@ -16,13 +16,16 @@ const REFUSAL_WORDS: Record<string, string> = {
   TAB_KEY_ALREADY_REGISTERED:
     'This device’s approval is already on Stellar testnet. Quick tips turn on by themselves when Quilltip lists it.',
   INVALID_PREPARE: 'Quilltip could not prepare this.',
+  // The server's price is older than a tip's, by its own clock.
+  TAB_PRICE_UNAVAILABLE:
+    'Dollar amounts are not available right now. Try again in a few minutes.',
   TAB_CONFIG_INVALID: 'Adding money is not available right now.',
   CHAIN_CONFIG_INVALID: 'Adding money is not available right now.',
   CHAIN_CONFIG_MISSING: 'Adding money is not available right now.',
   CHAIN_V2_DISABLED: 'Adding money is not available right now.',
 }
 
-/** The codes with words of their own; a test compares them with convex/. */
+/** The codes with words of their own. An unknown code gets the generic line. */
 export const ADD_MONEY_REFUSAL_CODES: readonly string[] =
   Object.keys(REFUSAL_WORDS)
 

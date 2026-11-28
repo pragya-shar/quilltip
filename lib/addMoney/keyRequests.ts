@@ -66,33 +66,39 @@ export function sentKeyRequests(
   }
 }
 
+/** Writes the list; false when this browser keeps no notes. */
 function write(
   tab: string,
   reader: string,
   list: SentKeyRequest[],
   storage: Storage | null
-): void {
-  if (!storage) return
+): boolean {
+  if (!storage) return false
   try {
     if (list.length === 0) storage.removeItem(noteKey(tab, reader))
     else storage.setItem(noteKey(tab, reader), JSON.stringify(list.slice(-20)))
+    return true
   } catch {
-    // A convenience only: without it a sent key reads as not set up.
+    return false
   }
 }
 
-/** Noted before the request is sent, so a closed page still knows it. */
+/**
+ * Noted before the request is sent, so a closed page still knows it. False
+ * when the note could not be kept: such a browser cannot keep quick tips,
+ * since nothing would stop it sending one key twice.
+ */
 export function noteSentKey(
   tab: string,
   reader: string,
   request: SentKeyRequest,
   storage: Storage | null = safeLocalStorage()
-): void {
+): boolean {
   const publicKey = request.publicKey.toLowerCase()
   const others = sentKeyRequests(tab, reader, storage).filter(
     (r) => r.publicKey !== publicKey
   )
-  write(tab, reader, [...others, { ...request, publicKey }], storage)
+  return write(tab, reader, [...others, { ...request, publicKey }], storage)
 }
 
 /** The request is over: refused by the network, or its key is bound. */
@@ -112,9 +118,10 @@ export function clearSentKey(
 }
 
 /**
- * The request with this transaction hash is over without registering its
- * key (refused, or past its time bound unseen), for whichever reader sent
- * it from this browser.
+ * The request with this transaction hash failed on the network, so it
+ * never registered its key: its note goes, for whichever reader sent it
+ * from this browser. Only a failure: a poll that did not see the request
+ * by its time bound does not know it was not applied.
  */
 export function clearSentHash(
   tab: string,
