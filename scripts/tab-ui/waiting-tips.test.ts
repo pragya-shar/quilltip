@@ -316,6 +316,51 @@ describe('the writer’s waiting tab tips (#740)', () => {
     expect(status()).toBe(COLLECT.shown(2))
   })
 
+  it('without native scroll anchoring, keeps the first visible row in place when a tip above it settles', async () => {
+    // A browser without CSS scroll anchoring; rows 80 px tall, the page
+    // scrolled by scrollY.
+    vi.stubGlobal('CSS', {
+      supports: () => false,
+      escape: (value: string) => value,
+    })
+    let scrollY = 0
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const index = this.parentElement
+          ? Array.from(this.parentElement.children).indexOf(this)
+          : 0
+        const top = index * 80 - scrollY
+        return { top, bottom: top + 80, height: 80 } as DOMRect
+      })
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(((
+      _x: number,
+      y: number
+    ) => {
+      scrollY += y
+    }) as typeof window.scrollBy)
+    try {
+      const b = backend(Array.from({ length: 10 }, (_, i) => tip(i)))
+      const draw = show(b)
+      click(toggle())
+      await settle()
+      // r5 is the first row in view, at the top.
+      scrollY = 400
+      act(() => void window.dispatchEvent(new Event('scroll')))
+      b.change({ tips: b.world.tips.filter((t) => t.receiptId !== 'r2') })
+      draw()
+      await settle()
+      expect(rowIds()).not.toContain('r2')
+      expect(scrollBy).toHaveBeenCalledWith(0, -80)
+      const r5 = container.querySelector<HTMLElement>('[data-receipt="r5"]')!
+      expect(r5.getBoundingClientRect().top).toBe(0)
+    } finally {
+      rect.mockRestore()
+      scrollBy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('when the writer left Show more for the page, the list emptying does not take focus back', async () => {
     const b = backend(
       Array.from({ length: 21 }, (_, i) => tip(i)),
