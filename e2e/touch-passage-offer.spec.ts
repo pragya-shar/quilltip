@@ -399,6 +399,22 @@ test('after a press released off the offer, a handle drag still moves the offer 
   await tapOffer(page, offer, passage)
 })
 
+// The editor keeps its own selection when the page's selection leaves the
+// article, so only the selection follower withdraws the offer then. After a
+// press released off the offer it must still be listening.
+test('after a press released off the offer, a selection cleared outside the article withdraws it', async ({
+  page,
+}) => {
+  const { paragraph, slip, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  await selectWords(paragraph, 2)
+  await expect(offer).toBeVisible()
+  await mousePressReleasedOff(page, offer)
+  await page.evaluate(() => window.getSelection()?.removeAllRanges())
+  await expect(offer).toBeHidden()
+  await expect(slip).toBeHidden()
+})
+
 // Some browsers empty the selection on the release, not the press. The press
 // still guards the offer for a moment after the release, so the click that
 // follows opens the slip (the grace in offerPress.ts).
