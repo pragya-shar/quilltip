@@ -19,12 +19,12 @@ export function deviceStore(): Promise<DeviceStore> {
 }
 
 /** Opens the store and, once per page, moves the old backup into it as a
- * draft of whoever is signed in (or of this browser). */
-export async function writeStore(ownerId: string | null): Promise<DeviceStore> {
+ * draft of this browser (no account until the writer adds it). */
+export async function writeStore(): Promise<DeviceStore> {
   const store = await deviceStore()
   if (!migrated) {
     migrated = true
-    await migrateLegacyBackup(store, safeLocalStorage(), ownerId)
+    await migrateLegacyBackup(store, safeLocalStorage())
   }
   return store
 }

@@ -1,12 +1,12 @@
-import type { JSONContent } from '@tiptap/core'
 import { firstLine, wordCount } from './documentText'
 import { editorTitle, hasUnsyncedWords, type DraftRecord } from './record'
 
-/** A draft as the account lists it today (with its body). */
+/** A draft as the account's desk lists it (`write.desk`: no body). */
 export type AccountDraft = {
   _id: string
   title: string
-  content?: unknown
+  firstLine: string
+  words: number
   updatedAt: number
 }
 
@@ -72,13 +72,12 @@ export function deskDrafts(
       rows.push(fromRecord(record))
       continue
     }
-    const doc = (draft.content as JSONContent | undefined) ?? null
     rows.push({
       key: draft._id,
       href: `/write/${draft._id}`,
       title: editorTitle(draft.title),
-      firstLine: firstLine(doc),
-      words: wordCount(doc),
+      firstLine: draft.firstLine,
+      words: draft.words,
       editedAt: draft.updatedAt,
       serverId: draft._id,
       localId: record?.localId ?? null,

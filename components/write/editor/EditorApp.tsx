@@ -29,6 +29,14 @@ import { TitleField } from './TitleField'
 import { WritingSurface } from './WritingSurface'
 import { WritingToolbar } from './WritingToolbar'
 
+const ROW_RETRY_MS = 5_000
+
+/** The account refused the address itself: it is not a draft id. */
+function isNotADraftId(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /ArgumentValidationError|does not match validator/i.test(message)
+}
+
 /**
  * The editor, loaded after the screen's first paint: the title and body,
  * the save status, Read it, and the toolbar above the keyboard. Close
@@ -69,11 +77,27 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     })
   }, [draft, editor])
 
-  // Signed out, the account has no copy to wait for.
+  // Signed out, the account has no copy to wait for: the device copy shows
+  // as it is (signed out is not the same as "the account has none").
   useEffect(() => {
     if (session?.loading && !auth.loading && !auth.userId)
-      draft.accountRow(null)
-  }, [session, auth.loading, auth.userId, draft])
+      session.accountUnknown()
+  }, [session, auth.loading, auth.userId])
+
+  // A failed read of the account's copy is tried again; it never reads as
+  // "the draft is gone". An address that is not a draft id is not here.
+  const [rowAttempt, setRowAttempt] = useState(0)
+  const rowError = useCallback(
+    (error: unknown) => {
+      if (isNotADraftId(error)) {
+        draft.accountRow(null)
+        return
+      }
+      session?.accountUnreadable()
+      window.setTimeout(() => setRowAttempt((n) => n + 1), ROW_RETRY_MS)
+    },
+    [draft, session]
+  )
 
   useEffect(() => {
     editor?.commands.setFocusMode(focus)
@@ -136,10 +160,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   // copy on this device opens only once it arrives.
   const rowWatch =
     auth.userId && session?.serverId ? (
-      <RowBoundary
-        key={session.serverId}
-        onError={() => draft.accountRow(null)}
-      >
+      <RowBoundary key={`${session.serverId}:${rowAttempt}`} onError={rowError}>
         <AccountRowWatch
           serverId={session.serverId}
           userId={auth.userId}
@@ -152,7 +173,15 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     return (
       <>
         {rowWatch}
-        <EditorFrame close={closeButton} />
+        <EditorFrame close={closeButton}>
+          {session?.rowTrouble ? (
+            <div className="qt-write__column">
+              <Notice tone="info" title="Your draft could not be read.">
+                Your account did not answer. Trying again in a moment.
+              </Notice>
+            </div>
+          ) : null}
+        </EditorFrame>
       </>
     )
 
@@ -214,6 +243,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         <EditorNotices
           notice={session.notice}
           status={status}
+          rowTrouble={session.rowTrouble}
           published={
             session.locked && session.serverId
               ? { articleId: session.serverId, title }

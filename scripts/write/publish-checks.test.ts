@@ -17,7 +17,6 @@ const ready: PublishInput = {
   sources,
   user: { name: 'Kim Moreau', username: 'kim' },
   addressConfirmed: true,
-  permanentStorage: false,
   saved: true,
   held: false,
 }
@@ -29,7 +28,6 @@ describe('the checks before Publish mirror the account’s', () => {
     expect(publishCheck(ready)).toEqual({
       refusals: [],
       needsNameAndLink: false,
-      waiting: false,
     })
   })
 
@@ -60,15 +58,6 @@ describe('the checks before Publish mirror the account’s', () => {
 
   it('needs a receiving address the writer confirmed', () => {
     expect(reasons({ addressConfirmed: false })).toEqual(['no-address'])
-  })
-
-  it('refuses while the deployment would store a permanent copy', () => {
-    const check = publishCheck({ ...ready, permanentStorage: true })
-    expect(check.refusals.map((r) => r.reason)).toEqual(['permanent-copy'])
-    expect(check.refusals[0]!.words).toMatch(/can never be deleted/)
-    expect(
-      publishCheck({ ...ready, permanentStorage: undefined }).waiting
-    ).toBe(true)
   })
 
   it('refuses a document the reader would change or refuse', () => {

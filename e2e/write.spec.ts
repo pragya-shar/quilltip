@@ -128,7 +128,7 @@ test.describe('fault journeys', () => {
   }) => {
     test.setTimeout(120_000)
     await signIn(context, 'u1')
-    await control('/__fail?name=articles:saveDraft&on=1')
+    await control('/__fail?name=write:saveDraft&on=1')
     await startDraft(page)
     const typed = 'Kept here while the account is down.'
     await title(page).fill('Failing')
@@ -137,7 +137,7 @@ test.describe('fault journeys', () => {
       'Saved on this device. Not yet saved to your account.'
     )
     await page.waitForTimeout(30_000)
-    await control('/__fail?name=articles:saveDraft&on=0')
+    await control('/__fail?name=write:saveDraft&on=0')
     await expect(status(page)).toHaveText('Saved', { timeout: 40_000 })
     const { articles } = await account()
     expect(articles).toHaveLength(1)
@@ -150,7 +150,7 @@ test.describe('fault journeys', () => {
   }) => {
     await signIn(context, 'u1')
     // The suite's limit is 3 s; the account answers after 6 s.
-    await control('/__delay?name=articles:saveDraft&ms=6000')
+    await control('/__delay?name=write:saveDraft&ms=6000')
     await startDraft(page)
     await title(page).fill('Slow')
     const typed = 'Slow but sure.'
@@ -163,7 +163,7 @@ test.describe('fault journeys', () => {
     const { articles, calls } = await account()
     expect(articles).toHaveLength(1)
     const creates = calls.filter(
-      (c) => c.name === 'articles:saveDraft' && !c.args.id
+      (c) => c.name === 'write:saveDraft' && !c.args.id
     )
     expect(creates).toHaveLength(1)
     expect(words(articles[0]!.content)).toBe(typed)
@@ -246,7 +246,7 @@ test.describe('fault journeys', () => {
       page.getByText(/too large to save to your account/)
     ).toBeVisible()
     const { calls } = await account()
-    expect(calls.filter((c) => c.name === 'articles:saveDraft')).toHaveLength(0)
+    expect(calls.filter((c) => c.name === 'write:saveDraft')).toHaveLength(0)
     await page.reload()
     await expect(body(page)).toContainText('word word word')
     const length = await body(page).evaluate((el) => el.textContent!.length)
@@ -274,7 +274,7 @@ test.describe('fault journeys', () => {
     const { articles, calls } = await account()
     expect(words(articles[0]!.content)).toBe(typed)
     expect(articles[0]!.published).toBe(false)
-    expect(calls.some((c) => c.name === 'articles:publishArticle')).toBe(false)
+    expect(calls.some((c) => c.name === 'write:publish')).toBe(false)
   })
 
   test('9. sign out with unsaved words; another writer does not see them; the first does', async ({
@@ -282,7 +282,7 @@ test.describe('fault journeys', () => {
     page,
   }) => {
     await signIn(context, 'u1')
-    await control('/__fail?name=articles:saveDraft&on=1')
+    await control('/__fail?name=write:saveDraft&on=1')
     await startDraft(page)
     await title(page).fill('Private words')
     const typed = 'Not yet in the account.'
@@ -304,7 +304,7 @@ test.describe('fault journeys', () => {
       page.getByText('Write something worth a dollar.')
     ).toBeVisible()
     await expect(page.getByText('Private words')).toHaveCount(0)
-    await control('/__fail?name=articles:saveDraft&on=0')
+    await control('/__fail?name=write:saveDraft&on=0')
     await signIn(context, 'u1')
     await page.goto('/write')
     await expect(page.getByText('Private words')).toBeVisible()
@@ -347,7 +347,7 @@ test.describe('fault journeys', () => {
     ).toBeVisible()
     await page.waitForTimeout(3_000)
     const { articles, calls } = await account()
-    expect(calls.filter((c) => c.name === 'articles:saveDraft')).toHaveLength(0)
+    expect(calls.filter((c) => c.name === 'write:saveDraft')).toHaveLength(0)
     expect(articles[0]!.content).toEqual(content)
   })
 })
@@ -388,6 +388,36 @@ test.describe('the desk', () => {
     ).toBeVisible()
   })
 
+  test('once a deletion has started, Undo is no longer offered', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('A small thing')
+    await typeInBody(page, 'The kettle knows before I do.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.goto('/write')
+    // The account takes a while to delete.
+    await control('/__delay?name=articles:deleteArticle&ms=4000')
+    const card = page.getByRole('article', { name: 'A small thing' })
+    await card.getByRole('button', { name: 'More for A small thing' }).click()
+    await page.getByRole('menuitem', { name: 'Delete draft' }).click()
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible()
+    await expect(page.getByText('Deleting “A small thing”…')).toBeVisible({
+      timeout: 7_000,
+    })
+    await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0)
+    await expect
+      .poll(async () => (await account()).articles.length, {
+        timeout: 10_000,
+      })
+      .toBe(0)
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+  })
+
   test('drafts only on this device come first, marked', async ({
     context,
     page,
@@ -397,7 +427,7 @@ test.describe('the desk', () => {
     await title(page).fill('In the account')
     await typeInBody(page, 'Saved there.')
     await expect(status(page)).toHaveText('Saved')
-    await control('/__fail?name=articles:saveDraft&on=1')
+    await control('/__fail?name=write:saveDraft&on=1')
     await startDraft(page)
     await title(page).fill('Only here')
     await typeInBody(page, 'Not there yet.')
@@ -619,6 +649,30 @@ test.describe('publishing', () => {
     expect(users.find((u) => u._id === 'u1')!.username).toBe('kim')
   })
 
+  test('publishing sends the revision the words were saved at, and never makes a permanent copy, even where this deployment stores them', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__permanent?on=1')
+    await readyDraft(page)
+    const saved = (await account()).articles[0] as unknown as Article & {
+      updatedAt: number
+    }
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByRole('button', { name: 'Publish' }).click()
+    await expect(sheet.getByText('Published.')).toBeVisible()
+    const { articles, calls } = await account()
+    const publish = calls.find((c) => c.name === 'write:publish')!
+    expect(publish.args).toMatchObject({
+      baseUpdatedAt: saved.updatedAt,
+      permanentCopy: false,
+    })
+    expect(articles[0]).toMatchObject({ published: true })
+    expect(articles[0]).not.toHaveProperty('arweaveStatus')
+  })
+
   test('each reason the account would refuse is said before the tap, with no button', async ({
     context,
     page,
@@ -634,18 +688,8 @@ test.describe('publishing', () => {
     ).toBeVisible()
     await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
     await page.keyboard.press('Escape')
-    // A permanent copy would be stored: refused with the reason.
     await signIn(context, 'u1')
-    await control('/__permanent?on=1')
     await readyDraft(page)
-    await page.getByRole('button', { name: 'Publish' }).click()
-    sheet = page.getByRole('dialog', { name: 'Publish' })
-    await expect(
-      sheet.getByText(/can never be deleted, even by you/)
-    ).toBeVisible()
-    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
-    await page.keyboard.press('Escape')
-    await control('/__permanent?on=0')
     await expect(page.getByRole('dialog', { name: 'Publish' })).toHaveCount(0)
     // No title.
     await title(page).fill('')
@@ -657,7 +701,7 @@ test.describe('publishing', () => {
     ).toBeVisible()
     await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
     const { calls } = await account()
-    expect(calls.some((c) => c.name === 'articles:publishArticle')).toBe(false)
+    expect(calls.some((c) => c.name === 'write:publish')).toBe(false)
   })
 
   test('signed out, Publish asks to sign in, then the sheet opens again; nothing is published by signing in', async ({
@@ -676,9 +720,7 @@ test.describe('publishing', () => {
     const before = await account()
     expect(before.articles).toHaveLength(1)
     expect(before.articles[0]!.published).toBe(false)
-    expect(before.calls.some((c) => c.name === 'articles:publishArticle')).toBe(
-      false
-    )
+    expect(before.calls.some((c) => c.name === 'write:publish')).toBe(false)
     await sheet.getByRole('button', { name: 'Publish' }).click()
     await expect(sheet.getByText('Published.')).toBeVisible()
     expect((await account()).articles[0]!.published).toBe(true)

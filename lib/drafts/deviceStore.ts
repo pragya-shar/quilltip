@@ -79,11 +79,10 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
   if (out.syncedRev !== null && out.syncedRev > out.rev) out.syncedRev = out.rev
   if (stored.original && !next.original) out.original = stored.original
   if (
-    next.createFingerprint === undefined &&
-    stored.createFingerprint !== undefined &&
-    !out.serverId
+    next.sentFingerprint === undefined &&
+    stored.sentFingerprint !== undefined
   )
-    out.createFingerprint = stored.createFingerprint
+    out.sentFingerprint = stored.sentFingerprint
   return out
 }
 
@@ -281,18 +280,44 @@ function indexedDbStore(db: IDBDatabase): DeviceStore {
 // ---------------------------------------------------------------------------
 // The emergency slot
 
-/** Writes the open draft synchronously; false when storage refuses. */
+export type SlotWrite =
+  | 'written'
+  /** The slot holds another draft's unsaved words (or a later revision of
+   * this one), which are never replaced. */
+  | 'taken'
+  /** Storage is blocked or full. */
+  | 'refused'
+
+/**
+ * Writes a draft to the one emergency slot, synchronously. The slot holds
+ * one draft: another draft's words the account lacks are never replaced,
+ * nor a later revision of the same draft.
+ */
+export function emergencyWrite(
+  record: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): SlotWrite {
+  if (!storage) return 'refused'
+  const held = readEmergency(storage)
+  if (held) {
+    if (held.localId !== record.localId && hasUnsyncedWords(held))
+      return 'taken'
+    if (held.localId === record.localId && held.rev > record.rev) return 'taken'
+  }
+  try {
+    storage.setItem(EMERGENCY_KEY, JSON.stringify(record))
+    return 'written'
+  } catch {
+    return 'refused'
+  }
+}
+
+/** `emergencyWrite`, as whether the slot now holds the draft. */
 export function writeEmergency(
   record: DraftRecord,
   storage: Storage | null | undefined = safeLocalStorage()
 ): boolean {
-  if (!storage) return false
-  try {
-    storage.setItem(EMERGENCY_KEY, JSON.stringify(record))
-    return true
-  } catch {
-    return false
-  }
+  return emergencyWrite(record, storage) === 'written'
 }
 
 export function readEmergency(
@@ -352,22 +377,21 @@ function emergencyStore(storage: Storage | null): DeviceStore {
     async write(record, expectedRev) {
       const held = await read()
       const stored = held?.localId === record.localId ? held : null
-      // One slot: another draft's unsaved words are never replaced.
-      if (held && !stored && hasUnsyncedWords(held))
-        return {
-          ok: false,
-          reason: 'failed',
-          error: new Error('The emergency copy holds another draft'),
-        }
       const decision = decide(stored, record, expectedRev)
       if ('conflict' in decision)
         return { ok: false, reason: 'conflict', stored: decision.conflict }
-      return writeEmergency(decision.put, storage)
+      // One slot: another draft's unsaved words are never replaced.
+      const slot = emergencyWrite(decision.put, storage)
+      return slot === 'written'
         ? { ok: true, record: decision.put }
         : {
             ok: false,
             reason: 'failed',
-            error: new Error('Storage refused'),
+            error: new Error(
+              slot === 'taken'
+                ? 'The emergency copy holds another draft'
+                : 'Storage refused'
+            ),
           }
     },
     async update(localId, change) {

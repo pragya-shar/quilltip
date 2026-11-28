@@ -87,9 +87,9 @@ export function WriteDesk() {
           ) : null}
           {desk.deleting.length || rest.length ? (
             <ul className="qt-write-desk__list" aria-label="Other drafts">
-              {desk.deleting.map((draft) => (
+              {desk.deleting.map(({ draft, phase }) => (
                 <li key={`deleted-${draft.key}`}>
-                  <DeskDeleted draft={draft} onUndo={desk.undo} />
+                  <DeskDeleted draft={draft} phase={phase} onUndo={desk.undo} />
                 </li>
               ))}
               {rest.map((draft) => (

@@ -31,12 +31,14 @@ export type DraftRecord = {
   /** The document as stored, when opening it here would have dropped part
    * of it; kept on this device and never sent. */
   original?: JSONContent
-  /** Fields this editor does not change, sent back exactly as the account
-   * had them so a save never clears them. */
+  /** Fields of the earlier editor's backup (excerpt, tags, cover image,
+   * notes) that the account may lack. This editor neither shows nor sends
+   * them, so they stay on this device, and the record with them. */
   kept?: KeptFields
-  /** Fingerprint of a create sent to the account whose answer never
-   * arrived; used to find that draft instead of creating a second one. */
-  createFingerprint?: string | null
+  /** Fingerprint of the last text sent to the account whose answer is not
+   * recorded yet. After a reload it tells this device's own save from a
+   * change made elsewhere, and says a create may already have landed. */
+  sentFingerprint?: string | null
 }
 
 export type KeptFields = {
@@ -89,6 +91,20 @@ export function isRecordId(value: string): boolean {
 /** Whether the account lacks a change this record holds. */
 export function hasUnsyncedWords(record: DraftRecord): boolean {
   return record.syncedRev === null || record.syncedRev < record.rev
+}
+
+/**
+ * Whether the record holds something that lives only on this device even
+ * when the account has every word: an original the editor could not open,
+ * a chosen share line, or fields of the earlier editor's backup. Such a
+ * record is never removed by housekeeping or sign-out.
+ */
+export function holdsDeviceOnly(record: DraftRecord): boolean {
+  return (
+    record.original !== undefined ||
+    record.shareLine !== null ||
+    record.kept !== undefined
+  )
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -153,8 +169,10 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (v.original !== undefined && !isObject(v.original)) return null
   const kept = parseKept(v.kept)
   if (kept === false) return null
-  if (v.createFingerprint !== undefined && !isStringOrNull(v.createFingerprint))
-    return null
+  // `createFingerprint`: the same fact, as records first named it.
+  const sent =
+    v.sentFingerprint !== undefined ? v.sentFingerprint : v.createFingerprint
+  if (sent !== undefined && !isStringOrNull(sent)) return null
   const record: DraftRecord = {
     localId: v.localId,
     serverId: v.serverId as string | null,
@@ -170,8 +188,7 @@ export function parseRecord(value: unknown): DraftRecord | null {
   }
   if (v.original !== undefined) record.original = v.original as JSONContent
   if (kept) record.kept = kept
-  if (typeof v.createFingerprint === 'string')
-    record.createFingerprint = v.createFingerprint
+  if (typeof sent === 'string') record.sentFingerprint = sent
   return record
 }
 

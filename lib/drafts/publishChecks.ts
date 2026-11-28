@@ -3,9 +3,10 @@
  * here first and said to the writer in plain words before they tap, so the
  * account refusing is the exception. Mirrors `articles.publishArticle`:
  * a real title, a body with words, a writer with a name and a link, a
- * confirmed receiving address for tips; and two rules of this screen: the
- * reader must be able to show the document exactly as it is, and nothing
- * is published permanently by default.
+ * confirmed receiving address for tips; and a rule of this screen: the
+ * reader must be able to show the document exactly as it is. Publishing
+ * here never makes a permanent copy (`write.publish` with `permanentCopy`
+ * false).
  */
 import type { JSONContent } from '@tiptap/core'
 import { isGeneratedHandle } from '@/lib/profile/handleRules'
@@ -25,7 +26,6 @@ export type PublishRefusal =
   | 'not-readable'
   | 'too-large'
   | 'no-address'
-  | 'permanent-copy'
   | 'not-saved'
   | 'held'
 
@@ -37,9 +37,6 @@ export type PublishInput = {
   user: { name?: string | null; username?: string | null }
   /** Whether the account has a receiving address the writer confirmed. */
   addressConfirmed: boolean
-  /** Whether this deployment stores every published article permanently
-   * (undefined while the answer is on its way). */
-  permanentStorage: boolean | undefined
   /** The account holds the editor's latest words. */
   saved: boolean
   /** Part of the draft cannot be edited here. */
@@ -51,8 +48,6 @@ export type PublishCheck = {
   refusals: { reason: PublishRefusal; words: string }[]
   /** The writer has no name or no link yet: the first-article form shows. */
   needsNameAndLink: boolean
-  /** Still waiting on an answer needed to decide. */
-  waiting: boolean
 }
 
 /** A title the account accepts for publishing. */
@@ -107,11 +102,6 @@ export function publishCheck(input: PublishInput): PublishCheck {
       'no-address',
       'Readers can tip as soon as an article is live, so publishing needs a receiving address for your tips that you have confirmed. Your account does not have one yet.'
     )
-  if (input.permanentStorage)
-    say(
-      'permanent-copy',
-      'Publishing here would also store a permanent copy, which can never be deleted, even by you. Publishing waits until you can choose that for each article.'
-    )
   if (!input.saved && !input.held)
     say(
       'not-saved',
@@ -123,6 +113,5 @@ export function publishCheck(input: PublishInput): PublishCheck {
   return {
     refusals,
     needsNameAndLink: !name || !handle || isGeneratedHandle(handle),
-    waiting: input.permanentStorage === undefined,
   }
 }

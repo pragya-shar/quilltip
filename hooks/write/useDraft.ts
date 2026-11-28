@@ -105,7 +105,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     openedFor.current = addressKey
     let cancelled = false
     void (async () => {
-      const store = await writeStore(auth.userId)
+      const store = await writeStore()
       const opened = await DraftSession.open(
         {
           store,
@@ -116,6 +116,9 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
           timeoutMs: saveTimeoutMs(),
           onChange: bump,
           onReplace: (doc, title) => replaceRef.current(doc, title),
+          // Marked open in this tab until its last save has settled, after
+          // leaving too, so the desk never sends it a second time.
+          hold: holdOpen,
         },
         openTarget(address, newId.current)
       )
@@ -142,17 +145,6 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     if (!auth.userId) void session.flushDevice()
     session.setAccount(auth.userId, account)
   }, [session, auth.loading, auth.userId, account])
-
-  // Hold the draft open in this tab, so no other tab removes or sends it;
-  // released once its saves have settled.
-  const localId = session?.localId
-  useEffect(() => {
-    if (!session || !localId) return
-    const release = holdOpen(localId)
-    return () => {
-      void session.settled().finally(release)
-    }
-  }, [session, localId])
 
   // The address follows the draft: /write/<articleId> once the account has
   // it, /write/l-<uuid> before. No new history entry.

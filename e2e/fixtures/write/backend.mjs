@@ -1,9 +1,10 @@
 // The account, as the write suite's fixture plays it: drafts, users,
-// handles, uploads and publishing, behaving as convex/articles.ts,
-// handles.ts and users.ts do today (saveDraft clears a field it is not
-// given; a published article is locked). State is kept per run, so tests
-// in parallel do not see each other; two browser contexts on one run are
-// two devices on one account. Controls: delay and fail by function name.
+// handles, uploads and publishing, behaving as convex/write.ts,
+// articles.ts, handles.ts and users.ts do (write:saveDraft refuses a stale
+// base and repeats a create by its client id; a published article is
+// locked). State is kept per run, so tests in parallel do not see each
+// other; two browser contexts on one run are two devices on one account.
+// Controls: delay and fail by function name.
 
 import {
   articleId as chainArticleId,
@@ -11,8 +12,6 @@ import {
 } from '../../../lib/stellar/v2/ids.ts'
 import { bytesToHex } from '../../../convex/lib/chain/ids.ts'
 import { FIXTURE_CORE, PASSPHRASE, WRITER } from './fake-stellar.ts'
-
-const LOCKED = "Published articles can't be changed."
 
 let counter = 0
 /** An id shaped like the account's (lower-case letters and digits). */
@@ -61,6 +60,8 @@ function makeState() {
       ],
     ]),
     articles: new Map(),
+    /** `${author}:${clientId}` to the draft a create made. */
+    clientIds: new Map(),
     delays: new Map(),
     fails: new Map(),
     calls: [],
@@ -136,33 +137,61 @@ function handleError(handle) {
   return null
 }
 
+const CLIENT_ID = /^l-[0-9a-f-]{36}$/
+const MAX_DOCUMENT_JSON_BYTES = 800 * 1024
+const refuse = (code, extra = {}) => {
+  throw new AccountError(code, { code, ...extra })
+}
+const textOf = (node) =>
+  !node || typeof node !== 'object'
+    ? ''
+    : node.type === 'text'
+      ? (node.text ?? '')
+      : (node.content ?? []).map(textOf).join(node.type === 'doc' ? '\n' : '')
+const firstLineOf = (content) =>
+  (content?.content ?? [])
+    .map(textOf)
+    .map((t) => t.replace(/\s+/g, ' ').trim())
+    .find((t) => t) ?? ''
+const wordsOf = (content) => textOf(content).split(/\s+/).filter(Boolean).length
+/** The account's clock for one article: always after its last save. */
+const nextUpdatedAt = (s, previous) => Math.max(now(s), previous + 1)
+
 const queries = {
+  'write:desk': (s, user, { limit = 20 }) => {
+    if (!user) return { drafts: [], published: [] }
+    const n = Math.min(50, Math.max(1, Math.floor(limit)))
+    const mine = [...s.articles.values()]
+      .filter((a) => a.authorId === user)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+    const u = s.users.get(user)
+    return {
+      drafts: mine
+        .filter((a) => !a.published)
+        .slice(0, n)
+        .map((a) => ({
+          _id: a._id,
+          title: a.title,
+          firstLine: firstLineOf(a.content),
+          words: wordsOf(a.content),
+          updatedAt: a.updatedAt,
+        })),
+      published: mine
+        .filter((a) => a.published)
+        .slice(0, n)
+        .map((a) => ({
+          _id: a._id,
+          title: a.title,
+          slug: a.slug,
+          authorUsername: u?.username ?? a.authorUsername,
+          publishedAt: a.publishedAt ?? null,
+        })),
+    }
+  },
   'users:getCurrentUser': (s, user) => {
     if (!user) return null
     const u = s.users.get(user)
     return u ? { _id: u._id, name: u.name, username: u.username } : null
-  },
-  'articles:getUserDrafts': (s, user) => {
-    if (!user) return []
-    return [...s.articles.values()]
-      .filter((a) => a.authorId === user && !a.published)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-  },
-  'articles:getCreatorRecentWork': (s, user, { limit = 8 }) => {
-    if (!user) return []
-    return [...s.articles.values()]
-      .filter((a) => a.authorId === user)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, Math.min(Math.max(limit, 1), 20))
-      .map((a) => ({
-        _id: a._id,
-        title: a.title,
-        excerpt: a.excerpt,
-        published: a.published,
-        updatedAt: a.updatedAt,
-        slug: a.slug,
-        authorUsername: a.authorUsername,
-      }))
   },
   'articles:getArticleById': (s, user, { id }) => {
     const a = s.articles.get(articleArg(id))
@@ -209,28 +238,39 @@ const queries = {
 }
 
 const mutations = {
-  'articles:saveDraft': (s, user, args) => {
-    needUser(s, user)
-    const title = args.title
-    if (!title || !title.trim()) throw new AccountError('Title is required')
-    if (title.length > 200)
-      throw new AccountError('Title must be 200 characters or less')
+  'write:saveDraft': (s, user, args) => {
+    if (!user || !s.users.has(user)) refuse('not-signed-in')
+    const title = args.title ?? ''
+    if (title.length > 200) refuse('title-too-long', { max: 200 })
+    if (args.clientId !== undefined && !CLIENT_ID.test(args.clientId))
+      refuse('invalid-client-id')
+    const bytes = new TextEncoder().encode(
+      JSON.stringify(args.content ?? null)
+    ).length
+    if (bytes > MAX_DOCUMENT_JSON_BYTES) refuse('draft-too-large')
     if (args.id) {
       const a = s.articles.get(articleArg(args.id))
-      if (!a) throw new AccountError('Draft not found')
-      if (a.authorId !== user) throw new AccountError('Not authorized')
-      if (a.published) throw new AccountError(LOCKED, LOCKED)
+      if (!a || a.authorId !== user) refuse('draft-not-found')
+      if (a.published) refuse('draft-published')
+      if (
+        args.baseUpdatedAt !== undefined &&
+        args.baseUpdatedAt !== a.updatedAt
+      )
+        refuse('draft-changed', { updatedAt: a.updatedAt })
+      const updatedAt = nextUpdatedAt(s, a.updatedAt)
       Object.assign(a, {
         title,
         content: args.content,
-        excerpt: args.excerpt,
-        coverImage: args.coverImage,
-        tags: args.tags,
-        writerNotes: args.writerNotes,
-        updatedAt: now(s),
-        slug: slugify(title),
+        updatedAt,
+        slug: title !== a.title ? slugify(title) : a.slug,
       })
-      return a._id
+      return { id: a._id, updatedAt }
+    }
+    if (args.clientId !== undefined) {
+      const known = s.clientIds.get(`${user}:${args.clientId}`)
+      const existing = known && s.articles.get(known)
+      if (existing && existing.authorId === user)
+        return { id: existing._id, updatedAt: existing.updatedAt }
     }
     const u = s.users.get(user)
     const id = newId()
@@ -241,10 +281,7 @@ const mutations = {
       slug: slugify(title),
       title,
       content: args.content,
-      excerpt: args.excerpt,
-      coverImage: args.coverImage,
-      writerNotes: args.writerNotes,
-      tags: args.tags ?? [],
+      tags: [],
       published: false,
       authorId: user,
       authorUsername: u.username,
@@ -252,7 +289,44 @@ const mutations = {
       createdAt: at,
       updatedAt: at,
     })
-    return id
+    if (args.clientId !== undefined)
+      s.clientIds.set(`${user}:${args.clientId}`, id)
+    return { id, updatedAt: at }
+  },
+  'write:publish': (s, user, { id, baseUpdatedAt, permanentCopy }) => {
+    if (!user || !s.users.has(user)) refuse('not-signed-in')
+    const u = s.users.get(user)
+    const a = s.articles.get(articleArg(id))
+    if (!a || a.authorId !== user) refuse('draft-not-found')
+    if (a.published) refuse('already-published')
+    if (baseUpdatedAt !== a.updatedAt)
+      refuse('draft-changed', { updatedAt: a.updatedAt })
+    const bytes = new TextEncoder().encode(
+      JSON.stringify(a.content ?? null)
+    ).length
+    if (bytes > MAX_DOCUMENT_JSON_BYTES) refuse('document-too-large')
+    if (!u.verified)
+      throw new AccountError('Set up a receiving wallet before publishing')
+    const t = a.title.trim()
+    if (t.length < 3 || t.toLowerCase() === 'untitled')
+      throw new AccountError('Cannot publish: add a title before publishing')
+    if (!hasText(a.content))
+      throw new AccountError('Cannot publish: article body is empty')
+    const updatedAt = nextUpdatedAt(s, a.updatedAt)
+    a.published = true
+    a.publishedAt = updatedAt
+    a.updatedAt = updatedAt
+    a.authorUsername = u.username
+    // A permanent copy only when asked for and this deployment stores one.
+    if (permanentCopy === true && s.permanentStorage)
+      a.arweaveStatus = 'pending'
+    return {
+      id: a._id,
+      slug: a.slug,
+      contentHash: 'fixture',
+      contentVersion: 1,
+      updatedAt,
+    }
   },
   'articles:deleteArticle': (s, user, { id }) => {
     needUser(s, user)
@@ -265,33 +339,6 @@ const mutations = {
       )
     s.articles.delete(id)
     return { success: true }
-  },
-  'articles:publishArticle': (s, user, { id }) => {
-    const u = needUser(s, user)
-    const a = s.articles.get(articleArg(id))
-    if (!a) throw new AccountError('Article not found')
-    if (a.authorId !== user) throw new AccountError('Not authorized')
-    if (a.published) throw new AccountError('Already published')
-    if (!u.verified)
-      throw new AccountError('Set up a receiving wallet before publishing')
-    const t = a.title.trim()
-    if (!t || t.toLowerCase() === 'untitled')
-      throw new AccountError(
-        'Cannot publish: add a real title (not "Untitled")'
-      )
-    if (!hasText(a.content))
-      throw new AccountError('Cannot publish: article body is empty')
-    a.published = true
-    a.publishedAt = now(s)
-    a.updatedAt = a.publishedAt
-    a.authorUsername = u.username
-    if (s.permanentStorage) a.arweaveStatus = 'pending'
-    return {
-      id: a._id,
-      slug: a.slug,
-      contentHash: 'fixture',
-      contentVersion: 1,
-    }
   },
   'users:updateProfile': (s, user, { name }) => {
     const u = needUser(s, user)

@@ -9,12 +9,14 @@ import { openDeviceStore, type DeviceStore } from '../../lib/drafts/deviceStore'
 import {
   DraftChangedError,
   DraftGoneError,
+  DraftLockedError,
+  DraftRefusedError,
   type AccountPort,
   type AccountRow,
   type SaveRequest,
   type SaveResult,
 } from '../../lib/drafts/session'
-import { fingerprint, type KeptFields } from '../../lib/drafts/record'
+import type { KeptFields } from '../../lib/drafts/record'
 
 export class MemoryStorage implements Storage {
   private map = new Map<string, string>()
@@ -88,18 +90,27 @@ export type StoredDraft = {
 }
 
 /**
- * The account, as `articles.saveDraft` behaves today (no base check): a
- * save with an id replaces the row; without one it creates a row. Modes:
- * `ok`, `fail` (rejects), `hang` (answers only when released), and
- * `refuse-changed` (refuses a stale base the way the planned check will).
+ * The account, as `write.saveDraft` behaves: an update names its base and
+ * is refused (`draft-changed`) when the row has moved on; a create with a
+ * known client id returns the draft it made and writes nothing; title and
+ * document only, so excerpt, tags, cover and notes are never touched; every
+ * save moves `updatedAt` forward. Stricter in one way: an update without a
+ * base (which the real one would apply over anything) is refused, so a
+ * session that sends one fails its tests.
+ *
+ * Modes: `ok`; `fail` (rejects with a plain error); `hang` (answers only
+ * when released); `drop` (applies, then never answers).
  */
 export class FakeAccount implements AccountPort {
   rows = new Map<string, StoredDraft>()
   calls: SaveRequest[] = []
-  mode: 'ok' | 'fail' | 'hang' | 'refuse-changed' = 'ok'
+  mode: 'ok' | 'fail' | 'hang' | 'drop' = 'ok'
   private held: { request: SaveRequest; answer: Deferred<SaveResult> }[] = []
+  private clients = new Map<string, string>()
   private next = 1
   private clock = 1_000
+  /** Rows created (not create calls: a repeated create makes none). */
+  creates = 0
   /** Called with each request before it is answered (order checks). */
   onSave: ((request: SaveRequest) => void) | null = null
 
@@ -113,6 +124,14 @@ export class FakeAccount implements AccountPort {
       const answer = deferred<SaveResult>()
       this.held.push({ request: structuredClone(request), answer })
       return answer.promise
+    }
+    if (this.mode === 'drop') {
+      try {
+        this.apply(request)
+      } catch {
+        // Refused or not: the answer never arrives either way.
+      }
+      return new Promise<SaveResult>(() => {})
     }
     return this.apply(request)
   }
@@ -130,33 +149,39 @@ export class FakeAccount implements AccountPort {
     }
   }
 
-  get creates() {
+  get createCalls() {
     return this.calls.filter((c) => c.id === null).length
   }
 
   private apply(request: SaveRequest): SaveResult {
-    this.clock += 10
+    if (request.title.length > 200) throw new DraftRefusedError('title')
+    if (JSON.stringify(request.content).length > 800 * 1024)
+      throw new DraftRefusedError('size')
     if (request.id) {
       const row = this.rows.get(request.id)
       if (!row || row.authorId !== this.authorId) throw new DraftGoneError()
-      if (
-        this.mode === 'refuse-changed' &&
-        request.baseUpdatedAt !== null &&
-        request.baseUpdatedAt !== row.updatedAt
-      )
-        throw new DraftChangedError()
-      // Today's saveDraft writes every field it is given, clearing the
-      // ones left out.
+      if (row.published) throw new DraftLockedError()
+      if (request.baseUpdatedAt === null)
+        throw new Error('An update without a base')
+      if (request.baseUpdatedAt !== row.updatedAt)
+        throw new DraftChangedError(row.updatedAt)
+      this.clock = Math.max(this.clock + 10, row.updatedAt + 1)
       this.rows.set(request.id, {
         ...row,
         title: request.title,
         content: structuredClone(request.content),
         updatedAt: this.clock,
-        kept: { ...(request.kept ?? {}) },
       })
       return { id: request.id, updatedAt: this.clock }
     }
+    if (request.clientId) {
+      const known = this.clients.get(request.clientId)
+      const existing = known ? this.rows.get(known) : undefined
+      if (existing) return { id: existing.id, updatedAt: existing.updatedAt }
+    }
+    this.clock += 10
     const id = `a${String(this.next++).padStart(5, '0')}`
+    this.creates++
     this.rows.set(id, {
       id,
       authorId: this.authorId,
@@ -164,19 +189,13 @@ export class FakeAccount implements AccountPort {
       content: structuredClone(request.content),
       updatedAt: this.clock,
       published: false,
-      kept: { ...(request.kept ?? {}) },
+      kept: {},
     })
+    if (request.clientId) this.clients.set(request.clientId, id)
     return { id, updatedAt: this.clock }
   }
 
-  async findCreated(fp: string): Promise<string | null> {
-    for (const row of this.rows.values())
-      if (fingerprint(row.title, row.content) === fp) return row.id
-    return null
-  }
-
-  /** When false, the account's copy is not read before an update (as a
-   * subscription-only editor would behave). */
+  /** When false, reading the account's copy fails (an account error). */
   reads = true
 
   readRow = async (id: string): Promise<AccountRow | null> => {
@@ -189,6 +208,19 @@ export class FakeAccount implements AccountPort {
     const row = this.rows.get(id)!
     this.clock += 10
     this.rows.set(id, { ...row, title, content, updatedAt: this.clock })
+  }
+
+  /** Fields this editor never changes, set on the account's row (as the
+   * earlier editor did). */
+  setKept(id: string, kept: KeptFields) {
+    const row = this.rows.get(id)!
+    this.rows.set(id, { ...row, kept })
+  }
+
+  publish(id: string) {
+    const row = this.rows.get(id)!
+    this.clock += 10
+    this.rows.set(id, { ...row, published: true, updatedAt: this.clock })
   }
 
   row(id: string): AccountRow | null {

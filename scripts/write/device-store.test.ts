@@ -264,13 +264,14 @@ describe('the earlier editor backup', () => {
       ...over,
     })
 
-  it('moves into the device store and removes the old key', async () => {
+  it('moves into the device store as a draft of this browser only, and removes the old key', async () => {
     const { store, storage } = await freshStore()
     storage!.setItem(LEGACY_BACKUP_KEY, backup({ articleId: 'a00042' }))
-    const moved = await migrateLegacyBackup(store, storage, 'u1')
+    const moved = await migrateLegacyBackup(store, storage)
     expect(moved).toMatchObject({
       serverId: 'a00042',
-      ownerId: 'u1',
+      // Which account wrote it is not known: no account, until added.
+      ownerId: null,
       title: 'Kettle',
       baseFingerprint: LEGACY_BASE,
       kept: { writerNotes: 'check the ending', tags: ['home'] },
@@ -288,7 +289,7 @@ describe('the earlier editor backup', () => {
       reason: 'failed',
       error: new Error('quota'),
     })
-    expect(await migrateLegacyBackup(store, storage, 'u1')).toBeNull()
+    expect(await migrateLegacyBackup(store, storage)).toBeNull()
     expect(storage!.getItem(LEGACY_BACKUP_KEY)).not.toBeNull()
   })
 
@@ -303,10 +304,10 @@ describe('the earlier editor backup', () => {
         tags: undefined,
       })
     )
-    expect(await migrateLegacyBackup(store, storage, 'u1')).toBeNull()
+    expect(await migrateLegacyBackup(store, storage)).toBeNull()
     expect(storage!.getItem(LEGACY_BACKUP_KEY)).toBeNull()
     storage!.setItem(LEGACY_BACKUP_KEY, '{not json')
-    expect(await migrateLegacyBackup(store, storage, 'u1')).toBeNull()
+    expect(await migrateLegacyBackup(store, storage)).toBeNull()
     expect(storage!.getItem(LEGACY_BACKUP_KEY)).toBeNull()
     expect(await store.list()).toEqual([])
   })
@@ -315,7 +316,7 @@ describe('the earlier editor backup', () => {
     const { store, storage } = await freshStore()
     await store.write(record({ localId: 's-a00042', serverId: 'a00042' }), null)
     storage!.setItem(LEGACY_BACKUP_KEY, backup({ articleId: 'a00042' }))
-    const moved = await migrateLegacyBackup(store, storage, 'u1')
+    const moved = await migrateLegacyBackup(store, storage)
     expect(moved?.localId.startsWith('l-')).toBe(true)
     expect(moved?.serverId).toBeNull()
     expect(await store.list()).toHaveLength(2)
@@ -390,6 +391,9 @@ describe('removal', () => {
     expect(removable({ ...synced, shareLine: { text: 'x' } }, 'u1', open)).toBe(
       false
     )
+    expect(
+      removable({ ...synced, kept: { writerNotes: 'x' } }, 'u1', open)
+    ).toBe(false)
   })
 
   it('prunes only removable records', async () => {
@@ -416,5 +420,28 @@ describe('removal', () => {
     const left = (await store.list()).map((r) => r.localId).sort()
     expect(left).toEqual([unsynced.localId, signedOut.localId].sort())
     expect(storage!.getItem(EMERGENCY_KEY)).toBeNull()
+  })
+
+  it('on sign-out keeps a synced record that holds something only this device has', async () => {
+    const { store, storage } = await freshStore()
+    const plain = record({ rev: 2, syncedRev: 2 })
+    const original = record({ rev: 2, syncedRev: 2, original: doc('whole') })
+    const shareLine = record({
+      rev: 2,
+      syncedRev: 2,
+      shareLine: { text: 'The kettle knows before I do.' },
+    })
+    const backupFields = record({
+      rev: 2,
+      syncedRev: 2,
+      kept: { writerNotes: 'from the earlier editor' },
+    })
+    for (const r of [plain, original, shareLine, backupFields])
+      await store.write(r, null)
+    expect(await clearSyncedRecords(store, storage)).toBe(1)
+    const left = (await store.list()).map((r) => r.localId).sort()
+    expect(left).toEqual(
+      [original.localId, shareLine.localId, backupFields.localId].sort()
+    )
   })
 })

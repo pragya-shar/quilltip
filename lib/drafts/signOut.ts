@@ -20,6 +20,10 @@ export async function clearOnSignOut(): Promise<number> {
 export async function unsavedWordsWarning(
   userId: string
 ): Promise<string | null> {
-  const waiting = await unsyncedRecordsOf(await deviceStore(), userId)
+  const waiting = await unsyncedRecordsOf(
+    await deviceStore(),
+    userId,
+    safeLocalStorage()
+  )
   return waiting.length ? 'You have words not yet saved to your account.' : null
 }

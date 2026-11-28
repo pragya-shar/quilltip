@@ -6,8 +6,8 @@
 // /api/call. The run and user come from cookies (`qt_run`, `qt_user`).
 //
 // Controls (per run, `?run=` or the cookie):
-//   /__delay?name=articles:saveDraft&ms=5000   delay one function ('*': all)
-//   /__fail?name=articles:saveDraft&on=1       fail one function ('*': all mutations)
+//   /__delay?name=write:saveDraft&ms=5000      delay one function ('*': all)
+//   /__fail?name=write:saveDraft&on=1          fail one function ('*': all mutations)
 //   /__state                                  the run's drafts and calls
 //   /__seed (POST JSON article)               add an article to the run
 //   /__permanent?on=1                         permanent storage on

@@ -9,24 +9,37 @@ import {
 /** Below the account's 1 MiB document limit, with room for the row. */
 export const ACCOUNT_DOCUMENT_BYTES = 800_000
 
+/** The most entries one list of a stored value may have in the account
+ * (its limit for any array): a document with a longer content list is
+ * refused whole. */
+export const ACCOUNT_LIST_ENTRIES = 8_192
+
+/** The longest title the account stores. */
+export const ACCOUNT_TITLE_CHARS = 200
+
 /** A limit's share from which the editor shows the count. */
 export const SHOW_LIMIT_FROM = 0.8
 
 export type LimitName =
   | 'size'
   | 'nodes'
+  | 'list'
   | 'depth'
   | 'text'
   | 'images'
   | 'embeds'
+  | 'title'
 
 export type DocumentMeasure = {
   bytes: number
   nodes: number
+  /** The longest content list (paragraphs in the body, items in a list). */
+  widest: number
   depth: number
   longestText: number
   images: number
   embeds: number
+  titleChars: number
 }
 
 export type LimitReport = {
@@ -45,6 +58,7 @@ export function measureDocument(
   doc: JSONContent
 ): DocumentMeasure {
   let nodes = 0
+  let widest = doc.content?.length ?? 0
   let depth = 0
   let longestText = 0
   let images = 0
@@ -56,12 +70,23 @@ export function measureDocument(
     if (node.type === 'youtube') embeds++
     if (typeof node.text === 'string' && node.text.length > longestText)
       longestText = node.text.length
-    if (Array.isArray(node.content) && level <= READING_LIMITS.depth + 1)
+    if (Array.isArray(node.content) && level <= READING_LIMITS.depth + 1) {
+      if (node.content.length > widest) widest = node.content.length
       for (const child of node.content) walk(child, level + 1)
+    }
   }
   for (const child of doc.content ?? []) walk(child, 2)
   const bytes = encoder.encode(JSON.stringify({ title, content: doc })).length
-  return { bytes, nodes, depth, longestText, images, embeds }
+  return {
+    bytes,
+    nodes,
+    widest,
+    depth,
+    longestText,
+    images,
+    embeds,
+    titleChars: title.length,
+  }
 }
 
 /**
@@ -79,6 +104,8 @@ export function checkLimits(
   const shares: [LimitName, number][] = [
     ['size', measure.bytes / ACCOUNT_DOCUMENT_BYTES],
     ['nodes', measure.nodes / READING_LIMITS.nodes],
+    ['list', measure.widest / ACCOUNT_LIST_ENTRIES],
+    ['title', measure.titleChars / ACCOUNT_TITLE_CHARS],
     ['depth', measure.depth / READING_LIMITS.depth],
     ['text', measure.longestText / READING_LIMITS.textLength],
     ['images', measure.images / READING_LIMITS.images],
@@ -86,7 +113,13 @@ export function checkLimits(
   ]
   const [name, share] = shares.reduce((a, b) => (b[1] > a[1] ? b : a))
   let over: LimitName | null =
-    measure.bytes > ACCOUNT_DOCUMENT_BYTES ? 'size' : null
+    measure.titleChars > ACCOUNT_TITLE_CHARS
+      ? 'title'
+      : measure.bytes > ACCOUNT_DOCUMENT_BYTES
+        ? 'size'
+        : measure.widest > ACCOUNT_LIST_ENTRIES
+          ? 'list'
+          : null
   if (!over) {
     try {
       sanitizeReadingDoc(doc, sources)
@@ -114,6 +147,10 @@ export function limitReason(name: LimitName): string {
       return 'This draft is too large to save to your account. Make it shorter, or split it into two articles.'
     case 'nodes':
       return 'This draft has too many paragraphs and pieces to save to your account. Split it into two articles.'
+    case 'list':
+      return `One list or the body holds more than ${ACCOUNT_LIST_ENTRIES.toLocaleString('en-GB')} paragraphs or items, too many to save to your account. Split it into two articles.`
+    case 'title':
+      return `The title is longer than ${ACCOUNT_TITLE_CHARS} characters, too long to save to your account. Shorten it.`
     case 'depth':
       return 'Lists and quotes are nested too deeply to save to your account. Flatten some of them.'
     case 'text':

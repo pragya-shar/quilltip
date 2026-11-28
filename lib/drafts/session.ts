@@ -7,10 +7,14 @@
  *   hide, Close, Publish and sign-out;
  * - the account is asked only for what the device has stored (or, when the
  *   device refuses every write, for what memory holds);
+ * - every update names the account's `updatedAt` its text started from, and
+ *   the account refuses a stale one, so a change made somewhere else is
+ *   never overwritten: this editor's text becomes a draft of its own
+ *   ("Keep both");
+ * - every create carries this device's id for the draft, so a create sent
+ *   again after a lost answer returns the draft it made;
  * - a save that times out stays pending, and the next save waits for it,
- *   so a retry never creates a second article or lands out of order;
- * - a change made somewhere else is never overwritten: this editor's text
- *   becomes a draft of its own ("Keep both");
+ *   so a retry never lands out of order;
  * - a stored document that the editor would cut short is opened read-only
  *   until the writer chooses, and its original stays on the device.
  *
@@ -24,16 +28,27 @@ import {
   sanitizeReadingDoc,
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
-import { clearEmergency, writeEmergency, type DeviceStore } from './deviceStore'
+import {
+  clearEmergency,
+  emergencyWrite,
+  readEmergency,
+  type DeviceStore,
+} from './deviceStore'
 import { documentSignature } from './documentText'
-import { LEGACY_BASE, backupHoldsUnsavedWords } from './legacyBackup'
+import {
+  LEGACY_BASE,
+  backupHoldsUnsavedWords,
+  keptOnlyHere,
+} from './legacyBackup'
 import { checkLimits, type LimitName } from './limits'
 import {
+  EMERGENCY_KEY,
   EMPTY_DOC,
   accountTitle,
   editorTitle,
   fingerprint,
   hasUnsyncedWords,
+  isLocalId,
   localIdForServer,
   newLocalId,
   type DraftRecord,
@@ -47,30 +62,31 @@ export type SaveRequest = {
   localId: string
   /** null: create a draft. */
   id: string | null
-  /** The account's `updatedAt` this text started from, when known. */
+  /** For an update, the account's `updatedAt` this text started from: the
+   * account refuses the update when its copy has moved on. Never null for
+   * an update. */
   baseUpdatedAt: number | null
+  /** For a create, this device's id for the draft: a create sent again
+   * returns the draft the first one made. */
+  clientId: string | null
   title: string
   content: JSONContent
-  /** Sent back exactly as the account had them. */
-  kept: KeptFields | undefined
 }
 
-export type SaveResult = { id: string; updatedAt: number | null }
+/** The draft's id and the account's `updatedAt` after the save: the base
+ * for the next update. */
+export type SaveResult = { id: string; updatedAt: number }
 
 export type AccountPort = {
   save(request: SaveRequest): Promise<SaveResult>
-  /** The id of a draft whose title and body have this fingerprint, if the
-   * account has one: a create whose answer never arrived. */
-  findCreated?(fingerprint: string): Promise<string | null>
-  /** The account's copy now (null: not this writer's draft). Read before
-   * each update, so a change made elsewhere since this editor last heard
-   * is never written over. Throws when it cannot be read. */
+  /** The account's copy now (null: not this writer's draft), read when the
+   * base for an update is not known. Throws when it cannot be read. */
   readRow?(serverId: string): Promise<AccountRow | null>
 }
 
 /** The account refused: the draft changed since this text's base. */
 export class DraftChangedError extends Error {
-  constructor() {
+  constructor(readonly updatedAt: number | null = null) {
     super('The draft changed somewhere else')
   }
 }
@@ -86,6 +102,13 @@ export class DraftLockedError extends Error {
     super('The article is published')
   }
 }
+/** The account refused these words as they are (too large, a title too
+ * long): sending them again cannot work until they change. */
+export class DraftRefusedError extends Error {
+  constructor(readonly limit: LimitName) {
+    super(`The account refused the draft (${limit})`)
+  }
+}
 
 /** The account's copy of a draft, as a subscription delivers it. */
 export type AccountRow = {
@@ -95,6 +118,7 @@ export type AccountRow = {
   content: JSONContent | null
   updatedAt: number
   published: boolean
+  /** Compared with the earlier editor's backup only. */
   kept: KeptFields
 }
 
@@ -114,8 +138,10 @@ export type DraftStatus =
       reason: 'offline' | 'failed' | 'too-large' | 'held'
       limit?: LimitName
     }
-  /** Neither this device nor the account holds the latest words. */
-  | { kind: 'not-saved' }
+  /** Neither this device nor the account holds the latest words.
+   * `oneSlot`: this browser keeps one draft when its storage refuses, and
+   * another draft's unsaved words hold that place. */
+  | { kind: 'not-saved'; oneSlot?: boolean }
   /** Published: not edited here. */
   | { kind: 'locked' }
   /** Not on this device and not in this account. */
@@ -188,8 +214,13 @@ export type SessionOptions = {
   timeoutMs?: number
   /** Something visible changed (status, ids, notice). */
   onChange?: () => void
-  /** The editor must show another version (the account's newer text). */
+  /** The editor must show another version (the account's newer text, or a
+   * later copy another tab stored). */
   onReplace?: (doc: JSONContent, title: string) => void
+  /** Marks a draft open in this tab until the returned function is called
+   * (`holdOpen`), so the desk in another tab neither removes nor sends
+   * it. The session holds it until its last save has settled. */
+  hold?: (localId: string) => () => void
 }
 
 export type OpenTarget =
@@ -197,6 +228,9 @@ export type OpenTarget =
   | { kind: 'account'; serverId: string }
 
 const RETRY_MS = [2_000, 4_000, 8_000, 16_000, 30_000]
+/** Server refusals of one text tried before the session stops trying on
+ * its own (the next change, or coming back online, tries again). */
+const MAX_FAILURES = 6
 const FORK_SUFFIX = ' (this device)'
 
 function forkTitle(title: string): string {
@@ -259,10 +293,17 @@ function hasWords(record: DraftRecord): boolean {
 }
 
 type Pending = {
+  /** The answer, or the account's copy showing this text, whichever is
+   * first. */
   promise: Promise<SaveResult>
   rev: number
   fingerprint: string
   forLocalId: string
+  /** For a create sent again: the text an earlier create (before a
+   * reload) sent, which the draft may hold instead. */
+  earlier: string | null
+  /** Settles `promise` from the account's copy. */
+  byRow: (result: SaveResult) => void
 }
 
 export class DraftSession {
@@ -276,6 +317,8 @@ export class DraftSession {
   private readonly timeoutMs: number
   private readonly onChange: () => void
   private onReplace: (doc: JSONContent, title: string) => void
+  private readonly markOpen: ((localId: string) => () => void) | null
+  private readonly releases = new Map<string, () => void>()
 
   private userId: string | null
   private account: AccountPort | null
@@ -302,11 +345,27 @@ export class DraftSession {
   private pushing: Promise<void> | null = null
   private pushAgain = false
   private accountTrouble: 'offline' | 'failed' | null = null
+  /** Server refusals of the latest text in a row; at `MAX_FAILURES` the
+   * session stops trying on its own. */
+  private failures = 0
+  private stopped = false
+  /** Fingerprints of text this editor sent or started from. */
   private known = new Set<string>()
   private reconciled = false
+  /** This session heard from the account (its copy, or a save's answer):
+   * until then the base this device kept may be stale. */
+  private heard = false
   private closed = false
+  private closing: Promise<void> | null = null
   /** Published and removed from this device: nothing is written again. */
   private forgotten = false
+  /** The writer's latest change here that the device has not stored yet
+   * (0: none). */
+  private ownRev = 0
+  /** Revisions up to here were stored by another tab, which sends them. */
+  private foreignRev = -1
+  /** The emergency slot refused this draft for another draft's words. */
+  private slotTaken = false
 
   /** Rises whenever something visible changes (see `subscribe`). */
   version = 0
@@ -317,11 +376,14 @@ export class DraftSession {
   gone = false
   limitOver: LimitName | null = null
   notice: DraftNotice | null = null
+  /** The account's copy could not be read (not the same as absent). */
+  rowTrouble = false
 
   private constructor(
     options: SessionOptions,
     record: DraftRecord,
-    stored: boolean,
+    storedRev: number | null,
+    safe: boolean,
     loading: boolean
   ) {
     this.store = options.store
@@ -339,26 +401,28 @@ export class DraftSession {
       for (const listener of this.listeners) listener()
     }
     this.onReplace = options.onReplace ?? (() => {})
+    this.markOpen = options.hold ?? null
     this.userId = options.userId
     this.account = options.account
     this.record = record
     this.editorDoc = record.doc
-    this.storedRev = stored ? record.rev : null
-    this.safeRev = stored ? record.rev : 0
+    this.storedRev = storedRev
+    this.safeRev = safe ? record.rev : 0
     this.safeSnapshot = {
       rev: this.safeRev,
       title: record.title,
       doc: record.doc,
     }
     this.loading = loading
-    if (record.baseFingerprint && record.baseFingerprint !== LEGACY_BASE)
-      this.known.add(record.baseFingerprint)
+    this.learn(record)
+    this.holdOpen(record.localId)
   }
 
   /**
-   * Opens a draft from this device. For an article id, the device copy
-   * shows at once if there is one; `applyAccountRow` then reconciles it
-   * with the account's copy (and is required when there is none).
+   * Opens a draft from this device (or from the emergency slot, when it
+   * holds a later copy the store refused). For an article id, the device
+   * copy shows at once if there is one; `applyAccountRow` then reconciles
+   * it with the account's copy (and is required when there is none).
    */
   static async open(
     options: SessionOptions,
@@ -368,8 +432,30 @@ export class DraftSession {
       target.kind === 'local'
         ? await options.store.get(target.localId)
         : await options.store.findByServerId(target.serverId)
+    const slot =
+      options.store.kind === 'indexeddb'
+        ? readEmergency(options.storage ?? null)
+        : null
+    const slotIsLater =
+      slot !== null &&
+      (found
+        ? slot.localId === found.localId && slot.rev > found.rev
+        : target.kind === 'local'
+          ? slot.localId === target.localId
+          : slot.serverId === target.serverId)
+    if (slot && slotIsLater) {
+      const session = new DraftSession(
+        options,
+        slot,
+        found?.rev ?? null,
+        true,
+        false
+      )
+      session.checkOpening(slot.doc)
+      return session
+    }
     if (found) {
-      const session = new DraftSession(options, found, true, false)
+      const session = new DraftSession(options, found, found.rev, true, false)
       session.checkOpening(found.doc)
       return session
     }
@@ -389,7 +475,33 @@ export class DraftSession {
       savedAt: (options.now ?? Date.now)(),
       syncedRev: null,
     }
-    return new DraftSession(options, fresh, false, target.kind === 'account')
+    return new DraftSession(
+      options,
+      fresh,
+      null,
+      false,
+      target.kind === 'account'
+    )
+  }
+
+  /** Remembers the text a record says this editor started from or sent. */
+  private learn(record: DraftRecord) {
+    if (record.baseFingerprint && record.baseFingerprint !== LEGACY_BASE)
+      this.known.add(record.baseFingerprint)
+    if (record.sentFingerprint) this.known.add(record.sentFingerprint)
+  }
+
+  private holdOpen(localId: string) {
+    if (this.markOpen && !this.releases.has(localId))
+      this.releases.set(localId, this.markOpen(localId))
+  }
+
+  private release(localId?: string) {
+    for (const [id, release] of [...this.releases])
+      if (localId === undefined || id === localId) {
+        release()
+        this.releases.delete(id)
+      }
   }
 
   // -------------------------------------------------------------------------
@@ -418,7 +530,9 @@ export class DraftSession {
     const latest = this.record.rev
     const accountHas = (this.record.syncedRev ?? -1) >= latest
     if (this.safeRev < latest && this.deviceFailedAt !== null && !accountHas)
-      return { kind: 'not-saved' }
+      return this.slotTaken
+        ? { kind: 'not-saved', oneSlot: true }
+        : { kind: 'not-saved' }
     if (latest === 0 && !this.record.serverId) return { kind: 'new' }
     if (!this.syncs) return { kind: 'device' }
     if (this.limitOver)
@@ -471,8 +585,11 @@ export class DraftSession {
       this.editorDoc = next.doc
     }
     this.record.rev += 1
+    this.ownRev = this.record.rev
     this.record.savedAt = this.now()
     this.limitOver = null
+    this.failures = 0
+    this.stopped = false
     this.scheduleDevice()
     this.scheduleAccount(this.accountDelayMs)
     this.onChange()
@@ -483,6 +600,7 @@ export class DraftSession {
     if (this.closed || this.locked || this.gone) return
     this.record.shareLine = shareLine
     this.record.rev += 1
+    this.ownRev = this.record.rev
     this.scheduleDevice()
     // The text did not change: the account is asked for nothing new, and
     // the status comes back to Saved at once.
@@ -497,6 +615,7 @@ export class DraftSession {
       return
     this.record.ownerId = this.userId
     this.record.rev += 1
+    this.ownRev = this.record.rev
     await this.flushDevice()
     this.onChange()
     await this.push()
@@ -511,6 +630,7 @@ export class DraftSession {
     if (!this.record.original) this.record.original = this.record.doc
     this.record.doc = this.editorDoc
     this.record.rev += 1
+    this.ownRev = this.record.rev
     this.onChange()
     await this.flushDevice()
     this.scheduleAccount(0)
@@ -563,22 +683,65 @@ export class DraftSession {
     const result = await this.store.write(snapshot, this.storedRev)
     if (result.ok) {
       this.storedRev = result.record.rev
+      if (this.ownRev <= snapshot.rev) this.ownRev = 0
       this.markSafe(snapshot)
       if (!this.record.serverId && result.record.serverId)
         this.record.serverId = result.record.serverId
-      clearEmergencyUpTo(this.storage, snapshot)
+      // The slot is a second copy only while IndexedDB holds the draft; as
+      // the only store it is the copy itself.
+      if (this.store.kind === 'indexeddb')
+        clearEmergencyUpTo(this.storage, snapshot)
     } else if (result.reason === 'conflict') {
+      // Another tab stored this draft. With nothing of this editor's own
+      // missing from that copy, it is this draft's latest: it is shown.
+      if (this.ownRev === 0 && !this.pending) {
+        this.takeStored(result.stored)
+        return
+      }
       await this.fork('device-changed')
       return
-    } else if (writeEmergency(snapshot, this.storage)) {
-      this.markSafe(snapshot)
     } else {
-      this.deviceFailedAt = snapshot.rev
+      const slot = emergencyWrite(snapshot, this.storage)
+      if (slot === 'written') this.markSafe(snapshot)
+      else {
+        this.deviceFailedAt = snapshot.rev
+        this.slotTaken = slot === 'taken'
+      }
     }
     this.onChange()
   }
 
+  /** Shows the copy another tab stored, which holds everything of this
+   * editor's. Its words that the account lacks are that tab's to send. */
+  private takeStored(stored: DraftRecord) {
+    this.record = { ...stored }
+    this.storedRev = stored.rev
+    this.safeRev = stored.rev
+    this.safeSnapshot = {
+      rev: stored.rev,
+      title: stored.title,
+      doc: stored.doc,
+    }
+    this.deviceFailedAt = null
+    this.slotTaken = false
+    this.ownRev = 0
+    this.foreignRev = stored.rev
+    this.learn(stored)
+    this.checkOpening(stored.doc)
+    this.onReplace(this.editorDoc, this.record.title)
+    this.onChange()
+  }
+
+  /** Before acting on a change made elsewhere: another tab may have
+   * stored a later copy of this draft. */
+  private async refreshFromDevice() {
+    if (this.pending || this.ownRev !== 0) return
+    const stored = await this.store.get(this.record.localId)
+    if (stored && stored.rev !== this.storedRev) this.takeStored(stored)
+  }
+
   private markSafe(snapshot: DraftRecord) {
+    this.slotTaken = false
     if (snapshot.rev >= this.safeRev) {
       this.safeRev = snapshot.rev
       this.safeSnapshot = {
@@ -594,7 +757,8 @@ export class DraftSession {
   /**
    * The page is being hidden or closed: write the open draft to the
    * emergency slot synchronously (IndexedDB may not finish), and start the
-   * device write. Returns whether the latest words are safe on this device.
+   * device write. Returns whether the latest words are safe: on this
+   * device, or in the account.
    */
   pageHidden(): boolean {
     if (this.held || this.locked || this.gone || this.loading || this.forgotten)
@@ -604,14 +768,15 @@ export class DraftSession {
     let safe = this.safeRev >= latest
     if (!safe) {
       const snapshot = { ...this.record, savedAt: this.now() }
-      if (writeEmergency(snapshot, this.storage)) {
+      const slot = emergencyWrite(snapshot, this.storage)
+      if (slot === 'written') {
         this.markSafe(snapshot)
         safe = true
-      }
+      } else if (slot === 'taken') this.slotTaken = true
     }
     void this.flushDevice()
     if (this.syncs) void this.push()
-    return safe
+    return safe || (this.record.syncedRev ?? -1) >= latest
   }
 
   // -------------------------------------------------------------------------
@@ -649,6 +814,8 @@ export class DraftSession {
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.retryIndex = 0
+    this.failures = 0
+    this.stopped = false
     void this.push()
   }
 
@@ -700,14 +867,30 @@ export class DraftSession {
           }
         : this.safeSnapshot
       const synced = this.record.syncedRev ?? -1
-      if (!this.pending && synced >= snap.rev) return
-      if (!this.pending && snap.rev === 0 && !this.record.serverId) return
 
       if (!this.pending) {
+        if (synced >= snap.rev) return
+        if (snap.rev === 0 && !this.record.serverId) return
+        // Another tab's words: that tab sends them.
+        if (snap.rev <= this.foreignRev) return
+        if (this.stopped) return
+        // A draft this device kept, whose account copy this session has not
+        // heard of: its base may be stale (a save that landed before a
+        // reload). The account's copy decides first.
+        if (this.record.serverId && !this.heard) return
         const fp = fingerprint(snap.title, snap.doc)
         // Nothing the account lacks: the change was not to the text.
-        if (this.record.serverId && fp === this.record.baseFingerprint) {
-          await this.confirmed(snap.rev, fp, null, this.record.serverId)
+        if (
+          this.record.serverId &&
+          this.record.baseUpdatedAt !== null &&
+          fp === this.record.baseFingerprint
+        ) {
+          await this.confirmed(
+            snap.rev,
+            fp,
+            this.record.baseUpdatedAt,
+            this.record.serverId
+          )
           continue
         }
         const limits = checkLimits(
@@ -721,44 +904,52 @@ export class DraftSession {
           return
         }
         this.limitOver = null
-        if (!this.record.serverId && this.record.createFingerprint) {
-          const found = await this.findEarlierCreate()
-          if (found) continue
+        // An update names its base; without one, the account's copy is
+        // read first.
+        if (this.record.serverId && this.record.baseUpdatedAt === null) {
+          if (await this.findBase()) continue
+          return
         }
-        if (this.record.serverId && !(await this.accountStillOurs())) return
+        const localId = this.record.localId
+        const serverId = this.record.serverId
+        const base = this.record.baseUpdatedAt
+        // A create sent before (and never answered) may have landed.
+        const earlier = serverId ? null : (this.record.sentFingerprint ?? null)
+        // Kept before the save goes: after a reload, the account's copy
+        // with this text is known as this device's own save.
         this.known.add(fp)
-        if (!this.record.serverId) {
-          this.record.createFingerprint = fp
-          await this.store.update(this.record.localId, (r) => ({
-            ...r,
-            createFingerprint: fp,
-          }))
-        }
-        const account = this.account!
-        const promise = account.save({
-          localId: this.record.localId,
-          id: this.record.serverId,
-          baseUpdatedAt: this.record.baseUpdatedAt,
+        this.record.sentFingerprint = fp
+        await this.store.update(localId, (r) => ({
+          ...r,
+          sentFingerprint: fp,
+        }))
+        if (this.record.localId !== localId || this.pending) continue
+        const account = this.account
+        if (!account || !this.syncs || this.locked || this.gone) return
+        let byRow!: (result: SaveResult) => void
+        const viaRow = new Promise<SaveResult>((resolve) => (byRow = resolve))
+        const sent = account.save({
+          localId,
+          id: serverId,
+          baseUpdatedAt: serverId ? base : null,
+          clientId: serverId || !isLocalId(localId) ? null : localId,
           title: accountTitle(snap.title),
           content: snap.doc,
-          kept: this.record.kept,
         })
         const pending: Pending = {
-          promise,
+          promise: Promise.race([sent, viaRow]),
           rev: snap.rev,
           fingerprint: fp,
-          forLocalId: this.record.localId,
+          forLocalId: localId,
+          earlier,
+          byRow,
         }
         this.pending = pending
         // An answer that arrives after a timeout is applied straight away.
-        promise.then(
-          () => {
-            if (this.pending === pending && !this.pushing) void this.push()
-          },
-          () => {
-            if (this.pending === pending && !this.pushing) void this.push()
-          }
-        )
+        const wake = () => {
+          if (this.pending === pending && !this.pushing) void this.push()
+        }
+        pending.promise.then(wake, wake)
         if (this.accountTrouble === null) this.onChange()
       }
 
@@ -778,7 +969,23 @@ export class DraftSession {
         return
       }
       this.retryIndex = 0
+      this.failures = 0
       this.accountTrouble = null
+      if (pending.earlier && pending.earlier !== pending.fingerprint) {
+        // The create was sent again: the draft it names may hold the
+        // earlier create's words, not these. Its copy says which.
+        const id = outcome.value.id
+        this.record.serverId = id
+        this.record.baseUpdatedAt = null
+        this.heard = true
+        await this.store.update(this.record.localId, (r) => ({
+          ...r,
+          serverId: id,
+          baseUpdatedAt: null,
+        }))
+        this.onChange()
+        continue
+      }
       await this.confirmed(
         pending.rev,
         pending.fingerprint,
@@ -789,14 +996,18 @@ export class DraftSession {
   }
 
   /**
-   * Reads the account's copy before an update. False when the update must
-   * not go: the copy changed elsewhere (both are kept), is gone, is
-   * published, or could not be read (tried again later).
+   * Reads the account's copy to learn the base for the next update. False
+   * when nothing may be sent now: the copy changed elsewhere (both are
+   * kept), is gone, is published, or could not be read (tried later).
    */
-  private async accountStillOurs(): Promise<boolean> {
+  private async findBase(): Promise<boolean> {
     const read = this.account?.readRow
     const id = this.record.serverId
-    if (!read || !id) return true
+    if (!read || !id) {
+      this.accountTrouble = 'failed'
+      this.onChange()
+      return false
+    }
     let row: AccountRow | null
     try {
       row = await read(id)
@@ -821,8 +1032,17 @@ export class DraftSession {
       await this.fork('account-changed')
       return false
     }
-    if (fp === this.record.baseFingerprint)
-      this.record.baseUpdatedAt = row.updatedAt
+    const updatedAt = row.updatedAt
+    this.heard = true
+    this.record.baseFingerprint = fp
+    this.record.baseUpdatedAt = updatedAt
+    this.record.sentFingerprint = null
+    await this.store.update(this.record.localId, (r) => ({
+      ...r,
+      baseFingerprint: fp,
+      baseUpdatedAt: updatedAt,
+      sentFingerprint: null,
+    }))
     return true
   }
 
@@ -851,50 +1071,27 @@ export class DraftSession {
     })
   }
 
-  private async findEarlierCreate(): Promise<boolean> {
-    const lookup = this.account?.findCreated
-    const fp = this.record.createFingerprint
-    if (!lookup || !fp) return false
-    let id: string | null = null
-    try {
-      id = await lookup(fp)
-    } catch {
-      return false
-    }
-    if (!id) return false
-    this.record.serverId = id
-    this.record.createFingerprint = null
-    this.record.baseFingerprint = fp
-    this.known.add(fp)
-    await this.store.update(this.record.localId, (r) => ({
-      ...r,
-      serverId: id,
-      createFingerprint: null,
-      baseFingerprint: fp,
-    }))
-    this.onChange()
-    return true
-  }
-
   private async confirmed(
     rev: number,
     fp: string,
-    updatedAt: number | null,
+    updatedAt: number,
     id: string
   ) {
+    this.heard = true
+    this.known.add(fp)
     this.record.serverId = id
     this.record.syncedRev = Math.max(this.record.syncedRev ?? 0, rev)
     this.record.baseFingerprint = fp
-    if (updatedAt !== null) this.record.baseUpdatedAt = updatedAt
-    this.record.createFingerprint = null
+    this.record.baseUpdatedAt = updatedAt
+    this.record.sentFingerprint = null
     const synced = this.record.syncedRev
     await this.store.update(this.record.localId, (r) => ({
       ...r,
       serverId: id,
       syncedRev: Math.min(Math.max(r.syncedRev ?? 0, synced), r.rev),
       baseFingerprint: fp,
-      baseUpdatedAt: updatedAt ?? r.baseUpdatedAt,
-      createFingerprint: null,
+      baseUpdatedAt: updatedAt,
+      sentFingerprint: null,
     }))
     this.onChange()
   }
@@ -913,9 +1110,17 @@ export class DraftSession {
       this.onChange()
       return
     }
+    if (error instanceof DraftRefusedError) {
+      // Kept on this device; the editor says why. The next change tries.
+      this.limitOver = error.limit
+      this.onChange()
+      return
+    }
     this.accountTrouble = 'failed'
+    this.failures++
+    if (this.failures >= MAX_FAILURES) this.stopped = true
+    else this.scheduleRetry()
     this.onChange()
-    this.scheduleRetry()
   }
 
   // -------------------------------------------------------------------------
@@ -929,6 +1134,7 @@ export class DraftSession {
    */
   async applyAccountRow(row: AccountRow | null): Promise<void> {
     if (this.closed) return
+    this.rowTrouble = false
     if (!this.reconciled) {
       this.reconciled = true
       await this.reconcile(row)
@@ -948,25 +1154,80 @@ export class DraftSession {
       return
     }
     const fp = fingerprint(row.title, row.content)
+    const pending = this.pending
+    if (pending && fp === pending.fingerprint) {
+      // This editor's save landed; its answer may still be on the way.
+      pending.byRow({ id: row.id, updatedAt: row.updatedAt })
+      return
+    }
     if (this.known.has(fp)) {
-      if (fp === this.record.baseFingerprint)
-        this.record.baseUpdatedAt = row.updatedAt
+      this.knownRow(row, fp)
       return
     }
     // A change made somewhere else.
-    if (this.dirty) await this.fork('account-changed')
-    else await this.adopt(row)
+    if (this.dirty) {
+      await this.fork('account-changed')
+      return
+    }
+    // Another tab may hold a later copy (it may have made this change).
+    await this.refreshFromDevice()
+    if (this.known.has(fp)) {
+      this.knownRow(row, fp)
+      return
+    }
+    // Another tab's words the account lacks: that tab decides.
+    if (hasUnsyncedWords(this.record)) return
+    await this.adopt(row)
   }
 
-  /** Words this editor has that the account has not confirmed. */
+  /**
+   * The account holds text this device sent or started from: nothing made
+   * elsewhere is in it, so it is the base for the next update. Only a later
+   * copy moves the base, and never while a save is on its way (its answer
+   * sets it).
+   */
+  private knownRow(row: AccountRow, fp: string) {
+    if (this.pending) return
+    if (row.updatedAt <= (this.record.baseUpdatedAt ?? -Infinity)) return
+    this.record.baseFingerprint = fp
+    this.record.baseUpdatedAt = row.updatedAt
+  }
+
+  /**
+   * The account's copy could not be read (an account error). Not the same
+   * as "the account has no such draft": nothing is forked or hidden, and
+   * the screen says the copy could not be read.
+   */
+  accountUnreadable() {
+    this.rowTrouble = true
+    this.onChange()
+  }
+
+  /**
+   * No account copy can be read (signed out): the device copy shows as it
+   * is; a draft with no device copy is not here.
+   */
+  accountUnknown() {
+    if (this.reconciled) return
+    this.reconciled = true
+    if (this.storedRev === null && this.safeRev === 0 && this.record.serverId)
+      this.gone = true
+    this.loading = false
+    this.onChange()
+  }
+
+  /** Words this editor has that the account has not confirmed (another
+   * tab's are that tab's). */
   private get dirty(): boolean {
     return (
-      this.pending !== null || (this.record.syncedRev ?? -1) < this.record.rev
+      this.pending !== null ||
+      ((this.record.syncedRev ?? -1) < this.record.rev &&
+        this.record.rev > this.foreignRev)
     )
   }
 
   private async reconcile(row: AccountRow | null) {
-    const stored = this.storedRev !== null
+    const stored = this.storedRev !== null || this.safeRev > 0
     if (!row) {
       if (stored && this.record.serverId && hasWords(this.record)) {
         this.loading = false
@@ -976,7 +1237,6 @@ export class DraftSession {
       }
       return
     }
-    this.record.kept = row.kept
     if (row.published) {
       this.locked = true
       this.record.title = editorTitle(row.title)
@@ -984,9 +1244,10 @@ export class DraftSession {
         editorVersion(row.content ?? EMPTY_DOC, this.sources) ?? EMPTY_DOC
       return
     }
+    this.heard = true
     const fpRow = fingerprint(row.title, row.content)
-    // This editor sent these words (the answer may not have arrived yet).
-    const ours = this.known.has(fpRow) || this.record.baseFingerprint === fpRow
+    // This editor sent these words (the answer may not have arrived).
+    const ours = this.known.has(fpRow)
     this.known.add(fpRow)
     if (!stored) {
       this.record = {
@@ -1005,63 +1266,104 @@ export class DraftSession {
       await this.flushDevice()
       return
     }
-    const fpRecord = fingerprint(this.record.title, this.record.doc)
-    if (fpRecord === fpRow) {
-      this.record.syncedRev = this.record.rev
-      this.record.baseFingerprint = fpRow
-      this.record.baseUpdatedAt = row.updatedAt
-      await this.store.update(this.record.localId, (r) => ({
-        ...r,
-        syncedRev: r.rev,
-        baseFingerprint: fpRow,
-        baseUpdatedAt: row.updatedAt,
-      }))
+    if (this.record.baseFingerprint === LEGACY_BASE) {
+      await this.reconcileBackup(row, fpRow)
       return
     }
-    if (ours) {
-      // The account is where this device's changes started: they are newer.
+    const fpRecord = fingerprint(this.record.title, this.record.doc)
+    if (fpRecord === fpRow || ours) {
+      // The account holds this device's words, or the text its changes
+      // started from (then the device's are newer and are sent).
+      if (fpRecord === fpRow) this.record.syncedRev = this.record.rev
       this.record.baseFingerprint = fpRow
       this.record.baseUpdatedAt = row.updatedAt
-      this.scheduleAccount(0)
+      this.record.sentFingerprint = null
+      const synced = fpRecord === fpRow
+      await this.store.update(this.record.localId, (r) => ({
+        ...r,
+        syncedRev: synced ? r.rev : r.syncedRev,
+        baseFingerprint: fpRow,
+        baseUpdatedAt: row.updatedAt,
+        sentFingerprint: null,
+      }))
+      if (!synced) this.scheduleAccount(0)
       return
     }
     if (!hasUnsyncedWords(this.record)) {
       await this.adopt(row)
       return
     }
-    if (this.record.baseFingerprint === LEGACY_BASE) {
-      const unsaved = backupHoldsUnsavedWords(
-        {
-          title: this.record.title,
-          content: this.record.doc,
-          ...this.record.kept,
-          savedAt: this.record.savedAt,
-        },
-        { ...row, ...row.kept }
-      )
-      if (!unsaved) await this.adopt(row)
-      else await this.fork('account-changed')
-      return
-    }
     await this.fork('account-changed')
   }
 
-  /** Shows the account's newer text; nothing here was unsaved. */
+  /**
+   * The earlier editor's backup against the account's copy: compared by
+   * every field. Words the account lacks become a draft of their own on
+   * this device; fields this editor does not show (notes, tags, excerpt,
+   * cover) stay on this device with the record. The record joins the
+   * signed-in writer's account only when the account's copy is theirs and
+   * the backup's words are all in it.
+   */
+  private async reconcileBackup(row: AccountRow, fpRow: string) {
+    const record = this.record
+    const unsaved = backupHoldsUnsavedWords(
+      {
+        title: record.title,
+        content: record.doc,
+        ...record.kept,
+        savedAt: record.savedAt,
+      },
+      { ...row, ...row.kept }
+    )
+    const sameWords = fingerprint(record.title, record.doc) === fpRow
+    if (!sameWords && unsaved) {
+      await this.fork('account-changed')
+      return
+    }
+    const onlyHere = keptOnlyHere(record.kept, row.kept)
+    if (onlyHere) record.kept = onlyHere
+    else delete record.kept
+    if (row.authorId === this.userId) record.ownerId = row.authorId
+    if (!sameWords) {
+      await this.adopt(row)
+      return
+    }
+    record.syncedRev = record.rev
+    record.baseFingerprint = fpRow
+    record.baseUpdatedAt = row.updatedAt
+    const { ownerId, kept } = record
+    await this.store.update(record.localId, (r) => {
+      const next: DraftRecord = {
+        ...r,
+        ownerId,
+        syncedRev: r.rev,
+        baseFingerprint: fpRow,
+        baseUpdatedAt: row.updatedAt,
+      }
+      if (kept) next.kept = kept
+      else delete next.kept
+      return next
+    })
+    this.onChange()
+  }
+
+  /** Shows the account's newer text; nothing here was unsaved. The editor
+   * shows it before anything else happens, so typing goes on top of it. */
   private async adopt(row: AccountRow) {
     const fp = fingerprint(row.title, row.content)
     this.known.add(fp)
     this.record.title = editorTitle(row.title)
     this.record.doc = row.content ?? EMPTY_DOC
-    this.record.kept = row.kept
     this.record.rev += 1
     this.record.syncedRev = this.record.rev
     this.record.baseFingerprint = fp
     this.record.baseUpdatedAt = row.updatedAt
+    this.record.sentFingerprint = null
     this.editorDoc = this.record.doc
     this.checkOpening(this.record.doc)
-    await this.flushDevice()
     this.onReplace(this.editorDoc, this.record.title)
     this.onChange()
+    await this.flushDevice()
   }
 
   /**
@@ -1126,6 +1428,7 @@ export class DraftSession {
     }
     if (old.kept) copy.kept = old.kept
     if (old.original) copy.original = old.original
+    this.holdOpen(copy.localId)
     const drop =
       reason !== 'device-changed' && this.storedRev !== null
         ? [{ localId: old.localId, ifRev: this.storedRev }]
@@ -1137,13 +1440,24 @@ export class DraftSession {
     this.known.clear()
     this.accountTrouble = null
     this.retryIndex = 0
+    this.failures = 0
+    this.stopped = false
+    this.foreignRev = -1
     this.record = copy
     this.editorDoc = copy.doc
     this.storedRev = stored ? copy.rev : null
     this.safeRev = 0
+    this.ownRev = stored ? 0 : copy.rev
     if (stored) this.markSafe(copy)
-    else if (writeEmergency(copy, this.storage)) this.markSafe(copy)
-    else this.deviceFailedAt = copy.rev
+    else {
+      const slot = emergencyWrite(copy, this.storage)
+      if (slot === 'written') this.markSafe(copy)
+      else {
+        this.deviceFailedAt = copy.rev
+        this.slotTaken = slot === 'taken'
+      }
+    }
+    this.release(old.localId)
     this.notice =
       reason === 'account-gone'
         ? { kind: 'account-gone' }
@@ -1178,28 +1492,46 @@ export class DraftSession {
     this.locked = true
     this.cancelAccountTimers()
     if (this.deviceTimer !== null) this.timers.clearTimeout(this.deviceTimer)
-    if ((this.record.syncedRev ?? -1) < this.record.rev) return
+    if ((this.record.syncedRev ?? -1) < this.record.rev) {
+      this.release()
+      return
+    }
     await this.store.remove(this.record.localId, this.record.rev)
     clearEmergency(this.record.localId, this.storage)
     this.storedRev = null
+    this.release()
     this.onChange()
   }
 
-  /** The writer left the editor: store everything, ask the account, and
-   * stop. Resolves once the device holds the words (not the account). */
-  async close(): Promise<void> {
-    await this.flushDevice()
-    if (this.syncs && !this.held) void this.push()
-    this.closed = true
-    if (this.deviceTimer !== null) this.timers.clearTimeout(this.deviceTimer)
-    if (this.accountTimer !== null) this.timers.clearTimeout(this.accountTimer)
+  /**
+   * The writer left the editor: store everything, ask the account, and
+   * stop. Resolves once the device holds the words (not the account). The
+   * draft stays marked open in this tab until the last save has settled,
+   * so the desk never sends it a second time. Calling it again returns the
+   * same promise.
+   */
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      try {
+        await this.flushDevice()
+        if (this.syncs && !this.held) void this.push()
+      } finally {
+        this.closed = true
+        if (this.deviceTimer !== null)
+          this.timers.clearTimeout(this.deviceTimer)
+        if (this.accountTimer !== null)
+          this.timers.clearTimeout(this.accountTimer)
+        void this.settled().finally(() => this.release())
+      }
+    })()
+    return this.closing
   }
 }
 
 /**
  * Sends the signed-in writer's drafts whose words reached this device but
  * not the account (a tab closed before its save went out), each after
- * checking the account's copy so nothing made elsewhere is overwritten.
+ * reading the account's copy so nothing made elsewhere is overwritten.
  * Skips drafts open in a tab, and does nothing when that cannot be known.
  */
 export async function sendWaitingDrafts(options: {
@@ -1249,10 +1581,12 @@ export async function sendWaitingDrafts(options: {
   return sent
 }
 
+/** Clears the emergency slot once the store holds its revision of this
+ * draft or a later one; a later revision in the slot stays. */
 function clearEmergencyUpTo(storage: Storage | null, snapshot: DraftRecord) {
   if (!storage) return
   try {
-    const raw = storage.getItem('quilltip:draft-emergency:v1')
+    const raw = storage.getItem(EMERGENCY_KEY)
     if (!raw) return
     const held = JSON.parse(raw) as { localId?: string; rev?: number }
     if (held.localId === snapshot.localId && (held.rev ?? 0) <= snapshot.rev)

@@ -1,23 +1,19 @@
 'use client'
 
 /**
- * The desk's data and actions: the account's drafts and published articles,
- * this device's drafts (read after first paint), adding signed-out drafts
- * to the account on the writer's tap, and delete with a short Undo. Until
- * the account offers a bounded desk list, the drafts come from
- * `articles.getUserDrafts` (every draft with its body; fine at testnet
- * size) and published articles from `getCreatorRecentWork`.
+ * The desk's data and actions: the account's drafts and published articles
+ * (`write.desk`, bounded, no article bodies), this device's drafts (read
+ * after first paint), adding signed-out drafts to the account on the
+ * writer's tap, and delete with a short Undo (`lib/drafts/deleteQueue`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConvex, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { buildArticlePublicPath } from '@/lib/articles/public-url'
+import { DeleteQueue, type DeletePhase } from '@/lib/drafts/deleteQueue'
 import type { DraftRecord } from '@/lib/drafts/record'
-import {
-  deskDrafts,
-  type AccountDraft,
-  type DeskDraft,
-} from '@/lib/drafts/desk'
+import { deskDrafts, type DeskDraft } from '@/lib/drafts/desk'
 import { makeAccountPort, makeRowReader } from './accountPort'
 
 /** How long a deleted draft can be brought back before it goes. */
@@ -30,34 +26,31 @@ export type PublishedRow = {
   at: number
 }
 
+export type DeletingDraft = { draft: DeskDraft; phase: DeletePhase }
+
 type Auth = { loading: boolean; userId: string | null }
+
+async function deviceList(): Promise<DraftRecord[]> {
+  const [{ writeStore }, { deviceRecords }, { safeLocalStorage }] =
+    await Promise.all([
+      import('@/lib/drafts/openStore'),
+      import('@/lib/drafts/maintenance'),
+      import('@/lib/drafts/deviceStore'),
+    ])
+  return deviceRecords(await writeStore(), safeLocalStorage())
+}
 
 export function useDrafts(auth: Auth) {
   const convex = useConvex()
   const signedIn = !auth.loading && auth.userId !== null
-  const account = useQuery(
-    api.articles.getUserDrafts,
-    signedIn ? {} : 'skip'
-  ) as AccountDraft[] | undefined
-  const recent = useQuery(
-    api.articles.getCreatorRecentWork,
-    signedIn ? { limit: 20 } : 'skip'
-  )
+  const desk = useQuery(api.write.desk, signedIn ? {} : 'skip')
   const [records, setRecords] = useState<DraftRecord[] | null>(null)
-  const [deleting, setDeleting] = useState<Map<string, DeskDraft>>(new Map())
   const [failed, setFailed] = useState<string | null>(null)
-  const timers = useRef(
-    new Map<
-      string,
-      { timer: ReturnType<typeof setTimeout>; draft: DeskDraft }
-    >()
-  )
+  const [deleteVersion, setDeleteVersion] = useState(0)
 
   const reload = useCallback(async () => {
-    const { writeStore } = await import('@/lib/drafts/openStore')
-    const store = await writeStore(auth.userId)
-    setRecords(await store.list())
-  }, [auth.userId])
+    setRecords(await deviceList())
+  }, [])
 
   // This device's drafts, after first paint; then, signed in, tidy the
   // store and send any words a closed tab left only here.
@@ -72,46 +65,105 @@ export function useDrafts(auth: Auth) {
           import('@/lib/drafts/session'),
           import('@/lib/drafts/deviceStore'),
         ])
-      const store = await writeStore(auth.userId)
+      const store = await writeStore()
       if (cancelled) return
-      setRecords(await store.list())
+      const local = storage.safeLocalStorage()
+      setRecords(await maintenance.deviceRecords(store, local))
       if (!auth.userId) return
       const open = await maintenance.openDraftIds()
-      const sent = await sendWaitingDrafts({
+      await sendWaitingDrafts({
         store,
         userId: auth.userId,
         account: makeAccountPort(convex, auth.userId),
         readRow: makeRowReader(convex, auth.userId),
         open,
-        storage: storage.safeLocalStorage(),
+        storage: local,
       })
       await maintenance.pruneRecords(store, auth.userId, open)
-      if (!cancelled && sent >= 0) setRecords(await store.list())
+      if (!cancelled) setRecords(await maintenance.deviceRecords(store, local))
     })()
     return () => {
       cancelled = true
     }
   }, [auth.loading, auth.userId, convex])
 
+  /** Deletes for good: the account first; the words leave this device
+   * only once the account has deleted. */
+  const finishDelete = useCallback(
+    async (draft: DeskDraft) => {
+      const [{ writeStore }, { clearEmergency, safeLocalStorage }] =
+        await Promise.all([
+          import('@/lib/drafts/openStore'),
+          import('@/lib/drafts/deviceStore'),
+        ])
+      const store = await writeStore()
+      try {
+        if (draft.serverId)
+          await convex.mutation(api.articles.deleteArticle, {
+            id: draft.serverId as Id<'articles'>,
+          })
+        for (const record of await store.list())
+          if (
+            record.localId === draft.localId ||
+            (draft.serverId && record.serverId === draft.serverId)
+          )
+            await store.remove(record.localId)
+        if (draft.localId) clearEmergency(draft.localId, safeLocalStorage())
+        setFailed(null)
+      } catch {
+        setFailed(draft.title || 'Untitled')
+      } finally {
+        await reload()
+      }
+    },
+    [convex, reload]
+  )
+
+  const finishRef = useRef(finishDelete)
+  useEffect(() => {
+    finishRef.current = finishDelete
+  }, [finishDelete])
+  const [queue] = useState(
+    () =>
+      new DeleteQueue<DeskDraft>({
+        undoMs: UNDO_MS,
+        finish: (draft) => finishRef.current(draft),
+        onChange: () => setDeleteVersion((v) => v + 1),
+      })
+  )
+  // Leaving the desk during the Undo window deletes as promised (closing
+  // the page instead leaves the draft in place).
+  useEffect(() => () => queue.flush(), [queue])
+
+  const deleting: DeletingDraft[] = useMemo(
+    () => queue.list().map(({ item, phase }) => ({ draft: item, phase })),
+    // The queue says when it changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [queue, deleteVersion]
+  )
+
   const drafts = useMemo(() => {
-    const rows = deskDrafts(signedIn ? account : [], records ?? [], auth.userId)
-    return rows.filter((row) => !deleting.has(row.key))
-  }, [account, records, auth.userId, signedIn, deleting])
+    const rows = deskDrafts(
+      signedIn ? desk?.drafts : [],
+      records ?? [],
+      auth.userId
+    )
+    const going = new Set(deleting.map((d) => d.draft.key))
+    return rows.filter((row) => !going.has(row.key))
+  }, [desk, records, auth.userId, signedIn, deleting])
 
   const published: PublishedRow[] = useMemo(
     () =>
-      (recent ?? [])
-        .filter((a) => a.published)
-        .map((a) => ({
-          id: a._id,
-          title: a.title,
-          href:
-            a.authorUsername && a.slug
-              ? `/${a.authorUsername}/${a.slug}`
-              : null,
-          at: a.updatedAt,
-        })),
-    [recent]
+      (desk?.published ?? []).map((a) => ({
+        id: a._id,
+        title: a.title,
+        href:
+          a.authorUsername && a.slug
+            ? buildArticlePublicPath(a.authorUsername, a.slug)
+            : null,
+        at: a.publishedAt ?? 0,
+      })),
+    [desk]
   )
 
   /** Drafts written signed out on this browser, while signed in. */
@@ -128,7 +180,7 @@ export function useDrafts(auth: Auth) {
         import('@/lib/drafts/session'),
         import('@/lib/drafts/deviceStore'),
       ])
-    const store = await writeStore(auth.userId)
+    const store = await writeStore()
     const port = makeAccountPort(convex, auth.userId)
     for (const draft of ownerless) {
       if (!draft.localId) continue
@@ -148,84 +200,18 @@ export function useDrafts(auth: Auth) {
     await reload()
   }, [auth.userId, convex, ownerless, reload])
 
-  const finishDelete = useCallback(
-    async (draft: DeskDraft) => {
-      timers.current.delete(draft.key)
-      const { writeStore } = await import('@/lib/drafts/openStore')
-      const store = await writeStore(auth.userId)
-      try {
-        if (draft.serverId)
-          await convex.mutation(api.articles.deleteArticle, {
-            id: draft.serverId as Id<'articles'>,
-          })
-        // The words leave this device only once the account has deleted.
-        for (const record of await store.list())
-          if (
-            record.localId === draft.localId ||
-            (draft.serverId && record.serverId === draft.serverId)
-          )
-            await store.remove(record.localId)
-        setFailed(null)
-      } catch {
-        setFailed(draft.title || 'Untitled')
-      } finally {
-        setDeleting((now) => {
-          const next = new Map(now)
-          next.delete(draft.key)
-          return next
-        })
-        await reload()
-      }
-    },
-    [auth.userId, convex, reload]
-  )
-
-  const remove = useCallback(
-    (draft: DeskDraft) => {
-      setDeleting((now) => new Map(now).set(draft.key, draft))
-      timers.current.set(draft.key, {
-        timer: setTimeout(() => void finishDelete(draft), UNDO_MS),
-        draft,
-      })
-    },
-    [finishDelete]
-  )
-
-  const undo = useCallback((key: string) => {
-    const pending = timers.current.get(key)
-    if (pending) clearTimeout(pending.timer)
-    timers.current.delete(key)
-    setDeleting((now) => {
-      const next = new Map(now)
-      next.delete(key)
-      return next
-    })
-  }, [])
-
-  // Leaving the desk during the Undo window deletes as promised (closing
-  // the page instead leaves the draft in place).
-  const finishRef = useRef(finishDelete)
-  finishRef.current = finishDelete
-  useEffect(() => {
-    const pending = timers.current
-    return () => {
-      for (const { timer, draft } of pending.values()) {
-        clearTimeout(timer)
-        void finishRef.current(draft)
-      }
-      pending.clear()
-    }
-  }, [])
+  const remove = useCallback((draft: DeskDraft) => queue.remove(draft), [queue])
+  const undo = useCallback((key: string) => queue.undo(key), [queue])
 
   const loading =
-    auth.loading || records === null || (signedIn && account === undefined)
+    auth.loading || records === null || (signedIn && desk === undefined)
 
   return {
     loading,
     drafts,
     published,
     ownerless,
-    deleting: [...deleting.values()],
+    deleting,
     failedDelete: failed,
     addToAccount,
     remove,

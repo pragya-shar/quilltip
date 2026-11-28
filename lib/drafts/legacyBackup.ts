@@ -134,6 +134,31 @@ export function backupHoldsUnsavedWords(
   return same ? backup.savedAt > account.updatedAt : true
 }
 
+const keptValue = (kept: KeptFields | undefined, key: keyof KeptFields) => {
+  const value = kept?.[key]
+  if (Array.isArray(value)) return JSON.stringify([...value].sort())
+  return (value ?? '').trim()
+}
+
+/**
+ * The backup's fields (excerpt, tags, cover image, notes) that the
+ * account's copy lacks or holds otherwise, or undefined when it has them
+ * all. This editor does not edit them, so they stay on this device.
+ */
+export function keptOnlyHere(
+  backup: KeptFields | undefined,
+  account: KeptFields | undefined
+): KeptFields | undefined {
+  if (!backup) return undefined
+  const out: KeptFields = {}
+  for (const key of ['excerpt', 'tags', 'coverImage', 'writerNotes'] as const) {
+    const mine = keptValue(backup, key)
+    if (!mine || mine === '[]' || mine === keptValue(account, key)) continue
+    ;(out as Record<string, unknown>)[key] = backup[key]
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 function keptOf(backup: LegacyBackup): KeptFields | undefined {
   const kept: KeptFields = {}
   if (backup.excerpt !== undefined) kept.excerpt = backup.excerpt
@@ -149,14 +174,15 @@ export const LEGACY_BASE = 'legacy-backup'
 
 /**
  * Moves the old backup into the device store, then removes the old key.
- * The backup was written by a signed-in writer, so it belongs to whoever
- * is signed in when it moves (`ownerId`), or to this browser when no one
- * is. Returns the new record, or null when there was nothing to move.
+ * Which account wrote it is not known (the old key outlived sign-out), so
+ * it becomes a draft of this browser only: it reaches an account only when
+ * the writer taps "Add to your account", or when the account's copy of its
+ * article is the signed-in writer's and holds all its words. Returns the
+ * new record, or null when there was nothing to move.
  */
 export async function migrateLegacyBackup(
   store: DeviceStore,
   storage: Storage | null,
-  ownerId: string | null,
   now = Date.now()
 ): Promise<DraftRecord | null> {
   // With IndexedDB unusable the old key is itself the safer copy.
@@ -193,7 +219,7 @@ export async function migrateLegacyBackup(
   const record: DraftRecord = {
     localId: serverId && !taken ? localIdForServer(serverId) : newLocalId(),
     serverId: taken ? null : serverId,
-    ownerId,
+    ownerId: null,
     title: editorTitle(backup.title),
     doc: backup.content,
     rev: 1,

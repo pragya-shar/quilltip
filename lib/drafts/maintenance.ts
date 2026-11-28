@@ -2,10 +2,11 @@
  * Keeping the device store small and private without ever dropping words.
  * A record goes only when the account holds its latest revision, it is not
  * open, it belongs to the signed-in writer, and it holds nothing that lives
- * only here (an original the editor could not open, a chosen share line).
+ * only here (an original the editor could not open, a chosen share line,
+ * fields of the earlier editor's backup).
  */
 import { clearEmergency, readEmergency, type DeviceStore } from './deviceStore'
-import { hasUnsyncedWords, type DraftRecord } from './record'
+import { hasUnsyncedWords, holdsDeviceOnly, type DraftRecord } from './record'
 
 const LOCK_PREFIX = 'quilltip-draft:'
 
@@ -70,8 +71,7 @@ export function removable(
     userId !== null &&
     record.ownerId === userId &&
     !hasUnsyncedWords(record) &&
-    record.original === undefined &&
-    record.shareLine === null &&
+    !holdsDeviceOnly(record) &&
     open !== null &&
     !open.has(record.localId)
   )
@@ -93,8 +93,10 @@ export async function pruneRecords(
 
 /**
  * On sign-out: removes every account's records that the account fully
- * holds. Records with words the account lacks stay, kept by owner, and are
- * shown only to that writer after they sign in again.
+ * holds. Records with words the account lacks, or with something that
+ * lives only here (an original, a share line, the earlier editor's
+ * fields), stay, kept by owner, and are shown only to that writer after
+ * they sign in again.
  */
 export async function clearSyncedRecords(
   store: DeviceStore,
@@ -103,22 +105,47 @@ export async function clearSyncedRecords(
   let removed = 0
   for (const record of await store.list()) {
     if (record.ownerId === null || hasUnsyncedWords(record)) continue
-    if (record.original !== undefined) continue
+    if (holdsDeviceOnly(record)) continue
     if (await store.remove(record.localId, record.rev)) removed++
   }
   const held = readEmergency(storage)
-  if (held && held.ownerId !== null && !hasUnsyncedWords(held))
+  if (
+    held &&
+    held.ownerId !== null &&
+    !hasUnsyncedWords(held) &&
+    !holdsDeviceOnly(held)
+  )
     clearEmergency(held.localId, storage)
   return removed
+}
+
+/**
+ * The drafts on this device: the store's, and the emergency slot's copy
+ * when the store lacks it or holds an earlier revision (IndexedDB refused
+ * that write).
+ */
+export async function deviceRecords(
+  store: DeviceStore,
+  storage: Storage | null
+): Promise<DraftRecord[]> {
+  const records = await store.list()
+  if (store.kind !== 'indexeddb') return records
+  const slot = readEmergency(storage)
+  if (!slot) return records
+  const at = records.findIndex((r) => r.localId === slot.localId)
+  if (at === -1) return [...records, slot]
+  if (records[at]!.rev < slot.rev) records[at] = slot
+  return records
 }
 
 /** Records with words the given writer's account lacks (for the sign-out
  * warning and the desk). */
 export async function unsyncedRecordsOf(
   store: DeviceStore,
-  userId: string
+  userId: string,
+  storage: Storage | null = null
 ): Promise<DraftRecord[]> {
-  return (await store.list()).filter(
+  return (await deviceRecords(store, storage)).filter(
     (r) => r.ownerId === userId && hasUnsyncedWords(r)
   )
 }

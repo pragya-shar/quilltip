@@ -11,6 +11,7 @@ import { PublishedNotice } from './PublishedNotice'
 export function EditorNotices({
   notice,
   status,
+  rowTrouble,
   published,
   upload,
   onKeepEditing,
@@ -20,6 +21,8 @@ export function EditorNotices({
 }: {
   notice: DraftNotice | null
   status: DraftStatus
+  /** The account's copy could not be read just now. */
+  rowTrouble: boolean
   /** The article, when this draft is published. */
   published: { articleId: string; title: string } | null
   upload: UploadState
@@ -67,6 +70,18 @@ export function EditorNotices({
       status.limit ? (
         <Notice tone="pending" live>
           {limitReason(status.limit)} It is saved on this device.
+        </Notice>
+      ) : null}
+      {status.kind === 'not-saved' && status.oneSlot ? (
+        <Notice tone="failure" live title="This draft is not saved yet">
+          This browser can keep only one unsaved draft while its storage is
+          full, and another draft holds that place. Keep this page open until it
+          says Saved, or copy your words before you leave.
+        </Notice>
+      ) : null}
+      {rowTrouble ? (
+        <Notice tone="info" title="Your account did not answer">
+          Your words are on this device. Trying your account again in a moment.
         </Notice>
       ) : null}
       {status.kind === 'locked' && published ? (

@@ -1,15 +1,19 @@
 'use client'
 
 /**
- * Publishing a draft, in its first honest form: the checks the account
- * makes, said before the tap (`lib/drafts/publishChecks`); on the tap, the
- * writer's name and link saved when they had none, the draft saved to the
- * account, then `articles.publishArticle`. After it, the article opens with
- * the arrival (`?live=1` and a one-minute token in this tab only).
+ * Publishing a draft: the checks the account makes, said before the tap
+ * (`lib/drafts/publishChecks`); on the tap, the writer's name and link
+ * saved when they had none, the draft saved to the account, then
+ * `write.publish` with the account revision the writer's words were saved
+ * at, so what is published is exactly the text on their screen. No
+ * permanent copy is made. After it, the article opens with the arrival
+ * (`?live=1` and a one-minute token in this tab only).
  */
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery } from 'convex/react'
 import { ConvexError } from 'convex/values'
+import { refusalCode } from './accountPort'
+import { limitReason } from '@/lib/drafts/limits'
 import { useRouter } from 'next/navigation'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -31,6 +35,18 @@ export type PublishProps = {
 }
 
 function plainError(error: unknown): string {
+  switch (refusalCode(error)?.code) {
+    case 'draft-changed':
+      return 'Your latest words were still being saved. Nothing was published. Try again in a moment.'
+    case 'already-published':
+      return 'This article is already published.'
+    case 'draft-not-found':
+      return 'This draft is not in your account. Nothing was published.'
+    case 'document-too-large':
+      return `${limitReason('size')} Nothing was published.`
+    case 'document-not-readable':
+      return 'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
+  }
   const text =
     error instanceof ConvexError && typeof error.data === 'string'
       ? error.data
@@ -57,9 +73,8 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   )
   const user = useQuery(api.users.getCurrentUser)
   const link = useQuery(api.walletLink.getMyWalletLink)
-  const permanentStorage = useQuery(api.permanentStorage.isEnabled)
   const updateProfile = useMutation(api.users.updateProfile)
-  const publishArticle = useMutation(api.articles.publishArticle)
+  const publishDraft = useMutation(api.write.publish)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   /** The article, once published: the sheet then offers tips and the way
@@ -79,11 +94,10 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     sources: deploymentSources(),
     user: { name: user?.name, username: user?.username },
     addressConfirmed: link?.state === 'verified',
-    permanentStorage,
     saved: session.status.kind === 'saved',
     held: session.held,
   })
-  const loading = user === undefined || link === undefined || check.waiting
+  const loading = user === undefined || link === undefined
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
   /** Publishes; `profile` when the first-article form was shown. */
@@ -114,14 +128,17 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
         await session.saveNow()
         await session.settled()
         const articleId = session.serverId
-        if (!articleId || session.status.kind !== 'saved') {
+        const base = session.record.baseUpdatedAt
+        if (!articleId || base === null || session.status.kind !== 'saved') {
           setFailure(
             'Your latest words are not saved to your account yet. Nothing was published. Try again in a moment.'
           )
           return
         }
-        const result = await publishArticle({
+        const result = await publishDraft({
           id: articleId as Id<'articles'>,
+          baseUpdatedAt: base,
+          permanentCopy: false,
         })
         // The account holds the published article; the copy on this device
         // (with its share line, now on the card) has done its work.
@@ -140,7 +157,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
         setBusy(false)
       }
     },
-    [busy, line, publishArticle, session, title, updateProfile, user]
+    [busy, line, publishDraft, session, title, updateProfile, user]
   )
 
   /** Opens the article with the arrival (the token lasts a minute, so it

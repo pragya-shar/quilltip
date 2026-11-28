@@ -19,6 +19,8 @@ import { TextStyleMenu } from './TextStyleMenu'
 const LIMIT_WORDS: Record<LimitName, string> = {
   size: 'of the size an article can be',
   nodes: 'of the pieces an article can have',
+  list: 'of the paragraphs or items one list can have',
+  title: 'of the length a title can be',
   depth: 'of the nesting an article can have',
   text: 'of the length one paragraph can be',
   images: 'of the pictures an article can have',

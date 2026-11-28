@@ -1,46 +1,60 @@
 /**
- * The account as the saving model needs it, over today's functions:
- * `articles.saveDraft` (every field sent; the ones this editor does not
- * change are sent back exactly as the account had them, because the
- * mutation clears a field it is not given), `articles.getUserDrafts` to
- * find a create whose answer never arrived, and `articles.getArticleById`
- * for the account's copy. When the account gains a save that takes the
- * base it started from and refuses a stale one, only this file changes.
+ * The account as the saving model needs it: `write.saveDraft` (title and
+ * document only; an update names the `updatedAt` it started from and is
+ * refused when the account's copy has moved on; a create carries this
+ * device's id for the draft, so a repeated create returns the draft it
+ * made), and `articles.getArticleById` for the account's copy.
  */
 import type { ConvexReactClient } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
-import { PUBLISHED_ARTICLE_LOCKED_MESSAGE } from '@/lib/articles/publishedLock'
-import { fingerprint, type KeptFields } from '@/lib/drafts/record'
+import type { KeptFields } from '@/lib/drafts/record'
 import {
   DraftChangedError,
   DraftGoneError,
   DraftLockedError,
+  DraftRefusedError,
   type AccountPort,
   type AccountRow,
 } from '@/lib/drafts/session'
 import type { JSONContent } from '@tiptap/core'
 
-function messageOf(error: unknown): string {
-  if (error instanceof ConvexError) {
-    const data = error.data as unknown
-    if (typeof data === 'string') return data
-    if (data && typeof data === 'object' && 'code' in data)
-      return String((data as { code: unknown }).code)
+/** The code of an account refusal (`ConvexError({ code })`), if it is one. */
+export function refusalCode(
+  error: unknown
+): { code: string; updatedAt?: number } | null {
+  if (!(error instanceof ConvexError)) return null
+  const data = error.data as unknown
+  if (data && typeof data === 'object' && 'code' in data) {
+    const { code, updatedAt } = data as { code: unknown; updatedAt?: unknown }
+    if (typeof code === 'string')
+      return {
+        code,
+        ...(typeof updatedAt === 'number' ? { updatedAt } : {}),
+      }
   }
-  return error instanceof Error ? error.message : String(error)
+  return null
 }
 
 /** Maps the account's refusals to the saving model's. */
 export function accountRefusal(error: unknown): unknown {
-  const message = messageOf(error)
-  if (message.includes('draft-changed')) return new DraftChangedError()
-  if (message.includes(PUBLISHED_ARTICLE_LOCKED_MESSAGE))
-    return new DraftLockedError()
-  if (/Draft not found|Not authorized|Article not found/.test(message))
-    return new DraftGoneError()
-  return error
+  const refusal = refusalCode(error)
+  switch (refusal?.code) {
+    case 'draft-changed':
+      return new DraftChangedError(refusal.updatedAt ?? null)
+    case 'draft-not-found':
+      return new DraftGoneError()
+    case 'draft-published':
+    case 'already-published':
+      return new DraftLockedError()
+    case 'draft-too-large':
+      return new DraftRefusedError('size')
+    case 'title-too-long':
+      return new DraftRefusedError('title')
+    default:
+      return error
+  }
 }
 
 type ArticleRow = {
@@ -56,7 +70,8 @@ type ArticleRow = {
   writerNotes?: string
 }
 
-/** The fields this editor never changes, exactly as the account has them. */
+/** The fields this editor never changes, as the account has them (compared
+ * with the earlier editor's backup only). */
 export function keptOf(row: {
   excerpt?: string
   tags?: string[]
@@ -95,40 +110,36 @@ export function makeAccountPort(
   return {
     readRow: makeRowReader(convex, userId),
     async save(request) {
+      // An update without its base would write over whatever the account
+      // holds: never sent.
+      if (request.id && request.baseUpdatedAt === null)
+        throw new Error('An update needs the account revision it started from')
       try {
-        const id = await convex.mutation(api.articles.saveDraft, {
-          id: (request.id ?? undefined) as Id<'articles'> | undefined,
-          title: request.title,
-          content: request.content,
-          excerpt: request.kept?.excerpt,
-          tags: request.kept?.tags,
-          coverImage: request.kept?.coverImage,
-          writerNotes: request.kept?.writerNotes,
-        })
-        return { id, updatedAt: null }
+        return await convex.mutation(
+          api.write.saveDraft,
+          request.id
+            ? {
+                id: request.id as Id<'articles'>,
+                baseUpdatedAt: request.baseUpdatedAt!,
+                title: request.title,
+                content: request.content,
+              }
+            : {
+                ...(request.clientId ? { clientId: request.clientId } : {}),
+                title: request.title,
+                content: request.content,
+              }
+        )
       } catch (error) {
         throw accountRefusal(error)
       }
     },
-    async findCreated(fp) {
-      const drafts = (await convex.query(
-        api.articles.getUserDrafts,
-        {}
-      )) as ArticleRow[]
-      const found = drafts.find(
-        (d) =>
-          fingerprint(
-            d.title,
-            (d.content as JSONContent | undefined) ?? null
-          ) === fp
-      )
-      return found?._id ?? null
-    },
   }
 }
 
-/** Reads the account's copy once (for drafts sent from the desk). A
- * failed read throws: it never reads as "the draft is gone". */
+/** Reads the account's copy once (for drafts sent from the desk, and the
+ * base of an update). A failed read throws: it never reads as "the draft
+ * is gone". */
 export function makeRowReader(convex: ConvexReactClient, userId: string) {
   return async (serverId: string): Promise<AccountRow | null> => {
     const row = (await convex.query(api.articles.getArticleById, {

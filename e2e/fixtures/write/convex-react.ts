@@ -152,8 +152,16 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
 }
 
 const client = {
-  query: (ref: FunctionReference<'query'>, args: unknown) =>
-    call('query', getFunctionName(ref), args ?? {}),
+  // As the real client: a query this page already follows answers with the
+  // value it holds (which may be a moment behind the account), not a fresh
+  // read.
+  query: (ref: FunctionReference<'query'>, args: unknown) => {
+    const name = getFunctionName(ref)
+    const followed = cache.get(`${name}:${JSON.stringify(args ?? {})}`)
+    if (followed?.listeners.size && followed.loaded && !followed.error)
+      return Promise.resolve(followed.value)
+    return call('query', name, args ?? {})
+  },
   mutation: async (ref: FunctionReference<'mutation'>, args: unknown) => {
     try {
       return await call('mutation', getFunctionName(ref), args ?? {})
