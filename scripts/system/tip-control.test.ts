@@ -18,7 +18,7 @@ describe('tip button words', () => {
       tipButtonParts({ phase: 'idle' }, three, 'article', 'Tomás Reyes')
     ).toEqual({ words: 'Tip Tomás', amount: '$3' })
     expect(tipButtonParts({ phase: 'idle' }, three, 'article')).toEqual({
-      words: 'Tip',
+      words: 'Tip the writer',
       amount: '$3',
     })
     expect(
@@ -120,7 +120,8 @@ describe('the writer', () => {
     expect(firstName('mara.ito@example.com')).toBe('the writer')
     expect(firstName('mara＠example.com Ito')).toBe('the writer')
     expect(firstName('🌿 🌱')).toBe('the writer')
-    expect(firstName('')).toBe('')
+    expect(firstName('')).toBe('the writer')
+    expect(firstName('   ')).toBe('the writer')
     // Longer than 20 characters: the title would fill with it.
     expect(firstName('M'.repeat(60))).toBe('the writer')
     expect(firstName('Maximiliana Wolfeschlegelsteinhausenberger')).toBe(

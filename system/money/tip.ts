@@ -85,13 +85,12 @@ const graphemes = (text: string) =>
  * How a tip's words name the writer (the button, the sheet's title):
  * "Tomás Reyes" → "Tomás". The first word with a letter in it, so
  * "🌿 Mara Ito" → "Mara". A word that looks like an email ("@" or "＠"),
- * runs past FIRST_NAME_MAX characters, or no word with a letter, gives
- * "the writer": an address never shows in a tip's words, and a long word
- * never fills the title. An empty name gives "".
+ * runs past FIRST_NAME_MAX characters, no word with a letter, or no name
+ * at all, gives "the writer": an address never shows in a tip's words, a
+ * long word never fills the title, and a tip always names who gets it.
  */
 export function firstName(name: string): string {
   const words = name.trim().split(/\s+/u).filter(Boolean)
-  if (words.length === 0) return ''
   const word = words.find((each) => /\p{L}/u.test(each))
   if (!word || /[@＠]/u.test(word) || graphemes(word) > FIRST_NAME_MAX)
     return 'the writer'
@@ -134,9 +133,8 @@ export function tipButtonParts(
       if (!amount) return { words: 'Choose an amount', amount: null }
       if (target === 'passage')
         return { words: 'Tip this line', amount: labelAmount(amount) }
-      const name = firstName(recipient)
       return {
-        words: name ? `Tip ${name}` : 'Tip',
+        words: `Tip ${firstName(recipient)}`,
         amount: labelAmount(amount),
       }
     }
