@@ -701,5 +701,17 @@ test.describe('the system rules', () => {
       const overflow = await horizontalOverflow(page)
       expect(overflow.scrollWidth, path).toBeLessThanOrEqual(overflow.width)
     }
+    // No sideways scroll on the narrowest phones either.
+    for (const width of [360, 375]) {
+      await page.setViewportSize({ width, height: 800 })
+      for (const path of ['/write', page.url()]) {
+        await page.goto(path)
+        await page.waitForTimeout(500)
+        const overflow = await horizontalOverflow(page)
+        expect(overflow.scrollWidth, `${path} at ${width}`).toBeLessThanOrEqual(
+          overflow.width
+        )
+      }
+    }
   })
 })
