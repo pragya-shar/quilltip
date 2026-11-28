@@ -49,6 +49,8 @@ const REFUSED_BY_SERVER = [
   'TAB_ACCOUNT_OTHER_USER',
   'TAB_INVALID_SIGNATURE',
   'TAB_RECEIPT_MISMATCH',
+  // The settlement keys are not ready: refused at prepare or submit.
+  'TAB_NOT_READY',
   // The session's own refusal of the submit.
   'UNAUTHENTICATED',
 ] as const
