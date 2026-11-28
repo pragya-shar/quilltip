@@ -22,6 +22,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0))
 function setup(over: Partial<PhoneServices> = {}) {
   const calls: string[] = []
   const services: PhoneServices = {
+    registerGiftKey: vi.fn(async () => ({ ok: true }) as const),
     preparePhone: vi.fn(async () => ({ request: 'r' })),
     approvePhone: vi.fn(() => {
       calls.push('approvePhone')
@@ -37,12 +38,12 @@ function setup(over: Partial<PhoneServices> = {}) {
 beforeEach(() => firstTipWriter.set({ phase: 'idle' }))
 
 describe('this phone', () => {
-  it('set-up: one prompt from the tap, then the bar sends the pressed tip', async () => {
+  it('own money: one prompt from the tap, then the bar sends the pressed tip', async () => {
     let land!: () => void
     const s = setup({
       submitPhone: vi.fn(() => new Promise<void>((r) => (land = r))),
     })
-    s.flow.open({ kind: 'set-up', intent })
+    s.flow.open({ kind: 'own', intent })
     await tick()
     expect(s.flow.get()).toEqual({ name: 'ready', note: null })
     s.flow.approve()
@@ -75,7 +76,7 @@ describe('this phone', () => {
     const s = setup({
       approvePhone: vi.fn(() => Promise.reject(new NewcomerError('cancelled'))),
     })
-    s.flow.open({ kind: 'set-up', intent })
+    s.flow.open({ kind: 'own', intent })
     await tick()
     s.flow.approve()
     await tick()
@@ -89,7 +90,7 @@ describe('this phone', () => {
     const s = setup({
       submitPhone: vi.fn(() => Promise.reject(new NewcomerError('network'))),
     })
-    s.flow.open({ kind: 'set-up', intent })
+    s.flow.open({ kind: 'own', intent })
     await tick()
     s.flow.approve()
     await tick()
@@ -105,7 +106,7 @@ describe('this phone', () => {
       .mockRejectedValueOnce(new NewcomerError('network'))
       .mockResolvedValueOnce({ request: 'r2' })
     const s = setup({ preparePhone })
-    s.flow.open({ kind: 'set-up', intent })
+    s.flow.open({ kind: 'own', intent })
     await tick()
     expect(s.flow.get()).toEqual({ name: 'ready', note: 'network' })
     s.flow.approve()

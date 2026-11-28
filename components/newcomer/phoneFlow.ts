@@ -6,7 +6,7 @@ import {
   type PreparedPhone,
 } from './services'
 
-export type PhoneKind = 'set-up' | 'renew'
+export type PhoneKind = 'own' | 'renew'
 
 /** A neutral line under the primary: what stopped it; nothing was sent. */
 export type PhoneNote = 'cancelled' | 'network'
@@ -23,12 +23,13 @@ type Ui = { open(intent: TipIntent): void; close(): void }
 type Listener = () => void
 
 /**
- * One approval on a phone that cannot tip its practice money yet:
- * - 'set-up' (a new phone, "Approve and tip $1"): the press consents to the
- *   tip too, so once the approval lands the bar sends that tip, as after a
- *   newcomer's first account.
- * - 'renew' ("Renew"): renewal never sends a tip; the next tip is its own
- *   tap.
+ * One approval on a phone that cannot tip yet:
+ * - 'own' (money the reader added, a new phone, "Approve and tip $1"): the
+ *   press consents to the tip too, so once the approval lands the bar sends
+ *   that tip, as after a newcomer's first account.
+ * Practice money on a new phone needs no approval (practiceHere.ts).
+ * - 'renew' ("Renew", the practice money's key here ended): renewal never
+ *   sends a tip; the next tip is its own tap.
  * The passkey prompt is called inside the tap, before anything is awaited.
  */
 export function createPhoneFlow(deps: {
@@ -39,7 +40,7 @@ export function createPhoneFlow(deps: {
   const { services, ui } = deps
   const mark = deps.mark ?? (() => {})
   let view: PhoneView = { name: 'preparing' }
-  let kind: PhoneKind = 'set-up'
+  let kind: PhoneKind = 'own'
   let intent: TipIntent | null = null
   let prepared: PreparedPhone | null = null
   let runId = 0
@@ -105,7 +106,7 @@ export function createPhoneFlow(deps: {
           mark('qt:this-phone:approved')
           set({ name: 'away' })
           ui.close()
-          const tip = kind === 'set-up' ? intent : null
+          const tip = kind === 'own' ? intent : null
           if (tip)
             // The bar: "Sending $1" while the approval lands.
             firstTipWriter.set({

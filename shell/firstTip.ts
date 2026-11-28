@@ -174,23 +174,27 @@ export function useFirstTip(articleId: string): FirstTipState {
 type Figure = { cents: number; display: string; converted?: boolean }
 
 export type ThisPhoneProps = {
-  /** The tip pressed, from `tipIntent` (set-up sends it). */
+  /** The tip pressed, from `tipIntent` ('own' sends it). */
   intent: SignInIntent
-  /** 'set-up': a phone with no approval for the practice money (a new
-   * phone). 'renew': this phone's approval ended. */
-  kind: 'set-up' | 'renew'
-  /** What is left of the practice money. */
-  practice: Figure
   /** When the new approval ends (ms): shown as a date, never a time. */
   until: number
-  /** When the last one ended (ms), for 'renew'. */
-  ended?: number
-}
+} & (
+  | /** Money the reader added, on a phone with no approval for it. */
+  { kind: 'own' }
+  | {
+      /** This phone's key for the practice money ended. */
+      kind: 'renew'
+      /** What is left of the practice money. */
+      practice: Figure
+      /** When the last key ended (ms). */
+      ended: number
+    }
+)
 
 /**
- * A signed-in passkey reader with practice money whose phone cannot tip
- * from it: the bar's tip press (set-up: "Tip this line $1"; renewal: its
- * "Renew to tip $1") opens one sheet and one passkey prompt. Set-up sends
+ * A signed-in passkey reader whose phone cannot tip the money that covers
+ * the press: the bar's tip press ('own': "Tip this line $1"; renewal: its
+ * "Renew to tip $1") opens one sheet and one passkey prompt. 'own' sends
  * the pressed tip once approved; renewal never sends. False when the path
  * is off: the caller goes on as before.
  */
@@ -198,4 +202,46 @@ export function openThisPhone(props: ThisPhoneProps): boolean {
   if (!enabled || props.intent.kind !== 'tip') return false
   if (!knownSheet(THIS_PHONE_SHEET)) return false
   return sheetStack.open(THIS_PHONE_SHEET, props)
+}
+
+let practiceRuns = 0
+
+/**
+ * A signed-in reader's tip press on a phone without the practice money's
+ * key, while practice money covers the tip: no sheet and no prompt. The
+ * bar shows "Sending $1" at once (`opening`); the newcomer package asks
+ * the server for this browser's key, then hands the bar exactly this tip
+ * (`ready`), or ends in `refused`. False when the path is off or the
+ * intent is not a tip: the caller goes on as before.
+ */
+export function tipFromPracticeHere(
+  intent: SignInIntent | null | undefined
+): boolean {
+  if (!enabled || !intent || intent.kind !== 'tip') return false
+  const id = `practice-here-${++practiceRuns}`
+  state = {
+    phase: 'opening',
+    id,
+    articleId: intent.articleId,
+    passage: intent.passage,
+    amount: intent.amount,
+    detail: '',
+  }
+  emit()
+  const refuse = () => {
+    if (state.phase !== 'opening' || state.id !== id) return
+    state = { phase: 'refused', id, articleId: intent.articleId }
+    emit()
+  }
+  Promise.all([
+    import('@/components/newcomer/practiceHere'),
+    import('@/components/newcomer/services'),
+  ])
+    .then(([here, services]) =>
+      services
+        .newcomerServices()
+        .then((live) => here.tipFromPracticeHere(intent, live, { id }))
+    )
+    .catch(refuse)
+  return true
 }

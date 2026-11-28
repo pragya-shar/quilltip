@@ -78,6 +78,7 @@ function setup(
       return Promise.resolve({ signed: 'sig' })
     }),
     submitDeposit: vi.fn(async () => {}),
+    registerGiftKey: vi.fn(async () => ({ ok: true }) as const),
     preparePhone: vi.fn(async () => ({ request: 'p' })),
     approvePhone: vi.fn(async () => ({ signed: 's' })),
     submitPhone: vi.fn(async () => {}),

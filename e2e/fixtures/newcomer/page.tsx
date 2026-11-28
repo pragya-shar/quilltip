@@ -19,6 +19,7 @@ import {
   firstTipUnderWay,
   openFirstTip,
   openThisPhone,
+  tipFromPracticeHere,
   useFirstTip,
 } from '../../../shell/firstTip'
 // (the caption hides its figure until the first tip settles, as the
@@ -32,7 +33,7 @@ import { TipControl } from '../../../system/components/TipControl'
 import type { TipControlPhase } from '../../../system/money/tip'
 import type { MoneyValue } from '../../../system/money/figure'
 import { fixtureServices } from './services'
-import { session, useSession } from './session'
+import { payingPot, session, useSession } from './session'
 
 // A newcomer's first tip on fixture services, with no backend: what
 // e2e/newcomer.spec.ts drives. The article and its tip bar here stand in
@@ -255,28 +256,37 @@ function Article() {
         },
         writer: WRITER,
       })
-    // Signed in, with practice money this phone cannot tip yet: one sheet
-    // and one approval (set-up sends this tip; renewal does not).
+    // Signed in on a phone that cannot tip the pot that covers this press
+    // (the shell's balance gives both pots and whether each key is live
+    // here; the bar decides before any press).
     const built = intentFor()
-    if (
-      built &&
-      signedIn &&
-      s.phone !== 'ready' &&
-      s.balanceCents >= value.cents
-    ) {
-      openThisPhone({
-        intent: built,
-        kind: s.phone === 'none' ? 'set-up' : 'renew',
-        practice: dollars(s.balanceCents),
-        // A set-up granted on Sat 28 Nov lasts to Fri 4 Dec; a renewal
-        // after it ended on Fri 4 Dec, to Fri 11 Dec.
-        until:
-          s.phone === 'none'
-            ? Date.UTC(2026, 11, 4, 12)
-            : Date.UTC(2026, 11, 11, 12),
-        ended: Date.UTC(2026, 11, 4, 12),
-      })
-      return
+    if (built && signedIn && !payingPot(s, value.cents)) {
+      const practice = s.practiceCents >= value.cents
+      // Practice money, a new phone: its key with no prompt; this press
+      // sends.
+      if (practice && s.giftKey === 'none' && tipFromPracticeHere(built)) return
+      // Practice money whose key here ended: renewal, which never sends.
+      // A renewal after it ended on Fri 4 Dec lasts to Fri 11 Dec.
+      if (practice && s.giftKey === 'expired') {
+        openThisPhone({
+          intent: built,
+          kind: 'renew',
+          practice: dollars(s.practiceCents),
+          until: Date.UTC(2026, 11, 11, 12),
+          ended: Date.UTC(2026, 11, 4, 12),
+        })
+        return
+      }
+      // Money the reader added, a new phone: one approval, and this press
+      // sends. Granted on Sat 28 Nov, it lasts to Fri 4 Dec.
+      if (s.ownCents >= value.cents && s.ownKey === 'none') {
+        openThisPhone({
+          intent: built,
+          kind: 'own',
+          until: Date.UTC(2026, 11, 4, 12),
+        })
+        return
+      }
     }
     if (!signedIn || firstTip.resumable()) {
       const intent = tipIntent({
@@ -321,7 +331,10 @@ function Article() {
           busy: true,
           detail: first.detail,
         }
-      : signedIn && s.phone === 'expired' && phase.phase === 'idle'
+      : signedIn &&
+          s.giftKey === 'expired' &&
+          s.practiceCents >= amount.cents &&
+          phase.phase === 'idle'
         ? { phase: 'other', words: 'Renew to tip', amount, busy: false }
         : signedIn &&
             phase.phase === 'idle' &&

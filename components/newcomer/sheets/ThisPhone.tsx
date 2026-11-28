@@ -24,10 +24,11 @@ const figure = (value: { display: string; converted?: boolean }) =>
   value.converted === false ? value.display : `≈ ${value.display}`
 
 /**
- * "Tip from this phone" (a signed-in passkey reader on a new phone) and
- * "Renew practice money on this phone" (the approval ended). One passkey
- * prompt from the primary. Set-up's press is the tip ("Approve and tip
- * $1") and sends it once approved; renewal never sends a tip.
+ * "Tip from this phone" (a signed-in passkey reader on a new phone, for
+ * money they added) and "Renew practice money on this phone" (its key
+ * here ended). One passkey prompt from the primary. The own-money press is
+ * the tip ("Approve and tip $1") and sends it once approved; renewal never
+ * sends a tip.
  */
 export default function ThisPhoneBody({
   props,
@@ -43,7 +44,7 @@ export default function ThisPhoneBody({
   }, [props])
   const flow = pagePhoneFlow(use(servicesOnce()))
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE)
-  const kind = props?.kind === 'renew' ? 'renew' : 'set-up'
+  const kind = props?.kind === 'renew' ? 'renew' : 'own'
 
   useEffect(() => {
     rememberPhoneProps(props)
@@ -52,6 +53,7 @@ export default function ThisPhoneBody({
   useEffect(() => () => flow.dismiss(), [flow])
 
   if (!intent || !props) return null
+  if (props.kind === 'renew' && !(props.practice && props.ended)) return null
   const tip = intent.amount.short ?? intent.amount.display
   const until = shortDate(props.until)
   const busy = view.name === 'preparing' || view.name === 'approving'
@@ -59,17 +61,12 @@ export default function ThisPhoneBody({
 
   return (
     <div className="qt-newcomer" data-view={`phone-${kind}`}>
-      {kind === 'set-up' ? (
-        <p className="qt-newcomer__notice">
-          {words.phoneBody(figure(props.practice), until)}
-        </p>
+      {props.kind === 'own' ? (
+        <p className="qt-newcomer__notice">{words.phoneBody}</p>
       ) : (
         <>
           <p className="qt-newcomer__notice">
-            {words.renewBody(
-              shortDate(props.ended ?? props.until),
-              figure(props.practice)
-            )}
+            {words.renewBody(shortDate(props.ended), figure(props.practice))}
           </p>
           <p className="qt-newcomer__head">{words.approves}</p>
           <ul className="qt-newcomer__does">
@@ -99,7 +96,7 @@ export default function ThisPhoneBody({
           // Straight to the passkey prompt: nothing awaited first.
           onClick={() => flow.approve()}
         >
-          {kind === 'set-up' ? words.approveAndTip(tip) : words.renew}
+          {kind === 'own' ? words.approveAndTip(tip) : words.renew}
         </Button>
 
         <Button variant="quiet" size="l" block onClick={close}>

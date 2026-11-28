@@ -62,6 +62,10 @@ export type GiftResult =
   | { ok: 'pending' }
   | { ok: false; reason: GiftRefusal }
 
+/** The gift's key for this browser: 'none' when the account has no
+ * unspent practice money, so no key was registered. */
+export type GiftKeyResult = GiftResult | { ok: 'none' }
+
 /** The two-step path's second approval, prepared before its tap. */
 export type PreparedDeposit = { readonly request: unknown }
 
@@ -126,17 +130,24 @@ export type PreparedPhone = { readonly request: unknown }
 export type SignedPhone = { readonly signed: unknown }
 
 /**
- * A signed-in passkey reader on a phone that cannot tip from its practice
- * money yet (a new phone), or whose approval ended (renewal). One passkey
- * prompt registers this browser's key for the practice money.
+ * A signed-in passkey reader on a phone that cannot tip yet:
+ * - practice money, a new phone: the grantor registers this browser's key
+ *   for the unspent gift, with no prompt and no transfer
+ *   (`registerGiftKey`);
+ * - money the reader added, a new phone ('own'), or practice money whose
+ *   key here ended ('renew'): one passkey prompt registers this browser's
+ *   key for it.
  */
 export interface PhoneServices {
+  /** No prompt: this browser's key for the account's unspent practice
+   * money. Idempotent for the same key. */
+  registerGiftKey(): Promise<GiftKeyResult>
   /** When the sheet opens. */
-  preparePhone(kind: 'set-up' | 'renew'): Promise<PreparedPhone>
+  preparePhone(kind: 'own' | 'renew'): Promise<PreparedPhone>
   /** Inside the tap, at once: the passkey prompt. 'cancelled' when the
    * reader closes the system sheet. */
   approvePhone(prepared: PreparedPhone): Promise<SignedPhone>
-  /** Resolves when this browser can tip from the practice money. */
+  /** Resolves when this browser can tip from that money. */
   submitPhone(signed: SignedPhone): Promise<void>
 }
 

@@ -110,10 +110,13 @@ export const words = {
   comeBackLater: 'Come back later',
   tryTip: (tip: string) => `Try again: tip ${tip}`,
 
-  // A signed-in reader's phone that cannot tip its practice money yet.
+  // A signed-in reader on a new phone. Practice money: the gift's key comes
+  // with no prompt, said once above the dock after the sign-in.
+  practiceHere:
+    'You are signed in. Your practice money is ready to tip on this phone.',
+  // Money the reader added: one approval.
   phoneTitle: 'Tip from this phone',
-  phoneBody: (practice: string, until: string) =>
-    `You are signed in. Your practice money (${practice}) is ready on the phone that received it. Approve once to tip it from this phone too, until ${until}.`,
+  phoneBody: 'Approve once to tip money you added from this phone too.',
   approveAndTip: (tip: string) => `Approve and tip ${tip}`,
   renewTitle: 'Renew practice money on this phone',
   renewBody: (ended: string, left: string) =>

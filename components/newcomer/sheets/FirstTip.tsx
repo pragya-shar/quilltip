@@ -16,6 +16,7 @@ import { FingerprintIcon } from '@/system/icons'
 import { firstName } from '@/system/money/tip'
 import type { TipIntent, View } from '../flow'
 import { pageFlow } from '../pageFlow'
+import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
 import { newcomerServices } from '../services'
 import { words } from '../words'
@@ -52,7 +53,8 @@ export default function FirstTipBody({
       return null
     }
   }, [props])
-  const flow = pageFlow(use(servicesOnce()))
+  const live = use(servicesOnce())
+  const flow = pageFlow(live)
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
 
   useEffect(() => {
@@ -104,7 +106,15 @@ export default function FirstTipBody({
 
   const toSignIn = (mode: 'sign-in' | 'create') => {
     close()
+    // "I have an account": a reader with practice money on another phone
+    // gets its key here at the sign-in, with no prompt of its own; the
+    // tip waits for its own press.
+    const remove =
+      mode === 'sign-in'
+        ? registerAfterSignIn(practiceHereAfterSignIn(live))
+        : null
     openSignIn(intent, { mode })
+    if (remove) afterSignInSheet(remove)
   }
   const toWallet = () => {
     // An account first (email), then Add money's wallet route, with the

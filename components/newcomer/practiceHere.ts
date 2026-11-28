@@ -1,0 +1,106 @@
+import type { AfterSignInStep } from '@/lib/auth/afterSignIn'
+import { firstTip, firstTipWriter } from '@/shell/firstTip'
+import { FLOW_LIMIT_MS, PENDING_RETRY_MS, type TipIntent } from './flow'
+import type { GiftKeyResult, PhoneServices } from './services'
+import { words } from './words'
+
+/**
+ * Practice money on a phone without its key (a reader who signed in on a
+ * new phone). The grantor registers this browser's key for the unspent
+ * gift: no sheet, no prompt, no transfer. Then the tip the reader presses
+ * sends from practice money.
+ */
+
+type Clock = {
+  now(): number
+  /** Between asks while the answer is pending. */
+  wait(ms: number): Promise<void>
+  /** The bound on one ask. */
+  after(ms: number): Promise<void>
+}
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms))
+const realClock: Clock = { now: () => Date.now(), wait: sleep, after: sleep }
+
+/** The key, asked again while the answer is pending, within `limitMs`. */
+async function registerKey(
+  services: Pick<PhoneServices, 'registerGiftKey'>,
+  limitMs: number,
+  clock: Clock
+): Promise<GiftKeyResult> {
+  const end = clock.now() + limitMs
+  for (;;) {
+    const answer = await Promise.race([
+      services.registerGiftKey(),
+      clock.after(Math.max(0, end - clock.now())).then(() => 'late' as const),
+    ])
+    if (answer === 'late') return { ok: false, reason: 'network' }
+    if (answer.ok !== 'pending') return answer
+    if (clock.now() + PENDING_RETRY_MS > end)
+      return { ok: false, reason: 'network' }
+    await clock.wait(PENDING_RETRY_MS)
+  }
+}
+
+/**
+ * The step after a passkey sign-in from the first-tip sheet ("I have an
+ * account"): this phone gets the gift's key, and the reader is told once,
+ * above the dock. The intent waits for its own press.
+ */
+export function practiceHereAfterSignIn(
+  services: Pick<PhoneServices, 'registerGiftKey'>,
+  clock: Clock = realClock
+): AfterSignInStep {
+  return {
+    name: 'first-tip-practice-here',
+    run: async () => {
+      try {
+        const answer = await registerKey(services, FLOW_LIMIT_MS, clock)
+        return answer.ok === true ? words.practiceHere : null
+      } catch {
+        // The press asks again (tipFromPracticeHere).
+        return null
+      }
+    },
+  }
+}
+
+/**
+ * A signed-in reader's press on a phone without the gift's key, while
+ * practice money covers the tip (`tipFromPracticeHere` in shell/firstTip,
+ * which has already shown "Sending $1" as `opening` with this `id`): the
+ * key is registered, then the bar sends exactly this tip (`ready`).
+ * Anything else ends in `refused`: the bar says the tip was not sent.
+ */
+export async function tipFromPracticeHere(
+  intent: TipIntent,
+  services: Pick<PhoneServices, 'registerGiftKey'>,
+  options: { id: string; clock?: Clock }
+): Promise<void> {
+  const { id } = options
+  let answer: GiftKeyResult
+  try {
+    answer = await registerKey(
+      services,
+      FLOW_LIMIT_MS,
+      options.clock ?? realClock
+    )
+  } catch {
+    answer = { ok: false, reason: 'network' }
+  }
+  // Only the press that is still showing.
+  const now = firstTip.get()
+  if (now.phase !== 'opening' || now.id !== id) return
+  firstTipWriter.set(
+    answer.ok === true
+      ? {
+          phase: 'ready',
+          id,
+          articleId: intent.articleId,
+          passage: intent.passage,
+          amount: intent.amount,
+        }
+      : { phase: 'refused', id, articleId: intent.articleId }
+  )
+}

@@ -1,9 +1,12 @@
 import type { SheetBodyProps } from '../../../shell/sheets/types'
+import { showToast } from '../../../system/toast'
+import { afterSignInSheet } from '../../../components/signin/afterSignInSheet'
 import { session } from './session'
 
 // The sign-in sheet's body in this fixture (the real one needs Convex
 // Auth): it shows which form it opened with and signs in on a press, so a
 // test can follow "I have an account" and "Use a Stellar wallet instead".
+// It makes no passkey prompt; the real sign-in's is one.
 export default function SignInStandIn({
   props,
   close,
@@ -19,8 +22,12 @@ export default function SignInStandIn({
           session.signIn()
           const { runAfterSignIn } =
             await import('../../../lib/auth/afterSignIn')
-          await runAfterSignIn()
+          const notices = await runAfterSignIn()
           close()
+          // As the sign-in form: each step's sentence once the sheet is gone.
+          afterSignInSheet(() => {
+            for (const title of notices) showToast({ title, tone: 'done' })
+          })
         }}
       >
         Finish signing in

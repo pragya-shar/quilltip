@@ -23,6 +23,8 @@ import { session } from './session'
 //                pending-once (sent, confirmed on the second ask)
 //   ?deposit=    fail-once (the two-step submit)
 //   ?phone=      offline-once, fail-once (this phone's approval)
+//   ?key=        fail-once, pending-once (the practice money's key on a
+//                new phone, no prompt); ?keyMs= its wait
 //   ?openMs= ?giftMs= ?depositMs= ?phoneMs=   waits, in ms
 
 const params = new URLSearchParams(location.search)
@@ -39,6 +41,8 @@ let depositFailures = params.get('deposit') === 'fail-once' ? 1 : 0
 let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
 let phoneOffline = 1
 let phoneFailures = 1
+let keyFailures = params.get('key') === 'fail-once' ? 1 : 0
+let keyPending = params.get('key') === 'pending-once' ? 1 : 0
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
 
@@ -172,17 +176,33 @@ export const fixtureServices: NewcomerServices = {
       )
   },
 
-  // This phone (a signed-in reader on a new phone, or a renewal).
-  async preparePhone() {
+  // Practice money on a new phone: the grantor's key, with no prompt.
+  async registerGiftKey() {
+    await wait(ms('keyMs', 600))
+    if (keyFailures > 0) {
+      keyFailures -= 1
+      return { ok: false as const, reason: 'network' as const }
+    }
+    if (keyPending > 0) {
+      keyPending -= 1
+      return { ok: 'pending' as const }
+    }
+    if (session.get().practiceCents === 0) return { ok: 'none' as const }
+    session.keyGift()
+    return { ok: true as const }
+  },
+
+  // This phone, with a prompt: money the reader added, or a renewal.
+  async preparePhone(kind: 'own' | 'renew') {
     await wait(ms('phonePrepareMs', 150))
     if (params.get('phone') === 'offline-once' && phoneOffline > 0) {
       phoneOffline -= 1
       throw new NewcomerError('network')
     }
-    return { request: 'fixture-register-key' }
+    return { request: kind }
   },
 
-  approvePhone() {
+  approvePhone(prepared: { request: unknown }) {
     // The passkey this account already has (synced to this phone).
     return navigator.credentials
       .get({
@@ -194,20 +214,21 @@ export const fixtureServices: NewcomerServices = {
         },
       })
       .then(
-        () => ({ signed: 'fixture-phone' }),
+        () => ({ signed: prepared.request }),
         (error) => {
           throw fromWebAuthn(error)
         }
       )
   },
 
-  async submitPhone() {
+  async submitPhone(signed: { signed: unknown }) {
     await wait(ms('phoneMs', 1200))
     if (params.get('phone') === 'fail-once' && phoneFailures > 0) {
       phoneFailures -= 1
       throw new NewcomerError('network')
     }
-    session.approvePhone()
+    if (signed.signed === 'own') session.approveOwn()
+    else session.keyGift()
   },
 
   async submitDeposit() {
