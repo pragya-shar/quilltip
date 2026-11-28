@@ -55,11 +55,86 @@ async function open(page: Page, query = '') {
   }
 }
 
-/** A long press: the finger lands, one word is selected, the finger lifts. */
+/**
+ * Two frames: the frame a step asked for has run. The reader reads the
+ * selection in one requestAnimationFrame after the event that changed it
+ * (the lift, or a selection change); the second frame starts only after the
+ * first frame's callbacks ran, so after two frames that read is done.
+ */
+const twoFrames = (scope: Locator) =>
+  scope.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))
+      )
+  )
+
+/**
+ * A long press: the finger lands, one word is selected, the finger lifts.
+ * The lift asks for a frame to read the final selection; a person reaches
+ * for the offer after it, so the helper waits for it. The test that holds
+ * that frame covers a page too busy to run it in time (#744).
+ */
 async function longPress(paragraph: Locator, end: 'touchend' | 'touchcancel') {
   await paragraph.dispatchEvent('touchstart')
   await selectWords(paragraph, 1)
   await paragraph.dispatchEvent(end)
+  await twoFrames(paragraph)
+}
+
+/**
+ * Before the page loads: frame callbacks asked for while `__holdFrames` is on
+ * wait until `__releaseFrames()`, as on a page too busy to run them.
+ */
+function holdFrames() {
+  const w = window as unknown as {
+    __holdFrames: boolean
+    __releaseFrames: () => void
+  }
+  const raf = window.requestAnimationFrame.bind(window)
+  const held: FrameRequestCallback[] = []
+  w.__holdFrames = false
+  window.requestAnimationFrame = (callback) => {
+    if (!w.__holdFrames) return raf(callback)
+    held.push(callback)
+    return 0
+  }
+  w.__releaseFrames = () => {
+    for (const callback of held.splice(0)) raf(callback)
+  }
+}
+
+/** The long press's lift, with the frame its handler asks for held. */
+async function liftHoldingItsFrame(paragraph: Locator) {
+  await paragraph.evaluate((element) => {
+    const w = window as unknown as { __holdFrames: boolean }
+    w.__holdFrames = true
+    element.dispatchEvent(
+      new TouchEvent('touchend', { bubbles: true, cancelable: true })
+    )
+    w.__holdFrames = false
+  })
+}
+
+/** A press on the offer that empties the native selection, as some browsers do. */
+async function pressClearingSelection(offer: Locator) {
+  // Wait for the selectionchange event itself, not a frame: it is its own
+  // task, so a frame can pass before it is dispatched.
+  await offer.evaluate(
+    (button) =>
+      new Promise((resolve) => {
+        document.addEventListener('selectionchange', () => resolve(null), {
+          once: true,
+        })
+        button.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            pointerType: 'touch',
+          })
+        )
+        window.getSelection()?.removeAllRanges()
+      })
+  )
 }
 
 for (const [who, query] of [
@@ -167,28 +242,76 @@ test('a press on the offer that clears the selection still opens the slip with t
   await longPress(paragraph, 'touchend')
   const passage = await selectWords(paragraph, 6)
   await expect(offer).toBeVisible()
+  // The offer reads the six words in one frame after their selection
+  // change (the follower's requestAnimationFrame). Nothing on the page shows
+  // its words, so wait for that read: two frames, as twoFrames explains.
+  await twoFrames(paragraph)
   // Some browsers clear the native selection when the button is pressed.
-  // Wait for the selectionchange event itself, not a frame: it is its own
-  // task, so a frame can pass before it is dispatched.
-  await offer.evaluate(
-    (button) =>
-      new Promise((resolve) => {
-        document.addEventListener('selectionchange', () => resolve(null), {
-          once: true,
-        })
-        button.dispatchEvent(
-          new PointerEvent('pointerdown', {
-            bubbles: true,
-            pointerType: 'touch',
-          })
-        )
-        window.getSelection()?.removeAllRanges()
-      })
-  )
+  await pressClearingSelection(offer)
   await expect(offer).toBeVisible()
   // Finish the same press: the release and the click on the same button.
   await offer.dispatchEvent('pointerup', { pointerType: 'touch' })
   await offer.dispatchEvent('click')
   await expect(slip).toBeVisible()
   await expect(slip.locator('blockquote')).toContainText(passage.trim())
+})
+
+// A page busy past the lift's frame (#744): the press on the offer comes
+// first and the browser empties the selection; the lift's frame runs after.
+// It must not withdraw the offer, or the tap on it does nothing.
+test('a press that comes before the long press frame keeps the offer and opens the slip', async ({
+  page,
+}) => {
+  await page.addInitScript(holdFrames)
+  const { paragraph, slip, offer } = await open(page)
+  await paragraph.dispatchEvent('touchstart')
+  await selectWords(paragraph, 1)
+  await liftHoldingItsFrame(paragraph)
+  const passage = await selectWords(paragraph, 6)
+  await expect(offer).toBeVisible()
+  await twoFrames(paragraph)
+  await pressClearingSelection(offer)
+  // Now the page catches up: the lift's frame runs.
+  await page.evaluate(() =>
+    (window as unknown as { __releaseFrames: () => void }).__releaseFrames()
+  )
+  await twoFrames(paragraph)
+  await expect(offer).toBeVisible()
+  await offer.dispatchEvent('pointerup', { pointerType: 'touch' })
+  await offer.dispatchEvent('click')
+  await expect(slip).toBeVisible()
+  await expect(slip.locator('blockquote')).toContainText(passage.trim())
+})
+
+// The lift's frame skips its read while the offer is pressed. A press that
+// ends without a click leaves the offer to the selection follower, which
+// reads the next selection change once the press is over.
+test('after a press that ends without a click, the next selection change still updates the offer', async ({
+  page,
+}) => {
+  await page.addInitScript(holdFrames)
+  const { paragraph, offer } = await open(page)
+  await paragraph.dispatchEvent('touchstart')
+  await selectWords(paragraph, 1)
+  await liftHoldingItsFrame(paragraph)
+  await selectWords(paragraph, 6)
+  await expect(offer).toBeVisible()
+  await offer.dispatchEvent('pointerdown', { pointerType: 'touch' })
+  await page.evaluate(() =>
+    (window as unknown as { __releaseFrames: () => void }).__releaseFrames()
+  )
+  await offer.dispatchEvent('pointerup', { pointerType: 'touch' })
+  // The press guard lasts 500 ms past the release (releaseOfferPress).
+  await page.waitForTimeout(600)
+  // Only the selection changes (a touch in the article would close the
+  // offer itself): the follower sees it collapse and withdraws the offer.
+  await paragraph.evaluate((element) => {
+    const range = document.createRange()
+    range.setStart(element.firstChild!, 0)
+    range.collapse(true)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+  })
+  await expect(offer).toBeHidden()
 })

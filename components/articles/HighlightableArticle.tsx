@@ -607,7 +607,11 @@ export function HighlightableArticle({
       requestAnimationFrame(() => {
         if (!editor) return
         if (touchInputRef.current) {
-          offerTouchSelection(editor.state)
+          // A press on the offer may already have come and emptied the
+          // selection, on a page busy past this frame: keep the offer, as
+          // the selection follower does. After the press, the follower
+          // reads the next selection change.
+          if (!offerPressRef.current) offerTouchSelection(editor.state)
           return
         }
         const { from, to } = editor.state.selection
