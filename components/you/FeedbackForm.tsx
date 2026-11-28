@@ -96,11 +96,10 @@ export function FeedbackForm({
           className="qt-heading"
           data-variant="title"
         >
-          Your request is saved.
+          Your request is sent.
         </h3>
         <p className="qt-you__plain">
-          It is stored with this account for the Quilltip team. Your account
-          stays as it is until they act on it.
+          Nothing is deleted yet, and your account stays as it is.
         </p>
       </div>
     )

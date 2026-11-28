@@ -159,6 +159,9 @@ test('a new handle shows at once and is saved; a failure takes it back', async (
   await expect(profileSheet(page)).toContainText('quilltip.me/kim_m is free.', {
     timeout: 5000,
   })
+  await expect(profileSheet(page)).toContainText(
+    'Links with your old handle keep working.'
+  )
   await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
   await expect(head(page)).toContainText('quilltip.me/kim_m')
   await expect
@@ -265,7 +268,7 @@ test('delete account says what it means, deletes nothing, and its one action is 
   })
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText(
-    'Quilltip cannot delete an account from the app yet. You can ask: the request is stored with this account for the Quilltip team.'
+    'Quilltip cannot delete an account from the app yet. You can send a request to delete it. Sending it deletes nothing.'
   )
   await expect(sheet).toContainText(
     'An account that holds money cannot be deleted: a balance, or earnings on their way or ready to withdraw.'
@@ -278,8 +281,14 @@ test('delete account says what it means, deletes nothing, and its one action is 
   await expect(sheet).toContainText('Tips already sent. They are final.')
   await expect(sheet).not.toContainText(/public record/i)
   await expect(sheet).toContainText(
-    'Articles you published. A published article cannot be deleted from Quilltip, and a permanent copy of one cannot be removed at all.'
+    'Articles you published. They stay published, and a permanent copy can never be removed.'
   )
+  await expect(sheet).toContainText('Your name, line and photo.')
+  await expect(sheet).toContainText(
+    'Your handle is retired. No one else can ever take it.'
+  )
+  await expect(sheet).toContainText('You can also write to legal@quilltip.me.')
+  await expect(sheet).not.toContainText(/email address on your account/i)
   await expect(sheet).not.toContainText('the articles you published')
   await expect(sheet).toContainText('Deleting cannot be undone.')
   await expect(sheet).not.toContainText(/testnet/i)
@@ -308,17 +317,19 @@ test('delete account says what it means, deletes nothing, and its one action is 
   await tap(page, ask.getByRole('button', { name: 'Send the request' }))
   // The sheet's own status (the shell's toast list is a status region too).
   await expect(
-    ask.getByRole('status').filter({ hasText: 'Your request is saved.' })
+    ask.getByRole('status').filter({ hasText: 'Your request is sent.' })
   ).toBeVisible()
   await expect(ask).toContainText(
-    'It is stored with this account for the Quilltip team. Your account stays as it is until they act on it.'
+    'Nothing is deleted yet, and your account stays as it is.'
   )
+  await expect(ask).not.toContainText(/refund|transfer|within|days|reply/i)
   await expect(ask).not.toContainText(/we read every/i)
   const sent = await writes(page, 'feedback:submit')
   expect(sent).toHaveLength(1)
   expect(sent[0]!.args).toMatchObject({
     category: 'other',
     message: 'Please delete my Quilltip account.',
+    pagePath: '/you/delete',
   })
   expect((await backend(page)).user?.username).toBe('kim')
 })
@@ -463,6 +474,8 @@ test('a new account is asked to choose a name and handle, not shown a made-up on
   await sheet.getByLabel('Name').fill('Ada Reader')
   await expect(sheet.getByLabel('Handle')).toHaveValue('ada_reader')
   await expect(sheet).toContainText('quilltip.me/ada_reader is free.')
+  // A new account has no old links to speak of.
+  await expect(sheet).not.toContainText('Links with your old handle')
   await tap(page, sheet.getByRole('button', { name: 'Save' }))
   await expect(sheet).toBeHidden()
   await expect(head(page)).toContainText('Ada Reader')

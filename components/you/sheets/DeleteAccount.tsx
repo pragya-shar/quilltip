@@ -41,8 +41,8 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
   return (
     <div className="qt-you__delete">
       <p className="qt-you__plain">
-        Quilltip cannot delete an account from the app yet. You can ask: the
-        request is stored with this account for the Quilltip team.
+        Quilltip cannot delete an account from the app yet. You can send a
+        request to delete it. Sending it deletes nothing.
       </p>
 
       {held ? (
@@ -71,7 +71,8 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
         What deleting removes
       </Heading>
       <ul className="qt-you__list">
-        <li>Your name, handle, line and photo.</li>
+        <li>Your name, line and photo.</li>
+        <li>Your handle is retired. No one else can ever take it.</li>
         <li>Your sign-in, and the lines you kept.</li>
         <li>Your drafts.</li>
       </ul>
@@ -82,8 +83,8 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       <ul className="qt-you__list">
         <li>Tips already sent. They are final.</li>
         <li>
-          Articles you published. A published article cannot be deleted from
-          Quilltip, and a permanent copy of one cannot be removed at all.
+          Articles you published. They stay published, and a permanent copy can
+          never be removed.
         </li>
       </ul>
       <p className="qt-you__plain">Deleting cannot be undone.</p>
@@ -95,8 +96,8 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
         You can also write to{' '}
         <TextLink href={`mailto:${LEGAL_CONTACT_EMAIL}`}>
           {LEGAL_CONTACT_EMAIL}
-        </TextLink>{' '}
-        from the email address on your account.
+        </TextLink>
+        .
       </p>
     </div>
   )

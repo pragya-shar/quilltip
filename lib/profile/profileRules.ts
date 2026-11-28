@@ -9,6 +9,14 @@ const NOT_TEXT =
 
 /** A name or line as it is stored: without characters that are not text,
  * trimmed. */
+/**
+ * A line kept from the older editor may span lines; the one-line field shows
+ * it joined with spaces, and nothing is stored until Save.
+ */
+export function oneLine(value: string): string {
+  return value.replace(/\s*[\r\n]+\s*/g, ' ').trim()
+}
+
 export function cleanProfileText(value: string): string {
   return value.replace(NOT_TEXT, '').trim()
 }

@@ -16,6 +16,7 @@ import {
 import {
   PROFILE_BIO_MAX_LENGTH,
   PROFILE_NAME_MAX_LENGTH,
+  oneLine,
   profileBioError,
   profileNameError,
 } from '@/lib/profile/profileRules'
@@ -44,7 +45,7 @@ export function ProfileForm({
   const [name, setName] = useState(
     fresh && saved.name === saved.username ? '' : saved.name
   )
-  const [bio, setBio] = useState(saved.bio)
+  const [bio, setBio] = useState(() => oneLine(saved.bio))
   const [tried, setTried] = useState(false)
   const [handleEdited, setHandleEdited] = useState(false)
   const handle = useHandleField(fresh ? '' : saved.username)
@@ -137,7 +138,9 @@ export function ProfileForm({
         hint={
           handle.check.kind === 'invalid' || handle.check.kind === 'taken'
             ? undefined
-            : (handle.message ?? 'Part of the link to your page.')
+            : handle.check.kind === 'available' && !fresh
+              ? `${handle.message} Links with your old handle keep working.`
+              : (handle.message ?? 'Part of the link to your page.')
         }
         error={
           handle.check.kind === 'invalid' || handle.check.kind === 'taken'

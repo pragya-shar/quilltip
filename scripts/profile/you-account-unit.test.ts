@@ -6,6 +6,7 @@ import { redirects as youRedirects } from '@/lib/routing/redirects/you'
 import { pendingProfile } from '@/lib/profile/pendingProfile'
 import { SIGN_OUT_PACKAGES, runSignOutCleanups } from '@/shell/signOut'
 import { UserAvatar } from '@/components/ui/user-avatar'
+import { oneLine } from '@/lib/profile/profileRules'
 import {
   DELETE_REQUEST_PAGE_PATH,
   FEEDBACK_PAGE_PATH,
@@ -59,4 +60,12 @@ test('feedback is stored with its page, and a deletion request with its own', ()
   expect(feedbackPagePath(undefined)).toBe(FEEDBACK_PAGE_PATH)
   expect(FEEDBACK_PAGE_PATH).toBe('/you')
   expect(feedbackPagePath('delete', '/elsewhere')).toBe('/you/delete')
+})
+
+test('a line from the older editor shows joined with spaces in the one-line field', () => {
+  expect(oneLine('Rivers,\nwinters\r\n\n  and books.')).toBe(
+    'Rivers, winters and books.'
+  )
+  expect(oneLine('One line.')).toBe('One line.')
+  expect(oneLine('')).toBe('')
 })
