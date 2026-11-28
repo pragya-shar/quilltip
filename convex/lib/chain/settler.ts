@@ -85,6 +85,15 @@ export function dueRuleFromEnv(
 export const EXPIRING_LEDGERS = 2 * DAY_LEDGERS
 /** Settler lag alerts (3.7): the oldest unsettled receipt is this old. */
 export const LAG_ALERT_MS = [5 * 60 * 1000, 60 * 60 * 1000] as const
+/**
+ * A parked pair (`tabVouchers.parked`) is put back in the queue by the
+ * fallback run no sooner than this after it was parked, or parked again.
+ */
+export const PARK_RETRY_MS = 60 * 60 * 1000
+/** How often a parked pair is put back; after that it stays parked. */
+export const MAX_PARK_RETURNS = 6
+/** Parked pairs one fallback run puts back at most. */
+export const PARK_RETURNS_PER_RUN = 8
 /** The interval of the fallback run, for the held lag notice below. */
 export const FALLBACK_STEP_MS = 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
@@ -130,6 +139,8 @@ export type SettleCandidate = {
   accountStatus: 'OPEN' | 'CLOSING' | 'CLOSED' | null
   /** Last ledger the contract settles this pair (`valid_until + SETTLE_GRACE`). */
   settleBy: number
+  /** The pair was parked before: it takes a place only after every other pair. */
+  parked?: boolean
 }
 
 export type DueReason = 'closing' | 'expiring' | 'age' | 'amount'
@@ -246,6 +257,8 @@ export type SettlementLedger = {
   releaseLease(holder: string): Promise<void>
   openSettlements(): Promise<OpenSettlement[]>
   sweepExpired(ledger: number): Promise<{ closed: number; more: boolean }>
+  /** Puts parked pairs whose time has come back in the queue; how many. */
+  returnParked(now: number): Promise<number>
   select(args: { ledger: number; now: number }): Promise<SelectionResult>
   reject(items: Array<{ voucherId: string; reason: string }>): Promise<void>
   begin(args: {
@@ -277,6 +290,8 @@ export type SettlerDeps = {
   pollAttempts?: number
   /** The due thresholds; `DEFAULT_DUE_RULE` when omitted. */
   due?: DueRule
+  /** The fallback run, not held: it puts parked pairs back when due. */
+  returnParked?: boolean
 }
 
 export type CycleResult = {
@@ -327,7 +342,8 @@ export function dueReasons(
 
 /**
  * Due pairs in batch order: closing accounts first, then the soonest window
- * end, then the oldest unsettled receipt.
+ * end, then the oldest unsettled receipt. A pair that was parked before
+ * comes after every pair that was not, so it never takes the place of one.
  */
 export function orderDue(
   candidates: SettleCandidate[],
@@ -339,6 +355,8 @@ export function orderDue(
     .filter((x) => x.reasons.length > 0)
   const rank = (r: DueReason[]) => (r.includes('closing') ? 0 : 1)
   due.sort((a, b) => {
+    const byParked = Number(a.c.parked === true) - Number(b.c.parked === true)
+    if (byParked !== 0) return byParked
     const byClosing = rank(a.reasons) - rank(b.reasons)
     if (byClosing !== 0) return byClosing
     if (a.c.settleBy !== b.c.settleBy) return a.c.settleBy - b.c.settleBy
@@ -694,6 +712,9 @@ export async function runSettlementCycle(
       result.swept += swept.closed
       if (!swept.more) break
     }
+
+    // A parked pair gets a slow, bounded way back: the fallback run only.
+    if (deps.returnParked) await deps.ledger.returnParked(now)
 
     // 3. Alerts.
     const balance = await deps.submitter.balance().catch(() => null)

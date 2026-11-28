@@ -16,8 +16,10 @@ import {
   finishSettlement,
   noteSettlementAttempt,
   openSettlements,
+  parkedPairs as readParkedPairs,
   recordSettlementPrepared,
   rejectVouchers,
+  returnParkedPairs,
   selectSettlementCandidates,
 } from './lib/chain/settlementStore'
 import {
@@ -111,6 +113,22 @@ async function indexedLedgerAtMost(
   if (!cursor || cursor.chainEpoch !== chain.chainEpoch) return 0
   return Math.min(ledger, cursor.lastLedger)
 }
+
+/** The fallback run puts parked pairs back in the queue when their time has come. */
+export const returnParked = internalMutation({
+  args: { now: v.number() },
+  handler: async (ctx, args) => returnParkedPairs(ctx, tabChain(), args.now),
+})
+
+/**
+ * Settlement health, for operators: the pairs parked now (a confirmed
+ * settlement skipped them for a reason the settler does not handle), when
+ * the oldest was parked, and how many have used every return.
+ */
+export const parkedPairs = internalQuery({
+  args: {},
+  handler: async (ctx) => readParkedPairs(ctx, tabChain()),
+})
 
 export const selectCandidates = internalQuery({
   args: { ledger: v.number(), now: v.number() },

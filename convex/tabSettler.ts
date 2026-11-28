@@ -71,6 +71,7 @@ export function convexSettlementLedger(ctx: ActionCtx): SettlementLedger {
     },
     openSettlements: () => ctx.runQuery(t.listOpenSettlements, {}),
     sweepExpired: (ledger) => ctx.runMutation(t.sweepExpired, { ledger }),
+    returnParked: (now) => ctx.runMutation(t.returnParked, { now }),
     select: (args) => ctx.runQuery(t.selectCandidates, args),
     reject: async (items) => {
       await ctx.runMutation(t.rejectSettlementVouchers, {
@@ -169,6 +170,8 @@ export const settleDue = internalAction({
       log,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       due: runDueRule(requested),
+      // The fallback run, while settlement is not held.
+      returnParked: !requested && settleAfterAcceptMs() !== null,
     })
     // The run has ended and released its lease. A full batch that left
     // pairs due starts the next run at once; a requested run that met
