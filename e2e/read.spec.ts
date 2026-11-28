@@ -39,8 +39,10 @@ async function open(page: Page, query = '') {
  */
 async function press(page: Page, target: Locator) {
   await expect(target).toBeVisible()
-  // A tap lands where the target is once the page has stopped scrolling.
+  // A tap lands where the target is once the page has stopped scrolling,
+  // and, in a sheet, once the sheet has stopped moving in.
   await settled(page)
+  await sheetAtRest(target)
   let box = await target.boundingBox()
   const viewport = page.viewportSize()!
   if (!box || box.y < 0 || box.y + box.height > viewport.height) {
@@ -116,6 +118,30 @@ async function headerAtRest(page: Page) {
   await expect(header).toHaveAttribute('data-watching', '')
   await expect(header).not.toHaveAttribute('data-scrolling', '')
   await settled(page)
+}
+
+/**
+ * Waits until the sheet or dialog holding `target`, if any, has finished
+ * moving: its animations done and its panel at rest. A tap measured while
+ * a sheet slides in lands where the control was, not where it is.
+ */
+async function sheetAtRest(target: Locator) {
+  const moving = () =>
+    target.evaluate(async (el) => {
+      const dialog = el.closest('dialog')
+      if (!dialog) return false
+      await Promise.all(
+        dialog
+          .getAnimations({ subtree: true })
+          .map((animation) => animation.finished.catch(() => {}))
+      )
+      const panel = dialog.firstElementChild
+      const transform = panel ? getComputedStyle(panel).transform : 'none'
+      return !(
+        transform === 'none' || /^matrix\(1, 0, 0, 1, 0, 0\)$/.test(transform)
+      )
+    })
+  await expect.poll(moving, { intervals: [50] }).toBe(false)
 }
 
 /** A tap on `needle`, brought to the middle first unless `scroll: false`. */
