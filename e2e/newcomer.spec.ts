@@ -187,6 +187,11 @@ test.describe('the main path: one prompt', () => {
         await expect(page.locator('.qt-navbar')).not.toContainText('$')
       await page.waitForTimeout(400)
     }
+    // The motion loaded on first use (when the line was chosen) and draws
+    // the band.
+    await expect(
+      page.locator('[data-line="4"] .qt-line-overlay[data-motion-ready]')
+    ).toBeAttached()
     await expect(page.locator('.qt-line-motion__bar').first()).toBeAttached()
 
     // Accepted: every sign of it on one frame.

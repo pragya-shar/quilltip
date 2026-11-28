@@ -1,7 +1,25 @@
 'use client'
 
-import { useLayoutEffect, useRef, useState } from 'react'
-import { lineBand } from '../lineMotion'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { LineBand } from '../lineMotion'
+
+type LineMotion = typeof import('../lineMotion')
+let motionModule: LineMotion | null = null
+let motionLoading: Promise<LineMotion> | null = null
+
+/**
+ * The band and the flood load on first use, not with every reading page:
+ * from the moment a line is chosen (a tip may follow), so they are there
+ * by the time a line holds. Until they arrive a line holds with a static
+ * band, and the hold's rules never wait on them.
+ */
+export function loadLineMotion(): Promise<LineMotion> {
+  motionLoading ??= import('../lineMotion').then((module) => {
+    motionModule = module
+    return module
+  })
+  return motionLoading
+}
 
 type Rect = { top: number; left: number; width: number; height: number }
 
@@ -40,7 +58,14 @@ export function LineOverlay({
 }) {
   const anchor = useRef<HTMLSpanElement>(null)
   const [rects, setRects] = useState<Rect[]>([])
+  /** The motion has not arrived yet: a static band holds its place. */
+  const [waiting, setWaiting] = useState(false)
   const motion = kind === 'holding' || kind === 'flood'
+
+  // A chosen line may be tipped next: the motion starts loading now.
+  useEffect(() => {
+    if (kind === 'chosen') void loadLineMotion().catch(() => {})
+  }, [kind])
 
   // The band and the flood: drawn by lineMotion, behind the text.
   useLayoutEffect(() => {
@@ -49,31 +74,51 @@ export function LineOverlay({
     const mark = markOf(marker)
     const column = marker?.closest('.qt-prose') as HTMLElement | null
     if (!marker || !mark || !column) return
-    const holdMs =
-      parseFloat(getComputedStyle(column).getPropertyValue('--qt-dur-hold')) ||
-      3000
-    // The fill's bleed, as the mark draws it (`--qt-mark-bleed`, in em).
-    const style = getComputedStyle(mark)
-    const bleedEm = parseFloat(style.getPropertyValue('--qt-mark-bleed'))
-    const band = lineBand([mark], column, {
-      ms: kind === 'flood' ? 0 : (bandMs ?? holdMs),
-      bleed: Number.isFinite(bleedEm)
-        ? bleedEm * parseFloat(style.fontSize)
-        : 0,
-    })
-    // The mark's fill and its check wait for the flood (data-fresh).
-    const lines = String(band.bars.length)
-    mark.style.setProperty('--qt-flood-lines', lines)
-    const check = mark.nextElementSibling as HTMLElement | null
-    if (check?.classList.contains('qt-mark__check'))
-      check.style.setProperty('--qt-flood-lines', lines)
-    if (kind === 'flood') void band.flood()
-    return () => band.remove()
+    const startedAt = performance.now()
+    let band: LineBand | null = null
+    let alive = true
+    const draw = (module: LineMotion) => {
+      if (!alive) return
+      const holdMs =
+        parseFloat(
+          getComputedStyle(column).getPropertyValue('--qt-dur-hold')
+        ) || 3000
+      // The fill's bleed, as the mark draws it (`--qt-mark-bleed`, in em).
+      const style = getComputedStyle(mark)
+      const bleedEm = parseFloat(style.getPropertyValue('--qt-mark-bleed'))
+      band = module.lineBand([mark], column, {
+        ms: kind === 'flood' ? 0 : (bandMs ?? holdMs),
+        bleed: Number.isFinite(bleedEm)
+          ? bleedEm * parseFloat(style.fontSize)
+          : 0,
+        startedAt,
+      })
+      // The mark's fill and its check wait for the flood (data-fresh).
+      const lines = String(band.bars.length)
+      mark.style.setProperty('--qt-flood-lines', lines)
+      const check = mark.nextElementSibling as HTMLElement | null
+      if (check?.classList.contains('qt-mark__check'))
+        check.style.setProperty('--qt-flood-lines', lines)
+      marker.setAttribute('data-motion-ready', '')
+      setWaiting(false)
+      if (kind === 'flood') void band.flood()
+    }
+    if (motionModule) draw(motionModule)
+    else {
+      setWaiting(true)
+      loadLineMotion().then(draw, () => {})
+    }
+    return () => {
+      alive = false
+      band?.remove()
+      marker.removeAttribute('data-motion-ready')
+    }
   }, [kind, motion, restartKey, bandMs])
 
-  // The margin ticks.
+  // The margin ticks, and the static band while the motion loads.
+  const measured = !motion || (waiting && kind === 'holding')
   useLayoutEffect(() => {
-    if (motion) return
+    if (!measured) return
     const marker = anchor.current
     const mark = markOf(marker)
     const column = marker?.closest('.qt-prose') as HTMLElement | null
@@ -100,7 +145,7 @@ export function LineOverlay({
       alive = false
       observer.disconnect()
     }
-  }, [kind, motion])
+  }, [kind, measured])
 
   const first = rects[0]
   return (
@@ -115,6 +160,20 @@ export function LineOverlay({
           }}
         />
       ) : null}
+      {kind === 'holding' && waiting
+        ? rects.map((r, index) => (
+            <span
+              key={index}
+              className="qt-line-overlay__static-band"
+              style={{
+                top: r.top,
+                left: r.left,
+                width: r.width,
+                height: r.height,
+              }}
+            />
+          ))
+        : null}
     </span>
   )
 }

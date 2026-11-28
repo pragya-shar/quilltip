@@ -480,14 +480,22 @@
       )
       backwards;
   }
+  @keyframes qt-fresh-fade {
+    from {
+      background-color: transparent;
+      box-shadow: 0 0 0 var(--qt-mark-bleed) transparent;
+    }
+  }
   @keyframes qt-check-in {
     from {
       opacity: 0;
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    /* The fill itself fades in: plain CSS, whether or not the motion has
+     * loaded. */
     .qt-mark[data-fresh] {
-      animation-delay: var(--qt-dur-crossfade);
+      animation: qt-fresh-fade var(--qt-dur-crossfade) linear backwards;
       transition: color var(--qt-dur-crossfade) linear;
     }
     .qt-mark[data-fresh] + .qt-mark__check > * {
@@ -561,6 +569,17 @@
   .qt-line-motion {
     position: static;
   }
+  /* While the motion loads (rarely seen): the band, still. */
+  .qt-line-overlay__static-band {
+    position: absolute;
+    z-index: -1;
+    background: linear-gradient(
+      to top,
+      var(--qt-marker) calc(100% * var(--qt-hold-band-share)),
+      transparent 0
+    );
+    pointer-events: none;
+  }
   .qt-line-motion__bar {
     position: absolute;
     z-index: -1;
@@ -632,6 +651,7 @@
       color: HighlightText;
     }
     .qt-line-overlay__tick,
+    .qt-line-overlay__static-band,
     .qt-line-motion__bar::after,
     .qt-line-motion__bar::before {
       forced-color-adjust: none;

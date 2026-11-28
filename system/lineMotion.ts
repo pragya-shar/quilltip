@@ -81,6 +81,9 @@ export function lineBand(
     /** How far the mark's own fill bleeds past its text (px), so the
      * bars cover exactly what the fill will: no step when it takes over. */
     bleed?: number
+    /** When the wait began (`performance.now()`), if before this call:
+     * the band picks up where it would be, never restarting. */
+    startedAt?: number
   }
 ): LineBand {
   const layer = document.createElement('span')
@@ -89,6 +92,11 @@ export function lineBand(
   container.append(layer)
   let bars: HTMLElement[] = []
   let flooded = false
+  // Measured once: a redraw on resize keeps the animation where it is.
+  const elapsed =
+    options.startedAt === undefined
+      ? 0
+      : Math.max(0, performance.now() - options.startedAt)
 
   const draw = () => {
     const bleed = options.bleed ?? 0
@@ -114,7 +122,7 @@ export function lineBand(
       )
       bar.style.setProperty(
         '--qt-band-at',
-        `${Math.round((options.ms * before) / total)}ms`
+        `${Math.round((options.ms * before) / total - elapsed)}ms`
       )
       bar.style.setProperty('--qt-flood-i', String(index))
       before += r.width
