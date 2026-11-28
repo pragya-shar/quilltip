@@ -56,7 +56,10 @@ import {
   releasePairReserve,
   tabAccountForReader,
 } from '../lib/chain/tabLedger'
-import { giftDebitsAfter } from '../lib/chain/tabEventHandlers'
+import {
+  applyPendingGiftDebits,
+  giftDebitsAfter,
+} from '../lib/chain/tabEventHandlers'
 import { opsUserIds } from './indexer'
 
 const ZERO = BigInt(0)
@@ -152,22 +155,70 @@ export const snapshot = internalQuery({
         keyId: row.keyId,
         writer: row.writerAddress,
       })),
+      /** Keys the server holds unmarked: the only marks worth reading. */
+      unmarkedKeyIds: await unmarkedKeys(ctx, account._id),
     }
   },
 })
+
+async function unmarkedKeys(
+  ctx: QueryCtx,
+  tabAccountId: Id<'tabAccounts'>
+): Promise<number[]> {
+  const ids: number[] = []
+  const keys = ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', tabAccountId))
+  for await (const key of keys) if (key.granted !== true) ids.push(key.keyId)
+  return ids
+}
 
 export type ChainRead = {
   ledger: number
   balance: string
   /** The unspent gift (`gift(reader)`), part of `balance`. */
   gift: string
-  /** Key ids the contract marks as granted (`is_granted_key`). */
-  granted: number[]
+  /**
+   * Of the keys the server holds unmarked, those the contract marks as
+   * granted (`is_granted_key`). Read apart from the ledger above: a mark is
+   * permanent, so its ledger does not matter.
+   */
+  granted?: number[]
   paid: Array<Pair & { paid: string }>
 }
 
-/** Keys read for their granted mark in one reconciliation, at most. */
-export const MAX_RECONCILE_KEYS = 64
+/** Granted marks read per page; the reads are not bound to one ledger. */
+export const MARK_PAGE = 50
+
+/**
+ * The contract's granted mark of each of `keyIds`, in pages of `MARK_PAGE`:
+ * the ids it marks as granted. A mark is written once and never cleared
+ * (`contracts/tab/src/storage.rs`, `set_granted`), so each read stands on
+ * its own whatever its ledger.
+ */
+export async function readGrantedMarks(
+  rpc: RpcClient,
+  chain: Pick<ChainEnv, 'passphrase'>,
+  tabContractId: string,
+  reader: string,
+  keyIds: number[]
+): Promise<number[]> {
+  const readerArg = new Address(reader).toScVal()
+  const granted: number[] = []
+  for (let i = 0; i < keyIds.length; i += MARK_PAGE) {
+    for (const keyId of keyIds.slice(i, i + MARK_PAGE)) {
+      const read = await viewAt(
+        rpc,
+        chain.passphrase,
+        tabContractId,
+        'is_granted_key',
+        [readerArg, nativeToScVal(keyId, { type: 'u32' })]
+      )
+      if (read.value === true) granted.push(keyId)
+    }
+  }
+  return granted
+}
 
 async function viewAt(
   rpc: RpcClient,
@@ -221,25 +272,6 @@ export async function readTabChainState(
     const paid: ChainRead['paid'] = []
     let ledger = account.ledger
     let sameLedger = gift.ledger === ledger
-    const nextKeyId = Number(
-      (account.value as { next_key_id?: number } | null | undefined)
-        ?.next_key_id ?? 0
-    )
-    if (nextKeyId > MAX_RECONCILE_KEYS) {
-      throw new Error(`More than ${MAX_RECONCILE_KEYS} keys to read.`)
-    }
-    const granted: number[] = []
-    for (let keyId = 0; keyId < nextKeyId; keyId++) {
-      const read = await viewAt(
-        rpc,
-        chain.passphrase,
-        tabContractId,
-        'is_granted_key',
-        [readerArg, nativeToScVal(keyId, { type: 'u32' })]
-      )
-      if (read.ledger !== ledger) sameLedger = false
-      if (read.value === true) granted.push(keyId)
-    }
     for (const p of pairs) {
       const read = await viewAt(rpc, chain.passphrase, tabContractId, 'paid', [
         readerArg,
@@ -257,7 +289,6 @@ export async function readTabChainState(
       ledger,
       balance: BigInt(value?.balance ?? 0).toString(),
       gift: BigInt((gift.value as bigint | null | undefined) ?? 0).toString(),
-      granted,
       paid,
     }
   }
@@ -494,15 +525,19 @@ export const reconcile = internalMutation({
     const chainGift = args.chain.gift
     const giftChanged =
       chainGift !== undefined && chainGift !== (account.gift ?? '0')
-    const keyRows = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      .take(MAX_RECONCILE_KEYS + 1)
-    const chainGranted =
-      args.chain.granted === undefined ? null : new Set(args.chain.granted)
-    const marksChanged =
-      chainGranted !== null &&
-      keyRows.some((k) => (k.granted === true) !== chainGranted.has(k.keyId))
+    // Marks the contract holds and the server does not: set them (a mark is
+    // never cleared, so none is unset).
+    const toMark: Doc<'tabSessionKeys'>[] = []
+    for (const keyId of args.chain.granted ?? []) {
+      const key = await ctx.db
+        .query('tabSessionKeys')
+        .withIndex('by_account_key', (q) =>
+          q.eq('tabAccountId', account._id).eq('keyId', keyId)
+        )
+        .first()
+      if (key && key.granted !== true) toMark.push(key)
+    }
+    const marksChanged = toMark.length > 0
     if (chainGift !== undefined && big(chainGift) > chainBalance) {
       throw new Error('tabReconcile: the contract gift is above its balance')
     }
@@ -575,13 +610,10 @@ export const reconcile = internalMutation({
         : {}),
       updatedAt: now,
     })
-    if (chainGranted !== null) {
-      for (const k of keyRows) {
-        const granted = chainGranted.has(k.keyId)
-        if ((k.granted === true) !== granted) {
-          await ctx.db.patch(k._id, { granted, updatedAt: now })
-        }
-      }
+    for (const key of toMark) {
+      await ctx.db.patch(key._id, { granted: true, updatedAt: now })
+      // Its settlements indexed before the mark now count against the gift.
+      await applyPendingGiftDebits(ctx, account._id, key.keyId, now)
     }
     await pruneBalanceDebits(ctx, account._id, synthetic)
     const done = (await ctx.db.get(account._id))!
@@ -636,18 +668,26 @@ export const run = internalAction({
       ...(args.writer !== undefined ? { writer: args.writer } : {}),
     })
     if (!snap) return refuse('NOT_FOUND', 'No tab account for this reader.')
+    const rpc = createBackendRpcClient()
     const read = await readTabChainState(
-      createBackendRpcClient(),
+      rpc,
       chain,
       snap.tabContractId,
       snap.readerAddress,
       snap.pairs
     )
+    const granted = await readGrantedMarks(
+      rpc,
+      chain,
+      snap.tabContractId,
+      snap.readerAddress,
+      snap.unmarkedKeyIds
+    )
     return ctx.runMutation(internal.chain.tabReconcile.reconcile, {
       tabAccountId: snap.tabAccountId,
       digest: snap.digest,
       pairs: snap.pairs,
-      chain: read,
+      chain: { ...read, granted },
       apply: args.apply === true,
       ...(args.note ? { note: args.note } : {}),
     })

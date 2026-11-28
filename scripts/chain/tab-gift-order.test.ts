@@ -403,3 +403,202 @@ describe('one transaction in one ingest', () => {
     ])
   })
 })
+
+describe('withdrawal, gift tip and own tip in every index order', () => {
+  it('ends with the contract balance and gift, and no own money that is not there', async () => {
+    const perms = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]
+    for (const order of perms) {
+      const t = convexTest(schema, modules)
+      const s = await granted(t)
+      await ingest(t, ev.keyRegistered(READER, 2))
+      await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(15) * XLM))
+      // A $3 gift tip (key 0) and a $4 own tip (key 2), accepted.
+      await tip(t, s, { cents: 300, keyId: 0 })
+      await tip(t, s, { cents: 400, keyId: 2 })
+      const three = BigInt(3) * XLM
+      const four = BigInt(4) * XLM
+      // Chain order: the gift tip settles (gift 2, balance 12), the own tip
+      // settles (balance 8), the withdrawal starts and pays 6 of own money:
+      // balance 2, gift 2, own 0.
+      const groups = [
+        [
+          ev.tabSettled(
+            { keyId: 0, cumulative: three, paidAfter: three, gross: three },
+            { ledger: LEDGER + 1 }
+          ),
+        ],
+        [
+          ev.tabSettled(
+            { keyId: 2, cumulative: four, paidAfter: four, gross: four },
+            { ledger: LEDGER + 2 }
+          ),
+        ],
+        [
+          ev.withdrawStarted(BigInt(8) * XLM, 9_000_000, {
+            ledger: LEDGER + 3,
+          }),
+          ev.withdrawn(BigInt(6) * XLM, { ledger: LEDGER + 4 }),
+        ],
+      ]
+      for (const i of order) await ingest(t, ...groups[i]!)
+      const a = await account(t)
+      expect([order, a.confirmedBalance, a.gift]).toEqual([
+        order,
+        (BigInt(2) * XLM).toString(),
+        (BigInt(2) * XLM).toString(),
+      ])
+      expect(
+        await errorCode(tip(t, s, { cents: 100, keyId: 2 })),
+        `order ${order}`
+      ).toBe('TAB_OVER_BALANCE')
+    }
+  })
+})
+
+describe("a key's mark and its settlement in either order", () => {
+  for (const markFirst of [true, false]) {
+    it(`the settlement counts against the gift (${markFirst ? 'mark first' : 'settlement first'})`, async () => {
+      const t = convexTest(schema, modules)
+      const s = await granted(t)
+      await ingest(t, ev.keyRegistered(READER, 2))
+      await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(15) * XLM))
+      // A new key for the gift (key 1): chain order KeyRegistered and
+      // SessionGranted, then key 1's $5 settles from the gift.
+      const register = ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT)
+      const mark = sessionGranted(1, BigInt(0), GIFT)
+      const settled = ev.tabSettled({
+        keyId: 1,
+        cumulative: GIFT,
+        paidAfter: GIFT,
+        gross: GIFT,
+      })
+      await ingest(t, register)
+      if (markFirst) await ingest(t, mark, settled)
+      else await ingest(t, settled, mark)
+      const a = await account(t)
+      expect(a.gift).toBe('0')
+      expect(a.confirmedBalance).toBe((BigInt(10) * XLM).toString())
+      // Nothing left of the gift for key 0; own money untouched.
+      expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+        'TAB_OVER_GIFT'
+      )
+      await tip(t, s, { cents: 500, keyId: 2 })
+    })
+  }
+
+  it('a reconciliation that marks a key counts its earlier settlement', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 2))
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(15) * XLM))
+    // Key 1's SessionGranted is lost; its settlement at L+5 is indexed.
+    await ingest(t, ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT))
+    await ingest(
+      t,
+      ev.tabSettled(
+        { keyId: 1, cumulative: GIFT, paidAfter: GIFT, gross: GIFT },
+        { ledger: LEDGER + 5 }
+      )
+    )
+    // The chain read is from L+6, after the settlement: gift 0.
+    const ledger = LEDGER + 6
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: LEDGER + 10 })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    expect(snap!.unmarkedKeyIds).toEqual([1, 2])
+    const a0 = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: a0.confirmedBalance,
+        gift: '0',
+        granted: [1],
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'applied' })
+    // Key 1 is marked; its settlement, already in the contract's gift, is
+    // not counted twice.
+    const marked = await t.run(
+      async (ctx) =>
+        (await ctx.db.query('tabSessionKeys').collect()).find(
+          (k) => k.keyId === 1
+        )!
+    )
+    expect(marked.granted).toBe(true)
+    expect((await account(t)).gift).toBe('0')
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+  })
+})
+
+describe('a reader with many keys', () => {
+  it('reconciles with 200 keys, gift or not, and reads marks only for unmarked keys', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const keys = Array.from({ length: 199 }, (_, i) =>
+      ev.keyRegistered(READER, i + 1)
+    )
+    for (let i = 0; i < keys.length; i += 50) {
+      await ingest(t, ...keys.slice(i, i + 50))
+    }
+    const ledger = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    expect(snap!.unmarkedKeyIds).toHaveLength(200)
+    const a0 = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: a0.confirmedBalance,
+        gift: '0',
+        granted: [],
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(['nothing_to_do', 'applied']).toContain(r.status)
+  })
+})
+
+describe('the dollar limits for a granted key', () => {
+  it('a granted key is held to the $20 day', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    // A larger gift on the same key: 25, cap 25.
+    await ingest(
+      t,
+      ev.deposited(READER, BigInt(20) * XLM, BigInt(25) * XLM),
+      grantKeyRaised(0, BigInt(25) * XLM),
+      giftGranted(BigInt(20) * XLM, BigInt(25) * XLM)
+    )
+    for (let i = 0; i < 4; i++) await tip(t, s, { cents: 500, keyId: 0 })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'TAB_DAILY_LIMIT'
+    )
+  })
+})

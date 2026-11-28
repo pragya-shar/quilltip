@@ -206,10 +206,19 @@ async function applyAbsolute(
   account: Doc<'tabAccounts'>,
   event: IndexedEvent,
   balance: bigint,
-  status: Partial<Doc<'tabAccounts'>>
+  status: Partial<Doc<'tabAccounts'>>,
+  /** Written only when this balance is applied. */
+  extra: Partial<Doc<'tabAccounts'>> | null = null
 ): Promise<void> {
   const absolute = await absoluteBalance(ctx, account, event, balance)
-  await patchAccount(ctx, account, event.now, absolute.patch, status)
+  await patchAccount(
+    ctx,
+    account,
+    event.now,
+    absolute.patch,
+    status,
+    absolute.applied ? extra : null
+  )
   if (absolute.applied) {
     await pruneBalanceDebits(
       ctx,
@@ -341,7 +350,8 @@ const withdrawn: ChainEventHandler = async (ctx, event) => {
       event.doc.eventId,
       gift > ZERO ? 'OPEN' : 'CLOSED',
       undefined
-    )
+    ),
+    { balanceFromGiftEventId: event.doc.eventId }
   )
   await resolveUnpaidPairs(ctx, account._id, event.doc.ledger, event.now)
   return 'done'
@@ -470,10 +480,11 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
 }
 
 /**
- * A granted key's settlement spends the gift (two pots: no other key does).
- * One `tabGiftDebits` row per event, so a re-dispatch counts once. The
- * stored gift is lowered only when the event is newer than the gift event
- * that last set it: an older one is already in that event's `gift_after`.
+ * Every settlement is recorded, one `tabGiftDebits` row per event with its
+ * key, so a re-dispatch counts once and a key marked as granted later (its
+ * `SessionGranted` handled after the settlement, or a reconciliation) still
+ * has its settlements counted. Only a granted key's settlement spends the
+ * gift (two pots).
  */
 async function giftDebit(
   ctx: MutationCtx,
@@ -482,8 +493,6 @@ async function giftDebit(
   keyId: number,
   gross: bigint
 ): Promise<void> {
-  const key = await tabKey(ctx, tabAccountId, keyId)
-  if (!key?.granted) return
   const eventId = event.doc.eventId
   const existing = await ctx.db
     .query('tabGiftDebits')
@@ -492,35 +501,93 @@ async function giftDebit(
     )
     .first()
   if (existing) return
+  const granted = (await tabKey(ctx, tabAccountId, keyId))?.granted === true
   await ctx.db.insert('tabGiftDebits', {
     tabAccountId,
     eventId,
     gross: gross.toString(),
+    keyId,
+    applied: granted,
     createdAt: event.now,
   })
-  const account = await ctx.db.get(tabAccountId)
-  if (!account) return
-  if (account.giftEventId && eventId < account.giftEventId) return
-  const gift = BigInt(account.gift ?? '0') - gross
-  await ctx.db.patch(tabAccountId, {
-    gift: (gift > ZERO ? gift : ZERO).toString(),
-    updatedAt: event.now,
-  })
+  if (granted)
+    await applyGiftDebit(ctx, tabAccountId, eventId, gross, event.now)
 }
 
-/** Granted debits recorded after `eventId` (one page; more is refused). */
+/**
+ * Applies one granted settlement to the gift: the stored gift is lowered
+ * when the settlement is newer than the gift event that set it (an older
+ * one is in that event's `gift_after`). A balance that `Withdrawn` set from
+ * the gift did not know it either, and is lowered too (its own balance debit
+ * was skipped as older than that balance).
+ */
+async function applyGiftDebit(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  eventId: string,
+  gross: bigint,
+  now: number
+): Promise<void> {
+  const account = await ctx.db.get(tabAccountId)
+  if (!account) return
+  const patch: Partial<Doc<'tabAccounts'>> = {}
+  if (
+    account.balanceFromGiftEventId &&
+    account.balanceEventId === account.balanceFromGiftEventId &&
+    eventId < account.balanceFromGiftEventId
+  ) {
+    const balance = BigInt(account.confirmedBalance) - gross
+    patch.confirmedBalance = (balance > ZERO ? balance : ZERO).toString()
+  }
+  if (!account.giftEventId || eventId > account.giftEventId) {
+    const gift = BigInt(account.gift ?? '0') - gross
+    patch.gift = (gift > ZERO ? gift : ZERO).toString()
+  }
+  if (Object.keys(patch).length === 0) return
+  await ctx.db.patch(tabAccountId, { ...patch, updatedAt: now })
+}
+
+/**
+ * A key just marked as granted: its settlements indexed before the mark
+ * count against the gift now, once each.
+ */
+export async function applyPendingGiftDebits(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  keyId: number,
+  now: number
+): Promise<void> {
+  const pending = ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_key', (q) =>
+      q.eq('tabAccountId', tabAccountId).eq('keyId', keyId).eq('applied', false)
+    )
+  for await (const row of pending) {
+    await ctx.db.patch(row._id, { applied: true })
+    await applyGiftDebit(ctx, tabAccountId, row.eventId, BigInt(row.gross), now)
+  }
+}
+
+/**
+ * Granted debits recorded after `eventId`, every one of them. The read is
+ * bounded by the transaction's read limit: past it the mutation fails and
+ * is retried, it never sums part of the rows.
+ */
 export async function giftDebitsAfter(
   ctx: MutationCtx,
   tabAccountId: Doc<'tabAccounts'>['_id'],
   eventId: string
 ): Promise<bigint> {
-  const rows = await ctx.db
+  let sum = ZERO
+  const rows = ctx.db
     .query('tabGiftDebits')
     .withIndex('by_account_event', (q) =>
       q.eq('tabAccountId', tabAccountId).gt('eventId', eventId)
     )
-    .take(1000)
-  return rows.reduce((sum, r) => sum + BigInt(r.gross), ZERO)
+  for await (const r of rows) {
+    if (r.applied !== false) sum += BigInt(r.gross)
+  }
+  return sum
 }
 
 /**
@@ -571,6 +638,7 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   if (!key) return 'orphan'
   if (!key.granted) {
     await ctx.db.patch(key._id, { granted: true, updatedAt: event.now })
+    await applyPendingGiftDebits(ctx, account._id, keyId, event.now)
   }
   return 'done'
 }

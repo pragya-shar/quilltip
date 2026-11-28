@@ -227,6 +227,12 @@ export const tabTables = {
      */
     giftEventId: v.optional(v.string()),
     /**
+     * Set by `Withdrawn`, whose balance is the mirror's gift: while
+     * `balanceEventId` is still this event, a granted settlement older than it
+     * that arrives late was not in that gift, and lowers the balance too.
+     */
+    balanceFromGiftEventId: v.optional(v.string()),
+    /**
      * Accepted on `acceptedDay`, in the tips' own US cents: the daily limit
      * is in dollars, so a price move during the day does not change it.
      * Unset on accounts from before it existed (read as the base units at
@@ -537,19 +543,30 @@ export const tabTables = {
   }).index('by_account_event', ['tabAccountId', 'eventId']),
 
   /**
-   * A granted key's `TabSettled`, one row per event: the gift's debits, kept
-   * as the balance keeps its own (`tabBalanceDebits`). A gift event sets the
-   * gift to its `gift_after` less the debits after it, so a settlement
-   * indexed late, twice, or around a gift event is counted once and in
-   * order.
+   * Every `TabSettled`, one row per event with its key: the gift's debits,
+   * kept as the balance keeps its own (`tabBalanceDebits`). A gift event sets
+   * the gift to its `gift_after` less the applied debits after it, so a
+   * settlement indexed late, twice, around a gift event or before its key's
+   * mark is counted once and in order. Not pruned yet (one row per
+   * settlement).
    */
   tabGiftDebits: defineTable({
     tabAccountId: v.id('tabAccounts'),
     /** RPC id of the `TabSettled` event. */
     eventId: v.string(),
     gross: v.string(),
+    /** The settling key; unset on rows written before it. */
+    keyId: v.optional(v.number()),
+    /**
+     * True when it counts against the gift: its key was granted when it
+     * was recorded, or was marked later. False waits for a mark. Unset
+     * reads as true (rows written before it).
+     */
+    applied: v.optional(v.boolean()),
     createdAt: v.number(),
-  }).index('by_account_event', ['tabAccountId', 'eventId']),
+  })
+    .index('by_account_event', ['tabAccountId', 'eventId'])
+    .index('by_account_key', ['tabAccountId', 'keyId', 'applied']),
 
   /**
    * Settlement reserves released without their `TabSettled` event: by a
