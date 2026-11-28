@@ -734,7 +734,17 @@ export async function authorizePasskey(
   }
 }
 
-/** Signed in: adds the passkey made with a `beginAddPasskey` challenge. */
+/**
+ * Signed in: adds the passkey made with a `beginAddPasskey` challenge, to an
+ * account that has a password and no passkey yet. The password is the proof
+ * of a credential the account already has, checked here at the moment of
+ * adding, with a session still under ten minutes old.
+ *
+ * A second passkey (a backup) is refused today, at the start and here. When
+ * it is built, it is added only on an assertion by an existing passkey whose
+ * challenge carries this add's id and the new credential's id; never on a
+ * young session alone.
+ */
 export const addPasskey = action({
   args: {
     challengeId: v.string(),
