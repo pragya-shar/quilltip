@@ -1,0 +1,416 @@
+import 'fake-indexeddb/auto'
+import { IDBFactory } from 'fake-indexeddb'
+import { Keypair, StrKey } from '@stellar/stellar-sdk'
+import { getFunctionName } from 'convex/server'
+import type { ConvexReactClient } from 'convex/react'
+import { describe, expect, it, vi } from 'vitest'
+
+// The wallet kit reaches the browser's wallets; the tests stand in for it.
+vi.mock('@/lib/stellar/v2/wallet-kit', () => ({ wallet: {} }))
+
+import {
+  asStep,
+  createLiveServices,
+  readDevice,
+  type LiveDeps,
+} from '@/lib/addMoney/live/services'
+import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
+import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
+import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
+import { noteSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
+import { ADD_MONEY_REFUSAL_CODES, refusalWords } from '@/lib/addMoney/refusals'
+
+const PASSPHRASE = 'Test SDF Network ; September 2015'
+const TAB = StrKey.encodeContract(Buffer.alloc(32, 7))
+const READER = Keypair.random().publicKey()
+const STRANGER = Keypair.random().publicKey()
+const NOW = Date.UTC(2026, 10, 28, 12, 0, 0)
+const XLM = 10_000_000
+
+function memoryStorage(): Storage {
+  const map = new Map<string, string>()
+  return {
+    get length() {
+      return map.size
+    },
+    key: (i: number) => [...map.keys()][i] ?? null,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+    removeItem: (k: string) => void map.delete(k),
+    clear: () => map.clear(),
+  }
+}
+
+type Calls = { name: string; args: Record<string, unknown> }[]
+
+/** The live services on stand-ins for the server, network, wallet and keys. */
+function harness(
+  o: {
+    context?: Partial<{
+      networkPassphrase: string
+      tabContractId: string
+      readerAddress: string
+    }>
+    fee?: string
+    signedHash?: string
+    connected?: string | null
+    send?: { status: string; hash?: string }
+    poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
+    refuse?: Record<string, { code: string; message: string }>
+  } = {}
+) {
+  const storage = memoryStorage()
+  const store = createSessionKeyStore({
+    indexedDB: new IDBFactory(),
+    forceFallback: true,
+  })
+  const calls: Calls = []
+  const convex = {
+    mutation: vi.fn(async (fn: unknown, args: Record<string, unknown>) => {
+      const name = getFunctionName(fn as never)
+      calls.push({ name, args })
+      const refusal = o.refuse?.[name]
+      if (refusal) throw Object.assign(new Error('refused'), { data: refusal })
+      return {
+        networkPassphrase: PASSPHRASE,
+        tabContractId: TAB,
+        readerAddress: READER,
+        ...o.context,
+      }
+    }),
+  } as unknown as ConvexReactClient
+  const sent: string[] = []
+  const deps: LiveDeps = {
+    config: () =>
+      ({
+        passphrase: PASSPHRASE,
+        tabContractId: TAB,
+        rpcUrl: 'http://127.0.0.1:1',
+      }) as ReturnType<LiveDeps['config']>,
+    clock: async () => ({ sequence: 1_000, closedAt: NOW }),
+    assemble: async () => ({
+      xdr: 'UNSIGNED',
+      hash: 'aa'.repeat(32),
+      fee: o.fee ?? '953987',
+    }),
+    parse: (signedXdr) => ({
+      hash: signedXdr === 'SIGNED' ? (o.signedHash ?? 'aa'.repeat(32)) : 'x',
+      source: READER,
+    }),
+    send: async (signedXdr) => {
+      sent.push(signedXdr)
+      return o.send ?? { status: 'PENDING', hash: 'aa'.repeat(32) }
+    },
+    poll: async () => o.poll ?? 'SUCCESS',
+    facts: async () => ({ spendable: null, limits: null }),
+    wallet: {
+      getConnection: () =>
+        o.connected === null
+          ? null
+          : {
+              address: o.connected ?? READER,
+              walletId: 'w',
+              walletName: 'Wallet',
+            },
+      signTransaction: vi.fn(async () => ({ signedTxXdr: 'SIGNED' })),
+    } as unknown as LiveDeps['wallet'],
+    keys: () => store,
+    storage: () => storage,
+    now: () => NOW,
+    wait: async () => {},
+  }
+  const services = createLiveServices(convex, deps)
+  const scope = { tabContractId: TAB, readerAddress: READER }
+  return { services, deps, store, storage, calls, sent, scope }
+}
+
+const addWithKey = {
+  kind: 'add' as const,
+  amount: String(80 * XLM),
+  withQuickTips: true,
+  balanceAfter: String(80 * XLM),
+  priceUsd: 0.125,
+}
+
+async function code(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise
+  } catch (error) {
+    return error instanceof StepError ? error.failure.kind : String(error)
+  }
+  return 'no error'
+}
+
+describe('the live services build only what the review shows', () => {
+  for (const [field, value] of [
+    ['networkPassphrase', 'Public Global Stellar Network ; September 2015'],
+    ['tabContractId', StrKey.encodeContract(Buffer.alloc(32, 9))],
+    ['readerAddress', STRANGER],
+  ] as const)
+    it(`refuses a server answer that names another ${field}`, async () => {
+      const h = harness({ context: { [field]: value } })
+      const error = await h.services.prepare(addWithKey, READER).catch((e) => e)
+      expect(error).toBeInstanceOf(StepError)
+      expect((error as StepError).failure).toMatchObject({ kind: 'refused' })
+    })
+
+  it('refuses a fee above the ceiling before the wallet is asked', async () => {
+    const h = harness({ fee: (FEE_CEILING_STROOPS + BigInt(1)).toString() })
+    expect(await code(h.services.prepare(addWithKey, READER))).toBe(
+      'fee-too-high'
+    )
+    const ok = harness({ fee: FEE_CEILING_STROOPS.toString() })
+    expect(await code(ok.services.prepare(addWithKey, READER))).toBe('no error')
+  })
+
+  it('registers a key held here, and never a key a request was sent for', async () => {
+    const h = harness()
+    const first = await h.services.prepare(addWithKey, READER)
+    const held = await h.store.getByPublicKey(h.scope, first.key!.publicKey)
+    expect(held).not.toBeNull()
+    // Declined: the same unsent key is offered again.
+    const again = await h.services.prepare(addWithKey, READER)
+    expect(again.key!.publicKey).toBe(first.key!.publicKey)
+    // Sent: never offered again, even while the server does not list it.
+    noteSentKey(
+      TAB,
+      READER,
+      { publicKey: first.key!.publicKey, hash: 'h', maxTime: 0 },
+      h.storage
+    )
+    const after = await h.services.prepare(addWithKey, READER)
+    expect(after.key!.publicKey).not.toBe(first.key!.publicKey)
+  })
+})
+
+describe('the live services sign and send exactly what was shown', () => {
+  async function prepared(h: ReturnType<typeof harness>) {
+    return h.services.prepare(addWithKey, READER)
+  }
+
+  it('refuses a signed envelope whose hash is not the one shown', async () => {
+    const h = harness({ signedHash: 'bb'.repeat(32) })
+    expect(await code(h.services.approve(await prepared(h), READER))).toBe(
+      'envelope-changed'
+    )
+  })
+
+  it('refuses a request whose device key this browser does not hold', async () => {
+    const h = harness()
+    const p = await prepared(h)
+    const other: PreparedRequest = {
+      ...p,
+      key: { ...p.key!, publicKey: 'cd'.repeat(32) },
+    }
+    expect(await code(h.services.approve(other, READER))).toBe('not-ours')
+    expect(await code(h.services.approve(p, READER))).toBe('no error')
+  })
+
+  it('refuses when the wallet is on another account, or not connected', async () => {
+    const h = harness({ connected: STRANGER })
+    expect(await code(h.services.approve(await prepared(h), READER))).toBe(
+      'wrong-account'
+    )
+    const none = harness({ connected: null })
+    expect(
+      await code(none.services.approve(await prepared(none), READER))
+    ).not.toBe('no error')
+  })
+
+  it('notes a request that registers this key before sending it', async () => {
+    const h = harness()
+    const p = await prepared(h)
+    const signed = await h.services.approve(p, READER)
+    expect(await h.services.submit(signed, p)).toBe('aa'.repeat(32))
+    expect(h.sent).toEqual(['SIGNED'])
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([
+      {
+        publicKey: p.key!.publicKey,
+        hash: 'aa'.repeat(32),
+        maxTime: p.maxTime,
+      },
+    ])
+  })
+
+  it('forgets the note when the network refuses the request, or it fails', async () => {
+    const refused = harness({ send: { status: 'ERROR' } })
+    const p = await prepared(refused)
+    const signed = await refused.services.approve(p, READER)
+    expect(await code(refused.services.submit(signed, p))).toBe('failed')
+    expect(sentKeyRequests(TAB, READER, refused.storage)).toEqual([])
+
+    const failed = harness({ poll: 'FAILED' })
+    const q = await prepared(failed)
+    const hash = await failed.services.submit(
+      await failed.services.approve(q, READER),
+      q
+    )
+    expect(sentKeyRequests(TAB, READER, failed.storage)).toHaveLength(1)
+    expect(
+      await failed.services.poll(hash, q.maxTime, new AbortController().signal)
+    ).toBe('FAILED')
+    expect(sentKeyRequests(TAB, READER, failed.storage)).toEqual([])
+  })
+})
+
+describe('the live services stop and retire keys', () => {
+  it('stops a key in Quilltip first, then deletes this browser’s copy', async () => {
+    const h = harness()
+    const key = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 4, publicKey: key.info.publicKey },
+    ])
+    await h.services.stopKey(4, READER)
+    expect(h.calls).toEqual([
+      { name: 'tabs:prepareRevokeKey', args: { keyId: 4 } },
+    ])
+    expect(await h.store.get(h.scope, 4)).toBeNull()
+  })
+
+  it('keeps the key when Quilltip refuses the stop, in the reader’s words', async () => {
+    const h = harness({
+      refuse: {
+        'tabs:prepareRevokeKey': {
+          code: 'TAB_CHAIN_STATE_UNKNOWN',
+          message: 'The tab ledger is not in step with the chain.',
+        },
+      },
+    })
+    const key = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 4, publicKey: key.info.publicKey },
+    ])
+    const error = await h.services.stopKey(4, READER).catch((e) => e)
+    expect((error as StepError).failure).toEqual({
+      kind: 'refused',
+      message: refusalWords('TAB_CHAIN_STATE_UNKNOWN'),
+    })
+    expect(await h.store.get(h.scope, 4)).not.toBeNull()
+  })
+
+  it('retires every older key but the new one', async () => {
+    const h = harness()
+    const old = await h.store.generate(h.scope)
+    const fresh = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 1, publicKey: old.info.publicKey },
+      { keyId: 2, publicKey: fresh.info.publicKey },
+    ])
+    await h.services.retireOtherKeys(READER, fresh.info.publicKey)
+    expect(h.calls).toEqual([
+      { name: 'tabs:prepareRevokeKey', args: { keyId: 1 } },
+    ])
+    expect(await h.store.get(h.scope, 1)).toBeNull()
+    expect(await h.store.get(h.scope, 2)).not.toBeNull()
+  })
+
+  it('keeps an older key whose stop Quilltip did not confirm, to try again', async () => {
+    const h = harness({
+      refuse: {
+        'tabs:prepareRevokeKey': {
+          code: 'TAB_CHAIN_STATE_UNKNOWN',
+          message: '',
+        },
+      },
+    })
+    const old = await h.store.generate(h.scope)
+    const fresh = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 1, publicKey: old.info.publicKey },
+      { keyId: 2, publicKey: fresh.info.publicKey },
+    ])
+    await h.services.retireOtherKeys(READER, fresh.info.publicKey)
+    expect(await h.store.get(h.scope, 1)).not.toBeNull()
+  })
+})
+
+describe('this device’s state', () => {
+  const server = (keys: { keyId: number; publicKey: string | null }[] = []) =>
+    keys.map((k) => ({
+      ...k,
+      validUntilLedger: 1_000_000,
+      revoked: false,
+    }))
+
+  it('reads a key prepared for a review never sent as nothing', async () => {
+    const h = harness()
+    await h.services.prepare(addWithKey, READER)
+    const stop = vi.fn(async () => {})
+    const device = await readDevice(h.deps, stop, {
+      address: READER,
+      serverKeys: server(),
+      ledger: { sequence: 1_000, closedAt: NOW },
+    })
+    expect(device.kind).toBe('none')
+  })
+
+  it('reads a sent key as confirming until it is listed, then retires the older one', async () => {
+    const h = harness()
+    const old = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 1, publicKey: old.info.publicKey },
+    ])
+    const p = await h.services.prepare(addWithKey, READER)
+    await h.services.submit(await h.services.approve(p, READER), p)
+    const stop = vi.fn(async () => {})
+    const ledger = { sequence: 1_000, closedAt: NOW }
+    const confirming = await readDevice(h.deps, stop, {
+      address: READER,
+      serverKeys: server([{ keyId: 1, publicKey: old.info.publicKey }]),
+      ledger,
+    })
+    // The old key still works while the new one is confirmed.
+    expect(confirming.kind).toBe('ready')
+    expect(stop).not.toHaveBeenCalled()
+    const listed = await readDevice(h.deps, stop, {
+      address: READER,
+      serverKeys: server([
+        { keyId: 1, publicKey: old.info.publicKey },
+        { keyId: 2, publicKey: p.key!.publicKey },
+      ]),
+      ledger,
+    })
+    expect(stop).toHaveBeenCalledWith(1)
+    expect(listed).toMatchObject({ kind: 'ready', keyId: 2 })
+    expect(await h.store.get(h.scope, 1)).toBeNull()
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+  })
+
+  it('reads a sent key as pending (confirming) when no other key works', async () => {
+    const h = harness()
+    const p = await h.services.prepare(addWithKey, READER)
+    await h.services.submit(await h.services.approve(p, READER), p)
+    const device = await readDevice(
+      h.deps,
+      vi.fn(async () => {}),
+      {
+        address: READER,
+        serverKeys: server(),
+        ledger: { sequence: 1_000, closedAt: NOW },
+      }
+    )
+    expect(device.kind).toBe('pending')
+  })
+})
+
+describe('the server’s refusals in the reader’s words', () => {
+  it('never shows the server’s own message', () => {
+    const failure = asStep(
+      Object.assign(new Error('x'), {
+        data: {
+          code: 'TAB_ACCOUNT_OTHER_USER',
+          message: 'This address has a tab under another account.',
+        },
+      })
+    ).failure
+    expect(failure).toEqual({
+      kind: 'refused',
+      message: refusalWords('TAB_ACCOUNT_OTHER_USER'),
+    })
+  })
+
+  it('uses none of the words readers never see', () => {
+    for (const code of [...ADD_MONEY_REFUSAL_CODES, 'SOMETHING_NEW'])
+      expect(refusalWords(code)).not.toMatch(/\b(tab|ledger|contract)\b/i)
+  })
+})

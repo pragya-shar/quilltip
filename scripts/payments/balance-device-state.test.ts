@@ -57,6 +57,8 @@ describe('the device state the balance shows', () => {
       'needs-setup'
     )
     expect(deviceReading({ kind: 'none' }).state).toBe('needs-setup')
+    // A set-up already sent and being confirmed asks for nothing more.
+    expect(deviceReading({ kind: 'pending' }).state).toBe('checking')
     expect(deviceReading({ kind: 'storage-unavailable' }).state).toBe(
       'unavailable'
     )
