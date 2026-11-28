@@ -6,8 +6,9 @@
  *
  * Settlement health is reported so the UI can say when settlement is off or
  * late, using the same windows as the settler (03-tab-contract.md, sections
- * 3.7 and 3.8): a pair is due 6 h after its oldest receipt, and a pair whose
- * key settle window ends within 2 days is urgent.
+ * 3.7 and 3.8): a pair is settled by the run that follows its acceptance, or
+ * by the fallback once it is 30 s old, and a pair whose key settle window ends
+ * within 2 days is urgent.
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'

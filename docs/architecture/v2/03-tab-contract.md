@@ -381,15 +381,33 @@ dependency on Convex is stated, not removed.
 **Cadence.** An accepted tip schedules one settler run 15 seconds later; tips
 accepted inside those 15 seconds join the same run, and the first acceptance
 after it starts the next. A run settles every pair that is ready when it
-starts. A run that confirmed a full batch and left pairs due starts the next
-run at once, up to 20 runs in a row. A cron runs every minute as the
-fallback, by the due rules below, so a pair that a lost run left settles
-within about two minutes. Every run holds a single-flight lease, so only one
-settlement or automatic-claim submission is in flight per settler account.
+starts. A run that paid at least one pair and left pairs due starts the next
+run at once, up to 20 more runs: a chain is at most 21 runs and 672
+vouchers, and the next fallback run starts a new one. A run whose
+transaction confirmed and paid nothing starts no chain. A cron runs every
+minute as the fallback, by the due rules below. Every run holds a
+single-flight lease, so only one settlement or automatic-claim submission is
+in flight per settler account.
+
+**How long a tip can wait.** Normally the delay plus one run: under a minute.
+When that does not happen:
+
+- A run was lost and released the lease (an RPC error, a thrown run): the
+  fallback takes the pair once it is 30 s old, so within about 2 minutes.
+- A run stopped while it held the lease (the process ended, or the action
+  timed out): every run ends `busy` until the lease lapses after 8 minutes,
+  so within about 9 minutes.
+- A transaction was sent and never lands: no new settlement is sent until
+  its time bound (5 minutes, plus 30 s) has passed on chain, so within
+  about 7 minutes.
+- The RPC is down, the settler account is empty or its key is missing: no
+  bound. The fallback retries every minute and the lag alert fires at 5
+  minutes.
 
 `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The value
 `off` holds settlement, for maintenance: no run follows an acceptance, and
-the cron applies rules 3 and 4 only.
+the cron applies rules 3 and 4 only. Rules 1 and 2 steer only the fallback
+run: a run that follows an acceptance settles every ready pair.
 
 **When a pair is due for the cron.** A `(reader, key_id, writer)` pair is due
 when any of these holds:
@@ -414,6 +432,13 @@ when any of these holds:
   after the payment is already applied.
 - A pair whose settle window has ended becomes `UNPAID`, once the indexer has
   applied every ledger up to the end of the window.
+- A pair that a confirmed settlement skipped for a reason the settler does
+  not handle (`NOT_ACCEPTED`, or a code it does not know), or did not answer
+  for at all, is parked like a short one: it waits until the reader deposits
+  again, its receipts stay accepted and the reader's reservation stays, and
+  `TAB_SETTLER_PAIR_PARKED` is logged. Sent again it would be skipped again
+  ahead of pairs that can settle. If nothing changes before its settle
+  window ends, it becomes `UNPAID` like any pair.
 - A pair whose voucher fails the pre-checks, or fails simulation on its own
   for a reason that voucher causes (an invalid signature, `AccountMissing`,
   `Overflow`), becomes `REJECTED` for review. A failure that every voucher

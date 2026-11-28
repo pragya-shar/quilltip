@@ -337,23 +337,41 @@ mismatch logs `TAB_ACCEPTOR_MISMATCH` and refuses acceptance).
 **Tab settler.** An accepted tab tip schedules one settler run
 (`tabSettler:settleDue`) 15 seconds later; the `settle due tab vouchers` cron
 runs the same action every minute as the fallback, for pairs older than 30
-seconds. No setting is needed. `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay
-(1000 to 600000); `TAB_SETTLE_AFTER_ACCEPT_MS=off` holds settlement for
-maintenance (closing tabs and keys within 2 days of their window end still
-settle), and removing it resumes it. `TAB_SETTLE_DUE_AGE_MS` and
-`TAB_SETTLE_DUE_AMOUNT` change the cron's thresholds. A run holds the
-`settler` lease and submits at most one `Tab.settle` of up to 32 vouchers; a
-run that left pairs due starts the next at once: closing tabs first, then the
-soonest key window end, then the oldest receipt. It verifies each voucher with
-the shared encoder, simulates, and splits a failing batch until the failing
-voucher is isolated; that voucher becomes `REJECTED` for review. The signed
-envelope is recorded before it is sent, so a run that stops halfway is resumed
-by the next one. Receipts of a pair whose key window
-(`valid_until + 7 days`) ended unsettled become `UNPAID`, for open and closed
-tabs alike, and the reader's reservation is released. Log codes:
-`TAB_SETTLER_LAG` (oldest unsettled receipt over 5 minutes, again over 1 hour),
+seconds. No setting is needed.
+
+A run holds the `settler` lease and submits at most one `Tab.settle` of up to
+32 vouchers, in this order: closing tabs first, then the soonest key window
+end, then the oldest receipt. It verifies each voucher with the shared
+encoder, simulates, and splits a failing batch until the failing voucher is
+isolated; that voucher becomes `REJECTED` for review. The signed envelope is
+recorded before it is sent, so a run that stops halfway is resumed by the next
+one. A run that paid at least one pair and left pairs due starts the next run
+at once, at most 20 more times (21 runs and 672 vouchers in a chain). Receipts
+of a pair whose key window (`valid_until + 7 days`) ended unsettled become
+`UNPAID`, for open and closed tabs alike, and the reader's reservation is
+released.
+
+Settler settings:
+
+- `TAB_SETTLE_AFTER_ACCEPT_MS`: the delay in milliseconds, 1000 to 600000.
+  Only the value `off` holds settlement (any case, spaces around it
+  allowed): no run follows an acceptance, and the fallback settles only
+  closing tabs and keys within 2 days of their window end. Removing it
+  resumes settlement. Any other value outside 1000 to 600000 gives the
+  default 15 seconds; that includes `0`, which no longer means "no run".
+- `TAB_SETTLE_DUE_AGE_MS` and `TAB_SETTLE_DUE_AMOUNT` (base units): the
+  fallback run's thresholds. They steer only the fallback: a run that follows
+  an acceptance settles every ready pair, and while settlement is held they
+  are ignored. No setting restores the earlier policy of settling at 5 XLM or
+  after 6 hours.
+- To stop settlement and acceptance altogether, unset `SETTLEMENT_ENABLED`.
+
+Log codes: `TAB_SETTLER_LAG` (oldest unsettled receipt over 5 minutes, again
+over 1 hour; about once an hour while settlement is held),
 `TAB_SETTLER_KEY_EXPIRING` (unsettled value within 2 days of a window end),
 `TAB_SETTLER_BALANCE_LOW` (settler account under 50 XLM),
+`TAB_SETTLER_PAIR_PARKED` (a confirmed settlement skipped a pair for a reason
+the settler does not handle; it waits for the reader's next deposit),
 `TAB_SETTLER_REJECTED` and `TAB_SETTLER_RUN_FAILED`.
 
 Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
