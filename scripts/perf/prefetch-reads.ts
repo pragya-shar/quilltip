@@ -41,6 +41,7 @@ import {
   startProductionApp,
 } from './production-app'
 import { READING } from './no-script-reading'
+import { prefetchKey } from './prefetch-key'
 
 const CONVEX_PORT = fixtureBackendPort()
 const APP_PORT = await perfPort('PERF_APP_PORT')
@@ -79,23 +80,6 @@ const describeReads = (reads: Record<string, number>) =>
     .map(([path, n]) => `${path} ${n}`)
     .join(', ') || 'none'
 
-/**
- * Prefetch requests one view of /articles makes, by route and by the segment
- * the request asks for (#732). Next 16 prefetches a route segment by segment,
- * so one prefetch of a route is a request for its tree plus one per segment,
- * each sent once; a key seen twice is the same prefetch made again.
- */
-export function prefetchKey(request: {
-  url(): string
-  headers(): Record<string, string>
-}): string | null {
-  const headers = request.headers()
-  const segment = headers['next-router-segment-prefetch']
-  if (headers['next-router-prefetch'] !== '1' && segment === undefined)
-    return null
-  return `${new URL(request.url()).pathname} ${segment ?? '(whole route)'}`
-}
-
 /** Where each link to `route` is on the page: header, menu, main or footer. */
 async function linksTo(page: Page, route: string) {
   return page.evaluate((target) => {
@@ -132,6 +116,8 @@ async function viewPrefetches(
     if (key) seen.set(key, (seen.get(key) ?? 0) + 1)
   })
   try {
+    // Fixed waits: a prefetch that starts after them is not counted, which can
+    // hide a repeat but never fail the check falsely.
     await page.goto(BASE_URL + READING.list, { waitUntil: 'load' })
     await sleep(1500)
     const height = await page.evaluate(() => document.body.scrollHeight)
