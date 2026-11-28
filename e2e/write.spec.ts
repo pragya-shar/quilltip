@@ -674,6 +674,13 @@ test.describe('the editor', () => {
     const textStyle = page.getByRole('button', { name: 'Text style' })
     if (info.project.use.hasTouch) await textStyle.tap()
     else await textStyle.click()
+    // The menu opens toward the page: every item is on the screen.
+    const width = page.viewportSize()!.width
+    for (const item of await page.getByRole('menuitem').all()) {
+      const box = (await item.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+    }
     await page.getByRole('menuitem', { name: 'Heading', exact: true }).click()
     await expect(body(page).locator('h2')).toHaveText('One two three.')
     // Choosing a style returns the caret to the text (on the next frame).
@@ -860,6 +867,41 @@ test.describe('the editor', () => {
     await expect(body(page).locator('a')).toHaveAttribute(
       'href',
       /^https:\/\/example\.com\/?$/
+    )
+    // The next key writes after the link, never over the linked words.
+    await expect(body(page)).toBeFocused()
+    await page.keyboard.type(' More.')
+    await expect(body(page)).toHaveText('A word to link. More.')
+    await expect(body(page).locator('a')).toHaveText('A word to link.')
+  })
+
+  test('Change the link: the whole link changes from a caret inside it', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Links')
+    await typeInBody(page, 'Read the archive')
+    await page.keyboard.down('Shift')
+    for (let i = 0; i < 'archive'.length; i++)
+      await page.keyboard.press('ArrowLeft')
+    await page.keyboard.up('Shift')
+    await page.keyboard.press('ControlOrMeta+k')
+    let sheet = page.getByRole('dialog', { name: 'Add a link' })
+    await sheet.getByLabel('Link address').fill('example.com/one')
+    await sheet.getByRole('button', { name: 'Add link' }).click()
+    await expect(sheet).toHaveCount(0)
+    // The caret back inside the linked word, with nothing selected.
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ControlOrMeta+k')
+    sheet = page.getByRole('dialog', { name: 'Change the link' })
+    await sheet.getByLabel('Link address').fill('example.com/two')
+    await sheet.getByRole('button', { name: 'Change link' }).click()
+    await expect(body(page).locator('a')).toHaveCount(1)
+    await expect(body(page).locator('a')).toHaveText('archive')
+    await expect(body(page).locator('a')).toHaveAttribute(
+      'href',
+      'https://example.com/two'
     )
   })
 
@@ -1448,6 +1490,10 @@ test.describe('turning tips on after publishing', () => {
     await expect(
       sheet.getByText('Tips are off for this article until you turn them on.')
     ).toBeVisible()
+    // The sheet holds the tips step: the page under it draws no second one.
+    await expect(
+      page.getByText('Tips are off for this article until you turn them on.')
+    ).toHaveCount(1)
     await settle(page)
     return sheet
   }
@@ -1545,6 +1591,21 @@ test.describe('turning tips on after publishing', () => {
       sheet.getByRole('button', { name: /turn on tips/ })
     ).toBeFocused()
     expect(await kitKeys(page)).toEqual([])
+  })
+
+  test('the sheet closed: the page offers the tips step, once', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page)
+    await press(page, sheet.getByRole('button', { name: 'Close' }))
+    await expect(sheet).toHaveCount(0)
+    await expect(
+      page.getByText('Tips are off for this article until you turn them on.')
+    ).toHaveCount(1)
+    await expect(
+      page.getByRole('button', { name: 'Turn on tips' })
+    ).toBeVisible()
   })
 
   test('a wallet on another account: a plain refusal, nothing sent', async ({
