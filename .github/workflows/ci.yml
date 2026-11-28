@@ -219,9 +219,8 @@ jobs:
           NEXT_PUBLIC_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015'
 
       # Presses made before the page scripts run: a held sign-in submit and
-      # the mobile menu opened from the first paint (#554), and the password
-      # reset pages (#658).
-      - name: Answer presses made before the page scripts run, and on the reset pages
+      # the mobile menu opened from the first paint (#554).
+      - name: Answer presses made before the page scripts run
         if: ${{ !cancelled() && steps.immutable-build.outcome == 'success' }}
         run: bun run test:e2e:early-taps
         env:
