@@ -612,7 +612,11 @@ test.describe('the desk', () => {
       page.getByText('Write something worth a dollar.')
     ).toBeVisible()
     // Tips are testnet here, and the desk says so beside them.
-    await expect(page.getByText('Testnet. Practice money only.')).toBeVisible()
+    await expect(
+      page.getByText(
+        'Quilltip runs on Stellar testnet. Tips are practice money.'
+      )
+    ).toBeVisible()
     await startDraft(page)
     await title(page).fill('A small thing')
     await typeInBody(page, 'The kettle knows before I do.')
@@ -953,6 +957,76 @@ test.describe('the editor', () => {
     await expect(body(page).locator('a')).toHaveAttribute(
       'href',
       'https://example.com/two'
+    )
+  })
+
+  test('a new draft starts at its title, says Start writing, and shows no count until there are words', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await expect(title(page)).toBeFocused()
+    const first = body(page).locator('p').first()
+    await expect(first).toHaveAttribute('data-placeholder', 'Start writing')
+    expect(
+      await first.evaluate((p) => getComputedStyle(p, '::before').content)
+    ).toBe('"Start writing"')
+    await expect(page.locator('.qt-write__count')).toHaveText('')
+    await typeInBody(page, 'One two.')
+    await expect(page.locator('.qt-write__count')).toHaveText('2 words · 1 min')
+    await expect(first).not.toHaveAttribute('data-placeholder', /./)
+  })
+
+  test('coming back to a draft: the caret is where the writer left it, and the page has not moved', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('Fish')
+    await typeInBody(page, 'One fish. Two fish.')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('Red fish.')
+    // The caret goes to the middle of the first line.
+    await body(page).getByText('One fish. Two fish.').click()
+    await page.keyboard.press('Home')
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight')
+    const stored = () =>
+      page.evaluate(
+        (localId) =>
+          new Promise<number | null>((done) => {
+            const open = indexedDB.open('quilltip-drafts')
+            open.onsuccess = () => {
+              const get = open.result
+                .transaction('drafts')
+                .objectStore('drafts')
+                .get(localId)
+              get.onsuccess = () => done(get.result?.caret?.pos ?? null)
+              get.onerror = () => done(null)
+            }
+            open.onerror = () => done(null)
+          }),
+        new URL(page.url()).pathname.split('/').pop()!
+      )
+    // Kept on this device once the caret rests (position 1 is the first
+    // line's start, so four characters in is 5).
+    await expect.poll(stored).toBe(5)
+    await page.reload()
+    await expect(body(page)).toBeVisible()
+    await expect(body(page)).toContainText('Red fish.')
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    // A phone opens no keyboard for it: the text takes focus only by the
+    // writer's own act, and the caret is there when it does.
+    if (!(await body(page).evaluate((el) => el === document.activeElement)))
+      await body(page).focus()
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const s = getSelection()!
+          return `${s.anchorNode?.textContent}|${s.anchorOffset}|${s.isCollapsed}`
+        })
+      )
+      .toBe('One fish. Two fish.|4|true')
+    await page.keyboard.type('big ')
+    await expect(body(page).locator('p').first()).toHaveText(
+      'One big fish. Two fish.'
     )
   })
 
@@ -1394,25 +1468,13 @@ test.describe('publishing', () => {
     context,
     page,
   }) => {
-    // No confirmed receiving address.
-    await signIn(context, 'u4')
-    await readyDraft(page)
-    await page.getByRole('button', { name: 'Publish' }).click()
-    let sheet = page.getByRole('dialog', { name: 'Publish' })
-    await expect(sheet.getByText('Not ready to publish')).toBeVisible()
-    await expect(
-      sheet.getByText(/needs a receiving address for your tips/)
-    ).toBeVisible()
-    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
-    await page.keyboard.press('Escape')
     await signIn(context, 'u1')
     await readyDraft(page)
-    await expect(page.getByRole('dialog', { name: 'Publish' })).toHaveCount(0)
     // No title.
     await title(page).fill('')
     await expect(title(page)).toHaveValue('')
     await page.getByRole('button', { name: 'Publish' }).click()
-    sheet = page.getByRole('dialog', { name: 'Publish' })
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(
       sheet.getByText('Add a title.', { exact: false })
     ).toBeVisible()
@@ -1657,9 +1719,22 @@ test.describe('turning tips on after publishing', () => {
     await expect(
       picker.getByRole('button', { name: /Freighter/ })
     ).toBeFocused()
-    await expect(
-      picker.getByRole('link', { name: /Install LOBSTR.*Leaves Quilltip/ })
-    ).toHaveAttribute('target', '_blank')
+    // A wallet to install opens its own site, where one can be installed:
+    // never on a phone.
+    if (
+      await page.evaluate(
+        () => !matchMedia('(hover: none) and (pointer: coarse)').matches
+      )
+    )
+      await expect(
+        picker.getByRole('link', { name: /Install LOBSTR.*Leaves Quilltip/ })
+      ).toHaveAttribute('target', '_blank')
+    else
+      await expect(
+        picker.getByRole('link', { name: /Install LOBSTR/ })
+      ).toHaveCount(0)
+    // A wallet that cannot work on this page is not offered.
+    await expect(picker.getByText('Hana')).toHaveCount(0)
     await page.keyboard.press('Enter')
     await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
     await expect(
@@ -2163,13 +2238,84 @@ test.describe('turning tips on after publishing', () => {
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(
+      sheet.getByText('Tips are not available here yet.')
+    ).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // After publishing the same words: nothing was promised, nothing is
+    // taken back.
+    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(
+      sheet.getByText('Tips are not available here yet.')
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeVisible()
+  })
+
+  test('a writer with no confirmed receiving address publishes, and is told how to turn tips on after', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u4')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText('Tips are off. You can turn them on after publishing.')
+    ).toBeVisible()
+    await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published.')).toBeVisible()
+    await expect(
       sheet.getByText(
-        'Off for this article. They cannot be turned on here yet.'
+        'Tips are off. To turn them on, first confirm the address they are paid to.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('link', { name: 'Confirm your receiving address' })
+    ).toHaveAttribute('href', '/dashboard/wallet')
+    expect((await account()).articles[0]!.published).toBe(true)
+  })
+
+  test('no wallet works on this page: one sentence, Not now, and the step says so with only the way to the article; a wallet that cannot work is never listed', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishAs(context, page, { qt_wallets: 'none' })
+    await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
+    const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
+    await expect(
+      picker.getByText(
+        /^No wallet that can turn tips on works in this browser\./
+      )
+    ).toBeVisible()
+    await expect(picker.getByText('Hana')).toHaveCount(0)
+    const touch = await page.evaluate(
+      () => matchMedia('(hover: none) and (pointer: coarse)').matches
+    )
+    // A browser extension cannot be installed on a phone.
+    await expect(
+      picker.getByRole('link', { name: /Install LOBSTR/ })
+    ).toHaveCount(touch ? 0 : 1)
+    await press(page, picker.getByRole('button', { name: 'Not now' }))
+    await expect(picker).toHaveCount(0)
+    await expect(
+      sheet.getByText(
+        'Tips are off. No wallet that can turn them on works in this browser.'
       )
     ).toBeVisible()
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeVisible()
   })
 })
 
