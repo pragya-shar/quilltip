@@ -16,9 +16,13 @@ import {
   MAX_ARRAY_ITEMS,
   MAX_CONTENT_VALUE_DEPTH,
   MAX_DOCUMENT_JSON_BYTES,
-  checkReadingDocument,
   firstLineOf,
+  publishedDocument,
 } from '../../convex/lib/write/document'
+import {
+  DocumentTooLarge,
+  sanitizeReadingDoc,
+} from '../../lib/tiptap/sanitizeReadingDoc'
 
 // No network: the permanent-copy uploader is replaced, and its scheduled run
 // is never started (fake timers, no finishAllScheduledFunctions).
@@ -800,51 +804,65 @@ describe('write.publish', () => {
   })
 })
 
-describe('the reading check (sanitiser seam)', () => {
-  const sanitizer = (input: unknown) => {
-    const d = structuredClone(input) as { content: Array<{ attrs?: unknown }> }
-    if (JSON.stringify(input).includes('"too-many"')) {
-      const error = new Error('too large')
-      error.name = 'DocumentTooLarge'
-      throw error
-    }
-    for (const node of d.content) delete node.attrs
-    return d
+describe('what a publish stores', () => {
+  const crafted = {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: 'click',
+            marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
+          },
+        ],
+      },
+      { type: 'iframe', attrs: { src: 'https://elsewhere.example/' } },
+    ],
   }
 
-  test('a clean document passes', () => {
-    expect(checkReadingDocument(doc('Clean.'), sanitizer)).toEqual({ ok: true })
-  })
-
-  test('an attribute outside the allowlist is not readable', () => {
-    const dirty = {
-      type: 'doc',
-      content: [
-        {
-          type: 'paragraph',
-          attrs: { onclick: 'x' },
-          content: [{ type: 'text', text: 'Hi.' }],
-        },
-      ],
-    }
-    expect(checkReadingDocument(dirty, sanitizer)).toEqual({
-      ok: false,
-      code: 'document-not-readable',
+  test('a draft is stored as sent; published, it is stored in its reading form', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'The Ferry Timetable',
+      content: crafted,
     })
+    expect((await row(w, d.id))!.content).toEqual(crafted)
+    await w.writer.mutation(api.write.publish, {
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.published).toBe(true)
+    const stored = JSON.stringify(published.content)
+    expect(stored).not.toContain('javascript:')
+    expect(stored).not.toContain('iframe')
+    expect(stored).toContain('click')
+    expect(published.content).toEqual(
+      sanitizeReadingDoc(crafted as never, { storageOrigin: null })
+    )
   })
 
-  test('a document the sanitiser finds too large, or over 800 KB, is too large', () => {
-    expect(checkReadingDocument(doc('too-many'), sanitizer)).toEqual({
+  test('past the reading view’s limits, or over 800 KB, it is too large', () => {
+    const many = {
+      type: 'doc',
+      content: Array.from({ length: 20_001 }, () => ({
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'a' }],
+      })),
+    }
+    expect(publishedDocument(many)).toEqual({
       ok: false,
       code: 'document-too-large',
     })
-    expect(
-      checkReadingDocument(doc('x'.repeat(MAX_DOCUMENT_JSON_BYTES)), sanitizer)
-    ).toEqual({ ok: false, code: 'document-too-large' })
-  })
-
-  test('with no sanitiser wired, only the size is checked', () => {
-    expect(checkReadingDocument(doc('Hi.'), null)).toEqual({ ok: true })
+    expect(publishedDocument(doc('x'.repeat(MAX_DOCUMENT_JSON_BYTES)))).toEqual(
+      {
+        ok: false,
+        code: 'document-too-large',
+      }
+    )
+    expect(new DocumentTooLarge('nodes').name).toBe('DocumentTooLarge')
   })
 })
 

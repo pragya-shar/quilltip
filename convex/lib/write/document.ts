@@ -1,16 +1,19 @@
 /**
  * Checks on a draft's TipTap document for the Write backend (`convex/write.ts`).
  *
- * - Size: a document whose JSON is over `MAX_DOCUMENT_JSON_BYTES` (UTF-8) is
- *   refused on save and on publish.
- * - Readability (publish): once wired, the stored document must come out of
- *   the reading sanitiser unchanged, so what is published is exactly what
- *   readers get. The sanitiser is passed in (`READING_SANITIZER` by default).
- *   `READING_SANITIZER` is null until the article view's sanitiser is in this
- *   tree, so today only the size is checked and `document-not-readable`
- *   never fires; wiring it is one line here.
+ * - Size: a document whose JSON is over `MAX_DOCUMENT_JSON_BYTES` (UTF-8), or
+ *   past the reading view's limits, is refused on save and on publish.
+ * - A draft is stored as sent. A published article is stored in its reading
+ *   form (`publishedDocument`): what the reading sanitiser returns, so no
+ *   reader of the stored document gets a node, mark, link or image the
+ *   reading view would not show.
  */
+import type { JSONContent } from '@tiptap/core'
 import { articleReadingText, countWords } from '../../../lib/reading-time'
+import {
+  sanitizeReadingDoc,
+  type ReadingSources,
+} from '../../../lib/tiptap/sanitizeReadingDoc'
 
 export const MAX_DOCUMENT_JSON_BYTES = 800 * 1024
 /** Longest first line shown on the desk. */
@@ -22,15 +25,24 @@ export const FIRST_LINE_MAX = 200
  */
 export type ReadingSanitizer = (content: unknown) => unknown
 
-/**
- * The reading sanitiser (`sanitizeReadingDoc` from `lib/tiptap`), wired here
- * once it is in this tree. Null: only the size is checked.
- */
-export const READING_SANITIZER: ReadingSanitizer | null = null
+/** This deployment's file storage, for the images a document may show. */
+export function serverReadingSources(): ReadingSources {
+  try {
+    const url = new URL(process.env.CONVEX_CLOUD_URL ?? '')
+    return {
+      storageOrigin:
+        url.protocol === 'https:' || url.protocol === 'http:'
+          ? url.origin
+          : null,
+    }
+  } catch {
+    return { storageOrigin: null }
+  }
+}
 
-export type ReadingCheck =
-  | { ok: true }
-  | { ok: false; code: 'document-too-large' | 'document-not-readable' }
+/** The reading sanitiser (`sanitizeReadingDoc` from `lib/tiptap`). */
+export const READING_SANITIZER: ReadingSanitizer = (content) =>
+  sanitizeReadingDoc(content as JSONContent, serverReadingSources())
 
 export function documentJsonBytes(content: unknown): number {
   return new TextEncoder().encode(JSON.stringify(content ?? null)).length
@@ -123,66 +135,40 @@ export function documentShapeProblem(
   return null
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== typeof b || a === null || b === null) return false
-  if (typeof a !== 'object') return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  if (Array.isArray(a)) {
-    const other = b as unknown[]
-    return (
-      a.length === other.length && a.every((x, i) => deepEqual(x, other[i]))
-    )
-  }
-  const ka = Object.keys(a as object).filter(
-    (k) => (a as Record<string, unknown>)[k] !== undefined
-  )
-  const kb = Object.keys(b as object).filter(
-    (k) => (b as Record<string, unknown>)[k] !== undefined
-  )
-  if (ka.length !== kb.length) return false
-  return ka.every((k) =>
-    deepEqual(
-      (a as Record<string, unknown>)[k],
-      (b as Record<string, unknown>)[k]
-    )
-  )
-}
+const tooLargeError = (error: unknown) =>
+  error instanceof Error && error.name === 'DocumentTooLarge'
 
-/** Whether a document may be published as stored. */
-export function checkReadingDocument(
+/**
+ * What a publish stores: the document's reading form, or why it cannot be
+ * published (too large to store, or past the reading view's limits).
+ */
+export function publishedDocument(
   content: unknown,
-  sanitize: ReadingSanitizer | null = READING_SANITIZER
-): ReadingCheck {
+  sanitize: ReadingSanitizer = READING_SANITIZER
+):
+  | { ok: true; content: JSONContent }
+  | { ok: false; code: 'document-too-large' } {
   if (isDocumentTooLarge(content)) {
     return { ok: false, code: 'document-too-large' }
   }
-  if (!sanitize) return { ok: true }
-  let reading: unknown
   try {
-    reading = sanitize(content)
+    return { ok: true, content: sanitize(content) as JSONContent }
   } catch (error) {
-    if (error instanceof Error && error.name === 'DocumentTooLarge') {
-      return { ok: false, code: 'document-too-large' }
-    }
+    if (tooLargeError(error)) return { ok: false, code: 'document-too-large' }
     throw error
   }
-  return deepEqual(reading, content)
-    ? { ok: true }
-    : { ok: false, code: 'document-not-readable' }
 }
 
 /** Whether a sanitiser refuses a document as too large (for saving). */
 export function sanitizerFindsTooLarge(
   content: unknown,
-  sanitize: ReadingSanitizer | null = READING_SANITIZER
+  sanitize: ReadingSanitizer = READING_SANITIZER
 ): boolean {
-  if (!sanitize) return false
   try {
     sanitize(content)
     return false
   } catch (error) {
-    return error instanceof Error && error.name === 'DocumentTooLarge'
+    return tooLargeError(error)
   }
 }
 

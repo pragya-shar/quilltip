@@ -10,10 +10,8 @@
  *   cover image or writer notes.
  * - `publish` requires the `updatedAt` the writer last saw, so the text
  *   published is the text on their screen; it refuses a document that is too
- *   large, and makes a permanent copy only when `permanentCopy` is true. The
- *   readability refusal (`document-not-readable`) cannot fire yet:
- *   `READING_SANITIZER` (`convex/lib/write/document.ts`) is null until the
- *   article view's sanitiser is in this tree.
+ *   large, stores the document's reading form (`publishedDocument`), and
+ *   makes a permanent copy only when `permanentCopy` is true.
  *
  * Errors are `ConvexError({ code })`, with the codes named on each function.
  * `articles.saveDraft` and `articles.publishArticle` stay as they are for the
@@ -54,7 +52,7 @@ import { syncDeskRow } from './lib/write/deskRow'
 import { tiptapJsonHasNonEmptyText } from './lib/tiptapContent'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import {
-  checkReadingDocument,
+  publishedDocument,
   firstLineOf,
   documentShapeProblem,
   isDocumentTooLarge,
@@ -327,8 +325,8 @@ export const saveDraft = mutation({
  * copy is made only when `permanentCopy` is true and this deployment stores
  * articles permanently. Errors: `not-signed-in`, `draft-not-found`,
  * `already-published`, `draft-changed` (with the server's `updatedAt`),
- * `document-too-large`, `document-not-readable` (not before the reading
- * sanitiser is wired), and the rules `articles.publishArticle` applies
+ * `document-too-large` (over 800 KB or past the reading view's limits; the
+ * article is stored in its reading form), and the rules `articles.publishArticle` applies
  * except its receiving-wallet rule: `title-required` (with `minLength`:
  * empty, "Untitled" or shorter), `body-empty` (no text), `username-required`.
  * No receiving address, excerpt or other preview is required: an article
@@ -358,8 +356,12 @@ export const publish = mutation({
         updatedAt: article.updatedAt,
       })
     }
-    const reading = checkReadingDocument(article.content)
+    // What is published is the document's reading form: no reader of the
+    // stored article gets a node, mark, link or image the reading view
+    // would not show. A draft stays as it was sent.
+    const reading = publishedDocument(article.content)
     if (!reading.ok) throw new ConvexError({ code: reading.code })
+    const content = reading.content
 
     const user = await ctx.db.get(userId)
     if (!user) throw new ConvexError({ code: 'not-signed-in' })
@@ -374,14 +376,14 @@ export const publish = mutation({
         minLength: MIN_PUBLISHABLE_TITLE_LENGTH,
       })
     }
-    if (!article.content || !tiptapJsonHasNonEmptyText(article.content)) {
+    if (!tiptapJsonHasNonEmptyText(content)) {
       throw new ConvexError({ code: 'body-empty' })
     }
     if (!article.authorUsername?.trim()) {
       throw new ConvexError({ code: 'username-required' })
     }
 
-    const anchor = await publishContentAnchor(article)
+    const anchor = await publishContentAnchor({ ...article, content })
     const updatedAt = nextUpdatedAt(article.updatedAt)
     let slug = article.slug
     if (isPlaceholderArticleSlug(article.slug)) {
@@ -399,10 +401,11 @@ export const publish = mutation({
     await ctx.db.patch(article._id, {
       published: true,
       publishedAt: updatedAt,
-      readTime: estimateArticleReadingMinutes(article.content),
+      content,
+      readTime: estimateArticleReadingMinutes(content),
       searchContent: buildSearchContent(article.title, article.excerpt, {
         tags: article.tags,
-        content: article.content,
+        content,
       }),
       ...(slug !== article.slug ? { slug } : {}),
       ...(shouldUpload ? { arweaveStatus: 'pending' } : {}),

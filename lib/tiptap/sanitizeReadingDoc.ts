@@ -41,6 +41,8 @@ export const READING_LIMITS = {
 export class DocumentTooLarge extends Error {
   constructor(what: string) {
     super(`The article document is too large to render (${what})`)
+    // Read by name where `instanceof` cannot reach (another bundle).
+    this.name = 'DocumentTooLarge'
   }
 }
 
@@ -365,10 +367,13 @@ export const READING_MARKS: Readonly<
 /** Heading levels kept; any other level reads as the first. */
 export const READING_HEADING_LEVELS = [2, 3, 4] as const
 
+/** `Object.hasOwn`, which the backend's ES2021 typings lack. */
+const own = (object: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(object, key)
 const isNodeName = (type: string): type is ReadingNodeName =>
-  Object.hasOwn(READING_NODES, type)
+  own(READING_NODES, type)
 const isMarkName = (type: string): type is ReadingMarkName =>
-  Object.hasOwn(READING_MARKS, type)
+  own(READING_MARKS, type)
 
 type Check = (value: unknown, walk: Walk) => unknown
 
@@ -472,7 +477,7 @@ function cleanChildren(
     if (++walk.nodes > READING_LIMITS.nodes) throw new DocumentTooLarge('nodes')
     const child: unknown = content[i]
     if (!isRecord(child) || typeof child.type !== 'string') continue
-    const type = Object.hasOwn(READING_NODE_ALIASES, child.type)
+    const type = own(READING_NODE_ALIASES, child.type)
       ? READING_NODE_ALIASES[child.type]!
       : child.type
     if (!isNodeName(type) || !allowed.includes(type)) continue

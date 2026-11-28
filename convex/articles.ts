@@ -47,6 +47,7 @@ import {
   articleContentHashHex,
 } from './lib/chain/ids'
 import { CanonicalJsonError } from './lib/chain/canonicalJson'
+import { publishedDocument } from './lib/write/document'
 import {
   generateUniqueArticleSlugForAuthor,
   isPlaceholderArticleSlug,
@@ -907,9 +908,17 @@ export const createArticle = mutation({
     // Validate input
     validateArticleInput(args)
 
+    // Created published: stored in its reading form, as write.publish
+    // stores an article; a draft is stored as sent.
+    let content: unknown = args.content
     if (args.published) {
       assertPublishableArticleTitle(args.title)
-      if (!tiptapJsonHasNonEmptyText(args.content)) {
+      const reading = publishedDocument(args.content)
+      if (!reading.ok) {
+        throw new Error('Cannot publish: the article is too large')
+      }
+      content = reading.content
+      if (!tiptapJsonHasNonEmptyText(content)) {
         throw new Error('Cannot publish: article body is empty')
       }
     }
@@ -936,7 +945,7 @@ export const createArticle = mutation({
     const articleId = await ctx.db.insert('articles', {
       slug: finalSlug,
       title: args.title,
-      content: args.content,
+      content,
       excerpt: args.excerpt,
       coverImage: args.coverImage,
       published: args.published || false,
@@ -948,18 +957,21 @@ export const createArticle = mutation({
       tags: args.tags || [],
       searchContent: buildSearchContent(args.title, args.excerpt, {
         tags: args.tags,
-        content: args.content,
+        content,
       }),
       viewCount: 0,
       highlightCount: 0,
       tipCount: 0,
       totalTipsUsd: 0,
-      readTime: estimateArticleReadingMinutes(args.content),
+      readTime: estimateArticleReadingMinutes(content),
       createdAt: now,
       updatedAt: now,
     })
 
-    await syncArticleUploadReferences(ctx, articleId, null, args)
+    await syncArticleUploadReferences(ctx, articleId, null, {
+      ...args,
+      content,
+    })
     await syncDeskRow(ctx, articleId)
 
     if (args.published) {
@@ -1165,7 +1177,13 @@ export const publishArticle = mutation({
     if (!article.content) {
       throw new Error('Cannot publish: content is required')
     }
-    if (!tiptapJsonHasNonEmptyText(article.content)) {
+    // Published in its reading form, as write.publish stores it.
+    const reading = publishedDocument(article.content)
+    if (!reading.ok) {
+      throw new Error('Cannot publish: the article is too large')
+    }
+    const content = reading.content
+    if (!tiptapJsonHasNonEmptyText(content)) {
       throw new Error('Cannot publish: article body is empty')
     }
 
@@ -1175,7 +1193,7 @@ export const publishArticle = mutation({
       authorUsername: article.authorUsername,
     })
 
-    const anchor = await publishContentAnchor(article)
+    const anchor = await publishContentAnchor({ ...article, content })
     const now = Date.now()
 
     let slug = article.slug
@@ -1199,10 +1217,11 @@ export const publishArticle = mutation({
     await ctx.db.patch(args.id, {
       published: true,
       publishedAt: now,
-      readTime: estimateArticleReadingMinutes(article.content),
+      content,
+      readTime: estimateArticleReadingMinutes(content),
       searchContent: buildSearchContent(article.title, article.excerpt, {
         tags: article.tags,
-        content: article.content,
+        content,
       }),
       ...(slug !== article.slug ? { slug } : {}),
       ...(shouldUpload ? { arweaveStatus: 'pending' } : {}),
