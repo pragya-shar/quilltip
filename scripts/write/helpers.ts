@@ -242,6 +242,14 @@ export class FakeAccount implements AccountPort {
     this.rows.set(id, { ...row, title, content, updatedAt: this.clock })
   }
 
+  /** The account's time for the draft moves and its words do not (a mint,
+   * a confirmed tip). */
+  touch(id: string) {
+    const row = this.rows.get(id)!
+    this.clock += 10
+    this.rows.set(id, { ...row, updatedAt: this.clock })
+  }
+
   /** Fields this editor never changes, set on the account's row (as the
    * earlier editor did). */
   setKept(id: string, kept: KeptFields) {

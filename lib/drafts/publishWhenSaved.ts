@@ -76,3 +76,55 @@ export async function publishWhenSaved<T>(input: {
   if (input.online && !input.online()) return { kind: 'offline' }
   return { kind: 'published', result: await input.publish(id, base) }
 }
+
+/** How long Publish waits for the account's copy after a refusal whose
+ * only cause may be the account's time. */
+export const HEAR_ROW_MS = 3_000
+
+type HearingDraft = {
+  readonly record: {
+    baseUpdatedAt: number | null
+    baseFingerprint: string | null
+  }
+  subscribe(listener: () => void): () => void
+}
+
+/**
+ * After a publish refused as changed at `updatedAt`: the time to ask again
+ * at, once the draft has heard the account's copy at that time and that
+ * copy holds exactly the words the writer saw (`seen`, their fingerprint).
+ * A change that was not to the words (a mint, a tip) passes; other words
+ * (another device's) never do: null, and the refusal stands. Null too when
+ * the copy is not heard within `HEAR_ROW_MS`, or the refusal gave no time.
+ */
+export function retryBase(
+  draft: HearingDraft,
+  updatedAt: number | undefined,
+  seen: string | null,
+  timers: Timers = realTimers,
+  waitMs = HEAR_ROW_MS
+): Promise<number | null> {
+  if (updatedAt === undefined || seen === null) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let finished = false
+    let timer: unknown = null
+    let stop: () => void = () => {}
+    const done = (value: number | null) => {
+      if (finished) return
+      finished = true
+      timers.clearTimeout(timer)
+      stop()
+      resolve(value)
+    }
+    const check = () => {
+      const { baseUpdatedAt, baseFingerprint } = draft.record
+      if (baseUpdatedAt === null || baseUpdatedAt < updatedAt) return
+      // The account's copy at this time or later: published only if it
+      // holds the words the writer saw.
+      done(baseFingerprint === seen ? baseUpdatedAt : null)
+    }
+    timer = timers.setTimeout(() => done(null), waitMs)
+    stop = draft.subscribe(check)
+    check()
+  })
+}

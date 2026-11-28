@@ -27,7 +27,12 @@ import {
   visibleRecords,
 } from '../../lib/drafts/maintenance'
 import { ConvexError } from 'convex/values'
-import { accountRefusal, toAccountRow } from '../../hooks/write/accountPort'
+import {
+  accountRefusal,
+  refusalCode,
+  toAccountRow,
+} from '../../hooks/write/accountPort'
+import { publishWhenSaved, retryBase } from '../../lib/drafts/publishWhenSaved'
 import { documentShapeProblem } from '../../convex/lib/write/document'
 import { checkLimits, measureDocument } from '../../lib/drafts/limits'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
@@ -1728,5 +1733,76 @@ describe('another writer on the same device', () => {
     expect(accountTexts(s.account)).toEqual([
       'River|A wrote this. Not yet saved.',
     ])
+  })
+})
+
+describe('the publish retry', () => {
+  /** Publish as the sheet does: refused as changed, asked again only with
+   * the words the writer saw (`retryBase`). */
+  async function publishWithRetry(
+    s: Setup,
+    session: DraftSession,
+    id: string,
+    deliver: () => void
+  ) {
+    let published: string | null = null
+    const serverPublish = async (at: number) => {
+      const row = s.account.rows.get(id)!
+      if (at !== row.updatedAt)
+        throw new ConvexError({
+          code: 'draft-changed',
+          updatedAt: row.updatedAt,
+        })
+      published = documentWords(row.content)
+      return { slug: 'river' }
+    }
+    const outcome = publishWhenSaved({
+      session,
+      stillOpen: () => true,
+      publish: async (_id, base) => {
+        const seen = session.record.baseFingerprint
+        try {
+          return await serverPublish(base)
+        } catch (error) {
+          const refusal = refusalCode(error)
+          if (refusal?.code !== 'draft-changed') throw error
+          setTimeout(deliver, 50)
+          const moved = await retryBase(session, refusal.updatedAt, seen)
+          if (moved === null) throw error
+          return serverPublish(moved)
+        }
+      },
+    }).catch(() => ({ kind: 'refused' as const }))
+    await tick(500)
+    await tick(4_000)
+    return { ended: await outcome, published: () => published }
+  }
+
+  it('another device changes the words as Publish is sent: nothing is published, and the change is said', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'What I saw.')
+    s.account.editElsewhere(id, 'River', doc('Another device wrote this.'))
+    const { ended, published } = await publishWithRetry(
+      s,
+      session,
+      id,
+      () => void session.applyAccountRow(s.account.row(id))
+    )
+    expect(ended.kind).toBe('refused')
+    expect(published()).toBeNull()
+  })
+
+  it('only the account’s time moved (a mint, a tip): the words the writer saw are published', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, 'What I saw.')
+    s.account.touch(id)
+    const { ended, published } = await publishWithRetry(
+      s,
+      session,
+      id,
+      () => void session.applyAccountRow(s.account.row(id))
+    )
+    expect(ended.kind).toBe('published')
+    expect(published()).toBe('What I saw.')
   })
 })

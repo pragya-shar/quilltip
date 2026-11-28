@@ -31,7 +31,7 @@ import {
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
 import { tipsBeforePublishing } from '@/lib/drafts/tipsRegistrar'
-import { publishWhenSaved } from '@/lib/drafts/publishWhenSaved'
+import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 
@@ -48,37 +48,6 @@ function plainError(error: unknown): string {
   if (error instanceof ConvexError && typeof error.data === 'string')
     return `${error.data} Nothing was published.`
   return 'Publishing did not work. Nothing was published. Try again.'
-}
-
-/** How long Publish waits for the account's copy after a refusal whose
- * only cause may be the account's time. */
-const HEAR_ROW_MS = 3_000
-
-/**
- * The session's base once it has heard the account's copy at `updatedAt`
- * and found its own words there; null if it does not within
- * `HEAR_ROW_MS` (or the refusal gave no time).
- */
-function baseReaches(
-  session: DraftSession,
-  updatedAt: number | undefined
-): Promise<number | null> {
-  if (updatedAt === undefined) return Promise.resolve(null)
-  return new Promise((resolve) => {
-    const check = () => {
-      if (session.record.baseUpdatedAt !== updatedAt) return false
-      done(updatedAt)
-      return true
-    }
-    const done = (value: number | null) => {
-      clearTimeout(timer)
-      stop()
-      resolve(value)
-    }
-    const timer = setTimeout(() => done(null), HEAR_ROW_MS)
-    const stop = session.subscribe(() => void check())
-    check()
-  })
 }
 
 export function usePublish({ session, shareLineLost }: PublishProps) {
@@ -181,6 +150,9 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
                 baseUpdatedAt: at,
                 permanentCopy: false,
               })
+            // The words the writer saw, as saved: a retry publishes these or
+            // nothing.
+            const seen = session.record.baseFingerprint
             try {
               return await send(base)
             } catch (error) {
@@ -193,7 +165,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
               // somewhere else, and the editor says so.
               const refusal = refusalCode(error)
               if (refusal?.code !== 'draft-changed') throw error
-              const moved = await baseReaches(session, refusal.updatedAt)
+              const moved = await retryBase(session, refusal.updatedAt, seen)
               if (moved === null) throw error
               return send(moved)
             }

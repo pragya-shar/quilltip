@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  HEAR_ROW_MS,
   PUBLISH_WAIT_MS,
   publishWhenSaved,
+  retryBase,
   type SavingDraft,
 } from '../../lib/drafts/publishWhenSaved'
 
@@ -90,5 +92,57 @@ describe('publishing waits for the latest words, for a while', () => {
       kind: 'published',
       result: 'a00001@1234',
     })
+  })
+})
+
+describe('a publish refused as changed is asked again only with the words the writer saw', () => {
+  /** A draft whose account copy arrives later: its base time and words. */
+  function hearing(base: number, words: string) {
+    const listeners = new Set<() => void>()
+    const draft = {
+      record: { baseUpdatedAt: base as number | null, baseFingerprint: words },
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }
+    const hear = (at: number, heard: string) => {
+      draft.record.baseUpdatedAt = at
+      draft.record.baseFingerprint = heard
+      listeners.forEach((listener) => listener())
+    }
+    return { draft, hear, listeners }
+  }
+
+  it('the time moved and the words did not (a mint, a tip): asked again at the account’s time', async () => {
+    const { draft, hear, listeners } = hearing(100, 'what I saw')
+    const retry = retryBase(draft, 200, 'what I saw')
+    hear(200, 'what I saw')
+    await expect(retry).resolves.toBe(200)
+    expect(listeners.size).toBe(0)
+  })
+
+  it('another device’s words at that time: never published, the refusal stands', async () => {
+    const { draft, hear } = hearing(100, 'what I saw')
+    const retry = retryBase(draft, 200, 'what I saw')
+    hear(200, 'another device wrote this')
+    await expect(retry).resolves.toBeNull()
+  })
+
+  it('a later copy that still holds the words: asked again at that time', async () => {
+    const { draft, hear } = hearing(100, 'what I saw')
+    const retry = retryBase(draft, 200, 'what I saw')
+    hear(150, 'what I saw')
+    hear(250, 'what I saw')
+    await expect(retry).resolves.toBe(250)
+  })
+
+  it('the copy is not heard in time, or there is nothing to compare: the refusal stands', async () => {
+    const { draft } = hearing(100, 'what I saw')
+    const retry = retryBase(draft, 200, 'what I saw')
+    vi.advanceTimersByTime(HEAR_ROW_MS)
+    await expect(retry).resolves.toBeNull()
+    await expect(retryBase(draft, undefined, 'what I saw')).resolves.toBeNull()
+    await expect(retryBase(draft, 200, null)).resolves.toBeNull()
   })
 })
