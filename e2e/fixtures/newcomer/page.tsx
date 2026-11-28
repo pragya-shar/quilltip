@@ -281,7 +281,7 @@ function Article() {
       <Dock className="qt-newcomer-fixture__dock">
         <span className="qt-newcomer-fixture__caption" data-fixture="caption">
           {count} tips
-          {signedIn
+          {signedIn && first.phase !== 'opening' && first.phase !== 'ready'
             ? ` · ≈ ${dollars(s.balanceCents).display} ready to tip`
             : ''}
         </span>

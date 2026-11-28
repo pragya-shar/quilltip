@@ -1,7 +1,8 @@
 'use client'
 
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { FigureStatus, MoneyValue } from '@/system/money/figure'
+import { firstTip } from './firstTip'
 
 /**
  * What the bar's balance item and the Pocket read: who is here and what they
@@ -31,6 +32,23 @@ export const BalanceSourceContext = createContext<BalanceSource>(
   () => signedOut
 )
 
+const noFirstTip = () => false
+const firstTipUnderWay = () => {
+  const phase = firstTip.get().phase
+  return phase === 'opening' || phase === 'ready'
+}
+
 export function useBalanceReading(): BalanceReading {
-  return useContext(BalanceSourceContext)()
+  const reading = useContext(BalanceSourceContext)()
+  // A newcomer's first tip is on its way: the account and its practice
+  // money arrive before the tip is accepted, and no figure may move before
+  // that. The item reads "Balance" until the tip is accepted or refused.
+  const holding = useSyncExternalStore(
+    firstTip.subscribe,
+    firstTipUnderWay,
+    noFirstTip
+  )
+  return holding && reading.auth === 'signed-in'
+    ? { ...reading, available: null, status: 'loading' }
+    : reading
 }

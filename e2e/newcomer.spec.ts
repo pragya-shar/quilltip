@@ -150,6 +150,14 @@ test.describe('the main path: one prompt', () => {
     await expect(caption(page)).toHaveText('132 tips')
     await expect(line(page)).toHaveAttribute('data-state', /chosen/)
     await expect(line(page)).toHaveAttribute('data-state', /holding/)
+    // No figure moves before acceptance, the balance in the bar included,
+    // though the account and its practice money arrive first.
+    for (let i = 0; i < 6; i++) {
+      if (!/Sending/.test(await tipButton(page).innerText())) break
+      if (/Opening your account/.test(await tipButton(page).innerText()))
+        await expect(page.locator('.qt-navbar')).not.toContainText('$')
+      await page.waitForTimeout(400)
+    }
     await expect(page.locator('.qt-line-motion__bar').first()).toBeAttached()
 
     // Accepted: every sign of it on one frame.
