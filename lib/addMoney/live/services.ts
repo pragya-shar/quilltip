@@ -19,11 +19,6 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
-import {
-  createSessionKeyStore,
-  type SessionKeyScope,
-  type SessionKeyStore,
-} from '@/lib/stellar/v2/tab'
 import { buildCall, pollTransaction } from '@/lib/stellar/v2/tx'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { isWalletError, WalletError } from '@/lib/stellar/v2/wallet-errors'
@@ -33,12 +28,7 @@ import {
   WalletOwnershipError,
 } from '@/lib/stellar/v2/wallet-ownership'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
-import {
-  deviceKeyView,
-  keyPlan,
-  pendingLocalKey,
-  localKeyIds,
-} from '@/lib/tab-ui/key-plan'
+import { deviceKeyView, keyPlan, localKeyIds } from '@/lib/tab-ui/key-plan'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import {
   readTabLimits,
@@ -59,6 +49,7 @@ import {
 import type { DeviceKind } from '../plan'
 import { stepFailureFromWallet } from '../walletFailure'
 import { FEE_CEILING_STROOPS } from '../fee'
+import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
 import { readingFromSession } from '../operation'
 import { noteRetiredKeyIds, retiredKeyIds } from '../forgetKeys'
 
@@ -71,11 +62,7 @@ function rpcServer(config: V2ClientConfig): rpc.Server {
   return server
 }
 
-let keyStore: SessionKeyStore | null = null
-function keys(): SessionKeyStore {
-  keyStore ??= createSessionKeyStore()
-  return keyStore
-}
+const keys = deviceKeyStore
 
 function config(): V2ClientConfig & { tabContractId: string } {
   const c = v2Config()
@@ -137,18 +124,6 @@ async function latestClock(c: V2ClientConfig): Promise<LedgerClock> {
 }
 
 /** This browser's pending key for the scope, or a new one. */
-async function deviceKey(scope: SessionKeyScope) {
-  const held = await keys().list(scope)
-  const pending = pendingLocalKey(held.map((k) => k.info))
-  if (pending)
-    return { publicKey: pending.publicKey, extractable: pending.extractable }
-  const created = await keys().generate(scope)
-  return {
-    publicKey: created.info.publicKey,
-    extractable: created.info.extractable,
-  }
-}
-
 /** The device's quick-tips state, as the money layer's signer reads it. */
 function useDevice(
   address: string | null,
@@ -326,7 +301,7 @@ async function prepareOnServer(
       clock,
     }
   }
-  const device = await deviceKey(scope)
+  const device = await deviceKeyFor(scope, keys())
   const plan = keyPlan({
     latestLedger: clock.sequence,
     tabBalanceAfter: op.kind === 'add' ? op.balanceAfter : op.balance,
