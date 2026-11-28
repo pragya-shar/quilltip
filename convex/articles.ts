@@ -79,6 +79,9 @@ import {
   extractTextFromTiptapJson,
   tiptapJsonHasNonEmptyText,
 } from './lib/tiptapContent'
+import { scheduleShareReconcile } from './shares'
+import { forgetDraftClientIds } from './lib/write/clientIds'
+import { nextUpdatedAt } from './lib/write/clock'
 
 const WRITER_NOTES_MAX_LENGTH = 5000
 const PUBLISH_RECEIVING_WALLET_ERROR =
@@ -1008,7 +1011,8 @@ export const updateArticle = mutation({
       tags?: string[]
       searchContent?: string
     } = {
-      updatedAt: Date.now(),
+      // Forward only, as `write.saveDraft` does, so a base never matches twice.
+      updatedAt: nextUpdatedAt(article.updatedAt),
     }
 
     if (args.title !== undefined && args.title !== article.title) {
@@ -1066,6 +1070,7 @@ export const updateArticle = mutation({
     }
 
     await ctx.db.patch(args.id, updates)
+    if (args.content !== undefined) await scheduleShareReconcile(ctx, args.id)
 
     const updated = await ctx.db.get(args.id)
     if (updated)
@@ -1085,7 +1090,7 @@ export const updateArticle = mutation({
  * canonical hash (published before, then returned to draft) keeps its version
  * when the bytes are unchanged and moves to the next version otherwise.
  */
-async function publishContentAnchor(article: Doc<'articles'>) {
+export async function publishContentAnchor(article: Doc<'articles'>) {
   const fields = {
     articleId: article._id,
     authorId: article.authorId,
@@ -1209,6 +1214,7 @@ export const publishArticle = mutation({
       await replaceTagLinksForArticle(ctx, publishedRow)
       await syncReadingRoomArticle(ctx, publishedRow._id, publishedRow)
     }
+    await scheduleShareReconcile(ctx, args.id)
 
     if (shouldUpload) {
       // Schedule Arweave upload (runs in background)
@@ -1291,6 +1297,8 @@ export const deleteArticle = mutation({
 
     // Delete article
     await ctx.db.delete(args.id)
+    await forgetDraftClientIds(ctx, args.id)
+    await scheduleShareReconcile(ctx, args.id)
 
     return { success: true }
   },
@@ -1342,7 +1350,8 @@ export const saveDraft = mutation({
         coverImage: args.coverImage,
         tags: args.tags,
         writerNotes: args.writerNotes,
-        updatedAt: Date.now(),
+        // Forward only, as `write.saveDraft` does, so a base never matches twice.
+        updatedAt: nextUpdatedAt(article.updatedAt),
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
           content: args.content,
@@ -1455,6 +1464,7 @@ export const unpublishArticlesWithPlaceholderTitles = internalMutation({
         publishedAt: undefined,
         updatedAt: now,
       })
+      await scheduleShareReconcile(ctx, article._id)
 
       articleCountDeltaByAuthor.set(
         article.authorId,
@@ -1559,6 +1569,7 @@ export const hideReviewedArticles = internalMutation({
       await removeTagLinksForArticle(ctx, article._id)
       await syncReadingRoomArticle(ctx, article._id, null)
       await ctx.db.patch(article._id, { published: false, updatedAt: now })
+      await scheduleShareReconcile(ctx, article._id)
       deltas.set(article.authorId, (deltas.get(article.authorId) ?? 0) + 1)
     }
     for (const [authorId, delta] of deltas) {
@@ -1589,6 +1600,7 @@ export const setAllArticlesToDraft = internalMutation({
           published: false,
           updatedAt: now,
         })
+        await scheduleShareReconcile(ctx, article._id)
         updated += 1
       }
     }

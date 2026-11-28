@@ -81,3 +81,55 @@ test('before scripts run, a held session shows Balance, never Sign in, at the sa
   const held = await slot.boundingBox()
   expect(held!.width).toBe(signedOut!.width)
 })
+
+test('before scripts run, a press on the balance item goes where the marker says', async ({
+  page,
+}) => {
+  // The app's scripts are held back until after the press, as on a slow
+  // phone: only the server HTML and the pre-paint script have run.
+  await page.route('**/_next/static/chunks/**', (route) =>
+    route.request().resourceType() === 'script'
+      ? route.abort()
+      : route.continue()
+  )
+  const item = page
+    .getByRole('navigation', { name: 'Main' })
+    .locator('[data-balance]:visible')
+  // A held session token: the balance, not the sign-in page.
+  await page.goto('/system/reading')
+  await page.evaluate(() =>
+    localStorage.setItem('__convexAuthJWT_test', 'held')
+  )
+  await page.goto('/shelf')
+  await expect(item).toHaveCount(1)
+  await item.click()
+  await expect(page).toHaveURL(/\/pocket$/)
+  // No token: the sign-in page.
+  await page.evaluate(() => localStorage.clear())
+  await page.goto('/shelf')
+  await expect(item).toHaveCount(1)
+  await item.click()
+  await expect(page).toHaveURL(/\/(login|signin)/)
+})
+
+test('the first tap after a full page load is never lost', async ({ page }) => {
+  // A same-origin full load (a reload, or a crossing from the legacy pages),
+  // then a press at once where the balance item is drawn, with no wait for
+  // it to take input. Signed out, the item is the link to sign in.
+  for (let run = 0; run < 3; run++) {
+    await page.goto('/system/reading')
+    await page.goto('/shelf', { waitUntil: 'commit' })
+    const box = await page.waitForFunction(() => {
+      const items = [...document.querySelectorAll('[data-balance]')]
+      const item = items.find((el) => el.getClientRects().length > 0)
+      if (!item) return null
+      const r = item.getBoundingClientRect()
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+    })
+    const at = (await box.jsonValue())!
+    await page.mouse.click(at.x, at.y)
+    await expect(page, `run ${run + 1}`).toHaveURL(/\/(login|signin)/, {
+      timeout: 3000,
+    })
+  }
+})

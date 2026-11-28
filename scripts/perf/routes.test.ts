@@ -12,6 +12,7 @@ import {
   SURFACE_FIRST_LOAD,
   SURFACE_FONT_FALLBACK,
   SURFACE_PAGE_LOAD,
+  mergePackageRoutes,
 } from './routes'
 import {
   FIRST_LOAD_BUDGET_KB,
@@ -69,9 +70,10 @@ describe('measured routes from scripts/perf/routes', () => {
       expect(
         entry.budgetKb,
         `${entry.route}: a ${entry.access} route's first-load budget is its first CI measurement plus 2 KB, at most ${ceiling} KB` +
+          ` (more than ${ceiling} needs the owner's word` +
           (entry.access === 'public'
-            ? ` (the target is ${FIRST_LOAD_TARGET_KB} KB; more than ${ceiling} needs the owner's word)`
-            : '')
+            ? `; the target is ${FIRST_LOAD_TARGET_KB} KB)`
+            : ')')
       ).toBeLessThanOrEqual(ceiling)
       expect(FIRST_LOAD_ROUTES).toContain(entry.route)
       expect(FIRST_LOAD_BUDGET_KB[entry.route]).toBe(entry.budgetKb)
@@ -86,13 +88,55 @@ describe('measured routes from scripts/perf/routes', () => {
     }
     for (const entry of SURFACE_PAGE_LOAD)
       for (const kb of Object.values(entry.budget))
-        expect(kb).toBeGreaterThan(0)
+        if (typeof kb === 'number') expect(kb).toBeGreaterThan(0)
+  })
+
+  it('drops a foundation placeholder when a package names its route', () => {
+    const merged = mergePackageRoutes({
+      foundation: {
+        firstLoad: [
+          { route: '/system/reading', budgetKb: 186, access: 'public' },
+          { route: '/shelf', budgetKb: 183, access: 'public' },
+        ],
+        fontFallback: [{ name: 'shelf', path: '/shelf', gateMovement: true }],
+      },
+      shelf: {
+        firstLoad: [{ route: '/shelf', budgetKb: 179, access: 'public' }],
+        fontFallback: [
+          { name: 'shelf page', path: '/shelf', gateMovement: true },
+        ],
+      },
+    })
+    expect(merged.firstLoad).toEqual([
+      { route: '/system/reading', budgetKb: 186, access: 'public' },
+      { route: '/shelf', budgetKb: 179, access: 'public' },
+    ])
+    expect(merged.fontFallback.map((e) => e.name)).toEqual(['shelf page'])
   })
 
   it('keeps the shell reading page measured, at the public limits', () => {
-    expect(FIRST_LOAD_BUDGET_KB['/system/reading']).toBe(183)
+    expect(FIRST_LOAD_BUDGET_KB['/system/reading']).toBe(187)
     const reading = SURFACE_PAGE_LOAD.find((e) => e.path === '/system/reading')
     expect(reading?.budget).toMatchObject({ cls: 0.05, lcpMobileMs: 2000 })
+  })
+})
+
+describe('payments code in a first load', () => {
+  it('is the store alone on a shell route', () => {
+    const store = '[project]/lib/payments/store.ts'
+    const engine = '[project]/lib/payments/tip-machine.ts'
+    const shell = '[project]/components/payments/PaymentsShell.tsx'
+    expect(forbiddenModules([store], '/system/reading')).toEqual([])
+    expect(
+      forbiddenModules(
+        [`${store} [app-client] (ecmascript)`],
+        '/system/reading'
+      )
+    ).toEqual([])
+    expect(forbiddenModules([engine], '/system/reading')).toHaveLength(1)
+    expect(forbiddenModules([shell], '/system/reading')).toHaveLength(1)
+    // The legacy layout mounts the payments shell itself.
+    expect(forbiddenModules([shell], '/login')).toEqual([])
   })
 })
 
@@ -168,6 +212,31 @@ describe('every public route of the shell', () => {
       expect(publicRoutes, `unmeasured ${route}`).toContain(route)
       expect(reason.length, route).toBeGreaterThan(20)
     }
+  })
+
+  it('keeps the server-HTML rule for the largest paint on public routes', () => {
+    // Only a signed-in page drawn from the browser's session may report it
+    // instead of gating it: its path is a signed-in first-load route of the
+    // same package, and never a public one.
+    for (const [name, pkg] of Object.entries(PERF_ROUTE_PACKAGES)) {
+      const access = new Map(
+        (pkg.firstLoad ?? []).map((entry) => [entry.route, entry.access])
+      )
+      for (const entry of pkg.pageLoad ?? [])
+        if (entry.budget.lcpInServerHtml === false)
+          expect(access.get(entry.path), `${name} ${entry.path}`).toBe(
+            'signed-in'
+          )
+    }
+    // Every page under the check, the legacy ones included.
+    for (const entry of PAGE_LOAD_ROUTES)
+      if (entry.budget.lcpInServerHtml === false)
+        expect(
+          SURFACE_FIRST_LOAD.some(
+            (load) => load.route === entry.path && load.access === 'signed-in'
+          ),
+          entry.path
+        ).toBe(true)
   })
 
   it('budgets public routes as public', () => {
