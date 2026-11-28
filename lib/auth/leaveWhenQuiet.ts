@@ -22,11 +22,16 @@ export const QUIET_WAIT_MS = 2_000
 export const PROBE_EVERY_MS = 25
 /** How long a quiet page waits for the auth library's refresh to begin. */
 export const REFRESH_START_WAIT_MS = 600
+/** How often a page asks while it waits for the refresh to begin: the
+ * refresh can be over in about 10 ms, so asking every PROBE_EVERY_MS could
+ * miss it and wait the whole REFRESH_START_WAIT_MS. */
+export const AWAIT_PROBE_EVERY_MS = 4
 
 /**
  * Set on every probe, so a listener can tell a probe from a real unload.
  * A probe is a real event to every `beforeunload` listener on the page, up
- * to QUIET_WAIT_MS / PROBE_EVERY_MS times: a listener with side effects (a
+ * to about REFRESH_START_WAIT_MS / AWAIT_PROBE_EVERY_MS + QUIET_WAIT_MS /
+ * PROBE_EVERY_MS times: a listener with side effects (a
  * save, a beacon) must not be on a page that uses this, or must return
  * early for an event that has this property. On /signin today the only
  * listeners are the backend client's request guard and the auth library's
@@ -53,7 +58,9 @@ export async function leaveWhenQuiet(
   while (target && Date.now() - started < limitMs) {
     if (wouldWarn(target)) warned = true
     else if (warned || Date.now() - started >= awaitGuardMs) break
-    await new Promise((resolve) => setTimeout(resolve, PROBE_EVERY_MS))
+    const every =
+      warned || !awaitGuardMs ? PROBE_EVERY_MS : AWAIT_PROBE_EVERY_MS
+    await new Promise((resolve) => setTimeout(resolve, every))
   }
   go()
 }

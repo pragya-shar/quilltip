@@ -67,6 +67,19 @@ describe('leaving the sign-in page', () => {
     expect(Date.now() - t0).toBeLessThan(600)
   })
 
+  it('waiting for a guard, sees a refresh of about 10 ms and goes after it, not at the end of the wait', async () => {
+    const t0 = Date.now()
+    const busy = () => {
+      const at = Date.now() - t0
+      return at >= 20 && at < 32
+    }
+    const go = vi.fn()
+    await leaveWhenQuiet(go, 2_000, pageWithGuard(busy), 600)
+    expect(go).toHaveBeenCalledTimes(1)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(32)
+    expect(Date.now() - t0).toBeLessThan(300)
+  })
+
   it('waiting for a guard that never begins, goes once the wait is over', async () => {
     const go = vi.fn()
     const t0 = Date.now()
