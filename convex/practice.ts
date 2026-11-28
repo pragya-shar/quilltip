@@ -84,6 +84,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_KEY_USED',
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
+  'PRACTICE_RENEWAL_INVALID',
 ] as const
 
 /** Ledgers per day at about 5 s each. */
@@ -162,6 +163,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_KEY_USED',
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
+  'PRACTICE_RENEWAL_INVALID',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
 ])
@@ -453,7 +455,11 @@ export const checkReadiness = internalAction({
 type GrantArgs =
   | { kind: 'session'; devicePublicKey: string }
   | { kind: 'gift'; devicePublicKey?: string }
-  | { kind: 'key'; devicePublicKey: string; replaces?: number }
+  | {
+      kind: 'key'
+      devicePublicKey: string
+      renewal?: { replaces: number; nonce: string; signature: string }
+    }
 
 export type GrantResult = {
   txHash: string
@@ -558,9 +564,7 @@ async function grantSteps(
       kind: g.kind,
       amount: amount.toString(),
       ...(device ? { devicePublicKey: device } : {}),
-      ...(g.kind === 'key' && g.replaces !== undefined
-        ? { replaces: g.replaces }
-        : {}),
+      ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
       passphrase: chain.passphrase,
       chainEpoch: chain.chainEpoch,
       dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
@@ -717,17 +721,28 @@ export const grantDaily = action({
 /**
  * A new granted key for the unspent gift, with no money: the device key the
  * browser presents, for the signed-in reader's own passkey account. With
- * `replaces` (this browser's granted key that ended or ends within a day),
- * it is a renewal and does not count as a new phone.
+ * `renewal`, it renews this browser's granted key that ended or ends within
+ * a day and does not count as a new phone: the previous device key signs
+ * `renewalMessage` (`lib/balance/renewal.ts`) over the new key and a fresh
+ * `practiceStore.renewalChallenge`.
  */
 export const grantKey = action({
-  args: { devicePublicKey: v.string(), replaces: v.optional(v.number()) },
+  args: {
+    devicePublicKey: v.string(),
+    renewal: v.optional(
+      v.object({
+        replaces: v.number(),
+        nonce: v.string(),
+        signature: v.string(),
+      })
+    ),
+  },
   handler: async (ctx, args): Promise<GrantResult> => {
     const userId = await requireUser(ctx)
     return grant(ctx, userId, {
       kind: 'key',
       devicePublicKey: args.devicePublicKey,
-      ...(args.replaces !== undefined ? { replaces: args.replaces } : {}),
+      ...(args.renewal ? { renewal: args.renewal } : {}),
     })
   },
 })

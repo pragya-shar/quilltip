@@ -1,13 +1,14 @@
 /**
  * Records and limits for testnet practice money (`convex/practice.ts`).
- * Internal only.
+ * Internal, except `renewalChallenge` (signed in).
  *
  * Limits, all checked before the treasury signs anything and before any
  * network read:
  * - one grant of money per account per UTC day, and at most `KEYS_PER_DAY`
- *   new keys for an existing gift (`key`) on new phones; a renewal
- *   (`replaces`: a granted key of this account that ended or ends within a
- *   day, renewed once) does not count;
+ *   new keys for an existing gift (`key`) on new phones; a renewal does not
+ *   count: a granted key of this account that ended or ends within a day,
+ *   renewed once, proven by that key's signature over the new key and a
+ *   fresh challenge (`lib/balance/renewal.ts`);
  * - a daily treasury budget: practice money committed today (pending and
  *   sent grants) plus this grant may not pass `dailyBudgetStroops`;
  * - per user, `PER_USER_PER_HOUR` and `PER_USER_PER_DAY` calls that pass
@@ -20,11 +21,15 @@
 import { ConvexError, v } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from './_generated/dataModel'
+import { getAuthUserId } from '@convex-dev/auth/server'
 import {
   internalMutation,
   internalQuery,
+  mutation,
   type MutationCtx,
 } from './_generated/server'
+import { renewalMessage } from '../lib/balance/renewal'
+import { verifyEd25519 } from './lib/chain/voucher'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import {
   currentLedgerEstimate,
@@ -132,14 +137,100 @@ async function renewable(
   return key.validUntilLedger <= ledger + RENEW_WITHIN_LEDGERS
 }
 
+/** A renewal challenge lives this long. */
+export const CHALLENGE_TTL_MS = 5 * 60_000
+
+/**
+ * Checks a renewal's proof and returns the key id it renews: the challenge
+ * is this user's, unexpired, and used here once; the previous key is a key
+ * of this account with a public key; its signature covers the new key and
+ * the challenge. Refuses with `PRACTICE_RENEWAL_INVALID` otherwise.
+ */
+async function provenRenewal(
+  ctx: MutationCtx,
+  a: {
+    userId: Id<'users'>
+    account: Doc<'tabAccounts'>
+    passphrase: string
+    newKey: string
+    renewal: { replaces: number; nonce: string; signature: string }
+    now: number
+  }
+): Promise<number> {
+  const invalid = (): never =>
+    practiceError(
+      'PRACTICE_RENEWAL_INVALID',
+      'This renewal could not be checked. Try again.'
+    )
+  const challenge = await ctx.db
+    .query('practiceChallenges')
+    .withIndex('by_user', (q) => q.eq('userId', a.userId))
+    .unique()
+  if (
+    !challenge ||
+    challenge.nonce !== a.renewal.nonce ||
+    challenge.expiresAt <= a.now
+  ) {
+    invalid()
+  }
+  await ctx.db.delete(challenge!._id)
+  const key = await tabKey(ctx, a.account._id, a.renewal.replaces)
+  if (!key?.publicKey) invalid()
+  const message = renewalMessage({
+    passphrase: a.passphrase,
+    reader: a.account.readerAddress,
+    replaces: a.renewal.replaces,
+    newKey: a.newKey,
+    nonce: a.renewal.nonce,
+  })
+  if (!verifyEd25519(key!.publicKey!, message, a.renewal.signature)) invalid()
+  return a.renewal.replaces
+}
+
+/**
+ * A fresh value for a gift key renewal to sign, for the signed-in user. It
+ * replaces the user's previous one and is used once.
+ */
+export const renewalChallenge = mutation({
+  args: {},
+  handler: async (ctx): Promise<{ nonce: string; expiresAt: number }> => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) practiceError('NOT_SIGNED_IN', 'Sign in first.')
+    const bytes = new Uint8Array(32)
+    crypto.getRandomValues(bytes)
+    const nonce = Array.from(bytes, (b) =>
+      b.toString(16).padStart(2, '0')
+    ).join('')
+    const expiresAt = Date.now() + CHALLENGE_TTL_MS
+    const old = await ctx.db
+      .query('practiceChallenges')
+      .withIndex('by_user', (q) => q.eq('userId', userId!))
+      .unique()
+    if (old) await ctx.db.patch(old._id, { nonce, expiresAt })
+    else
+      await ctx.db.insert('practiceChallenges', {
+        userId: userId!,
+        nonce,
+        expiresAt,
+      })
+    return { nonce, expiresAt }
+  },
+})
+
 export const reserve = internalMutation({
   args: {
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
     amount: v.string(),
     devicePublicKey: v.optional(v.string()),
-    /** `key` only: the granted key id this browser's new key renews. */
-    replaces: v.optional(v.number()),
+    /** `key` only: the proof that this browser held the key it renews. */
+    renewal: v.optional(
+      v.object({
+        replaces: v.number(),
+        nonce: v.string(),
+        signature: v.string(),
+      })
+    ),
     passphrase: v.string(),
     chainEpoch: v.string(),
     dailyBudgetStroops: v.string(),
@@ -202,12 +293,21 @@ export const reserve = internalMutation({
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
         practiceError('PRACTICE_NO_GIFT', 'Your practice money is spent.')
       }
-      if (
-        args.replaces !== undefined &&
-        (await renewable(ctx, account, args.replaces, args.now)) &&
-        !mine.some((g) => g.replaces === args.replaces)
-      ) {
-        renews = args.replaces
+      if (args.renewal) {
+        const proven = await provenRenewal(ctx, {
+          userId: args.userId,
+          account,
+          passphrase: args.passphrase,
+          newKey: args.devicePublicKey ?? '',
+          renewal: args.renewal,
+          now: args.now,
+        })
+        if (
+          (await renewable(ctx, account, proven, args.now)) &&
+          !mine.some((g) => g.replaces === proven)
+        ) {
+          renews = proven
+        }
       }
       if (
         renews === null &&
@@ -217,7 +317,7 @@ export const reserve = internalMutation({
       ) {
         practiceError(
           'PRACTICE_TODAY_USED',
-          'Practice money works on two new phones a day. Come back tomorrow.'
+          'Practice money works on two new phones a day, and this is the third today.'
         )
       }
     } else {

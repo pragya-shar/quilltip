@@ -56,6 +56,17 @@ export const practiceTables = {
     .index('by_day_status', ['day', 'status'])
     .index('by_status_updated', ['status', 'updatedAt']),
 
+  /**
+   * The fresh value a gift key renewal signs (`lib/balance/renewal.ts`):
+   * one per user, replaced by the next, used once.
+   */
+  practiceChallenges: defineTable({
+    userId: v.id('users'),
+    /** 32 bytes, lowercase hex. */
+    nonce: v.string(),
+    expiresAt: v.number(),
+  }).index('by_user', ['userId']),
+
   /** Practice money the treasury committed per UTC day (base units). */
   practiceDays: defineTable({
     day: v.string(),
