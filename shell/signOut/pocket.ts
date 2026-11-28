@@ -21,7 +21,10 @@ export const cleanups: readonly SignOutCleanup[] = [
   },
   {
     // Signing out ends quick tips on this device: its keys go, so the next
-    // sign-in here asks the wallet once before quick tips.
+    // sign-in here asks the wallet once before quick tips. A stop that did
+    // not finish before the sign-out (`unfinished`) stays noted "not
+    // confirmed" for that reader (noted before asking, cleared only on the
+    // server's answer) and is tried again at the next sign-in.
     name: 'quick tips keys',
     run: () =>
       import('@/lib/addMoney/signOut').then((m) => m.forgetOnSignOut()),

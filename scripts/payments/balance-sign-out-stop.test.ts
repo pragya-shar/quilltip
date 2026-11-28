@@ -6,7 +6,7 @@ import {
 } from '@/lib/payments/signOutStop'
 import { beforeSignOut } from '@/shell/signOut/pocket'
 import { BEFORE_LIMIT_MS, runBeforeSignOut } from '@/shell/signOut'
-import { signOutHere } from '@/shell/signOut/session'
+import { SIGNED_IN_MARKER, signOutHere } from '@/shell/signOut/session'
 
 function memoryStorage(): Storage {
   const map = new Map<string, string>()
@@ -75,17 +75,25 @@ describe('before sign-out, Quilltip stops this browser’s quick-tips keys', () 
     )
     const storage = memoryStorage()
     storage.setItem('__convexAuthJWT_test', 'token')
+    storage.setItem(SIGNED_IN_MARKER, '1')
     const started = Date.now()
+    let unfinished: readonly string[] | null = null
     await signOutHere(
       async () => {
         signedOut = true
+        storage.removeItem('__convexAuthJWT_test')
       },
       storage,
-      async () => {},
-      () => runBeforeSignOut(beforeSignOut, { userId: 'reader' })
+      { userId: 'reader' },
+      async (after) => {
+        unfinished = after.unfinished
+      },
+      (who) => runBeforeSignOut(beforeSignOut, who)
     ).catch(() => {})
     expect(stopRan).toBe(true)
     expect(signedOut).toBe(true)
+    // The cleanups hear that the stop did not finish on this page.
+    expect(unfinished).toEqual(['stop quick tips keys'])
     expect(Date.now() - started).toBeLessThan(BEFORE_LIMIT_MS + 1500)
     off()
   })
