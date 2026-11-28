@@ -32,11 +32,14 @@ import { syncCollectedCents } from './balanceFigures'
 import { readChainEnv } from './env'
 import { isHexOfLength } from './ids'
 import type { ChainEventHandler, IndexedEvent } from './indexerStore'
+import type { DebitBudget } from './tabLedger'
 import {
   adjustBaseUnitEarnings,
   applyPairPayment,
   applyPairSettlement,
+  DEBIT_PRUNE_BATCH,
   debitsAfter,
+  newDebitBudget,
   pruneBalanceDebits,
   recordBalanceDebit,
   insertTabAccount,
@@ -591,6 +594,44 @@ export async function giftDebitsAfter(
 }
 
 /**
+ * Deletes the gift debit rows at or before `throughEventId`, the account's
+ * `giftEventId`: that gift event's `gift_after`, or the contract's gift a
+ * reconciliation read, already holds them, and nothing reads them again.
+ *
+ * - `giftDebitsAfter` reads only rows after the gift event it is given, and
+ *   is given only gift events newer than `giftEventId` (`giftFromEvent`), or
+ *   the reconciliation ledger that becomes `giftEventId`.
+ * - `applyGiftDebit` lowers the gift only for a settlement newer than
+ *   `giftEventId`, so an applied row or a pending one (a key marked later)
+ *   at or before it changes no gift.
+ * - A settlement event handled again after its row is gone is recorded
+ *   again. That happens only on a re-dispatch, and a re-dispatch after a
+ *   later event of the reader fences the account until a reconciliation
+ *   (`laterEventHandled`).
+ *
+ * At most `DEBIT_PRUNE_BATCH` per call, within the mutation's delete
+ * budget; rows left over go with a later gift event or reconciliation.
+ */
+export async function pruneGiftDebits(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  throughEventId: string,
+  budget: DebitBudget = newDebitBudget()
+): Promise<number> {
+  const take = Math.max(0, Math.min(DEBIT_PRUNE_BATCH, budget.deletes))
+  if (take === 0) return 0
+  const rows = await ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_event', (q) =>
+      q.eq('tabAccountId', tabAccountId).lte('eventId', throughEventId)
+    )
+    .take(take)
+  for (const row of rows) await ctx.db.delete(row._id)
+  budget.deletes -= rows.length
+  return rows.length
+}
+
+/**
  * A gift event's absolute `gift_after` less the granted debits after it,
  * unless a newer gift event or a reconciliation already set the gift
  * (events can arrive out of order).
@@ -612,6 +653,20 @@ async function giftFromEvent(
   }
 }
 
+/** Sets the gift from a gift event, then prunes the debits it holds. */
+async function setGiftFromEvent(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  event: IndexedEvent,
+  giftAfter: bigint
+): Promise<void> {
+  const patch = await giftFromEvent(ctx, account, event, giftAfter)
+  await patchAccount(ctx, account, event.now, patch)
+  if (patch) {
+    await pruneGiftDebits(ctx, account._id, event.doc.eventId, event.budget)
+  }
+}
+
 /**
  * `SessionGranted`: the gift, and the key it registered spends gift only.
  * From `grant_session` (a first grant) or `grant_gift` with a new key (an
@@ -627,12 +682,7 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   int(d.spend_limit, 'spend_limit')
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
-  await patchAccount(
-    ctx,
-    account,
-    event.now,
-    await giftFromEvent(ctx, account, event, giftAfter)
-  )
+  await setGiftFromEvent(ctx, account, event, giftAfter)
   const key = await tabKey(ctx, account._id, keyId)
   // `KeyRegistered` comes first in the same transaction, so in chain order
   // the row exists. Without it the key cannot be marked: fence the account
@@ -656,12 +706,7 @@ const giftGranted: ChainEventHandler = async (ctx, event) => {
   int(d.amount, 'amount')
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
-  await patchAccount(
-    ctx,
-    account,
-    event.now,
-    await giftFromEvent(ctx, account, event, giftAfter)
-  )
+  await setGiftFromEvent(ctx, account, event, giftAfter)
   return 'done'
 }
 

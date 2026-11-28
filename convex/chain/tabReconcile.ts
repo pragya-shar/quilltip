@@ -63,6 +63,7 @@ import {
   applyPendingGiftDebits,
   eventReader,
   giftDebitsAfter,
+  pruneGiftDebits,
 } from '../lib/chain/tabEventHandlers'
 import { opsUserIds } from './indexer'
 
@@ -761,6 +762,9 @@ export const reconcile = internalMutation({
       await applyPendingGiftDebits(ctx, account._id, key.keyId, now)
     }
     await pruneBalanceDebits(ctx, account._id, synthetic)
+    if (chainGift !== undefined) {
+      await pruneGiftDebits(ctx, account._id, synthetic)
+    }
     const done = (await ctx.db.get(account._id))!
     await recordReserveRelease(ctx, {
       account,

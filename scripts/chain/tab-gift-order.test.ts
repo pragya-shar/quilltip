@@ -14,7 +14,11 @@ import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { internal } from '../../convex/_generated/api'
 import { chunksByTransaction } from '../../convex/chain/indexer'
-import { applyPairSettlement, potsOf } from '../../convex/lib/chain/tabLedger'
+import {
+  DEBIT_PRUNE_BATCH,
+  applyPairSettlement,
+  potsOf,
+} from '../../convex/lib/chain/tabLedger'
 import {
   EPOCH,
   LEDGER,
@@ -748,5 +752,191 @@ describe('events out of chain order fence the account', () => {
     })
     await t.mutation(internal.chain.indexer.redispatch, {})
     expect((await account(t)).orderFence).toBeUndefined()
+  })
+})
+
+describe('gift debit rows are pruned', () => {
+  const settle = (keyId: number, gross: bigint, ledger: number) =>
+    ev.tabSettled(
+      { keyId, cumulative: gross, paidAfter: gross, gross },
+      { ledger }
+    )
+  /** A raise of key 0 in one transaction at `ledger`. */
+  const raise = (
+    amount: bigint,
+    giftAfter: bigint,
+    balanceAfter: bigint,
+    ledger: number
+  ) => [
+    ev.deposited(READER, amount, balanceAfter, { ledger }),
+    tabEvent(
+      'grant_key_raised',
+      [READER],
+      [
+        ['key_id', u32(0)],
+        ['spend_limit', i128(GIFT)],
+      ],
+      { ledger }
+    ),
+    tabEvent(
+      'gift_granted',
+      [FUNDER, READER],
+      [
+        ['amount', i128(amount)],
+        ['gift_after', i128(giftAfter)],
+      ],
+      { ledger }
+    ),
+  ]
+  const rows = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.query('tabGiftDebits').collect())
+        .map((r) => r.eventId)
+        .sort()
+    )
+
+  it('a gift event deletes the rows at or before it, granted or own, and keeps the later ones; the gift stays exact', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    await ingest(t, ev.deposited(READER, BigInt(2) * XLM, BigInt(7) * XLM))
+    // Gift 5: two granted settlements of 1 and an own one of 1.
+    const before = [
+      settle(0, XLM, LEDGER + 1),
+      settle(0, XLM, LEDGER + 2),
+      settle(1, XLM, LEDGER + 3),
+    ]
+    await ingest(t, ...before)
+    expect(await rows(t)).toHaveLength(3)
+    expect((await account(t)).gift).toBe((GIFT - BigInt(2) * XLM).toString())
+    // A raise of 2: gift_after 5, balance 4 + 2.
+    await ingest(
+      t,
+      ...raise(BigInt(2) * XLM, GIFT, BigInt(6) * XLM, LEDGER + 4)
+    )
+    expect(await rows(t)).toEqual([])
+    expect((await account(t)).gift).toBe(GIFT.toString())
+    const after = settle(0, XLM, LEDGER + 5)
+    await ingest(t, after)
+    expect(await rows(t)).toEqual([after.id])
+    expect((await account(t)).gift).toBe((GIFT - XLM).toString())
+  })
+
+  it('a settlement older than the gift event and indexed after it is recorded, changes no gift, and goes with the next gift event', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const late = settle(0, XLM, LEDGER + 1)
+    // The raise's gift_after (4 + 1) already holds the late settlement.
+    await ingest(t, ...raise(XLM, GIFT, GIFT, LEDGER + 2))
+    await ingest(t, late)
+    expect(await rows(t)).toEqual([late.id])
+    expect((await account(t)).gift).toBe(GIFT.toString())
+    await ingest(t, ...raise(XLM, GIFT + XLM, GIFT + XLM, LEDGER + 3))
+    expect(await rows(t)).toEqual([])
+    expect((await account(t)).gift).toBe((GIFT + XLM).toString())
+  })
+
+  it('a settlement newer than the gift event keeps its row, so a second dispatch counts it once', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // Chain order: raise at LEDGER + 2, then a settlement at LEDGER + 3,
+    // indexed before the raise.
+    const newer = settle(0, XLM, LEDGER + 3)
+    await ingest(t, newer)
+    await ingest(t, ...raise(XLM, GIFT + XLM, GIFT + XLM, LEDGER + 2))
+    expect(await rows(t)).toEqual([newer.id])
+    expect((await account(t)).gift).toBe(GIFT.toString())
+    // The settlement's event row rebuilt and dispatched again.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('chainEvents').collect()).find(
+        (e) => e.eventId === newer.id
+      )!
+      await ctx.db.delete(row._id)
+    })
+    await ingest(t, newer)
+    expect((await account(t)).gift).toBe(GIFT.toString())
+  })
+
+  it('a pruned settlement handled again after a later event of the reader fences the account and changes no gift', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    const first = settle(0, XLM, LEDGER + 1)
+    await ingest(t, first)
+    await ingest(t, ...raise(XLM, GIFT, GIFT, LEDGER + 2))
+    expect(await rows(t)).toEqual([])
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('chainEvents').collect()).find(
+        (e) => e.eventId === first.id
+      )!
+      await ctx.db.patch(row._id, { handled: 'pending' })
+    })
+    await t.mutation(internal.chain.indexer.redispatch, {})
+    expect((await account(t)).gift).toBe(GIFT.toString())
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'redispatch',
+    })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+
+  it('a reconciliation deletes the rows at or before its ledger', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    await ingest(t, settle(0, XLM, LEDGER + 1), settle(0, XLM, LEDGER + 2))
+    expect(await rows(t)).toHaveLength(2)
+    const ledger = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    const a = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: a.confirmedBalance,
+        // A settlement the mirror lost: the contract's gift is 2, not 3.
+        gift: (BigInt(2) * XLM).toString(),
+        granted: [],
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(r.status).toBe('applied')
+    expect(await rows(t)).toEqual([])
+    const after = settle(0, XLM, LEDGER + 11)
+    await ingest(t, after)
+    expect(await rows(t)).toEqual([after.id])
+    expect((await account(t)).gift).toBe(XLM.toString())
+  })
+
+  it(`deletes at most ${DEBIT_PRUNE_BATCH} rows per gift event; the rest go with the next one`, async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const n = DEBIT_PRUNE_BATCH + 20
+    const gross = BigInt(1000)
+    const all = Array.from({ length: n }, (_, i) =>
+      settle(0, gross, LEDGER + 1 + Math.floor(i / 100))
+    )
+    for (let i = 0; i < all.length; i += 100) {
+      await ingest(t, ...all.slice(i, i + 100))
+    }
+    expect(await rows(t)).toHaveLength(n)
+    const gift = GIFT - gross * BigInt(n)
+    expect((await account(t)).gift).toBe(gift.toString())
+    await ingest(t, ...raise(XLM, gift + XLM, gift + XLM, LEDGER + 20))
+    expect(await rows(t)).toHaveLength(20)
+    await ingest(
+      t,
+      ...raise(XLM, gift + BigInt(2) * XLM, gift + BigInt(2) * XLM, LEDGER + 21)
+    )
+    expect(await rows(t)).toEqual([])
+    expect((await account(t)).gift).toBe((gift + BigInt(2) * XLM).toString())
   })
 })

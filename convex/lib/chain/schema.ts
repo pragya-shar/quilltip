@@ -554,8 +554,9 @@ export const tabTables = {
    * kept as the balance keeps its own (`tabBalanceDebits`). A gift event sets
    * the gift to its `gift_after` less the applied debits after it, so a
    * settlement indexed late, twice, around a gift event or before its key's
-   * mark is counted once and in order. Not pruned yet (one row per
-   * settlement).
+   * mark is counted once and in order. Rows at or before the account's
+   * `giftEventId` are deleted when a gift event or a reconciliation sets it
+   * (`pruneGiftDebits`).
    */
   tabGiftDebits: defineTable({
     tabAccountId: v.id('tabAccounts'),
