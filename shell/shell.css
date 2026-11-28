@@ -2,6 +2,8 @@
  * The application frame: phone bar, desktop rail, content area, skip link.
  * Imported by app/(app)/layout.tsx after the design system.
  */
+@layer base, components, surfaces;
+
 @layer components {
   .qt-shell {
     min-height: 100dvh;

@@ -1,3 +1,5 @@
+@layer base, components, surfaces;
+
 @layer components {
   /* Money figure */
   .qt-money {
