@@ -1,4 +1,6 @@
 /* You (`/you`) and its sheets: profile, sign out, delete account. Tokens only. */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-you-page {
     padding-block-end: var(--qt-space-10);
