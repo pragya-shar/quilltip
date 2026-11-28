@@ -12,14 +12,15 @@ describe('sign-up error copy', () => {
     expect(result.message).not.toMatch(/already exists|has an account/i)
   })
 
-  it('asks to wait after too many tries, without naming the account', () => {
+  it('after too many tries, still sends the person to log in or reset', () => {
     const result = parseRegisterSignInError(
       new ConvexError('SIGN_UP_RATE_LIMITED')
     )
-    expect(result.field).toBeUndefined()
+    expect(result.field).toBe('email')
     expect(result.message).toBe(
-      'Too many tries with this email. Wait an hour, then try again.'
+      'Too many tries with this email. If it’s yours, log in or reset your password.'
     )
+    expect(result.message).not.toMatch(/already exists|has an account/i)
   })
 
   it('keeps the generic copy for a redacted server error', () => {

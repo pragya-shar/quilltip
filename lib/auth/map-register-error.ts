@@ -6,8 +6,10 @@ import { ConvexError } from 'convex/values'
 const DUPLICATE_ACCOUNT =
   'We couldn’t create an account with this email. If it’s yours, log in or reset your password.'
 
+// Only an email in use is limited, so this copy also sends its holder to
+// log in.
 const TOO_MANY_TRIES =
-  'Too many tries with this email. Wait an hour, then try again.'
+  'Too many tries with this email. If it’s yours, log in or reset your password.'
 
 const USERNAME_UNAVAILABLE = 'This username is not available. Try another one.'
 
@@ -32,7 +34,7 @@ export function parseRegisterSignInError(
       return { message: DUPLICATE_ACCOUNT, field: 'email' }
     }
     if (error.data === 'SIGN_UP_RATE_LIMITED') {
-      return { message: TOO_MANY_TRIES }
+      return { message: TOO_MANY_TRIES, field: 'email' }
     }
   }
   const raw = extractMessage(error)
