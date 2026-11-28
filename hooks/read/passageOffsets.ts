@@ -52,7 +52,14 @@ const indexes = new WeakMap<
 >()
 let versions = 0
 
+let builds = 0
+/** How many times the text index was built (tests count work with it). */
+export function textIndexBuilds(): number {
+  return builds
+}
+
 function buildIndex(root: Element): TextIndex {
+  builds++
   // Skipped subtrees are rejected whole, so no text node asks its ancestors.
   const walker = root.ownerDocument.createTreeWalker(
     root,
@@ -132,6 +139,52 @@ function nodeAtOrBefore(index: TextIndex, offset: number): number {
 /** The body's text nodes in document order, without skipped ones. */
 export function textNodes(root: Element): Text[] {
   return textIndex(root).nodes
+}
+
+/**
+ * Splits the body's text nodes so every offset in `offsets` falls between
+ * two nodes. From the last offset back, so each earlier offset is still in
+ * the node the index names for it. One index read, whatever the count.
+ */
+export function splitTextAt(root: Element, offsets: Iterable<number>) {
+  const index = textIndex(root)
+  const sorted = [...new Set(offsets)]
+    .filter((at) => at > 0 && at < index.total)
+    .sort((a, b) => b - a)
+  for (const at of sorted) {
+    const i = nodeAtOrBefore(index, at)
+    const node = index.nodes[i]!
+    const inside = at - index.starts[i]!
+    if (inside > 0 && inside < node.length) node.splitText(inside)
+  }
+}
+
+/**
+ * The whole text nodes inside `[start, end)` of each span, read from one
+ * index: after `splitTextAt` at the spans' edges, each span is a run of
+ * whole nodes. Moving those nodes into marks changes neither their text
+ * nor what they are, so every list stays true while all are wrapped.
+ */
+export function wholeNodesOf(
+  root: Element,
+  spans: readonly { startOffset: number; endOffset: number }[]
+): Text[][] {
+  const index = textIndex(root)
+  return spans.map(({ startOffset, endOffset }) => {
+    const out: Text[] = []
+    if (endOffset <= startOffset) return out
+    for (
+      let i = nodeAtOrBefore(index, Math.max(0, startOffset));
+      i < index.nodes.length && index.starts[i]! < endOffset;
+      i++
+    ) {
+      const node = index.nodes[i]!
+      const start = index.starts[i]!
+      if (start >= startOffset && start + node.length <= endOffset)
+        out.push(node)
+    }
+    return out
+  })
 }
 
 /** The text offset of a DOM boundary point inside `root`, or null. */
@@ -285,7 +338,8 @@ export function textBetween(root: Element, start: number, end: number): string {
   // From the node at `start`, not from the top of the body.
   const from = nodeAtOrBefore(index, Math.max(0, start))
   let seen = index.starts[from] ?? 0
-  for (const node of index.nodes.slice(from)) {
+  for (let i = from; i < index.nodes.length; i++) {
+    const node = index.nodes[i]!
     const next = seen + node.length
     if (next > start && seen < end) {
       const block =
@@ -481,7 +535,8 @@ export function anchorAt(root: Element, startOffset: number): string | null {
   const index = textIndex(root)
   const from = nodeAtOrBefore(index, Math.max(0, startOffset))
   let at = index.starts[from] ?? 0
-  for (const node of index.nodes.slice(from)) {
+  for (let i = from; i < index.nodes.length; i++) {
+    const node = index.nodes[i]!
     if (startOffset < at + node.length) {
       const block = lineBlockOf(root, node)
       const match = block?.id.match(/^s-(\d+)-0$/)

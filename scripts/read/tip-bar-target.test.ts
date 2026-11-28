@@ -27,7 +27,6 @@ import { TipBar, type SentTip } from '@/components/read/TipBar'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
-import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
 import { targetKey } from '@/lib/payments/target'
 

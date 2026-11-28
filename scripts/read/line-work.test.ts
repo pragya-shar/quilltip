@@ -6,8 +6,10 @@ import {
   lineSentences,
   rangeAt,
   textBetween,
+  textIndexBuilds,
   textNodes,
 } from '@/hooks/read/passageOffsets'
+import { paintPassages } from '@/components/read/paintPassages'
 import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 
 function mount(paragraphs: number) {
@@ -90,5 +92,42 @@ describe('a range for every sentence', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(textNodes(root).length).toBe(before + 1)
     expect(textBetween(root, 0, 3)).toBe('0. ')
+  })
+})
+
+describe('a repaint', () => {
+  it('reads the text once for any number of lines, and cleans up exactly', () => {
+    for (const n of [200, 400, 800]) {
+      const root = mount(n)
+      const before = textBetween(
+        root,
+        0,
+        textNodes(root).reduce((t, x) => t + x.length, 0)
+      )
+      const all = lineSentences(root)
+      const kept = Array.from({ length: 40 }, (_, i) => all[i * 3]!).map(
+        (p) => ({ startOffset: p.startOffset, endOffset: p.endOffset })
+      )
+      const builds = textIndexBuilds()
+      const cleanup = paintPassages(root, {
+        chosen: all[1]!,
+        kept,
+        tipped: [kept[0]!],
+      })
+      expect(textIndexBuilds() - builds, `${n} paragraphs`).toBeLessThanOrEqual(
+        2
+      )
+      expect(
+        root.querySelectorAll('mark[data-state="kept"]').length
+      ).toBeGreaterThanOrEqual(40)
+      for (const line of kept.slice(0, 3))
+        expect(textBetween(root, line.startOffset, line.endOffset)).toBe(
+          all.find((p) => p.startOffset === line.startOffset)!.text
+        )
+      cleanup()
+      expect(root.querySelectorAll('mark')).toHaveLength(0)
+      const total = textNodes(root).reduce((t, x) => t + x.length, 0)
+      expect(textBetween(root, 0, total)).toBe(before)
+    }
   })
 })

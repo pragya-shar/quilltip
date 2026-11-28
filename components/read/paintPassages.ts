@@ -1,4 +1,4 @@
-import { rangeAt } from '@/hooks/read/passageOffsets'
+import { rangeAt, splitTextAt, wholeNodesOf } from '@/hooks/read/passageOffsets'
 
 export type PaintedSpan = { startOffset: number; endOffset: number }
 
@@ -34,31 +34,22 @@ function registry(): {
     : null
 }
 
-/** Wraps a range's text nodes in elements made by `make`, inside `body`
- * only: never a node of the page around the article. */
-function wrap(
-  body: Element,
-  range: Range,
+/**
+ * Wraps whole text nodes in elements made by `make`. A node's text and
+ * identity do not change by moving it into a mark, so lists read from one
+ * index before any wrap stay true; a node in two lists is wrapped twice,
+ * the later mark inside the earlier.
+ */
+function wrapNodes(
+  nodes: readonly Text[],
   make: () => HTMLElement
 ): HTMLElement[] {
   const marks: HTMLElement[] = []
-  const common = range.commonAncestorContainer
-  const from = common.nodeType === Node.TEXT_NODE ? common.parentNode! : common
-  if (!body.contains(from)) return marks
-  const walker = document.createTreeWalker(from, NodeFilter.SHOW_TEXT)
-  const nodes: Text[] = []
-  for (let node = walker.nextNode(); node; node = walker.nextNode())
-    if (range.intersectsNode(node)) nodes.push(node as Text)
   for (const node of nodes) {
-    let text = node
-    const start = node === range.startContainer ? range.startOffset : 0
-    const end = node === range.endContainer ? range.endOffset : node.length
-    if (end <= start) continue
-    if (end < text.length) text.splitText(end)
-    if (start > 0) text = text.splitText(start)
+    if (!node.length || !node.parentNode) continue
     const mark = make()
-    text.replaceWith(mark)
-    mark.append(text)
+    node.parentNode.insertBefore(mark, node)
+    mark.appendChild(node)
     marks.push(mark)
   }
   return marks
@@ -103,8 +94,8 @@ const passageMark = (state: 'mine' | 'kept' | 'chosen') => () =>
  * skipped by the text offsets (`data-read-skip`), so lines chosen later
  * still line up.
  */
-function markTipped(body: Element, range: Range): HTMLElement[] {
-  const marks = wrap(body, range, passageMark('mine'))
+function markTipped(nodes: readonly Text[]): HTMLElement[] {
+  const marks = wrapNodes(nodes, passageMark('mine'))
   const last = marks.at(-1)
   if (!last) return marks
   const check = element('span', 'qt-mark__check', { 'data-read-skip': '' })
@@ -135,14 +126,44 @@ export function paintPassages(
 ): () => void {
   const toRange = (span: PaintedSpan) =>
     rangeAt(body, span.startOffset, span.endOffset)
-  const added: HTMLElement[] = lines.tipped.flatMap((span) =>
-    markTipped(body, toRange(span))
-  )
   const selection = window.getSelection()
   const selecting =
     selection !== null &&
     !selection.isCollapsed &&
     body.contains(selection.anchorNode)
+  // What is drawn as marks now: tipped lines always; while a selection is
+  // live, nothing else (the chosen and kept lines are highlights then).
+  const marked: { span: PaintedSpan; make: 'tipped' | (() => HTMLElement) }[] =
+    lines.tipped.map((span) => ({ span, make: 'tipped' as const }))
+  if (!selecting) {
+    for (const span of lines.kept)
+      marked.push({ span, make: passageMark('kept') })
+    if (lines.chosen)
+      marked.push({ span: lines.chosen, make: passageMark('chosen') })
+    if (lines.cursor)
+      marked.push({
+        span: lines.cursor,
+        make: () => element('mark', 'qt-read__cursor'),
+      })
+  }
+  // One split at every edge, one read of the text, then the marks: the
+  // paint costs one walk of the body, whatever the number of lines.
+  splitTextAt(
+    body,
+    marked.flatMap(({ span }) => [span.startOffset, span.endOffset])
+  )
+  const nodes = wholeNodesOf(
+    body,
+    marked.map(({ span }) => span)
+  )
+  const added: HTMLElement[] = []
+  marked.forEach(({ make }, i) => {
+    added.push(
+      ...(make === 'tipped'
+        ? markTipped(nodes[i]!)
+        : wrapNodes(nodes[i]!, make))
+    )
+  })
   const api = registry()
   if (selecting) {
     if (api) {
@@ -156,15 +177,5 @@ export function paintPassages(
       unwrap(added.reverse())
     }
   }
-  for (const span of lines.kept)
-    added.push(...wrap(body, toRange(span), passageMark('kept')))
-  if (lines.chosen)
-    added.push(...wrap(body, toRange(lines.chosen), passageMark('chosen')))
-  if (lines.cursor)
-    added.push(
-      ...wrap(body, toRange(lines.cursor), () =>
-        element('mark', 'qt-read__cursor')
-      )
-    )
   return () => unwrap(added.reverse())
 }
