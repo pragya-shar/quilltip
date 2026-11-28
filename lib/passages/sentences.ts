@@ -550,8 +550,24 @@ function mergePunctuation(
   return out
 }
 
+/**
+ * Work the passage functions did since `resetPassageWork`, counted so tests
+ * can pin their cost without a clock: characters split into sentences,
+ * characters indexed, sentence starts tried, and characters compared to
+ * confirm a match.
+ */
+export const passageWork = { split: 0, indexed: 0, tried: 0, compared: 0 }
+
+export function resetPassageWork(): void {
+  passageWork.split = 0
+  passageWork.indexed = 0
+  passageWork.tried = 0
+  passageWork.compared = 0
+}
+
 /** The article's sentences, in order, numbered from 0. */
 export function sentencesOf(canonical: CanonicalText): Sentence[] {
+  passageWork.split += canonical.text.length
   const out: Sentence[] = []
   for (const block of canonical.blocks) {
     for (const [start, end] of mergePunctuation(
@@ -711,6 +727,7 @@ const HASH_MODULUS = 67_108_859
 
 export function passageIndexOf(sentences: Sentence[]): PassageIndex {
   const joined = sentences.map((s) => s.key).join(' ')
+  passageWork.indexed += joined.length
   const starts: number[] = []
   const endAt = new Int32Array(joined.length + 1).fill(-1)
   let at = 0
@@ -778,11 +795,13 @@ export function findPassage(
   const [hash, power] = hashOf(target, index.base)
   const found: Array<[number, number]> = []
   for (let from = 0; from < starts.length; from++) {
+    passageWork.tried++
     const at = starts[from]!
     if (at + target.length > joined.length) break
     const to = endAt[at + target.length]!
     if (to < from) continue
     if (!hashMatches(index, at, target.length, hash, power)) continue
+    passageWork.compared += target.length
     if (!joined.startsWith(target, at)) continue
     found.push([from, to])
     if (found.length >= limit) break
@@ -802,7 +821,9 @@ export function passageMatchesAt(
   const at = starts[from]
   if (!target || at === undefined || at + target.length > joined.length)
     return false
-  return endAt[at + target.length] === to && joined.startsWith(target, at)
+  if (endAt[at + target.length] !== to) return false
+  passageWork.compared += target.length
+  return joined.startsWith(target, at)
 }
 
 // ---------------------------------------------------------------------------
