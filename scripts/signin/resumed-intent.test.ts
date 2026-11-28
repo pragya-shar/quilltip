@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   INTENT_TTL_MS,
   clearIntent,
+  markIntentSignedIn,
   saveIntent,
   tipIntent,
   type SignInIntent,
@@ -59,6 +60,7 @@ describe('a resumed intent', () => {
     expect(before.seen.at(-1)).toBeNull()
     await act(async () => before.root.unmount())
     // Signed in, on the same page: the intent, once.
+    markIntentSignedIn()
     auth.isAuthenticated = true
     const after = await mount()
     expect(after.seen.at(-1)).toEqual(intent)
@@ -70,6 +72,7 @@ describe('a resumed intent', () => {
 
   it('does nothing on another page, and leaves the intent there', async () => {
     saveIntent(intent)
+    markIntentSignedIn()
     auth.isAuthenticated = true
     at.pathname = '/shelf'
     const other = await mount()
@@ -79,6 +82,14 @@ describe('a resumed intent', () => {
     const own = await mount()
     expect(own.seen.at(-1)).toEqual(intent)
     await act(async () => own.root.unmount())
+  })
+
+  it('does nothing for an intent no sign-in in this tab followed', async () => {
+    saveIntent(intent)
+    auth.isAuthenticated = true
+    const page = await mount()
+    expect(page.seen.at(-1)).toBeNull()
+    await act(async () => page.root.unmount())
   })
 
   it('does nothing once expired', async () => {

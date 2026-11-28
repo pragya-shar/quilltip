@@ -692,82 +692,105 @@ test.describe('no page ever asks "Leave page?"', () => {
     return seen
   }
 
-  test('signing in on /signin and going back, five times', async ({
-    browser,
-  }) => {
-    // Also measures how long /signin waits between the sign-in's answer
-    // reaching the page and its own navigation (a bound of 2 s; logged).
-    const waits: number[] = []
-    for (let run = 0; run < 5; run++) {
-      const context = await browser.newContext()
-      const page = await context.newPage()
-      const seen = noDialogs(page)
-      let answered = 0
-      // What the page asks of the backend after the sign-in's answer and
-      // before it leaves, by name: writes over the socket, and the auth
-      // library's token refresh (an HTTP action), with its start and end.
-      const after: string[] = []
-      const at = () => (answered ? `${Date.now() - answered} ms` : 'before')
-      page.on('websocket', (socket) => {
-        socket.on('framereceived', ({ payload }) => {
+  // After the sign-in's answer the auth library refreshes the new token
+  // once, and asks "Leave page?" while that runs. A page of the shell is
+  // reached inside the app, with no unload at all; a legacy page is a full
+  // page load, which must start only once the refresh has ended.
+  for (const { back, legacy } of [
+    { back: '/pocket', legacy: false },
+    { back: '/dashboard/stats', legacy: true },
+  ])
+    test(`signing in on /signin and going back to ${back}, five times`, async ({
+      browser,
+    }) => {
+      // Also measures how long /signin waits between the sign-in's answer
+      // reaching the page and a full page load (a bound of 2 s; logged).
+      const waits: number[] = []
+      for (let run = 0; run < 5; run++) {
+        const context = await browser.newContext()
+        const page = await context.newPage()
+        const seen = noDialogs(page)
+        let answered = 0
+        // What the page asks of the backend after the sign-in's answer, by
+        // name: writes over the socket, and the auth library's token
+        // refresh (an HTTP action), with its start and end; and when the
+        // page itself unloads.
+        const after: string[] = []
+        const at = () => (answered ? `${Date.now() - answered} ms` : 'before')
+        page.on('websocket', (socket) => {
+          socket.on('framereceived', ({ payload }) => {
+            if (
+              !answered &&
+              typeof payload === 'string' &&
+              payload.includes('"ActionResponse"') &&
+              payload.includes('"success":true')
+            )
+              answered = Date.now()
+          })
+          socket.on('framesent', ({ payload }) => {
+            if (!answered || typeof payload !== 'string') return
+            const write =
+              /"type":"(Mutation|Action)".*?"udfPath":"([^"]+)"/.exec(payload)
+            if (write) after.push(`${write[1]} ${write[2]} at ${at()}`)
+          })
+        })
+        const isRefresh = (request: {
+          url(): string
+          postData(): string | null
+        }) =>
+          request.url().includes('/api/action') &&
+          (request.postData() ?? '').includes('refreshToken')
+        // Refreshes on the sign-in page itself (before it unloads), and
+        // whether one was running when the full page load began.
+        let unloaded = 0
+        let running = 0
+        let runningAtUnload = false
+        page.on('request', (request) => {
+          if (answered && !unloaded && isRefresh(request)) {
+            running += 1
+            after.push(`token refresh started at ${at()}`)
+          }
           if (
-            !answered &&
-            typeof payload === 'string' &&
-            payload.includes('"ActionResponse"') &&
-            payload.includes('"success":true')
-          )
-            answered = Date.now()
+            !unloaded &&
+            request.isNavigationRequest() &&
+            new URL(request.url()).pathname === back
+          ) {
+            unloaded = Date.now()
+            runningAtUnload = running > 0
+            after.push(`full page load at ${at()}`)
+          }
         })
-        socket.on('framesent', ({ payload }) => {
-          if (!answered || typeof payload !== 'string') return
-          const write = /"type":"(Mutation|Action)".*?"udfPath":"([^"]+)"/.exec(
-            payload
-          )
-          if (write) after.push(`${write[1]} ${write[2]} at ${at()}`)
+        page.on('requestfinished', (request) => {
+          if (answered && !unloaded && isRefresh(request)) {
+            running -= 1
+            after.push(`token refresh ended at ${at()}`)
+          }
         })
-      })
-      const isRefresh = (request: {
-        url(): string
-        postData(): string | null
-      }) =>
-        request.url().includes('/api/action') &&
-        (request.postData() ?? '').includes('refreshToken')
-      page.on('request', (request) => {
-        if (answered && isRefresh(request))
-          after.push(`token refresh started at ${at()}`)
-      })
-      page.on('requestfinished', (request) => {
-        if (answered && isRefresh(request))
-          after.push(`token refresh ended at ${at()}`)
-      })
-      let left = 0
-      page.on('request', (request) => {
-        if (
-          !left &&
-          request.isNavigationRequest() &&
-          new URL(request.url()).pathname === '/pocket'
-        ) {
-          left = Date.now()
-          after.push(`navigation at ${at()}`)
+        await page.goto(loginUrl(back))
+        await signIn(page)
+        await page.waitForURL((url) => url.pathname === back)
+        await page.waitForTimeout(1_000)
+        console.log(
+          `${test.info().project.name} ${back} run ${run + 1}: ${after.join('; ')}`
+        )
+        expect(seen).toEqual([])
+        if (legacy) {
+          expect(unloaded, 'a full page load').toBeGreaterThan(0)
+          expect(runningAtUnload, 'a refresh running at the unload').toBe(false)
+          if (answered) waits.push(unloaded - answered)
+        } else {
+          expect(unloaded, 'no full page load').toBe(0)
         }
-      })
-      await page.goto(loginUrl('/pocket'))
-      await signIn(page)
-      await page.waitForURL((url) => url.pathname === '/pocket')
-      await page.waitForTimeout(1_000)
-      expect(seen).toEqual([])
-      if (answered && left) waits.push(left - answered)
-      console.log(
-        `${test.info().project.name} run ${run + 1}: ${after.join('; ')}`
-      )
-      await context.close()
-    }
-    const sorted = [...waits].sort((a, b) => a - b)
-    console.log(
-      `sign-in answer to navigation (ms), ${test.info().project.name}: ${sorted.join(', ')}; median ${sorted[Math.floor(sorted.length / 2)]}, worst ${sorted.at(-1)}`
-    )
-    expect(waits.length).toBe(5)
-  })
+        await context.close()
+      }
+      if (legacy) {
+        const sorted = [...waits].sort((a, b) => a - b)
+        console.log(
+          `sign-in answer to full page load (ms), ${test.info().project.name}: ${sorted.join(', ')}; median ${sorted[Math.floor(sorted.length / 2)]}, worst ${sorted.at(-1)}`
+        )
+        expect(waits.length).toBe(5)
+      }
+    })
 
   test('creating an account on /signin and going back', async ({ page }) => {
     const seen = noDialogs(page)

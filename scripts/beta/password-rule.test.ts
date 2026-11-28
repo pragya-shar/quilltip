@@ -2,9 +2,14 @@
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
-import { beforeAll, expect, test } from 'vitest'
+import { Scrypt } from 'lucia'
+import { beforeAll, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
+import {
+  SIGN_UP_PER_EMAIL_LIMIT,
+  SIGN_UP_PER_EMAIL_WINDOW_MS,
+} from '../../convex/auth'
 import {
   PASSWORD_MAX_LENGTH,
   passwordMeetsRule,
@@ -13,6 +18,11 @@ import {
 
 // The password rule on the server (convex/auth.ts): at least 8 characters,
 // any characters, no rule about letter kinds; the other checks stand.
+
+// Each sign-up and sign-in here hashes a password (scrypt), and a test may
+// make thirty of them: give these tests more than the default 5 s on a
+// shared runner.
+vi.setConfig({ testTimeout: 30_000 })
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const newTest = () => convexTest(schema, modules)
@@ -123,68 +133,177 @@ test('the forms say the same rule the server holds', () => {
   expect(passwordRuleMessage('abcdefgh')).toBeNull()
 })
 
-// The sign-in sheet's create form, given an email that has an account,
-// signs in with the password typed. Those sign-ins are the library's own,
-// so they count against the same per-account limit (10 failed attempts an
-// hour) as any other sign-in; sign-up's "already exists" answer is the
-// library's and is unchanged.
-test('sign-ins after an existing email on create are throttled like any sign-in', async () => {
+// Sign-up makes new accounts. For an email that has a password account it
+// answers EMAIL_IN_USE, then SIGN_UP_RATE_LIMITED, whatever the password,
+// and the sheet's create form then signs in with sign-in. In-use answers
+// are counted per email (case and spaces folded); a new-account answer is
+// never counted. The full set: scripts/beta/signup-existing-email.test.ts.
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => null,
+    (e: unknown) => (e instanceof ConvexError ? (e.data as string) : 'error')
+  )
+
+test('sign-up answers EMAIL_IN_USE, then SIGN_UP_RATE_LIMITED, for an email that has an account, whatever the password', async () => {
   const t = newTest()
   const email = 'taken@example.test'
   const password = 'the right passphrase'
   await signUp(t, email, password)
-  const failed = async (p: Promise<unknown>) =>
-    p.then(
-      () => false,
-      () => true
-    )
-  for (let attempt = 0; attempt < 10; attempt++) {
-    // What the form does: create first, then sign in with the same values.
-    expect(await failed(signUp(t, email, `guess number ${attempt}`))).toBe(true)
-    expect(
-      await failed(
-        signIn(t, {
-          email,
-          password: `guess number ${attempt}`,
-          flow: 'signIn',
-        })
-      )
-    ).toBe(true)
-  }
-  // The limit is spent: even the right password is refused for now.
-  expect(await failed(signIn(t, { email, password, flow: 'signIn' }))).toBe(
-    true
-  )
+  const answers: (string | null)[] = []
+  for (let attempt = 0; attempt < 30; attempt++)
+    answers.push(await failure(signUp(t, email, `other passphrase ${attempt}`)))
+  answers.push(await failure(signUp(t, email, password)))
+  expect(answers.slice(0, 5)).toEqual(Array(5).fill('EMAIL_IN_USE'))
+  expect(new Set(answers.slice(5))).toEqual(new Set(['SIGN_UP_RATE_LIMITED']))
+  expect(await t.run((ctx) => ctx.db.query('users').collect())).toHaveLength(1)
 })
 
-test('the same guesses as direct sign-ins spend the same limit', async () => {
+test('sign-up answers EMAIL_IN_USE while sign-in is resting for the account', async () => {
   const t = newTest()
-  const email = 'direct@example.test'
+  const email = 'resting@example.test'
   const password = 'the right passphrase'
   await signUp(t, email, password)
-  for (let attempt = 0; attempt < 9; attempt++)
+  for (let attempt = 0; attempt < 10; attempt++)
     await signIn(t, {
       email,
-      password: `guess ${attempt}`,
+      password: `wrong passphrase ${attempt}`,
       flow: 'signIn',
     }).catch(() => null)
-  // Under the limit, the right password still signs in.
+  expect(await failure(signIn(t, { email, password, flow: 'signIn' }))).toBe(
+    'TOO_MANY_ATTEMPTS'
+  )
+  expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
+})
+
+test('an account stored with capitals is matched as stored: sign-up answers EMAIL_IN_USE', async () => {
+  const t = newTest()
+  const email = 'Old.Reader@Example.test'
+  const password = 'the right passphrase'
+  await signUp(t, email, password)
+  for (let attempt = 0; attempt < 10; attempt++)
+    await signIn(t, {
+      email,
+      password: `wrong passphrase ${attempt}`,
+      flow: 'signIn',
+    }).catch(() => null)
+  expect(await failure(signIn(t, { email, password, flow: 'signIn' }))).toBe(
+    'TOO_MANY_ATTEMPTS'
+  )
+  expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
+})
+
+test('sign-in failures answer with one code for an unknown email and a wrong password', async () => {
+  const t = newTest()
+  await signUp(t, 'known@example.test', 'the right passphrase')
+  expect(
+    await failure(
+      signIn(t, {
+        email: 'known@example.test',
+        password: 'not this one',
+        flow: 'signIn',
+      })
+    )
+  ).toBe('INVALID_CREDENTIALS')
+  expect(
+    await failure(
+      signIn(t, {
+        email: 'nobody@example.test',
+        password: 'not this one',
+        flow: 'signIn',
+      })
+    )
+  ).toBe('INVALID_CREDENTIALS')
+})
+
+test('after EMAIL_IN_USE, the form signs in with the same password', async () => {
+  const t = newTest()
+  const email = 'returning@example.test'
+  const password = 'the right passphrase'
+  await signUp(t, email, password)
+  expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
   expect(
     (await signIn(t, { email, password, flow: 'signIn' })).tokens
   ).toBeTruthy()
 })
 
-// Stated as it is: sign-up answers "already exists" without spending the
-// sign-in limit. That answer predates the sheet; the sheet adds only
-// sign-ins, which are throttled (above).
-test('sign-up answers for a taken email do not spend the sign-in limit', async () => {
+test('a new-account answer is never counted: a free address can always sign up', async () => {
   const t = newTest()
-  const email = 'answers@example.test'
-  const password = 'the right passphrase'
-  await signUp(t, email, password)
+  // Someone else signs up, again and again, with spellings of the address.
   for (let attempt = 0; attempt < 12; attempt++)
-    await signUp(t, email, `guess ${attempt}`).catch(() => null)
+    await signUp(t, 'Fresh@example.test ', `passphrase ${attempt}`).catch(
+      () => null
+    )
+  // The address as the person types it has no account: it signs up.
   expect(
-    (await signIn(t, { email, password, flow: 'signIn' })).tokens
+    (await signUp(t, 'fresh@example.test', 'a fine passphrase')).tokens
+  ).toBeTruthy()
+})
+
+test('the count is 5 in-use answers an hour per email, case and spaces folded', async () => {
+  expect(SIGN_UP_PER_EMAIL_LIMIT).toBe(5)
+  expect(SIGN_UP_PER_EMAIL_WINDOW_MS).toBe(60 * 60 * 1000)
+  const t = newTest()
+  await signUp(t, 'fold@example.test', 'the right passphrase')
+  await signUp(t, ' FOLD@example.test', 'the right passphrase')
+  for (let attempt = 0; attempt < 6; attempt++)
+    await signUp(t, 'fold@example.test', `passphrase ${attempt}`).catch(
+      () => null
+    )
+  const rows = await t.run((ctx) => ctx.db.query('rateLimits').collect())
+  expect(
+    rows
+      .filter((row) => row.key.startsWith('sign-up:'))
+      .map((row) => [row.key, row.count])
+  ).toEqual([['sign-up:fold@example.test', 5]])
+})
+
+test('each sign-up refusal costs one hash, as a new account does', async () => {
+  const t = newTest()
+  const hash = vi.spyOn(Scrypt.prototype, 'hash')
+  try {
+    await signUp(t, 'cost@example.test', 'the right passphrase')
+    expect(hash).toHaveBeenCalledTimes(1)
+    const answers: (string | null)[] = []
+    for (let attempt = 0; attempt < SIGN_UP_PER_EMAIL_LIMIT + 2; attempt++) {
+      hash.mockClear()
+      answers.push(
+        await failure(signUp(t, 'cost@example.test', `passphrase ${attempt}`))
+      )
+      expect(hash).toHaveBeenCalledTimes(1)
+    }
+    expect(new Set(answers)).toEqual(
+      new Set(['EMAIL_IN_USE', 'SIGN_UP_RATE_LIMITED'])
+    )
+  } finally {
+    hash.mockRestore()
+  }
+})
+
+test('a password that breaks the rule gets INVALID_PASSWORD, for a new email and one in use', async () => {
+  const t = newTest()
+  await signUp(t, 'inuse@example.test', 'the right passphrase')
+  expect(await failure(signUp(t, 'inuse@example.test', 'short'))).toBe(
+    'INVALID_PASSWORD'
+  )
+  expect(await failure(signUp(t, 'new@example.test', 'short'))).toBe(
+    'INVALID_PASSWORD'
+  )
+})
+
+test('the bound is 256 characters, counted as the reader sees them', async () => {
+  const t = newTest()
+  expect(PASSWORD_MAX_LENGTH).toBe(256)
+  expect(
+    (await signUp(t, 'at-bound@example.test', 'a'.repeat(256))).tokens
+  ).toBeTruthy()
+  expect(await failure(signUp(t, 'over@example.test', 'a'.repeat(257)))).toBe(
+    'INVALID_PASSWORD'
+  )
+  // Four emoji are four characters, not eight.
+  expect(await failure(signUp(t, 'four@example.test', '🙂🙂🙂🙂'))).toBe(
+    'INVALID_PASSWORD'
+  )
+  expect(
+    (await signUp(t, 'eight@emoji.test', '🙂🙂🙂🙂🙂🙂🙂🙂')).tokens
   ).toBeTruthy()
 })

@@ -2,6 +2,8 @@
  * Sign in: the sheet, the /signin page and the form they share. Tokens
  * only; state in data-* attributes.
  */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-signin,
   .qt-signin__form,
@@ -115,6 +117,17 @@
     font-size: var(--qt-text-ui);
     line-height: var(--qt-lh-ui);
     color: var(--qt-ink-2);
+  }
+  /* A short screen (a small phone, or larger text): the gaps close up so
+     the form and both buttons stay in view; every control keeps its hit
+     height. */
+  @media (max-height: 700px) {
+    .qt-signin-sheet,
+    .qt-signin,
+    .qt-signin__form,
+    .qt-signin__keep {
+      gap: var(--qt-space-2);
+    }
   }
 
   /* /signin */

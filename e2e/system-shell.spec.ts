@@ -688,6 +688,46 @@ test('while a first open waits for its code, the control looks pressed; past the
   await expect(opener).not.toHaveAttribute('data-opening')
 })
 
+test('while a first open waits for its code, a pointer press on the page does nothing; a key press still works', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  // Another control on the page, beside the opener.
+  await page.evaluate(() => {
+    const w = window as unknown as { __elsewhere: number }
+    w.__elsewhere = 0
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = 'Elsewhere'
+    button.dataset.fixture = 'elsewhere'
+    button.addEventListener('click', () => (w.__elsewhere += 1))
+    ;(document.querySelector('main') ?? document.body).append(button)
+  })
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  // The demo sheet's code takes 400 ms: the page waits up to 200 ms with
+  // nothing over it. Both presses land in the same task, inside the wait.
+  const during = await page.evaluate(() => {
+    const w = window as unknown as { __elsewhere: number }
+    const button = document.querySelector<HTMLElement>(
+      '[data-fixture="elsewhere"]'
+    )!
+    const waiting = !document.querySelector('dialog[open]')
+    // A pointer press: a tap or a click gives a click count.
+    button.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    )
+    const afterPointer = w.__elsewhere
+    // A keyboard or assistive press: no count and no pointer.
+    button.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
+    )
+    return { waiting, afterPointer, afterKey: w.__elsewhere }
+  })
+  expect(during).toEqual({ waiting: true, afterPointer: 0, afterKey: 1 })
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+})
+
 test('a sheet whose code fails to load says so and tries again', async ({
   page,
 }) => {
