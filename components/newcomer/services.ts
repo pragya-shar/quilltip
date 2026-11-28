@@ -47,7 +47,14 @@ export type OpenedAccount = {
 
 export type DeviceKey = { publicKey: string; extractable: boolean }
 
-export type GiftRefusal = 'run-out' | 'had-today' | 'network' | 'paused'
+/** Why the gift was refused. 'elsewhere': this account's practice money
+ * is already on another browser (its key is not this one's). */
+export type GiftRefusal =
+  | 'run-out'
+  | 'had-today'
+  | 'network'
+  | 'paused'
+  | 'elsewhere'
 
 export type GiftResult =
   | { ok: true }

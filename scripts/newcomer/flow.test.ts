@@ -780,3 +780,21 @@ describe('the live availability', () => {
     expect(s.flow.get()).toEqual({ name: 'start', note: null })
   })
 })
+
+describe('practice money already on another browser', () => {
+  it('is not success: the tip was not sent, and the sheet says where it is', async () => {
+    const s = await opened(
+      setup({
+        grantGift: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'elsewhere' as const,
+        })),
+      })
+    )
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    expect(firstTip.get().phase).toBe('refused')
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'elsewhere' })
+    expect(words.refused.elsewhere).toMatch(/not sent/)
+  })
+})

@@ -402,6 +402,24 @@ test.describe('when it stops', () => {
     })
   }
 
+  test('practice money already on another phone: not sent, said plainly, keep reading', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?gift=elsewhere&openMs=300&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(sheet(page)).toContainText(
+      "This account's practice money is ready on another phone, so the tip was not sent."
+    )
+    await expect(tipButton(page)).not.toContainText('Sent')
+    await sheet(page).getByRole('button', { name: 'Keep reading' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(caption(page)).toContainText('132 tips')
+  })
+
   test('the network dropped at the gift: "Try again: tip $1" sends it', async ({
     page,
     context,

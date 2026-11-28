@@ -101,6 +101,8 @@ export const words = {
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
       'This browser cannot keep a key for tips, which some private windows do, so the tip was not sent.',
+    elsewhere:
+      "This account's practice money is ready on another phone, so the tip was not sent.",
   } satisfies Record<Refusal, string>,
   comesTomorrow: 'Practice money comes again tomorrow.',
   addMoney: 'Add money',

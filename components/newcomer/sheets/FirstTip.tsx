@@ -249,13 +249,15 @@ export default function FirstTipBody({
       )
 
     case 'refused': {
-      if (view.reason === 'device')
+      // Nothing to add or retry here: the next tip press brings the way on
+      // ("Tip from this phone" for practice money on another phone).
+      if (view.reason === 'device' || view.reason === 'elsewhere')
         return (
           <div className="qt-newcomer" data-view="refused">
             <h3 className="qt-newcomer__title" tabIndex={-1} data-autofocus>
               {words.readyTitle}
             </h3>
-            <p className="qt-newcomer__notice">{words.refused.device}</p>
+            <p className="qt-newcomer__notice">{words.refused[view.reason]}</p>
             <div className="qt-newcomer__actions">
               <Button variant="primary" size="l" block onClick={close}>
                 {words.keepReading}
