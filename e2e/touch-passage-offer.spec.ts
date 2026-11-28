@@ -329,14 +329,16 @@ async function tapOffer(page: Page, offer: Locator, words: string) {
   await expect(slip.locator('blockquote')).toContainText(words.trim())
 }
 
-// A press on the offer that never gets its own release must not keep the
-// offer away for good: the next press in the article ends it (#751).
+// A press on the offer whose release never reaches the offer must not keep
+// later offers away, or freeze the offer on old words (#751). The stale
+// offer holds two words and the new selection six, so a slip with the old
+// words fails the last check.
 test('a press on the offer closed by a second touch does not keep later offers away', async ({
   page,
 }) => {
   const { paragraph, offer } = await open(page)
   await longPress(paragraph, 'touchend')
-  await selectWords(paragraph, 4)
+  await selectWords(paragraph, 2)
   await expect(offer).toBeVisible()
   // The first finger presses the offer; a second touch lands in the article
   // and closes the offer before the first finger lifts.
@@ -344,22 +346,15 @@ test('a press on the offer closed by a second touch does not keep later offers a
   await paragraph.dispatchEvent('touchstart')
   await expect(offer).toBeHidden()
   // That second touch becomes a long press of its own.
-  const passage = await selectWords(paragraph, 3)
+  const passage = await selectWords(paragraph, 6)
   await paragraph.dispatchEvent('touchend')
   await twoFrames(paragraph)
   await expect(offer).toBeVisible()
   await tapOffer(page, offer, passage)
 })
 
-test('a mouse press on the offer released off it does not keep later offers away', async ({
-  page,
-}) => {
-  const { paragraph, offer } = await open(page)
-  await longPress(paragraph, 'touchend')
-  await selectWords(paragraph, 4)
-  await expect(offer).toBeVisible()
-  // A mouse has no implicit capture: released off the button, the button
-  // hears nothing of the release.
+/** A mouse press on the offer released off it: the offer hears nothing. */
+async function mousePressReleasedOff(page: Page, offer: Locator) {
   await offer.dispatchEvent('pointerdown', { pointerType: 'mouse' })
   await page.evaluate(() => {
     document.body.dispatchEvent(
@@ -367,13 +362,68 @@ test('a mouse press on the offer released off it does not keep later offers away
     )
     document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
   })
-  // Longer than the button's own 500 ms release, which never started.
+  // Past the grace after the release.
   await page.waitForTimeout(600)
+}
+
+test('a mouse press on the offer released off it does not keep later offers away', async ({
+  page,
+}) => {
+  const { paragraph, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  await selectWords(paragraph, 2)
+  await expect(offer).toBeVisible()
+  await mousePressReleasedOff(page, offer)
   // A new long press in the article.
   await paragraph.dispatchEvent('touchstart')
-  const passage = await selectWords(paragraph, 3)
+  const passage = await selectWords(paragraph, 6)
   await paragraph.dispatchEvent('touchend')
   await twoFrames(paragraph)
   await expect(offer).toBeVisible()
   await tapOffer(page, offer, passage)
+})
+
+// iOS moves the selection handles with no touch event in the article: only
+// the release at the document can end the press before the offer follows.
+test('after a press released off the offer, a handle drag still moves the offer to the new words', async ({
+  page,
+}) => {
+  const { paragraph, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  await selectWords(paragraph, 2)
+  await expect(offer).toBeVisible()
+  await mousePressReleasedOff(page, offer)
+  // The handles move: a selection change, no touch event.
+  const passage = await selectWords(paragraph, 6)
+  await twoFrames(paragraph)
+  await tapOffer(page, offer, passage)
+})
+
+// Some browsers empty the selection on the release, not the press. The press
+// still guards the offer for a moment after the release, so the click that
+// follows opens the slip (the grace in offerPress.ts).
+test('a selection emptied after the release still lets the click open the slip', async ({
+  page,
+}) => {
+  const { paragraph, slip, offer } = await open(page)
+  await longPress(paragraph, 'touchend')
+  const passage = await selectWords(paragraph, 6)
+  await expect(offer).toBeVisible()
+  await twoFrames(paragraph)
+  await offer.dispatchEvent('pointerdown', { pointerType: 'touch' })
+  await offer.dispatchEvent('pointerup', { pointerType: 'touch' })
+  await offer.evaluate(
+    () =>
+      new Promise((resolve) => {
+        document.addEventListener('selectionchange', () => resolve(null), {
+          once: true,
+        })
+        window.getSelection()?.removeAllRanges()
+      })
+  )
+  await twoFrames(paragraph)
+  await expect(offer).toBeVisible()
+  await offer.dispatchEvent('click')
+  await expect(slip).toBeVisible()
+  await expect(slip.locator('blockquote')).toContainText(passage.trim())
 })

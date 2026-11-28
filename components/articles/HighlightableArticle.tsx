@@ -46,6 +46,10 @@ import {
 import type { TocHeading } from '@/lib/tiptap/headings'
 import { ArticlePassageRail } from '@/components/articles/ArticlePassageRail'
 import { useEnsureHeadingIds } from '@/components/articles/useEnsureHeadingIds'
+import {
+  createOfferPress,
+  type OfferPress,
+} from '@/components/articles/offerPress'
 import { getCurrentReturnPath } from '@/lib/auth/safeReturnPath'
 import {
   clearPendingHighlightSelection,
@@ -134,9 +138,11 @@ export function HighlightableArticle({
   // the selection at that word, so touch input first offers a button that
   // opens the slip with the selection as it is when the reader taps it (#665).
   const touchInputRef = useRef(false)
-  // True from the press on the offer until its click: the browser may clear
-  // the native selection on that press, which must not withdraw the offer.
-  const offerPressRef = useRef(false)
+  // The press on the offer, with one owner (offerPress.ts): the browser may
+  // clear the native selection on that press, which must not withdraw the
+  // offer. Every selection read asks it whether a press is on.
+  const offerPressRef = useRef<OfferPress | null>(null)
+  if (offerPressRef.current === null) offerPressRef.current = createOfferPress()
   const [touchOffer, setTouchOffer] = useState<{
     text: string
     from: number
@@ -217,7 +223,8 @@ export function HighlightableArticle({
       // dragged. iOS sends no touchend for a handle drag, so the offer cannot
       // wait for one. A press on the offer may empty the selection; keep it.
       if (touchInputRef.current) {
-        if (!offerPressRef.current) offerTouchSelection(state)
+        if (!offerPressRef.current!.active(performance.now()))
+          offerTouchSelection(state)
         return
       }
       // Keyboard selection (shift+arrow, ctrl+a) still runs this path.
@@ -586,7 +593,7 @@ export function HighlightableArticle({
       // release may never come: the offer can close mid-press (this press
       // closes it), and a mouse released off it sends it nothing. A guard
       // left on would keep every later offer away (#751).
-      offerPressRef.current = false
+      offerPressRef.current!.reset()
       touchInputRef.current = e.type === 'touchstart'
       handleArticleHighlightOverlayPointerDown(e.target, {
         closeCreatePopover: () => {
@@ -616,7 +623,8 @@ export function HighlightableArticle({
           // selection, on a page busy past this frame: keep the offer, as
           // the selection follower does. After the press, the follower
           // reads the next selection change.
-          if (!offerPressRef.current) offerTouchSelection(editor.state)
+          if (!offerPressRef.current!.active(performance.now()))
+            offerTouchSelection(editor.state)
           return
         }
         const { from, to } = editor.state.selection
@@ -667,10 +675,17 @@ export function HighlightableArticle({
     offerTouchSelection,
   ])
 
-  const releaseOfferPress = useCallback(() => {
-    window.setTimeout(() => {
-      offerPressRef.current = false
-    }, 500)
+  // A press on the offer ends with any release or cancel in the document,
+  // heard in the capture phase: the offer may have closed mid-press, and a
+  // mouse released off it sends it nothing (#751).
+  useEffect(() => {
+    const end = () => offerPressRef.current!.end(performance.now())
+    document.addEventListener('pointerup', end, true)
+    document.addEventListener('pointercancel', end, true)
+    return () => {
+      document.removeEventListener('pointerup', end, true)
+      document.removeEventListener('pointercancel', end, true)
+    }
   }, [])
 
   // While an offer is up, follow the page's selection. A tap outside the
@@ -683,7 +698,7 @@ export function HighlightableArticle({
     if (!hasTouchOffer) return
     let frame = 0
     const follow = () => {
-      if (offerPressRef.current) return
+      if (offerPressRef.current!.active(performance.now())) return
       const selection = window.getSelection()
       const container = editorRef.current
       const inside =
@@ -699,7 +714,8 @@ export function HighlightableArticle({
       // The editor reads the same event; read its state on the next frame.
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        if (editor && !offerPressRef.current) offerTouchSelection(editor.state)
+        if (editor && !offerPressRef.current!.active(performance.now()))
+          offerTouchSelection(editor.state)
       })
     }
     document.addEventListener('selectionchange', follow)
@@ -877,13 +893,10 @@ export function HighlightableArticle({
             className="highlight-touch-offer"
             data-place={touchOffer.place}
             onPointerDown={() => {
-              offerPressRef.current = true
+              offerPressRef.current!.begin(performance.now())
             }}
-            // A press that leaves without a click must not keep the guard.
-            onPointerUp={releaseOfferPress}
-            onPointerCancel={releaseOfferPress}
             onClick={() => {
-              offerPressRef.current = false
+              offerPressRef.current!.reset()
               setSelectedText({
                 text: touchOffer.text,
                 from: touchOffer.from,
