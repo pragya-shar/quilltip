@@ -12,7 +12,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
-import { DESK_PAGE_MAX, DESK_PUBLISHED_PAGE_MAX } from '../../convex/write'
+import {
+  DESK_PAGE_MAX,
+  DESK_PUBLISHED_PAGE_MAX,
+  rowsRemain,
+} from '../../convex/write'
+import { firstLineOf } from '../../convex/lib/write/document'
 import { deskFieldsOf } from '../../convex/lib/write/deskRow'
 import { CORE, seedAddress } from '../chain/fixtures'
 
@@ -555,5 +560,415 @@ describe('the backfill', () => {
     expect(drafts.map((d) => d.title)).toEqual(
       [17, 13, 11, 7, 5, 1].map((i) => `Old ${i}`)
     )
+  })
+})
+
+const wellFormed = (s: string) =>
+  !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(
+    s
+  )
+
+describe('the first line is a safe string', () => {
+  test('no space before the cut: cut on a character, never half an emoji', () => {
+    const line = firstLineOf(doc('a' + '😀'.repeat(150)))
+    expect(line.length).toBeLessThanOrEqual(200)
+    expect(wellFormed(line)).toBe(true)
+    expect(line.startsWith('a😀')).toBe(true)
+  })
+
+  test('control and direction characters are dropped', () => {
+    const line = firstLineOf(
+      doc('a\u0000b\u0007c\u001b[31mred ‮hidden‬ ⁦x⁩ ‏end')
+    )
+    expect(line).toBe('abc[31mred hidden x end')
+    expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/)
+  })
+
+  test('a draft of that shape saves, and its row holds the safe line', async () => {
+    const w = await setup()
+    tRef = w.t
+    const { id } = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Emoji',
+      content: doc('a' + '😀'.repeat(150)),
+    })
+    const row = await w.t.run((ctx) =>
+      ctx.db
+        .query('deskRows')
+        .withIndex('by_article', (q) => q.eq('articleId', id))
+        .unique()
+    )
+    expect(wellFormed(row!.firstLine)).toBe(true)
+  })
+})
+
+describe('every article writer keeps the rows equal', () => {
+  test('articles.createArticle, publishArticle and saveDraft (create and update)', async () => {
+    const w = await setup()
+    tRef = w.t
+    const created = await w.writer.mutation(api.articles.createArticle, {
+      title: 'Made in the old editor',
+      content: doc('Old editor words.'),
+    })
+    await expectRowsMatch(w)
+    vi.advanceTimersByTime(1)
+    await w.writer.mutation(api.articles.publishArticle, { id: created })
+    await expectRowsMatch(w)
+    const draft = await w.writer.mutation(api.articles.saveDraft, {
+      title: 'Old draft',
+      content: doc('First words.'),
+    })
+    await expectRowsMatch(w)
+    vi.advanceTimersByTime(1)
+    await w.writer.mutation(api.articles.saveDraft, {
+      id: draft,
+      title: 'Old draft, again',
+      content: doc('Second words.'),
+    })
+    await expectRowsMatch(w)
+    const drafts = (await draftPages(w.writer)).items
+    expect(drafts).toEqual([
+      expect.objectContaining({
+        title: 'Old draft, again',
+        firstLine: 'Second words.',
+      }),
+    ])
+  })
+
+  test('the operator unpublish paths', async () => {
+    const w = await setup()
+    tRef = w.t
+    const [a, b] = await makeDrafts(w.writer, 2)
+    await publish(w.writer, a!)
+    await publish(w.writer, b!)
+    // A placeholder title, set as an old path could have left it.
+    await w.t.run((ctx) => ctx.db.patch(a!, { title: 'Untitled' }))
+    await w.t.mutation(
+      internal.articles.unpublishArticlesWithPlaceholderTitles,
+      {}
+    )
+    const rowOf = async (id: Id<'articles'>) =>
+      w.t.run((ctx) =>
+        ctx.db
+          .query('deskRows')
+          .withIndex('by_article', (q) => q.eq('articleId', id))
+          .unique()
+      )
+    expect(await rowOf(a!)).toMatchObject({
+      published: false,
+      title: 'Untitled',
+    })
+    const article = (await w.t.run((ctx) => ctx.db.get(b!)))!
+    await w.t.mutation(internal.articles.hideReviewedArticles, {
+      articles: [
+        {
+          id: b!,
+          expectedTitle: article.title,
+          expectedUpdatedAt: article.updatedAt,
+        },
+      ],
+      dryRun: false,
+    })
+    expect(await rowOf(b!)).toMatchObject({ published: false })
+    await expectRowsMatch(w)
+  })
+
+  test('the cover upload', async () => {
+    const w = await setup()
+    tRef = w.t
+    const [a] = await makeDrafts(w.writer, 1)
+    const storageId = await w.t.run(async (ctx) => {
+      const id = await ctx.storage.store(
+        new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' })
+      )
+      await ctx.db.insert('uploadOwners', {
+        storageId: id,
+        userId: w.ids.writer,
+        fileType: 'image/jpeg',
+      })
+      return id
+    })
+    vi.advanceTimersByTime(5)
+    await w.writer.mutation(api.uploads.updateArticleCoverImage, {
+      articleId: a!,
+      storageId,
+      fileName: 'cover.jpg',
+    })
+    await expectRowsMatch(w)
+    const after = (await w.t.run((ctx) => ctx.db.get(a!)))!
+    expect((await draftPages(w.writer)).items[0]!.updatedAt).toBe(
+      after.updatedAt
+    )
+  })
+})
+
+describe('the published list', () => {
+  test('orders by publish time, not by creation, and shows the slug', async () => {
+    const w = await setup()
+    tRef = w.t
+    const ids = await makeDrafts(w.writer, 3, 'Order')
+    for (const id of [...ids].reverse()) await publish(w.writer, id)
+    const { items } = await publishedPages(w.writer)
+    expect(items.map((a) => a._id)).toEqual(ids)
+    const slugs = await w.t.run(async (ctx) =>
+      Promise.all(ids.map(async (id) => (await ctx.db.get(id))!.slug))
+    )
+    expect(items.map((a) => a.slug)).toEqual(slugs)
+    for (const slug of slugs) expect(slug.length).toBeGreaterThan(0)
+  })
+})
+
+describe('what one call reads', () => {
+  test('a drafts page reads summary rows only, never an article document', async () => {
+    const t = convexTest({
+      schema,
+      modules,
+      // A page of 12 rows must fit in 64 KiB: one article document would not.
+      transactionLimits: { bytesRead: 64 * 1024 },
+    })
+    tRef = t
+    const writer = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        email: 'big@example.test',
+        username: 'big',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    )
+    const big = doc('x'.repeat(200_000))
+    for (let i = 0; i < 12; i++)
+      await t.run(async (ctx) => {
+        const id = await ctx.db.insert('articles', {
+          title: `Big ${i}`,
+          slug: `big-${i}`,
+          content: big,
+          authorId: writer,
+          authorUsername: 'big',
+          published: false,
+          createdAt: 1,
+          updatedAt: 10 + i,
+        })
+        await ctx.db.insert('deskRows', {
+          articleId: id,
+          authorId: writer,
+          published: false,
+          title: `Big ${i}`,
+          firstLine: 'x',
+          words: 1,
+          updatedAt: 10 + i,
+          publishedAt: null,
+          slug: `big-${i}`,
+        })
+      })
+    const client = t.withIdentity({ subject: `${writer}|session` })
+    const page = await client.query(api.write.deskDrafts, {
+      paginationOpts: { numItems: DESK_PAGE_MAX, cursor: null },
+    })
+    expect(page.page).toHaveLength(12)
+    expect(page.isDone).toBe(true)
+  })
+
+  test('a caller range (endCursor) is cut one row past the page size', async () => {
+    const w = await setup()
+    tRef = w.t
+    await makeDrafts(w.writer, 60)
+    const firstTwo = await w.writer.query(api.write.deskDrafts, {
+      paginationOpts: { numItems: 50, cursor: null },
+    })
+    const deep = await w.writer.query(api.write.deskDrafts, {
+      paginationOpts: {
+        numItems: 1,
+        cursor: null,
+        endCursor: firstTwo.continueCursor,
+      },
+    })
+    expect(deep.page.length).toBeLessThanOrEqual(2)
+    expect((deep as { pageStatus?: string }).pageStatus).toBe('SplitRequired')
+  })
+
+  test('the backfill reads each article once and at most 8 a step, in both phases', async () => {
+    // Under 9 MiB a step: 8 documents near 1 MiB read once fit; read twice,
+    // or 100 at a time, they do not.
+    const t = convexTest({
+      schema,
+      modules,
+      transactionLimits: { bytesRead: 9 * 1024 * 1024 },
+    })
+    const writer = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        email: 'bf@example.test',
+        username: 'bf',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    )
+    const big = doc('y'.repeat(1_000_000))
+    for (let i = 0; i < 20; i++)
+      await t.run((ctx) =>
+        ctx.db.insert('articles', {
+          title: `Large ${i}`,
+          slug: `large-${i}`,
+          content: big,
+          authorId: writer,
+          authorUsername: 'bf',
+          published: false,
+          createdAt: 1,
+          updatedAt: 100 + i,
+        })
+      )
+    await t.mutation(internal.write.backfillDeskRows, {})
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
+    const state = await t.run((ctx) =>
+      ctx.db.query('deskRowBackfills').unique()
+    )
+    expect(state).toMatchObject({ finishedAt: expect.any(Number), changed: 20 })
+    expect(state!.rows).toBe(40)
+    expect(
+      (await t.run((ctx) => ctx.db.query('deskRows').collect())).length
+    ).toBe(20)
+  })
+})
+
+describe('the look-ahead that ends a list on its last full page', () => {
+  type Row = Doc<'deskRows'>
+  const row = (updatedAt: number, created: number) =>
+    ({ updatedAt, _creationTime: created }) as unknown as Row
+  const page = [row(30, 3), row(20, 2), row(10, 1)]
+
+  test('a full page the backend calls not done, with nothing after it: done', async () => {
+    expect(
+      await rowsRemain(page, 3, false, 'updatedAt', async () => [page[2]!])
+    ).toBe(false)
+  })
+
+  test('a row after the last one: not done', async () => {
+    expect(
+      await rowsRemain(page, 3, false, 'updatedAt', async () => [
+        page[2]!,
+        row(5, 0),
+      ])
+    ).toBe(true)
+    // Equal time, created before the last row: after it in this order.
+    expect(
+      await rowsRemain(page, 3, false, 'updatedAt', async () => [
+        page[2]!,
+        row(10, 0),
+      ])
+    ).toBe(true)
+  })
+
+  test('a long run of equal keys that fills the look-ahead: not done', async () => {
+    const before = Array.from({ length: 64 }, (_, i) => row(10, 100 + i))
+    expect(
+      await rowsRemain(page, 3, false, 'updatedAt', async () => before)
+    ).toBe(true)
+    expect(
+      await rowsRemain(page, 3, false, 'updatedAt', async () => before.slice(1))
+    ).toBe(false)
+  })
+
+  test('a short page or a done page needs no look-ahead', async () => {
+    const peek = vi.fn(async () => [])
+    expect(await rowsRemain(page, 5, true, 'updatedAt', peek)).toBe(false)
+    expect(await rowsRemain(page, 5, false, 'updatedAt', peek)).toBe(true)
+    expect(peek).not.toHaveBeenCalled()
+  })
+})
+
+describe('writes that are not edits leave a draft as the writer left it', () => {
+  async function draftWithRow(w: World) {
+    const [a] = await makeDrafts(w.writer, 1, 'Quiet')
+    const before = (await w.t.run((ctx) => ctx.db.get(a!)))!
+    vi.advanceTimersByTime(10)
+    return { id: a!, updatedAt: before.updatedAt }
+  }
+  const updatedAtOf = async (w: World, id: Id<'articles'>) =>
+    (await w.t.run((ctx) => ctx.db.get(id)))!.updatedAt
+
+  test('a mint on a draft, then a publish on the desk row’s base', async () => {
+    const w = await setup()
+    tRef = w.t
+    const { id, updatedAt } = await draftWithRow(w)
+    await w.writer.mutation(api.nfts.mintNFT, {
+      articleId: id,
+      metadataUrl: 'https://arweave.net/' + 'A'.repeat(43),
+    })
+    expect(await updatedAtOf(w, id)).toBe(updatedAt)
+    await expectRowsMatch(w)
+    const base = (await draftPages(w.writer)).items[0]!.updatedAt
+    vi.advanceTimersByTime(1)
+    await expect(
+      w.writer.mutation(api.write.publish, { id, baseUpdatedAt: base })
+    ).resolves.toMatchObject({ id })
+  })
+
+  test.each([
+    [
+      'recordArweaveUpload',
+      (id: Id<'articles'>) => ({
+        articleId: id,
+        txId: 't'.repeat(43),
+        url: 'https://arweave.net/x',
+      }),
+    ],
+    [
+      'recordArweaveFailure',
+      (id: Id<'articles'>) => ({ articleId: id, error: 'upload failed' }),
+    ],
+    [
+      'updateVerifyAttempts',
+      (id: Id<'articles'>) => ({ articleId: id, attempts: 2 }),
+    ],
+    [
+      'updateArweaveStatus',
+      (id: Id<'articles'>) => ({ articleId: id, status: 'verified' }),
+    ],
+  ] as const)(
+    'the permanent copy’s %s: a draft keeps its time, a published article moves',
+    async (name, argsFor) => {
+      const w = await setup()
+      tRef = w.t
+      const { id, updatedAt } = await draftWithRow(w)
+      const mutate = w.t.mutation as unknown as (
+        fn: unknown,
+        args: unknown
+      ) => Promise<unknown>
+      const run = () => mutate(internal.arweaveHelpers[name], argsFor(id))
+      await run()
+      expect(await updatedAtOf(w, id)).toBe(updatedAt)
+      await expectRowsMatch(w)
+      await publish(w.writer, id)
+      const published = await updatedAtOf(w, id)
+      vi.advanceTimersByTime(10)
+      await run()
+      expect(await updatedAtOf(w, id)).toBeGreaterThan(published)
+      await expectRowsMatch(w)
+    }
+  )
+
+  test('a confirmed article tip on a draft', async () => {
+    const w = await setup()
+    tRef = w.t
+    const { id, updatedAt } = await draftWithRow(w)
+    const tipId = await w.t.run((ctx) =>
+      ctx.db.insert('tips', {
+        articleId: id,
+        tipperId: w.ids.other,
+        authorId: w.ids.writer,
+        articleTitle: 'Quiet 0',
+        articleSlug: 'quiet-0',
+        amountUsd: 1,
+        amountCents: 100,
+        status: 'PENDING',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    )
+    await w.t.mutation(internal.articleTipVerify.confirmVerifiedArticleTip, {
+      tipId,
+    })
+    const after = (await w.t.run((ctx) => ctx.db.get(id)))!
+    expect(after.tipCount).toBe(1)
+    expect(after.updatedAt).toBe(updatedAt)
+    await expectRowsMatch(w)
   })
 })
