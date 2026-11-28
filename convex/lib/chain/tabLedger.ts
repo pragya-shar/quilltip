@@ -211,6 +211,51 @@ export function tabLimits(
   }
 }
 
+/**
+ * The keys a reader's lists show, in key id order: the newest 200 (each
+ * renewal adds one), and every key not turned off beyond them, so a live
+ * key is never hidden behind its turned-off successors.
+ */
+export async function listedKeys(
+  ctx: QueryCtx,
+  accountId: Id<'tabAccounts'>
+): Promise<Doc<'tabSessionKeys'>[]> {
+  const newest = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
+    .order('desc')
+    .take(200)
+  const live = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
+    .order('desc')
+    .filter((q) => q.eq(q.field('revoked'), false))
+    .take(200)
+  const byId = new Map<number, Doc<'tabSessionKeys'>>()
+  for (const key of [...newest, ...live]) byId.set(key.keyId, key)
+  return [...byId.values()].sort((a, b) => a.keyId - b.keyId)
+}
+
+/**
+ * A request priced in dollars (adding money, a device approval's cap) is
+ * prepared only while the cached price is younger than a tip's, by this
+ * server's clock: the client converts with that price, so a wrong browser
+ * clock cannot make an old price convert.
+ */
+export async function requireFreshPrice(
+  ctx: QueryCtx,
+  now: number
+): Promise<void> {
+  const price = await ctx.db.query('xlmPriceCache').first()
+  if (
+    !price ||
+    !(price.priceUsd > 0) ||
+    !Number.isFinite(price.priceUsd) ||
+    now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS
+  )
+    tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
+}
+
 /** The UTC day `YYYY-MM-DD` of a timestamp. */
 export function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)

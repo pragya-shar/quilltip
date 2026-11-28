@@ -14,6 +14,7 @@ import { query, type QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import {
+  listedKeys,
   maxCentsWithin,
   readerSpendable,
   reservedOf,
@@ -176,13 +177,7 @@ export const session = query({
       limits = null
     }
 
-    const keys = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      // The newest 200 (each renewal adds one), in key id order.
-      .order('desc')
-      .take(200)
-      .then((page) => page.reverse())
+    const keys = await listedKeys(ctx, account._id)
 
     return {
       ...base,

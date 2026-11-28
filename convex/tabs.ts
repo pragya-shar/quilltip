@@ -24,8 +24,10 @@ import {
   MAX_KEY_LIFETIME_LEDGERS,
   currentLedgerEstimate,
   insertTabAccount,
+  listedKeys,
   pairOutstanding,
   prepareTabTip,
+  requireFreshPrice,
   requireTabChain,
   reservedOf,
   readerSpendable,
@@ -249,6 +251,7 @@ export const prepareOpen = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const c = await readerContext(ctx, now)
+    await requireFreshPrice(ctx, now)
     checkAmount(args.amount, true)
     checkKeyParams(c, args)
     await declareKey(ctx, c, args, now)
@@ -267,6 +270,7 @@ export const prepareDeposit = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const c = await readerContext(ctx, now)
+    await requireFreshPrice(ctx, now)
     checkAmount(args.amount, false)
     if (!c.account)
       await insertTabAccount(ctx, {
@@ -287,6 +291,7 @@ export const prepareRegisterKey = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const c = await readerContext(ctx, now)
+    await requireFreshPrice(ctx, now)
     checkKeyParams(c, args)
     await declareKey(ctx, c, args, now)
     return operationResult(c)
@@ -366,13 +371,7 @@ export const getMyTab = query({
       me.chain.chainEpoch
     )
     if (!account || account.userId !== userId) return null
-    const keys = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      // The newest 200 (each renewal adds one), in key id order.
-      .order('desc')
-      .take(200)
-      .then((page) => page.reverse())
+    const keys = await listedKeys(ctx, account._id)
     const pairs = await ctx.db
       .query('tabVouchers')
       .withIndex('by_pair', (q) => q.eq('tabAccountId', account._id))
