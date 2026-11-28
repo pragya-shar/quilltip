@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
 import {
+  TIP_OUTCOMES,
   phaseAfterFailure,
   tipButtonLabel,
   tipNote,
@@ -12,6 +13,18 @@ import {
 const one = { cents: 100, display: '$1.00', short: '$1' }
 
 describe('the outcome of each failure code', () => {
+  it('every refusal code the payment layer knows has its own row', () => {
+    const missing = TAB_REFUSAL_CODES.filter((code) => !(code in TIP_OUTCOMES))
+    expect(missing, 'Add a row to TIP_OUTCOMES in system/money/tip.ts').toEqual(
+      []
+    )
+    // And no TAB_ row the payment layer no longer has.
+    const stale = Object.keys(TIP_OUTCOMES).filter(
+      (code) => code.startsWith('TAB_') && !TAB_REFUSAL_CODES.includes(code)
+    )
+    expect(stale).toEqual([])
+  })
+
   it.each(
     TAB_REFUSAL_CODES.filter((code) => code !== 'TAB_DUPLICATE_REFERENCE')
   )('%s is a refusal the server confirmed: nothing was paid', (code) => {
@@ -26,20 +39,36 @@ describe('the outcome of each failure code', () => {
     expect(tipOutcome('UNCONFIRMED')).toBe('unknown')
   })
 
-  it.each(['ERROR', 'UNREACHABLE', 'UNAUTHENTICATED'])(
-    '%s never left this device, or the server refused the session: refused',
-    (code) => {
-      expect(tipOutcome(code)).toBe('refused')
-    }
-  )
-
-  it('a stop before signing is a refusal, whatever its reason', () => {
-    expect(tipOutcome('STOPPED_key_expired')).toBe('refused')
-    expect(tipOutcome('STOPPED_retry_prepare')).toBe('refused')
+  it.each([
+    [
+      'ERROR',
+      'it failed before the signed submit was saved, so it was never sent',
+    ],
+    ['UNREACHABLE', 'the prepare was not reached, so nothing was signed'],
+    ['EXPIRED', 'its window ended and the session never listed it as accepted'],
+    ['UNAUTHENTICATED', 'the session refused the submit'],
+  ])('%s is refused: %s', (code) => {
+    expect(tipOutcome(code)).toBe('refused')
   })
 
-  it('a code nobody listed is not known, never "not charged" on a guess', () => {
+  it.each([
+    'STOPPED_wrong_tab',
+    'STOPPED_wrong_reader',
+    'STOPPED_malformed',
+    'STOPPED_inconsistent',
+    'STOPPED_pair_full',
+    'STOPPED_above_limit',
+    'STOPPED_key_missing',
+    'STOPPED_key_unusable',
+    'STOPPED_ledger_mismatch',
+  ])('%s stopped before signing: refused', (code) => {
+    expect(tipOutcome(code)).toBe('refused')
+  })
+
+  it('a code with no row is not known, never "not charged" on a guess', () => {
     expect(tipOutcome('SOMETHING_NEW')).toBe('unknown')
+    expect(tipOutcome('TAB_SOMETHING_NEW')).toBe('unknown')
+    expect(tipOutcome('STOPPED_something_new')).toBe('unknown')
   })
 })
 
