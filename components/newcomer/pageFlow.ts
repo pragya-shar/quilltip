@@ -46,20 +46,14 @@ export function pageFlow(services: NewcomerServices): Flow {
 
 let phone: PhoneFlow | null = null
 let phoneServices: NewcomerServices | null = null
-let phoneProps: unknown = null
 
-/** The page's one flow for "Tip from this phone" and renewal. */
+/** The page's one renewal flow ("Renew practice money on this phone"). */
 export function pagePhoneFlow(services: NewcomerServices): PhoneFlow {
   if (phone && phoneServices === services) return phone
   phoneServices = services
   phone = createPhoneFlow({
     services,
-    ui: {
-      open: () => {
-        sheetStack.open(THIS_PHONE_SHEET, phoneProps)
-      },
-      close: () => sheetStack.close(THIS_PHONE_SHEET),
-    },
+    ui: { close: () => sheetStack.close(THIS_PHONE_SHEET) },
     mark: (name) => {
       try {
         performance.mark(name)
@@ -69,11 +63,6 @@ export function pagePhoneFlow(services: NewcomerServices): PhoneFlow {
     },
   })
   return phone
-}
-
-/** The props the sheet was last opened with, to open it again. */
-export function rememberPhoneProps(props: unknown) {
-  phoneProps = props
 }
 
 /** For tests: forget the page's flow. */

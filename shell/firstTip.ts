@@ -66,6 +66,8 @@ export type FirstTipState =
       articleId: string
       passage: IntentPassage | null
       amount: IntentAmount
+      /** One sentence the bar shows with the Sent result, once. */
+      note?: string
     }
   /** The bar took it and its controller is sending: still not accepted,
    * so no figure moves yet. Settled by the bar on acceptance or refusal
@@ -174,29 +176,21 @@ export function useFirstTip(articleId: string): FirstTipState {
 type Figure = { cents: number; display: string; converted?: boolean }
 
 export type ThisPhoneProps = {
-  /** The tip pressed, from `tipIntent` ('own' sends it). */
+  /** The tip pressed, from `tipIntent`; renewal does not send it. */
   intent: SignInIntent
-  /** When the new approval ends (ms): shown as a date, never a time. */
+  /** What is left of the practice money. */
+  practice: Figure
+  /** When the last key ended (ms). */
+  ended: number
+  /** When the new key ends (ms): shown as a date, never a time. */
   until: number
-} & (
-  | /** Money the reader added, on a phone with no approval for it. */
-  { kind: 'own' }
-  | {
-      /** This phone's key for the practice money ended. */
-      kind: 'renew'
-      /** What is left of the practice money. */
-      practice: Figure
-      /** When the last key ended (ms). */
-      ended: number
-    }
-)
+}
 
 /**
- * A signed-in passkey reader whose phone cannot tip the money that covers
- * the press: the bar's tip press ('own': "Tip this line $1"; renewal: its
- * "Renew to tip $1") opens one sheet and one passkey prompt. 'own' sends
- * the pressed tip once approved; renewal never sends. False when the path
- * is off: the caller goes on as before.
+ * A signed-in passkey reader whose phone's key for the practice money
+ * ended: the bar's "Renew to tip $1" opens one sheet and one passkey
+ * prompt. Renewal never sends; the next tip is its own tap. False when the
+ * path is off: the caller goes on as before.
  */
 export function openThisPhone(props: ThisPhoneProps): boolean {
   if (!enabled || props.intent.kind !== 'tip') return false

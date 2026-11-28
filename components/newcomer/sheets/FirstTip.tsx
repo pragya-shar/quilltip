@@ -258,7 +258,8 @@ export default function FirstTipBody({
 
     case 'refused': {
       // Nothing to add or retry here: the next tip press brings the way on
-      // ("Tip from this phone" for practice money on another phone).
+      // (practice money on another phone: this phone gets its key on that
+      // press, with no prompt).
       if (view.reason === 'device' || view.reason === 'elsewhere')
         return (
           <div className="qt-newcomer" data-view="refused">

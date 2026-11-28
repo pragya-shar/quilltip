@@ -120,7 +120,7 @@ function useFixtureBalance(): BalanceReading {
     : { auth: 'signed-out', available: null, status: 'ready' }
 }
 
-type Peek = { first: boolean } | null
+type Peek = { first: boolean; note: string | null } | null
 
 function Article() {
   const s = useSession()
@@ -132,6 +132,8 @@ function Article() {
   const [amount, setAmount] = useState<MoneyValue>(ONE)
   const [count, setCount] = useState(132)
   const [peek, setPeek] = useState<Peek>(null)
+  /** Add money's quick tips set-up, as opened (a stand-in). */
+  const [quickTips, setQuickTips] = useState<string | null>(null)
   const [firstSending, setFirstSending] = useState<number | null>(null)
   /** "$1 was not sent.", said once in the alert region when a first tip
    * stops (refused, dropped or timed out), with the tip button back. */
@@ -150,7 +152,8 @@ function Article() {
   const send = (
     line: number | null,
     value: MoneyValue,
-    firstId: string | null = null
+    firstId: string | null = null,
+    firstNote: string | null = null
   ) => {
     setNotSent('')
     setSending(line)
@@ -165,7 +168,7 @@ function Article() {
         setTipped((t) => [...t, line])
         setFresh(line)
       }
-      setPeek({ first: firstId !== null })
+      setPeek({ first: firstId !== null, note: firstNote })
       setSaid(`Sent ${value.short ?? value.display} to ${WRITER}`)
       if (firstId) {
         // Accepted: the figures may move now (they did, on this frame).
@@ -205,7 +208,7 @@ function Article() {
     }
     firstTip.handed(first.id)
     setFirstSending(line)
-    send(line, value, first.id)
+    send(line, value, first.id, first.note ?? null)
   }, [first, signedIn])
 
   // A first tip refused (or timed out): the bar says so, once.
@@ -270,21 +273,17 @@ function Article() {
       if (practice && s.giftKey === 'expired') {
         openThisPhone({
           intent: built,
-          kind: 'renew',
           practice: dollars(s.practiceCents),
           until: Date.UTC(2026, 11, 11, 12),
           ended: Date.UTC(2026, 11, 4, 12),
         })
         return
       }
-      // Money the reader added, a new phone: one approval, and this press
-      // sends. Granted on Sat 28 Nov, it lasts to Fri 4 Dec.
+      // Money the reader added, a new phone: the bar reads "Set up to tip
+      // $1" and opens Add money's quick tips set-up (a stand-in here); it
+      // never sends, and the tip keeps its own press.
       if (s.ownCents >= value.cents && s.ownKey === 'none') {
-        openThisPhone({
-          intent: built,
-          kind: 'own',
-          until: Date.UTC(2026, 11, 4, 12),
-        })
+        setQuickTips(value.short ?? value.display)
         return
       }
     }
@@ -337,15 +336,21 @@ function Article() {
           phase.phase === 'idle'
         ? { phase: 'other', words: 'Renew to tip', amount, busy: false }
         : signedIn &&
-            phase.phase === 'idle' &&
-            s.balanceCents < amount.cents &&
-            tipped.length > 0
-          ? {
-              phase: 'needs-funds',
-              amount,
-              available: dollars(s.balanceCents),
-            }
-          : phase
+            s.practiceCents < amount.cents &&
+            s.ownCents >= amount.cents &&
+            s.ownKey === 'none' &&
+            phase.phase === 'idle'
+          ? { phase: 'other', words: 'Set up to tip', amount, busy: false }
+          : signedIn &&
+              phase.phase === 'idle' &&
+              s.balanceCents < amount.cents &&
+              tipped.length > 0
+            ? {
+                phase: 'needs-funds',
+                amount,
+                available: dollars(s.balanceCents),
+              }
+            : phase
 
   return (
     <article className="qt-page qt-newcomer-fixture" data-width="read">
@@ -409,10 +414,16 @@ function Article() {
               ? 'Your first tip. Supporter #89, private to you.'
               : 'Supporter #89, private to you.'}
           </p>
+          {peek.note ? <p>{peek.note}</p> : null}
           <button type="button" className="qt-button" data-variant="secondary">
             Receipt
           </button>
         </div>
+      ) : null}
+      {quickTips ? (
+        <p data-fixture="quick-tips">
+          Quick tips set-up stand-in (tip {quickTips})
+        </p>
       ) : null}
       <Dock className="qt-newcomer-fixture__dock">
         <span className="qt-newcomer-fixture__caption" data-fixture="caption">

@@ -132,6 +132,8 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
         phase: 'ready',
         amount: intent.amount,
         passage: intent.passage,
+        // Said once, with the Sent result.
+        note: 'Your practice money is ready to tip on this phone.',
       })
     )
   })

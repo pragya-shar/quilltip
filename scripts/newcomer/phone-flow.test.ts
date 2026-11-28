@@ -1,21 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { tipIntent } from '@/lib/auth/intent'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
-import type { TipIntent } from '@/components/newcomer/flow'
 import { createPhoneFlow } from '@/components/newcomer/phoneFlow'
 import {
   NewcomerError,
   type PhoneServices,
 } from '@/components/newcomer/services'
 import { lastUsableDay, shortDate } from '@/components/newcomer/shortDate'
-
-const intent = tipIntent({
-  path: '/tomas/ledger',
-  articleId: 'a1',
-  passage: { text: 'It is the line.', startOffset: 0, endOffset: 15 },
-  amount: { cents: 100, display: '$1.00', short: '$1' },
-  writer: 'Tomás Reyes',
-}) as TipIntent
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
@@ -31,52 +21,40 @@ function setup(over: Partial<PhoneServices> = {}) {
     submitPhone: vi.fn(async () => {}),
     ...over,
   }
-  const ui = { open: vi.fn(), close: vi.fn() }
+  const ui = { close: vi.fn() }
   return { flow: createPhoneFlow({ services, ui }), services, ui, calls }
 }
 
 beforeEach(() => firstTipWriter.set({ phase: 'idle' }))
 
-describe('this phone', () => {
-  it('own money: one prompt from the tap, then the bar sends the pressed tip', async () => {
+describe('renewal on this phone', () => {
+  it('one prompt from the tap; the sheet closes once the key lands, and no tip is sent', async () => {
     let land!: () => void
     const s = setup({
       submitPhone: vi.fn(() => new Promise<void>((r) => (land = r))),
     })
-    s.flow.open({ kind: 'own', intent })
+    s.flow.open()
     await tick()
     expect(s.flow.get()).toEqual({ name: 'ready', note: null })
     s.flow.approve()
     expect(s.services.approvePhone).toHaveBeenCalledTimes(1)
     await tick()
-    expect(s.ui.close).toHaveBeenCalled()
-    expect(firstTip.get()).toMatchObject({ phase: 'opening', detail: '' })
+    expect(s.flow.get()).toEqual({ name: 'approving' })
+    expect(s.ui.close).not.toHaveBeenCalled()
     land()
     await tick()
-    expect(firstTip.get()).toMatchObject({
-      phase: 'ready',
-      amount: intent.amount,
-      passage: intent.passage,
-    })
-    expect(s.calls).toEqual(['approvePhone'])
-  })
-
-  it('renewal never sends a tip', async () => {
-    const s = setup()
-    s.flow.open({ kind: 'renew', intent })
-    await tick()
-    s.flow.approve()
-    await tick()
-    await tick()
-    expect(s.services.submitPhone).toHaveBeenCalled()
+    expect(s.flow.get()).toEqual({ name: 'away' })
+    expect(s.ui.close).toHaveBeenCalled()
     expect(firstTip.get().phase).toBe('idle')
+    expect(s.calls).toEqual(['approvePhone'])
+    expect(s.services.registerGiftKey).not.toHaveBeenCalled()
   })
 
   it('cancelled at the prompt: the same sheet, a plain note, a fresh request', async () => {
     const s = setup({
       approvePhone: vi.fn(() => Promise.reject(new NewcomerError('cancelled'))),
     })
-    s.flow.open({ kind: 'own', intent })
+    s.flow.open()
     await tick()
     s.flow.approve()
     await tick()
@@ -86,18 +64,18 @@ describe('this phone', () => {
     expect(firstTip.get().phase).toBe('idle')
   })
 
-  it('the approval did not land: the sheet comes back saying nothing was sent', async () => {
+  it('the key did not land: the sheet stays and says nothing was sent', async () => {
     const s = setup({
       submitPhone: vi.fn(() => Promise.reject(new NewcomerError('network'))),
     })
-    s.flow.open({ kind: 'own', intent })
+    s.flow.open()
     await tick()
     s.flow.approve()
     await tick()
     await tick()
-    expect(firstTip.get().phase).toBe('refused')
-    expect(s.ui.open).toHaveBeenCalledWith(intent)
+    expect(s.ui.close).not.toHaveBeenCalled()
     expect(s.flow.get()).toEqual({ name: 'ready', note: 'network' })
+    expect(firstTip.get().phase).toBe('idle')
   })
 
   it('no answer when it opened: the press asks again and makes no prompt', async () => {
@@ -106,7 +84,7 @@ describe('this phone', () => {
       .mockRejectedValueOnce(new NewcomerError('network'))
       .mockResolvedValueOnce({ request: 'r2' })
     const s = setup({ preparePhone })
-    s.flow.open({ kind: 'own', intent })
+    s.flow.open()
     await tick()
     expect(s.flow.get()).toEqual({ name: 'ready', note: 'network' })
     s.flow.approve()

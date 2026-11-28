@@ -100,6 +100,8 @@ export async function tipFromPracticeHere(
           articleId: intent.articleId,
           passage: intent.passage,
           amount: intent.amount,
+          // The key became live with this press: said once, with Sent.
+          note: words.practiceReady,
         }
       : { phase: 'refused', id, articleId: intent.articleId }
   )

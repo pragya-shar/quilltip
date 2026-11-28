@@ -105,8 +105,6 @@ export const session = {
     set({ practiceCents: state.practiceCents + cents, giftKey: 'ready' }),
   /** The grantor registered this phone's key for the practice money. */
   keyGift: () => set({ giftKey: 'ready' }),
-  /** The reader approved this phone for money they added. */
-  approveOwn: () => set({ ownKey: 'ready' }),
   /** A tip accepted by the fixture's server, from the pot that pays it. */
   spend(cents: number) {
     const pot = payingPot(state, cents) ?? 'practice'

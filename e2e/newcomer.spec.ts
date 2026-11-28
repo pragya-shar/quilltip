@@ -904,9 +904,26 @@ test.describe('a reader on another phone', () => {
     await expect(sheet(page)).toHaveCount(0)
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
     await expect(sheet(page)).toHaveCount(0)
+    // The key came with this press: said once, with the Sent result.
+    await expect(
+      page.getByText('Your practice money is ready to tip on this phone.', {
+        exact: true,
+      })
+    ).toHaveCount(1)
     await expect(caption(page)).toHaveText('133 tips · ≈ $2.00 ready to tip')
     await expect(line(page)).toHaveAttribute('data-state', /mine/)
     expect(await prompts(page)).toEqual([])
+    // The next tip from this phone says nothing more about it.
+    await expect(
+      page.getByText('Your practice money is ready to tip on this phone.')
+    ).toHaveCount(0, { timeout: 10_000 })
+    await page.locator('[data-line="6"]').tap()
+    await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/)
+    await tipButton(page).tap()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    await expect(
+      page.getByText('Your practice money is ready to tip on this phone.')
+    ).toHaveCount(0)
   })
 
   test('"I have an account": signed in, told once, and the next press sends from practice money', async ({
@@ -955,33 +972,7 @@ test.describe('a reader on another phone', () => {
     expect(await prompts(page)).toEqual([])
   })
 
-  test('money added: "Tip from this phone", one approval, and that press sends the tip', async ({
-    page,
-    context,
-    browserName,
-  }) => {
-    const auth = await authenticator(page, context, browserName)
-    await auth.seed()
-    await open(page, '?scenario=new-phone-own&phoneMs=800')
-    await pressTip(page)
-    await expect(
-      sheet(page).getByRole('heading', { name: 'Tip from this phone' })
-    ).toBeVisible()
-    await expect(sheet(page)).toContainText(
-      'Approve once to tip money you added from this phone too.'
-    )
-    await expect(sheet(page)).not.toContainText('practice money')
-    await expect(sheet(page)).not.toContainText('XLM')
-    await sheet(page).getByRole('button', { name: 'Approve and tip $1' }).tap()
-    await expect(sheet(page)).toBeHidden()
-    await expect(tipButton(page)).toContainText('Sending')
-    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
-    await expect(caption(page)).toHaveText('133 tips · ≈ $2.00 ready to tip')
-    await expect(line(page)).toHaveAttribute('data-state', /mine/)
-    expect(await prompts(page)).toEqual(['get'])
-  })
-
-  test('money added, cancelled at the prompt: the same sheet, nothing approved, nothing sent', async ({
+  test('money added: the bar reads Set up to tip $1, opens the quick tips set-up, and sends nothing', async ({
     page,
     context,
     browserName,
@@ -989,23 +980,17 @@ test.describe('a reader on another phone', () => {
     const auth = await authenticator(page, context, browserName)
     await auth.seed()
     await open(page, '?scenario=new-phone-own')
-    await pressTip(page)
-    const primary = sheet(page).getByRole('button', {
-      name: 'Approve and tip $1',
-    })
-    await expect(primary).toBeVisible()
-    await expect(primary).not.toHaveAttribute('aria-busy', 'true')
-    const before = await settledBox(primary)
-    await auth.cancelNext()
-    await primary.tap()
-    await expect(sheet(page)).toContainText(
-      'Nothing was approved. Nothing was sent.'
+    // The act is named before any press.
+    await expect(tipButton(page)).toHaveText(/Set up to tip\s*\$1/)
+    await tipButton(page).tap()
+    await expect(page.locator('[data-fixture="quick-tips"]')).toContainText(
+      'tip $1'
     )
-    expect(await settledBox(primary)).toEqual(before)
-    await sheet(page).getByRole('button', { name: 'Not now' }).tap()
-    await expect(sheet(page)).toBeHidden()
-    await expect(caption(page)).toContainText('132 tips')
-    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+    // Nothing of the first tip's: no sheet of its own, no prompt, no tip.
+    await expect(sheet(page)).toHaveCount(0)
+    await expect(page.getByText('Tip from this phone')).toHaveCount(0)
+    await expect(caption(page)).toHaveText('132 tips · ≈ $3.00 ready to tip')
+    expect(await prompts(page)).toEqual([])
   })
 
   test('renewal: one approval, and no tip is sent', async ({

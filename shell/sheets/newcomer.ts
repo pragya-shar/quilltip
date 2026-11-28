@@ -39,10 +39,7 @@ export const sheets: SheetDeclarations = {
     load: () => import('@/components/newcomer/sheets/FirstTip'),
   },
   'this-phone': {
-    title: (props: { kind?: unknown } | null | undefined) =>
-      props?.kind === 'renew'
-        ? 'Renew practice money on this phone'
-        : 'Tip from this phone',
+    title: 'Renew practice money on this phone',
     load: () => import('@/components/newcomer/sheets/ThisPhone'),
   },
 }
