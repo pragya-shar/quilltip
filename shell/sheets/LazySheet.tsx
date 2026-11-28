@@ -12,6 +12,7 @@ import {
 } from './loadSheet'
 import { SheetLoadBoundary } from './SheetLoadBoundary'
 import { holdPressedLook, sheetOpener } from './pressedOpener'
+import { holdPresses } from '@/system/pressGuard'
 
 /** How long a first open waits for the body's code before drawing the
  * sheet with a placeholder. The code usually arrives in a few frames. */
@@ -43,6 +44,11 @@ export function LazySheet({
   useLayoutEffect(() => {
     if (waited) return
     let live = true
+    // Nothing covers the page while the sheet waits: pointer presses on it
+    // do nothing for the wait (system/pressGuard), so a doubled tap never
+    // lands on a control beside the opener. Keyboard and assistive presses
+    // still work, and the sheet's own presses pass once it opens.
+    holdPresses(FIRST_OPEN_WAIT_MS)
     // The press that opened the sheet keeps its pressed look until the
     // sheet draws, so the wait never reads as a press that did nothing.
     const release = holdPressedLook(sheetOpener())

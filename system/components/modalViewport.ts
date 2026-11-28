@@ -15,7 +15,9 @@
  * that act on it, in a sheet whose buttons live in its body), the whole
  * block is brought into view if it fits, with what room is left around it.
  * A block taller than the body is shown from the field down, so as much of
- * what acts on the field shows under it as fits.
+ * what acts on the field shows under it as fits. Known limit: a field
+ * taller than the body itself (a long textarea) is scrolled to its bottom,
+ * so its top leaves the view; no sheet has one today.
  */
 function revealFocused(dialog: HTMLDialogElement) {
   const field = document.activeElement
