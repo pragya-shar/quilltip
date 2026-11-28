@@ -17,3 +17,50 @@ export async function hasPasskeyAccount(
     .take(10)
   return rows.some((row) => row.account !== null)
 }
+
+export type PasskeyAccount = {
+  /** The account's contract address on `network`. */
+  contractId: string
+  network: string
+  /** True once its creation is confirmed and it is the user's verified address. */
+  deployed: boolean
+}
+
+/**
+ * The user's passkey account on a network: the contract address of the one
+ * account whose only signer is the user's verified passkey. Use it to pay a
+ * passkey reader (a grant, a gift) from the moment the account is written,
+ * without waiting for the deploy:
+ *
+ * - Control: the row exists only after a verified registration, and the
+ *   address comes from a random salt only this backend holds. Nobody can
+ *   create a contract at it but this backend, and the sponsor deploys it only
+ *   with this passkey as its one signer. A transfer to it before the deploy
+ *   lands is kept by the address.
+ * - One owner: a credential id belongs to one user (refused in the creating
+ *   transaction), each credential has its own salt, and the address becomes
+ *   a verified address only when no other user holds it (`markDeployed`).
+ *
+ * Null when the user has no passkey account, it is on another network, or
+ * its birth was found to be someone else's (`conflict`).
+ */
+export async function passkeyAccountOf(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  network: string
+): Promise<PasskeyAccount | null> {
+  const rows = await ctx.db
+    .query('passkeyCredentials')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .take(10)
+  for (const row of rows) {
+    const a = row.account
+    if (!a || a.network !== network || a.stage === 'conflict') continue
+    return {
+      contractId: a.contractId,
+      network: a.network,
+      deployed: a.stage === 'deployed',
+    }
+  }
+  return null
+}

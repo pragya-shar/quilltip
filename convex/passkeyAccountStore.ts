@@ -86,6 +86,30 @@ export const markDeployed = internalMutation({
     // A verified address already there is left alone (it can only be this
     // account: wallet links are refused while a passkey account exists).
     if (isStellarAddressVerified(user, a.network)) return
+    // One verified owner per address, as for a linked wallet. A random salt
+    // makes a second holder impossible in practice; if one exists, the
+    // address is not given to this user too.
+    const holders = await ctx.db
+      .query('users')
+      .withIndex('by_stellar_address', (q) =>
+        q.eq('stellarAddress', a.contractId)
+      )
+      .take(50)
+    if (
+      holders.some(
+        (h) => h._id !== user._id && isStellarAddressVerified(h, a.network)
+      )
+    ) {
+      await ctx.db.patch(row._id, {
+        account: {
+          ...a,
+          stage: 'conflict',
+          error: 'address_in_use',
+          updatedAt: now,
+        },
+      })
+      return
+    }
     await ctx.db.patch(user._id, {
       stellarAddress: a.contractId,
       stellarAddressVerifiedAt: now,

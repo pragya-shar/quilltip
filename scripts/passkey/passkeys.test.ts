@@ -13,6 +13,7 @@ import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { verifiedStellarAddress } from '../../convex/lib/walletVerification'
 import { accountAddress } from '../../convex/lib/passkey/account'
+import { passkeyAccountOf } from '../../convex/lib/passkey/accountOf'
 import {
   ACCOUNTS_PER_HOUR,
   ADD_PASSKEY_SESSION_MAX_AGE_MS,
@@ -544,6 +545,69 @@ describe('the account address', () => {
         as.mutation(api.users.updateProfile, { stellarAddress: null })
       )
     ).toMatch(/cannot be removed/)
+  })
+
+  it('is the passkey account to pay from creation on, before the deploy lands', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query('passkeyCredentials')
+        .withIndex('by_user', (q) => q.eq('userId', made.userId))
+        .unique()
+    )
+    const address = row!.account!.contractId
+    const of = (network = PASSPHRASE) =>
+      t.run((ctx) => passkeyAccountOf(ctx, made.userId, network))
+    expect(await of()).toEqual({
+      contractId: address,
+      network: PASSPHRASE,
+      deployed: false,
+    })
+    expect(await of('Public Global Stellar Network ; September 2015')).toBe(
+      null
+    )
+    await t.mutation(internal.passkeyAccountStore.markDeployed, {
+      rowId: row!._id,
+      txHash: 'ab'.repeat(32),
+      ledger: 100,
+    })
+    expect((await of())?.deployed).toBe(true)
+  })
+
+  it('is given to one user only: never verified for a second holder', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query('passkeyCredentials')
+        .withIndex('by_user', (q) => q.eq('userId', made.userId))
+        .unique()
+    )
+    const address = row!.account!.contractId
+    await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'holder1',
+        usernameLower: 'holder1',
+        stellarAddress: address,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    await t.mutation(internal.passkeyAccountStore.markDeployed, {
+      rowId: row!._id,
+      txHash: 'ab'.repeat(32),
+      ledger: 100,
+    })
+    const user = await t.run((ctx) => ctx.db.get(made.userId))
+    expect(verifiedStellarAddress(user, PASSPHRASE)).toBeNull()
+    const after = await t.run((ctx) => ctx.db.get(row!._id))
+    expect(after?.account?.stage).toBe('conflict')
+    expect(
+      await t.run((ctx) => passkeyAccountOf(ctx, made.userId, PASSPHRASE))
+    ).toBeNull()
   })
 
   it('stays unverified after a conflict', async () => {
