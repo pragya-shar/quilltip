@@ -215,7 +215,7 @@ describe('accepted tab tips on a short tab', () => {
     const status = shownTipStatus(sent, false)
     expect(tipStatusLabel(status)).toBe('Settling')
     expect(receiptStatusNote({ ...sent, status })).toBe(
-      'Sent from a tab and not settled yet. Settles at 5 XLM to this writer, or after 6 hours.'
+      'Sent from a tab and not settled yet. Settles on Stellar testnet, usually within a minute.'
     )
   })
 
