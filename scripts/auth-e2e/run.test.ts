@@ -25,9 +25,13 @@ writeFileSync(
   STAND_IN,
   `import { createServer } from 'http'
 const { PORT, MODE, BUILD } = process.env
-createServer((_req, res) => {
+const server = createServer((_req, res) => {
   res.end(MODE === 'other' ? '<html>another app</html>' : '<html>' + BUILD + '</html>')
-}).listen(Number(PORT), () => console.log('READY'))
+})
+server.listen(Number(PORT), () => {
+  console.log('- Local:         http://localhost:' + server.address().port)
+  console.log('READY')
+})
 `
 )
 /** Runs the stand-in as a child, so the stand-in is a grandchild. */
@@ -85,7 +89,7 @@ test('a port that accepts connections but never answers stops the run', async ()
   const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
   const startedAt = Date.now()
-  await expect(start(port)).rejects.toThrow('next start exited')
+  await expect(start(port)).rejects.toThrow(`Port ${port} is taken`)
   // Each request to the starting app is bounded by 2 s.
   expect(Date.now() - startedAt).toBeLessThan(10_000)
 }, 20_000)

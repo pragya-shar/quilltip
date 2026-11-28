@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'vitest'
 import { spawn } from 'child_process'
-import { mkdtempSync, writeFileSync } from 'fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
 import { tmpdir } from 'os'
@@ -8,16 +8,24 @@ import { join } from 'path'
 import { lookup } from 'dns/promises'
 import { listenOnFreePort } from './listen-on-free-port'
 import {
+  GUESS_PORT_RANGE,
+  guessPort,
+  launchProductionApp,
   nextStartCommand,
-  perfPort,
+  portFromEnv,
+  portFromLocalLine,
+  portIsFree,
   startProductionApp,
+  withGuessedPort,
+  type StartOptions,
 } from './production-app'
 
 /**
  * startProductionApp (production-app.ts) stops a check that would otherwise
  * measure another server or another backend, and leaves no server behind. A
- * small stand-in server plays `next start`; it runs under a shell, so it is a
- * grandchild, as next-server is under `bunx`.
+ * small stand-in server plays `next start`: it binds PORT (0 for a port it
+ * picks) and prints the "- Local:" line, as `next start` does. It runs under
+ * a shell, so it is a grandchild, as next-server is under `bunx`.
  */
 
 const dir = mkdtempSync(join(tmpdir(), 'perf-app-'))
@@ -29,15 +37,18 @@ writeFileSync(
   `import { createServer } from 'http'
 const { PORT, MODE, BUILD, BACKEND } = process.env
 if (MODE === 'exit') process.exit(3)
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   if (req.url === '/perf-backend-probe' && MODE === 'probe-hangs') return
   if (req.url === '/perf-backend-probe' && BACKEND)
     await fetch(BACKEND).catch(() => {})
   res.end(MODE === 'other' ? '<html>another app</html>' : '<html>' + BUILD + '</html>')
-}).listen(Number(PORT), MODE === 'ipv4-only' ? '127.0.0.1' : undefined)
+})
+server.listen(Number(PORT), MODE === 'ipv4-only' ? '127.0.0.1' : undefined, () => {
+  if (MODE === 'no-port-line') return
+  console.log('- Local:         http://localhost' + (MODE === 'odd-port-line' ? '' : ':' + server.address().port))
+})
 `
 )
-
 /** The stand-in as `next start` runs it: under another process. */
 const COMMAND: [string, ...string[]] = [
   'sh',
@@ -56,27 +67,42 @@ async function listen(server: Server): Promise<number> {
   return port
 }
 
-/** The last port start() used, to check that a stopped server is gone. */
+/** The last port start() served or failed on, to check that it is gone. */
 let lastPort = 0
 
 async function start(
   mode: string,
-  options: { backend?: Server; backendUrl?: string; port?: number } = {}
+  options: Pick<
+    StartOptions,
+    'backend' | 'port' | 'portVar' | 'buildDir' | 'portLineTimeoutMs'
+  > & {
+    backendUrl?: string
+    build?: string
+  } = {}
 ) {
-  const port = options.port ?? (await perfPort('UNSET_PORT_FOR_TEST'))
-  lastPort = port
-  const app = await startProductionApp(port, `http://127.0.0.1:${port}`, {
-    backend: options.backend,
-    command: COMMAND,
-    buildDir: dir,
-    env: { MODE: mode, BUILD: BUILD_ID, BACKEND: options.backendUrl ?? '' },
-  })
-  cleanups.push(() => app?.kill())
-  return app
+  try {
+    const app = await startProductionApp({
+      command: COMMAND,
+      buildDir: dir,
+      ...options,
+      env: {
+        MODE: mode,
+        BUILD: options.build ?? BUILD_ID,
+        BACKEND: options.backendUrl ?? '',
+      },
+    })
+    cleanups.push(() => app?.kill())
+    lastPort = app!.port
+    return app!
+  } catch (error) {
+    lastPort = Number(/127\.0\.0\.1:(\d+)/.exec(String(error))?.[1] ?? 0)
+    throw error
+  }
 }
 
 /** A stopped check leaves no server holding its port. */
 async function expectGone(port: number) {
+  expect(port).toBeGreaterThan(0)
   const deadline = Date.now() + 3000
   while (Date.now() < deadline) {
     const answers = await fetch(`http://127.0.0.1:${port}/login`, {
@@ -91,27 +117,165 @@ async function expectGone(port: number) {
   throw new Error(`Port ${port} still answers after the check stopped`)
 }
 
-test('a port from the environment, or a free one', async () => {
+/** A port that a server holds on `host`; connections to it are closed. */
+async function heldPort(host?: string) {
+  const holder = createTcpServer((socket) => socket.destroy())
+  const port = await listenOnFreePort(holder, host)
+  cleanups.push(() => holder.close())
+  return port
+}
+
+test('a port variable names an exact port', () => {
   process.env.TEST_PERF_PORT = '4123'
-  expect(await perfPort('TEST_PERF_PORT')).toBe(4123)
+  expect(portFromEnv('TEST_PERF_PORT')).toBe(4123)
   process.env.TEST_PERF_PORT = 'eighty'
-  await expect(perfPort('TEST_PERF_PORT')).rejects.toThrow('is not a port')
+  expect(() => portFromEnv('TEST_PERF_PORT')).toThrow('is not a port')
   delete process.env.TEST_PERF_PORT
-  // Free: a server can bind it.
-  const port = await perfPort('TEST_PERF_PORT')
-  const server = createServer()
-  await new Promise<void>((resolve, reject) => {
-    server.on('error', reject)
-    server.listen(port, '127.0.0.1', resolve)
-  })
-  server.close()
+  expect(portFromEnv('TEST_PERF_PORT')).toBeUndefined()
 })
+
+test('without a port variable, the app serves on the port it picked', async () => {
+  const app = await start('ours')
+  expect(app.port).toBeGreaterThan(0)
+  expect(app.baseUrl).toBe(`http://127.0.0.1:${app.port}`)
+  expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
+})
+
+test("the installed Next.js prints the '- Local:' line the launcher reads", () => {
+  const next = (file: string) =>
+    readFileSync(
+      join(__dirname, '../../node_modules/next/dist/server/lib', file),
+      'utf8'
+    )
+  // Next.js takes the port from server.address() once it listens...
+  expect(next('start-server.js')).toContain(
+    "port = typeof addr === 'object' ? (addr == null ? void 0 : addr.port) || port : port;"
+  )
+  expect(next('start-server.js')).toContain(
+    'const appUrl = `${protocol}://${formattedHostname}:${port}`;'
+  )
+  // ...and prints it in the "- Local:" line.
+  expect(next('app-info-log.js')).toContain('`- Local:         ${appUrl}`')
+  expect(portFromLocalLine('- Local:         http://localhost:64397')).toBe(
+    64397
+  )
+  expect(portFromLocalLine('- Local:         http://[::1]:64397')).toBe(64397)
+  expect(portFromLocalLine('- Local:         http://localhost')).toBeUndefined()
+})
+
+test('it stops when the app never prints the port it bound', async () => {
+  await expect(
+    start('no-port-line', { portLineTimeoutMs: 1000 })
+  ).rejects.toThrow('did not print its "- Local:" line')
+})
+
+test('it stops when the "- Local:" line has no port', async () => {
+  await expect(start('odd-port-line')).rejects.toThrow(
+    'which has no port this helper can read'
+  )
+})
+
+test('two launches at once end on different ports, each on its own build', async () => {
+  const other = mkdtempSync(join(tmpdir(), 'perf-app-other-'))
+  writeFileSync(join(other, 'BUILD_ID'), 'test-build-id-0002')
+  const [first, second] = await Promise.all([
+    start('ours'),
+    start('ours', { buildDir: other, build: 'test-build-id-0002' }),
+  ])
+  expect(first.port).not.toBe(second.port)
+  expect(await (await fetch(`${first.baseUrl}/login`)).text()).toContain(
+    BUILD_ID
+  )
+  expect(await (await fetch(`${second.baseUrl}/login`)).text()).toContain(
+    'test-build-id-0002'
+  )
+})
+
+test('a port variable that names a taken port fails plainly, with no retry', async () => {
+  const held = await heldPort()
+  process.env.TEST_APP_PORT = String(held)
+  try {
+    await expect(start('ours', { portVar: 'TEST_APP_PORT' })).rejects.toThrow(
+      `Port ${held} is taken: another server holds it. Free it, or unset TEST_APP_PORT`
+    )
+  } finally {
+    delete process.env.TEST_APP_PORT
+  }
+}, 15_000)
+
+test('a guessed port comes from outside the ports the OS hands out', async () => {
+  // listen(0) uses 49152-65535 on macOS and 32768-60999 on Linux.
+  expect(GUESS_PORT_RANGE).toEqual({ first: 20_000, last: 29_999 })
+  const ports = await Promise.all(Array.from({ length: 20 }, () => guessPort()))
+  for (const port of ports) {
+    expect(port).toBeGreaterThanOrEqual(20_000)
+    expect(port).toBeLessThanOrEqual(29_999)
+  }
+  // One process never guesses the same port twice.
+  expect(new Set(ports).size).toBe(ports.length)
+})
+
+/** A port in the guess range that a server now holds on `host`. */
+async function heldInRange(host?: string) {
+  for (let port = 20_000; port <= 29_999; port += 97) {
+    if (!(await portIsFree(port))) continue
+    const holder = createTcpServer((socket) => socket.destroy())
+    const bound = await new Promise<boolean>((resolve) => {
+      holder.once('error', () => resolve(false))
+      holder.listen(port, host, () => resolve(true))
+    })
+    if (!bound) continue
+    cleanups.push(() => holder.close())
+    return port
+  }
+  throw new Error('No port to hold in the range')
+}
+
+for (const [where, host] of [
+  ['127.0.0.1', '127.0.0.1'],
+  ['every interface', undefined],
+] as const)
+  test(`a guess skips a port a server holds on ${where}`, async () => {
+    const held = await heldInRange(host)
+    expect(await portIsFree(held)).toBe(false)
+    // The first pick is the held port; later picks are random.
+    const picks = [(held - GUESS_PORT_RANGE.first + 0.5) / 10_000]
+    const port = await guessPort(() => picks.shift() ?? Math.random())
+    expect(picks).toEqual([])
+    expect(port).not.toBe(held)
+    expect(await portIsFree(port)).toBe(true)
+  })
+
+test('a guessed port taken at the bind is guessed again, and the start succeeds', async () => {
+  // Taken after the guess: the bind is where the collision shows.
+  const held = await heldPort()
+  const guesses = [held, await guessPort()]
+  const app = await withGuessedPort((port) => start('ours', { port }), {
+    guess: async () => guesses.shift()!,
+  })
+  expect(guesses).toEqual([])
+  expect(app.port).not.toBe(held)
+  expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
+}, 20_000)
+
+test('when every guess is taken, it fails plainly after the last try', async () => {
+  const held = await heldPort()
+  let tries = 0
+  await expect(
+    withGuessedPort((port) => start('ours', { port }), {
+      guess: async () => (tries += 1) && held,
+    })
+  ).rejects.toThrow(
+    `Port ${held} is taken: another server holds it. Tried ${held}, ${held}, ${held}.`
+  )
+  expect(tries).toBe(3)
+}, 20_000)
 
 test('it stops when another server already answers on the port', async () => {
   const other = createServer((_req, res) => res.end('another app'))
   const port = await listen(other)
   await expect(
-    startProductionApp(port, `http://127.0.0.1:${port}`, { buildDir: dir })
+    launchProductionApp({ port, buildDir: dir, command: COMMAND })
   ).rejects.toThrow('Another server already answers')
 })
 
@@ -140,7 +304,9 @@ test('it stops when the port accepts connections but never answers', async () =>
   // On every interface, as a server holding the port would be.
   const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
-  await expect(start('ours', { port })).rejects.toThrow('exited')
+  await expect(start('ours', { port })).rejects.toThrow(
+    `Port ${port} is taken: another server holds it.`
+  )
 }, 15_000)
 
 test('it stops when the answering server serves another build', async () => {
@@ -165,7 +331,7 @@ test('it starts when the app queries the fixture backend it was given', async ()
     backend,
     backendUrl: `http://127.0.0.1:${port}/api/query`,
   })
-  expect(app?.exitCode).toBeNull()
+  expect(app.exitCode).toBeNull()
 })
 
 test('it stops when the backend probe never answers', async () => {
@@ -184,31 +350,33 @@ test("the caller's kill stops a started server", async () => {
     backend,
     backendUrl: `http://127.0.0.1:${port}/api/query`,
   })
-  app?.kill()
+  app.kill()
   await expectGone(lastPort)
 })
 
 test('an interrupted check stops its server', async () => {
   // A check in its own process, given SIGINT alone (not its group).
   const parent = join(dir, 'interrupted-check.ts')
-  const port = await perfPort('UNSET_PORT_FOR_TEST')
   writeFileSync(
     parent,
     `import { startProductionApp } from ${JSON.stringify(join(__dirname, 'production-app.ts'))}
-await startProductionApp(${port}, 'http://127.0.0.1:${port}', {
+const app = await startProductionApp({
   command: ${JSON.stringify(COMMAND)},
   buildDir: ${JSON.stringify(dir)},
   env: { MODE: 'ours', BUILD: ${JSON.stringify(BUILD_ID)} },
 })
-console.log('READY')
+console.log('READY ' + app.port)
 setInterval(() => {}, 1000)
 `
   )
   const check = spawn('bun', [parent], { stdio: ['ignore', 'pipe', 'pipe'] })
   cleanups.push(() => check.kill('SIGKILL'))
-  await new Promise<void>((resolve, reject) => {
+  let output = ''
+  const port = await new Promise<number>((resolve, reject) => {
     check.stdout.on('data', (chunk: Buffer) => {
-      if (chunk.toString().includes('READY')) resolve()
+      output += chunk.toString()
+      const ready = /READY (\d+)/.exec(output)
+      if (ready) resolve(Number(ready[1]))
     })
     check.on('exit', (code) => reject(new Error(`check exited ${code}`)))
   })

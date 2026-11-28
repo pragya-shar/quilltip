@@ -14,7 +14,8 @@ import { perfPort } from './production-app'
  * a small server under a shell, so the server is a grandchild, as
  * next-server is. The stand-in answers /login with the build id, asks the
  * fixture backend when probed, and never answers an article, so the check is
- * still running when it gets SIGINT.
+ * still running when it gets SIGINT. Like `next start`, it binds PORT (0 for
+ * a port it picks) and prints the "- Local:" line.
  */
 
 const work = mkdtempSync(join(tmpdir(), 'unpublish-start-'))
@@ -26,15 +27,18 @@ writeFileSync(
   STAND_IN,
   `import { createServer } from 'http'
 const { PORT, PERF_CONVEX_PORT, STAND_IN_MODE, STAND_IN_BUILD } = process.env
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   if (req.url === '/login') return res.end('<html>' + STAND_IN_BUILD + '</html>')
   if (req.url === '/perf-backend-probe') {
     if (STAND_IN_MODE !== 'no-backend')
       await fetch('http://127.0.0.1:' + PERF_CONVEX_PORT + '/').catch(() => {})
     return res.end('')
   }
-  process.stderr.write('ARTICLE port=' + PORT + '\\n')
-}).listen(Number(PORT))
+  process.stderr.write('ARTICLE port=' + server.address().port + '\\n')
+})
+server.listen(Number(PORT), () =>
+  console.log('- Local:         http://localhost:' + server.address().port)
+)
 `
 )
 const bin = join(work, 'bin')
@@ -123,7 +127,7 @@ test('a port that accepts connections but never answers stops the check', async 
   const run = await runCheck({ PERF_APP_PORT: String(port) })
   // Each request to the starting app is bounded by 2 s.
   expect(await endsWithin(run, 10_000)).not.toBe(0)
-  expect(run.stderr()).toContain('next start exited')
+  expect(run.stderr()).toContain(`Port ${port} is taken`)
 }, 20_000)
 
 test('an interrupted check leaves no server, and uses a free port', async () => {
