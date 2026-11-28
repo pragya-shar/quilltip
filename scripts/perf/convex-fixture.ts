@@ -159,7 +159,7 @@ function todayOpening(at: number, exclude: unknown) {
       paragraphs: opening.paragraphs,
       continues: opening.continues,
       readMoreHref: opening.continues
-        ? `/${FIXTURE_WRITER}/${first.slug}#${readAnchor(opening.nextParagraph)}`
+        ? `/${FIXTURE_WRITER}/${first.slug}#${readAnchor(opening.nextParagraph, opening.nextSentence)}`
         : `/${FIXTURE_WRITER}/${first.slug}`,
       minutesLeft: minutesLeft(opening.totalWords - opening.shownWords),
       peek: opening.peek,

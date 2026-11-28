@@ -233,7 +233,7 @@ export const opening = query({
           continues: text.continues,
           readMoreHref:
             text.continues && !top
-              ? `${href}#${readAnchor(text.nextParagraph)}`
+              ? `${href}#${readAnchor(text.nextParagraph, text.nextSentence)}`
               : href,
           minutesLeft: text.continues
             ? minutesLeft(text.totalWords - text.shownWords)
