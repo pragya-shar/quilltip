@@ -881,18 +881,36 @@ test.describe('the editor', () => {
     await startDraft(page)
     await title(page).fill('Links')
     await typeInBody(page, 'Read the archive')
+    // The editor reads a selection made by keys from the page's
+    // `selectionchange`; a listener added after the editor's own hears each
+    // one after the editor has.
+    await page.evaluate(() => {
+      const w = window as unknown as { __selected: string | null }
+      w.__selected = null
+      document.addEventListener('selectionchange', () => {
+        const s = getSelection()
+        w.__selected = s ? `${s.toString()}|${s.anchorOffset}` : null
+      })
+    })
+    const heard = () =>
+      page.evaluate(
+        () => (window as unknown as { __selected: string | null }).__selected
+      )
     await page.keyboard.down('Shift')
     for (let i = 0; i < 'archive'.length; i++)
       await page.keyboard.press('ArrowLeft')
     await page.keyboard.up('Shift')
+    await expect.poll(heard).toMatch(/^archive\|/)
     await page.keyboard.press('ControlOrMeta+k')
     let sheet = page.getByRole('dialog', { name: 'Add a link' })
     await sheet.getByLabel('Link address').fill('example.com/one')
     await sheet.getByRole('button', { name: 'Add link' }).click()
     await expect(sheet).toHaveCount(0)
     // The caret back inside the linked word, with nothing selected.
+    await expect(body(page)).toBeFocused()
     await page.keyboard.press('ArrowLeft')
     await page.keyboard.press('ArrowLeft')
+    await expect.poll(heard).toBe('|5')
     await page.keyboard.press('ControlOrMeta+k')
     sheet = page.getByRole('dialog', { name: 'Change the link' })
     await sheet.getByLabel('Link address').fill('example.com/two')
@@ -1378,6 +1396,15 @@ test.describe('publishing', () => {
     await typeInBody(page, 'Written signed out. Then published.')
     await expect(status(page)).toHaveText('On this device')
     await page.getByRole('button', { name: 'Publish' }).click()
+    // No intent of Write's own making: the sign-in sheet refuses those.
+    await expect(
+      page.getByRole('button', { name: 'Sign in as Kim' })
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __signInProps: unknown }).__signInProps
+      )
+    ).toEqual({})
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
@@ -1444,6 +1471,15 @@ test.describe('publishing', () => {
     await typeInBody(page, 'Written signed out. Then published.')
     await expect(status(page)).toHaveText('On this device')
     await page.getByRole('button', { name: 'Publish' }).click()
+    // No intent of Write's own making: the sign-in sheet refuses those.
+    await expect(
+      page.getByRole('button', { name: 'Sign in as Kim' })
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __signInProps: unknown }).__signInProps
+      )
+    ).toEqual({})
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
