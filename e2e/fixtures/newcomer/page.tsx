@@ -13,11 +13,7 @@ import {
 } from '../../../shell/balance'
 import { sheetStack } from '../../../shell/sheetStack'
 import { openSignIn } from '../../../shell/signIn'
-import {
-  READY_WAIT_MS,
-  firstTip,
-  firstTipUnderWay,
-} from '../../../shell/firstTip'
+import { firstTip, firstTipUnderWay } from '../../../shell/firstTip'
 import {
   openFirstTip,
   renewPracticeKeyQuietly,
@@ -191,16 +187,11 @@ function Article() {
   const handed = useRef<string | null>(null)
   useEffect(() => {
     if (first.phase !== 'ready' || handed.current === first.id) return
-    if (!signedIn) {
-      const drop = window.setTimeout(() => {
-        // Never sent: the bar says so in its own words.
-        firstTip.dropped(first.id)
-        setNotSent(
-          `${first.amount.short ?? first.amount.display} was not sent.`
-        )
-      }, READY_WAIT_MS)
-      return () => window.clearTimeout(drop)
-    }
+    // Not ready to send yet (no session): the store's own wait ends it,
+    // as `refused`, and the bar says "not sent" then.
+    if (!signedIn) return
+    // Taken from the store, or no longer there: then nothing is sent.
+    if (!firstTip.handed(first.id)) return
     handed.current = first.id
     const found = first.passage
       ? LINES.findIndex((l) => l === first.passage!.text)
@@ -212,7 +203,6 @@ function Article() {
       display: first.amount.display,
       short: first.amount.short,
     }
-    firstTip.handed(first.id)
     setFirstSending(line)
     send(line, value, first.id, first.note ?? null)
   }, [first, signedIn])

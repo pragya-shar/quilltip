@@ -31,7 +31,8 @@ import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
 
 export const FIRST_TIP_SHEET = 'first-tip'
 
-/** How long the bar waits for its controller after `ready`. */
+/** How long a `ready` tip waits for a bar to take it (the store's wait;
+ * the bar keeps no timer of its own). */
 export const READY_WAIT_MS = 10_000
 
 /** From this long after the passkey, the wait says so. */
@@ -95,13 +96,18 @@ export const firstTip = {
       listeners.delete(listener)
     }
   },
-  /** The bar took the `ready` tip and sends it through its controller. */
-  handed(id: string) {
-    if (state.phase !== 'ready' || state.id !== id) return
+  /** The bar takes the `ready` tip to send it through its controller.
+   * False when it is no longer there to take (the store let it go): the
+   * bar then sends nothing. */
+  handed(id: string): boolean {
+    if (state.phase !== 'ready' || state.id !== id) return false
+    if (untakenTimer) clearTimeout(untakenTimer)
+    untakenTimer = null
     state = { phase: 'handed', id, articleId: state.articleId }
     emit()
     if (handedTimer) clearTimeout(handedTimer)
     handedTimer = setTimeout(() => firstTip.settled(id), HANDED_LIMIT_MS)
+    return true
   },
   /** The bar's controller accepted it (Sent) or refused it. */
   settled(id: string) {
@@ -131,10 +137,11 @@ export function firstTipUnderWay(): boolean {
   return phase === 'opening' || phase === 'ready' || phase === 'handed'
 }
 
-/** Only the flow writes the state (components/newcomer/flow.ts). A `ready`
- * that no bar takes within READY_WAIT_MS (the reader left the article) is
- * dropped, and an `opening` past OPENING_LIMIT_MS is refused: nothing was
- * sent, and the figures show again. */
+/** Only the flow writes the state (components/newcomer/flow.ts). The store
+ * owns the wait for a bar: a `ready` that no bar takes within READY_WAIT_MS
+ * (the reader left the article), and an `opening` past OPENING_LIMIT_MS,
+ * end as `refused`: nothing was sent, the bar says so, and the figures show
+ * again. */
 export const firstTipWriter = {
   set(next: FirstTipState) {
     const before = state
@@ -156,7 +163,8 @@ export const firstTipWriter = {
       () => {
         untakenTimer = null
         if (state.phase !== phase || !('id' in state) || state.id !== id) return
-        state = phase === 'ready' ? IDLE : { phase: 'refused', id, articleId }
+        // Nothing was sent: the bar says so, as for any refusal.
+        state = { phase: 'refused', id, articleId }
         emit()
       },
       phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
