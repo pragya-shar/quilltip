@@ -663,6 +663,52 @@ async function layoutHolds(page: Page, scope: Locator) {
 }
 
 test.describe('@layout', () => {
+  for (const [what, query, chooseLine] of [
+    ['a writer tip with the longest name', '?data=worst', false],
+    ['the longest line and name', '?data=worst', true],
+    ['a right-to-left name', '?writer=rtl', true],
+  ] as const)
+    test(`worst case at 320 by 640, ${what}: nothing cut, every action on screen`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 640 })
+      await authenticator(page, context, browserName)
+      await page.goto(`/tomas/ledger${query}`)
+      if (chooseLine) await page.locator('[data-line="4"]').tap()
+      await tipButton(page).tap()
+      const primary = sheet(page).getByRole('button', {
+        name: /Create a passkey and tip \$1/,
+      })
+      await expect(primary).toBeVisible()
+      // The amount on the button is never cut.
+      const cut = await primary.evaluate((button) => {
+        const label = button.querySelector('.qt-button__label') ?? button
+        return label.scrollWidth > label.clientWidth + 1
+      })
+      expect(cut).toBe(false)
+      if (!chooseLine)
+        await expect(
+          sheet(page).getByRole('heading', { name: 'Tip Aleksandra $1' })
+        ).toBeVisible()
+      const toRows = await sheet(page)
+        .locator('.qt-newcomer__to')
+        .evaluate((el) =>
+          Math.round(
+            el.getBoundingClientRect().height /
+              parseFloat(getComputedStyle(el).lineHeight)
+          )
+        )
+      expect(toRows).toBeLessThanOrEqual(2)
+      for (const part of [
+        primary,
+        sheet(page).getByRole('button', { name: 'I have an account' }),
+      ])
+        await expect(part).toBeInViewport({ ratio: 1 })
+      await layoutHolds(page, sheet(page))
+    })
+
   test('a 300-character line is held to three rows, and every action stays on screen', async ({
     page,
     context,

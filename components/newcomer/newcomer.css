@@ -14,6 +14,24 @@
     font-size: var(--qt-text-ui);
     line-height: var(--qt-lh-ui);
     color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+    /* A long name holds to two rows. */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  /* The amount on a button is the amount sent: never cut. On a narrow
+   * phone the primary wraps to two centred lines instead. */
+  .qt-newcomer .qt-button[data-variant='primary'] {
+    height: auto;
+    padding-block: var(--qt-space-2);
+  }
+  .qt-newcomer .qt-button[data-variant='primary'] .qt-button__label {
+    overflow: visible;
+    white-space: normal;
+    text-wrap: balance;
   }
   /* The line, as the reader chose it: the reading face and the ink
    * underline of a chosen line. */

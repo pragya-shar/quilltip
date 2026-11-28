@@ -53,9 +53,22 @@ installNewcomerServices(fixtureServices)
 firstTip.setEnabled(params.get('path') !== 'off')
 
 const ARTICLE = 'a-ledger'
-const WRITER = 'Tomás Reyes'
+// ?data=worst (dev only, this fixture): the worst realistic values at the
+// data boundary. ?writer=rtl: a right-to-left name.
+const worst = params.get('data') === 'worst'
+const WRITER =
+  params.get('writer') === 'rtl'
+    ? 'محمد بن عبد الرحمن الحسيني'
+    : worst
+      ? // 120 characters: the sign-in intent's limit for a name.
+        'Aleksandra Wiśniewska-Kowalczyk, for the Northwind Industries Holdings reading circle and its long-running weekly letter'
+      : 'Tomás Reyes'
 const ONE: MoneyValue = { cents: 100, display: '$1.00', short: '$1' }
 const AMOUNTS: MoneyValue[] = [
+  ...(worst
+    ? // The largest amount an intent carries: 5000 cents.
+      [{ cents: 5000, display: '$50.00', short: '$50' }]
+    : []),
   ONE,
   { cents: 200, display: '$2.00', short: '$2' },
   { cents: 500, display: '$5.00', short: '$5' },
@@ -65,7 +78,7 @@ const LINES = [
   'It was not a budget.',
   'There were no columns for rent or groceries, and the totals never added up to anything.',
   'She set down each coin she gave, the name by it, in ink.',
-  params.get('long') === '1'
+  params.get('long') === '1' || worst
     ? // 300 characters, one sentence: what a seeded article can hold.
       'You cannot write a person next to a tap at a gate, not the woman who kept the key on a string round her neck, not the boy who opened it for the cows every evening at six, not the dog that slept across the threshold all winter and would not move for anyone but her, and not the rain that came each March.'
     : 'You cannot write a person next to a tap at a gate.',

@@ -130,7 +130,11 @@ export default function FirstTipBody({
       <span>{intent.passage.text}</span>
     </p>
   ) : null
-  const to = <p className="qt-newcomer__to">{words.to(intent.writer)}</p>
+  const to = (
+    <p className="qt-newcomer__to" title={intent.writer}>
+      {words.to(intent.writer)}
+    </p>
+  )
   const fine = (
     <p className="qt-newcomer__fine">
       {words.fine}
