@@ -5,8 +5,9 @@ export const TESTNET_NOTE =
   'Quilltip runs on Stellar testnet. Tips are practice money.'
 
 /**
- * The testnet line, in three places only: the foot of Today, the foot of
- * Balance, and as fine print in the one sheet where money first comes in.
+ * The testnet line, in four places only: the foot of Today, the foot of
+ * Balance, as fine print in the one sheet where money first comes in, and
+ * the empty writer desk.
  * At 12 px, under the figures.
  */
 export function TestnetNote({ className }: { className?: string }) {

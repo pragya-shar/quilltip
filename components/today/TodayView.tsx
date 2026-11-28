@@ -87,9 +87,7 @@ export function TodayView({
       ) : null}
       {/* Every state of Today names tipping (the line under the wordmark),
           so every state says once that tips are practice money. */}
-      <TestnetNote className="qt-today__testnet">
-        Quilltip runs on Stellar testnet. Tips are practice money.
-      </TestnetNote>
+      <TestnetNote className="qt-today__testnet" />
     </div>
   )
 }
