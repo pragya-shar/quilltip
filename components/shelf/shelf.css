@@ -24,6 +24,12 @@
     margin: 0 var(--qt-space-1) var(--qt-space-2);
     color: var(--qt-ink-2);
   }
+  .qt-shelf__signed-out {
+    margin: 0;
+    padding: var(--qt-space-2) var(--qt-space-1);
+    color: var(--qt-ink-2);
+    text-align: center;
+  }
   .qt-shelf__empty {
     margin: 0;
     padding: var(--qt-space-3) var(--qt-space-1);

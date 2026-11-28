@@ -18,12 +18,10 @@ import { dayLabel } from './when'
  */
 export function KeptSection({
   view,
-  signedIn,
   now,
   onRemove,
 }: {
   view: KeptView
-  signedIn: boolean
   now: number
   onRemove: (line: KeptLine) => void
 }) {
@@ -32,11 +30,7 @@ export function KeptSection({
       <Heading level={2} variant="section" id="shelf-kept">
         Lines you kept
       </Heading>
-      {!signedIn ? (
-        <p className="qt-shelf__empty">
-          Keeping a line asks you to sign in. Lines you keep land here.
-        </p>
-      ) : view.status === 'unavailable' ? null : view.status === 'loading' ? (
+      {view.status === 'unavailable' ? null : view.status === 'loading' ? (
         <div className="qt-shelf__loading" aria-busy="true">
           <Skeleton shape="block" height="5rem" />
         </div>

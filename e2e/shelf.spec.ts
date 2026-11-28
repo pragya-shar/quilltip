@@ -100,7 +100,7 @@ test.describe('with script', () => {
     await expect(page.getByText(/needs JavaScript/)).toBeHidden()
   })
 
-  test('signed out: Reading shows this browser’s places; the other sections say how they fill', async ({
+  test('signed out: the Shelf is this browser’s reading places and one sentence', async ({
     page,
   }) => {
     await seed(page, [PLACE])
@@ -112,37 +112,98 @@ test.describe('with script', () => {
     await expect(row).toContainText(`“${PLACE.sentence}”`)
     await expect(row).toContainText('46% read')
     await expect(row).toContainText('left yesterday')
-    await expect(tips(page)).toContainText(
-      'Lines you tip land here, each with its receipt.'
-    )
-    await expect(kept(page)).toContainText(
-      'Keeping a line asks you to sign in.'
-    )
     await expect(
-      page.getByText('Your reading places are saved in this browser.')
+      page.getByText(
+        'Your reading places are saved in this browser. Sign in to keep lines and see your tips.'
+      )
     ).toBeVisible()
+    // Kept lines and tips appear only when signed in.
+    await expect(tips(page)).toHaveCount(0)
+    await expect(kept(page)).toHaveCount(0)
   })
 
-  test('a reading row comes off the shelf, and Undo puts it back', async ({
+  test('a reading row comes off the shelf; Undo puts it back exactly, in place, and says so', async ({
     page,
   }) => {
-    await seed(page, [PLACE])
+    const OLDER = {
+      ...PLACE,
+      articleId: 'placefixture0002',
+      href: '/jun/against-the-infinite-scroll',
+      title: 'Against the infinite scroll',
+      updatedAt: PLACE.updatedAt - 60_000,
+    }
+    const NEWER = {
+      ...PLACE,
+      articleId: 'placefixture0003',
+      href: '/ama/noon',
+      title: 'A city that sleeps at noon',
+      updatedAt: PLACE.updatedAt + 60_000,
+    }
+    await seed(page, [NEWER, PLACE, OLDER])
     await page.goto('/shelf')
+    const titles = () =>
+      reading(page).locator('.qt-shelf__title').allInnerTexts()
+    await expect(reading(page).getByRole('listitem')).toHaveCount(3)
+    const before = await titles()
+    const stored = await page.evaluate(
+      (key) => localStorage.getItem(key),
+      PLACE_KEY
+    )
+
     await reading(page)
       .getByRole('button', {
         name: 'Remove Notes on a borrowed kitchen from your Shelf',
       })
       .click()
-    await expect(
-      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
-    ).toHaveCount(0)
+    await expect(reading(page).getByRole('listitem')).toHaveCount(2)
+    // Announced politely, with what was removed and its one action.
+    const toast = page
+      .locator('[role="status"][aria-live="polite"]')
+      .filter({ hasText: 'Removed from Reading' })
+    await expect(toast).toContainText('Notes on a borrowed kitchen')
+    await toast.getByRole('button', { name: 'Undo' }).click()
+    await expect(reading(page).getByRole('listitem')).toHaveCount(3)
+    expect(await titles()).toEqual(before)
+    expect(
+      await page.evaluate((key) => localStorage.getItem(key), PLACE_KEY)
+    ).toBe(stored)
+
+    // The same by Ctrl or Cmd+Z.
+    await reading(page)
+      .getByRole('button', {
+        name: 'Remove Against the infinite scroll from your Shelf',
+      })
+      .click()
+    await expect(reading(page).getByRole('listitem')).toHaveCount(2)
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(reading(page).getByRole('listitem')).toHaveCount(3)
+    expect(await titles()).toEqual(before)
+    await expect(page.getByText('Removed from Reading')).toHaveCount(0)
+  })
+
+  test('Undo lasts 6 seconds; after that the removal stands', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await seed(page, [PLACE])
+    await page.goto('/shelf')
+    await page.clock.runFor(500)
+    await reading(page)
+      .getByRole('button', {
+        name: 'Remove Notes on a borrowed kitchen from your Shelf',
+      })
+      .click()
+    const toast = page.getByText('Removed from Reading')
+    await expect(toast).toBeVisible()
+    await page.clock.runFor(5_900)
+    await expect(toast).toBeVisible()
+    await page.clock.runFor(200)
+    await expect(toast).toHaveCount(0)
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(reading(page).getByRole('listitem')).toHaveCount(0)
     expect(
       await page.evaluate((key) => localStorage.getItem(key), PLACE_KEY)
     ).toBe('[]')
-    await page.getByRole('button', { name: 'Undo' }).click()
-    await expect(
-      reading(page).getByRole('link', { name: /Notes on a borrowed kitchen/ })
-    ).toBeVisible()
   })
 
   test('a malformed or hostile store never breaks the page; text stays text', async ({
@@ -210,15 +271,34 @@ test.describe('with script', () => {
     await expect(line).toContainText(
       /noor\b.*The last keeper of the Ras al-Hadd light/
     )
+    const texts = () => kept(page).locator('.qt-shelf__line').allInnerTexts()
+    const before = await texts()
     await kept(page)
       .getByRole('button', { name: 'Remove this line from your Shelf' })
       .first()
       .click()
     await expect(line).toHaveCount(0)
-    await page.getByRole('button', { name: 'Undo' }).click()
+    const toast = page
+      .locator('[role="status"][aria-live="polite"]')
+      .filter({ hasText: 'Line removed' })
+    await expect(toast).toContainText('From your kept lines.')
+    await toast.getByRole('button', { name: 'Undo' }).click()
     await expect(
       kept(page).getByRole('link', { name: /He kept it so the dark/ })
     ).toBeVisible()
+    expect(await texts()).toEqual(before)
+
+    // Ctrl or Cmd+Z restores a kept line too, in place.
+    await kept(page)
+      .getByRole('button', { name: 'Remove this line from your Shelf' })
+      .last()
+      .click()
+    await expect(kept(page).getByRole('listitem')).toHaveCount(
+      before.length - 1
+    )
+    await page.keyboard.press('ControlOrMeta+z')
+    await expect(kept(page).getByRole('listitem')).toHaveCount(before.length)
+    expect(await texts()).toEqual(before)
   })
 
   test('kept lines come a page at a time; Show more adds the next', async ({

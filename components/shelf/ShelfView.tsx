@@ -1,11 +1,11 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { showToast } from '@/system/toast'
 import { AccountBoundary } from './AccountBoundary'
 import { FailedNotice } from './FailedNotice'
 import { ReadingSection } from './ReadingSection'
 import { ShelfWithAccount } from './ShelfWithAccount'
+import { offerUndo, undoFromKey } from './undo'
 import {
   readShelfPlaces,
   removePlace,
@@ -43,6 +43,12 @@ export function ShelfView() {
     setThrew(false)
     setAttempt((n) => n + 1)
   }
+  // Ctrl or Cmd+Z undoes the newest removal while its toast shows.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => void undoFromKey(event)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // On the server and before the first effect: nothing (the page says what
   // needs a script).
@@ -52,14 +58,12 @@ export function ShelfView() {
     const removed = removePlace(place.articleId)
     window.dispatchEvent(new Event('storage'))
     if (!removed) return
-    showToast({
-      title: 'Removed from your Shelf',
-      action: {
-        label: 'Undo',
-        onAction: () => {
-          restorePlace(removed)
-          window.dispatchEvent(new Event('storage'))
-        },
+    offerUndo({
+      title: 'Removed from Reading',
+      description: removed.title,
+      undo: () => {
+        restorePlace(removed)
+        window.dispatchEvent(new Event('storage'))
       },
     })
   }

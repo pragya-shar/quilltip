@@ -20,11 +20,9 @@ const RECEIPT_SHEET = 'pocket-receipt'
  */
 export function TipsSection({
   view,
-  signedIn,
   now,
 }: {
   view: ShelfTipsView
-  signedIn: boolean
   now: number
 }) {
   return (
@@ -32,11 +30,7 @@ export function TipsSection({
       <Heading level={2} variant="section" id="shelf-tips">
         Your tips
       </Heading>
-      {!signedIn ? (
-        <p className="qt-shelf__empty">
-          Lines you tip land here, each with its receipt.
-        </p>
-      ) : view.status === 'not-connected' ? (
+      {view.status === 'not-connected' ? (
         <div className="qt-shelf__empty">
           <p>Your tips are listed in your balance for now.</p>
           <Button variant="quiet" onClick={() => sheetStack.open('pocket')}>
