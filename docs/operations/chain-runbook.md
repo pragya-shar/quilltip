@@ -462,11 +462,11 @@ bunx convex run chain/tabOutside:acknowledge '{"chainEpoch":"…","eventId":"…
 
 ## Settler not running
 
-`/ops/chain` shows "Last settler run" with a warning after 30 minutes and an
+`/ops/chain` shows "Last settler run" with a warning after 5 minutes and an
 alert after 24 hours. The age is the time since the last settler run that
 ended without an error and did not fail. The settler records it on its
 `settler` lease row (`chainLeases.lastOkAt`) after each such run, whether or
-not anything was due. The cron runs every 10 minutes, so 30 minutes is three
+not anything was due. The fallback cron runs every minute, so 5 minutes is five
 missed runs. "None recorded" means no such run since this field was added.
 With `SETTLEMENT_ENABLED=true`, "None recorded" is a warning at once: a
 settler that fails from its first run (for example with

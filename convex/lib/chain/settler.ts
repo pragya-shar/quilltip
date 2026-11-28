@@ -320,10 +320,11 @@ export type CycleResult = {
 // Freshness (#647)
 
 /**
- * Age of the last run that did not fail at which `/ops/chain` warns: three
- * missed runs of the 10-minute cron.
+ * Age of the last run that did not fail at which `/ops/chain` warns: five
+ * missed runs of the fallback cron, which runs every minute
+ * (`SETTLE_CRON_MINUTES`), and the first lag alert (`LAG_ALERT_MS`).
  */
-export const SETTLER_STALE_WARN_MS = 30 * 60 * 1000
+export const SETTLER_STALE_WARN_MS = 5 * 60 * 1000
 /**
  * Age at which it alerts: one day. A closing account's unlock comes
  * `WITHDRAW_DELAY` (about 3 days) after `withdraw_start`; after it, the

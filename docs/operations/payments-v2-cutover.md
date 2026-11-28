@@ -646,7 +646,9 @@ Once the `live` contract set is configured (stage 3), push backend code only
 while the indexer is caught up and no tab settlement is in flight:
 `/ops/chain` shows a `lastRunAt` within the last 2 minutes and `lagLedgers`
 under 720, and no `tabSettlements` row has status `PREPARED` or `SUBMITTED`.
-Push between two settler runs (every 10 minutes). A settlement that the
+A settler run starts 15 seconds after an accepted tab tip and every minute, so
+hold settlement for the push (`TAB_SETTLE_AFTER_ACCEPT_MS=off`) or push while no
+settlement is open. A settlement that the
 earlier code records just before the push is not held back from the reader's
 free balance until its `TabSettled` event is indexed. At stage 1 no tab exists
 yet, so the condition holds.
@@ -863,8 +865,8 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
   cron logs show that they return without work (no contract configured).
   Without v2 settings the five v2 crons make no RPC call and write no row
   (`scripts/chain/crons-unconfigured.test.ts`). Together they add about
-  3,800 short function calls a day (indexer and earnings sync every minute,
-  recheck every 2 minutes, settler every 10 minutes, config refresh hourly).
+  5,100 short function calls a day (indexer, earnings sync and settler every
+  minute, recheck every 2 minutes, config refresh hourly).
 - A release-only public query answers:
   `bunx convex run chain/config:getChainConfig` returns `"v2Enabled": false`
   and no contract IDs. (`/api/health` ships with the release frontend, so it is checked in
@@ -1042,7 +1044,7 @@ payments off if needed (section 6).
   of section 7.1 (section 7.3).
 
   `"busy"` or `"pending"` proves nothing: run it again after the open
-  settlement resolves (within 10 minutes). Stop on `"failed"`, `"expired"`,
+  settlement resolves (within about 6 minutes). Stop on `"failed"`, `"expired"`,
   `"rejected"` above 0, `"status": "disabled"`, or an error. Record the time
   and the result of the healthy run. A missing or malformed settler secret
   fails the run with `TAB_SETTLER_UNAVAILABLE` before the settlement cycle

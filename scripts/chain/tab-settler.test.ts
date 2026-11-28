@@ -2325,8 +2325,11 @@ describe('settler freshness (#647)', () => {
       return lease?.lastOkAt ?? null
     })
 
-  it('warns at 30 minutes and alerts at 24 hours, both well inside the 3-day withdrawal delay', () => {
-    expect(SETTLER_STALE_WARN_MS).toBe(30 * MIN)
+  it('warns at 5 minutes and alerts at 24 hours, both well inside the 3-day withdrawal delay', () => {
+    expect(SETTLER_STALE_WARN_MS).toBe(5 * MIN)
+    // Five missed runs of the fallback, and the first lag alert.
+    expect(SETTLER_STALE_WARN_MS).toBe(5 * SETTLE_CRON_MINUTES * MIN)
+    expect(SETTLER_STALE_WARN_MS).toBe(LAG_ALERT_MS[0])
     expect(SETTLER_STALE_ALERT_MS).toBe(24 * 60 * MIN)
     // WITHDRAW_DELAY: 51,840 ledgers of about 5 s.
     expect(SETTLER_STALE_ALERT_MS).toBeLessThan(51_840 * 5_000 - 24 * 60 * MIN)
@@ -2337,8 +2340,8 @@ describe('settler freshness (#647)', () => {
     })
     const level = (ageMs: number) => settlerFreshness(T0 - ageMs, T0).level
     expect(level(0)).toBe('ok')
-    expect(level(30 * MIN - 1)).toBe('ok')
-    expect(level(30 * MIN)).toBe('warning')
+    expect(level(5 * MIN - 1)).toBe('ok')
+    expect(level(5 * MIN)).toBe('warning')
     expect(level(24 * 60 * MIN - 1)).toBe('warning')
     expect(level(24 * 60 * MIN)).toBe('alert')
     // A clock behind the record reads as fresh, not negative.
@@ -2455,18 +2458,19 @@ describe('settler freshness (#647)', () => {
       })
       vi.advanceTimersByTime(10 * MIN)
     }
-    // With a good run before the failures, the warning comes 30 minutes on.
+    // With a good run before the failures, the warning comes 5 minutes on:
+    // five missed runs of the fallback.
     await runSettlementCycle(depsFor(t, new FakeTab()))
     const okAt = await lastOkAt(t)
     expect(okAt).not.toBeNull()
-    for (let minutes = 10; minutes <= 40; minutes += 10) {
-      vi.advanceTimersByTime(10 * MIN)
+    for (let minutes = 1; minutes <= 7; minutes++) {
+      vi.advanceTimersByTime(SETTLE_CRON_MINUTES * MIN)
       await expect(t.action(internal.tabSettler.settleDue, {})).rejects.toThrow(
         'TAB_SETTLER_UNAVAILABLE'
       )
       expect(await lastOkAt(t)).toBe(okAt)
       expect((await fresh()).level, `${minutes} min`).toBe(
-        minutes >= 30 ? 'warning' : 'ok'
+        minutes * MIN >= SETTLER_STALE_WARN_MS ? 'warning' : 'ok'
       )
     }
   })
