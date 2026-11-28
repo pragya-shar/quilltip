@@ -270,7 +270,7 @@ test.describe('testnet label', () => {
         detailed!.querySelector('.pay-network-detail')!
       )
       const result = {
-        display: label.display,
+        gap: [label.rowGap, label.columnGap],
         colour: label.color === want.color,
         name: {
           font: name.fontFamily === want.fontFamily,
@@ -286,7 +286,7 @@ test.describe('testnet label', () => {
       return result
     })
     expect(look).toEqual({
-      display: 'inline-flex',
+      gap: ['2px', '8px'],
       colour: true,
       name: {
         font: true,

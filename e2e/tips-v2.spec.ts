@@ -1947,52 +1947,70 @@ test.describe('the testnet label where a tip is offered (#691)', () => {
         await shot(page, 'tip-area-label', width)
       })
 
-      test('the tip area keeps its height when the button arrives', async ({
-        page,
-      }) => {
-        const errors = await open(page, 'hold=tip')
-        const area = page.locator('.reader-support')
-        const button = page.getByRole('button', { name: 'Tip article' })
-        await expect(area.locator('.skeleton').first()).toBeAttached()
-        await expect(button).toHaveCount(0)
-        const height = () =>
-          area.evaluate((node) => node.getBoundingClientRect().height)
-        const loading = await height()
-        // The button's box, relative to the area. A button that loses the
-        // reader's styling (#669's wrappers) gets a different one.
-        const boxOf = (selector: string) =>
-          area.evaluate((node, sel) => {
-            const a = node.getBoundingClientRect()
-            const b = node.querySelector(sel)!.getBoundingClientRect()
-            return [b.x - a.x, b.y - a.y, b.width, b.height]
-          }, selector)
-        const placeholder = await boxOf('.tip-trigger-placeholder')
-        // Every size the area takes from the release on, before each paint.
-        await area.evaluate((node) => {
-          const state = window as unknown as {
-            __tipAreaHeights: number[]
-            __releaseTipArea: () => void
-          }
-          state.__tipAreaHeights = []
-          new ResizeObserver((entries) => {
-            for (const entry of entries) {
-              state.__tipAreaHeights.push(entry.borderBoxSize[0]!.blockSize)
-            }
-          }).observe(node)
-          state.__releaseTipArea()
+      // `tip` holds the area before the tip code loads; `eligibility` holds
+      // it inside that code, where the placeholder sits in #669's
+      // display: contents wrappers.
+      for (const [hold, release, held] of [
+        // Before the tip code loads: ArticleTipActions' placeholder.
+        [
+          'tip',
+          '__releaseTipArea',
+          '.reader-support > .tip-trigger-placeholder',
+        ],
+        // Inside it: ArticleTipV2's placeholder, in the wrapper divs.
+        [
+          'eligibility',
+          '__releaseEligibility',
+          '.reader-support div .tip-trigger-placeholder',
+        ],
+      ] as const) {
+        test(`the tip area keeps its height when the button arrives (hold=${hold})`, async ({
+          page,
+        }) => {
+          const errors = await open(page, `hold=${hold}`)
+          const area = page.locator('.reader-support')
+          const button = page.getByRole('button', { name: 'Tip article' })
+          // The held placeholder, not one that shows on the way to it.
+          await expect(page.locator(held)).toBeAttached()
+          await expect(button).toHaveCount(0)
+          const height = () =>
+            area.evaluate((node) => node.getBoundingClientRect().height)
+          const loading = await height()
+          // The button's box, relative to the area. A button that loses the
+          // reader's styling (#669's wrappers) gets a different one.
+          const boxOf = (selector: string) =>
+            area.evaluate((node, sel) => {
+              const a = node.getBoundingClientRect()
+              const b = node.querySelector(sel)!.getBoundingClientRect()
+              return [b.x - a.x, b.y - a.y, b.width, b.height]
+            }, selector)
+          const placeholder = await boxOf('.tip-trigger-placeholder')
+          // Every size the area takes from the release on, before each paint.
+          await area.evaluate((node, name) => {
+            const state = window as unknown as {
+              __tipAreaHeights: number[]
+            } & Record<string, () => void>
+            state.__tipAreaHeights = []
+            new ResizeObserver((entries) => {
+              for (const entry of entries) {
+                state.__tipAreaHeights.push(entry.borderBoxSize[0]!.blockSize)
+              }
+            }).observe(node)
+            state[name]!()
+          }, release)
+          await expectLabelled(button)
+          expect(await height()).toBeCloseTo(loading, 1)
+          expect(await boxOf('button.tip-trigger')).toEqual(placeholder)
+          const seen = await page.evaluate(
+            () =>
+              (window as unknown as { __tipAreaHeights: number[] })
+                .__tipAreaHeights
+          )
+          expect(seen.length).toBeGreaterThan(0)
+          for (const size of seen) expect(size).toBeCloseTo(loading, 1)
+          expect(errors).toEqual([])
         })
-        await expectLabelled(button)
-        expect(await height()).toBeCloseTo(loading, 1)
-        expect(await boxOf('button.tip-trigger')).toEqual(placeholder)
-        const seen = await page.evaluate(
-          () =>
-            (window as unknown as { __tipAreaHeights: number[] })
-              .__tipAreaHeights
-        )
-        expect(seen.length).toBeGreaterThan(0)
-        for (const size of seen) expect(size).toBeCloseTo(loading, 1)
-        expect(errors).toEqual([])
-      })
+      }
 
       test('the passage tip action has its label while eligibility loads', async ({
         page,
