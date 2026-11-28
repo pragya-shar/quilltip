@@ -1,9 +1,14 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { useConvexAuth } from 'convex/react'
-import { takeIntent, type SignInIntent } from '@/components/read/signInIntent'
+import {
+  clearIntent,
+  takeIntent,
+  type SignInIntent,
+} from '@/components/read/signInIntent'
+import { clearReturnTop } from '@/components/read/returnLine'
 
 /**
  * MIRROR of the sign-in package's `useResumedIntent` (hooks/auth on
@@ -26,5 +31,21 @@ export function useResumedIntent<K extends SignInIntent['kind']>(
     const taken = takeIntent(kind, pathname ?? window.location.pathname)
     if (taken) setIntent(taken)
   }, [isAuthenticated, isLoading, kind, pathname])
+  // Signed out in another tab: this tab learns it here. What it kept for a
+  // return (a line, an amount, the line's place) is not for the next
+  // person, so it goes. An intent kept while signed out from the start is
+  // the sign-in it waits for, and stays.
+  const wasSignedIn = useRef(false)
+  useEffect(() => {
+    if (isLoading) return
+    if (isAuthenticated) {
+      wasSignedIn.current = true
+      return
+    }
+    if (!wasSignedIn.current) return
+    wasSignedIn.current = false
+    clearIntent()
+    clearReturnTop()
+  }, [isAuthenticated, isLoading])
   return intent
 }

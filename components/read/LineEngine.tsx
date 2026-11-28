@@ -163,6 +163,9 @@ function keepInViewSoon(span: PaintedSpan) {
 
 /** Set once a returning line was placed: no landing moves it after. */
 let placedOnReturn = false
+/** The reader's own input since the engine mounted: a wheel, a touch, a
+ * key or a press. A returning line is then not placed over their reading. */
+let readerMoved = false
 
 /**
  * Puts a line back at `top` on the screen (two frames on, once the mark is
@@ -170,6 +173,9 @@ let placedOnReturn = false
  * after this: the line the reader returns to wins.
  */
 function placeAtSoon(span: PaintedSpan, top: number) {
+  // The reader has moved since the page loaded: the line is chosen again,
+  // and the page stays where they put it.
+  if (readerMoved) return
   placedOnReturn = true
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
@@ -242,6 +248,9 @@ export function LineEngine({
   const [selecting, setSelecting] = useState(false)
 
   const onChoose = useCallback((chosen: ChosenPassage) => {
+    // A line chosen again on return, for a reader who has moved since the
+    // page loaded: the page stays where they put it.
+    if (chosen.via === 'intent' && readerMoved) return
     // A tap leaves the page where it is; a line under the bar comes up.
     keepInViewSoon(chosen)
   }, [])
@@ -348,6 +357,20 @@ export function LineEngine({
 
   // The margin layer is server HTML beside the body.
   useEffect(() => setMargin(document.getElementById(READ_MARGIN_ID)), [])
+
+  // The reader's own input, from now on (see `placeAtSoon`).
+  useEffect(() => {
+    readerMoved = false
+    const moved = () => {
+      readerMoved = true
+    }
+    const kinds = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+    for (const kind of kinds)
+      window.addEventListener(kind, moved, { once: true, passive: true })
+    return () => {
+      for (const kind of kinds) window.removeEventListener(kind, moved)
+    }
+  }, [])
 
   // The keys work from here on: their instructions show, and the body
   // names them as its description.

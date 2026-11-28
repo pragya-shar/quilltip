@@ -2211,6 +2211,38 @@ test('back from the set-up, the line is chosen again where the reader left it', 
   expect((await server(page)).requests).toBe(0)
 })
 
+test('back from the set-up, a reader who scrolled before sign-in answered stays where they are', async ({
+  page,
+}) => {
+  // Sign-in answers 1.5 s after each load.
+  await open(page, '&pay=device&auth=delay-1500')
+  await tapLine(page, 'person next to')
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Set up to tip $1' })
+  )
+  await expect(page).toHaveURL(/\/dashboard\/tab/)
+  await page.goBack()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  // The reader scrolls on before sign-in answers.
+  await page.keyboard.press('PageDown')
+  await settled(page)
+  const after = await page.evaluate(() => window.scrollY)
+  // Sign-in answers and the line is chosen again; the page stays.
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate,
+    { timeout: 5000 }
+  )
+  await settled(page)
+  expect(
+    Math.abs((await page.evaluate(() => window.scrollY)) - after)
+  ).toBeLessThanOrEqual(2)
+})
+
 test('with a balance and this device not set up, one press leads to the set-up and keeps the tip', async ({
   page,
 }) => {
