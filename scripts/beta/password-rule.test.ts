@@ -1,0 +1,309 @@
+/// <reference types="vite/client" />
+import { convexTest } from 'convex-test'
+import { ConvexError } from 'convex/values'
+import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
+import { Scrypt } from 'lucia'
+import { beforeAll, expect, test, vi } from 'vitest'
+import schema from '../../convex/schema'
+import { api } from '../../convex/_generated/api'
+import {
+  SIGN_UP_PER_EMAIL_LIMIT,
+  SIGN_UP_PER_EMAIL_WINDOW_MS,
+} from '../../convex/auth'
+import {
+  PASSWORD_MAX_LENGTH,
+  passwordMeetsRule,
+  passwordRuleMessage,
+} from '../../lib/validations/password-rules'
+
+// The password rule on the server (convex/auth.ts): at least 8 characters,
+// any characters, no rule about letter kinds; the other checks stand.
+
+// Each sign-up and sign-in here hashes a password (scrypt), and a test may
+// make thirty of them: give these tests more than the default 5 s on a
+// shared runner.
+vi.setConfig({ testTimeout: 30_000 })
+
+const modules = import.meta.glob('../../convex/**/*.ts')
+const newTest = () => convexTest(schema, modules)
+type T = ReturnType<typeof newTest>
+
+beforeAll(async () => {
+  const keys = await generateKeyPair('RS256', { extractable: true })
+  process.env.JWT_PRIVATE_KEY = (await exportPKCS8(keys.privateKey))
+    .trimEnd()
+    .replace(/\n/g, ' ')
+  process.env.JWKS = JSON.stringify({
+    keys: [{ use: 'sig', ...(await exportJWK(keys.publicKey)) }],
+  })
+  process.env.CONVEX_SITE_URL = 'https://backend.example.test'
+  process.env.SITE_URL = 'https://app.example.test'
+})
+
+const signIn = (t: T, params: Record<string, string>) =>
+  t.action(api.auth.signIn, { provider: 'password', params })
+
+const signUp = (t: T, email: string, password: string) =>
+  signIn(t, { email, password, flow: 'signUp' })
+
+async function refusal(promise: Promise<unknown>) {
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e
+  )
+  expect(error).toBeInstanceOf(ConvexError)
+  return (error as ConvexError<string>).data
+}
+
+test('7 characters are refused, and no account is made', async () => {
+  const t = newTest()
+  expect(await refusal(signUp(t, 'seven@example.test', 'abcdefg'))).toBe(
+    'INVALID_PASSWORD'
+  )
+  const users = await t.run((ctx) => ctx.db.query('users').collect())
+  expect(users).toEqual([])
+})
+
+test('8 characters of one kind are enough', async () => {
+  const t = newTest()
+  const result = await signUp(t, 'eight@example.test', 'abcdefgh')
+  expect(result.tokens).toBeTruthy()
+  const again = await signIn(t, {
+    email: 'eight@example.test',
+    password: 'abcdefgh',
+    flow: 'signIn',
+  })
+  expect(again.tokens).toBeTruthy()
+})
+
+test('a long passphrase with spaces is accepted', async () => {
+  const t = newTest()
+  const phrase = 'correct horse battery staple on a quiet train'
+  expect((await signUp(t, 'phrase@example.test', phrase)).tokens).toBeTruthy()
+  expect(
+    (
+      await signIn(t, {
+        email: 'phrase@example.test',
+        password: phrase,
+        flow: 'signIn',
+      })
+    ).tokens
+  ).toBeTruthy()
+})
+
+test('a password longer than the bound is refused', async () => {
+  const t = newTest()
+  const long = 'a'.repeat(PASSWORD_MAX_LENGTH + 1)
+  expect(await refusal(signUp(t, 'long@example.test', long))).toBe(
+    'INVALID_PASSWORD'
+  )
+})
+
+test('an account made under the old rule signs in unchanged', async () => {
+  const t = newTest()
+  // Uppercase, lowercase and a number, as the old rule asked.
+  const old = 'OldRule1pass'
+  await signUp(t, 'older@example.test', old)
+  const result = await signIn(t, {
+    email: 'older@example.test',
+    password: old,
+    flow: 'signIn',
+  })
+  expect(result.tokens).toBeTruthy()
+  // A wrong password is still refused.
+  const wrong = await signIn(t, {
+    email: 'older@example.test',
+    password: 'oldrule1pass',
+    flow: 'signIn',
+  }).then(
+    () => null,
+    (e: unknown) => e
+  )
+  expect(wrong).toBeInstanceOf(Error)
+})
+
+test('the forms say the same rule the server holds', () => {
+  expect(passwordMeetsRule('abcdefg')).toBe(false)
+  expect(passwordMeetsRule('abcdefgh')).toBe(true)
+  expect(passwordMeetsRule('a b c d ')).toBe(true)
+  expect(passwordRuleMessage('abcdefg')).toBe('Use at least 8 characters.')
+  expect(passwordRuleMessage('a'.repeat(PASSWORD_MAX_LENGTH + 1))).toBe(
+    `Use at most ${PASSWORD_MAX_LENGTH} characters.`
+  )
+  expect(passwordRuleMessage('abcdefgh')).toBeNull()
+})
+
+// Sign-up makes new accounts. For an email that has a password account it
+// answers EMAIL_IN_USE, then SIGN_UP_RATE_LIMITED, whatever the password,
+// and the sheet's create form then signs in with sign-in. In-use answers
+// are counted per email (case and spaces folded); a new-account answer is
+// never counted. The full set: scripts/beta/signup-existing-email.test.ts.
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => null,
+    (e: unknown) => (e instanceof ConvexError ? (e.data as string) : 'error')
+  )
+
+test('sign-up answers EMAIL_IN_USE, then SIGN_UP_RATE_LIMITED, for an email that has an account, whatever the password', async () => {
+  const t = newTest()
+  const email = 'taken@example.test'
+  const password = 'the right passphrase'
+  await signUp(t, email, password)
+  const answers: (string | null)[] = []
+  for (let attempt = 0; attempt < 30; attempt++)
+    answers.push(await failure(signUp(t, email, `other passphrase ${attempt}`)))
+  answers.push(await failure(signUp(t, email, password)))
+  expect(answers.slice(0, 5)).toEqual(Array(5).fill('EMAIL_IN_USE'))
+  expect(new Set(answers.slice(5))).toEqual(new Set(['SIGN_UP_RATE_LIMITED']))
+  expect(await t.run((ctx) => ctx.db.query('users').collect())).toHaveLength(1)
+})
+
+test('sign-up answers EMAIL_IN_USE while sign-in is resting for the account', async () => {
+  const t = newTest()
+  const email = 'resting@example.test'
+  const password = 'the right passphrase'
+  await signUp(t, email, password)
+  for (let attempt = 0; attempt < 10; attempt++)
+    await signIn(t, {
+      email,
+      password: `wrong passphrase ${attempt}`,
+      flow: 'signIn',
+    }).catch(() => null)
+  expect(await failure(signIn(t, { email, password, flow: 'signIn' }))).toBe(
+    'TOO_MANY_ATTEMPTS'
+  )
+  expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
+})
+
+test('an account stored with capitals is matched as stored: sign-up answers EMAIL_IN_USE', async () => {
+  const t = newTest()
+  const email = 'Old.Reader@Example.test'
+  const password = 'the right passphrase'
+  await signUp(t, email, password)
+  for (let attempt = 0; attempt < 10; attempt++)
+    await signIn(t, {
+      email,
+      password: `wrong passphrase ${attempt}`,
+      flow: 'signIn',
+    }).catch(() => null)
+  expect(await failure(signIn(t, { email, password, flow: 'signIn' }))).toBe(
+    'TOO_MANY_ATTEMPTS'
+  )
+  expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
+})
+
+test('sign-in failures answer with one code for an unknown email and a wrong password', async () => {
+  const t = newTest()
+  await signUp(t, 'known@example.test', 'the right passphrase')
+  expect(
+    await failure(
+      signIn(t, {
+        email: 'known@example.test',
+        password: 'not this one',
+        flow: 'signIn',
+      })
+    )
+  ).toBe('INVALID_CREDENTIALS')
+  expect(
+    await failure(
+      signIn(t, {
+        email: 'nobody@example.test',
+        password: 'not this one',
+        flow: 'signIn',
+      })
+    )
+  ).toBe('INVALID_CREDENTIALS')
+})
+
+test('after EMAIL_IN_USE, the form signs in with the same password', async () => {
+  const t = newTest()
+  const email = 'returning@example.test'
+  const password = 'the right passphrase'
+  await signUp(t, email, password)
+  expect(await failure(signUp(t, email, password))).toBe('EMAIL_IN_USE')
+  expect(
+    (await signIn(t, { email, password, flow: 'signIn' })).tokens
+  ).toBeTruthy()
+})
+
+test('a new-account answer is never counted: a free address can always sign up', async () => {
+  const t = newTest()
+  // Someone else signs up, again and again, with spellings of the address.
+  for (let attempt = 0; attempt < 12; attempt++)
+    await signUp(t, 'Fresh@example.test ', `passphrase ${attempt}`).catch(
+      () => null
+    )
+  // The address as the person types it has no account: it signs up.
+  expect(
+    (await signUp(t, 'fresh@example.test', 'a fine passphrase')).tokens
+  ).toBeTruthy()
+})
+
+test('the count is 5 in-use answers an hour per email, case and spaces folded', async () => {
+  expect(SIGN_UP_PER_EMAIL_LIMIT).toBe(5)
+  expect(SIGN_UP_PER_EMAIL_WINDOW_MS).toBe(60 * 60 * 1000)
+  const t = newTest()
+  await signUp(t, 'fold@example.test', 'the right passphrase')
+  await signUp(t, ' FOLD@example.test', 'the right passphrase')
+  for (let attempt = 0; attempt < 6; attempt++)
+    await signUp(t, 'fold@example.test', `passphrase ${attempt}`).catch(
+      () => null
+    )
+  const rows = await t.run((ctx) => ctx.db.query('rateLimits').collect())
+  expect(
+    rows
+      .filter((row) => row.key.startsWith('sign-up:'))
+      .map((row) => [row.key, row.count])
+  ).toEqual([['sign-up:fold@example.test', 5]])
+})
+
+test('each sign-up refusal costs one hash, as a new account does', async () => {
+  const t = newTest()
+  const hash = vi.spyOn(Scrypt.prototype, 'hash')
+  try {
+    await signUp(t, 'cost@example.test', 'the right passphrase')
+    expect(hash).toHaveBeenCalledTimes(1)
+    const answers: (string | null)[] = []
+    for (let attempt = 0; attempt < SIGN_UP_PER_EMAIL_LIMIT + 2; attempt++) {
+      hash.mockClear()
+      answers.push(
+        await failure(signUp(t, 'cost@example.test', `passphrase ${attempt}`))
+      )
+      expect(hash).toHaveBeenCalledTimes(1)
+    }
+    expect(new Set(answers)).toEqual(
+      new Set(['EMAIL_IN_USE', 'SIGN_UP_RATE_LIMITED'])
+    )
+  } finally {
+    hash.mockRestore()
+  }
+})
+
+test('a password that breaks the rule gets INVALID_PASSWORD, for a new email and one in use', async () => {
+  const t = newTest()
+  await signUp(t, 'inuse@example.test', 'the right passphrase')
+  expect(await failure(signUp(t, 'inuse@example.test', 'short'))).toBe(
+    'INVALID_PASSWORD'
+  )
+  expect(await failure(signUp(t, 'new@example.test', 'short'))).toBe(
+    'INVALID_PASSWORD'
+  )
+})
+
+test('the bound is 256 characters, counted as the reader sees them', async () => {
+  const t = newTest()
+  expect(PASSWORD_MAX_LENGTH).toBe(256)
+  expect(
+    (await signUp(t, 'at-bound@example.test', 'a'.repeat(256))).tokens
+  ).toBeTruthy()
+  expect(await failure(signUp(t, 'over@example.test', 'a'.repeat(257)))).toBe(
+    'INVALID_PASSWORD'
+  )
+  // Four emoji are four characters, not eight.
+  expect(await failure(signUp(t, 'four@example.test', '🙂🙂🙂🙂'))).toBe(
+    'INVALID_PASSWORD'
+  )
+  expect(
+    (await signUp(t, 'eight@emoji.test', '🙂🙂🙂🙂🙂🙂🙂🙂')).tokens
+  ).toBeTruthy()
+})

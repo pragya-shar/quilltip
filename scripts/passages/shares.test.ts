@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
 /**
  * Passage share links (`convex/shares.ts`): a removed or changed line is never
- * shown again through a shared link, a link whose line or article is gone is
- * indistinguishable from an unknown code, and a stale quote is not kept.
+ * shown again through a shared link, which lands on its article instead; a
+ * link whose article is unpublished or deleted, or whose row is gone, is
+ * indistinguishable from an unknown code; and a stale quote is not kept.
  */
 import { convexTest } from 'convex-test'
 import { ConvexError } from 'convex/values'
@@ -266,7 +267,7 @@ describe('create', () => {
     ].map((c) => c.code)
     expect(new Set(codes).size).toBe(3)
     const answers = await Promise.all(
-      codes.map((code) => t.mutation(api.shares.resolve, { code }))
+      codes.map((code) => t.query(api.shares.resolve, { code }))
     )
     expect(answers[1]).toEqual(answers[0])
     expect(answers[2]).toEqual(answers[0])
@@ -436,7 +437,7 @@ describe('create', () => {
       kind: 'canonical',
       quote: SHARED,
     })
-    expect(await t.mutation(api.shares.resolve, { code })).toMatchObject({
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
       status: 'exact',
     })
     expect(await shareTide(t, ids.article)).toEqual({ code })
@@ -447,7 +448,7 @@ describe('resolve', () => {
   test('exact: the stored range and the current text, nothing else', async () => {
     const { t, ids, reader } = await setup()
     const { code } = await shareTide(reader, ids.article)
-    const result = await t.mutation(api.shares.resolve, { code })
+    const result = await t.query(api.shares.resolve, { code })
     expect(result).toEqual({
       status: 'exact',
       article: {
@@ -480,7 +481,7 @@ describe('resolve', () => {
         'People read on the crossing. A man folds his paper.'
       )
     )
-    expect(await t.mutation(api.shares.resolve, { code })).toMatchObject({
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
       status: 'exact',
       passage: { sentenceStart: 1, sentenceEnd: 1 },
     })
@@ -497,7 +498,7 @@ describe('resolve', () => {
     )
     await edit(t, ids.article, after)
     const start = canonicalText(after).text.indexOf(SHARED)
-    expect(await t.mutation(api.shares.resolve, { code })).toMatchObject({
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
       status: 'moved',
       passage: {
         passageId,
@@ -515,7 +516,7 @@ describe('resolve', () => {
     const { t, ids, reader } = await setup()
     const { code } = await shareTide(reader, ids.article)
     await t.run((ctx) => ctx.db.patch(ids.author, { username: 'tomas-r' }))
-    expect((await t.mutation(api.shares.resolve, { code }))!.article.href).toBe(
+    expect((await t.query(api.shares.resolve, { code }))!.article.href).toBe(
       '/tomas-r/the-ferry-timetable'
     )
   })
@@ -549,17 +550,23 @@ describe('resolve', () => {
       ),
     },
   ])(
-    'gone ($name): null, like an unknown code, and the quote is cleared',
+    'gone ($name): the article and no line; the clean-up clears the quote',
     async ({ content }) => {
       const { t, ids, reader } = await setup()
       const { code } = await shareTide(reader, ids.article)
       await edit(t, ids.article, content)
-      const unknown = await t.mutation(api.shares.resolve, {
-        code: 'zzzzzzzz',
+      const answer = await t.query(api.shares.resolve, { code })
+      expect(answer).toEqual({
+        status: 'changed',
+        article: expect.objectContaining({ id: ids.article }),
+        passage: null,
       })
-      const answer = await t.mutation(api.shares.resolve, { code })
-      expect(answer).toBeNull()
-      expect(answer).toEqual(unknown)
+      expect(JSON.stringify(answer)).not.toContain(SHARED)
+      // The read wrote nothing: the row keeps its quote until the clean-up.
+      expect((await shareRow(t, code))!.quote).toBe(SHARED)
+      await t.mutation(internal.shares.reconcileArticle, {
+        articleId: ids.article,
+      })
       await t.finishAllScheduledFunctions(vi.runAllTimers)
       expect(await shareRow(t, code)).toMatchObject({
         quote: null,
@@ -568,7 +575,11 @@ describe('resolve', () => {
         sentenceEnd: null,
         clearedAt: expect.any(Number),
       })
-      expect(await t.mutation(api.shares.resolve, { code })).toBeNull()
+      // Cleared, inside its retention: still the article, still no line.
+      expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+        status: 'changed',
+        passage: null,
+      })
     }
   )
 
@@ -583,7 +594,7 @@ describe('resolve', () => {
         `People read on the crossing. ${SHARED}`
       )
     )
-    expect(await t.mutation(api.shares.resolve, { code })).toMatchObject({
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
       status: 'changed',
       passage: null,
     })
@@ -595,13 +606,13 @@ describe('resolve', () => {
     const twice = doc(`${SHARED} One more line.`, `${SHARED} The end.`)
     const { t, ids, reader } = await setup(twice)
     const { code } = await shareAt(reader, ids.article, 1, 2)
-    expect(await t.mutation(api.shares.resolve, { code })).toMatchObject({
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
       status: 'exact',
       passage: { sentenceStart: 0, sentenceEnd: 0 },
     })
   })
 
-  test('unknown, malformed, removed, unpublished and deleted all answer the same null', async () => {
+  test('unknown, malformed, unpublished and deleted all answer the same null; a removed line its article', async () => {
     const { t, ids, reader } = await setup()
     const removed = await shareTide(reader, ids.article)
     const hidden = await shareAt(reader, ids.article, PEOPLE_START)
@@ -614,39 +625,39 @@ describe('resolve', () => {
       )
     )
     const answers = [
-      await t.mutation(api.shares.resolve, { code: 'zzzzzzzz' }),
-      await t.mutation(api.shares.resolve, { code: 'not a code!' }),
-      await t.mutation(api.shares.resolve, { code: 'x'.repeat(10_000) }),
-      await t.mutation(api.shares.resolve, { code: removed.code }),
+      await t.query(api.shares.resolve, { code: 'zzzzzzzz' }),
+      await t.query(api.shares.resolve, { code: 'not a code!' }),
+      await t.query(api.shares.resolve, { code: 'x'.repeat(10_000) }),
     ]
+    expect(
+      await t.query(api.shares.resolve, { code: removed.code })
+    ).toMatchObject({ status: 'changed', passage: null })
     await t.run((ctx) => ctx.db.patch(ids.article, { published: false }))
-    answers.push(await t.mutation(api.shares.resolve, { code: hidden.code }))
+    answers.push(await t.query(api.shares.resolve, { code: hidden.code }))
     await t.run((ctx) => ctx.db.delete(ids.article))
-    answers.push(await t.mutation(api.shares.resolve, { code: hidden.code }))
-    expect(answers).toEqual([null, null, null, null, null, null])
+    answers.push(await t.query(api.shares.resolve, { code: hidden.code }))
+    expect(answers).toEqual([null, null, null, null, null])
   })
 
-  test('a cleared row is read as an unknown code: no article work', async () => {
+  test('a cleared row inside its retention: its article, with no text searched', async () => {
     const { t, ids, reader } = await setup()
     const tide = await shareTide(reader, ids.article)
     const live = await shareAt(reader, ids.article, PEOPLE_START)
     await edit(t, ids.article, doc('People read on the crossing.'))
-    await t.mutation(internal.shares.clearIfStale, {
-      shareId: (await shareRow(t, tide.code))!._id,
+    await t.mutation(internal.shares.reconcileArticle, {
+      articleId: ids.article,
     })
     expect((await shareRow(t, tide.code))!.quote).toBeNull()
     const normalize = vi.spyOn(String.prototype, 'normalize')
     try {
       expect(
-        await t.mutation(api.shares.resolve, { code: tide.code })
-      ).toBeNull()
-      expect(
-        await t.mutation(api.shares.resolve, { code: 'zzzzzzzz' })
-      ).toBeNull()
+        await t.query(api.shares.resolve, { code: tide.code })
+      ).toMatchObject({ status: 'changed', passage: null })
+      expect(await t.query(api.shares.resolve, { code: 'zzzzzzzz' })).toBeNull()
       // Splitting sentences normalizes each one; neither call split any.
       expect(normalize).not.toHaveBeenCalled()
       expect(
-        await t.mutation(api.shares.resolve, { code: live.code })
+        await t.query(api.shares.resolve, { code: live.code })
       ).toMatchObject({ status: 'moved' })
       expect(normalize).toHaveBeenCalled()
     } finally {
@@ -657,24 +668,58 @@ describe('resolve', () => {
         ctx.db.system.query('_scheduled_functions').collect()
       )
     ).toHaveLength(0)
+    // Unpublished: a cleared row answers null, like an unknown code.
+    await t.run((ctx) => ctx.db.patch(ids.article, { published: false }))
+    expect(await t.query(api.shares.resolve, { code: tide.code })).toBeNull()
   })
 
   test('the returned text is normalized and capped', async () => {
     const spaced = `Wide${' '.repeat(5_000)}spaces here.`
     const { t, ids, reader } = await setup(doc(spaced))
     const { code } = await shareAt(reader, ids.article, 0)
-    const result = await t.mutation(api.shares.resolve, { code })
+    const result = await t.query(api.shares.resolve, { code })
     expect(result!.passage!.text).toBe('Wide spaces here.')
   })
 })
 
-describe('resolve writes nothing on the normal path', () => {
-  test('exact, moved, unknown, unpublished and deleted: no write anywhere', async () => {
+describe('resolve writes nothing', () => {
+  test('a line edited a moment ago, before any clean-up: the article, no stored words', async () => {
+    const { t, ids, reader } = await setup()
+    const { code } = await shareTide(reader, ids.article)
+    // The line now occurs twice: changed, with no passage and no quote.
+    await edit(
+      t,
+      ids.article,
+      doc(
+        `The ferry leaves at seven. ${SHARED}`,
+        `People read on the crossing. ${SHARED}`
+      )
+    )
+    let before = await snapshot(t)
+    const changed = await t.query(api.shares.resolve, { code })
+    expect(changed).toMatchObject({ status: 'changed', passage: null })
+    expect(await snapshot(t)).toEqual(before)
+    // The line is reworded: the article only, and the stored words appear
+    // nowhere.
+    await edit(
+      t,
+      ids.article,
+      doc('The ferry leaves at seven. The tide decides the rest of the night.')
+    )
+    before = await snapshot(t)
+    const gone = await t.query(api.shares.resolve, { code })
+    expect(gone).toMatchObject({ status: 'changed', passage: null })
+    expect(await snapshot(t)).toEqual(before)
+    expect((await shareRow(t, code))!.quote).toBe(SHARED)
+    expect(JSON.stringify([changed, gone])).not.toContain(SHARED)
+  })
+
+  test('exact, moved, gone, unknown, unpublished and deleted: no write anywhere', async () => {
     const { t, ids, reader } = await setup()
     const { code } = await shareTide(reader, ids.article)
     let before = await snapshot(t)
-    await t.mutation(api.shares.resolve, { code })
-    await t.mutation(api.shares.resolve, { code: 'zzzzzzzz' })
+    await t.query(api.shares.resolve, { code })
+    await t.query(api.shares.resolve, { code: 'zzzzzzzz' })
     expect(await snapshot(t)).toEqual(before)
 
     await edit(
@@ -686,19 +731,19 @@ describe('resolve writes nothing on the normal path', () => {
       )
     )
     before = await snapshot(t)
-    expect(await t.mutation(api.shares.resolve, { code })).toMatchObject({
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
       status: 'moved',
     })
     expect(await snapshot(t)).toEqual(before)
 
     await t.run((ctx) => ctx.db.patch(ids.article, { published: false }))
     before = await snapshot(t)
-    expect(await t.mutation(api.shares.resolve, { code })).toBeNull()
+    expect(await t.query(api.shares.resolve, { code })).toBeNull()
     expect(await snapshot(t)).toEqual(before)
 
     await t.run((ctx) => ctx.db.delete(ids.article))
     before = await snapshot(t)
-    expect(await t.mutation(api.shares.resolve, { code })).toBeNull()
+    expect(await t.query(api.shares.resolve, { code })).toBeNull()
     expect(await snapshot(t)).toEqual(before)
   })
 })
@@ -808,8 +853,12 @@ describe('reconcileArticle and the article paths', () => {
     await t.mutation(internal.articles.setAllArticlesToDraft, {})
     await t.finishAllScheduledFunctions(vi.runAllTimers)
     await t.run((ctx) => ctx.db.patch(ids.article, { published: true }))
+    // Cleared rows of a public article: the article, never the old line.
     for (const { code } of [old, anon])
-      expect(await t.mutation(api.shares.resolve, { code })).toBeNull()
+      expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+        status: 'changed',
+        passage: null,
+      })
     const again = await shareTide(reader, ids.article)
     expect(again.code).not.toBe(old.code)
     const anonAgain = await shareTide(t, ids.article)
@@ -818,7 +867,7 @@ describe('reconcileArticle and the article paths', () => {
       await canonicalCode(SECRET, ids.article, passageId, 1)
     )
     expect(
-      await t.mutation(api.shares.resolve, { code: anonAgain.code })
+      await t.query(api.shares.resolve, { code: anonAgain.code })
     ).toMatchObject({ status: 'exact' })
   })
 
@@ -1072,10 +1121,7 @@ describe('sweep', () => {
         articleId: ids.article,
       })
     ).toEqual({ cleared: 0, done: true })
-    expect(
-      await t.mutation(internal.shares.clearIfStale, { shareId: row._id })
-    ).toBe(false)
-    expect(await t.mutation(api.shares.resolve, { code: tide.code })).toBeNull()
+    expect(await t.query(api.shares.resolve, { code: tide.code })).toBeNull()
     expect((await shareRow(t, tide.code))!.quote).toBe(SHARED)
   })
   test('walks at least 60,000 rows a day, more than signed-out sharing can add', () => {
@@ -1198,9 +1244,7 @@ describe('sweep', () => {
       purged: 1,
     })
     expect(await shareRow(t, first.code)).toBeNull()
-    expect(
-      await t.mutation(api.shares.resolve, { code: first.code })
-    ).toBeNull()
+    expect(await t.query(api.shares.resolve, { code: first.code })).toBeNull()
     await t.run((ctx) => ctx.db.patch(ids.article, { published: true }))
     // The same line again: its first canonical code is retired, so another.
     const again = await shareTide(t, ids.article)

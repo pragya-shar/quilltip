@@ -1,3 +1,5 @@
+@layer base, components, surfaces;
+
 @layer components {
   /* Money figure */
   .qt-money {
@@ -188,6 +190,27 @@
   }
   .qt-tip__amount {
     flex-shrink: 0;
+  }
+  /* A wait's second line: under the words, inside the button, so the
+   * button keeps its size and nothing around it moves. */
+  .qt-tip__button:has(.qt-tip__detail) {
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--qt-space-2);
+    row-gap: 0;
+    align-content: center;
+  }
+  .qt-tip__button:has(.qt-tip__detail) .qt-tip__nib {
+    grid-row: span 2;
+  }
+  .qt-tip__detail {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--qt-text-ui-xs);
+    line-height: var(--qt-lh-ui-xs);
+    font-weight: var(--qt-weight-ui);
+    opacity: 0.8;
   }
   .qt-tip__button {
     max-width: 100%;
@@ -430,24 +453,55 @@
     text-decoration-style: dashed;
     text-decoration-color: var(--qt-marker-ink);
   }
+  /* A tip just accepted: the flood (system/lineMotion, drawn behind the
+   * text) raises the band to full marker; the mark's own fill and the
+   * bleed take over once it is full, and the ink turns to the ink on the
+   * marker as the flood reaches it. */
   .qt-mark[data-fresh] {
-    background-image: linear-gradient(var(--qt-mark-fill), var(--qt-mark-fill));
-    background-color: transparent;
-    background-repeat: no-repeat;
-    animation: qt-stroke var(--qt-dur-stroke) var(--qt-ease-out) both;
+    animation: qt-fresh-fill 1ms linear
+      calc(
+        var(--qt-flood-delay) + var(--qt-dur-stroke) + var(--qt-flood-step) *
+          (var(--qt-flood-lines, 1) - 1)
+      )
+      backwards;
+    transition: color var(--qt-dur-stroke) var(--qt-ease-sheet)
+      var(--qt-flood-delay);
   }
-  /* The stroke draws, then the bleed joins it. */
-  @keyframes qt-stroke {
+  @keyframes qt-fresh-fill {
     from {
-      background-size: 0% 100%;
+      background-color: transparent;
       box-shadow: 0 0 0 var(--qt-mark-bleed) transparent;
     }
-    99% {
+  }
+  /* Its check comes once the colour has: the cue that is not colour. */
+  .qt-mark[data-fresh] + .qt-mark__check > * {
+    animation: qt-check-in var(--qt-dur-quick) var(--qt-ease-out)
+      calc(
+        var(--qt-flood-delay) + var(--qt-dur-stroke) + var(--qt-flood-step) *
+          var(--qt-flood-lines, 1)
+      )
+      backwards;
+  }
+  @keyframes qt-fresh-fade {
+    from {
+      background-color: transparent;
       box-shadow: 0 0 0 var(--qt-mark-bleed) transparent;
     }
-    to {
-      background-size: 100% 100%;
-      box-shadow: 0 0 0 var(--qt-mark-bleed) var(--qt-mark-fill);
+  }
+  @keyframes qt-check-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    /* The fill itself fades in: plain CSS, whether or not the motion has
+     * loaded. */
+    .qt-mark[data-fresh] {
+      animation: qt-fresh-fade var(--qt-dur-crossfade) linear backwards;
+      transition: color var(--qt-dur-crossfade) linear;
+    }
+    .qt-mark[data-fresh] + .qt-mark__check > * {
+      animation: qt-check-in var(--qt-dur-crossfade) linear backwards;
     }
   }
   /* The count after a line takes no width either: raised over the space
@@ -470,8 +524,10 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  /* The check after your line takes no width: it sits raised over the
-   * space after the line, like a superscript, so tipping never rewraps. */
+  /* The check after your line takes no width, so tipping never rewraps. It
+   * sits after the line's last word, a little raised, sized with the text
+   * and inside its own line's height: on a line that wraps it never reaches
+   * into the line above. */
   .qt-mark__check {
     position: relative;
     display: inline-block;
@@ -482,7 +538,12 @@
   .qt-mark__check > * {
     position: absolute;
     inset-inline-start: 0.12em;
-    inset-block-end: 0.55em;
+    inset-block-end: 0.12em;
+    width: 0.75em;
+    height: 0.75em;
+    /* The base rule caps an svg at its parent's width, and this parent
+     * takes none: without this the check is never painted. */
+    max-width: none;
   }
 
   /* Drawn outside the text: margin ticks and the hold's band. */
@@ -507,34 +568,84 @@
       opacity: 0.25;
     }
   }
-  .qt-line-overlay__band {
+  /* The band and the flood (system/lineMotion). Each bar is a whole line
+   * box, scaled to its bottom share; its fill grows across it in reading
+   * order over the wait, then holds full. The flood scales the bar to the
+   * whole line box. Transforms only; both engines paint them the same. */
+  .qt-line-motion {
+    position: static;
+  }
+  /* While the motion loads (rarely seen): the band, still. */
+  .qt-line-overlay__static-band {
     position: absolute;
     z-index: -1;
-    background: var(--qt-marker);
-    clip-path: inset(calc(100% - var(--qt-hold-band)) 0 0 0);
-    transform: scaleX(0);
-    transform-origin: left center;
-    animation: qt-band calc(var(--qt-dur-hold) * var(--qt-band-share)) linear
-      calc(var(--qt-dur-hold) * var(--qt-band-delay)) forwards;
+    background: linear-gradient(
+      to top,
+      var(--qt-marker) calc(100% * var(--qt-hold-band-share)),
+      transparent 0
+    );
     pointer-events: none;
   }
-  [dir='rtl'] .qt-line-overlay__band {
-    transform-origin: right center;
+  .qt-line-motion__bar {
+    position: absolute;
+    z-index: -1;
+    transform-origin: left bottom;
+    transform: scaleY(var(--qt-hold-band-share));
+    pointer-events: none;
+  }
+  [dir='rtl'] .qt-line-motion__bar {
+    transform-origin: right bottom;
+  }
+  .qt-line-motion__bar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 0.18em;
+    background: var(--qt-marker);
+    transform-origin: inherit;
+    transform: scaleX(0);
+    animation: qt-band var(--qt-band-ms, 0ms) linear var(--qt-band-at, 0ms)
+      forwards;
   }
   @keyframes qt-band {
     to {
       transform: scaleX(1);
     }
   }
-  /* The hold is a rule: reduced motion keeps the band's timing. */
+  .qt-line-motion[data-flood] .qt-line-motion__bar {
+    transform: scaleY(1);
+    transition: transform var(--qt-dur-stroke) var(--qt-ease-sheet)
+      calc(var(--qt-flood-delay) + var(--qt-flood-step) * var(--qt-flood-i, 0));
+  }
+  .qt-line-motion[data-flood] .qt-line-motion__bar::after {
+    animation: none;
+    transform: scaleX(1);
+  }
+  /* Reduced motion: nothing rises. The band keeps its growth over the
+   * hold, as before: the hold is a rule, and its band is its clock. The
+   * flood fades in over it. */
   @media (prefers-reduced-motion: reduce) {
-    .qt-line-overlay__band {
-      animation-duration: calc(
-        var(--qt-dur-hold) * var(--qt-band-share)
-      ) !important;
-      animation-delay: calc(
-        var(--qt-dur-hold) * var(--qt-band-delay)
-      ) !important;
+    .qt-line-motion__bar {
+      transform: none;
+    }
+    .qt-line-motion__bar::after {
+      inset-block-start: calc(100% * (1 - var(--qt-hold-band-share)));
+    }
+    .qt-line-motion__bar::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 0.18em;
+      background: var(--qt-marker);
+      opacity: 0;
+    }
+    .qt-line-motion[data-flood] .qt-line-motion__bar {
+      transform: none;
+      transition: none;
+    }
+    .qt-line-motion[data-flood] .qt-line-motion__bar::before {
+      opacity: 1;
+      transition: opacity var(--qt-dur-crossfade) linear;
     }
   }
   @media (forced-colors: active) {
@@ -546,7 +657,9 @@
       color: HighlightText;
     }
     .qt-line-overlay__tick,
-    .qt-line-overlay__band {
+    .qt-line-overlay__static-band,
+    .qt-line-motion__bar::after,
+    .qt-line-motion__bar::before {
       forced-color-adjust: none;
       background: Highlight;
     }

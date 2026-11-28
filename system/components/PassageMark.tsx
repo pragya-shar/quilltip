@@ -53,6 +53,8 @@ type PassageMarkProps = {
   fresh?: boolean
   /** Restarts the hold's band (+$1). */
   holdKey?: number | string
+  /** The band's length when the wait is longer than the hold (ms). */
+  bandMs?: number
   className?: string
 }
 
@@ -68,6 +70,7 @@ export function PassageMark({
   count,
   fresh,
   holdKey,
+  bandMs,
   className,
 }: PassageMarkProps) {
   const states: readonly PassageState[] =
@@ -88,11 +91,13 @@ export function PassageMark({
   // The one thing drawn outside the text: the hold's band, else a tick.
   const overlay = has('holding')
     ? 'holding'
-    : has('chosen')
-      ? 'chosen'
-      : has('place')
-        ? 'place'
-        : null
+    : fresh && has('mine')
+      ? 'flood'
+      : has('chosen')
+        ? 'chosen'
+        : has('place')
+          ? 'place'
+          : null
   return (
     <>
       <mark
@@ -113,7 +118,9 @@ export function PassageMark({
           <Icon icon={DoneIcon} size={16} />
         </span>
       ) : null}
-      {overlay ? <LineOverlay kind={overlay} restartKey={holdKey} /> : null}
+      {overlay ? (
+        <LineOverlay kind={overlay} restartKey={holdKey} bandMs={bandMs} />
+      ) : null}
     </>
   )
 }

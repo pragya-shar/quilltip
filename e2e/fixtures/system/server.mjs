@@ -5,6 +5,8 @@
 // replaced by plain stand-ins. No backend, no secrets.
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { signInPathFromRoutes } from '../../../lib/routing/signInPath'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 
 const PORT = Number(process.env.SYSTEM_FIXTURE_PORT ?? 4185)
 const here = import.meta.dirname
@@ -12,7 +14,14 @@ const root = path.resolve(here, '../../..')
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
   target: 'browser',
-  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    // As next.config.ts sets it from the route tree.
+    'process.env.NEXT_PUBLIC_SIGN_IN_PATH': JSON.stringify(
+      signInPathFromRoutes(path.join(root, 'app/(app)'))
+    ),
+    'process.env': '{}',
+  },
   plugins: [
     {
       name: 'system-collaborators',
@@ -30,6 +39,11 @@ const result = await Bun.build({
             ? { path: path.join(here, 'demoSheets.ts') }
             : undefined
         )
+        build.onResolve({ filter: /^\.\/signin$/ }, (args) =>
+          args.importer.endsWith(path.join('shell', 'sheets', 'index.ts'))
+            ? { path: path.join(here, 'demoSignIn.ts') }
+            : undefined
+        )
         build.onResolve({ filter: /^next\/link$/ }, () => ({
           path: path.join(here, 'link.tsx'),
         }))
@@ -43,6 +57,7 @@ const outputs = new Map(
     result.outputs.map(async (o) => [path.basename(o.path), await o.text()])
   )
 )
+const sprite = buildIconSprite()
 const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
 const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 
@@ -62,6 +77,11 @@ Bun.serve({
         ),
         { headers: { 'Content-Type': 'font/woff2' } }
       )
+    // The icon sprite, as the app serves it (app/icons.svg/route.ts).
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     const output = outputs.get(url.pathname.slice(1))
     if (output)
       return new Response(output, {
