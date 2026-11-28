@@ -2,6 +2,8 @@
  * Sign in: the sheet, the /signin page and the form they share. Tokens
  * only; state in data-* attributes.
  */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-signin,
   .qt-signin__form,
