@@ -142,6 +142,7 @@
   --qt-underline: 2px; /* the chosen line (ink) and a kept line (marker-ink) */
   --qt-underline-offset: 0.24em;
   --qt-hold-band: 30%; /* the hold's stroke: the bottom 30% of each line box */
+  --qt-hold-band-share: 0.3; /* the same share, unitless, for a transform */
 
   /* Space: 4 px base (unchanged) */
   --qt-space-1: 0.25rem;
@@ -198,6 +199,9 @@
   --qt-dur-sheet: 380ms;
   --qt-dur-sheet-exit: 240ms;
   --qt-dur-stroke: 260ms; /* the flood: band to full marker on acceptance */
+  --qt-flood-delay: 120ms; /* the flood starts this long after acceptance, so every other sign of it lands first */
+  --qt-flood-step: 40ms; /* between line boxes, in reading order */
+  --qt-dur-crossfade: 200ms; /* reduced motion: the flood fades in place; a fade does not travel, so it stays */
   --qt-dur-count: 420ms;
   --qt-dur-shimmer: 1400ms;
   --qt-dur-hold: 3000ms; /* NEW the hold before sending; NOT zeroed by reduced motion */
@@ -345,6 +349,8 @@
     --qt-dur-sheet: 0ms;
     --qt-dur-sheet-exit: 0ms;
     --qt-dur-stroke: 0ms;
+    --qt-flood-delay: 0ms;
+    --qt-flood-step: 0ms;
     --qt-dur-count: 0ms;
     --qt-dur-settle: 0ms;
     --qt-dur-tick-fade: 0ms;
