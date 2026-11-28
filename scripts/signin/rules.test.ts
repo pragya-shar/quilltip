@@ -6,6 +6,7 @@ import {
   amountWithin,
   clearIntent,
   followIntent,
+  markIntentSignedIn,
   keepIntent,
   parseIntent,
   publishIntent,
@@ -152,10 +153,55 @@ describe('an intent is validated, bounded and expires', () => {
 
   it('keeps a valid intent and gives it back once, for its own page', () => {
     expect(saveIntent(tip, 1_000)).toBe(true)
+    markIntentSignedIn(1_500)
     expect(takeIntent('tip', '/elsewhere', 2_000)).toBeNull()
     expect(takeIntent('keep', tip.path, 2_000)).toBeNull()
     expect(takeIntent('tip', tip.path, 2_000)).toEqual(tip)
     expect(readIntent(2_000)).toBeNull()
+  })
+
+  it('belongs to the sign-in that follows it in this tab, and to no other', () => {
+    // Not given back before a sign-in has marked it.
+    expect(saveIntent(tip, 1_000)).toBe(true)
+    expect(takeIntent('tip', tip.path, 2_000)).toBeNull()
+    expect(readIntent(2_000)).toEqual(tip)
+    markIntentSignedIn(2_500)
+    expect(takeIntent('tip', tip.path, 3_000)).toEqual(tip)
+    // An intent kept after a sign-in is not that sign-in's.
+    markIntentSignedIn(3_500)
+    expect(saveIntent(tip, 4_000)).toBe(true)
+    expect(takeIntent('tip', tip.path, 5_000)).toBeNull()
+    // A mark on an expired intent drops it.
+    clearIntent()
+    saveIntent(tip, 0)
+    markIntentSignedIn(INTENT_TTL_MS + 1)
+    expect(store.getItem(INTENT_KEY)).toBeNull()
+  })
+
+  it('lives 30 minutes', () => {
+    expect(INTENT_TTL_MS).toBe(30 * 60 * 1000)
+    saveIntent(tip, 0)
+    expect(readIntent(30 * 60 * 1000)).toEqual(tip)
+    expect(readIntent(30 * 60 * 1000 + 1)).toBeNull()
+  })
+
+  it('sign-out drops it: the cleanup is registered and clears it', async () => {
+    const { cleanups } = await import('@/shell/signOut/signin')
+    const entry = cleanups.find((cleanup) => cleanup.name === 'sign-in intent')
+    expect(entry).toBeDefined()
+    saveIntent(tip)
+    markIntentSignedIn()
+    await entry!.run({ unfinished: [] })
+    expect(store.getItem(INTENT_KEY)).toBeNull()
+  })
+
+  it('the sheet title shows a writer name of up to 120 characters, and no longer one', async () => {
+    const { sheets } = await import('@/shell/sheets/signin')
+    const title = sheets['sign-in']!.title as (props: unknown) => string
+    const named = (writer: string) =>
+      title({ intent: { kind: 'follow', writer } })
+    expect(named('W'.repeat(120))).toBe(`Follow ${'W'.repeat(120)}`)
+    expect(named('W'.repeat(121))).toBe('Sign in to Quilltip')
   })
 
   it('expires', () => {
@@ -432,6 +478,7 @@ describe('intents are built by the contract’s builders', () => {
 
   it('a resumed intent matches its page whatever the query', () => {
     expect(saveIntent(tip)).toBe(true)
+    markIntentSignedIn()
     expect(takeIntent('tip', `${tip.path}?from=today`)).toEqual(tip)
   })
 })

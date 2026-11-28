@@ -15,6 +15,7 @@ import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from './afterSignInSheet'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
+import { markIntentSignedIn } from '@/lib/auth/intentStore'
 import { rememberResetEmail } from '@/lib/auth/passwordReset'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
 import {
@@ -146,6 +147,8 @@ export function SignInForm({
     const result = await submit(mode, values)
     if (!result) return
     if (result.ok) {
+      // The intent kept in this tab is this sign-in's.
+      markIntentSignedIn()
       setWaiting(true)
       return
     }
@@ -159,6 +162,7 @@ export function SignInForm({
       onModeChange?.('sign-in')
       const again = await submit('sign-in', values)
       if (again?.ok) {
+        markIntentSignedIn()
         setWaiting(true)
         return
       }

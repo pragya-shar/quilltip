@@ -530,6 +530,29 @@ test('an intent built by hand still signs in, on the same page', async ({
   expect(errors).toEqual([])
 })
 
+test('a sheet opened without an intent drops one kept earlier in this tab', async ({
+  page,
+}) => {
+  const stored = () =>
+    page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+  const dialog = await openFromTip(page, '/article?hand-made')
+  await expect(dialog.getByLabel('Email')).toBeVisible()
+  await expect.poll(stored).not.toBeNull()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  // Past the press hold that follows a close.
+  await page.waitForTimeout(500)
+  await press(page.locator('[data-fixture="hand-made"]'))
+  const plain = sheet(page, 'Sign in to Quilltip')
+  await expect(plain.getByLabel('Email')).toBeVisible()
+  await expect.poll(stored).toBeNull()
+  await fill(plain, EMAIL, PASSWORD)
+  await press(plain.getByRole('button', { name: 'Sign in', exact: true }))
+  await expect(plain).toBeHidden()
+  await expect(tipButton(page)).toHaveAttribute('data-phase', 'signed-in')
+  expect(await stored()).toBeNull()
+})
+
 test.describe('errors are plain, specific and land on their field', () => {
   test('a wrong password says so, on the password field', async ({ page }) => {
     const dialog = await openFromTip(page)
