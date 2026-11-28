@@ -439,7 +439,10 @@ export const publish = mutation({
   },
 })
 
-/** Desk rows one page returns at most; the desk asks for 20. */
+/**
+ * Desk rows one page returns at most; the desk asks for 20. The page reads at
+ * most one row more (`pageOpts`), plus the look-ahead's `PEEK_ROWS`.
+ */
 export const DESK_PAGE_MAX = 50
 /**
  * Published rows one page returns at most: each reads its tips state (up to
@@ -460,7 +463,7 @@ const PEEK_ROWS = 64
  * row's sort key, in the same order, for one that comes after it. If every
  * row read sorts before it (a long run of equal keys), rows may remain.
  */
-async function rowsRemain(
+export async function rowsRemain(
   page: Doc<'deskRows'>[],
   numItems: number,
   isDone: boolean,
@@ -476,12 +479,32 @@ async function rowsRemain(
   return rows.some(after) || rows.length === PEEK_ROWS
 }
 
-function pageOpts(
-  opts: { numItems: number; cursor: string | null },
+/**
+ * A page of at most `max` rows, and at most one row more read by the page
+ * itself whatever range the caller asks for: a reactive client's
+ * `endCursor` can name a longer range, and the page then stops past its
+ * size and asks the client to split it (`pageStatus`).
+ */
+export function pageOpts(
+  opts: {
+    numItems: number
+    cursor: string | null
+    endCursor?: string | null
+    maximumRowsRead?: number
+  },
   max: number
 ) {
   const n = Number.isFinite(opts.numItems) ? Math.floor(opts.numItems) : max
-  return { ...opts, numItems: Math.min(max, Math.max(1, n)) }
+  const numItems = Math.min(max, Math.max(1, n))
+  const rowCap = numItems + 1
+  return {
+    ...opts,
+    numItems,
+    maximumRowsRead:
+      opts.maximumRowsRead !== undefined && opts.maximumRowsRead > 0
+        ? Math.min(Math.floor(opts.maximumRowsRead), rowCap)
+        : rowCap,
+  }
 }
 
 const tipsValidator = v.union(
@@ -631,10 +654,13 @@ export const deskPublished = query({
   },
 })
 
-/** Articles one backfill step reads: each can be up to 1 MiB. */
+/**
+ * Articles one backfill step reads, in either phase: each can be up to
+ * 1 MiB, and a function may read 16 MiB. The first phase passes each paged
+ * document to the sync, so it is read once; the second reads one article
+ * per row to learn whether it still exists.
+ */
 export const DESK_BACKFILL_ARTICLES = 8
-/** Desk rows one backfill step checks in its second phase. */
-export const DESK_BACKFILL_ROWS = 100
 
 /**
  * Writes the desk row of every article, then removes desk rows whose article
@@ -681,24 +707,27 @@ export const backfillDeskRows = internalMutation({
         done: true,
       }
     }
-    let ids: Id<'articles'>[]
+    let read: number
+    let changed = 0
     let isDone: boolean
     let continueCursor: string
     if (state.phase === 'articles') {
       const page = await ctx.db
         .query('articles')
         .paginate({ numItems: DESK_BACKFILL_ARTICLES, cursor: state.cursor })
-      ids = page.page.map((a) => a._id)
+      for (const article of page.page)
+        if (await syncDeskRow(ctx, article._id, article)) changed++
+      read = page.page.length
       ;({ isDone, continueCursor } = page)
     } else {
       const page = await ctx.db
         .query('deskRows')
-        .paginate({ numItems: DESK_BACKFILL_ROWS, cursor: state.cursor })
-      ids = page.page.map((r) => r.articleId)
+        .paginate({ numItems: DESK_BACKFILL_ARTICLES, cursor: state.cursor })
+      for (const row of page.page)
+        if (await syncDeskRow(ctx, row.articleId)) changed++
+      read = page.page.length
       ;({ isDone, continueCursor } = page)
     }
-    let changed = 0
-    for (const id of ids) if (await syncDeskRow(ctx, id)) changed++
     const next = !isDone
       ? { phase: state.phase, cursor: continueCursor }
       : state.phase === 'articles'
@@ -706,7 +735,7 @@ export const backfillDeskRows = internalMutation({
         : null
     await ctx.db.patch(state._id, {
       ...(next ?? { cursor: null, finishedAt: now }),
-      rows: state.rows + ids.length,
+      rows: state.rows + read,
       changed: state.changed + changed,
       updatedAt: now,
     })
@@ -714,7 +743,7 @@ export const backfillDeskRows = internalMutation({
       await ctx.scheduler.runAfter(0, internal.write.backfillDeskRows, {})
     return {
       phase: state.phase,
-      rows: state.rows + ids.length,
+      rows: state.rows + read,
       changed: state.changed + changed,
       done: next === null,
     }
