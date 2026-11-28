@@ -10,6 +10,14 @@ import { PUBLIC_READ_TIMEOUT_MS } from '@/lib/seo/publicReadTimeout'
  */
 export const READ_LIMIT_MS = PUBLIC_READ_TIMEOUT_MS
 
+/**
+ * The hard cap of a read that may still fill a cache after its page has
+ * answered at `READ_LIMIT_MS`: past it the request is aborted, so no request
+ * to the backend stays open for long, while a slow but working backend still
+ * fills the cache for the next visitors.
+ */
+export const PUBLIC_READ_FILL_MS = 10_000
+
 export class ReadTimeout extends Error {
   constructor(ms: number) {
     super(`Public read took longer than ${ms} ms`)
