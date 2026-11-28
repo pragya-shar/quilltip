@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { readExport, report, verdictFor } from './check-old-drafts'
+import {
+  publishedReport,
+  readExport,
+  readingVerdictFor,
+  report,
+  verdictFor,
+} from './check-old-drafts'
 
 const sources = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
 const p = (text: string, attrs?: object) => ({
@@ -68,5 +74,62 @@ describe('the old-drafts check', () => {
       heldIds: [{ id: 'a3', reasons: ['node "mention"'] }],
     })
     expect(JSON.stringify(result)).not.toContain('Secret words')
+  })
+})
+
+describe('the published-articles check', () => {
+  it('sorts articles by what the reading view does with them, by id only', () => {
+    const rows = [
+      { _id: 'p1', published: true, content: doc(p('Fine.')) },
+      {
+        _id: 'p2',
+        published: true,
+        content: doc(p('Centred.', { textAlign: 'center' })),
+      },
+      {
+        _id: 'p3',
+        published: true,
+        content: doc(p('With a picture.'), {
+          type: 'image',
+          attrs: { src: 'https://elsewhere.example/a.jpg' },
+        }),
+      },
+      {
+        _id: 'p4',
+        published: true,
+        content: doc({
+          type: 'youtube',
+          attrs: { src: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        }),
+      },
+      {
+        _id: 'p5',
+        published: true,
+        content: doc({ type: 'table', content: [p('Private words')] }),
+      },
+      { _id: 'd1', published: false, content: doc(p('A draft.')) },
+    ]
+    const result = publishedReport(rows, sources)
+    expect(result).toMatchObject({
+      published: 5,
+      unchanged: 1,
+      formattingOnly: 2,
+      loses: 1,
+      refused: 1,
+      byNote: { 'video address rebuilt from its id': 1 },
+      byReason: {
+        'picture from another host': 1,
+        'nothing left to show': 1,
+        'node "table"': 1,
+      },
+    })
+    expect(result.ids.map((i) => [i.id, i.verdict])).toEqual([
+      ['p3', 'loses'],
+      ['p5', 'refused'],
+    ])
+    expect(JSON.stringify(result)).not.toContain('Private words')
+    expect(readingVerdictFor(doc(p('Fine.')), sources)).toEqual({
+      kind: 'unchanged',
+    })
   })
 })
