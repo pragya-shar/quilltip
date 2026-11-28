@@ -73,7 +73,9 @@ for (const viewport of [
       await message.fill('Playwright check: the feedback form works.')
       await message.press('ControlOrMeta+Enter')
       await expect(
-        page.getByRole('heading', { name: 'Thanks. We read every message.' })
+        page.getByRole('heading', {
+          name: 'Thanks. Your message is saved for the Quilltip team.',
+        })
       ).toBeFocused()
     })
   })

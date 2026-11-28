@@ -341,8 +341,13 @@ test('feedback is sent once, in the sheet, with the server’s rules', async ({
   await message.fill('The handle field could say which part is taken.')
   await message.press('ControlOrMeta+Enter')
   await expect(
-    sheet.getByRole('heading', { name: 'Thanks. We read every message.' })
+    sheet.getByRole('heading', {
+      name: 'Thanks. Your message is saved for the Quilltip team.',
+    })
   ).toBeFocused()
+  // Says only what is true of where feedback goes.
+  await expect(sheet).not.toContainText(/we read every/i)
+  await expect(sheet).not.toContainText(/straight to/i)
   expect(await writes(page, 'feedback:submit')).toEqual([
     {
       name: 'feedback:submit',

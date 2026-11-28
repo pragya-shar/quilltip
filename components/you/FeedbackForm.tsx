@@ -96,12 +96,9 @@ export function FeedbackForm({
           className="qt-heading"
           data-variant="title"
         >
-          Thanks. We read every message.
+          Thanks. Your message is saved for the Quilltip team.
         </h3>
-        <p className="qt-you__plain">
-          We can’t reply to each one, but your note goes straight to the people
-          building Quilltip.
-        </p>
+        <p className="qt-you__plain">We can’t reply to each one.</p>
         <Button variant="secondary" onClick={() => setSent(false)}>
           Send more feedback
         </Button>

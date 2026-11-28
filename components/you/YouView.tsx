@@ -132,6 +132,10 @@ export function YouView() {
         />
       </section>
 
+      {/* A passkey account with no backup gets, here, one plain line on
+          what losing the passkey means, and later a way to add a backup
+          passkey; both arrive with passkey accounts. An email never
+          recovers money, so nothing here may say it does. */}
       <section className="qt-you__section" aria-labelledby="you-account">
         <Heading level={2} variant="section" id="you-account">
           Account
