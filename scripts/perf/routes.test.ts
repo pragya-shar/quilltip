@@ -135,8 +135,13 @@ describe('payments code in a first load', () => {
     ).toEqual([])
     expect(forbiddenModules([engine], '/system/reading')).toHaveLength(1)
     expect(forbiddenModules([shell], '/system/reading')).toHaveLength(1)
-    // The legacy layout mounts the payments shell itself.
-    expect(forbiddenModules([shell], '/[username]/[slug]')).toEqual([])
+    // The legacy layout mounts the payments shell itself: allowed on every
+    // legacy route still measured (none once each is deleted or replaced).
+    const legacy = LEGACY_FIRST_LOAD.filter((entry) =>
+      FIRST_LOAD_ENTRIES.includes(entry)
+    )
+    for (const { route } of legacy)
+      expect(forbiddenModules([shell], route)).toEqual([])
   })
 })
 
