@@ -5,17 +5,23 @@ import {
   INTENT_TTL_MS,
   amountWithin,
   clearIntent,
+  followIntent,
+  keepIntent,
   parseIntent,
+  publishIntent,
   readIntent,
+  tipIntent,
   saveIntent,
   takeIntent,
 } from '@/lib/auth/intent'
 import {
   RETURN_PATH_MAX,
+  legacyReturnPathFrom,
   returnPathFrom,
   sameSitePath,
 } from '@/lib/auth/returnPath'
 import { CONFIRM_MS, authPhase } from '@/lib/auth/session'
+import { resetHref } from '@/components/signin/resetHref'
 import { makeRedirector } from '@/lib/routing/redirects'
 import { redirects as signinRedirects } from '@/lib/routing/redirects/signin'
 import { beginSigningOut, endSigningOut } from '@/lib/auth/signOutGuard'
@@ -42,7 +48,7 @@ const tip = {
   kind: 'tip',
   path: '/theo/leave-it-overnight',
   articleId: 'j57a8b9c0d1e2f3',
-  passage: { text: 'Leave it overnight.', start: 120, end: 139 },
+  passage: { text: 'Leave it overnight.', startOffset: 120, endOffset: 139 },
   amount: { cents: 100, display: '$1.00' },
   writer: 'Theo Marsh',
 }
@@ -84,13 +90,36 @@ describe('return paths are same-site paths only', () => {
     expect(sameSitePath({ toString: () => '/x' })).toBe('/')
   })
 
-  it('reads returnTo, then next, then redirect, skipping unsafe ones', () => {
-    const params = (o: Record<string, string>) => ({
-      get: (k: string) => o[k] ?? null,
-    })
-    expect(returnPathFrom(params({ returnTo: '/a', next: '/b' }))).toBe('/a')
-    expect(returnPathFrom(params({ returnTo: '//x', next: '/b' }))).toBe('/b')
-    expect(returnPathFrom(params({ redirect: 'https://x' }))).toBe('/')
+  const params = (o: Record<string, string>) => ({
+    get: (k: string) => o[k] ?? null,
+  })
+
+  it('reads returnTo only on /signin and /signin/reset, checked again', () => {
+    expect(returnPathFrom(params({ returnTo: '/a' }))).toBe('/a')
+    expect(returnPathFrom(params({ returnTo: '/a?b=1' }))).toBe('/a?b=1')
+    expect(returnPathFrom(params({ returnTo: '//x' }))).toBe('/')
+    expect(returnPathFrom(params({ returnTo: '/%2F%2Fx' }))).toBe('/')
+    // next and redirect were never written to /signin.
+    expect(returnPathFrom(params({ next: '/b' }))).toBe('/')
+    expect(returnPathFrom(params({ redirect: '/b' }))).toBe('/')
+  })
+
+  it('reads the three older names on links to the older pages', () => {
+    expect(legacyReturnPathFrom(params({ returnTo: '/a', next: '/b' }))).toBe(
+      '/a'
+    )
+    expect(legacyReturnPathFrom(params({ returnTo: '//x', next: '/b' }))).toBe(
+      '/b'
+    )
+    expect(legacyReturnPathFrom(params({ redirect: '/c' }))).toBe('/c')
+    expect(legacyReturnPathFrom(params({ redirect: 'https://x' }))).toBe('/')
+  })
+
+  it('writes the way back to the reset page, and back to sign in', () => {
+    expect(resetHref()).toBe('/signin/reset')
+    expect(resetHref('/')).toBe('/signin/reset')
+    expect(resetHref('/a/b')).toBe('/signin/reset?returnTo=%2Fa%2Fb')
+    expect(resetHref('//evil.example')).toBe('/signin/reset')
   })
 })
 
@@ -124,8 +153,11 @@ describe('an intent is validated, bounded and expires', () => {
       { ...tip, amount: { cents: 0, display: '$0.00' } },
       { ...tip, amount: { cents: 1.5, display: '$0.015' } },
       { ...tip, amount: { cents: 5_001, display: '$50.01' } },
-      { ...tip, passage: { text: 'x'.repeat(601), start: 0, end: 1 } },
-      { ...tip, passage: { text: 'x', start: 5, end: 5 } },
+      {
+        ...tip,
+        passage: { text: 'x'.repeat(601), startOffset: 0, endOffset: 1 },
+      },
+      { ...tip, passage: { text: 'x', startOffset: 5, endOffset: 5 } },
       { ...tip, kind: 'send' },
       null,
       'tip',
@@ -208,6 +240,18 @@ describe('errors are plain and specific', () => {
     })
   })
 
+  it('says plainly that nothing was sent, and on sign-up that no account was made', () => {
+    for (const mode of ['sign-in', 'create'] as const)
+      for (const error of [new TypeError('Failed to fetch'), new Error('x')]) {
+        const message = authFailure(error, mode).message
+        expect(message).toContain('nothing was sent')
+        if (mode === 'create') expect(message).toContain('no account was made')
+      }
+    expect(authFailure(new TypeError('x'), 'create').message).toBe(
+      AUTH_MESSAGES.networkCreate
+    )
+  })
+
   it('never shows raw server text', () => {
     const raw =
       '[CONVEX A(auth:signIn)] [Request ID: 1] Server Error\n  at handler'
@@ -262,5 +306,55 @@ describe('older sign-in links', () => {
     expect(to('/forgot-password?email=a%40b.c')).toBe(
       'https://q.test/signin/reset'
     )
+  })
+})
+
+describe('intents are built by the contract’s builders', () => {
+  beforeEach(() => clearIntent())
+
+  it('builds each kind from exactly its fields', () => {
+    const { kind: _kind, ...fields } = tip
+    expect(tipIntent(fields)).toEqual(tip)
+    expect(
+      tipIntent({
+        ...fields,
+        amount: { cents: 100, display: '$1.00', short: '$1' },
+      })?.amount
+    ).toEqual({ cents: 100, display: '$1.00', short: '$1' })
+    expect(
+      keepIntent({
+        path: tip.path,
+        articleId: tip.articleId,
+        passage: tip.passage,
+      })
+    ).toMatchObject({ kind: 'keep', passage: tip.passage })
+    expect(publishIntent({ path: '/write/abc', draftId: 'abc' })).toEqual({
+      kind: 'publish',
+      path: '/write/abc',
+      draftId: 'abc',
+    })
+    expect(
+      followIntent({ path: '/theo', writerId: 'w1', writer: 'Theo Marsh' })
+    ).toMatchObject({ kind: 'follow', writer: 'Theo Marsh' })
+  })
+
+  it('returns null for input that is not valid', () => {
+    const { kind: _kind, ...fields } = tip
+    expect(tipIntent({ ...fields, path: '//evil.example' })).toBeNull()
+    expect(
+      tipIntent({ ...fields, amount: { cents: 0, display: '$0.00' } })
+    ).toBeNull()
+    // The article view's earlier shape (start and end) is refused.
+    expect(
+      parseIntent({
+        ...tip,
+        passage: { text: 'Leave it overnight.', start: 120, end: 139 },
+      })
+    ).toBeNull()
+  })
+
+  it('a resumed intent matches its page whatever the query', () => {
+    expect(saveIntent(tip)).toBe(true)
+    expect(takeIntent('tip', `${tip.path}?from=today`)).toEqual(tip)
   })
 })

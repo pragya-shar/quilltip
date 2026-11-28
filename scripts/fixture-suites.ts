@@ -67,11 +67,13 @@ const LEGACY_FIXTURES = [
     },
   },
   {
-    // v2 article, highlight and basket tips in every state.
+    // v2 article, highlight and basket tips in every state in Chromium; the
+    // keyboard, focus and result tests in WebKit too (its own config).
     name: 'tips-v2',
     server: 'e2e/fixtures/tips-v2/server.mjs',
     port: 4179,
     spec: 'e2e/tips-v2.spec.ts',
+    config: 'e2e/fixtures/tips-v2/playwright.config.ts',
     env: {
       TIPS_V2_FIXTURES: '1',
       PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:4179',
@@ -118,6 +120,17 @@ const LEGACY_FIXTURES = [
     spec: 'e2e/system-(gallery|shell).spec.ts',
     config: 'e2e/fixtures/system/playwright.config.ts',
     env: { SYSTEM_FIXTURES: '1' },
+  },
+  {
+    // The passage tip from the balance, the balance and earnings screens, on
+    // the real payments runtime over a stand-in backend: phone in Chromium
+    // and WebKit, then tablet and desktop (its own config). No network.
+    name: 'balance',
+    server: 'e2e/fixtures/balance/server.mjs',
+    port: 4184,
+    spec: 'e2e/balance-tip.spec.ts',
+    config: 'e2e/fixtures/balance/playwright.config.ts',
+    env: {},
   },
 ] as const satisfies readonly FixtureSuite[]
 

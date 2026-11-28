@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAuthPhase } from '../../../hooks/auth/useAuthPhase'
-import { amountWithin, takeIntent } from '../../../lib/auth/intent'
+import { useResumedIntent } from '../../../hooks/auth/useResumedIntent'
+import { amountWithin, tipIntent } from '../../../lib/auth/intent'
 import { openSignIn } from '../../../shell/signIn'
 import { SignOutButton } from './SignOutButton'
 
@@ -11,8 +12,8 @@ import { SignOutButton } from './SignOutButton'
 // waits: only a new press sends. `data-sends` counts every send.
 const LINE = {
   text: 'She wrote down every coin she ever gave away.',
-  start: 0,
-  end: 45,
+  startOffset: 0,
+  endOffset: 45,
 }
 const CHOICES = [10, 25, 50, 100, 500]
 const params = new URLSearchParams(location.search)
@@ -25,13 +26,12 @@ export function TipStandIn() {
   const [amount, setAmount] = useState(ceiling)
   const [chosen, setChosen] = useState(false)
   const [sends, setSends] = useState(0)
+  const resumed = useResumedIntent('tip')
   useEffect(() => {
-    if (phase !== 'signed-in') return
-    const intent = takeIntent('tip', location.pathname)
-    if (!intent) return
-    setChosen(intent.passage !== null)
-    setAmount(amountWithin(intent.amount.cents, CHOICES) ?? CHOICES[0]!)
-  }, [phase])
+    if (!resumed) return
+    setChosen(resumed.passage !== null)
+    setAmount(amountWithin(resumed.amount.cents, CHOICES) ?? CHOICES[0]!)
+  }, [resumed])
   return (
     <div className="qt-page" data-fixture="tip">
       <p data-line-chosen={chosen || undefined}>{LINE.text}</p>
@@ -48,14 +48,15 @@ export function TipStandIn() {
             return
           }
           setChosen(true)
-          openSignIn({
-            kind: 'tip',
-            path: location.pathname,
-            articleId: 'a1b2c3',
-            passage: LINE,
-            amount: { cents: amount, display: show(amount) },
-            writer: 'Theo Marsh',
-          })
+          openSignIn(
+            tipIntent({
+              path: location.pathname,
+              articleId: 'a1b2c3',
+              passage: LINE,
+              amount: { cents: amount, display: show(amount) },
+              writer: 'Theo Marsh',
+            })
+          )
         }}
       >
         <span className="qt-button__label">{`Tip this line ${show(amount)}`}</span>

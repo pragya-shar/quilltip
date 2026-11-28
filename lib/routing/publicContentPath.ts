@@ -1,36 +1,34 @@
+import { RESERVED_SEGMENTS } from './segments'
+
 /**
  * First path segments that belong to app routes, not to writers. Writer pages
- * live at /<username> and /<username>/<slug>. Kept in sync with app/ by
- * scripts/articles/public-content-path.test.ts.
+ * live at /<username> and /<username>/<slug>. One file per package in
+ * lib/routing/segments; scripts/system/reserved-segments.test.ts fails when a
+ * route under app/(app) or app/(legacy) is not reserved.
  */
-export const APP_ROUTE_SEGMENTS = new Set([
-  'articles',
-  'contact',
-  'dashboard',
-  'demo',
-  'drafts',
-  'forgot-password',
-  'guide',
-  'library',
-  'login',
-  'ops',
-  'pocket',
-  'privacy',
-  'register',
-  'reset-password',
-  'shelf',
-  'status',
-  'support',
-  'system',
-  'terms',
-  'waitlist',
-  'wallet',
-  'write',
-  'you',
-])
+export const APP_ROUTE_SEGMENTS: ReadonlySet<string> = new Set(
+  RESERVED_SEGMENTS
+)
 
 /** Framework paths; usernames may otherwise start with an underscore. */
 const NEXT_INTERNAL_SEGMENTS = new Set(['_next', '_vercel'])
+
+/** Route handlers under app/api, outside the proxy's matcher. */
+const ROUTE_HANDLER_SEGMENTS = new Set(['api'])
+
+/**
+ * Whether a name, in any case, is a first segment that is never a writer's
+ * page: a reserved segment, a framework path or the route handlers. For
+ * redirects that build a writer path from what a person typed.
+ */
+export function isReservedFirstSegment(name: string): boolean {
+  const lower = name.toLowerCase()
+  return (
+    APP_ROUTE_SEGMENTS.has(lower) ||
+    NEXT_INTERNAL_SEGMENTS.has(lower) ||
+    ROUTE_HANDLER_SEGMENTS.has(lower)
+  )
+}
 
 /**
  * Returns the writer (and article slug) a path points at, or null for app

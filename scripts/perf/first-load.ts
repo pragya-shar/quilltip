@@ -8,17 +8,21 @@
 //   `next experimental-analyze --output`: which source modules each chunk
 //   holds. Used to refuse modules that must load only on demand.
 import { gzipSync } from 'zlib'
-import { SURFACE_FIRST_LOAD } from './routes'
+import { FIRST_LOAD_ENTRIES } from './routes'
+import { LEGACY_FIRST_LOAD } from './routes/legacy'
 
-/** The routes whose first load is budgeted, as Next.js names them. */
-export const FIRST_LOAD_ROUTES = [
-  '/',
-  '/articles',
-  '/[username]/[slug]',
-  // The rebuilt routes, one file per package (scripts/perf/routes).
-  ...SURFACE_FIRST_LOAD.map((entry) => entry.route),
-] as const
-export type FirstLoadRoute = (typeof FIRST_LOAD_ROUTES)[number]
+/** Legacy routes still measured: they load the legacy layout's payments
+ * shell, the shell's routes never do. */
+const LEGACY_ROUTES = LEGACY_FIRST_LOAD.filter((entry) =>
+  FIRST_LOAD_ENTRIES.includes(entry)
+).map((entry) => entry.route)
+
+/** The routes whose first load is budgeted, as Next.js names them: the
+ * legacy ones not yet replaced and every package's (scripts/perf/routes). */
+export const FIRST_LOAD_ROUTES: readonly string[] = FIRST_LOAD_ENTRIES.map(
+  (entry) => entry.route
+)
+export type FirstLoadRoute = string
 
 /**
  * Gzip budget for each route's first-load JavaScript, in KB (1024 bytes).
@@ -26,14 +30,10 @@ export type FirstLoadRoute = (typeof FIRST_LOAD_ROUTES)[number]
  * few KB of growth fails; raise a budget in the change that needs it. See
  * docs/performance/page-load.md.
  */
-export const FIRST_LOAD_BUDGET_KB: Record<FirstLoadRoute, number> = {
-  '/': 211, // measured 208.9
-  '/articles': 216, // measured 214.0
-  '/[username]/[slug]': 219, // measured 216.9
-  ...Object.fromEntries(
-    SURFACE_FIRST_LOAD.map((entry) => [entry.route, entry.budgetKb])
-  ),
-}
+export const FIRST_LOAD_BUDGET_KB: Record<FirstLoadRoute, number> =
+  Object.fromEntries(
+    FIRST_LOAD_ENTRIES.map((entry) => [entry.route, entry.budgetKb])
+  )
 
 /**
  * Modules that must never be in the first load of these routes. Wallet, SDK
@@ -75,9 +75,19 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     // (shell/pocket/loadPocket.ts), never with a page.
     label: 'the balance sheet (components/pocket)',
     pattern: /\[project\]\/components\/pocket\//,
-    // The balance's own page loads it; it is measured against the plan's
+    // The balance's own page loads it; it is measured against the
     // signed-in budget there (scripts/perf/routes/pocket.ts).
     allowedOn: ['/pocket'],
+  },
+  {
+    // The shell reads the money layer's state (lib/payments/store, types
+    // only besides) and loads its payments shell after hydration
+    // (shell/DeferredPaymentsShell.tsx): no other payments code in a first
+    // load. The legacy layout mounts the payments shell directly.
+    label: 'payments code beyond its store (lib/payments, components/payments)',
+    pattern:
+      /\[project\]\/(?:components\/payments\/|lib\/payments\/(?!(?:store|types)\.ts\b))/,
+    allowedOn: LEGACY_ROUTES,
   },
   {
     // Sheets declared in shell/sheets load when they open.

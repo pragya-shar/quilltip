@@ -8,12 +8,15 @@
  * @module
  */
 
+import type * as activity from "../activity.js";
 import type * as articleTipVerify from "../articleTipVerify.js";
 import type * as articles from "../articles.js";
 import type * as arweave from "../arweave.js";
 import type * as arweaveHelpers from "../arweaveHelpers.js";
 import type * as auth from "../auth.js";
 import type * as authorEarningsBackfill from "../authorEarningsBackfill.js";
+import type * as balance from "../balance.js";
+import type * as balanceBackfill from "../balanceBackfill.js";
 import type * as betaMetrics from "../betaMetrics.js";
 import type * as chain_articles from "../chain/articles.js";
 import type * as chain_backfill from "../chain/backfill.js";
@@ -21,7 +24,10 @@ import type * as chain_config from "../chain/config.js";
 import type * as chain_indexer from "../chain/indexer.js";
 import type * as chain_review from "../chain/review.js";
 import type * as chain_submissions from "../chain/submissions.js";
+import type * as chain_tabClaims from "../chain/tabClaims.js";
+import type * as chain_tabReconcile from "../chain/tabReconcile.js";
 import type * as crons from "../crons.js";
+import type * as earnings from "../earnings.js";
 import type * as earningsTotalsBackfill from "../earningsTotalsBackfill.js";
 import type * as feedback from "../feedback.js";
 import type * as handles from "../handles.js";
@@ -40,6 +46,8 @@ import type * as lib_articleTitle from "../lib/articleTitle.js";
 import type * as lib_authorEarnings from "../lib/authorEarnings.js";
 import type * as lib_chain_articleEvents from "../lib/chain/articleEvents.js";
 import type * as lib_chain_articleStore from "../lib/chain/articleStore.js";
+import type * as lib_chain_balanceFigures from "../lib/chain/balanceFigures.js";
+import type * as lib_chain_balanceRecount from "../lib/chain/balanceRecount.js";
 import type * as lib_chain_canonicalJson from "../lib/chain/canonicalJson.js";
 import type * as lib_chain_coreEventHandlers from "../lib/chain/coreEventHandlers.js";
 import type * as lib_chain_env from "../lib/chain/env.js";
@@ -53,6 +61,7 @@ import type * as lib_chain_nftEvents from "../lib/chain/nftEvents.js";
 import type * as lib_chain_nftSchema from "../lib/chain/nftSchema.js";
 import type * as lib_chain_nftStore from "../lib/chain/nftStore.js";
 import type * as lib_chain_rpc from "../lib/chain/rpc.js";
+import type * as lib_chain_settleSchedule from "../lib/chain/settleSchedule.js";
 import type * as lib_chain_settlementStore from "../lib/chain/settlementStore.js";
 import type * as lib_chain_settlementSubmitter from "../lib/chain/settlementSubmitter.js";
 import type * as lib_chain_settler from "../lib/chain/settler.js";
@@ -74,6 +83,7 @@ import type * as lib_imageUpload from "../lib/imageUpload.js";
 import type * as lib_internalAccounts from "../lib/internalAccounts.js";
 import type * as lib_lifetimeEarnings from "../lib/lifetimeEarnings.js";
 import type * as lib_lifetimeTotalsFields from "../lib/lifetimeTotalsFields.js";
+import type * as lib_moneyViews from "../lib/moneyViews.js";
 import type * as lib_networkGuard from "../lib/networkGuard.js";
 import type * as lib_nftMetadata from "../lib/nftMetadata.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
@@ -92,6 +102,9 @@ import type * as lib_verifiedTips from "../lib/verifiedTips.js";
 import type * as lib_walletChallenge from "../lib/walletChallenge.js";
 import type * as lib_walletVerification from "../lib/walletVerification.js";
 import type * as lib_wikimediaFileUrl from "../lib/wikimediaFileUrl.js";
+import type * as lib_write_clientIds from "../lib/write/clientIds.js";
+import type * as lib_write_clock from "../lib/write/clock.js";
+import type * as lib_write_document from "../lib/write/document.js";
 import type * as lib_xlmPrice from "../lib/xlmPrice.js";
 import type * as nftMetadataUpload from "../nftMetadataUpload.js";
 import type * as nfts from "../nfts.js";
@@ -99,8 +112,12 @@ import type * as nftsV2 from "../nftsV2.js";
 import type * as passwordReset from "../passwordReset.js";
 import type * as permanentStorage from "../permanentStorage.js";
 import type * as publicRoutes from "../publicRoutes.js";
+import type * as publishing from "../publishing.js";
 import type * as readingRoomIndex from "../readingRoomIndex.js";
 import type * as reconcileTips from "../reconcileTips.js";
+import type * as schema_passages from "../schema/passages.js";
+import type * as schema_write from "../schema/write.js";
+import type * as shares from "../shares.js";
 import type * as stellarVerify from "../stellarVerify.js";
 import type * as tabActivity from "../tabActivity.js";
 import type * as tabSettlement from "../tabSettlement.js";
@@ -118,6 +135,7 @@ import type * as users from "../users.js";
 import type * as waitlist from "../waitlist.js";
 import type * as walletLink from "../walletLink.js";
 import type * as wikimedia from "../wikimedia.js";
+import type * as write from "../write.js";
 import type * as xlmPrice from "../xlmPrice.js";
 
 import type {
@@ -127,12 +145,15 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  activity: typeof activity;
   articleTipVerify: typeof articleTipVerify;
   articles: typeof articles;
   arweave: typeof arweave;
   arweaveHelpers: typeof arweaveHelpers;
   auth: typeof auth;
   authorEarningsBackfill: typeof authorEarningsBackfill;
+  balance: typeof balance;
+  balanceBackfill: typeof balanceBackfill;
   betaMetrics: typeof betaMetrics;
   "chain/articles": typeof chain_articles;
   "chain/backfill": typeof chain_backfill;
@@ -140,7 +161,10 @@ declare const fullApi: ApiFromModules<{
   "chain/indexer": typeof chain_indexer;
   "chain/review": typeof chain_review;
   "chain/submissions": typeof chain_submissions;
+  "chain/tabClaims": typeof chain_tabClaims;
+  "chain/tabReconcile": typeof chain_tabReconcile;
   crons: typeof crons;
+  earnings: typeof earnings;
   earningsTotalsBackfill: typeof earningsTotalsBackfill;
   feedback: typeof feedback;
   handles: typeof handles;
@@ -159,6 +183,8 @@ declare const fullApi: ApiFromModules<{
   "lib/authorEarnings": typeof lib_authorEarnings;
   "lib/chain/articleEvents": typeof lib_chain_articleEvents;
   "lib/chain/articleStore": typeof lib_chain_articleStore;
+  "lib/chain/balanceFigures": typeof lib_chain_balanceFigures;
+  "lib/chain/balanceRecount": typeof lib_chain_balanceRecount;
   "lib/chain/canonicalJson": typeof lib_chain_canonicalJson;
   "lib/chain/coreEventHandlers": typeof lib_chain_coreEventHandlers;
   "lib/chain/env": typeof lib_chain_env;
@@ -172,6 +198,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/nftSchema": typeof lib_chain_nftSchema;
   "lib/chain/nftStore": typeof lib_chain_nftStore;
   "lib/chain/rpc": typeof lib_chain_rpc;
+  "lib/chain/settleSchedule": typeof lib_chain_settleSchedule;
   "lib/chain/settlementStore": typeof lib_chain_settlementStore;
   "lib/chain/settlementSubmitter": typeof lib_chain_settlementSubmitter;
   "lib/chain/settler": typeof lib_chain_settler;
@@ -193,6 +220,7 @@ declare const fullApi: ApiFromModules<{
   "lib/internalAccounts": typeof lib_internalAccounts;
   "lib/lifetimeEarnings": typeof lib_lifetimeEarnings;
   "lib/lifetimeTotalsFields": typeof lib_lifetimeTotalsFields;
+  "lib/moneyViews": typeof lib_moneyViews;
   "lib/networkGuard": typeof lib_networkGuard;
   "lib/nftMetadata": typeof lib_nftMetadata;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
@@ -211,6 +239,9 @@ declare const fullApi: ApiFromModules<{
   "lib/walletChallenge": typeof lib_walletChallenge;
   "lib/walletVerification": typeof lib_walletVerification;
   "lib/wikimediaFileUrl": typeof lib_wikimediaFileUrl;
+  "lib/write/clientIds": typeof lib_write_clientIds;
+  "lib/write/clock": typeof lib_write_clock;
+  "lib/write/document": typeof lib_write_document;
   "lib/xlmPrice": typeof lib_xlmPrice;
   nftMetadataUpload: typeof nftMetadataUpload;
   nfts: typeof nfts;
@@ -218,8 +249,12 @@ declare const fullApi: ApiFromModules<{
   passwordReset: typeof passwordReset;
   permanentStorage: typeof permanentStorage;
   publicRoutes: typeof publicRoutes;
+  publishing: typeof publishing;
   readingRoomIndex: typeof readingRoomIndex;
   reconcileTips: typeof reconcileTips;
+  "schema/passages": typeof schema_passages;
+  "schema/write": typeof schema_write;
+  shares: typeof shares;
   stellarVerify: typeof stellarVerify;
   tabActivity: typeof tabActivity;
   tabSettlement: typeof tabSettlement;
@@ -237,6 +272,7 @@ declare const fullApi: ApiFromModules<{
   waitlist: typeof waitlist;
   walletLink: typeof walletLink;
   wikimedia: typeof wikimedia;
+  write: typeof write;
   xlmPrice: typeof xlmPrice;
 }>;
 

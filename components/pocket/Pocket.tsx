@@ -12,6 +12,8 @@ import { BalanceIcon } from '@/system/icons'
 import { useBalanceReading } from '@/shell/balance'
 import { POCKET } from '@/shell/navigation'
 import { openSignIn } from '@/shell/signIn'
+import { useSyncExternalStore } from 'react'
+import { paymentsStore } from '@/lib/payments/store'
 import { usePocketSource } from '@/lib/pocket/source'
 import type { EarningsView } from '@/lib/pocket/types'
 import { activityLists } from './activityModel'
@@ -19,24 +21,15 @@ import { ActivitySection } from './ActivitySection'
 import { ago } from './copy'
 import { EarningsSection } from './EarningsSection'
 import { SpendableSection } from './SpendableSection'
-import { useNow } from './useNow'
+import { useNow } from '@/hooks/payments/useNow'
+import { PocketPlaceholder } from './PocketPlaceholder'
+import { writerMemory } from './writerMemory'
 
-/**
- * Whether this person writes, as far as the money layer has said: its
- * explicit signal when present, otherwise an answered earnings view; null
- * while nothing has answered.
- */
+/** Whether this person writes, as the money layer says: true, false, or
+ * null while it does not know (loading, signed out, unavailable). */
 function writerSignal(earnings: EarningsView): boolean | null {
-  if (earnings.isWriter !== undefined) return earnings.isWriter
-  if (earnings.status === 'none') return false
-  if (earnings.status === 'ready') return true
-  return null
+  return earnings.isWriter ?? null
 }
-
-/** The last answer, kept through a reload of the figures or an outage, so a
- * writer never sees a reader's sheet while earnings load or fail. Forgotten
- * on sign-out. */
-let lastKnownWriter: boolean | null = null
 
 /**
  * The balance: what you can tip with, a writer's earnings kept apart, and
@@ -47,6 +40,14 @@ let lastKnownWriter: boolean | null = null
 export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   const reading = useBalanceReading()
   const source = usePocketSource()
+  // Whose figures these are (null in a fixture): the remembered writer
+  // state is kept for that account only.
+  const owner = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().owner,
+    () => null
+  )
+  const wired = source.useWired()
   const balance = source.useBalance()
   const earnings = source.useEarnings()
   const reader = source.useActivity('reader')
@@ -55,7 +56,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   const signedOut =
     reading.auth === 'signed-out' || balance.status === 'signed-out'
   if (signedOut) {
-    lastKnownWriter = null
+    writerMemory.forget()
     return (
       <div className="qt-pocket">
         <EmptyState
@@ -83,18 +84,8 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   // Until auth is known, nobody is known to be signed in: a neutral
   // placeholder in the shape of the shell's, with no labels or words that
   // belong to a signed-in person.
-  if (reading.auth === 'loading')
-    return (
-      <div
-        className="qt-pocket"
-        data-auth="loading"
-        aria-busy="true"
-        aria-label="Loading"
-      >
-        <MoneyFigure value={null} status="loading" size="xl" />
-      </div>
-    )
-  if (!source.wired)
+  if (reading.auth === 'loading') return <PocketPlaceholder />
+  if (!wired)
     // Before the money layer is connected: the shell's own reading of what
     // can be tipped (the bar shows the same), and plainly what is not here
     // yet, with the pages that show it today.
@@ -117,8 +108,8 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
       </div>
     )
   const signal = writerSignal(earnings)
-  if (signal !== null) lastKnownWriter = signal
-  const isWriter = signal ?? lastKnownWriter
+  if (signal !== null) writerMemory.set(owner, signal)
+  const isWriter = signal ?? writerMemory.get(owner)
   const activity = activityLists(reader, writer)
   const down =
     balance.status === 'unavailable' &&
@@ -128,7 +119,15 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
   return (
     <div className="qt-pocket" data-writer={isWriter || undefined}>
       {down ? (
-        <Notice tone="info" title="Payments are not answering right now">
+        <Notice
+          tone="info"
+          title="Payments are not answering right now"
+          action={
+            <Button variant="quiet" onClick={paymentsStore.retry}>
+              Try again
+            </Button>
+          }
+        >
           Your money is safe and nothing you sent is lost. Reading works as
           usual; try again in a moment.
         </Notice>

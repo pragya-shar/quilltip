@@ -3,6 +3,8 @@ import { Heading } from '@/system/components/Heading'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { ResetPassword } from '@/components/signin/ResetPassword'
+import { returnPathFrom } from '@/lib/auth/returnPath'
+import { signInHref } from '@/shell/signIn'
 
 export const metadata: Metadata = {
   title: 'Choose a new password',
@@ -16,12 +18,29 @@ const NO_SCRIPT_STYLE = '.qt-signin-page__live{display:none}'
 
 /**
  * Reset a password with an emailed code. Older reset links (/reset-password
- * and /forgot-password) redirect here; the code stays in the fragment.
+ * and /forgot-password) redirect here; the code stays in the fragment. The
+ * way back (`returnTo`) is carried to sign in afterwards.
  */
-export default function ResetRoute() {
+type Search = Record<string, string | string[] | undefined>
+
+export default async function ResetRoute({
+  searchParams,
+}: {
+  searchParams: Promise<Search>
+}) {
+  const query = await searchParams
+  const returnTo = returnPathFrom({
+    get: (name) => {
+      const value = query[name]
+      return (Array.isArray(value) ? value[0] : value) ?? null
+    },
+  })
   return (
     <PushedScreen>
-      <PushedHeader fallbackHref="/signin" backLabel="Back to sign in" />
+      <PushedHeader
+        fallbackHref={signInHref(returnTo === '/' ? undefined : returnTo)}
+        backLabel="Back to sign in"
+      />
       <div className="qt-page qt-signin-page">
         <Heading level={1} variant="title">
           Choose a new password
@@ -36,7 +55,7 @@ export default function ResetRoute() {
           </div>
         </noscript>
         <div className="qt-signin-page__live">
-          <ResetPassword />
+          <ResetPassword returnTo={returnTo} />
         </div>
       </div>
     </PushedScreen>

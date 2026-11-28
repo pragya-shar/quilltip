@@ -22,10 +22,13 @@ import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import {
+  DEFAULT_DUE_RULE,
   DUE_AGE_MS,
+  DUE_AMOUNT,
   EXPIRING_LEDGERS,
   MAX_SETTLE_BATCH,
   dueReasons,
+  dueRuleFromEnv,
   orderDue,
   runSettlementCycle,
   type LookupOutcome,
@@ -48,7 +51,11 @@ import {
   type StoredReceipt,
 } from '../../convex/lib/chain/voucher'
 import { bytesToHex, hexToBytes } from '../../convex/lib/chain/ids'
-import { convexSettlementLedger, settlerConfig } from '../../convex/tabSettler'
+import {
+  convexSettlementLedger,
+  runDueRule,
+  settlerConfig,
+} from '../../convex/tabSettler'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import shared from '../../contracts/shared/test-vectors.json'
 import { rpcEventId } from './coreEvents'
@@ -129,26 +136,25 @@ type Pair = {
 
 const newAddress = () => Keypair.random().publicKey()
 
-async function userFor(t: T, address: string, now: number) {
-  return run(t, async (ctx) => {
-    const existing = await ctx.db
-      .query('users')
-      .withIndex('by_stellar_address', (q) => q.eq('stellarAddress', address))
-      .first()
-    if (existing) return existing._id
-    return ctx.db.insert('users', {
-      username: `u${address.slice(1, 9).toLowerCase()}`,
-      email: `${address.slice(1, 9).toLowerCase()}@example.test`,
-      stellarAddress: address,
-      stellarAddressVerifiedAt: now,
-      stellarAddressVerifiedNetwork: PASSPHRASE,
-      createdAt: now,
-      updatedAt: now,
-    })
+async function userIn(ctx: MutationCtx, address: string, now: number) {
+  const existing = await ctx.db
+    .query('users')
+    .withIndex('by_stellar_address', (q) => q.eq('stellarAddress', address))
+    .first()
+  if (existing) return existing._id
+  return ctx.db.insert('users', {
+    username: `u${address.slice(1, 9).toLowerCase()}`,
+    email: `${address.slice(1, 9).toLowerCase()}@example.test`,
+    stellarAddress: address,
+    stellarAddressVerifiedAt: now,
+    stellarAddressVerifiedNetwork: PASSPHRASE,
+    createdAt: now,
+    updatedAt: now,
   })
 }
 
-async function seedPair(t: T, o: PairOptions = {}): Promise<Pair> {
+/** The pure part of a seeded pair: addresses, receipts and the signed voucher. */
+function pairData(o: PairOptions) {
   const now = Date.now()
   const reader = o.reader ?? newAddress()
   const writer = o.writer ?? newAddress()
@@ -156,8 +162,6 @@ async function seedPair(t: T, o: PairOptions = {}): Promise<Pair> {
   const amounts = o.amounts ?? [XLM]
   const settleBy = LEDGER + (o.windowLedgers ?? 20 * DAY_LEDGERS)
   const acceptedAt = now - (o.ageMs ?? 60_000)
-  const readerId = await userFor(t, reader, now)
-  const writerId = await userFor(t, writer, now)
 
   let cumulative = BigInt(0)
   const receipts: StoredReceipt[] = amounts.map((amount, i) => {
@@ -186,142 +190,198 @@ async function seedPair(t: T, o: PairOptions = {}): Promise<Pair> {
   })
   const signature = bytesToHex(signEd25519(SESSION_SEED, payload))
 
-  const ids = await run(t, async (ctx) => {
-    const db = ctx.db
-    let account = (
-      await db
-        .query('tabAccounts')
-        .withIndex('by_reader', (q) => q.eq('readerAddress', reader))
-        .collect()
-    )[0]
-    if (!account) {
-      const id = await db.insert('tabAccounts', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        userId: readerId,
-        readerAddress: reader,
-        tabContractId: TAB,
-        status: o.accountStatus ?? 'OPEN',
-        confirmedBalance: (BigInt(1_000) * XLM).toString(),
-        outstanding: '0',
-        acceptedToday: '0',
-        acceptedDay: '2026-12-02',
-        settledSinceBalance: [],
-        pendingKeys: [],
-        createdAt: now,
-        updatedAt: now,
-      })
-      account = (await db.get(id))!
-    }
-    await db.patch(account._id, {
-      outstanding: (BigInt(account.outstanding) + cumulative).toString(),
-    })
-    const key = await db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) =>
-        q.eq('tabAccountId', account!._id).eq('keyId', keyId)
-      )
-      .first()
-    if (!key) {
-      await db.insert('tabSessionKeys', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        tabAccountId: account._id,
-        keyId,
-        publicKey: SESSION_PUBLIC,
-        validUntilLedger: settleBy - SETTLE_GRACE_LEDGERS,
-        spendLimit: (BigInt(1_000) * XLM).toString(),
-        spentOnChain: '0',
-        acceptedTotal: cumulative.toString(),
-        revoked: false,
-        extractable: false,
-        createdAt: now,
-        updatedAt: now,
-      })
-    }
-    const articleId = await db.insert('articles', {
-      slug: `a-${receipts[0]!.clientRef}`,
-      title: 'A',
-      content: { type: 'doc', content: [] },
-      published: true,
-      authorId: writerId,
-      authorUsername: 'w',
+  return {
+    now,
+    reader,
+    writer,
+    keyId,
+    settleBy,
+    acceptedAt,
+    cumulative,
+    receipts,
+    leafHashes,
+    receiptsRoot,
+    signature,
+  }
+}
+
+type PairData = ReturnType<typeof pairData>
+
+/** Writes one seeded pair in the caller's transaction. */
+async function writePair(ctx: MutationCtx, d: PairData, o: PairOptions) {
+  const {
+    now,
+    reader,
+    writer,
+    keyId,
+    settleBy,
+    acceptedAt,
+    cumulative,
+    receipts,
+    leafHashes,
+    receiptsRoot,
+    signature,
+  } = d
+  const readerId = await userIn(ctx, reader, now)
+  const writerId = await userIn(ctx, writer, now)
+  const db = ctx.db
+  let account = (
+    await db
+      .query('tabAccounts')
+      .withIndex('by_reader', (q) => q.eq('readerAddress', reader))
+      .collect()
+  )[0]
+  if (!account) {
+    const id = await db.insert('tabAccounts', {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      userId: readerId,
+      readerAddress: reader,
+      tabContractId: TAB,
+      status: o.accountStatus ?? 'OPEN',
+      confirmedBalance: (BigInt(1_000) * XLM).toString(),
+      outstanding: '0',
+      acceptedToday: '0',
+      acceptedDay: '2026-12-02',
+      settledSinceBalance: [],
+      pendingKeys: [],
       createdAt: now,
       updatedAt: now,
     })
-    for (const r of receipts) {
-      const tipRowId = await db.insert('tips', {
-        articleId,
-        tipperId: readerId,
-        authorId: writerId,
-        articleTitle: 'A',
-        articleSlug: 'a',
-        amountUsd: 0.1,
-        amountCents: 10,
-        status: 'ACCEPTED',
-        contractVersion: 'v2',
-        channel: 'tab',
-        clientRef: r.clientRef,
-        grossBaseUnits: r.amount,
-        createdAt: acceptedAt,
-        updatedAt: acceptedAt,
-      })
-      await db.insert('tabReceipts', {
-        network: 'TESTNET',
-        chainEpoch: EPOCH,
-        tabAccountId: account._id,
-        keyId,
-        writerAddress: writer,
-        authorId: writerId,
-        articleId,
-        articleKey: r.articleId,
-        seq: r.seq,
-        amount: r.amount,
-        cumulativeAfter: r.cumulativeAfter,
-        clientRef: r.clientRef,
-        contentHash: r.contentHash,
-        leafHash: receiptLeafHex(r),
-        tipRowId,
-        status: 'ACCEPTED',
-        receiptsRoot,
-        voucherSignature: signature,
-        acceptorPublicKey: 'cc'.repeat(32),
-        acceptanceSignature: 'dd'.repeat(64),
-        acceptedAt,
-        createdAt: acceptedAt,
-        updatedAt: acceptedAt,
-      })
-    }
-    const voucherId = await db.insert('tabVouchers', {
+    account = (await db.get(id))!
+  }
+  await db.patch(account._id, {
+    outstanding: (BigInt(account.outstanding) + cumulative).toString(),
+  })
+  const key = await db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) =>
+      q.eq('tabAccountId', account!._id).eq('keyId', keyId)
+    )
+    .first()
+  if (!key) {
+    await db.insert('tabSessionKeys', {
       network: 'TESTNET',
       chainEpoch: EPOCH,
       tabAccountId: account._id,
-      tabContractId: TAB,
-      tokenContractId: TOKEN,
-      readerAddress: reader,
+      keyId,
+      publicKey: SESSION_PUBLIC,
+      validUntilLedger: settleBy - SETTLE_GRACE_LEDGERS,
+      spendLimit: (BigInt(1_000) * XLM).toString(),
+      spentOnChain: '0',
+      acceptedTotal: cumulative.toString(),
+      revoked: false,
+      extractable: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  }
+  const articleId = await db.insert('articles', {
+    slug: `a-${receipts[0]!.clientRef}`,
+    title: 'A',
+    content: { type: 'doc', content: [] },
+    published: true,
+    authorId: writerId,
+    authorUsername: 'w',
+    createdAt: now,
+    updatedAt: now,
+  })
+  for (const r of receipts) {
+    const tipRowId = await db.insert('tips', {
+      articleId,
+      tipperId: readerId,
+      authorId: writerId,
+      articleTitle: 'A',
+      articleSlug: 'a',
+      amountUsd: 0.1,
+      amountCents: 10,
+      status: 'ACCEPTED',
+      contractVersion: 'v2',
+      channel: 'tab',
+      clientRef: r.clientRef,
+      grossBaseUnits: r.amount,
+      createdAt: acceptedAt,
+      updatedAt: acceptedAt,
+    })
+    await db.insert('tabReceipts', {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabAccountId: account._id,
       keyId,
       writerAddress: writer,
       authorId: writerId,
-      cumulative: cumulative.toString(),
+      articleId,
+      articleKey: r.articleId,
+      seq: r.seq,
+      amount: r.amount,
+      cumulativeAfter: r.cumulativeAfter,
+      clientRef: r.clientRef,
+      contentHash: r.contentHash,
+      leafHash: receiptLeafHex(r),
+      tipRowId,
+      status: 'ACCEPTED',
       receiptsRoot,
-      leafHashes,
-      signature,
-      acceptance: { acceptor: 'cc'.repeat(32), signature: 'dd'.repeat(64) },
-      seq: receipts.length,
-      paidOnChain: '0',
-      unsettled: true,
-      oldestUnsettledAt: acceptedAt,
-      settleBy,
-      settleQueue: o.queue ?? 'ready',
-      state: 'ACTIVE',
-      earnedNet: '0',
-      pendingNet: '0',
+      voucherSignature: signature,
+      acceptorPublicKey: 'cc'.repeat(32),
+      acceptanceSignature: 'dd'.repeat(64),
       acceptedAt,
-      updatedAt: now,
+      createdAt: acceptedAt,
+      updatedAt: acceptedAt,
     })
-    return { voucherId, accountId: account._id }
+  }
+  const voucherId = await db.insert('tabVouchers', {
+    network: 'TESTNET',
+    chainEpoch: EPOCH,
+    tabAccountId: account._id,
+    tabContractId: TAB,
+    tokenContractId: TOKEN,
+    readerAddress: reader,
+    keyId,
+    writerAddress: writer,
+    authorId: writerId,
+    cumulative: cumulative.toString(),
+    receiptsRoot,
+    leafHashes,
+    signature,
+    acceptance: { acceptor: 'cc'.repeat(32), signature: 'dd'.repeat(64) },
+    seq: receipts.length,
+    paidOnChain: '0',
+    unsettled: true,
+    oldestUnsettledAt: acceptedAt,
+    settleBy,
+    settleQueue: o.queue ?? 'ready',
+    state: 'ACTIVE',
+    earnedNet: '0',
+    pendingNet: '0',
+    acceptedAt,
+    updatedAt: now,
   })
-  return { ...ids, reader, writer, keyId, cumulative }
+  return { voucherId, accountId: account._id }
+}
+
+async function seedPair(t: T, o: PairOptions = {}): Promise<Pair> {
+  const d = pairData(o)
+  const ids = await run(t, (ctx) => writePair(ctx, d, o))
+  return {
+    ...ids,
+    reader: d.reader,
+    writer: d.writer,
+    keyId: d.keyId,
+    cumulative: d.cumulative,
+  }
+}
+
+/** Seeds `count` pairs with the same options, many per transaction. */
+async function seedPairs(t: T, count: number, o: PairOptions = {}) {
+  const BATCH = 100
+  for (let done = 0; done < count; done += BATCH) {
+    const batch = Array.from({ length: Math.min(BATCH, count - done) }, () =>
+      pairData(o)
+    )
+    await run(t, async (ctx) => {
+      for (const d of batch) await writePair(ctx, d, o)
+    })
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -667,6 +727,63 @@ describe('due rules and ordering', () => {
     ])
   })
 
+  it('reads the due thresholds from the environment, with the defaults otherwise', () => {
+    expect(dueRuleFromEnv({})).toEqual(DEFAULT_DUE_RULE)
+    expect(DEFAULT_DUE_RULE).toEqual({ ageMs: DUE_AGE_MS, amount: DUE_AMOUNT })
+    expect(
+      dueRuleFromEnv({
+        TAB_SETTLE_DUE_AGE_MS: '30000',
+        TAB_SETTLE_DUE_AMOUNT: '1000000',
+      })
+    ).toEqual({ ageMs: 30_000, amount: BigInt(1_000_000) })
+    // A malformed value never stops settlement: the default applies.
+    expect(
+      dueRuleFromEnv({
+        TAB_SETTLE_DUE_AGE_MS: '30s',
+        TAB_SETTLE_DUE_AMOUNT: '-1',
+      })
+    ).toEqual(DEFAULT_DUE_RULE)
+  })
+
+  it('applies a configured due rule: age 0 makes every pair due at once', () => {
+    const young = base({ oldestUnsettledAt: T0 })
+    expect(dueReasons(young, at)).toEqual([])
+    expect(dueReasons(young, at, { ageMs: 0, amount: DUE_AMOUNT })).toEqual([
+      'age',
+    ])
+    expect(
+      dueReasons(base({ oldestUnsettledAt: T0 - 30_001 }), at, {
+        ageMs: 30_000,
+        amount: DUE_AMOUNT,
+      })
+    ).toEqual(['age'])
+    expect(
+      dueReasons(base({ oldestUnsettledAt: T0 - 30_000 }), at, {
+        ageMs: 30_000,
+        amount: DUE_AMOUNT,
+      })
+    ).toEqual([])
+    expect(
+      dueReasons(base({ unsettledAmount: '1000000' }), at, {
+        ageMs: DUE_AGE_MS,
+        amount: BigInt(1_000_000),
+      })
+    ).toEqual(['amount'])
+    expect(
+      orderDue([young], at, { ageMs: 0, amount: DUE_AMOUNT }).map(
+        (c) => c.voucherId
+      )
+    ).toEqual(['v'])
+  })
+
+  it('settles every ready pair in a run an acceptance requested', () => {
+    expect(runDueRule(false, {})).toEqual(DEFAULT_DUE_RULE)
+    expect(runDueRule(true, {})).toEqual({ ...DEFAULT_DUE_RULE, ageMs: 0 })
+    expect(runDueRule(false, { TAB_SETTLE_DUE_AGE_MS: '45000' }).ageMs).toBe(
+      45_000
+    )
+  })
+
   it('submits due pairs in that order, at most 32 per settlement', async () => {
     const t = convexTest(schema, modules)
     const fake = new FakeTab()
@@ -845,7 +962,7 @@ describe('settlement', () => {
     expect(again).toMatchObject({ status: 'confirmed', submitted: 4 })
   })
 
-  it('applies partial outcomes: SHORTFALL parks the pair until a deposit, KEY_EXPIRED is UNPAID, STALE counts as paid', async () => {
+  it('applies partial outcomes: a short payment parks the pair until a deposit, KEY_EXPIRED is UNPAID, STALE counts as paid', async () => {
     const t = convexTest(schema, modules)
     const fake = new FakeTab()
     const short = await seedPair(t, { ageMs: OLD, amounts: [XLM, XLM] })
@@ -860,10 +977,11 @@ describe('settlement', () => {
     const [s] = await settlements(t)
     expect(s).toMatchObject({ settled: 2, skipped: 2 })
 
-    // Paid 1.5 XLM of 2: receipt 1 settled, receipt 2 short.
+    // Paid 1.5 XLM of 2: receipt 1 settled, receipt 2 short. The balance
+    // is used up, so the pair waits for a deposit at once (#616).
     expect(await voucher(t, short.voucherId)).toMatchObject({
       paidOnChain: '15000000',
-      settleQueue: 'ready',
+      settleQueue: 'blocked',
       unsettled: true,
     })
     expect(await receipts(t, short)).toEqual(['SETTLED', 'SHORTFALL'])
@@ -882,16 +1000,12 @@ describe('settlement', () => {
     expect(await receipts(t, stale)).toEqual(['SETTLED'])
     expect((await voucher(t, fine.voucherId)).settleQueue).toBe('done')
 
-    // Next run: the balance is now 0, so the pair is skipped and parked.
-    const next = await runSettlementCycle(depsFor(t, fake))
-    expect(next.status).toBe('confirmed')
-    expect(await voucher(t, short.voucherId)).toMatchObject({
-      lastSkipReason: 'SHORTFALL',
-      settleQueue: 'blocked',
-    })
+    // Next runs: nothing is due, and no transaction is spent on a skip.
     expect((await runSettlementCycle(depsFor(t, fake))).status).toBe(
       'nothing_due'
     )
+    expect((await voucher(t, short.voucherId)).lastSkipReason).toBeUndefined()
+    expect(await settlements(t)).toHaveLength(1)
     // A deposit returns it to the queue, and the rest settles.
     fake.balance.set(short.reader, XLM)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
@@ -1116,21 +1230,20 @@ describe('key windows and starvation', () => {
     )
   })
 
+  // It seeds 570 pairs, above SELECTION_SCAN and SWEEP_LIMIT, so the work
+  // cannot shrink without changing what it proves. Batched seeding keeps it
+  // under a second on CI; a heavily loaded machine needs more than 5 s.
   it('pairs that cannot settle do not starve due pairs', async () => {
     const t = convexTest(schema, modules)
     const fake = new FakeTab()
     // 320 parked (SHORTFALL) pairs with the oldest receipts and soonest windows,
     // and 250 expired pairs: more than one selection scan and one sweep call.
-    for (let i = 0; i < 320; i++) {
-      await seedPair(t, {
-        queue: 'blocked',
-        ageMs: OLD * 2,
-        windowLedgers: 3 * DAY_LEDGERS,
-      })
-    }
-    for (let i = 0; i < 250; i++) {
-      await seedPair(t, { ageMs: OLD * 2, windowLedgers: -5 })
-    }
+    await seedPairs(t, 320, {
+      queue: 'blocked',
+      ageMs: OLD * 2,
+      windowLedgers: 3 * DAY_LEDGERS,
+    })
+    await seedPairs(t, 250, { ageMs: OLD * 2, windowLedgers: -5 })
     const due = await seedPair(t, {
       ageMs: OLD,
       windowLedgers: 25 * DAY_LEDGERS,
@@ -1152,7 +1265,8 @@ describe('key windows and starvation', () => {
         ).length
     )
     expect(unpaid).toBe(250)
-  })
+    // 571 seeded pairs: allow more than the default 5 s on a loaded machine.
+  }, 30_000)
 })
 
 describe('guard and configuration', () => {

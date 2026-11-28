@@ -4,6 +4,7 @@ import '../../../system/system.css'
 import '../../../shell/shell.css'
 import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
+import { sheetStack } from '../../../shell/sheetStack'
 import { SheetHost } from '../../../shell/SheetHost'
 import {
   BalanceSourceContext,
@@ -26,7 +27,6 @@ import {
   SCENARIOS,
   elsewhereTip,
   exactCents,
-  forRole,
   scenario,
   tokenAmount,
   type Role,
@@ -36,7 +36,8 @@ import { ArticleStandIn } from './ArticleStandIn'
 import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 
-// The Pocket inside the real application shell, with no backend: what
+// The balance inside the real application shell, on the money layer's own
+// fake scenarios (./scenarios), with no backend: what
 // e2e/pocket.spec.ts drives. The address picks the money:
 //   ?scenario=  one of SCENARIOS (default ready)
 //   ?role=      both (default), reader, writer
@@ -46,7 +47,9 @@ import { TodayStandIn } from './TodayStandIn'
 //   ?paged      lists come in pages of two ("Show more")
 //   ?earnings=, ?earnings-later=  loading or unavailable, from the start
 //               or after a first answer
-//   ?writer-converted, ?no-price, ?unwired  see below
+//   ?writer-converted, ?unwired  see below
+//   ?open=      a declared sheet to open on load (withdraw, add-money), as a
+//               later caller might, whatever the balance offers
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
 // fixture's server, so they survive a reload the way the server's do.
 
@@ -58,6 +61,10 @@ const name = (
 ) as Scenario
 const role = (params.get('role') ?? 'both') as Role
 const auth = (params.get('auth') ?? 'signed-in') as BalanceReading['auth']
+// As the root layout's pre-paint script does: a session token is held
+// unless this visit is signed out (?held=no: signed out with no token).
+if (auth !== 'signed-out' || params.get('held') === 'yes')
+  document.documentElement.setAttribute('data-session', 'held')
 const actKind = params.get('act')
 
 const SERVER_KEY = 'pocket-fixture:server'
@@ -82,15 +89,13 @@ const NOW = Date.now()
 // `?writer-converted`: the money layer marks the writer's figures as
 // converted at today's price: two decimals and the flag; the figure adds
 // the approximate mark.
-const base = forRole(scenario(name, NOW), role)
+const base = scenario(name, NOW, role)
 const approx = (figure: Money | null): Money | null =>
   figure && {
     cents: figure.cents,
     display: `$${(Math.floor(figure.cents + 1e-9) / 100).toFixed(2)}`,
     converted: true,
   }
-// `?no-price`: the money layer has no price for the figure.
-if (params.has('no-price')) base.balance = { ...base.balance, price: null }
 const views =
   params.has('writer-converted') && base.earnings.status === 'ready'
     ? {
@@ -187,13 +192,13 @@ function useEarningsState(view: EarningsView): EarningsView {
       notPaid: null,
       counts: null,
       exact: null,
-      isWriter: undefined,
+      isWriter: null,
     }
   return view
 }
 
 const source: PocketSource = {
-  wired: !params.has('unwired'),
+  useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
   useBalance: () => views.balance,
   useEarnings: () => useEarningsState(views.earnings),
@@ -209,9 +214,9 @@ const source: PocketSource = {
   },
   useAddMoney: () => {
     const act = useFakeAct(
-      'Add $5 practice money',
-      'Adding $5',
-      '$5 added to your balance',
+      'Add $10',
+      'Adding $10',
+      '$10 added to your balance',
       actKind === 'add-fail'
     )
     return actKind === 'add' || actKind === 'add-fail' ? act : null
@@ -263,3 +268,7 @@ createRoot(document.getElementById('root')!).render(
     </PocketSourceContext.Provider>
   </BalanceSourceContext.Provider>
 )
+
+// `?open=`: a declared sheet opened directly, after the page has rendered.
+const openOnLoad = params.get('open')
+if (openOnLoad) window.setTimeout(() => sheetStack.open(openOnLoad), 300)

@@ -46,6 +46,7 @@ export function SignInPage({
       <SignInForm
         initialMode={initialMode}
         onSignedIn={() => window.location.assign(destination)}
+        returnTo={destination}
       />
       <TestnetNote />
     </div>

@@ -1,0 +1,201 @@
+/*
+ * Metric-matched fallback faces for Literata. The reading faces load with
+ * font-display: optional (system/fonts.ts): a page view that starts painting
+ * before Literata arrives stays in these faces for the whole view, so text
+ * never moves when the font lands. These values keep a reader who stays in
+ * the fallback on nearly the same line lengths as Literata.
+ *
+ * One face per weight band, because Literata's weights differ in width;
+ * from 550 the source is the bold file, because WebKit and Chromium draw a
+ * regular local face at 600 differently (one picks the bold file, the other
+ * thickens the regular one), and only a bold source gives both the same
+ * glyphs. Values are computed the way next/font computes its own fallback
+ * (hhea ascent, descent and line gap, and the average advance of its
+ * letter-frequency string), from Literata instanced at the band's weight:
+ * optical size 18 below 550 (reading text), 28 from 550 (titles). The bands
+ * below 550 are then set 1.9 percent narrower, the best fit measured in
+ * Chromium and WebKit at 19 and 21 px: the computed values ran 1.4 percent
+ * wider on average, and the ratio for one line varies by about 1.4 percent
+ * either way with its letters, so no value breaks every line as Literata
+ * does. The Latin Extended face sits before these in the family list
+ * (system/fonts.ts). Reported by scripts/perf/font-fallback-check.ts.
+ */
+@font-face {
+  font-family: 'Quilltip Read Fallback';
+  src:
+    local('Times New Roman'), local('TimesNewRomanPSMT'),
+    local('Liberation Serif'), local('LiberationSerif');
+  font-weight: 400 424;
+  font-style: normal;
+  size-adjust: 115.67%;
+  ascent-override: 101.75%;
+  descent-override: 26.63%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Fallback';
+  src:
+    local('Times New Roman'), local('TimesNewRomanPSMT'),
+    local('Liberation Serif'), local('LiberationSerif');
+  font-weight: 425 474;
+  font-style: normal;
+  size-adjust: 117%;
+  ascent-override: 100.59%;
+  descent-override: 26.33%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Fallback';
+  src:
+    local('Times New Roman'), local('TimesNewRomanPSMT'),
+    local('Liberation Serif'), local('LiberationSerif');
+  font-weight: 475 549;
+  font-style: normal;
+  size-adjust: 118.34%;
+  ascent-override: 99.47%;
+  descent-override: 26.03%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Fallback';
+  src:
+    local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'),
+    local('Liberation Serif Bold'), local('LiberationSerif-Bold');
+  font-weight: 550 624;
+  font-style: normal;
+  size-adjust: 115.48%;
+  ascent-override: 101.92%;
+  descent-override: 26.67%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Fallback';
+  src:
+    local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'),
+    local('Liberation Serif Bold'), local('LiberationSerif-Bold');
+  font-weight: 625 674;
+  font-style: normal;
+  size-adjust: 117.08%;
+  ascent-override: 100.53%;
+  descent-override: 26.31%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Fallback';
+  src:
+    local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'),
+    local('Liberation Serif Bold'), local('LiberationSerif-Bold');
+  font-weight: 675 700;
+  font-style: normal;
+  size-adjust: 118.73%;
+  ascent-override: 99.13%;
+  descent-override: 25.94%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Italic Fallback';
+  src:
+    local('Times New Roman Italic'), local('TimesNewRomanPS-ItalicMT'),
+    local('Liberation Serif Italic'), local('LiberationSerif-Italic');
+  font-weight: 400 424;
+  font-style: italic;
+  size-adjust: 110.17%;
+  ascent-override: 106.84%;
+  descent-override: 27.95%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Italic Fallback';
+  src:
+    local('Times New Roman Italic'), local('TimesNewRomanPS-ItalicMT'),
+    local('Liberation Serif Italic'), local('LiberationSerif-Italic');
+  font-weight: 425 474;
+  font-style: italic;
+  size-adjust: 111.73%;
+  ascent-override: 105.33%;
+  descent-override: 27.57%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Italic Fallback';
+  src:
+    local('Times New Roman Italic'), local('TimesNewRomanPS-ItalicMT'),
+    local('Liberation Serif Italic'), local('LiberationSerif-Italic');
+  font-weight: 475 549;
+  font-style: italic;
+  size-adjust: 113.28%;
+  ascent-override: 103.9%;
+  descent-override: 27.18%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Italic Fallback';
+  src:
+    local('Times New Roman Bold Italic'), local('TimesNewRomanPS-BoldItalicMT'),
+    local('Liberation Serif Bold Italic'), local('LiberationSerif-BoldItalic');
+  font-weight: 550 624;
+  font-style: italic;
+  size-adjust: 115.24%;
+  ascent-override: 102.13%;
+  descent-override: 26.73%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Italic Fallback';
+  src:
+    local('Times New Roman Bold Italic'), local('TimesNewRomanPS-BoldItalicMT'),
+    local('Liberation Serif Bold Italic'), local('LiberationSerif-BoldItalic');
+  font-weight: 625 674;
+  font-style: italic;
+  size-adjust: 117.17%;
+  ascent-override: 100.45%;
+  descent-override: 26.29%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Read Italic Fallback';
+  src:
+    local('Times New Roman Bold Italic'), local('TimesNewRomanPS-BoldItalicMT'),
+    local('Liberation Serif Bold Italic'), local('LiberationSerif-BoldItalic');
+  font-weight: 675 700;
+  font-style: italic;
+  size-adjust: 119.11%;
+  ascent-override: 98.81%;
+  descent-override: 25.86%;
+  line-gap-override: 0%;
+}
+
+/*
+ * Two places draw Literata differently from running text, so they have a
+ * fallback of their own (system/fonts.ts sets each family list):
+ * - The display title (650, 32 px on a phone, 52 px from 64rem), where a
+ *   balanced title re-wraps on a two percent difference. Calibrated on
+ *   article titles with Literata's kerning, which the advance widths alone
+ *   miss by about 1.3 percent.
+ * The lead-in line is reading text at its own size, and uses the bands
+ * above.
+ */
+@font-face {
+  font-family: 'Quilltip Display Fallback';
+  src:
+    local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'),
+    local('Liberation Serif Bold'), local('LiberationSerif-Bold');
+  font-weight: 550 700;
+  font-style: normal;
+  size-adjust: 115.2%;
+  ascent-override: 102.18%;
+  descent-override: 26.74%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Quilltip Display Wide Fallback';
+  src:
+    local('Times New Roman Bold'), local('TimesNewRomanPS-BoldMT'),
+    local('Liberation Serif Bold'), local('LiberationSerif-Bold');
+  font-weight: 550 700;
+  font-style: normal;
+  size-adjust: 114.2%;
+  ascent-override: 103.07%;
+  descent-override: 26.97%;
+  line-gap-override: 0%;
+}

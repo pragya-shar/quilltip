@@ -13,6 +13,7 @@ const ACCOUNT_LINKS = [
   'View profile',
   'Settings',
   'Drafts',
+  'Balance',
   'Stats',
   'Wallet',
   'Help & support',
@@ -22,6 +23,7 @@ const destinations = [
   // The settings page now redirects to You.
   ['Settings', '/settings', '/you'],
   ['Drafts', '/drafts', '/write?desk=writing'],
+  ['Balance', '/pocket', '/pocket'],
   ['Stats', '/dashboard/stats', '/dashboard/stats'],
   ['Wallet', '/dashboard/wallet', '/dashboard/wallet'],
   ['Help & support', '/support', '/support'],
@@ -79,6 +81,12 @@ async function expectDestination(page: Page, label: string, path: string) {
       ).toBeVisible()
       await expect(
         page.getByText('Your wallet and tip activity.', { exact: true })
+      ).toBeVisible()
+      break
+    case 'Balance':
+      // The balance sheet's page in the application shell.
+      await expect(
+        page.getByRole('heading', { level: 1, name: 'Balance', exact: true })
       ).toBeVisible()
       break
     case 'Stats':

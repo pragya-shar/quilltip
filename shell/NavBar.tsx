@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import { AppLink as Link } from '@/system/components/AppLink'
 import { usePathname } from 'next/navigation'
 import { Icon } from '@/system/components/Icon'
 import { BalanceItem } from './BalanceItem'

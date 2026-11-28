@@ -9,46 +9,73 @@ import { isSigningOut } from './signOutGuard'
  * its own press. An intent's amount is a ceiling: a resumed tip may be
  * smaller, never larger. Account creation never sends money.
  *
- * Stored in this tab only (sessionStorage), validated on every read,
- * bounded in size, and dropped after INTENT_TTL_MS.
+ * The contract:
+ * - Build an intent only with `tipIntent`, `keepIntent`, `publishIntent` or
+ *   `followIntent`; each checks its input and returns null when it is wrong.
+ *   `openSignIn` takes only what they return.
+ * - After sign-in, the surface that owns the intent's kind takes it back on
+ *   the intent's own page with `useResumedIntent(kind)`
+ *   (hooks/auth/useResumedIntent), once, and restores its own state.
+ *
+ * Stored in this tab only (sessionStorage), so it survives a full page
+ * load; validated on every read, bounded in size, and dropped after
+ * INTENT_TTL_MS.
  */
 
-export type IntentPassage = { text: string; start: number; end: number }
+/** A chosen line, with the stored offsets (the money layer's `PassageRef`
+ * names). */
+export type IntentPassage = {
+  text: string
+  startOffset: number
+  endOffset: number
+}
 
-/** An amount as the money layer wrote it: whole cents and its text. */
-export type IntentAmount = { cents: number; display: string }
+/** An amount as the money layer wrote it: whole cents, its text, and its
+ * short text for a button ("$1"), when it has one. */
+export type IntentAmount = { cents: number; display: string; short?: string }
 
-export type SignInIntent =
-  | {
-      kind: 'tip'
-      /** Where the tip was pressed (a same-site path). */
-      path: string
-      articleId: string
-      /** The chosen line, when the tip was for a line. */
-      passage: IntentPassage | null
-      /** The amount the button stated: a ceiling for the resumed tip. */
-      amount: IntentAmount
-      /** The writer's name, for the sheet's title. */
-      writer: string
-    }
-  | {
-      kind: 'keep'
-      path: string
-      articleId: string
-      passage: IntentPassage
-    }
-  | {
-      kind: 'publish'
-      path: string
-      draftId: string
-    }
-  | {
-      kind: 'follow'
-      path: string
-      writerId: string
-      /** The writer's name, for the sheet's title. */
-      writer: string
-    }
+declare const BUILT: unique symbol
+/** Made by this module's builders or parser, never by hand. */
+type Built = { readonly [BUILT]: true }
+
+export type SignInIntent = Built &
+  (
+    | {
+        kind: 'tip'
+        /** Where the tip was pressed (a same-site path). */
+        path: string
+        articleId: string
+        /** The chosen line, when the tip was for a line. */
+        passage: IntentPassage | null
+        /** The amount the button stated: a ceiling for the resumed tip. */
+        amount: IntentAmount
+        /** The writer's name, for the sheet's title. */
+        writer: string
+      }
+    | {
+        kind: 'keep'
+        path: string
+        articleId: string
+        passage: IntentPassage
+      }
+    | {
+        kind: 'publish'
+        path: string
+        draftId: string
+      }
+    | {
+        kind: 'follow'
+        path: string
+        writerId: string
+        /** The writer's name, for the sheet's title. */
+        writer: string
+      }
+  )
+
+type Fields<K extends SignInIntent['kind']> = Omit<
+  Extract<SignInIntent, { kind: K }>,
+  'kind' | typeof BUILT
+>
 
 export const INTENT_KEY = 'quilltip:sign-in-intent'
 export const INTENT_TTL_MS = 30 * 60_000
@@ -73,22 +100,25 @@ const id = (value: unknown): value is string =>
 function passage(value: unknown): IntentPassage | null | undefined {
   if (value === null) return null
   if (!isRecord(value)) return undefined
-  const { text, start, end } = value
+  const { text, startOffset: start, endOffset: end } = value
   if (!shortString(text, TEXT_MAX)) return undefined
   if (!Number.isInteger(start) || !Number.isInteger(end)) return undefined
   if ((start as number) < 0 || (end as number) <= (start as number))
     return undefined
-  return { text, start: start as number, end: end as number }
+  return { text, startOffset: start as number, endOffset: end as number }
 }
 
 function amount(value: unknown): IntentAmount | undefined {
   if (!isRecord(value)) return undefined
-  const { cents, display } = value
+  const { cents, display, short } = value
   if (!Number.isInteger(cents)) return undefined
   if ((cents as number) <= 0 || (cents as number) > AMOUNT_MAX_CENTS)
     return undefined
   if (!shortString(display, 16)) return undefined
-  return { cents: cents as number, display }
+  if (short !== undefined && !shortString(short, 16)) return undefined
+  return short === undefined
+    ? { cents: cents as number, display }
+    : { cents: cents as number, display, short }
 }
 
 function path(value: unknown): string | undefined {
@@ -96,6 +126,8 @@ function path(value: unknown): string | undefined {
   const safe = sameSitePath(value, '')
   return safe === '' ? undefined : safe
 }
+
+const built = (intent: object) => intent as SignInIntent
 
 /** A stored value as an intent, or null when anything about it is wrong. */
 export function parseIntent(value: unknown): SignInIntent | null {
@@ -108,39 +140,70 @@ export function parseIntent(value: unknown): SignInIntent | null {
       const ceiling = amount(value.amount)
       if (line === undefined || !ceiling || !id(value.articleId)) return null
       if (!shortString(value.writer, 120)) return null
-      return {
+      return built({
         kind: 'tip',
         path: at,
         articleId: value.articleId,
         passage: line,
         amount: ceiling,
         writer: value.writer,
-      }
+      })
     }
     case 'keep': {
       const line = passage(value.passage)
       if (!line || !id(value.articleId)) return null
-      return {
+      return built({
         kind: 'keep',
         path: at,
         articleId: value.articleId,
         passage: line,
-      }
+      })
     }
     case 'publish':
       if (!id(value.draftId)) return null
-      return { kind: 'publish', path: at, draftId: value.draftId }
+      return built({ kind: 'publish', path: at, draftId: value.draftId })
     case 'follow':
       if (!id(value.writerId) || !shortString(value.writer, 120)) return null
-      return {
+      return built({
         kind: 'follow',
         path: at,
         writerId: value.writerId,
         writer: value.writer,
-      }
+      })
     default:
       return null
   }
+}
+
+/** A tip the person pressed: on a line (`passage`) or on the article. */
+export const tipIntent = (fields: Fields<'tip'>) =>
+  parseIntent({ ...fields, kind: 'tip' }) as Extract<
+    SignInIntent,
+    { kind: 'tip' }
+  > | null
+/** A line the person wanted to keep. */
+export const keepIntent = (fields: Fields<'keep'>) =>
+  parseIntent({ ...fields, kind: 'keep' }) as Extract<
+    SignInIntent,
+    { kind: 'keep' }
+  > | null
+/** A draft the person wanted to publish. */
+export const publishIntent = (fields: Fields<'publish'>) =>
+  parseIntent({ ...fields, kind: 'publish' }) as Extract<
+    SignInIntent,
+    { kind: 'publish' }
+  > | null
+/** A writer the person wanted to follow. */
+export const followIntent = (fields: Fields<'follow'>) =>
+  parseIntent({ ...fields, kind: 'follow' }) as Extract<
+    SignInIntent,
+    { kind: 'follow' }
+  > | null
+
+/** The path part of a same-site path, for matching a page. */
+function pageOf(path: string): string {
+  const cut = path.search(/[?#]/)
+  return cut === -1 ? path : path.slice(0, cut)
 }
 
 function storage(): Storage | null {
@@ -153,7 +216,10 @@ function storage(): Storage | null {
 
 /** Keeps an intent for after sign-in. Refused (false) when it is invalid,
  * too large, or the person is signing out. */
-export function saveIntent(intent: unknown, now = Date.now()): boolean {
+export function saveIntent(
+  intent: SignInIntent | unknown,
+  now = Date.now()
+): boolean {
   if (isSigningOut()) return false
   const valid = parseIntent(intent)
   if (!valid) return false
@@ -197,14 +263,16 @@ export function readIntent(now = Date.now()): SignInIntent | null {
   return intent
 }
 
-/** The kept intent of this kind for this page, removed once taken. */
+/** The kept intent of this kind for this page (its path, whatever the
+ * query), removed once taken. One for another page or kind stays. */
 export function takeIntent<K extends SignInIntent['kind']>(
   kind: K,
   at: string,
   now = Date.now()
 ): Extract<SignInIntent, { kind: K }> | null {
   const intent = readIntent(now)
-  if (!intent || intent.kind !== kind || intent.path !== at) return null
+  if (!intent || intent.kind !== kind || pageOf(intent.path) !== pageOf(at))
+    return null
   clearIntent()
   return intent as Extract<SignInIntent, { kind: K }>
 }

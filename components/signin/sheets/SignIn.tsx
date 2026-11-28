@@ -49,7 +49,10 @@ export default function SignInBody({
         </p>
       ) : null}
       {words ? <p className="qt-signin-sheet__lead">{words}</p> : null}
-      <SignInForm onSignedIn={close} />
+      <SignInForm
+        onSignedIn={close}
+        returnTo={`${window.location.pathname}${window.location.search}`}
+      />
       <TestnetNote />
     </div>
   )

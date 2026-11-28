@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import { AppLink as Link } from './AppLink'
 import type { ReactNode } from 'react'
 import { cx } from '../cx'
 import { ForwardIcon } from '../icons'

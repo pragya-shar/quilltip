@@ -3,7 +3,7 @@ import { Heading } from '@/system/components/Heading'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { SignInPage } from '@/components/signin/SignInPage'
-import { returnPathFrom, sameSitePath } from '@/lib/auth/returnPath'
+import { returnPathFrom } from '@/lib/auth/returnPath'
 
 export const metadata: Metadata = {
   title: 'Sign in',
@@ -30,9 +30,7 @@ export default async function SignInRoute({
   searchParams: Promise<Search>
 }) {
   const query = await searchParams
-  const returnTo = sameSitePath(
-    returnPathFrom({ get: (name) => first(query[name]) })
-  )
+  const returnTo = returnPathFrom({ get: (name) => first(query[name]) })
   const mode = first(query.mode) === 'create' ? 'create' : 'sign-in'
   return (
     <PushedScreen>

@@ -11,7 +11,7 @@ import {
 } from '../../../shell/balance'
 import { ResetPassword } from '../../../components/signin/ResetPassword'
 import { SignInPage } from '../../../components/signin/SignInPage'
-import { returnPathFrom, sameSitePath } from '../../../lib/auth/returnPath'
+import { returnPathFrom } from '../../../lib/auth/returnPath'
 import { useConvexAuth } from './fakeAuth'
 import './afterSteps'
 import { SignOutButton } from './SignOutButton'
@@ -42,7 +42,7 @@ const pages: Record<string, () => React.ReactNode> = {
         Sign in to Quilltip
       </h1>
       <SignInPage
-        returnTo={sameSitePath(returnPathFrom(query))}
+        returnTo={returnPathFrom(query)}
         initialMode={query.get('mode') === 'create' ? 'create' : 'sign-in'}
       />
       <SignOutButton />
@@ -54,7 +54,7 @@ pages['/signin/reset'] = () => (
     <h1 className="qt-heading" data-variant="title">
       Choose a new password
     </h1>
-    <ResetPassword />
+    <ResetPassword returnTo={returnPathFrom(query)} />
   </div>
 )
 const Page = pages[location.pathname] ?? pages['/article']!

@@ -1,4 +1,4 @@
-import { returnPathFrom } from '@/lib/auth/returnPath'
+import { legacyReturnPathFrom } from '@/lib/auth/returnPath'
 import type { Redirect } from './types'
 
 /**
@@ -10,7 +10,7 @@ import type { Redirect } from './types'
 function signInPath(to: string, extra: Record<string, string> = {}) {
   return (url: URL) => {
     const query = new URLSearchParams(extra)
-    const back = returnPathFrom(url.searchParams)
+    const back = legacyReturnPathFrom(url.searchParams)
     if (back !== '/') query.set('returnTo', back)
     const text = query.toString()
     return text ? `${to}?${text}` : to

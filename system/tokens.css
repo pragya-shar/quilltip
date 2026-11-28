@@ -81,6 +81,11 @@
   --qt-font-read-italic:
     var(--qt-face-read-italic, 'Literata'), Charter, 'Iowan Old Style', Georgia,
     serif;
+  /* The same face with the display title's own metric fallbacks
+   * (system/font-fallbacks.css). */
+  --qt-font-display:
+    var(--qt-face-display, var(--qt-face-read, 'Literata')), Charter,
+    'Iowan Old Style', Georgia, serif;
 
   /* Type scale (phone; desktop steps below) */
   --qt-text-display: 2rem; /* 32 article title, serif 650, opsz 60 */
@@ -120,7 +125,12 @@
   /* Reading craft (NEW) */
   --qt-read-para-gap: 1em; /* space between paragraphs; no indents */
   --qt-read-lead-in: all-small-caps; /* the first line of an article's first paragraph */
-  --qt-read-lead-in-track: 0.03em;
+  --qt-read-lead-in-track: 0.04em;
+  /* How the lead-in draws in every face: the first line a little smaller
+   * and tracked, in lower case, so it is the same in Chromium and WebKit and
+   * the reading fallback matches it (text-transform on ::first-line is not
+   * applied by WebKit). The design's all-small-caps above is the intent. */
+  --qt-read-lead-in-size: 0.92em;
   --qt-figure-bleed: calc(
     -1 * var(--qt-gutter-read)
   ); /* figures run edge to edge on a phone */
@@ -317,6 +327,9 @@
 @media (min-width: 64rem) {
   :root {
     --qt-text-display: 3.25rem; /* 52 */
+    --qt-font-display:
+      var(--qt-face-display-wide, var(--qt-face-read, 'Literata')), Charter,
+      'Iowan Old Style', Georgia, serif;
     --qt-text-line: 1.625rem; /* 26 */
     --qt-text-read: 1.3125rem; /* 21 */
     --qt-text-title: 1.75rem; /* 28 */
