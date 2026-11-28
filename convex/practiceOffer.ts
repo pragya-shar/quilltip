@@ -25,7 +25,7 @@
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
 import { settlementOff } from './lib/chain/tabReadiness'
-import { centsToStroops } from './lib/chain/tabLedger'
+import { tokensFor } from './lib/practiceTokens'
 import { practiceConfig, type EnvLike } from './lib/practiceConfig'
 import { currentTotal, dayRow } from './lib/practiceTotals'
 import { isRegistrationOpen } from './passkeys'
@@ -70,8 +70,9 @@ async function stateAllows(
   }
   const price = await cachedXlmPrice(ctx)
   if (!price) return false
-  const gift = centsToStroops(giftCents, price.priceUsd)
   const cfg = practiceConfig(env)
+  // The first grant's tokens: the gift plus the margin.
+  const gift = tokensFor(giftCents, price.priceUsd, cfg.marginPct)
   if (gift > cfg.readerDailyStroops || gift > cfg.readerTotalStroops) {
     return false
   }

@@ -60,9 +60,9 @@ import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { settlementOff } from './lib/chain/tabReadiness'
-import { centsToStroops } from './lib/chain/tabLedger'
 import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import { practiceConfig } from './lib/practiceConfig'
+import { tokensFor } from './lib/practiceTokens'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
 import {
@@ -288,6 +288,7 @@ function fingerprint(
         floor: cfg.minTreasury.toString(),
         ceiling: cfg.maxTreasury.toString(),
         gift: cfg.giftCents,
+        margin: cfg.marginPct,
         rpc: rpcUrl,
         key: derived ?? 'invalid',
       })
@@ -344,7 +345,7 @@ async function checkTreasury(
       String((entry as unknown as { balance: unknown }).balance)
     )
     const gift = price
-      ? centsToStroops(cfg.giftCents, price.priceUsd)
+      ? tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
       : BigInt(0)
     if (balance < cfg.minTreasury + gift) failed.push('below_floor_plus_gift')
     // Anyone can pay XLM into the treasury, so a balance above the ceiling
@@ -415,8 +416,15 @@ async function checkTreasury(
         ? BigInt(String(config.min_deposit))
         : BigInt(0)
     if (minDeposit <= BigInt(0)) failed.push('config_unreadable')
-    else if (price) {
-      const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+    else {
+      // A top-up between the two would be refused by the Tab.
+      if (cfg.minGrantStroops < minDeposit) {
+        failed.push('min_grant_below_min_deposit')
+      }
+    }
+    if (minDeposit > BigInt(0) && price) {
+      // The first grant's tokens: the gift plus the margin.
+      const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
       // Not a failure: it refuses gifts only (in the grant), never a key
       // renewal, which moves no money.
       if (gift < minDeposit) warnings.push('gift_below_min_deposit')
@@ -459,7 +467,7 @@ async function checkTreasury(
       if (!limits || limits.daily_cap === undefined) {
         failed.push('grant_limits_unset')
       } else if (price) {
-        const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+        const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
         const least = [limits.daily_cap, limits.reader_cap, limits.key_cap]
           .map((x) => BigInt(String(x ?? 0)))
           .reduce((a, b) => (b < a ? b : a))
@@ -694,7 +702,7 @@ async function grantSteps(
       throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
     }
   }
-  let amount = BigInt(0)
+  let priceUsd = 0
   if (g.kind !== 'key') {
     const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
     if (!price)
@@ -702,14 +710,18 @@ async function grantSteps(
         code: 'PRACTICE_PRICE_UNAVAILABLE',
         message: 'No current XLM price.',
       })
-    amount = centsToStroops(cfg.giftCents, price.priceUsd)
+    priceUsd = price.priceUsd
   }
   const chain = readChainEnv()
-  // Every limit before any network read.
+  // Every limit before any network read. The grant's tokens are the cents
+  // plus the margin at this price, reusing the tokens already there.
   const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
     userId,
     kind: g.kind,
-    amount: amount.toString(),
+    cents: g.kind === 'key' ? 0 : cfg.giftCents,
+    priceUsd,
+    marginPct: cfg.marginPct,
+    minGrantStroops: cfg.minGrantStroops.toString(),
     ...(device ? { devicePublicKey: device } : {}),
     ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
     ...(g.kind === 'session' && g.sessionId ? { sessionId: g.sessionId } : {}),
@@ -728,6 +740,25 @@ async function grantSteps(
     })
   }
   const { grantId, reader, raiseKeyId, newKey } = reserved
+  const amount = BigInt(reserved.amount)
+  // A daily grant whose tokens are already there sends nothing: only its
+  // cents count.
+  if (g.kind === 'gift' && amount === BigInt(0) && raiseKeyId !== null) {
+    await ctx.runMutation(internal.practiceStore.finish, {
+      grantId,
+      noSend: true,
+      keyId: raiseKeyId,
+      now: Date.now(),
+    })
+    return {
+      txHash: '',
+      ledger: 0,
+      amount: '0',
+      keyId: raiseKeyId,
+      spendLimit: null,
+      validUntil: null,
+    }
+  }
   const hooks: SendHooks = {
     onSigned: async (hash, _fee, maxTime) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {

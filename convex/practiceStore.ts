@@ -36,10 +36,13 @@ import {
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
+import { tokensFor } from './lib/practiceTokens'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { addGiven, dayRow, ensureTotal } from './lib/practiceTotals'
 import {
   currentLedgerEstimate,
+  potsOf,
+  practiceCentsLeft,
   tabAccountForReader,
   tabKey,
 } from './lib/chain/tabLedger'
@@ -239,6 +242,36 @@ async function renewable(
   return registered <= ledger + RENEW_WITHIN_LEDGERS
 }
 
+/**
+ * The base units a grant sends. The first grant: the cents plus the margin.
+ * A daily grant sets the gift's tokens to the value of all cents left plus
+ * the margin at this price, reusing what is there: it sends the difference,
+ * or nothing when the tokens already cover it or the difference is below the
+ * Tab's minimum. So the gift's tokens are never set above the cents left
+ * plus the margin at the price used.
+ */
+async function grantTokens(
+  ctx: MutationCtx,
+  a: {
+    kind: 'session' | 'gift'
+    userId: Id<'users'>
+    reader: string
+    chainEpoch: string
+    cents: number
+    priceUsd: number
+    marginPct: number
+    minGrant: bigint
+  }
+): Promise<bigint> {
+  if (a.kind === 'session') return tokensFor(a.cents, a.priceUsd, a.marginPct)
+  const left = (await practiceCentsLeft(ctx, a.userId)) ?? 0
+  const target = tokensFor(left + a.cents, a.priceUsd, a.marginPct)
+  const account = await tabAccountForReader(ctx, a.reader, a.chainEpoch)
+  const pot = account ? (await potsOf(ctx, account)).gift : BigInt(0)
+  const need = target - (pot > BigInt(0) ? pot : BigInt(0))
+  return need < a.minGrant ? BigInt(0) : need
+}
+
 /** A renewal challenge lives this long. */
 export const CHALLENGE_TTL_MS = 5 * 60_000
 
@@ -318,7 +351,14 @@ export const reserve = internalMutation({
   args: {
     userId: v.id('users'),
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
-    amount: v.string(),
+    /** Practice money this grant gives, in US cents (0 for `key`). */
+    cents: v.number(),
+    /** The price the grant's tokens are worked out at (US dollars per XLM). */
+    priceUsd: v.number(),
+    /** The tokens' margin over the cents, in percent (`PRACTICE_PRICE_MARGIN_PCT`). */
+    marginPct: v.number(),
+    /** A grant smaller than this sends nothing (the Tab's `min_deposit`). */
+    minGrantStroops: v.string(),
     devicePublicKey: v.optional(v.string()),
     /** `key` only: the proof that this browser held the key it renews. */
     renewal: v.optional(
@@ -348,6 +388,8 @@ export const reserve = internalMutation({
         raiseKeyId: number | null
         /** True when the call registers a new granted key for `devicePublicKey`. */
         newKey: boolean
+        /** Base units to send; 0 when the gift's tokens already cover it. */
+        amount: string
       }
     /** Answered without throwing, so what it used up stays used. */
     | { refused: 'PRACTICE_RENEWAL_INVALID' }
@@ -409,6 +451,7 @@ export const reserve = internalMutation({
     let raiseKeyId: number | null = null
     let newKey = args.kind !== 'gift'
     let renews: number | null = null
+    let amount = BigInt(0)
     if (args.kind === 'key') {
       const account = await tabAccountForReader(ctx, reader, args.chainEpoch)
       if (!account || BigInt(account.gift ?? '0') <= BigInt(0)) {
@@ -451,7 +494,16 @@ export const reserve = internalMutation({
           'Practice money comes once a day. Come back tomorrow.'
         )
       }
-      const amount = BigInt(args.amount)
+      amount = await grantTokens(ctx, {
+        kind: args.kind,
+        userId: args.userId,
+        reader,
+        chainEpoch: args.chainEpoch,
+        cents: args.cents,
+        priceUsd: args.priceUsd,
+        marginPct: args.marginPct,
+        minGrant: BigInt(args.minGrantStroops),
+      })
       const given = await dayRow(ctx, day)
       if (
         (given ? BigInt(given.givenStroops) : BigInt(0)) + amount >
@@ -530,12 +582,13 @@ export const reserve = internalMutation({
         )
       }
     }
-    if (args.kind !== 'key') await addGiven(ctx, day, BigInt(args.amount))
+    if (amount > BigInt(0)) await addGiven(ctx, day, amount)
     const grantId = await ctx.db.insert('practiceGrants', {
       userId: args.userId,
       reader,
       kind: args.kind,
-      amount: args.kind === 'key' ? '0' : args.amount,
+      amount: amount.toString(),
+      ...(args.kind !== 'key' ? { cents: args.cents } : {}),
       ...(newKey && args.devicePublicKey
         ? { devicePublicKey: args.devicePublicKey }
         : {}),
@@ -548,7 +601,13 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
-    return { grantId, reader, raiseKeyId, newKey }
+    return {
+      grantId,
+      reader,
+      raiseKeyId,
+      newKey,
+      amount: amount.toString(),
+    }
   },
 })
 
@@ -603,7 +662,13 @@ export const markSigned = internalMutation({
 export const finish = internalMutation({
   args: {
     grantId: v.id('practiceGrants'),
-    txHash: v.string(),
+    /** The transaction that landed; absent with `noSend`. */
+    txHash: v.optional(v.string()),
+    /**
+     * A daily grant whose tokens were already there: nothing was sent, so
+     * there is no event to index and no transaction to look up.
+     */
+    noSend: v.optional(v.boolean()),
     keyId: v.optional(v.number()),
     ledger: v.optional(v.number()),
     now: v.number(),
@@ -611,15 +676,50 @@ export const finish = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
+    if (!args.noSend && !args.txHash) {
+      practiceError('PRACTICE_BAD_STATE', 'A sent grant needs its transaction.')
+    }
+    if (args.noSend && (BigInt(row.amount) !== BigInt(0) || row.txHash)) {
+      practiceError('PRACTICE_BAD_STATE', 'This grant sends money.')
+    }
     await ctx.db.patch(args.grantId, {
       status: 'sent',
-      txHash: args.txHash,
+      ...(args.txHash ? { txHash: args.txHash } : {}),
+      // Nothing on chain to wait for: never a never-indexed alert.
+      ...(args.noSend ? { indexedAt: args.now } : {}),
       ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
       ...(args.ledger !== undefined ? { ledger: args.ledger } : {}),
       updatedAt: args.now,
     })
+    // The cents count once, when the grant is confirmed.
+    if (row.cents) await addGrantedCents(ctx, row.userId, row.cents, args.now)
   },
 })
+
+async function addGrantedCents(
+  ctx: MutationCtx,
+  userId: Id<'users'>,
+  cents: number,
+  now: number
+) {
+  const row = await ctx.db
+    .query('practiceCents')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+    .unique()
+  if (row) {
+    await ctx.db.patch(row._id, {
+      grantedCents: row.grantedCents + cents,
+      updatedAt: now,
+    })
+  } else {
+    await ctx.db.insert('practiceCents', {
+      userId,
+      grantedCents: cents,
+      spentCents: 0,
+      updatedAt: now,
+    })
+  }
+}
 
 /**
  * Closes a grant as failed and returns its amount to the day's budget. A

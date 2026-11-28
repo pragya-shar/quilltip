@@ -17,6 +17,7 @@ import {
   listedKeys,
   maxCentsWithin,
   potsOf,
+  practiceCentsLeft,
   readerSpendable,
   reservedOf,
   TAB_PRICE_MAX_AGE_MS,
@@ -144,8 +145,22 @@ export const session = query({
       return {
         available: units.toString(),
         availableCents: price ? centsFromBaseUnits(units, price.usd) : 0,
+        converted: true,
       }
     }
+    // Practice money is counted in cents: the exact figure, never converted.
+    const practiceCents = await practiceCentsLeft(ctx, me.userId)
+    const giftPot =
+      practiceCents === null
+        ? pot(pots.gift)
+        : {
+            available: (pots.gift > BigInt(0)
+              ? pots.gift
+              : BigInt(0)
+            ).toString(),
+            availableCents: practiceCents,
+            converted: false,
+          }
     // A running figure kept with each receipt's state, never a scan.
     const pendingCents = account.reservedCents ?? 0
 
@@ -215,7 +230,7 @@ export const session = query({
           availableCents,
           /** Unspent gift in `confirmed`; "0" when none. */
           gift: account.gift ?? '0',
-          pots: { gift: pot(pots.gift), own: pot(pots.own) },
+          pots: { gift: giftPot, own: pot(pots.own) },
         },
       ],
       availableCents,

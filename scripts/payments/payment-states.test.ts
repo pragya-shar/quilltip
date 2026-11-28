@@ -796,6 +796,7 @@ describe('Convex tab refusals', () => {
       TAB_OVER_BALANCE: 'notice:insufficient-balance',
       TAB_OVER_KEY_LIMIT: 'notice:key-limit',
       TAB_OVER_GIFT: 'notice:key-limit',
+      TAB_GIFT_TOPPING_UP: 'refused:giftToppingUp',
       TAB_RECEIPT_CAP: 'notice:key-limit',
       TAB_DAILY_LIMIT: 'notice:daily-limit',
       TAB_KEY_EXPIRED: 'notice:session-key-expired',

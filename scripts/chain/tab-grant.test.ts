@@ -473,3 +473,90 @@ describe('acceptance with a granted key', () => {
     expect((await keyRow(t, 0)).acceptedTotal).not.toBe('0')
   })
 })
+
+describe('practice money in cents (a 20% margin in tokens)', () => {
+  /** A newcomer granted $5 at $1 per XLM: 6 XLM with the margin, cap 6 XLM. */
+  async function grantedInCents(t: ReturnType<typeof convexTest>) {
+    const s = await seed(t, { open: false })
+    const tokens = BigInt(6) * XLM
+    await ingest(
+      t,
+      ev.deposited(READER, tokens, tokens),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, tokens),
+      sessionGranted(0, tokens, tokens, tokens)
+    )
+    await t.run(async (ctx) => {
+      await ctx.db.insert('practiceCents', {
+        userId: s.readerId,
+        grantedCents: 500,
+        spentCents: 0,
+        updatedAt: Date.now(),
+      })
+    })
+    return s
+  }
+
+  async function price(t: ReturnType<typeof convexTest>, usd: number) {
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('xlmPriceCache').collect()) {
+        await ctx.db.patch(row._id, { priceUsd: usd, fetchedAt: Date.now() })
+      }
+    })
+  }
+
+  const receipts = (t: ReturnType<typeof convexTest>) =>
+    t.run(async (ctx) => (await ctx.db.query('tabReceipts').collect()).length)
+
+  const giftPot = async (
+    t: ReturnType<typeof convexTest>,
+    s: Awaited<ReturnType<typeof seed>>
+  ) =>
+    (await as(t, s.readerId).query(api.balance.session, {}))!.tokens[0]!.pots
+      .gift
+
+  it('the fifth $1 tip goes through after a 15% fall, and the cents then stop it', async () => {
+    const t = convexTest(schema, modules)
+    const s = await grantedInCents(t)
+    await price(t, 0.85)
+    for (let i = 0; i < 5; i++) await tip(t, s, { cents: 100 })
+    expect(await errorCode(tip(t, s, { cents: 1 }))).toBe('TAB_OVER_GIFT')
+    expect(await giftPot(t, s)).toMatchObject({
+      availableCents: 0,
+      converted: false,
+    })
+  })
+
+  it('after a fall past the margin, a tip that does not fit is refused and nothing is accepted against missing tokens', async () => {
+    const t = convexTest(schema, modules)
+    const s = await grantedInCents(t)
+    await price(t, 0.75)
+    // $1 is 1.333 XLM: four fit in 6 XLM, the fifth does not.
+    for (let i = 0; i < 4; i++) await tip(t, s, { cents: 100 })
+    expect(await errorCode(tip(t, s, { cents: 100 }))).toBe(
+      'TAB_GIFT_TOPPING_UP'
+    )
+    expect(await receipts(t)).toBe(4)
+    // The figure still says what the reader has: $1, exact.
+    expect(await giftPot(t, s)).toMatchObject({
+      availableCents: 100,
+      converted: false,
+    })
+  })
+
+  it('after a rise the figure is the cents left, never more, and never converted', async () => {
+    const t = convexTest(schema, modules)
+    const s = await grantedInCents(t)
+    await price(t, 1.5)
+    await tip(t, s, { cents: 150 })
+    const pot = await giftPot(t, s)
+    expect(pot).toMatchObject({ availableCents: 350, converted: false })
+    // The tokens left are worth more than the cents left; the figure does
+    // not follow them.
+    expect(BigInt(pot.available) * BigInt(15)).toBeGreaterThan(
+      (BigInt(350) * XLM * BigInt(10)) / BigInt(100)
+    )
+    const own = (await as(t, s.readerId).query(api.balance.session, {}))!
+      .tokens[0]!.pots.own
+    expect(own.converted).toBe(true)
+  })
+})

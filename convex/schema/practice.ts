@@ -19,8 +19,10 @@ export const practiceTables = {
      * phone, or a key that ended).
      */
     kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
-    /** Base units of XLM. */
+    /** Base units of XLM sent (0 when the gift's tokens already covered it). */
     amount: v.string(),
+    /** Practice money in US cents this grant gives (`session` and `gift`). */
+    cents: v.optional(v.number()),
     /** The device key the reader's browser made, when the grant makes a key. */
     devicePublicKey: v.optional(v.string()),
     /** The granted key: made by the grant, or raised by a gift. */
@@ -132,6 +134,19 @@ export const practiceTables = {
   })
     .index('by_event', ['eventId'])
     .index('by_acknowledged', ['acknowledgedAt']),
+
+  /**
+   * A reader's practice money in US cents, the figure the reader sees:
+   * cents from confirmed grants, and cents of granted-key tips that are
+   * accepted, settled, or the paid part of one not paid in full. Cents are on
+   * the 1/10,000-cent grid of `roundCents`.
+   */
+  practiceCents: defineTable({
+    userId: v.id('users'),
+    grantedCents: v.number(),
+    spentCents: v.number(),
+    updatedAt: v.number(),
+  }).index('by_user', ['userId']),
 
   /** Practice money the treasury committed per UTC day (base units). */
   practiceDays: defineTable({
