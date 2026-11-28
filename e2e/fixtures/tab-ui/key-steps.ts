@@ -3,6 +3,15 @@
  * setup makes through the tab library, when it starts and when it settles, so
  * a late start-up names the call that did not settle (#658). The calls are
  * wrapped only while the setup runs; the returned function restores them.
+ *
+ * Reading a report: a write that is held but whose transaction still
+ * commits ends with "called" then "committed"; a hung transaction ends at
+ * "called".
+ *
+ * The note on a WebCrypto call handles the browser's own promise, so a call
+ * that rejected without being awaited would raise no unhandled-rejection
+ * event. Every call in the setup is awaited, so nothing changes today; it
+ * would matter if the setup started a call and did not await it.
  */
 export function traceKeyCalls(note: (step: string) => void): () => void {
   const undo: (() => void)[] = []
