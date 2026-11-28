@@ -409,7 +409,7 @@ export const FAILURE_COPY = {
   keyTimedOut: {
     title: 'Quick tips could not be set up on this device',
     detail:
-      'Nothing was sent and no payment was made. Try again. If it stops again, reload the page.',
+      'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.',
   },
 } as const
 

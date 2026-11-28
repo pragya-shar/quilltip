@@ -422,7 +422,7 @@ A tab open or a new key whose device key step passes its limit (10 s,
 
 | Phase  | Title                                         | Detail                                                                                   |
 | ------ | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Failed | Quick tips could not be set up on this device | Nothing was sent and no payment was made. Try again. If it stops again, reload the page. |
+| Failed | Quick tips could not be set up on this device | Nothing was sent and no payment was made. Try again. If it fails again, reload the page. |
 
 A tab operation that failed or timed out is known only from the client's own
 RPC polling, so its copy names no money:
