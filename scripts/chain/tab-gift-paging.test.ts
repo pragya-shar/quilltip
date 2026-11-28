@@ -41,7 +41,7 @@ type T = ReturnType<typeof convexTest>
 const FUNDER = Keypair.random().publicKey()
 const GIFT = BigInt(5) * XLM
 
-function fakeChain(events: RawRpcEvent[]) {
+function fakeChain(events: RawRpcEvent[], o: { inclusive?: boolean } = {}) {
   const latest = LEDGER + 50
   const fetch = fakeRpcFetch((method, params) => {
     if (method === 'getHealth') {
@@ -66,7 +66,9 @@ function fakeChain(events: RawRpcEvent[]) {
       const after = p.pagination?.cursor
       const sorted = [...events].sort((a, b) => (a.id < b.id ? -1 : 1))
       const page = sorted
-        .filter((e) => (after ? e.id > after : true))
+        .filter((e) =>
+          after ? (o.inclusive ? e.id >= after : e.id > after) : true
+        )
         .slice(0, limit)
       const cursor =
         page.length === limit
@@ -216,5 +218,46 @@ describe('a full page that ends inside a grant transaction', () => {
     expect(r).toMatchObject({ stored: 3 })
     const cursor = await t.run((ctx) => ctx.db.query('chainCursor').first())
     expect(cursor!.cursor).toBe(events[2]!.id)
+  })
+
+  it('an RPC that resumes at the cursor rather than after it neither stalls nor applies an event twice', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    // Transactions of 1, 3, 2 and 3 events. A page of four that starts at
+    // the cursor event holds the cursor event and one whole transaction of
+    // three, so a reader that keeps the cursor event cuts back to it.
+    const sizes = [1, 3, 2, 3]
+    const events = sizes
+      .flatMap((size, tx) =>
+        Array.from({ length: size }, (_, i) => ({ tx, i }))
+      )
+      .map(({ tx, i }, n) =>
+        at(
+          ev.keyRegistered(READER, n + 1),
+          LEDGER + 1 + tx,
+          i,
+          String(tx).repeat(64)
+        )
+      )
+    fakeChain(events, { inclusive: true })
+    for (let run = 0; run < 6; run++) {
+      await t.action(internal.chain.indexer.pollEvents, {
+        pageLimit: 4,
+        maxPages: 1,
+      })
+    }
+    const stored = await t.run((ctx) => ctx.db.query('chainEvents').collect())
+    // Every event of the page set, once each.
+    const ids = new Set(events.map((e) => e.id))
+    expect(
+      stored
+        .map((e) => e.eventId)
+        .filter((id) => ids.has(id))
+        .sort()
+    ).toEqual([...ids].sort())
+    const keys = await t.run((ctx) => ctx.db.query('tabSessionKeys').collect())
+    expect(keys.filter((k) => k.keyId >= 1)).toHaveLength(events.length)
+    const cursor = await t.run((ctx) => ctx.db.query('chainCursor').first())
+    expect((cursor!.cursor ?? '') >= events[events.length - 1]!.id).toBe(true)
   })
 })

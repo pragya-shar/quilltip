@@ -372,18 +372,26 @@ export const pollEvents = internalAction({
           ...(pageCursor ? {} : { startLedger: firstLedger }),
         }
         const page = await rpc.getEvents(params)
-        const fetched = [...page.events.map(trimEvent)].sort((a, b) =>
-          a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-        )
         // A full page can end inside a transaction: Stellar RPC counts the
         // limit in events. Its trailing events are held back for the next
-        // page, whose cursor is the last event kept. An event's id is a
-        // paging cursor: js-stellar-sdk's `getEvents` reference says to set
-        // `cursor` from an event's `pagingToken` (its id), and the RPC
-        // `getEvents` examples return a full page's cursor equal to its last
-        // event's id (developers.stellar.org, getEvents, Examples). The next
-        // page starts after that event.
-        const full = fetched.length >= pageLimit
+        // page, and the cursor sent next is the id of the last event kept.
+        //
+        // What is known about that cursor: the RPC `getEvents` examples
+        // (developers.stellar.org) return a full page's cursor equal to its
+        // last event's id, and both are TOID strings of one fixed-width
+        // format. js-stellar-sdk 17 says to set `cursor` from an event's
+        // `pagingToken`, but its event type has no such field, only `id`.
+        // Whether the next page starts after the cursor or at it is not
+        // documented, so the indexer is safe either way: events at or before
+        // the cursor it sent are dropped here (a repeated event can neither
+        // stall a run nor be applied twice; stored events are skipped as
+        // duplicates too). `scripts/chain/check-rpc-cursor.ts` checks a real
+        // node, read-only.
+        const raw = page.events.length
+        const fetched = [...page.events.map(trimEvent)]
+          .filter((e) => !pageCursor || e.id > pageCursor)
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        const full = raw >= pageLimit
         const lastHash = fetched[fetched.length - 1]?.txHash
         let cut = fetched.length
         if (full && lastHash) {
