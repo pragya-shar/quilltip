@@ -16,11 +16,14 @@ export const routes: PerfRoutes = {
     //
     // What each package adds to every page's first load, one line each,
     // so the budget has an account and not only a limit:
-    // - base with the balance page: about 186.9 KB.
-    // - signin: 0.4 KB, the sign-in sheet's declaration with its title
-    //   reader (the title says the act, drawn before the sheet loads),
-    //   openSignIn and signInHref; the intent rules (1.4 KB) load with the
-    //   sheet. Measured 187.3 KB: budget 189.
+    // - base with the balance page and Today: 186.7 KB (CI, 2026-11-28).
+    // - signin: about 0.8 KB on every shell page (CI: this page 186.7 to
+    //   187.5, /shelf 180.4 to 181.2, /pocket 181.9 to 182.6, / 182.3 to
+    //   183.1): the sign-in sheet's declaration with its title reader (the
+    //   title says the act, drawn before the sheet loads), openSignIn and
+    //   signInHref, and the sheet loader's first-open wait (the pressed
+    //   look and the press hold). The intent rules (1.4 KB) load with the
+    //   sheet. Budget 189.
     { route: '/system/reading', budgetKb: 189, access: 'public' },
     // The placeholder until the Shelf package's page replaces it: the same
     // shell as the reading sample, so the same budget until its first

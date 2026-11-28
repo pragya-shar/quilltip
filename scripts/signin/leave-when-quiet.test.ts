@@ -100,7 +100,7 @@ describe('leaving the sign-in page', () => {
     expect(wouldWarn(target)).toBe(true)
   })
 
-  it('marks each probe, so a listener can tell it from a real unload', () => {
+  it('marks each event it dispatches, so a listener can tell it from a real unload', () => {
     const target = new EventTarget()
     const seen: boolean[] = []
     target.addEventListener('beforeunload', (event) =>

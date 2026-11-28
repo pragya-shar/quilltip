@@ -11,10 +11,10 @@ import type { PerfRoutes } from './types'
  */
 export const routes: PerfRoutes = {
   firstLoad: [
-    // Measured 187.5 KB.
+    // Measured 187.4 KB (CI, 2026-11-28).
     { route: '/signin', budgetKb: 190, access: 'public' },
-    // Measured 188.9 KB.
-    { route: '/signin/reset', budgetKb: 191, access: 'public' },
+    // Measured 185.9 KB (CI, 2026-11-28).
+    { route: '/signin/reset', budgetKb: 188, access: 'public' },
   ],
   pageLoad: [
     {

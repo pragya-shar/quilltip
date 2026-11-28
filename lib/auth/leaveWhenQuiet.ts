@@ -28,12 +28,12 @@ export const REFRESH_START_WAIT_MS = 600
 export const AWAIT_PROBE_EVERY_MS = 4
 
 /**
- * Set on every probe, so a listener can tell a probe from a real unload.
- * A probe is a real event to every `beforeunload` listener on the page, up
- * to about REFRESH_START_WAIT_MS / AWAIT_PROBE_EVERY_MS + QUIET_WAIT_MS /
- * PROBE_EVERY_MS times: a listener with side effects (a
- * save, a beacon) must not be on a page that uses this, or must return
- * early for an event that has this property. On /signin today the only
+ * Set on every event the page dispatches to ask, so a listener can tell
+ * it from a real unload. Each one is a real event to every `beforeunload`
+ * listener on the page, up to about REFRESH_START_WAIT_MS /
+ * AWAIT_PROBE_EVERY_MS + QUIET_WAIT_MS / PROBE_EVERY_MS times: a listener
+ * with side effects (a save, a beacon) must not be on a page that uses
+ * this, or must return early for an event that has this property. On /signin today the only
  * listeners are the backend client's request guard and the auth library's
  * refresh guard, which only look.
  */
@@ -41,10 +41,10 @@ export const UNLOAD_PROBE = 'quilltipUnloadProbe'
 
 /** Whether an unload now would be warned about, by any listener. */
 export function wouldWarn(target: EventTarget): boolean {
-  const probe = new Event('beforeunload', { cancelable: true })
-  Object.defineProperty(probe, UNLOAD_PROBE, { value: true })
-  target.dispatchEvent(probe)
-  return probe.defaultPrevented
+  const asked = new Event('beforeunload', { cancelable: true })
+  Object.defineProperty(asked, UNLOAD_PROBE, { value: true })
+  target.dispatchEvent(asked)
+  return asked.defaultPrevented
 }
 
 export async function leaveWhenQuiet(
