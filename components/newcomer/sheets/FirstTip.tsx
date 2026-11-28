@@ -281,15 +281,38 @@ export default function FirstTipBody({
               : words.accountFailed}
           </p>
           <div className="qt-newcomer__actions">
-            {view.reason === 'paused' ? null : (
-              // A passkey sign-in may run from this tap: nothing awaited.
-              <Button variant="primary" size="l" block onClick={flow.retry}>
-                {words.tryAgain}
-              </Button>
+            {view.reason === 'paused' ? (
+              <>
+                <Button variant="primary" size="l" block onClick={toWallet}>
+                  {words.useWallet}
+                </Button>
+                <Button variant="quiet" size="l" block onClick={close}>
+                  {words.keepReading}
+                </Button>
+              </>
+            ) : (
+              <>
+                {/* A passkey sign-in may run from this tap: nothing awaited. */}
+                {flow.retrySignsIn() ? (
+                  <Button
+                    variant="primary"
+                    size="l"
+                    block
+                    icon={FingerprintIcon}
+                    onClick={flow.retry}
+                  >
+                    {words.signInAndTip(tip)}
+                  </Button>
+                ) : (
+                  <Button variant="primary" size="l" block onClick={flow.retry}>
+                    {words.tryAgain}
+                  </Button>
+                )}
+                <Button variant="quiet" size="l" block onClick={close}>
+                  {words.notNow}
+                </Button>
+              </>
             )}
-            <Button variant="quiet" size="l" block onClick={close}>
-              {words.notNow}
-            </Button>
           </div>
         </div>
       )
@@ -403,15 +426,15 @@ export default function FirstTipBody({
       const overWords = limit ? words.overLimit(short(limit)) : ''
       // The notice never states a sum that is not true for this tip, and
       // none at all until the figure is known.
+      const asGift = flow.signedInStart()
       const notice =
         !offer || !gift
           ? null
           : over
-            ? words.noticeOver(gift)
+            ? (asGift ? words.noticeReadyOver : words.noticeOver)(gift)
             : intent.amount.cents === offer.gift.cents
-              ? words.noticeAll(gift)
-              : words.notice(gift, tip)
-      const asGift = flow.signedInStart()
+              ? (asGift ? words.noticeReadyAll : words.noticeAll)(gift)
+              : (asGift ? words.noticeReady : words.notice)(gift, tip)
       return (
         <div className="qt-newcomer" data-view={view.name}>
           {to}

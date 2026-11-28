@@ -33,8 +33,29 @@ export const words = {
       '.',
     ] as const,
   create: (tip: string) => `Create a passkey and tip ${tip}`,
-  // Signed in already, practice money never started: no passkey.
+  // Signed in already, practice money never started: no passkey, and a
+  // notice true for someone who has an account.
   getGift: (gift: string, tip: string) => `Get ${gift} and tip ${tip}`,
+  noticeReady: (gift: string, tip: string) =>
+    [
+      'Your account is ready. Quilltip gives you ',
+      `${gift} of practice money`,
+      `. This ${tip} comes out of it, and the rest is ready to tip from this phone.`,
+    ] as const,
+  noticeReadyAll: (gift: string) =>
+    [
+      'Your account is ready. Quilltip gives you ',
+      `${gift} of practice money`,
+      '. This tip uses all of it.',
+    ] as const,
+  noticeReadyOver: (gift: string) =>
+    [
+      'Your account is ready. Quilltip gives you ',
+      `${gift} of practice money`,
+      '.',
+    ] as const,
+  // Try again after an unknown outcome, when it signs in first.
+  signInAndTip: (tip: string) => `Sign in and tip ${tip}`,
   overLimit: (limit: string) => `A first tip can be up to ${limit}.`,
   changeAmount: 'Change the amount',
   waitingForPasskey: 'Waiting for your passkey',
@@ -50,7 +71,7 @@ export const words = {
   exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
   // The passkey made before never reached Quilltip.
-  lost: 'Your passkey did not reach Quilltip. Make a new one to try again.',
+  lost: 'Quilltip did not receive your passkey. Make a new one to try again.',
   otherTabLead: 'Your account is opening in another tab.',
   otherTabRest: ' Nothing is sent from this one.',
   stillOpeningLead: 'Your account is still opening.',
@@ -62,7 +83,7 @@ export const words = {
   // No passkey in this browser.
   inAppLead: "This app's browser cannot make a passkey.",
   // The address carries the article, not the line: say only what it opens.
-  inAppRest: ' Your browser opens this article.',
+  inAppRest: ' Your browser opens on this article.',
   openInBrowser: 'Open in your browser',
   copyLink: 'Copy link',
   linkCopied: 'Link copied. Paste it in your browser.',
@@ -87,7 +108,8 @@ export const words = {
   accountFailedTitle: 'Your account did not open',
   accountFailed:
     'Your passkey is saved. Stellar testnet did not confirm the account, and nothing was sent. Try again in a moment.',
-  accountsPaused: 'New accounts are paused right now. Nothing was sent.',
+  accountsPaused:
+    'Your passkey is saved, but new accounts are paused right now. Nothing was sent.',
   readyTitle: 'Your account is ready',
   refused: {
     'run-out': "Today's practice money has run out, so the tip was not sent.",

@@ -88,7 +88,7 @@ const settle = () =>
     for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
   })
 
-async function show(cents: number) {
+async function show(cents: number, extra: Record<string, unknown> = {}) {
   resetPageFlow()
   const el = document.createElement('div')
   document.body.append(el)
@@ -98,7 +98,10 @@ async function show(cents: number) {
       h(
         Suspense,
         { fallback: null },
-        h(FirstTip, { props: { intent: intentOf(cents) }, close: vi.fn() })
+        h(FirstTip, {
+          props: { intent: intentOf(cents), ...extra },
+          close: vi.fn(),
+        })
       )
     )
   )
@@ -268,6 +271,42 @@ describe('rule 3: true words on every view', () => {
       text: text(el),
       testnet: testnet(el),
     }).toMatchObject({ view: 'account-failed', testnet: 1 })
+  })
+
+  it('new accounts paused: the passkey is saved, a wallet or Keep reading, no Try again', async () => {
+    answer.openAccount = () =>
+      Promise.reject(new NewcomerError('accounts-paused'))
+    const el = await show(100)
+    const flow = pageFlow(services)
+    await act(async () => flow.create())
+    await settle()
+    expect(notice(el)).toBe(
+      'Your passkey is saved, but new accounts are paused right now. Nothing was sent.'
+    )
+    expect(buttons(el)).toEqual(['Use a Stellar wallet', 'Keep reading'])
+  })
+
+  it('a signed-in reader whose practice money never started: true words for an account, no passkey', async () => {
+    const el = await show(100, { signedIn: true })
+    expect(notice(el)).toBe(
+      'Your account is ready. Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
+    )
+    expect(buttons(el)).toContain('Get $5 and tip $1')
+    expect(text(el)).not.toContain('passkey')
+  })
+
+  it('Try again after an unknown outcome signs in, and says so on the button', async () => {
+    answer.openAccount = () => Promise.reject(new NewcomerError('network'))
+    // The sheet loads its services once: the sign-in joins them here.
+    services.signInWithPasskey = async () => ({ account: 'a' })
+    try {
+      const el = await show(100)
+      await act(async () => pageFlow(services).create())
+      await settle()
+      expect(buttons(el)).toContain('Sign in and tip $1')
+    } finally {
+      delete services.signInWithPasskey
+    }
   })
 })
 

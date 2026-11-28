@@ -387,6 +387,12 @@ export function createFlow(deps: Deps) {
 
     /** Whether this start asks for the gift of a signed-in reader. */
     signedInStart: () => signedInStart,
+    /** Whether "Try again" signs in first (a system prompt). */
+    retrySignsIn: () =>
+      !account &&
+      accountUnknown &&
+      Boolean(passkey) &&
+      Boolean(services.signInWithPasskey),
 
     /**
      * The sheet opened with this intent. `signedIn`: the reader is signed

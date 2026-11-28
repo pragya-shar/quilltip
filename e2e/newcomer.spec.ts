@@ -324,7 +324,7 @@ test.describe('when it stops', () => {
     await open(page, '?support=in-app')
     await pressTip(page)
     await expect(sheet(page)).toContainText(
-      "This app's browser cannot make a passkey. Your browser opens this article."
+      "This app's browser cannot make a passkey. Your browser opens on this article."
     )
     await expect(
       sheet(page).getByRole('button', { name: 'Open in your browser' })
@@ -543,8 +543,9 @@ test.describe('when it stops', () => {
       name: 'Get $5 and tip $1',
     })
     await expect(primary).toBeVisible()
-    await expect(sheet(page)).toContainText(
-      'A passkey gives you a Quilltip account and $5 of practice money.'
+    // True for someone who has an account.
+    await expect(sheet(page).locator('.qt-newcomer__notice')).toHaveText(
+      'Your account is ready. Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
     )
     await primary.tap()
     await expect(sheet(page)).toBeHidden()
