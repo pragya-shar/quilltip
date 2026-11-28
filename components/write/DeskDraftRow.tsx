@@ -1,0 +1,42 @@
+'use client'
+
+import Link from 'next/link'
+import { Menu } from '@/system/components/Menu'
+import type { DeskDraft } from '@/lib/drafts/desk'
+import { editedAgo, wordsLabel } from '@/lib/drafts/when'
+
+/** One draft: its title, words and when; a menu to delete it. */
+export function DeskDraftRow({
+  draft,
+  onDelete,
+}: {
+  draft: DeskDraft
+  onDelete: (draft: DeskDraft) => void
+}) {
+  const title = draft.title.trim() || 'Untitled'
+  return (
+    <div className="qt-write-desk__row">
+      <Link href={draft.href} className="qt-write-desk__row-link">
+        <span className="qt-write-desk__row-title">{title}</span>
+        <span className="qt-write-desk__meta">
+          {draft.onDevice ? (
+            <span className="qt-write-desk__tag">On this device</span>
+          ) : null}
+          {wordsLabel(draft.words)} · {editedAgo(draft.editedAt)}
+        </span>
+      </Link>
+      <Menu
+        label={`More for ${title}`}
+        className="qt-write-desk__menu"
+        items={[
+          {
+            id: 'delete',
+            label: 'Delete draft',
+            tone: 'danger',
+            onSelect: () => onDelete(draft),
+          },
+        ]}
+      />
+    </div>
+  )
+}

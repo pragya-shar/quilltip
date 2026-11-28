@@ -1,0 +1,109 @@
+'use client'
+
+import { Button } from '@/system/components/Button'
+import { Notice } from '@/system/components/Notice'
+import { limitReason } from '@/lib/drafts/limits'
+import type { DraftNotice, DraftStatus } from '@/lib/drafts/session'
+import type { UploadState } from '@/hooks/write/useBodyImageUpload'
+
+/** What the writer needs to know about this draft, next to it. */
+export function EditorNotices({
+  notice,
+  status,
+  upload,
+  onKeepEditing,
+  onClose,
+  onStopUpload,
+  onDismissUpload,
+}: {
+  notice: DraftNotice | null
+  status: DraftStatus
+  upload: UploadState
+  onKeepEditing: () => void
+  onClose: () => void
+  onStopUpload: () => void
+  onDismissUpload: () => void
+}) {
+  return (
+    <div className="qt-write__notices">
+      {notice?.kind === 'held' ? (
+        <Notice
+          tone="info"
+          live
+          title="Part of this draft cannot be edited here. Nothing has been changed."
+          action={
+            <div className="qt-write__notice-actions">
+              <Button variant="primary" onClick={onKeepEditing}>
+                Keep editing
+              </Button>
+              <Button variant="secondary" onClick={onClose}>
+                Close
+              </Button>
+            </div>
+          }
+        >
+          Keep editing saves the part shown here. The whole draft, as it was,
+          stays on this device.
+        </Notice>
+      ) : null}
+      {notice?.kind === 'kept-both' ? (
+        <Notice tone="info" live title="Both versions are kept">
+          This draft was changed somewhere else. Your text from here is now a
+          separate draft, “{notice.title}”. Both are on your desk.
+        </Notice>
+      ) : null}
+      {notice?.kind === 'account-gone' ? (
+        <Notice tone="info" live title="Your text is kept">
+          This draft is no longer in your account. Your text from here is kept
+          as a new draft.
+        </Notice>
+      ) : null}
+      {status.kind === 'device-only' &&
+      status.reason === 'too-large' &&
+      status.limit ? (
+        <Notice tone="pending" live>
+          {limitReason(status.limit)} It is saved on this device.
+        </Notice>
+      ) : null}
+      {status.kind === 'locked' ? (
+        <Notice tone="info">
+          This article is published. Published articles cannot be changed here
+          yet.
+        </Notice>
+      ) : null}
+      {upload.kind === 'uploading' ? (
+        <Notice
+          tone="pending"
+          action={
+            <Button variant="quiet" onClick={onStopUpload}>
+              Stop
+            </Button>
+          }
+        >
+          <span
+            role="progressbar"
+            aria-label="Adding the picture"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={upload.percent}
+          >
+            Adding the picture… {upload.percent}%
+          </span>
+        </Notice>
+      ) : null}
+      {upload.kind === 'failed' ? (
+        <Notice
+          tone="failure"
+          live
+          action={
+            <Button variant="quiet" onClick={onDismissUpload}>
+              OK
+            </Button>
+          }
+        >
+          {upload.message}
+        </Notice>
+      ) : null}
+    </div>
+  )
+}
