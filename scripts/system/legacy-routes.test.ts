@@ -18,9 +18,11 @@ describe('links from the shell to legacy pages never prefetch', () => {
     expect(tree.home).toBe(true)
     expect(tree.writer).toBe(true)
     expect(tree.segments).toEqual(
-      expect.arrayContaining(['articles', 'login', 'write'])
+      expect.arrayContaining(['articles', 'library', 'write'])
     )
     expect(tree.segments).not.toContain('shelf')
+    // The sign-in pages moved to /signin; /login is a redirect.
+    expect(tree.segments).not.toContain('login')
   })
 
   it('turns prefetch off for them, and only for them', () => {

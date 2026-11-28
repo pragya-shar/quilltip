@@ -8,7 +8,10 @@ import type { PerfRoutes } from './types'
  * only when it opens.
  */
 export const routes: PerfRoutes = {
-  firstLoad: [{ route: '/signin', budgetKb: 150, access: 'public' }],
+  firstLoad: [
+    { route: '/signin', budgetKb: 150, access: 'public' },
+    { route: '/signin/reset', budgetKb: 150, access: 'public' },
+  ],
   pageLoad: [
     {
       name: 'sign in',
@@ -23,4 +26,6 @@ export const routes: PerfRoutes = {
     },
   ],
   fontFallback: [{ name: 'sign in', path: '/signin', gateMovement: true }],
+  // The no-script first response of both pages (scripts/app-checks/signin.ts).
+  noScript: ['/signin', '/signin/reset'],
 }
