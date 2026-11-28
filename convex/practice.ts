@@ -529,7 +529,8 @@ async function grantSteps(
     const replay = await ctx.runQuery(internal.practiceStore.deviceReplay, {
       userId,
       devicePublicKey: device,
-      sessionOnly: g.kind === 'session',
+      kind: g.kind,
+      day: new Date().toISOString().slice(0, 10),
     })
     if (replay?.status === 'sent' && replay.txHash) {
       return {
@@ -557,20 +558,24 @@ async function grantSteps(
   }
   const chain = readChainEnv()
   // Every limit before any network read.
-  const { grantId, reader, raiseKeyId, newKey } = await ctx.runMutation(
-    internal.practiceStore.reserve,
-    {
-      userId,
-      kind: g.kind,
-      amount: amount.toString(),
-      ...(device ? { devicePublicKey: device } : {}),
-      ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
-      passphrase: chain.passphrase,
-      chainEpoch: chain.chainEpoch,
-      dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
-      now: Date.now(),
-    }
-  )
+  const reserved = await ctx.runMutation(internal.practiceStore.reserve, {
+    userId,
+    kind: g.kind,
+    amount: amount.toString(),
+    ...(device ? { devicePublicKey: device } : {}),
+    ...(g.kind === 'key' && g.renewal ? { renewal: g.renewal } : {}),
+    passphrase: chain.passphrase,
+    chainEpoch: chain.chainEpoch,
+    dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
+    now: Date.now(),
+  })
+  if ('refused' in reserved) {
+    throw new ConvexError({
+      code: reserved.refused,
+      message: 'This renewal could not be checked. Try again.',
+    })
+  }
+  const { grantId, reader, raiseKeyId, newKey } = reserved
   const hooks: SendHooks = {
     onSigned: async (hash, _fee, maxTime) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {

@@ -113,7 +113,8 @@ async function liveGrantedKey(
 /**
  * Whether `keyId` is a granted key of `account` that has ended, or ends
  * within a day, by the index: a new key for it is a renewal, not a new
- * phone. An unknown clock reads as not renewable.
+ * phone. An unknown clock reads as not renewable; a revocation alone does
+ * not make a key renewable.
  */
 async function renewable(
   ctx: MutationCtx,
@@ -122,8 +123,9 @@ async function renewable(
   now: number
 ): Promise<boolean> {
   const key = await tabKey(ctx, account._id, keyId)
+  // The time rule only: a key revoked in the app, with days left, is not
+  // renewable, so a revocation never opens a renewal outside the count.
   if (!key?.granted) return false
-  if (key.revoked) return true
   let ledger: number
   try {
     ledger = await currentLedgerEstimate(
@@ -142,9 +144,9 @@ export const CHALLENGE_TTL_MS = 5 * 60_000
 
 /**
  * Checks a renewal's proof and returns the key id it renews: the challenge
- * is this user's, unexpired, and used here once; the previous key is a key
- * of this account with a public key; its signature covers the new key and
- * the challenge. Refuses with `PRACTICE_RENEWAL_INVALID` otherwise.
+ * is this user's and unexpired; the previous key is a key of this account
+ * with a public key; its signature covers the new key and the challenge.
+ * The challenge is used up whatever the answer. Null when the proof fails.
  */
 async function provenRenewal(
   ctx: MutationCtx,
@@ -156,26 +158,18 @@ async function provenRenewal(
     renewal: { replaces: number; nonce: string; signature: string }
     now: number
   }
-): Promise<number> {
-  const invalid = (): never =>
-    practiceError(
-      'PRACTICE_RENEWAL_INVALID',
-      'This renewal could not be checked. Try again.'
-    )
+): Promise<number | null> {
   const challenge = await ctx.db
     .query('practiceChallenges')
     .withIndex('by_user', (q) => q.eq('userId', a.userId))
     .unique()
-  if (
-    !challenge ||
-    challenge.nonce !== a.renewal.nonce ||
-    challenge.expiresAt <= a.now
-  ) {
-    invalid()
+  if (!challenge) return null
+  await ctx.db.delete(challenge._id)
+  if (challenge.nonce !== a.renewal.nonce || challenge.expiresAt <= a.now) {
+    return null
   }
-  await ctx.db.delete(challenge!._id)
   const key = await tabKey(ctx, a.account._id, a.renewal.replaces)
-  if (!key?.publicKey) invalid()
+  if (!key?.publicKey) return null
   const message = renewalMessage({
     passphrase: a.passphrase,
     reader: a.account.readerAddress,
@@ -183,7 +177,7 @@ async function provenRenewal(
     newKey: a.newKey,
     nonce: a.renewal.nonce,
   })
-  if (!verifyEd25519(key!.publicKey!, message, a.renewal.signature)) invalid()
+  if (!verifyEd25519(key.publicKey, message, a.renewal.signature)) return null
   return a.renewal.replaces
 }
 
@@ -196,6 +190,9 @@ export const renewalChallenge = mutation({
   handler: async (ctx): Promise<{ nonce: string; expiresAt: number }> => {
     const userId = await getAuthUserId(ctx)
     if (!userId) practiceError('NOT_SIGNED_IN', 'Sign in first.')
+    if (process.env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') {
+      practiceError('PRACTICE_PAUSED', 'Practice money is paused for now.')
+    }
     const bytes = new Uint8Array(32)
     crypto.getRandomValues(bytes)
     const nonce = Array.from(bytes, (b) =>
@@ -239,13 +236,17 @@ export const reserve = internalMutation({
   handler: async (
     ctx,
     args
-  ): Promise<{
-    grantId: Id<'practiceGrants'>
-    reader: string
-    raiseKeyId: number | null
-    /** True when the call registers a new granted key for `devicePublicKey`. */
-    newKey: boolean
-  }> => {
+  ): Promise<
+    | {
+        grantId: Id<'practiceGrants'>
+        reader: string
+        raiseKeyId: number | null
+        /** True when the call registers a new granted key for `devicePublicKey`. */
+        newKey: boolean
+      }
+    /** Answered without throwing, so what it used up stays used. */
+    | { refused: 'PRACTICE_RENEWAL_INVALID' }
+  > => {
     const user = await ctx.db.get(args.userId)
     const reader = verifiedStellarAddress(user, args.passphrase)
     if (!reader || !StrKey.isValidContract(reader)) {
@@ -302,6 +303,9 @@ export const reserve = internalMutation({
           renewal: args.renewal,
           now: args.now,
         })
+        // A failed proof is answered without throwing, so the used
+        // challenge stays used.
+        if (proven === null) return { refused: 'PRACTICE_RENEWAL_INVALID' }
         if (
           (await renewable(ctx, account, proven, args.now)) &&
           !mine.some((g) => g.replaces === proven)
@@ -529,17 +533,22 @@ export const deviceReplay = internalQuery({
   args: {
     userId: v.id('users'),
     devicePublicKey: v.string(),
-    sessionOnly: v.boolean(),
+    kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
+    /** `YYYY-MM-DD` (UTC): a daily grant replays only today's. */
+    day: v.string(),
   },
   handler: async (ctx, args) => {
     const rows = await ctx.db
       .query('practiceGrants')
       .withIndex('by_user', (q) => q.eq('userId', args.userId))
       .collect()
+    // Only the same call again: the same kind, and for a daily grant the
+    // same day. Another use of the key is refused by `reserve`.
     const row = rows.find(
       (g) =>
         g.status !== 'failed' &&
-        (args.sessionOnly ? g.kind === 'session' : true) &&
+        g.kind === args.kind &&
+        (args.kind !== 'gift' || g.day === args.day) &&
         g.devicePublicKey === args.devicePublicKey
     )
     if (!row) return null

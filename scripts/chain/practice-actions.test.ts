@@ -539,3 +539,53 @@ describe('a new granted key for the unspent gift', () => {
     ).toBe('PRACTICE_INVALID')
   })
 })
+
+describe('the same device key is replayed only for the same call', () => {
+  it("a daily grant with the first grant's device key is refused, not answered with the first grant", async () => {
+    const { t, as } = await setup()
+    await first(as)
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('practiceGrants').first())!
+      await ctx.db.patch(g._id, { day: '2000-01-01' })
+    })
+    const sent = node.sent.length
+    const daily = await outcome(
+      as.action(api.practice.grantDaily, { devicePublicKey: DEVICE })
+    )
+    expect(daily.code).toBe('PRACTICE_KEY_USED')
+    expect(node.sent).toHaveLength(sent)
+    const key = await outcome(
+      as.action(api.practice.grantKey, { devicePublicKey: DEVICE })
+    )
+    expect(key.code).toBe('PRACTICE_KEY_USED')
+  })
+
+  it('the first grant is replayed only for its own key, not for a key a later grant used', async () => {
+    const { t, as } = await setup()
+    await first(as)
+    // A later grant made with another device key.
+    await t.run(async (ctx) => {
+      const g = (await ctx.db.query('practiceGrants').first())!
+      await ctx.db.insert('practiceGrants', {
+        ...g,
+        _id: undefined,
+        _creationTime: undefined,
+        kind: 'key',
+        amount: '0',
+        devicePublicKey: 'ef'.repeat(32),
+        txHash: 'later',
+      } as never)
+    })
+    const other = await outcome(
+      as.action(api.practice.grantFirst, { devicePublicKey: 'ef'.repeat(32) })
+    )
+    expect(other.code).toBe('PRACTICE_ALREADY_STARTED')
+  })
+
+  it('a key life above seven days is refused as a setting', async () => {
+    const { as } = await setup({ PRACTICE_KEY_DAYS: '8' })
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_CONFIG_INVALID')
+    expect(node.sent).toEqual([])
+  })
+})

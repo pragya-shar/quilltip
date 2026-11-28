@@ -7,7 +7,7 @@
  * without the network's answer. The sign-in gate of the actions too.
  */
 import { convexTest } from 'convex-test'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { Buffer } from 'buffer'
 import { createHash } from 'node:crypto'
@@ -109,8 +109,17 @@ async function code(p: Promise<unknown>): Promise<string> {
 }
 
 type Renewal = { replaces: number; nonce: string; signature: string }
-const reserve = (t: T, a: ReturnType<typeof args> & { renewal?: Renewal }) =>
-  t.mutation(internal.practiceStore.reserve, a)
+/** The reservation; a refusal answered without throwing is thrown here. */
+const reserve = async (
+  t: T,
+  a: ReturnType<typeof args> & { renewal?: Renewal }
+) => {
+  const r = await t.mutation(internal.practiceStore.reserve, a)
+  if ('refused' in r) {
+    throw Object.assign(new Error(r.refused), { data: { code: r.refused } })
+  }
+  return r
+}
 
 /** A reader whose first grant was sent, with key 0 indexed as granted. */
 async function started(
@@ -453,6 +462,13 @@ describe('a new granted key for an unspent gift', () => {
 })
 
 describe('a renewal is not a new phone', () => {
+  beforeEach(() => {
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
   /** A reader whose granted key 0 is `old`'s public key. */
   async function withOldKey(t: T, k: { validUntilLedger?: number } = {}) {
     const old = Keypair.random()
@@ -564,6 +580,65 @@ describe('a renewal is not a new phone', () => {
         t.mutation(api.practiceStore.renewalChallenge, {}) as Promise<unknown>
       )
     ).toBe('NOT_SIGNED_IN')
+  })
+
+  it('a key revoked in the app with days left is not renewable: its renewal counts as a new phone', async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t, {
+      validUntilLedger: LEDGER + 7 * 17_280,
+    })
+    await t.run(async (ctx) => {
+      const k = (await ctx.db.query('tabSessionKeys').first())!
+      await ctx.db.patch(k._id, { revoked: true, revokedInApp: true })
+    })
+    for (let i = 0; i < 2; i++) {
+      const d = device()
+      const r = await key(t, id, d, await proof(t, id, old, d))
+      expect(
+        (await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces
+      ).toBeUndefined()
+    }
+    const d = device()
+    expect(await code(key(t, id, d, await proof(t, id, old, d)))).toBe(
+      'PRACTICE_TODAY_USED'
+    )
+  })
+
+  it("a renewal of the reader's own key counts as a new phone", async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t)
+    await t.run(async (ctx) => {
+      const k = (await ctx.db.query('tabSessionKeys').first())!
+      await ctx.db.patch(k._id, { granted: false })
+    })
+    const d = device()
+    const r = await key(t, id, d, await proof(t, id, old, d))
+    expect(
+      (await t.run((ctx) => ctx.db.get(r.grantId)))?.replaces
+    ).toBeUndefined()
+  })
+
+  it('a refused proof uses up its challenge', async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t)
+    const d = device()
+    const nonce = (await challenge(t, id)).nonce
+    expect(
+      await code(
+        key(t, id, d, await proof(t, id, Keypair.random(), d, { nonce }))
+      )
+    ).toBe('PRACTICE_RENEWAL_INVALID')
+    // A good signature on the same challenge is refused too.
+    expect(
+      await code(key(t, id, d, await proof(t, id, old, d, { nonce })))
+    ).toBe('PRACTICE_RENEWAL_INVALID')
+  })
+
+  it('a challenge is refused while practice money is off', async () => {
+    const t = convexTest(schema, modules)
+    const { id } = await withOldKey(t)
+    vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+    expect(await code(challenge(t, id))).toBe('PRACTICE_PAUSED')
   })
 
   it('a key with days left is not renewable: a proven new key counts as a new phone', async () => {
