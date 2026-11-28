@@ -40,6 +40,55 @@ async function open(page: Page, path = '/') {
 const liveTip = (page: Page) =>
   page.getByRole('group', { name: 'Tip Tomás Reyes' }).first()
 
+for (const scheme of ['light', 'dark'] as const)
+  test(`under a dollar a figure is one size, from a dollar the cents are small (${scheme})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await open(page)
+    const figures = await page
+      .locator('[data-around-dollar] .qt-money')
+      .evaluateAll((all) =>
+        all.map((el) => {
+          const whole = el.querySelector('.qt-money__whole')!
+          const fraction = el.querySelector('.qt-money__fraction')
+          const style = (node: Element) => getComputedStyle(node)
+          return {
+            drawn: el.querySelector('[aria-hidden="true"]')!.textContent!,
+            spoken: el.querySelector('.qt-visually-hidden')!.textContent!,
+            whole: parseFloat(style(whole).fontSize),
+            fraction: fraction ? parseFloat(style(fraction).fontSize) : null,
+            sameInk: fraction
+              ? style(fraction).color === style(whole).color
+              : true,
+          }
+        })
+      )
+    const by = Object.fromEntries(figures.map((f) => [f.drawn, f]))
+    for (const under of [
+      '$0.00',
+      '$0.05',
+      '$0.10',
+      '$0.6825',
+      '$0.975',
+      '$0.99',
+      '≈$0.40',
+    ]) {
+      const f = by[under]!
+      expect(f, under).toBeDefined()
+      expect(f.fraction, `${under}: one size`).toBe(f.whole)
+      expect(f.sameInk, `${under}: one ink`).toBe(true)
+    }
+    for (const over of ['$1.00', '$1.05']) {
+      const f = by[over]!
+      expect(f.fraction!, `${over}: the cents smaller`).toBeLessThan(f.whole)
+      expect(f.sameInk, `${over}: the cents quieter`).toBe(false)
+    }
+    // Spoken in cents under a dollar.
+    expect(by['$0.975']!.spoken).toBe('97.5 cents')
+    expect(by['$0.10']!.spoken).toBe('10 cents')
+  })
+
 for (const scheme of ['light', 'dark'] as const) {
   test(`every text and control pair meets contrast (${scheme})`, async ({
     page,

@@ -30,7 +30,9 @@ type MoneyFigureProps = {
 /**
  * A dollar amount, exactly as the money layer wrote it: "$18.40",
  * "$0.0975", or "≈ $17.28" for a converted figure. At the serif sizes the
- * cents, and any further digits, draw raised and smaller. Figures are tabular,
+ * cents, and any further digits, draw raised and smaller, from $1 up; under
+ * a dollar the whole figure is one size ("$0.975"), so a writer's first
+ * earnings never read as a big "$0". Figures are tabular,
  * so a changing amount never shifts its neighbours. Until the server
  * answers, a skeleton holds the space; when payments are down, the figure
  * says so. It never draws a placeholder zero.
@@ -90,6 +92,9 @@ export function MoneyFigure({
       data-size={size}
       data-tone={tone}
       data-state={state.kind}
+      data-under-dollar={
+        (state.kind === 'value' && state.parts.whole === '0') || undefined
+      }
       aria-busy={state.kind === 'loading' || undefined}
     >
       {figure}

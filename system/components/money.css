@@ -36,8 +36,10 @@
     font-weight: var(--qt-weight-ui-strong);
     letter-spacing: 0;
   }
-  /* Serif figures draw cents raised, at half size, in the quieter ink. */
-  .qt-money:not([data-size='s']) .qt-money__fraction {
+  /* Serif figures draw cents raised, at half size, in the quieter ink,
+   * from $1 up. Under a dollar the whole figure is one size: the cents are
+   * the amount ("$0.975"). */
+  .qt-money:not([data-size='s'], [data-under-dollar]) .qt-money__fraction {
     margin-inline-start: 0.05em;
     font-size: var(--qt-money-cents-size);
     color: var(--qt-ink-3);

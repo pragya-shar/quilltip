@@ -8,7 +8,7 @@ import { showToast } from '../toast'
 import { GallerySection } from './GallerySection'
 import { PressCount } from './PressCount'
 import { Specimen } from './Specimen'
-import { amounts, money } from './samples'
+import { amounts, aroundDollar, money } from './samples'
 import { useDemoTip } from './useDemoTip'
 
 const noop = () => {}
@@ -53,6 +53,13 @@ export function MoneySection() {
           size="xl"
           label="Ready to tip"
         />
+      </Specimen>
+      <Specimen name="Under a dollar, one size" wide>
+        <div className="qt-gallery__row" data-around-dollar="">
+          {aroundDollar.map((value) => (
+            <MoneyFigure key={value.display} value={value} size="l" />
+          ))}
+        </div>
       </Specimen>
       <Specimen name="Large amount">
         <MoneyFigure value={money.large} size="m" />
