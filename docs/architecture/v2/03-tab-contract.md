@@ -503,13 +503,14 @@ The rules every grant follows:
 What the chain enforces and what only the server does:
 
 - **The chain:** everything in G-1 to G-9. A granted key, hostile or stolen, can cost at most the unspent gift of that reader. It can never touch the reader's own money.
-- **A stolen grantor key:** it can register keys on readers who were granted before and fund new gifts from its own balance. Alone it cannot pay anyone, because every settlement needs the settler role or an acceptor signature. With a settler or acceptor key as well, the loss is bounded by the unspent gifts and the treasury's own balance, never a reader's own money. Keep the treasury's balance small: it is the bound.
+- **A stolen grantor key:** it can register keys on readers who were granted before and fund new gifts from its own balance. Alone it cannot pay anyone, because every settlement needs the settler role or an acceptor signature. With a settler or acceptor key as well, the loss is bounded by the unspent gifts and the treasury's own balance, never a reader's own money. Keep the treasury's balance small: it is the bound. Alone, it can also fill a reader's balance to `max_balance` with a gift on its own key, which blocks that reader's deposits; the admin's `set_limits` lifts the block.
 - **The server only:** which device key is granted (the browser's key, from the signed-in request); once a day per account; at most two new keys a day; a per-user window; the daily treasury budget; the treasury balance floor; the kill switch; the reservation per pot. No tips to yourself is a server rule for all money.
 
 Storage:
 
 - `Gift(Address)` is a persistent `i128`, removed when it reaches 0. A reader with no entry reads as 0.
-- `Granted(Address, u32)` is persistent, extended like the reader's account. A persistent entry is archived, never deleted, and an archived entry cannot read as absent, so the mark always outlives its key's temporary `Session` entry. A granted key therefore never becomes an ordinary key. This does not depend on any network TTL setting, nor on `SETTLE_GRACE` or a key's `valid_until` staying as they are.
+- `Granted(Address, u32)` is persistent, extended once, when it is written. A persistent entry is archived, never deleted, and an archived entry cannot read as absent, so the mark always outlives its key's temporary `Session` entry. A granted key therefore never becomes an ordinary key. This does not depend on any network TTL setting, nor on `SETTLE_GRACE` or a key's `valid_until` staying as they are.
+- Rent: `Gift` is written by grants and granted-key settlements only, and the first mark only when written, so own-key settlements do not refresh them. After about 120 days without one of those writes they are archived, and the next call for that reader that reads them pays to restore them. No safety effect: an archived entry never reads as absent.
 - `ReaderAccount`, `SessionKey` and the schema version are unchanged, so no migration is needed. The test `upgrade_v3` writes state with the previous testnet code, upgrades in place and checks this.
 
 Events:
