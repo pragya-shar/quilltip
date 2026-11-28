@@ -292,6 +292,32 @@ describe('create a passkey account', () => {
     expect((await counts(t)).users).toBe(0)
   })
 
+  it('tells the caller a code and a fixed sentence, never the library text', async () => {
+    const t = newTest()
+    const lines: string[] = []
+    for (const level of ['error', 'warn', 'log', 'info'] as const) {
+      vi.spyOn(console, level).mockImplementation((...a: unknown[]) => {
+        lines.push(a.map(String).join(' '))
+      })
+    }
+    try {
+      const r = await registration(t, {
+        clientOrigin: 'https://MARKER-origin.example',
+      })
+      const data = await register(t, r.begun.challengeId, r.response).then(
+        () => null,
+        (e: unknown) => (e as { data?: unknown }).data
+      )
+      expect(data).toEqual({
+        code: 'PASSKEY_NOT_VERIFIED',
+        message: 'That passkey could not be checked. Nothing was created.',
+      })
+      expect(lines.join('\n')).not.toContain('MARKER')
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
   it('refuses a key that is not on the curve: an account nobody could sign for', async () => {
     const t = newTest()
     const r = await registration(t, { offCurve: true })

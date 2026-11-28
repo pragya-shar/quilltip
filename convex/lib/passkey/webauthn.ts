@@ -121,11 +121,9 @@ export async function checkRegistration(
       requireUserVerification: true,
       supportedAlgorithmIDs: [COSE_ES256],
     })
-  } catch (error) {
-    return refuse(
-      'PASSKEY_NOT_VERIFIED',
-      (error instanceof Error ? error.message : String(error)).slice(0, 300)
-    )
+  } catch {
+    // The library's text names origins and ids: it stays here.
+    return refuse('PASSKEY_NOT_VERIFIED', 'The registration did not verify.')
   }
   if (!result.verified) {
     return refuse('PASSKEY_NOT_VERIFIED', 'The registration did not verify.')

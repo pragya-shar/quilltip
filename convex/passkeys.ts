@@ -69,6 +69,11 @@ import {
   type VerifiedRegistration,
 } from './lib/passkey/webauthn'
 import { accountAddress, newAccountSalt } from './lib/passkey/account'
+import {
+  PASSKEY_MESSAGES,
+  isPasskeyCode,
+  type PasskeyCode,
+} from './lib/passkey/messages'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** A session older than this must sign in again before it adds a passkey. */
@@ -83,18 +88,33 @@ export const ACCOUNTS_PER_DAY = 1000
 type Purpose = Doc<'passkeyChallenges'>['purpose']
 type ErrorData = { code: string; message: string }
 
-function fail(code: string, message: string): never {
-  throw new ConvexError<ErrorData>({ code, message })
+/**
+ * Refuses with a code and its fixed sentence (`PASSKEY_MESSAGES`). The
+ * second argument is the reason, for the reader of this file only.
+ */
+function fail(code: PasskeyCode, _reason?: string): never {
+  throw new ConvexError<ErrorData>({ code, message: PASSKEY_MESSAGES[code] })
 }
 
-function asConvexError(error: unknown): unknown {
-  if (error instanceof PasskeyRefusal) {
-    return new ConvexError<ErrorData>({
-      code: error.code,
-      message: error.message,
-    })
+/**
+ * Every error leaving a public passkey function: a known code keeps its fixed
+ * sentence; anything else becomes `PASSKEY_FAILED`, logged by code only.
+ */
+function asConvexError(error: unknown): ConvexError<ErrorData> {
+  const code =
+    error instanceof PasskeyRefusal
+      ? error.code
+      : error instanceof ConvexError
+        ? (error.data as { code?: unknown } | undefined)?.code
+        : undefined
+  if (isPasskeyCode(code)) {
+    return new ConvexError<ErrorData>({ code, message: PASSKEY_MESSAGES[code] })
   }
-  return error
+  console.error('[passkeys] PASSKEY_FAILED')
+  return new ConvexError<ErrorData>({
+    code: 'PASSKEY_FAILED',
+    message: PASSKEY_MESSAGES.PASSKEY_FAILED,
+  })
 }
 
 function config(): PasskeyConfig {
