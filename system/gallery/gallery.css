@@ -1,4 +1,6 @@
 /* The gallery page's own layout. Not part of the system's components. */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-gallery {
     display: flex;

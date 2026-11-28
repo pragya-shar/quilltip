@@ -1,3 +1,5 @@
+@layer base, components, surfaces;
+
 @layer components {
   .qt-button {
     position: relative;
