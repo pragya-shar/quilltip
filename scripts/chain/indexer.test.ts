@@ -407,6 +407,38 @@ describe('paging and the cursor', () => {
     })
   })
 
+  it('one transaction of more than 250 events is ingested whole, in order, with the same cursor', async () => {
+    const page = (txHash: (i: number) => string) =>
+      Array.from({ length: 300 }, (_, i) =>
+        tippedEvent(START + 1, {
+          clientRef: (i + 1).toString(16).padStart(32, '0'),
+          index: i,
+          txHash: txHash(i),
+        })
+      )
+    const run = async (txHash: (i: number) => string) => {
+      const t = convexTest(schema, modules)
+      const chain = fakeChain()
+      chain.state.events = page(txHash)
+      const r = await poll(t, { pageLimit: 1000 })
+      const stored = (await events(t)).sort((a, b) =>
+        a.eventId < b.eventId ? -1 : 1
+      )
+      return { r, stored, c: await cursor(t), ids: chain.state.events }
+    }
+    // One transaction, then 300 transactions of one event each.
+    const one = await run(() => 'a'.repeat(64))
+    const many = await run((i) => i.toString(16).padStart(64, '0'))
+    expect(one.r).toMatchObject({ status: 'ok', stored: 300 })
+    expect(one.stored.map((e) => e.eventId)).toEqual(
+      [...one.ids].map((e) => e.id).sort()
+    )
+    expect(one.c).toMatchObject({
+      cursor: many.c!.cursor,
+      lastLedger: many.c!.lastLedger,
+    })
+  })
+
   it('stores a duplicate delivery once and dispatches it once', async () => {
     const t = convexTest(schema, modules)
     const s = await seedArticle(t)

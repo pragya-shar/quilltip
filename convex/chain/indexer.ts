@@ -47,6 +47,40 @@ export const INDEXER_MAX_PAGES = 10
 /** Events per ingest mutation; a page is split into chunks of this size. */
 export const INDEXER_CHUNK_SIZE = 250
 
+/**
+ * Splits a page into chunks of about `size` events, never splitting one
+ * transaction: a chunk ends only where the next event has another
+ * `txHash`. A grant's `Deposited` and its gift event then reach the ledger
+ * in one mutation, so no read sees the balance without its gift.
+ *
+ * A chunk can run past `size` by at most one transaction's events less one.
+ * The network bounds those per transaction (its per-transaction event size
+ * limit), and our largest, a settlement of `MAX_SETTLE_BATCH` (32) vouchers,
+ * publishes well under 100. An event with no `txHash` is a boundary on both
+ * sides, so it never joins the rest of a page into one chunk.
+ */
+export function chunksByTransaction<E extends { txHash?: string }>(
+  events: E[],
+  size: number = INDEXER_CHUNK_SIZE
+): E[][] {
+  const chunks: E[][] = []
+  let chunk: E[] = []
+  for (const [i, event] of events.entries()) {
+    chunk.push(event)
+    const next = events[i + 1]
+    const sameTransaction =
+      next !== undefined &&
+      Boolean(event.txHash) &&
+      next.txHash === event.txHash
+    if (chunk.length >= size && !sameTransaction) {
+      chunks.push(chunk)
+      chunk = []
+    }
+  }
+  if (chunk.length > 0) chunks.push(chunk)
+  return chunks
+}
+
 const rawEventValidator = v.object({
   type: v.string(),
   ledger: v.number(),
@@ -377,10 +411,7 @@ export const pollEvents = internalAction({
           events.length < limit &&
           cursorLedger !== null &&
           cursorLedger >= page.latestLedger
-        const chunks: RawRpcEvent[][] = []
-        for (let i = 0; i < events.length; i += INDEXER_CHUNK_SIZE) {
-          chunks.push(events.slice(i, i + INDEXER_CHUNK_SIZE))
-        }
+        const chunks: RawRpcEvent[][] = chunksByTransaction(events)
         if (chunks.length === 0) chunks.push([])
         for (const [index, chunk] of chunks.entries()) {
           const last = index === chunks.length - 1
