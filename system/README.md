@@ -319,6 +319,16 @@ So a test that needs "a link home" uses
 on places and on desktop, and `getByRole('link', { name: /^Back to/ })` on a
 pushed screen on a phone; never `role=banner`.
 
+## The pushed header on scroll
+
+`PushedHeader` slides away on a scroll down and comes back on the reader's own scroll up (`shell/headerOnScroll.ts`). What counts as the reader's:
+
+1. **A gesture.** It starts with a wheel, a touch move, a scrolling key, or a press on the page's own scrollbar. It lasts until the scroll that input asked for has come and ended. A press on the page, or a key that does not scroll, ends it at once. The header carries `data-scrolling` while it lasts.
+2. **Keys that do not scroll the page.** A key a control uses itself is not a gesture: typing in a field, text area, select or the editor; arrows in a list, menu, slider, radio group or tabs; Space on a button, disclosure or switch. Neither is a key a script already handled (`preventDefault`). Space and arrows on a link or on the page do scroll.
+3. **The scrollbar.** Dragging a classic scrollbar (one that takes room beside the page) is the reader's scroll, so the header comes back when it is dragged up. Overlay scrollbars (macOS by default, phones) send the page no press. There the header comes back at the top, at the end, or on the next wheel or touch.
+4. **Never by script.** A place restored, an anchor landing or a `scrollTo` has no gesture, so it never brings the header back over the line it placed.
+5. **Focus.** Focus moved into the hidden header shows it at once, and the page does not move.
+
 ## Sheets, dialogs and focus
 
 `Sheet` and `Dialog` follow these rules; a surface that moves focus itself
