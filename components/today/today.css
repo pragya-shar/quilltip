@@ -108,6 +108,16 @@
     margin-block-start: var(--qt-space-8);
     padding-inline: var(--qt-space-1);
   }
+  /* Stored text sets its own direction: an Arabic title or paragraph runs
+   * right to left, with its full stop at its end. */
+  .qt-today__opening .qt-heading,
+  .qt-today__prose > p,
+  .qt-today__peek,
+  .qt-today__row-title,
+  .qt-today__item-title,
+  .qt-today__item-first {
+    unicode-bidi: plaintext;
+  }
   .qt-today__opening .qt-heading {
     margin: 0;
     overflow-wrap: break-word;
@@ -228,7 +238,14 @@
       background: var(--qt-hover);
     }
   }
+  /* A title in the list stops at three lines; it is read whole on the
+   * article. */
   .qt-today__item-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
     margin: 0;
     font-size: var(--qt-text-ui-l);
     overflow-wrap: break-word;

@@ -234,6 +234,51 @@ test('More to read shows each first sentence in two lines at most', async ({
   await expect(excerpts.first()).toHaveText(/^Unbreakable/)
 })
 
+test('worst-case text: right to left where it is Arabic, three title lines at most in the list', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.goto('/?data=worst')
+  // An Arabic title, excerpt and paragraph run right to left: their text
+  // ends at the right edge of its block, and the full stop is at its end.
+  const rightToLeft = await page.evaluate(() => {
+    const arabic = /[\u0600-\u06FF]/
+    const blocks = [
+      ...document.querySelectorAll(
+        '.qt-today__prose > p, .qt-today__item-title, .qt-today__item-first'
+      ),
+    ].filter((node) => arabic.test(node.textContent ?? ''))
+    return blocks.map((node) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const text = range.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
+      return { gap: Math.round(box.right - text.right) }
+    })
+  })
+  expect(rightToLeft.length).toBeGreaterThanOrEqual(3)
+  for (const block of rightToLeft) expect(block.gap).toBeLessThanOrEqual(1)
+  // A 200-character title is read whole on the article; the list shows
+  // three lines of it.
+  const titleLines = await page
+    .locator('.qt-today__item-title')
+    .evaluateAll((nodes) =>
+      nodes.map(
+        (node) =>
+          node.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(node).lineHeight)
+      )
+    )
+  for (const lines of titleLines) expect(lines).toBeLessThanOrEqual(3.05)
+  // Markup in a title shows as text.
+  await expect(
+    page.getByRole('heading', {
+      level: 3,
+      name: '<b>Bold</b> &amp; **not bold**',
+    })
+  ).toBeVisible()
+})
+
 test.describe('the shell over Today', () => {
   test('a tap just after the balance sheet closes is held, and a later one opens the article', async ({
     page,
@@ -439,8 +484,8 @@ test('a backend that does not answer still gives a page', async ({ page }) => {
   )
 })
 
-for (const width of [360, 375, 390]) {
-  for (const data of ['ready', 'long']) {
+for (const width of [360, 375, 390, 768]) {
+  for (const data of ['ready', 'long', 'worst']) {
     test(`no horizontal page scroll at ${width} (${data} text)`, async ({
       page,
     }) => {
