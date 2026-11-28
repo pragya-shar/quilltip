@@ -14,6 +14,9 @@ import {
   recomputeTab,
   serverKey,
   tipRow,
+  waitingNet,
+  waitingTip,
+  type FixtureWaitingTip,
 } from './backend'
 import { FIXTURE_WRITER } from './constants'
 
@@ -125,6 +128,34 @@ function writer(
     ...o,
   }
   s.claimable = '39000000'
+}
+
+/**
+ * The writer's waiting tab tips (#740) and the figures that agree with them:
+ * the pending net is their sum, the shortfall line their short part.
+ */
+function waiting(s: FixtureState, tips: FixtureWaitingTip[]) {
+  const short = tips.filter((t) => t.state === 'short')
+  writer(s, {
+    pendingNet: waitingNet(tips),
+    shortfallPairs: short.length > 0 ? 1 : 0,
+    shortfallNet: waitingNet(short),
+  })
+  s.waiting = tips
+}
+
+/** 45 waiting tips: three pages, with two tips accepted in one millisecond at the first page's end. */
+function longWaiting(): FixtureWaitingTip[] {
+  const tips = Array.from({ length: 45 }, (_, i) =>
+    waitingTip(i, { state: i % 9 === 4 ? 'short' : 'settling' })
+  )
+  const tied = tips[19]!.acceptedAt
+  tips[20] = {
+    ...tips[20]!,
+    acceptedAt: tied,
+    creationTime: tips[19]!.creationTime - 1,
+  }
+  return tips
 }
 
 const S: Scenario[] = [
@@ -1186,6 +1217,42 @@ const S: Scenario[] = [
       source: 'lifetime',
     },
     seed: (s) => writer(s),
+  },
+  {
+    id: 'collect-waiting',
+    title: 'Collect: tips waiting to settle, settling and short',
+    view: 'collect',
+    device: 'none',
+    seed: (s) =>
+      waiting(s, [
+        waitingTip(0),
+        waitingTip(1),
+        waitingTip(2, { state: 'short' }),
+        waitingTip(3),
+        waitingTip(4, { state: 'short' }),
+        waitingTip(5, { articleTitle: null }),
+      ]),
+  },
+  {
+    id: 'collect-waiting-one',
+    title: 'Collect: one tip waiting to settle',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => waiting(s, [waitingTip(0)]),
+  },
+  {
+    id: 'collect-waiting-long',
+    title: 'Collect: 45 tips waiting to settle',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => waiting(s, longWaiting()),
+  },
+  {
+    id: 'collect-waiting-none',
+    title: 'Collect: earnings, nothing waiting to settle',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => waiting(s, []),
   },
   {
     id: 'collect-ready',

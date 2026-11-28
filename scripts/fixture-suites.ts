@@ -135,7 +135,7 @@ export const FIXTURES = [
     name: 'tab-ui',
     server: 'e2e/fixtures/tab-ui/server.mjs',
     port: 4183,
-    spec: 'e2e/(tab-ui(-keys)?|tab-tip-dialog).spec.ts',
+    spec: 'e2e/(tab-ui(-keys|-waiting)?|tab-tip-dialog).spec.ts',
     config: 'e2e/fixtures/tab-ui/playwright.config.ts',
     env: {},
   },

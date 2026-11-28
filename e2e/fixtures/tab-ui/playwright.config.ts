@@ -4,7 +4,8 @@ import { defineConfig, devices } from '@playwright/test'
 // (#546). Serve them first:
 //   bun e2e/fixtures/tab-ui/server.mjs
 // Chromium runs every state and flow; Firefox and WebKit run the session-key
-// and voucher paths, where the engines differ. WebKit also runs the tab tip's
+// and voucher paths, where the engines differ, and the writer's waiting tips
+// (#740), whose focus and scrolling differ. WebKit also runs the tab tip's
 // keyboard and focus tests, the refusal focus tests and the presses under
 // the amount field (#658), where Safari's focus differs.
 export default defineConfig({
@@ -20,17 +21,17 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testMatch: /(tab-ui(-keys)?|tab-tip-dialog)\.spec\.ts/,
+      testMatch: /(tab-ui(-keys|-waiting)?|tab-tip-dialog)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
     {
       name: 'firefox',
-      testMatch: /tab-ui-keys\.spec\.ts/,
+      testMatch: /tab-ui-(keys|waiting)\.spec\.ts/,
       use: { ...devices['Desktop Firefox'] },
     },
     {
       name: 'webkit',
-      testMatch: /tab-ui-keys\.spec\.ts/,
+      testMatch: /tab-ui-(keys|waiting)\.spec\.ts/,
       use: { ...devices['Desktop Safari'] },
     },
     {

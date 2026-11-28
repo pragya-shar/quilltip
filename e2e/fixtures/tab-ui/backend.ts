@@ -33,6 +33,7 @@ import type {
   TabCall,
   TabLimits,
   TabTipRow,
+  WaitingTabTip,
   WalletFunds,
 } from '../../../lib/tab-ui/types'
 import {
@@ -91,6 +92,11 @@ export type FixtureState = {
   oldestUnsettledAt: number | null
   settleWindowEndsSoon: boolean
   earnings: MyTabEarnings | null
+  /**
+   * The writer's tab tips waiting to settle (#740), with each receipt's
+   * `_creationTime`, which orders tips accepted in the same millisecond.
+   */
+  waiting: FixtureWaitingTip[]
   claimable: string
   clock: LedgerClock
   /** How old the latest ledger read is, in ms (#671). */
@@ -207,6 +213,7 @@ export function baseState(scenario: string): FixtureState {
     oldestUnsettledAt: null,
     settleWindowEndsSoon: false,
     earnings: null,
+    waiting: [],
     claimable: '0',
     clock: { sequence: LEDGER, closedAt: NOW },
     rpcDown: false,
@@ -309,6 +316,44 @@ export function tipRow(
     settledTxHash: status === 'SETTLED' ? 'ab'.repeat(32) : null,
     ...o,
   }
+}
+
+export type FixtureWaitingTip = WaitingTabTip & { creationTime: number }
+
+const TITLES = [
+  'The quiet economics of attention',
+  'Notes on slow reading',
+  'Why marginalia matter',
+  'A field guide to footnotes',
+  'Letters to a young editor',
+  'On the shape of paragraphs',
+]
+
+/** A waiting tab tip of the writer's (#740): newest first by `i`. */
+export function waitingTip(
+  i: number,
+  o: Partial<FixtureWaitingTip> = {}
+): FixtureWaitingTip {
+  const acceptedAt = NOW - (i + 1) * 7 * 60_000
+  return {
+    receiptId: `waiting-${i}` as WaitingTabTip['receiptId'],
+    acceptedAt,
+    creationTime: acceptedAt + 1,
+    articleTitle: TITLES[i % TITLES.length]!,
+    articleSlug: `article-${i % TITLES.length}`,
+    passage:
+      i % 4 === 1
+        ? 'The margin is where a reader argues back, and where the argument outlives the book.'
+        : null,
+    share: (BigInt(975_000) * BigInt((i % 5) + 1)).toString(),
+    state: 'settling',
+    ...o,
+  }
+}
+
+/** The writer's pending net: the sum of the waiting shares. */
+export function waitingNet(tips: readonly FixtureWaitingTip[]): string {
+  return tips.reduce((sum, t) => sum + BigInt(t.share), BigInt(0)).toString()
 }
 
 export class FixtureError extends Error {

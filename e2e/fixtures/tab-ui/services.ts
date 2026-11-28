@@ -19,9 +19,11 @@ import type {
   TabServices,
   TabLimits,
   TabSettlementView,
+  WaitingTabTipsPage,
   WalletAccess,
   WalletFunds,
 } from '../../../lib/tab-ui/types'
+import type { FixtureWaitingTip } from './backend'
 import { FIXTURE_PASSPHRASE, FIXTURE_TAB } from './constants'
 
 type Snapshot = {
@@ -33,6 +35,7 @@ type Snapshot = {
   activity: MyTabTips | null
   settlement: TabSettlementView
   earnings: MyTabEarnings | null
+  waiting: FixtureWaitingTip[]
   claimable: string
   clock: LedgerClock
   rpcDown: boolean
@@ -130,6 +133,35 @@ export function createFixtureServices(params: {
     useMyTabEarnings: () => {
       const s = ready(useSnapshot())
       return s ? (s.address ? s.earnings : null) : undefined
+    },
+    useMyWaitingTabTips: (pages) => {
+      const s = ready(useSnapshot())
+      if (!s) return pages.map(() => undefined)
+      if (!s.address) return pages.map(() => null)
+      // `tabActivity.getMyWaitingTabTips` over the stand-in rows: newest
+      // first by (acceptedAt, creationTime), below the cursor.
+      const sorted = [...s.waiting].sort(
+        (a, b) => b.acceptedAt - a.acceptedAt || b.creationTime - a.creationTime
+      )
+      return pages.map(({ before, limit }): WaitingTabTipsPage => {
+        const below = before
+          ? sorted.filter(
+              (t) =>
+                t.acceptedAt < before.acceptedAt ||
+                (t.acceptedAt === before.acceptedAt &&
+                  t.creationTime < before.creationTime)
+            )
+          : sorted
+        const page = below.slice(0, limit)
+        const last = page[page.length - 1]
+        return {
+          tips: page.map(({ creationTime: _, ...tip }) => tip),
+          next:
+            below.length > limit && last
+              ? { acceptedAt: last.acceptedAt, creationTime: last.creationTime }
+              : null,
+        }
+      })
     },
     useChainConfig: () => ready(useSnapshot())?.chainConfig,
     useTabSettlement: () => ready(useSnapshot())?.settlement,
