@@ -74,10 +74,18 @@ export default function WalletPickerSheet({ close }: SheetBodyProps) {
 
   // The list arrives after the sheet opened: focus moves to the first
   // wallet the writer can use (never an install link or a row that
-  // cannot work here).
+  // cannot work here). Only while the sheet is open and holds focus: a
+  // list that arrives after Escape would otherwise take focus into a
+  // closing sheet, and focus would drop to the page when it goes.
   useEffect(() => {
     if (!options) return
-    first.current?.focus()
+    const dialog = first.current?.closest('dialog')
+    if (
+      dialog?.open &&
+      dialog.dataset.closing === undefined &&
+      dialog.contains(document.activeElement)
+    )
+      first.current?.focus()
     setNoUsableWallet(
       orderWallets(options, { canInstallExtensions: !touchOnly() }).usable
         .length === 0

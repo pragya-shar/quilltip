@@ -99,6 +99,28 @@ describe('the tips state, from the account’s record', () => {
     })
   })
 
+  it('the two reads not yet agreeing (still pending, the request already ended): not known yet, and the writer keeps the action', () => {
+    const published = true
+    for (const status of ['FAILED', 'EXPIRED', 'CANCELLED']) {
+      const recorded = tipsState(
+        { state: 'pending', published },
+        reg({ status }) ?? undefined,
+        NOW
+      )
+      expect(recorded).toEqual({ kind: 'loading' })
+      // This device's own cancel is said, with the button kept where the
+      // writer's focus returns.
+      expect(view(recorded, { status: 'cancelled' }).action).toBe('try-again')
+    }
+    expect(
+      tipsState(
+        { state: 'pending', published },
+        reg({ status: 'SUBMITTED' }) ?? undefined,
+        NOW
+      )
+    ).toEqual({ kind: 'confirming' })
+  })
+
   it('a request prepared and not sent is not a submission: unfinished until its time bound, then off', () => {
     const maxTime = Math.floor(NOW / 1000) + 240
     expect(stateOf(reg({ status: 'PREPARED', maxTime }), NOW)).toEqual({

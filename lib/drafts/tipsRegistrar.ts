@@ -181,14 +181,17 @@ export function tipsState(
       return { kind: 'off' }
     case 'pending': {
       // Prepared is not sent; until its time bound a new request is
-      // refused. Without the request's record yet: not known yet.
+      // refused. Sent: checking until the network answers. Without the
+      // request's record, or with a record that has already ended (the two
+      // reads have not caught up with each other): not known yet.
       if (detail === undefined) return { kind: 'loading' }
       const submission = detail?.submission
       if (submission?.status === 'PREPARED') {
         const until = (submission.maxTime ?? 0) * 1000
         return until > now ? { kind: 'unfinished', until } : { kind: 'off' }
       }
-      return { kind: 'confirming' }
+      if (submission?.status === 'SUBMITTED') return { kind: 'confirming' }
+      return { kind: 'loading' }
     }
   }
 }
