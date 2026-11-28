@@ -11,7 +11,7 @@ import {
 } from '../../lib/drafts/session'
 import { documentWords } from '../../lib/drafts/documentText'
 import { readEmergency, type DeviceStore } from '../../lib/drafts/deviceStore'
-import { newLocalId } from '../../lib/drafts/record'
+import { EMERGENCY_KEY, newLocalId } from '../../lib/drafts/record'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
 /** Lets IndexedDB (which runs on real macrotasks) finish its work. */
@@ -93,16 +93,24 @@ async function accountDraft(s: Setup, content: JSONContent) {
 }
 
 describe('the order of the layers', () => {
-  it('a change reaches the device within 300 ms', async () => {
+  it('a change reaches the device on the next task, so On this device is true when it shows', async () => {
     const s = await setup()
     const session = await newDraft(s)
     session.change({ title: 'Kettle', doc: doc('The kettle knows.') })
-    await tick(299)
-    expect(await s.store.get(session.localId)).toBeNull()
-    await tick(1)
+    expect(session.status.kind).toBe('unsent')
+    await tick(0)
     expect((await s.store.get(session.localId))?.doc).toEqual(
       doc('The kettle knows.')
     )
+  })
+
+  it('a page hidden before that write: the words are in the emergency slot at once', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Kettle', doc: doc('The kettle knows.') })
+    // No task has run: the device write has not started.
+    expect(session.pageHidden()).toBe(true)
+    expect(s.storage.getItem(EMERGENCY_KEY)).toContain('The kettle knows.')
   })
 
   it('stores each change on the device before the account is asked for it', async () => {

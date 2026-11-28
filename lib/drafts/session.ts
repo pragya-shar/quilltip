@@ -3,8 +3,10 @@
  * this device (the device store) and the account. A writer's words are
  * never lost:
  *
- * - a change reaches the device within `deviceDelayMs`, and at once on
- *   hide, Close, Publish and sign-out;
+ * - a change reaches the device on the next task (`deviceDelayMs`, 0 by
+ *   default: writes queue one at a time and a queued one skips a revision
+ *   already stored), and synchronously in the emergency slot on hide,
+ *   Close, Publish and sign-out, so "On this device" is true when shown;
  * - the account is asked only for what the device has stored (or, when the
  *   device refuses every write, for what memory holds);
  * - every update names the account's `updatedAt` its text started from, and
@@ -327,7 +329,7 @@ export class DraftSession {
     this.sources = options.sources ?? deploymentSources()
     this.timers = options.timers ?? realTimers
     this.now = options.now ?? Date.now
-    this.deviceDelayMs = options.deviceDelayMs ?? 300
+    this.deviceDelayMs = options.deviceDelayMs ?? 0
     this.accountDelayMs = options.accountDelayMs ?? 2_000
     this.timeoutMs = options.timeoutMs ?? 30_000
     const outer = options.onChange ?? (() => {})
