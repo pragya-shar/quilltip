@@ -1,0 +1,312 @@
+import { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import '../../../system/system.css'
+import '../../../shell/shell.css'
+import './fixture.css'
+import { ToastRegion } from '../../../system/components/ToastRegion'
+import { AppShell } from '../../../shell/AppShell'
+import { SheetHost } from '../../../shell/SheetHost'
+import { Dock } from '../../../shell/Dock'
+import {
+  BalanceSourceContext,
+  type BalanceReading,
+} from '../../../shell/balance'
+import { sheetStack } from '../../../shell/sheetStack'
+import { openSignIn } from '../../../shell/signIn'
+import {
+  READY_WAIT_MS,
+  firstTip,
+  openFirstTip,
+  useFirstTip,
+} from '../../../shell/firstTip'
+import { tipIntent } from '../../../lib/auth/intent'
+import { installNewcomerServices } from '../../../components/newcomer/services'
+import { EmailOffer } from '../../../components/newcomer/EmailOffer'
+import { Heading } from '../../../system/components/Heading'
+import { PassageMark } from '../../../system/components/PassageMark'
+import { Prose } from '../../../system/components/Prose'
+import { TipControl } from '../../../system/components/TipControl'
+import type { TipControlPhase } from '../../../system/money/tip'
+import type { MoneyValue } from '../../../system/money/figure'
+import { fixtureServices } from './services'
+import { session, useSession } from './session'
+
+// A newcomer's first tip on fixture services, with no backend: what
+// e2e/newcomer.spec.ts drives. The article and its tip bar here stand in
+// for the article view (PR 601) and follow the seam agreed with it
+// (shell/firstTip.ts): a signed-out tip press calls openFirstTip; while
+// the account opens, the bar shows "Sending $1" with the wait's words
+// and the line its band; on `ready` the bar sends the tip once through
+// its own controller and the line floods on acceptance.
+//   ?acceptMs=  the fixture server's time to accept a tip (default 450)
+//   (and the services' own parameters, ./services.ts)
+
+const params = new URLSearchParams(location.search)
+installNewcomerServices(fixtureServices)
+firstTip.setEnabled(params.get('path') !== 'off')
+
+const ARTICLE = 'a-ledger'
+const WRITER = 'Tomás Reyes'
+const ONE: MoneyValue = { cents: 100, display: '$1.00', short: '$1' }
+const AMOUNTS: MoneyValue[] = [
+  ONE,
+  { cents: 200, display: '$2.00', short: '$2' },
+  { cents: 500, display: '$5.00', short: '$5' },
+]
+const LINES = [
+  'My grandmother kept a ledger in the drawer under the bread.',
+  'It was not a budget.',
+  'There were no columns for rent or groceries, and the totals never added up to anything.',
+  'She set down each coin she gave, the name by it, in ink.',
+  'You cannot write a person next to a tap at a gate.',
+  'What I miss is not the bookkeeping.',
+  'It is the line.',
+  'The single sentence that says: this went to someone, and here is why.',
+]
+const acceptMs = Number(params.get('acceptMs') ?? 450)
+/** The band's length while the account opens: the expected wait. */
+const OPENING_BAND_MS = 4000
+
+const dollars = (cents: number): MoneyValue => ({
+  cents,
+  display: `$${(cents / 100).toFixed(2)}`,
+  converted: true,
+})
+
+function useFixtureBalance(): BalanceReading {
+  const s = useSession()
+  return s.auth === 'signed-in'
+    ? { auth: 'signed-in', available: dollars(s.balanceCents), status: 'ready' }
+    : { auth: 'signed-out', available: null, status: 'ready' }
+}
+
+type Peek = { first: boolean } | null
+
+function Article() {
+  const s = useSession()
+  const [chosen, setChosen] = useState<number | null>(null)
+  const [tipped, setTipped] = useState<number[]>([])
+  const [fresh, setFresh] = useState<number | null>(null)
+  const [sending, setSending] = useState<number | null>(null)
+  const [phase, setPhase] = useState<TipControlPhase>({ phase: 'idle' })
+  const [amount, setAmount] = useState<MoneyValue>(ONE)
+  const [count, setCount] = useState(132)
+  const [peek, setPeek] = useState<Peek>(null)
+  const [emailOffered, setEmailOffered] = useState(false)
+  const first = useFirstTip(ARTICLE)
+  const signedIn = s.auth === 'signed-in'
+  /** The line the opening tip was pressed on. */
+  const openingLine =
+    first.phase === 'opening' || first.phase === 'ready'
+      ? LINES.findIndex((l) => l === first.passage?.text)
+      : -1
+
+  /** The fixture server: accepts a tip after `acceptMs`. */
+  const send = (line: number | null, value: MoneyValue, isFirst: boolean) => {
+    setSending(line)
+    setPhase({ phase: 'sending', amount: value })
+    window.setTimeout(() => {
+      // Acceptance: every sign of it on one frame.
+      session.spend(value.cents)
+      setCount((c) => c + 1)
+      setPhase({ phase: 'sent', amount: value })
+      setSending(null)
+      if (line !== null) {
+        setTipped((t) => [...t, line])
+        setFresh(line)
+      }
+      setPeek({ first: isFirst })
+      performance.mark('qt:first-tip:sent')
+      window.setTimeout(() => setPhase({ phase: 'idle' }), 1600)
+    }, acceptMs)
+  }
+
+  // `ready`: the bar sends exactly this tip once, then says so.
+  const handed = useRef<string | null>(null)
+  useEffect(() => {
+    if (first.phase !== 'ready' || handed.current === first.id) return
+    if (!signedIn) {
+      const drop = window.setTimeout(
+        () => firstTip.dropped(first.id),
+        READY_WAIT_MS
+      )
+      return () => window.clearTimeout(drop)
+    }
+    handed.current = first.id
+    const line = first.passage
+      ? LINES.findIndex((l) => l === first.passage!.text)
+      : null
+    firstTip.handed(first.id)
+    send(line === -1 ? null : line, ONE, true)
+  }, [first, signedIn])
+
+  useEffect(() => {
+    if (!peek) return
+    if (peek.first) setEmailOffered(true)
+    const hide = window.setTimeout(() => setPeek(null), 6000)
+    return () => window.clearTimeout(hide)
+  }, [peek])
+
+  const press = (value: MoneyValue) => {
+    const passage =
+      chosen === null
+        ? null
+        : {
+            text: LINES[chosen],
+            startOffset: chosen * 100,
+            endOffset: chosen * 100 + LINES[chosen].length,
+          }
+    if (!signedIn || firstTip.resumable()) {
+      const intent = tipIntent({
+        path: location.pathname,
+        articleId: ARTICLE,
+        passage,
+        amount: {
+          cents: value.cents,
+          display: value.display,
+          short: value.short,
+        },
+        writer: WRITER,
+      })
+      if (openFirstTip(intent)) return
+      if (!signedIn) {
+        openSignIn(intent)
+        return
+      }
+    }
+    if (s.balanceCents < value.cents) {
+      setPhase({
+        phase: 'needs-funds',
+        amount: value,
+        available: dollars(s.balanceCents),
+      })
+      return
+    }
+    send(chosen, value, false)
+  }
+
+  // The bar's state: the first tip, taken and not sent, while it opens.
+  const shown: TipControlPhase =
+    first.phase === 'opening'
+      ? {
+          phase: 'other',
+          words: 'Sending',
+          amount: {
+            cents: first.amount.cents,
+            display: first.amount.display,
+            short: first.amount.short,
+          },
+          busy: true,
+          detail: first.detail,
+        }
+      : signedIn &&
+          phase.phase === 'idle' &&
+          s.balanceCents < amount.cents &&
+          tipped.length > 0
+        ? { phase: 'needs-funds', amount, available: dollars(s.balanceCents) }
+        : phase
+
+  return (
+    <article className="qt-page qt-newcomer-fixture" data-width="read">
+      <Heading level={1} variant="display">
+        What my grandmother’s ledger taught me about money
+      </Heading>
+      <Prose leadIn>
+        {[0, 3, 6].map((start) => (
+          <p key={start}>
+            {LINES.slice(start, start + 3).map((line, i) => {
+              const index = start + i
+              const mine = tipped.includes(index)
+              const holding = index === openingLine || index === sending
+              // The chosen underline stays for the whole wait.
+              const states = holding
+                ? (['chosen', 'holding'] as const)
+                : mine
+                  ? (['mine'] as const)
+                  : index === chosen
+                    ? (['chosen'] as const)
+                    : null
+              return (
+                <span key={index}>
+                  <span
+                    data-line={index}
+                    onClick={() => setChosen(index === chosen ? null : index)}
+                  >
+                    {states ? (
+                      <PassageMark
+                        state={states}
+                        fresh={mine && fresh === index}
+                        bandMs={
+                          index === openingLine ? OPENING_BAND_MS : acceptMs
+                        }
+                      >
+                        {line}
+                      </PassageMark>
+                    ) : (
+                      line
+                    )}
+                  </span>{' '}
+                </span>
+              )
+            })}
+          </p>
+        ))}
+      </Prose>
+      {peek ? (
+        <div className="qt-newcomer-fixture__peek" role="status">
+          <p>
+            <strong>You tipped Tomás $1</strong>
+          </p>
+          <p>
+            {peek.first
+              ? 'Your first tip. Supporter #89, private to you.'
+              : 'Supporter #89, private to you.'}
+          </p>
+          <button type="button" className="qt-button" data-variant="secondary">
+            Receipt
+          </button>
+        </div>
+      ) : null}
+      {emailOffered && !peek ? (
+        <EmailOffer onAdd={() => openSignIn(null)} />
+      ) : null}
+      <Dock className="qt-newcomer-fixture__dock">
+        <span className="qt-newcomer-fixture__caption" data-fixture="caption">
+          {count} tips
+          {signedIn
+            ? ` · ≈ ${dollars(s.balanceCents).display} ready to tip`
+            : ''}
+        </span>
+        <TipControl
+          state={shown}
+          amount={amount}
+          amounts={AMOUNTS}
+          onAmountChange={(cents) =>
+            setAmount(AMOUNTS.find((a) => a.cents === cents) ?? ONE)
+          }
+          onTip={press}
+          onAddMoney={() => sheetStack.open('add-money', { need: amount })}
+          onNotNow={() => setPhase({ phase: 'idle' })}
+          recipient={WRITER}
+          target={chosen === null ? 'article' : 'passage'}
+          onClearTarget={() => setChosen(null)}
+        />
+      </Dock>
+    </article>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(
+  <BalanceSourceContext.Provider value={useFixtureBalance}>
+    <AppShell
+      beside={
+        <>
+          <SheetHost />
+          <ToastRegion />
+        </>
+      }
+    >
+      <Article />
+    </AppShell>
+  </BalanceSourceContext.Provider>
+)

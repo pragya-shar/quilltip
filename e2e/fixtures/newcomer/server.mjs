@@ -1,0 +1,93 @@
+/* global Bun */
+// Run explicitly with Bun. The newcomer fixture server (port 4270; set
+// NEWCOMER_FIXTURE_PORT to move it); it never ships as an app route. It
+// bundles the first-tip sheet inside the real application shell, with an
+// article and tip bar that stand in for the article view, fixture services
+// (./services.ts) and stand-ins for the sign-in and Add money bodies. No
+// backend, no secrets.
+import path from 'node:path'
+import { readFile } from 'node:fs/promises'
+
+const PORT = Number(process.env.NEWCOMER_FIXTURE_PORT ?? 4270)
+const here = import.meta.dirname
+const root = path.resolve(here, '../../..')
+const system = path.join(root, 'e2e/fixtures/system')
+const result = await Bun.build({
+  entrypoints: [path.join(here, 'page.tsx')],
+  target: 'browser',
+  splitting: true,
+  format: 'esm',
+  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+  plugins: [
+    {
+      name: 'newcomer-collaborators',
+      setup(build) {
+        build.onResolve({ filter: /^\/fonts\// }, (args) => ({
+          path: args.path,
+          external: true,
+        }))
+        build.onResolve({ filter: /^next\/navigation$/ }, () => ({
+          path: path.join(system, 'navigation.ts'),
+        }))
+        build.onResolve({ filter: /^next\/link$/ }, () => ({
+          path: path.join(system, 'link.tsx'),
+        }))
+        build.onResolve(
+          { filter: /components\/signin\/sheets\/SignIn$/ },
+          () => ({ path: path.join(here, 'SignInStandIn.tsx') })
+        )
+        build.onResolve(
+          { filter: /components\/pocket\/sheets\/AddMoney$/ },
+          () => ({ path: path.join(here, 'AddMoneyStandIn.tsx') })
+        )
+      },
+    },
+  ],
+})
+if (!result.success) throw new AggregateError(result.logs)
+const outputs = new Map(
+  await Promise.all(
+    result.outputs.map(async (o) => [
+      path.relative(result.outputs[0].path.replace(/[^/]+$/, ''), o.path),
+      await o.text(),
+    ])
+  )
+)
+const entry = path.basename(
+  result.outputs.find((o) => o.kind === 'entry-point').path
+)
+const css = [...outputs.keys()].filter((n) => n.endsWith('.css'))
+
+const html = (title) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title>${css.map((n) => `<link rel="stylesheet" href="/${n}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}"></script></body></html>`
+
+Bun.serve({
+  hostname: '127.0.0.1',
+  port: PORT,
+  idleTimeout: 0,
+  async fetch(request) {
+    const url = new URL(request.url)
+    if (url.pathname.startsWith('/fonts/'))
+      return new Response(
+        await readFile(
+          path.join(root, 'system/fonts', path.basename(url.pathname))
+        ),
+        { headers: { 'Content-Type': 'font/woff2' } }
+      )
+    const output = outputs.get(url.pathname.slice(1))
+    if (output)
+      return new Response(output, {
+        headers: {
+          'Content-Type': url.pathname.endsWith('.css')
+            ? 'text/css'
+            : 'text/javascript',
+        },
+      })
+    if (['/', '/tomas/ledger'].includes(url.pathname))
+      return new Response(html('Quilltip newcomer fixture'), {
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      })
+    return new Response('Not found', { status: 404 })
+  },
+})
+console.log(`Newcomer fixtures: http://127.0.0.1:${PORT}`)

@@ -104,4 +104,6 @@ export const words = {
   emailTitle: 'Add your email',
   emailBody:
     'It brings back your profile if you lose this phone. It cannot bring back money.',
+  emailAction: 'Add email',
+  emailClose: 'Not now',
 } as const

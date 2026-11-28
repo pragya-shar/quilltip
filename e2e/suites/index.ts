@@ -5,6 +5,7 @@
  * Chromium and WebKit. Ports 4200 and up are for these suites.
  */
 import type { FixtureSuite } from './types'
+import { suites as newcomer } from './newcomer'
 import { suites as ops } from './ops'
 import { suites as pocket } from './pocket'
 import { suites as read } from './read'
@@ -20,6 +21,7 @@ import { suites as you } from './you'
 export type { FixtureSuite } from './types'
 
 export const SURFACE_SUITE_PACKAGES = {
+  newcomer,
   ops,
   pocket,
   read,

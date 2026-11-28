@@ -1,0 +1,662 @@
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from '@playwright/test'
+
+// A newcomer's first tip on the fixture (e2e/fixtures/newcomer): from a
+// signed-out "Tip this line $1" to the tip sent and the line marked, with
+// a passkey and nothing else, and every way it can stop.
+//
+// The system's passkey sheet: in Chromium, Playwright's virtual
+// authenticator (CDP); WebKit has none, so an init script stands in for
+// navigator.credentials there. Both count every call: one call is one
+// system prompt.
+
+type Authenticator = { cancelNext(): Promise<void> }
+
+async function authenticator(
+  page: Page,
+  context: BrowserContext,
+  browserName: string
+): Promise<Authenticator> {
+  if (browserName === 'chromium') {
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    })
+  } else {
+    // WebKit has no virtual authenticator: a stand-in for the system
+    // sheet that approves after a moment.
+    await page.addInitScript(() => {
+      const credentials = navigator.credentials
+      const answer = (kind: string) =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                id: `${kind}-stand-in`,
+                rawId: crypto.getRandomValues(new Uint8Array(16)).buffer,
+                type: 'public-key',
+              }),
+            200
+          )
+        ) as Promise<Credential>
+      credentials.create = () => answer('create')
+      credentials.get = () => answer('get')
+    })
+  }
+  // Every call is one system prompt: counted. `__cancelNext` stands in
+  // for the reader closing the system sheet (the browser's own answer to
+  // that: NotAllowedError).
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __prompts: string[]
+      __cancelNext: boolean
+    }
+    w.__prompts = []
+    w.__cancelNext = false
+    const credentials = navigator.credentials
+    const wrap =
+      (
+        kind: string,
+        real: (o?: CredentialCreationOptions) => Promise<Credential | null>
+      ) =>
+      (options?: CredentialCreationOptions) => {
+        w.__prompts.push(kind)
+        if (w.__cancelNext) {
+          w.__cancelNext = false
+          return Promise.reject(
+            new DOMException('The operation was cancelled.', 'NotAllowedError')
+          )
+        }
+        return real(options)
+      }
+    credentials.create = wrap('create', credentials.create.bind(credentials))
+    credentials.get = wrap('get', credentials.get.bind(credentials))
+  })
+  return {
+    async cancelNext() {
+      await page.evaluate(() => {
+        ;(window as unknown as { __cancelNext: boolean }).__cancelNext = true
+      })
+    },
+  }
+}
+
+const prompts = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __prompts: string[] }).__prompts)
+
+const LINE = 'You cannot write a person next to a tap at a gate.'
+
+async function open(page: Page, query = '') {
+  await page.goto(`/tomas/ledger${query}`)
+  await page.locator('[data-line="4"]').tap()
+}
+
+const tipButton = (page: Page) => page.locator('.qt-tip__button').first()
+const sheet = (page: Page) => page.getByRole('dialog')
+const caption = (page: Page) => page.locator('[data-fixture="caption"]')
+
+async function pressTip(page: Page) {
+  await expect(tipButton(page)).toHaveText(/Tip this line\s*\$1/)
+  await tipButton(page).tap()
+}
+
+async function createPasskey(
+  page: Page,
+  name = /Create a passkey and tip \$1/
+) {
+  const primary = sheet(page).getByRole('button', { name })
+  await expect(primary).toBeVisible()
+  await expect(primary).not.toHaveAttribute('aria-busy', 'true')
+  await primary.tap()
+}
+
+/** The line as the article draws it. */
+const line = (page: Page, index = 4) =>
+  page.locator(`[data-line="${index}"] .qt-mark`)
+
+test.describe('the main path: one prompt', () => {
+  test('a passkey and nothing else: the tip is sent and the line marked', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=1500&giftMs=1500')
+    await pressTip(page)
+
+    // The start sheet: the line as the hero, one decision.
+    await expect(sheet(page)).toBeVisible()
+    await expect(
+      sheet(page).getByRole('heading', { name: 'Tip this line $1' })
+    ).toBeVisible()
+    await expect(sheet(page)).toContainText('to Tomás Reyes')
+    await expect(sheet(page)).toContainText(LINE)
+    await expect(sheet(page)).toContainText(
+      'A passkey gives you a Quilltip account and $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
+    )
+    await expect(sheet(page)).toContainText(
+      'Quilltip runs on Stellar testnet. Tips are practice money.'
+    )
+    await expect(
+      sheet(page).getByRole('button', { name: 'I have an account' })
+    ).toBeVisible()
+    await expect(
+      sheet(page).getByRole('button', { name: 'Use a Stellar wallet instead' })
+    ).toBeVisible()
+    // No field to type in.
+    await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
+
+    await createPasskey(page)
+
+    // The sheet closes; the tip is taken, never shown as sent.
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Sending')
+    await expect(tipButton(page)).toContainText('Opening your account')
+    await expect(caption(page)).toHaveText('132 tips')
+    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+    await expect(line(page)).toHaveAttribute('data-state', /holding/)
+    await expect(page.locator('.qt-line-motion__bar').first()).toBeAttached()
+
+    // Accepted: every sign of it on one frame.
+    const frame = await page.evaluate(
+      () =>
+        new Promise<{ button: string; caption: string }>((resolve) => {
+          const check = () => {
+            const button =
+              document.querySelector('.qt-tip__button')?.textContent ?? ''
+            if (/Sent/.test(button))
+              resolve({
+                button,
+                caption:
+                  document.querySelector('[data-fixture="caption"]')
+                    ?.textContent ?? '',
+              })
+            else requestAnimationFrame(check)
+          }
+          check()
+        })
+    )
+    expect(frame.button).toMatch(/Sent\s*\$1/)
+    expect(frame.caption).toBe('133 tips · ≈ $4.00 ready to tip')
+    await expect(line(page)).toHaveAttribute('data-state', /mine/)
+    await expect(page.locator('[data-line="4"] .qt-mark__check')).toBeAttached()
+    await expect(
+      page.getByRole('status').filter({ hasText: 'You tipped Tomás $1' })
+    ).toContainText('Your first tip.')
+    // The flood finishes and the mark's own fill takes over.
+    await expect(page.locator('.qt-line-motion[data-flood]')).toBeAttached()
+
+    // Tips 2 to 5: one tap each, no prompt.
+    await page.waitForTimeout(1700)
+    await page.locator('[data-line="6"]').tap()
+    await pressTip(page)
+    await expect(tipButton(page)).toContainText('Sent')
+    await expect(caption(page)).toHaveText('134 tips · ≈ $3.00 ready to tip')
+
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test('a long wait says so, the reader keeps reading, and the first tip keeps its line', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=9000&giftMs=500')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(tipButton(page)).toContainText('Opening your account')
+    await expect(tipButton(page)).toContainText(
+      'Still sending. You can keep reading.',
+      { timeout: 12_000 }
+    )
+    // Another line is chosen for the next tip; the first stays taken.
+    await page.locator('[data-line="1"]').tap()
+    await expect(line(page, 1)).toHaveAttribute('data-state', /chosen/)
+    await expect(line(page, 4)).toHaveAttribute('data-state', /holding/)
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    await expect(line(page, 4)).toHaveAttribute('data-state', /mine/)
+    expect(await prompts(page)).toEqual(['create'])
+  })
+})
+
+test.describe('when it stops', () => {
+  test('cancelled at the system sheet: the same sentence, line still chosen, nothing sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await open(page)
+    await pressTip(page)
+    await auth.cancelNext()
+    await createPasskey(page)
+    await expect(sheet(page)).toContainText(
+      'No passkey was made. Nothing was sent.'
+    )
+    await expect(sheet(page)).toContainText(LINE)
+    // No error tone: a plain status under the button, not an alert.
+    await expect(sheet(page).locator('#qt-newcomer-note')).toHaveAttribute(
+      'role',
+      'status'
+    )
+    await expect(caption(page)).toHaveText('132 tips')
+    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+    // And the next press works.
+    await createPasskey(page)
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create', 'create'])
+  })
+
+  test("an app's own browser: open in the browser, or copy the link; no prompt", async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?support=in-app')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      "This app's browser cannot make a passkey. Your browser opens on this same line."
+    )
+    await expect(
+      sheet(page).getByRole('button', { name: 'Open in your browser' })
+    ).toBeVisible()
+    await expect(
+      sheet(page).getByRole('button', { name: 'Copy link' })
+    ).toBeVisible()
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('a browser with no passkeys: the email route, no prompt', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?support=no')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      'This browser cannot make a passkey.'
+    )
+    await sheet(page)
+      .getByRole('button', { name: 'Create an account with email' })
+      .tap()
+    await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
+      'data-mode',
+      'create'
+    )
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('the account did not open: Try again with the same passkey', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?account=fail-once&openMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(
+      sheet(page).getByRole('heading', { name: 'Your account did not open' })
+    ).toBeVisible()
+    await expect(sheet(page)).toContainText('Your passkey is saved.')
+    await expect(sheet(page)).toContainText('nothing was sent')
+    await expect(caption(page)).toHaveText('132 tips')
+    await sheet(page).getByRole('button', { name: 'Try again' }).tap()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  for (const [gift, words, primary] of [
+    [
+      'run-out',
+      "Today's practice money has run out, so the tip was not sent.",
+      'Add money',
+    ],
+    [
+      'had-today',
+      "This account already had today's practice money, so the tip was not sent.",
+      'Add money',
+    ],
+    [
+      'paused',
+      'Practice money is paused right now, so the tip was not sent.',
+      'Add money',
+    ],
+  ] as const) {
+    test(`the gift refused (${gift}): the account is ready, never "Sent", and a way on`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await authenticator(page, context, browserName)
+      await open(page, `?gift=${gift}&openMs=300&giftMs=300`)
+      await pressTip(page)
+      await createPasskey(page)
+      await expect(
+        sheet(page).getByRole('heading', { name: 'Your account is ready' })
+      ).toBeVisible()
+      await expect(sheet(page)).toContainText(words)
+      await expect(tipButton(page)).not.toContainText('Sent')
+      await expect(caption(page)).toContainText('132 tips')
+      await sheet(page).getByRole('button', { name: primary }).tap()
+      await expect(page.locator('[data-fixture="add-money"]')).toContainText(
+        'need $1.00'
+      )
+    })
+  }
+
+  test('the network dropped at the gift: "Try again: tip $1" sends it', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?gift=network-once&openMs=300&giftMs=300')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(sheet(page)).toContainText(
+      'Stellar testnet did not answer, so the tip was not sent.'
+    )
+    await sheet(page).getByRole('button', { name: 'Try again: tip $1' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test('offline when the sheet opens: says so, and asks again before any prompt', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?prepare=offline')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      'You are offline. Nothing was sent.'
+    )
+    await sheet(page).getByRole('button', { name: 'Try again' }).tap()
+    await expect(
+      sheet(page).getByRole('button', { name: /Create a passkey and tip \$1/ })
+    ).toBeVisible()
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('a second tab making the account: told so here, no prompt', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page)
+    await page.evaluate(() =>
+      localStorage.setItem(
+        'quilltip:first-tip',
+        JSON.stringify({ tab: 'another-tab', at: Date.now() })
+      )
+    )
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(sheet(page)).toContainText(
+      'Your account is being made in another tab. Nothing was sent here.'
+    )
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('no practice money today: says so before the press', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?mode=none&unavailable=run-out')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      "Today's practice money has run out."
+    )
+    await expect(
+      sheet(page).getByRole('button', { name: 'Create a passkey' })
+    ).toBeVisible()
+    await expect(
+      sheet(page).getByRole('button', { name: 'Use a Stellar wallet instead' })
+    ).toBeVisible()
+  })
+})
+
+test.describe('the two-prompt fallback', () => {
+  test('two prompts: the passkey, then this tip and the $5', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?mode=two-step&openMs=300&depositMs=1500&submitMs=800')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      'A passkey gives you a Quilltip account and $5 of practice money to tip with.'
+    )
+    await createPasskey(page, /^Create a passkey$/)
+    await expect(sheet(page)).toContainText('$5')
+    await expect(
+      sheet(page).getByRole('button', { name: /Getting your \$5 ready/ })
+    ).toBeVisible()
+    await expect(sheet(page)).toContainText('Your passkey approves:')
+    await expect(sheet(page)).toContainText('$1 to Tomás for this line')
+    await expect(sheet(page)).toContainText('Your $5 into your balance')
+    const approve = sheet(page).getByRole('button', {
+      name: 'Tip this line $1',
+    })
+    await expect(approve).toBeVisible({ timeout: 10_000 })
+    await approve.tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create', 'get'])
+  })
+
+  test('cancelled at the second prompt: stays, and nothing was sent', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const auth = await authenticator(page, context, browserName)
+    await open(page, '?mode=two-step&openMs=300&depositMs=300')
+    await pressTip(page)
+    await createPasskey(page, /^Create a passkey$/)
+    const approve = sheet(page).getByRole('button', {
+      name: 'Tip this line $1',
+    })
+    await expect(approve).toBeVisible({ timeout: 10_000 })
+    await auth.cancelNext()
+    await approve.tap()
+    await expect(
+      page.getByText('Nothing was sent', { exact: true })
+    ).toBeVisible()
+    await expect(page.getByText('Your $5 waits in your account.')).toBeVisible()
+    await expect(approve).toBeVisible()
+    await expect(caption(page)).toContainText('132 tips')
+  })
+})
+
+test.describe('the other ways in', () => {
+  test('"I have an account" opens sign-in, with the tip kept', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page)
+    await pressTip(page)
+    await sheet(page).getByRole('button', { name: 'I have an account' }).tap()
+    await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
+      'data-mode',
+      'sign-in'
+    )
+    await expect(
+      page.getByRole('dialog', { name: 'Tip this line $1' })
+    ).toBeVisible()
+    expect(await prompts(page)).toEqual([])
+  })
+
+  test('"Use a Stellar wallet instead": an account, then Add money for this tip', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page)
+    await pressTip(page)
+    await sheet(page)
+      .getByRole('button', { name: 'Use a Stellar wallet instead' })
+      .tap()
+    await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
+      'data-mode',
+      'create'
+    )
+    await page.getByRole('button', { name: 'Finish signing in' }).tap()
+    await expect(page.locator('[data-fixture="add-money"]')).toContainText(
+      'need $1.00'
+    )
+    expect(await prompts(page)).toEqual([])
+  })
+})
+
+test.describe('after the first tip', () => {
+  test('email is offered once, and says it cannot bring back money', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=200&giftMs=200&acceptMs=100')
+    await pressTip(page)
+    await createPasskey(page)
+    const offer = page.getByRole('complementary', { name: 'Add your email' })
+    await expect(offer).toBeVisible({ timeout: 15_000 })
+    await expect(offer).toContainText(
+      'It brings back your profile if you lose this phone. It cannot bring back money.'
+    )
+    await offer.getByRole('button', { name: 'Not now' }).tap()
+    await expect(offer).toBeHidden()
+    await page.locator('[data-line="6"]').tap()
+    await page.waitForTimeout(1700)
+    await pressTip(page)
+    await expect(tipButton(page)).toContainText('Sent')
+    await page.waitForTimeout(6500)
+    await expect(offer).toBeHidden()
+  })
+
+  test('the sixth press, when the gift is spent: "Add money to tip $1"', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    test.slow()
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=100&giftMs=100&acceptMs=50')
+    await pressTip(page)
+    await createPasskey(page)
+    for (const index of [6, 0, 1, 2]) {
+      await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+      await expect(tipButton(page)).not.toContainText('Sent', {
+        timeout: 5_000,
+      })
+      await page.locator(`[data-line="${index}"]`).tap()
+      await pressTip(page)
+    }
+    await expect(caption(page)).toContainText('≈ $0.00 ready to tip', {
+      timeout: 10_000,
+    })
+    await expect(tipButton(page)).toContainText('Add money to tip', {
+      timeout: 5_000,
+    })
+    // A button that turned into another action holds presses a moment.
+    await page.waitForTimeout(800)
+    await tipButton(page).tap()
+    await expect(
+      page.getByRole('dialog', { name: 'Add money to tip $1.00' })
+    ).toBeVisible()
+    expect(await prompts(page)).toEqual(['create'])
+  })
+})
+
+/** Every control on the sheet can be pressed, nothing scrolls sideways. */
+async function layoutHolds(page: Page, scope: Locator) {
+  const width = page.viewportSize()!.width
+  const overflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+  for (const control of await scope.getByRole('button').all()) {
+    const box = await control.boundingBox()
+    if (!box) continue
+    expect(box.height, await control.innerText()).toBeGreaterThanOrEqual(44)
+    expect(box.x + box.width).toBeLessThanOrEqual(width + 1)
+  }
+}
+
+test.describe('@layout', () => {
+  test('the start sheet and the main path fit at this width and theme', async ({
+    page,
+    context,
+    browserName,
+  }, info) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=600&giftMs=600')
+    await pressTip(page)
+    const primary = sheet(page).getByRole('button', {
+      name: /Create a passkey and tip \$1/,
+    })
+    await expect(primary).toBeVisible()
+    await expect(primary).toBeInViewport({ ratio: 1 })
+    await layoutHolds(page, sheet(page))
+    await page.screenshot({ path: info.outputPath('start.png') })
+    await createPasskey(page)
+    await expect(tipButton(page)).toContainText('Opening your account')
+    await page.screenshot({ path: info.outputPath('taken.png') })
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    await page.waitForTimeout(900)
+    await page.screenshot({ path: info.outputPath('sent.png') })
+    await layoutHolds(page, page.locator('body'))
+  })
+
+  test('with reduced motion, the flood fades in place and the check comes', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=200&giftMs=200')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    const bar = page
+      .locator('.qt-line-motion[data-flood] .qt-line-motion__bar')
+      .first()
+    await expect(bar).toBeAttached()
+    // Nothing rises: the bar is not scaled.
+    expect(await bar.evaluate((el) => getComputedStyle(el).transform)).toBe(
+      'none'
+    )
+    await expect(
+      page.locator('[data-line="4"] .qt-mark__check path')
+    ).toBeVisible()
+  })
+})

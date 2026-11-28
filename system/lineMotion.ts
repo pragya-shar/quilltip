@@ -132,6 +132,9 @@ export function lineBand(
     flood() {
       if (flooded || !alive) return Promise.resolve()
       flooded = true
+      // Bars made in this same task have no style yet, and a transition
+      // needs one to start from: read it first.
+      for (const bar of bars) void getComputedStyle(bar).transform
       layer.setAttribute('data-flood', '')
       const reduced = reducedMotion()
       const ms = reduced

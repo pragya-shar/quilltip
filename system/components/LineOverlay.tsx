@@ -14,6 +14,18 @@ type Rect = { top: number; left: number; width: number; height: number }
  * behind the text; it never moves the text. Needs a script; the mark's own
  * fill and underline do not.
  */
+/** The mark an overlay draws for: the nearest one before it (a check or
+ * a count may sit between them). */
+function markOf(node: Element | null): HTMLElement | null {
+  for (
+    let el = node?.previousElementSibling;
+    el;
+    el = el.previousElementSibling
+  )
+    if (el.classList.contains('qt-mark')) return el as HTMLElement
+  return null
+}
+
 export function LineOverlay({
   kind,
   restartKey,
@@ -34,7 +46,7 @@ export function LineOverlay({
   useLayoutEffect(() => {
     if (!motion) return
     const marker = anchor.current
-    const mark = marker?.previousElementSibling as HTMLElement | null
+    const mark = markOf(marker)
     const column = marker?.closest('.qt-prose') as HTMLElement | null
     if (!marker || !mark || !column) return
     const holdMs =
@@ -57,7 +69,7 @@ export function LineOverlay({
   useLayoutEffect(() => {
     if (motion) return
     const marker = anchor.current
-    const mark = marker?.previousElementSibling as HTMLElement | null
+    const mark = markOf(marker)
     const column = marker?.closest('.qt-prose') as HTMLElement | null
     if (!marker || !mark || !column) return
     const measure = () => {

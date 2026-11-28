@@ -1,0 +1,173 @@
+import {
+  NewcomerError,
+  detectSupport,
+  type GiftRefusal,
+  type NewcomerServices,
+  type PasskeySupport,
+  type Prepared,
+} from '../../../components/newcomer/services'
+import { session } from './session'
+
+// The services under the first-tip sheet, answering as the passkey
+// account, the gift and the money layer will (shared notes:
+// newcomer-sheet-interfaces.md), with times and refusals set by the
+// address. The passkey and the second approval are the browser's own
+// WebAuthn calls, so a virtual authenticator (or a test's stand-in for
+// the system sheet) answers them and a test can count the prompts.
+//
+//   ?mode=       grant (default), two-step, none
+//   ?unavailable= run-out, paused (with mode=none)
+//   ?support=    yes, in-app, no (default: what the browser says)
+//   ?prepare=    offline: the sheet opens with no answer (then answers)
+//   ?account=    fail, fail-once
+//   ?gift=       run-out, had-today, paused, network, network-once
+//   ?deposit=    fail-once (the two-step submit)
+//   ?openMs= ?giftMs= ?depositMs=   waits, in ms
+
+const params = new URLSearchParams(location.search)
+const ms = (name: string, fallback: number) => {
+  const value = Number(params.get(name))
+  return Number.isFinite(value) && params.has(name) ? value : fallback
+}
+const wait = (time: number) => new Promise((r) => setTimeout(r, time))
+
+let accountFailures = params.get('account') === 'fail-once' ? 1 : 0
+let giftFailures = params.get('gift') === 'network-once' ? 1 : 0
+let depositFailures = params.get('deposit') === 'fail-once' ? 1 : 0
+let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
+
+const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
+
+/** What a DOMException from WebAuthn means for the sheet. */
+function fromWebAuthn(error: unknown): NewcomerError {
+  const name = (error as { name?: string })?.name
+  if (name === 'NotAllowedError' || name === 'AbortError')
+    return new NewcomerError('cancelled', error)
+  if (name === 'InvalidStateError') return new NewcomerError('exists', error)
+  if (name === 'NotSupportedError' || name === 'SecurityError')
+    return new NewcomerError('unsupported', error)
+  return new NewcomerError('failed', error)
+}
+
+let credentialId: ArrayBuffer | null = null
+
+export const fixtureServices: NewcomerServices = {
+  support: () =>
+    (params.get('support') as PasskeySupport | null) ?? detectSupport(),
+
+  async prepare(): Promise<Prepared> {
+    await wait(ms('prepareMs', 120))
+    if (prepareFailures > 0) {
+      prepareFailures -= 1
+      throw new NewcomerError('network')
+    }
+    const mode = (params.get('mode') ?? 'grant') as Prepared['mode']
+    return {
+      create: { challenge: random(32), handle: 'reader-7f3k' },
+      mode,
+      gift: { cents: 500, display: '$5.00', short: '$5' },
+      unavailable:
+        mode === 'none'
+          ? ((params.get('unavailable') as 'run-out' | 'paused') ?? 'run-out')
+          : undefined,
+    }
+  },
+
+  createPasskey(prepared) {
+    const { challenge, handle } = prepared as {
+      challenge: Uint8Array
+      handle: string
+    }
+    // The system prompt, first: nothing awaited before it.
+    return navigator.credentials
+      .create({
+        publicKey: {
+          challenge: challenge as BufferSource,
+          rp: { name: 'Quilltip', id: location.hostname },
+          user: {
+            id: random(16) as BufferSource,
+            name: handle,
+            displayName: handle,
+          },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+          authenticatorSelection: {
+            residentKey: 'required',
+            userVerification: 'required',
+          },
+          timeout: 60_000,
+        },
+      })
+      .then(
+        (credential) => {
+          if (!credential) throw new NewcomerError('failed')
+          credentialId = (credential as PublicKeyCredential).rawId
+          return { passkey: credential.id }
+        },
+        (error) => {
+          throw fromWebAuthn(error)
+        }
+      )
+  },
+
+  async openAccount() {
+    await wait(ms('openMs', 1200))
+    if (params.get('account') === 'fail' || accountFailures > 0) {
+      accountFailures -= 1
+      throw new NewcomerError('network')
+    }
+    session.signIn()
+    return { address: 'CFIXTUREREADER' }
+  },
+
+  async deviceKey() {
+    return { publicKey: 'fixture-device-key', extractable: false }
+  },
+
+  async grantGift() {
+    await wait(ms('giftMs', 1500))
+    const gift = params.get('gift') as GiftRefusal | 'network-once' | null
+    if (giftFailures > 0) {
+      giftFailures -= 1
+      throw new NewcomerError('network')
+    }
+    if (gift === 'network') throw new NewcomerError('network')
+    if (gift && gift !== 'network-once') return { ok: false, reason: gift }
+    session.fund(500)
+    return { ok: true }
+  },
+
+  async prepareDeposit() {
+    await wait(ms('depositMs', 2500))
+    return { request: 'fixture-open-session' }
+  },
+
+  approveDeposit() {
+    return navigator.credentials
+      .get({
+        publicKey: {
+          challenge: random(32) as BufferSource,
+          rpId: location.hostname,
+          allowCredentials: credentialId
+            ? [{ type: 'public-key', id: credentialId }]
+            : [],
+          userVerification: 'required',
+          timeout: 60_000,
+        },
+      })
+      .then(
+        () => ({ signed: 'fixture-signed' }),
+        (error) => {
+          throw fromWebAuthn(error)
+        }
+      )
+  },
+
+  async submitDeposit() {
+    await wait(ms('submitMs', 2000))
+    if (depositFailures > 0) {
+      depositFailures -= 1
+      throw new NewcomerError('network')
+    }
+    session.fund(500)
+  },
+}
