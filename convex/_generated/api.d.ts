@@ -100,6 +100,7 @@ import type * as lib_verifiedTips from "../lib/verifiedTips.js";
 import type * as lib_walletChallenge from "../lib/walletChallenge.js";
 import type * as lib_walletVerification from "../lib/walletVerification.js";
 import type * as lib_wikimediaFileUrl from "../lib/wikimediaFileUrl.js";
+import type * as lib_write_document from "../lib/write/document.js";
 import type * as lib_xlmPrice from "../lib/xlmPrice.js";
 import type * as nftMetadataUpload from "../nftMetadataUpload.js";
 import type * as nfts from "../nfts.js";
@@ -107,8 +108,10 @@ import type * as nftsV2 from "../nftsV2.js";
 import type * as passwordReset from "../passwordReset.js";
 import type * as permanentStorage from "../permanentStorage.js";
 import type * as publicRoutes from "../publicRoutes.js";
+import type * as publishing from "../publishing.js";
 import type * as readingRoomIndex from "../readingRoomIndex.js";
 import type * as reconcileTips from "../reconcileTips.js";
+import type * as schema_write from "../schema/write.js";
 import type * as stellarVerify from "../stellarVerify.js";
 import type * as tabActivity from "../tabActivity.js";
 import type * as tabSettlement from "../tabSettlement.js";
@@ -126,6 +129,7 @@ import type * as users from "../users.js";
 import type * as waitlist from "../waitlist.js";
 import type * as walletLink from "../walletLink.js";
 import type * as wikimedia from "../wikimedia.js";
+import type * as write from "../write.js";
 import type * as xlmPrice from "../xlmPrice.js";
 
 import type {
@@ -227,6 +231,7 @@ declare const fullApi: ApiFromModules<{
   "lib/walletChallenge": typeof lib_walletChallenge;
   "lib/walletVerification": typeof lib_walletVerification;
   "lib/wikimediaFileUrl": typeof lib_wikimediaFileUrl;
+  "lib/write/document": typeof lib_write_document;
   "lib/xlmPrice": typeof lib_xlmPrice;
   nftMetadataUpload: typeof nftMetadataUpload;
   nfts: typeof nfts;
@@ -234,8 +239,10 @@ declare const fullApi: ApiFromModules<{
   passwordReset: typeof passwordReset;
   permanentStorage: typeof permanentStorage;
   publicRoutes: typeof publicRoutes;
+  publishing: typeof publishing;
   readingRoomIndex: typeof readingRoomIndex;
   reconcileTips: typeof reconcileTips;
+  "schema/write": typeof schema_write;
   stellarVerify: typeof stellarVerify;
   tabActivity: typeof tabActivity;
   tabSettlement: typeof tabSettlement;
@@ -253,6 +260,7 @@ declare const fullApi: ApiFromModules<{
   waitlist: typeof waitlist;
   walletLink: typeof walletLink;
   wikimedia: typeof wikimedia;
+  write: typeof write;
   xlmPrice: typeof xlmPrice;
 }>;
 
