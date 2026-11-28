@@ -1,0 +1,229 @@
+'use client'
+
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
+import { useKeepVisibleRow } from '@/hooks/tab/useKeepVisibleRow'
+import { COLLECT } from '@/lib/copy/tab'
+import { isPositive } from '@/lib/tab-ui/amounts'
+import type {
+  TabServices,
+  WaitingTabTip,
+  WaitingTabTipCursor,
+  WaitingTabTipsPage,
+} from '@/lib/tab-ui/types'
+import { TabSkeleton } from './TabSkeleton'
+import { WaitingTabTipRow } from './WaitingTabTipRow'
+
+/** Tips per "Show more". */
+const PAGE = 20
+/** The read's page size cap (`MAX_WAITING_TIP_LIMIT`). */
+const MAX_PAGE = 50
+
+type PageResult = WaitingTabTipsPage | null | undefined | Error
+
+/**
+ * The open list of waiting tab tips (#740), page by page. How it behaves
+ * when tips settle or arrive while it is open is in the design note's
+ * "Pages that change under the reader" and "The list empties while it is
+ * open" (writer-waiting-tips-740.md); the browser tests check both.
+ */
+export function WaitingTabTipsList({
+  id,
+  labelledBy,
+  services,
+  pendingNet,
+  toggleRef,
+}: {
+  id: string
+  labelledBy: string
+  services: TabServices
+  pendingNet: string
+  toggleRef: RefObject<HTMLButtonElement | null>
+}) {
+  // Where each page starts: page 1 at the newest tip, page k+1 at page k's
+  // `next` when "Show more" was pressed. Each page stays a live read.
+  const [starts, setStarts] = useState<(WaitingTabTipCursor | null)[]>([null])
+  // While more pages are open, page 1 keeps its first rows when new tips
+  // arrive above them: it asks for 20 plus the tips above its first row.
+  const [firstLimit, setFirstLimit] = useState(PAGE)
+  const firstRow = useRef<string | null>(null)
+  const results = services.useMyWaitingTabTips(
+    starts.map((before, i) => ({ before, limit: i === 0 ? firstLimit : PAGE }))
+  )
+  // A page whose read restarts (a new limit) keeps its last answer meanwhile.
+  const last = useRef<PageResult[]>([])
+  const pages = results.map((r, i) => (r === undefined ? last.current[i] : r))
+  last.current = pages
+
+  const failed = pages.some((p) => p instanceof Error)
+  const loading = pages[0] === undefined
+  const rows: WaitingTabTip[] = []
+  const seen = new Set<string>()
+  for (const page of pages) {
+    if (!page || page instanceof Error) continue
+    for (const tip of page.tips) {
+      // A row that moved up into the page above is shown once, there.
+      if (seen.has(tip.receiptId)) continue
+      seen.add(tip.receiptId)
+      rows.push(tip)
+    }
+  }
+  const lastPage = pages[pages.length - 1]
+  const next =
+    lastPage && !(lastPage instanceof Error) && pages.every((p) => p)
+      ? lastPage.next
+      : null
+
+  const page1 = pages[0]
+  useEffect(() => {
+    if (starts.length < 2 || !page1 || page1 instanceof Error) return
+    const above = page1.tips.findIndex((t) => t.receiptId === firstRow.current)
+    if (above < 0) return
+    const wanted = Math.min(MAX_PAGE, PAGE + above)
+    if (wanted !== firstLimit) setFirstLimit(wanted)
+  }, [page1, starts.length, firstLimit])
+
+  const [status, setStatus] = useState('')
+  const sayShown = useRef(false)
+  const moreRef = useRef<HTMLButtonElement>(null)
+  const endRef = useRef<HTMLParagraphElement>(null)
+  const emptyId = `${id}-empty`
+  const empty = !loading && !failed && rows.length === 0
+  const endNote = starts.length > 1 && !next && rows.length > 0
+
+  const showMore = () => {
+    if (!next) return
+    if (starts.length === 1) firstRow.current = rows[0]?.receiptId ?? null
+    sayShown.current = true
+    setStarts((s) => [...s, next])
+  }
+  useEffect(() => {
+    if (sayShown.current && pages.every((p) => p !== undefined)) {
+      sayShown.current = false
+      setStatus(COLLECT.shown(rows.length))
+    }
+  }, [pages, rows.length])
+
+  // Focus inside the list or on the toggle, so a removed element can hand
+  // it on instead of dropping it on the page.
+  const focused = useRef<Element | null>(null)
+  // The list had tips since it last emptied; and, for this emptying, focus
+  // already moved to the toggle, which reads the message.
+  const hadTips = useRef(false)
+  const focusTold = useRef(false)
+  useLayoutEffect(() => {
+    // The toggle reads the empty message as its description, set here so it
+    // is there before focus can move to the toggle.
+    const toggle = toggleRef.current
+    if (empty) toggle?.setAttribute('aria-describedby', emptyId)
+    else toggle?.removeAttribute('aria-describedby')
+    const lost =
+      focused.current &&
+      !focused.current.isConnected &&
+      (!document.activeElement || document.activeElement === document.body)
+    if (lost) {
+      const target = empty
+        ? toggleRef.current
+        : (endRef.current ?? toggleRef.current)
+      target?.focus()
+      focused.current = target ?? null
+      if (empty) focusTold.current = true
+    }
+    // The last waiting tip settled while the list is open. Once the rows are
+    // gone and the total is 0 (one Convex transition delivers both, in one
+    // render or two), it is said once, politely, unless focus moved to the
+    // toggle for it. Focus never moves for it otherwise.
+    if (rows.length > 0) {
+      hadTips.current = true
+      focusTold.current = false
+    } else if (empty && hadTips.current && !isPositive(pendingNet)) {
+      hadTips.current = false
+      if (!focusTold.current) setStatus(COLLECT.lastSettled)
+      focusTold.current = false
+    }
+  }, [
+    toggleRef,
+    empty,
+    emptyId,
+    loading,
+    failed,
+    rows.length,
+    pendingNet,
+    next,
+    endNote,
+  ])
+  useEffect(() => {
+    const toggle = toggleRef.current
+    return () => toggle?.removeAttribute('aria-describedby')
+  }, [toggleRef])
+
+  const listRef = useRef<HTMLUListElement>(null)
+  useKeepVisibleRow(listRef, rows.map((r) => r.receiptId).join(' '))
+
+  return (
+    <div
+      id={id}
+      role="region"
+      aria-labelledby={labelledBy}
+      className="tab-waiting-region"
+      onFocus={(event) => {
+        focused.current = event.target
+      }}
+      onBlur={(event) => {
+        const from = event.target
+        const to = event.relatedTarget as Node | null
+        if (to && event.currentTarget.contains(to)) return
+        // Removed from the page: keep it, so the next render hands focus
+        // on. Left by the writer: forget it, and never take focus back.
+        queueMicrotask(() => {
+          if (from.isConnected && focused.current === from)
+            focused.current = null
+        })
+      }}
+    >
+      <p className="tab-subtle">{COLLECT.waitingListNote}</p>
+      {loading ? (
+        <TabSkeleton lines={2} />
+      ) : failed ? (
+        <p className="tab-subtle">{COLLECT.waitingError}</p>
+      ) : empty ? (
+        <p id={emptyId} className="tab-subtle">
+          {COLLECT.waitingEmpty}
+        </p>
+      ) : (
+        <ul ref={listRef} className="tab-list tab-waiting-list">
+          {rows.map((tip) => (
+            <li key={tip.receiptId} data-receipt={tip.receiptId}>
+              <WaitingTabTipRow tip={tip} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {next && !empty ? (
+        <div className="tab-actions">
+          <button
+            ref={moreRef}
+            type="button"
+            className="tab-secondary"
+            onClick={showMore}
+          >
+            {COLLECT.more}
+          </button>
+        </div>
+      ) : null}
+      {endNote ? (
+        <p ref={endRef} tabIndex={-1} className="tab-subtle">
+          {COLLECT.allShown}
+        </p>
+      ) : null}
+      <p role="status" className="sr-only">
+        {status}
+      </p>
+    </div>
+  )
+}

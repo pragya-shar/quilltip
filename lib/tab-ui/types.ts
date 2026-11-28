@@ -25,6 +25,17 @@ export type TabTipRow = MyTabTips['tips'][number]
 export type MyTabEarnings = NonNullable<
   FunctionReturnType<typeof api.tabActivity.getMyTabEarnings>
 >
+/** One page of the writer's tab tips waiting to settle (#740). */
+export type WaitingTabTipsPage = NonNullable<
+  FunctionReturnType<typeof api.tabActivity.getMyWaitingTabTips>
+>
+export type WaitingTabTip = WaitingTabTipsPage['tips'][number]
+export type WaitingTabTipCursor = NonNullable<WaitingTabTipsPage['next']>
+/** Where a page of waiting tips starts (null: the newest) and its size. */
+export type WaitingTabTipsPageArgs = {
+  before: WaitingTabTipCursor | null
+  limit: number
+}
 export type ChainConfigView = FunctionReturnType<
   typeof api.chain.config.getChainConfig
 >
@@ -118,6 +129,14 @@ export type TabServices = {
   useMyTab(): MyTab | null | undefined
   useMyTabTips(): MyTabTips | null | undefined
   useMyTabEarnings(): MyTabEarnings | null | undefined
+  /**
+   * Each requested page of the writer's waiting tab tips, in order: a page,
+   * `undefined` while loading, `null` signed out, or the `Error` it failed
+   * with. No pages requested, no reads.
+   */
+  useMyWaitingTabTips(
+    pages: readonly WaitingTabTipsPageArgs[]
+  ): (WaitingTabTipsPage | null | undefined | Error)[]
   useChainConfig(): ChainConfigView | undefined
   /** Needs no tab: read before a reader opens or tops up one. */
   useTabSettlement(): TabSettlementView | undefined
