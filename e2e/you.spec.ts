@@ -306,7 +306,10 @@ test('delete account says what it means, deletes nothing, and its one action is 
     'Please delete my Quilltip account.'
   )
   await tap(page, ask.getByRole('button', { name: 'Send the request' }))
-  await expect(ask.getByRole('status')).toContainText('Your request is saved.')
+  // The sheet's own status (the shell's toast list is a status region too).
+  await expect(
+    ask.getByRole('status').filter({ hasText: 'Your request is saved.' })
+  ).toBeVisible()
   await expect(ask).toContainText(
     'It is stored with this account for the Quilltip team. Your account stays as it is until they act on it.'
   )
