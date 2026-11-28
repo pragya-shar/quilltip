@@ -5,6 +5,7 @@ import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { listenOnFreePort } from '../perf/listen-on-free-port'
 import { perfPort } from '../perf/production-app'
 import { runSuite, startApp } from './run'
 
@@ -80,9 +81,8 @@ async function expectGone(port: number) {
 test('a port that accepts connections but never answers stops the run', async () => {
   // The check resets its connections when its requests time out.
   const silent = createTcpServer((socket) => socket.on('error', () => {}))
-  const port = await freePort()
   // On every interface, as a server holding the port would be.
-  await new Promise<void>((resolve) => silent.listen(port, resolve))
+  const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
   const startedAt = Date.now()
   await expect(start(port)).rejects.toThrow('next start exited')
@@ -92,8 +92,7 @@ test('a port that accepts connections but never answers stops the run', async ()
 
 test('it stops when another server already answers on the port', async () => {
   const other: Server = createServer((_req, res) => res.end('another app'))
-  const port = await freePort()
-  await new Promise<void>((resolve) => other.listen(port, '127.0.0.1', resolve))
+  const port = await listenOnFreePort(other, '127.0.0.1')
   cleanups.push(() => other.close())
   await expect(start(port)).rejects.toThrow('Another server already answers')
 })

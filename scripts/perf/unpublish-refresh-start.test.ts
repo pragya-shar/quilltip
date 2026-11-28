@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'fs'
 import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { listenOnFreePort } from './listen-on-free-port'
 import { perfPort } from './production-app'
 
 /**
@@ -116,9 +117,8 @@ async function expectGone(port: number) {
 test('a port that accepts connections but never answers stops the check', async () => {
   // The check resets its connections when its requests time out.
   const silent = createServer((socket) => socket.on('error', () => {}))
-  const port = await perfPort('UNSET_PORT_FOR_TEST')
   // On every interface, as a server holding the port would be.
-  await new Promise<void>((resolve) => silent.listen(port, resolve))
+  const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
   const run = await runCheck({ PERF_APP_PORT: String(port) })
   // Each request to the starting app is bounded by 2 s.

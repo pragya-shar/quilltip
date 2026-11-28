@@ -6,6 +6,7 @@ import { createServer as createTcpServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { lookup } from 'dns/promises'
+import { listenOnFreePort } from './listen-on-free-port'
 import {
   nextStartCommand,
   perfPort,
@@ -50,10 +51,7 @@ afterEach(() => {
 })
 
 async function listen(server: Server): Promise<number> {
-  const port = await perfPort('UNSET_PORT_FOR_TEST')
-  await new Promise<void>((resolve) =>
-    server.listen(port, '127.0.0.1', resolve)
-  )
+  const port = await listenOnFreePort(server, '127.0.0.1')
   cleanups.push(() => server.close())
   return port
 }
@@ -139,9 +137,8 @@ test('it stops when the server exits before it answers', async () => {
 test('it stops when the port accepts connections but never answers', async () => {
   // The stand-in cannot bind this port and exits; requests to it hang.
   const silent = createTcpServer(() => {})
-  const port = await perfPort('UNSET_PORT_FOR_TEST')
   // On every interface, as a server holding the port would be.
-  await new Promise<void>((resolve) => silent.listen(port, resolve))
+  const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
   await expect(start('ours', { port })).rejects.toThrow('exited')
 }, 15_000)
