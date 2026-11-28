@@ -304,6 +304,33 @@ describe('the live services stop and retire keys', () => {
     expect(await h.store.get(h.scope, 2)).not.toBeNull()
   })
 
+  it('never retires a key still confirming for a later request', async () => {
+    const h = harness()
+    const old = await h.store.generate(h.scope)
+    const fresh = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 1, publicKey: old.info.publicKey },
+      { keyId: 2, publicKey: fresh.info.publicKey },
+    ])
+    // A later renewal, sent and not yet listed.
+    const later = await h.store.generate(h.scope)
+    noteSentKey(
+      TAB,
+      READER,
+      {
+        publicKey: later.info.publicKey,
+        hash: 'h',
+        maxTime: Math.floor(NOW / 1000) + 300,
+      },
+      h.storage
+    )
+    await h.services.retireOtherKeys(READER, fresh.info.publicKey)
+    expect(
+      await h.store.getByPublicKey(h.scope, later.info.publicKey)
+    ).not.toBeNull()
+    expect(await h.store.get(h.scope, 1)).toBeNull()
+  })
+
   it('keeps an older key whose stop Quilltip did not confirm, to try again', async () => {
     const h = harness({
       refuse: {

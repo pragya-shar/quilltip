@@ -19,7 +19,8 @@
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
- * wrong-network, wrong-account, offline, fail, locked.
+ * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
+ * the network reports it failed: nothing is read back).
  */
 import type { DeviceKind } from '../../../lib/addMoney/plan'
 import {
@@ -56,6 +57,7 @@ type Next =
   | 'offline'
   | 'fail'
   | 'locked'
+  | 'poll-fail'
 
 type Log = {
   /** Every request the wallet was asked to sign, by kind. */
@@ -181,6 +183,8 @@ function walletAnswer(walletName: string): StepFailure | null {
 }
 
 let nextKey = 2
+/** The next poll reports a failure (`poll-fail`). */
+let failNextPoll = false
 const WALLETS: WalletRow[] = [
   {
     id: 'xbull',
@@ -327,6 +331,12 @@ export const emulatedServices: AddMoneyServices = {
       throw new StepError({ kind: 'failed' })
     }
     window.__wallet.log.sent.push(signed.kind === 'tx' ? signed.signedXdr : '')
+    if (window.__wallet.next === 'poll-fail') {
+      // Sent, then refused by the network: nothing is ever read back.
+      window.__wallet.next = 'approve'
+      failNextPoll = true
+      return `tx-${xdr}`
+    }
     // The indexer reads it back a moment later (or much later with ?slow).
     setTimeout(
       () => {
@@ -376,6 +386,10 @@ export const emulatedServices: AddMoneyServices = {
   },
   async poll() {
     await pause(params.has('slow') ? 26_000 : 500)
+    if (failNextPoll) {
+      failNextPoll = false
+      return 'FAILED'
+    }
     return 'SUCCESS'
   },
   async retireOtherKeys(_address, keepPublicKey) {

@@ -193,6 +193,50 @@ test.describe('cancelling in the wallet is a choice', () => {
   })
 })
 
+test.describe('a request confirms by its own result', () => {
+  test('from the balance: Cancel while the wallet is open, then Review again works', async ({
+    page,
+  }) => {
+    await open(page, 'connected', '/balance')
+    await press(page.getByRole('button', { name: 'Add money' }))
+    await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+    await answer(page, 'slow')
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10', exact: true })
+    )
+    await expect(sheet(page)).toContainText('Approve in your wallet.')
+    await press(sheet(page).getByRole('button', { name: 'Cancel' }))
+    await expect(sheet(page)).toContainText(
+      'Nothing was added, and nothing was sent.'
+    )
+    await press(sheet(page).getByRole('button', { name: 'Review $10' }))
+    await expect(sheet(page)).toContainText('Add $10.00 to your balance.')
+    // The wallet answers 3 s after the first press: still nothing is sent.
+    await page.waitForTimeout(3500)
+    expect((await log(page)).sent).toEqual([])
+  })
+
+  test('a request the network does not confirm never reads Added', async ({
+    page,
+  }) => {
+    await open(page, 'balance=0&connected')
+    await toReview(page)
+    await answer(page, 'poll-fail')
+    await press(
+      sheet(page).getByRole('button', { name: 'Add $10 and set up quick tips' })
+    )
+    await expect(sheet(page)).toContainText('This did not go through.')
+    await expect(sheet(page)).not.toContainText('Added $10.00')
+    expect((await log(page)).sent).toHaveLength(1)
+  })
+
+  test('the review states the amount in dollars and XLM', async ({ page }) => {
+    await open(page, 'balance=0&connected')
+    await toReview(page)
+    await expect(sheet(page)).toContainText(/Amount\s*\$10\.00 \([\d.]+ XLM\)/)
+  })
+})
+
 test.describe('from the balance (B and C)', () => {
   test('a device with no quick tips: money only, the switch off, the consent when it is on', async ({
     page,
@@ -377,9 +421,14 @@ test.describe('quick tips on this device', () => {
     await expect(tipButton(page)).toHaveText('Set up to tip $1')
   })
 
-  test('pending: "Finish setup to tip $1"', async ({ page }) => {
+  test('a set-up already sent: no button, a confirming line, never a second approval', async ({
+    page,
+  }) => {
     await open(page, 'balance=40&device=pending')
-    await expect(tipButton(page)).toHaveText('Finish setup to tip $1')
+    await expect(tipButton(page)).toHaveCount(0)
+    await expect(page.locator('[data-fixture="dock-line"]')).toHaveText(
+      'Confirming quick tips on this device with Stellar testnet. Tipping turns on by itself.'
+    )
   })
 
   test('not checked yet: no button, a waiting line', async ({ page }) => {

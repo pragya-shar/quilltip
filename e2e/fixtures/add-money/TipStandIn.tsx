@@ -11,8 +11,8 @@ const TIP = tipAmount(100)
 /**
  * A stand-in for the money layer's tip button, by the rules of the tip
  * states: not enough balance first ("Add money to tip $1"), then the
- * device ("Set up to tip $1", "Renew to tip $1", "Finish setup to tip
- * $1", nothing while it is checked), then the tip. The line stays chosen
+ * device ("Set up to tip $1", "Renew to tip $1", nothing while it is
+ * checked or a set-up already sent is confirmed), then the tip. The line stays chosen
  * whatever the sheets do. A tip here is counted, never sent.
  */
 export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
@@ -33,7 +33,8 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
       : 0
   const short = available < TIP.cents
   const words = reading.device ? tipButtonWords(reading.device) : null
-  const checking = !short && reading.device === 'unchecked'
+  const checking =
+    !short && (reading.device === 'unchecked' || reading.device === 'pending')
   const label = short
     ? `Add money to tip ${TIP.short}`
     : words
@@ -64,7 +65,9 @@ export function TipStandIn({ place }: { place: 'article' | 'balance' }) {
       >
         {checking ? (
           <p data-fixture="dock-line">
-            Checking this device with Stellar testnet. Tipping waits a moment.
+            {reading.device === 'pending'
+              ? 'Confirming quick tips on this device with Stellar testnet. Tipping turns on by itself.'
+              : 'Checking this device with Stellar testnet. Tipping waits a moment.'}
           </p>
         ) : (
           <Button
