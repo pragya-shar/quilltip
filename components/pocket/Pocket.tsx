@@ -154,9 +154,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
         </div>
       ) : null}
       <ActivitySection activity={activity} headingLevel={headingLevel} />
-      <TestnetNote>
-        Quilltip runs on Stellar testnet. Tips are practice money.
-      </TestnetNote>
+      <TestnetNote />
     </div>
   )
 }
