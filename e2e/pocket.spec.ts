@@ -674,7 +674,20 @@ test.describe('receipts and money sheets', () => {
       page.evaluate(() => (window as unknown as { __under: number }).__under)
     // The press that closes the sheet, then a second press at the same spot
     // as soon as the sheet has gone (inside the 400 ms hold).
+    // Measured where the sheet rests: below 40rem it slides in, and a
+    // place read mid-slide is not where the press lands.
+    // The sheet's own slide only: a placeholder's shimmer or a spinner
+    // inside never finishes, and a removed one is cancelled.
+    const settled = (sheet: Locator) =>
+      sheet.evaluate((el) =>
+        Promise.all(
+          (el.querySelector('.qt-modal__panel')?.getAnimations() ?? []).map(
+            (animation) => animation.finished.catch(() => undefined)
+          )
+        )
+      )
     const twice = async (target: Locator, sheet: Locator) => {
+      await settled(sheet)
       const box = (await target.boundingBox())!
       const x = box.x + box.width / 2
       const y = box.y + box.height / 2
@@ -700,6 +713,8 @@ test.describe('receipts and money sheets', () => {
     const add = page.getByRole('button', { name: 'Add money' })
     await press(add)
     const sheet = page.getByRole('dialog', { name: 'Add money' })
+    await expect(sheet).toBeVisible()
+    await settled(sheet)
     // The act changes the sheet in place (its button becomes the status,
     // then the result and Done below it): a double press on it starts it
     // once, and the second press never reaches Done.

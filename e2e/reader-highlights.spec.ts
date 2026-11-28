@@ -233,14 +233,14 @@ test.describe('saved passages on a development backend', () => {
         } else server.send(message)
       })
     })
-    await page.goto('/login')
+    await page.goto('/signin')
     await page
       .getByLabel('Email', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_EMAIL!)
     await page
       .getByLabel('Password', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_PASSWORD!)
-    await page.getByRole('button', { name: 'Log in', exact: true }).click()
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page).toHaveURL(/\/$/)
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -338,14 +338,14 @@ test.describe('saved passages on a development backend', () => {
     page,
   }) => {
     test.setTimeout(90000)
-    await page.goto('/login')
+    await page.goto('/signin')
     await page
       .getByLabel('Email', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_EMAIL!)
     await page
       .getByLabel('Password', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_PASSWORD!)
-    await page.getByRole('button', { name: 'Log in', exact: true }).click()
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page).toHaveURL(/\/$/)
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -469,14 +469,14 @@ test.describe('saved passages on a development backend', () => {
         } else server.send(message)
       })
     })
-    await page.goto('/login')
+    await page.goto('/signin')
     await page
       .getByLabel('Email', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_EMAIL!)
     await page
       .getByLabel('Password', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_PASSWORD!)
-    await page.getByRole('button', { name: 'Log in', exact: true }).click()
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page).toHaveURL(/\/$/)
     await page.goto(articlePath)
     const create = await selectPassage(page, 6)
@@ -713,7 +713,7 @@ for (const authPath of ['login', 'register']) {
       await page
         .getByLabel('Password', { exact: true })
         .fill(process.env.PLAYWRIGHT_QA_PASSWORD)
-      await page.getByRole('button', { name: 'Log in', exact: true }).click()
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
       await expect(page).toHaveURL(
         new URL(
           returnPath,

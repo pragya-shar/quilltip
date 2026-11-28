@@ -1,7 +1,7 @@
 // Runs e2e/early-taps.spec.ts (presses made before the page scripts run),
 // e2e/server-forms.spec.ts (forms in the server HTML post) and
-// e2e/password-reset.spec.ts (the reset pages, #658) in Chromium and WebKit
-// against a local production build. It needs no
+// e2e/site-chrome-glyphs.spec.ts in Chromium and WebKit against a local
+// production build. It needs no
 // secrets: the public Convex queries are answered by the fixture stand-in
 // that the page-load budget also uses, and the spec answers the Convex
 // connection itself.
@@ -26,6 +26,19 @@ const BASE_URL =
   process.env.PLAYWRIGHT_BASE_URL ??
   `http://127.0.0.1:${await perfPort('EARLY_TAPS_APP_PORT')}`
 
+async function waitForApp(): Promise<void> {
+  const deadline = Date.now() + 60_000
+  while (Date.now() < deadline) {
+    try {
+      if ((await fetch(`${BASE_URL}/signin`)).ok) return
+    } catch {
+      /* Not listening yet. */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  throw new Error(`The app did not start on ${BASE_URL}`)
+}
+
 function run(command: string, args: string[], env: NodeJS.ProcessEnv) {
   return new Promise<number>((resolve) => {
     const child = spawn(command, args, { stdio: 'inherit', env })
@@ -41,15 +54,10 @@ async function main(): Promise<number> {
       app = await startProductionApp(Number(new URL(BASE_URL).port), BASE_URL, {
         backend,
       })
+    // A server already running may still be starting.
+    await waitForApp()
     // Warm the routes, so a cold start cannot race the first assertions.
-    for (const path of [
-      '/login',
-      '/register',
-      '/forgot-password',
-      '/reset-password',
-      '/waitlist',
-      '/articles',
-    ])
+    for (const path of ['/signin', '/signin/reset', '/waitlist', '/articles'])
       await fetch(`${BASE_URL}${path}`).catch(() => {})
     return await run(
       'bunx',
