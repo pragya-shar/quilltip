@@ -135,9 +135,9 @@ describe('sign-up with an existing email', () => {
     expect(gotTokens(await signIn(t, PASSWORD))).toBe(true)
   })
 
-  // Every flow names an account by its email in account form (spaces
-  // dropped, lower case), so a variant is the same account: sign-up answers
-  // in use, and sign-in with the variant opens it.
+  // Every flow finds an account by its exact stored id or by its lookup key
+  // (ends trimmed, ASCII letters in lower case), so a variant is the same
+  // account: sign-up answers in use, and sign-in with the variant opens it.
   test.each([['Reader@example.test'], [' reader@example.test ']])(
     'the variant %j is the same account',
     async (variant) => {
@@ -240,25 +240,49 @@ describe('sign-up attempts', () => {
     )
   })
 
-  test('an account stored in mixed case is found by its own id', async () => {
-    // Stored ids keep the case they were given; the lookup finds this account
-    // by its own id, so its refusals are counted. See the comment at the
-    // lookup in convex/auth.ts.
+  test('every spelling of an address is one account, stored as entered', async () => {
+    // The stored id and the user's email keep the address as entered (ends
+    // trimmed); every spelling finds the account through its lookup key, so
+    // the sign-in limit, the refusals and their count are the account's own.
     const t = newTest()
-    const stored = 'Old.Reader@Example.test'
-    expect(gotTokens(await signUp(t, PASSWORD, stored))).toBe(true)
-    for (let i = 0; i < 10; i++) await signIn(t, WRONG(i), stored)
-    expect(gotTokens(await signIn(t, PASSWORD, stored))).toBe(false)
+    const spellings = [
+      'Old.Reader@Example.test',
+      'old.reader@example.test',
+      ' OLD.READER@EXAMPLE.TEST',
+    ]
+    expect(
+      gotTokens(await signUp(t, PASSWORD, ' Old.Reader@Example.test '))
+    ).toBe(true)
+    for (let i = 0; i < 10; i++)
+      await signIn(t, WRONG(i), spellings[i % spellings.length]!)
+    for (const spelling of spellings)
+      expect(gotTokens(await signIn(t, PASSWORD, spelling))).toBe(false)
     for (let i = 0; i < SIGN_UP_PER_EMAIL_LIMIT; i++) {
-      expect(await signUp(t, PASSWORD, stored)).toEqual(EMAIL_IN_USE)
+      expect(
+        await signUp(t, PASSWORD, spellings[i % spellings.length]!)
+      ).toEqual(EMAIL_IN_USE)
     }
-    expect(await signUp(t, PASSWORD, stored)).toEqual(LIMITED)
-    const counts = await t.run(async (ctx) =>
-      (await ctx.db.query('rateLimits').collect()).map((r) => [r.key, r.count])
-    )
-    expect(counts).toEqual([
-      ['sign-up:old.reader@example.test', SIGN_UP_PER_EMAIL_LIMIT],
-    ])
+    expect(await signUp(t, PASSWORD, spellings[2]!)).toEqual(LIMITED)
+    const stored = await t.run(async (ctx) => {
+      const accounts = await ctx.db.query('authAccounts').collect()
+      const users = await ctx.db.query('users').collect()
+      return {
+        accounts: accounts.map((a) => [
+          a.providerAccountId,
+          a.emailKey ?? null,
+        ]),
+        emails: users.map((u) => u.email),
+        counts: (await ctx.db.query('rateLimits').collect()).map((r) => [
+          r.key,
+          r.count,
+        ]),
+      }
+    })
+    expect(stored).toEqual({
+      accounts: [['Old.Reader@Example.test', 'old.reader@example.test']],
+      emails: ['Old.Reader@Example.test'],
+      counts: [['sign-up:old.reader@example.test', SIGN_UP_PER_EMAIL_LIMIT]],
+    })
   })
 
   test('the sign-up check and release are internal functions', () => {

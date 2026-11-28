@@ -1,4 +1,5 @@
 import { v } from 'convex/values'
+import { internal } from './_generated/api'
 import { internalAction, internalMutation } from './_generated/server'
 import { normalizeEmail } from './lib/email'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
@@ -34,12 +35,21 @@ export const consumeRequest = internalMutation({
   },
 })
 
+/**
+ * Sends a reset code to the email of the account with this stored id (the
+ * address as entered), never to the address typed to ask for it. Nothing is
+ * sent when no account has exactly this id.
+ */
 export const sendResetEmail = internalAction({
-  args: { to: v.string(), code: v.string() },
+  args: { accountId: v.string(), code: v.string() },
   returns: v.null(),
-  handler: async (_ctx, args) => {
+  handler: async (ctx, args) => {
     try {
-      await deliverResetEmail(args.to, args.code)
+      const to = await ctx.runQuery(internal.auth.resetDeliveryAddress, {
+        accountId: args.accountId,
+      })
+      if (to === null) return null
+      await deliverResetEmail(to, args.code)
     } catch (error) {
       // Never log the code or the address.
       console.warn('[passwordReset] email not sent', {
