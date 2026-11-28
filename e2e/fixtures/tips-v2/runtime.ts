@@ -107,6 +107,9 @@ export const SCENARIO = {
   reload: params.get('reload'),
   /** a number of basket items, or full | transfers */
   basket: params.get('basket'),
+  /** `tip`: the article's tip availability stays loading until a test calls
+      `window.__releaseTipArea()` (#691). */
+  hold: params.get('hold'),
 }
 
 // --- Wallet ------------------------------------------------------------------
@@ -174,9 +177,14 @@ type Submission = {
 type Store = {
   link: string
   submissions: Record<string, Submission>
+  tipAreaHeld: boolean
 }
 
-let store: Store = { link: SCENARIO.link, submissions: {} }
+let store: Store = {
+  link: SCENARIO.link,
+  submissions: {},
+  tipAreaHeld: SCENARIO.hold === 'tip',
+}
 const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
@@ -186,6 +194,8 @@ function update(next: Partial<Store>) {
   store = { ...store, ...next }
   listeners.forEach((listener) => listener())
 }
+;(window as unknown as { __releaseTipArea: () => void }).__releaseTipArea =
+  () => update({ tipAreaHeld: false })
 function updateSubmission(id: string, patch: Partial<Submission>) {
   const current = store.submissions[id]
   if (!current) return
@@ -371,6 +381,7 @@ export function useQuery(ref: unknown, args?: unknown) {
         paused: { core: SCENARIO.article === 'paused' },
       }
     case 'chain.articles.getArticleTipAvailability':
+      if (current.tipAreaHeld) return undefined
       // v1 preparation paused before v2 is on (cutover step 4, #520).
       if (SCENARIO.article === 'v1-paused') return { status: 'paused' }
       if (SCENARIO.v2 === 'off') return { status: 'disabled' }

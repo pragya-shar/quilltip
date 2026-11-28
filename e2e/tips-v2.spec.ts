@@ -1946,6 +1946,43 @@ test.describe('the testnet label where a tip is offered (#691)', () => {
         await shot(page, 'tip-area-label', width)
       })
 
+      test('the tip area keeps its height when the button arrives', async ({
+        page,
+      }) => {
+        const errors = await open(page, 'hold=tip')
+        const area = page.locator('.reader-support')
+        const button = page.getByRole('button', { name: 'Tip article' })
+        await expect(area.locator('.skeleton').first()).toBeAttached()
+        await expect(button).toHaveCount(0)
+        const height = () =>
+          area.evaluate((node) => node.getBoundingClientRect().height)
+        const loading = await height()
+        // Every size the area takes from the release on, before each paint.
+        await area.evaluate((node) => {
+          const state = window as unknown as {
+            __tipAreaHeights: number[]
+            __releaseTipArea: () => void
+          }
+          state.__tipAreaHeights = []
+          new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              state.__tipAreaHeights.push(entry.borderBoxSize[0]!.blockSize)
+            }
+          }).observe(node)
+          state.__releaseTipArea()
+        })
+        await expectLabelled(button)
+        expect(await height()).toBeCloseTo(loading, 1)
+        const seen = await page.evaluate(
+          () =>
+            (window as unknown as { __tipAreaHeights: number[] })
+              .__tipAreaHeights
+        )
+        expect(seen.length).toBeGreaterThan(0)
+        for (const size of seen) expect(size).toBeCloseTo(loading, 1)
+        expect(errors).toEqual([])
+      })
+
       test('the passage slip labels "Highlight & tip"', async ({ page }) => {
         await page.addInitScript(watchTipButtons)
         const errors = await open(page, 'popover=1')

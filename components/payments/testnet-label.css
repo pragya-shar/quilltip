@@ -17,3 +17,11 @@
 .pay-network-detail {
   font: 400 12px/1.4 var(--ui-font);
 }
+
+/* Beside a tip button (#691): centred on the button in a row, at the start of
+   its own line when the button fills the width. Here, not in tip-v2.css, so
+   the tip area's loading placeholder lines up the same way. */
+.tip-offer-network {
+  align-self: center;
+  justify-self: start;
+}

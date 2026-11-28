@@ -14,7 +14,10 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
-import { TipButtonSkeleton } from '@/components/articles/TipButtonSkeleton'
+import {
+  TIP_ARTICLE_LABEL,
+  TipButtonSkeleton,
+} from '@/components/articles/TipButtonSkeleton'
 import { TestnetLabel } from '@/components/payments/TestnetLabel'
 import { TipsUnavailableNote } from '@/components/tipping/TipsUnavailableNote'
 import { useLastTipV2 } from '@/hooks/useLastTipV2'
@@ -92,7 +95,7 @@ export function ArticleTipV2({
             aria-describedby={networkId}
           >
             <Heart className="w-4 h-4" aria-hidden="true" />
-            Tip article
+            {TIP_ARTICLE_LABEL}
           </Button>
         </DialogTrigger>
         <DialogContent
