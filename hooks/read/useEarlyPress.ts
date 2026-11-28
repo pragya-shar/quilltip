@@ -2,25 +2,34 @@
 
 import { usePathname } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { TAP_WAIT_MS } from '@/lib/payments/store'
 import { sheetStack } from '@/shell/sheetStack'
 
 /**
  * How long a tip pressed before the money layer's controller is ready may
- * wait for it. Past this the press is dropped and the bar says so: a tip is
- * never sent seconds after the reader has moved on.
+ * wait for it: the money layer's own limit for a queued tap. Past this the
+ * press is dropped and the bar says so: a tip is never sent seconds after
+ * the reader has moved on.
  */
-export const EARLY_PRESS_LIMIT_MS = 3000
+export const EARLY_PRESS_LIMIT_MS = TAP_WAIT_MS
 
 /** A tip press made before the controller was ready, as it was then: when,
- * for which line, and the amount the button stated (cents). */
-export type EarlyPress<Line> = { at: number; line: Line; cents: number }
+ * for which line, the amount the button stated (cents), and the user and
+ * session it was made in (the money layer's pair, or null). */
+export type EarlyPress<Line> = {
+  at: number
+  line: Line
+  cents: number
+  pair: string | null
+}
 
 /**
  * A tip press the tip bar takes before the money layer's controller is
  * ready (its code loads after the page). The press is recorded at once and
  * shown as taken; the bar hands it to the controller once, through its own
  * press path, when the controller is ready (`take`), and only for the line
- * and the amount the button stated (else `miss`). It is dropped:
+ * and the amount the button stated (else `miss`), and only in the session
+ * it was made in (another pair by then: dropped and missed). It is dropped:
  * - after `EARLY_PRESS_LIMIT_MS`, and then `missed` is true until the next
  *   press, so the bar can say nothing was sent;
  * - on a path change, when the page is hidden, and when a sheet opens.
@@ -42,9 +51,9 @@ export function useEarlyPress<Line>() {
 
   /** Records a press; false when one is already recorded. */
   const record = useCallback(
-    (line: Line, cents: number) => {
+    (line: Line, cents: number, pair: string | null) => {
       if (recorded.current) return false
-      recorded.current = { at: Date.now(), line, cents }
+      recorded.current = { at: Date.now(), line, cents, pair }
       setPending(true)
       setMissed(false)
       clearTimeout(timer.current)
@@ -54,14 +63,19 @@ export function useEarlyPress<Line>() {
     [drop]
   )
 
-  /** The recorded press, once, if it is still in time; else null. */
-  const take = useCallback((): EarlyPress<Line> | null => {
-    const press = recorded.current
-    if (!press) return null
-    const late = Date.now() - press.at > EARLY_PRESS_LIMIT_MS
-    drop(late)
-    return late ? null : press
-  }, [drop])
+  /** The recorded press, once, if it is still in time and was made in
+   * the session (`pair`) the money layer answers for now; else null. */
+  const take = useCallback(
+    (pair: string | null): EarlyPress<Line> | null => {
+      const press = recorded.current
+      if (!press) return null
+      const refused =
+        Date.now() - press.at > EARLY_PRESS_LIMIT_MS || press.pair !== pair
+      drop(refused)
+      return refused ? null : press
+    },
+    [drop]
+  )
 
   const clearMissed = useCallback(() => setMissed(false), [])
   /** A press taken but not sent (another amount or line by then): the bar

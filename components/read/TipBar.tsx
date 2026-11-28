@@ -1,7 +1,13 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { KeepButton } from '@/system/components/KeepButton'
@@ -15,6 +21,8 @@ import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { useBalanceReading } from '@/shell/balance'
 import { useEarlyPress } from '@/hooks/read/useEarlyPress'
+// The store only (a first load may hold it): the session a press is made in.
+import { paymentsStore } from '@/lib/payments/store'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type {
   Money,
@@ -133,6 +141,7 @@ function firstPaintTip(firstPaint: TipFirstPaint): TipController {
     ready: false,
     warming: false,
     queued: false,
+    missed: false,
     unavailable: null,
     signedOut: null,
   }
@@ -240,7 +249,9 @@ export function TipBar({
     if (!live || !tip.ready) {
       // Taken now, for this line and this amount; sent once the controller
       // is ready, and only if it would send the same.
-      if (early.record(passage, stated.cents))
+      paymentsStore.readSession()
+      const pair = paymentsStore.get().session
+      if (early.record(passage, stated.cents, pair))
         pressed.current = { passage, at: now }
       return
     }
@@ -415,7 +426,7 @@ export function TipBar({
       ? state
       : taken
         ? { phase: 'other', words: label, amount: NO_AMOUNT, busy: false }
-        : early.missed && state.phase === 'idle'
+        : (early.missed || tip.missed) && state.phase === 'idle'
           ? {
               phase: 'other',
               words: MISSED_WORDS,
@@ -519,7 +530,9 @@ export function TipBar({
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready) return
-    const recorded = early.take()
+    // Only in the session the press was made in (the token is read again).
+    paymentsStore.readSession()
+    const recorded = early.take(paymentsStore.get().session)
     if (!recorded) return
     // Not sendable now (no balance, signed out, paused): dropped, and the
     // bar shows why.
@@ -538,6 +551,19 @@ export function TipBar({
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, tip.ready, sendable])
+  // Another user or session in this browser while a press waits: dropped.
+  const session = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().session,
+    () => null
+  )
+  const sessionAtPress = useRef(session)
+  useEffect(() => {
+    if (sessionAtPress.current !== session && early.pending) early.drop(true)
+    sessionAtPress.current = session
+    // `drop` is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session])
   // The money layer did not load: a taken press is dropped.
   useEffect(() => {
     if (liveFailed) early.drop()

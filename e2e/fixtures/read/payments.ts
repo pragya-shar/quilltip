@@ -14,6 +14,7 @@ import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
 import type {
   BalanceView,
+  OwnTipsView,
   PaymentsRuntime,
   TipController,
   TipPhase,
@@ -205,6 +206,7 @@ function controller(target: TipTarget): TipController {
     ready: scenario !== 'loading',
     warming: false,
     queued: false,
+    missed: false,
     unavailable: unavailable(),
     // Always present: the layer's public offer while signed out, else null.
     signedOut: scenario === 'signed-out' ? base.tip.signedOut : null,
@@ -236,23 +238,12 @@ let cached: { key: unknown; target: TipTarget; value: TipController } | null =
   null
 let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
-/**
- * The reader's own tips on an article, as the layer's runtime reads them
- * (`useOwnTips`, coming with the balance sheet's pull request): none here,
- * so a tipped line is marked on the visit it was tipped. Typed here, so the
- * fake runtime has it before and after the layer's type does.
- */
-type OwnTipsReading = {
-  useOwnTips(articleId: string): {
-    status: 'loading' | 'signed-out' | 'ready' | 'unavailable'
-    tips: never[]
-    complete: boolean
-  }
-}
-const NO_OWN_TIPS = { status: 'ready' as const, tips: [], complete: true }
+/** The reader's own tips on an article: none here, so a tipped line is
+ * marked on the visit it was tipped. */
+const NO_OWN_TIPS: OwnTipsView = { status: 'ready', tips: [], complete: true }
 
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
-export const fakeRuntime: PaymentsRuntime & OwnTipsReading = {
+export const fakeRuntime: PaymentsRuntime = {
   useOwnTips: () => NO_OWN_TIPS,
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
