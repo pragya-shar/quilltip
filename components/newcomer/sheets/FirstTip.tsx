@@ -83,8 +83,8 @@ export default function FirstTipBody({
   }
 
   const tip = short(intent.amount)
-  const prepared = flow.prepared()
-  const gift = prepared ? short(prepared.gift) : null
+  const offer = flow.offer()
+  const gift = offer ? short(offer.gift) : null
 
   const toSignIn = (mode: 'sign-in' | 'create') => {
     close()
@@ -283,10 +283,10 @@ export default function FirstTipBody({
     case 'prompting':
     case 'away':
     default: {
-      const twoStep = prepared?.mode === 'two-step'
+      const twoStep = offer?.mode === 'two-step'
       const noGift = view.name === 'no-gift' ? view.why : null
       const note = view.name === 'start' ? view.note : null
-      const offlineFirst = note === 'offline' && !prepared
+      const offlineFirst = note === 'offline' && !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
       return (
         <div className="qt-newcomer" data-view={view.name}>

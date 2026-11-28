@@ -523,3 +523,34 @@ describe('the tab lock', () => {
     expect(tabLock(null, 'd').take()).toBe(true)
   })
 })
+
+describe('after the first tip', () => {
+  it('a later signed-out press starts afresh, never on the old account', async () => {
+    const s = await opened(setup())
+    s.flow.create()
+    for (let i = 0; i < 4; i++) await tick()
+    const ready = firstTip.get()
+    if (ready.phase !== 'ready') throw new Error('not ready')
+    firstTip.handed(ready.id)
+    // Signed out later, and a new press on this page: a new challenge.
+    s.flow.open(intent)
+    expect(s.flow.get()).toEqual({ name: 'preparing' })
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    expect(s.services.prepare).toHaveBeenCalledTimes(2)
+    s.flow.create()
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(2)
+  })
+
+  it('frees the lock when the account does not open, so another tab may try', async () => {
+    const s = await opened(
+      setup({
+        openAccount: vi.fn(() => Promise.reject(new NewcomerError('network'))),
+      })
+    )
+    s.flow.create()
+    for (let i = 0; i < 3; i++) await tick()
+    expect(s.flow.get()).toEqual({ name: 'account-failed' })
+    expect(s.store.has(LOCK_KEY)).toBe(false)
+  })
+})
