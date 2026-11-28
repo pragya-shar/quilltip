@@ -374,8 +374,7 @@ export const reconcile = internalMutation({
           row.ledger <= L &&
           (row.topics[1] === account.readerAddress ||
             // Grant events carry the funder first and the reader second.
-            ((row.type === 'session_granted' ||
-              row.type === 'gift_granted') &&
+            ((row.type === 'session_granted' || row.type === 'gift_granted') &&
               row.topics[2] === account.readerAddress))
       )
       if (blocking) {
