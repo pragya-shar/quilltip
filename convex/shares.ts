@@ -182,7 +182,9 @@ const resolvedValidator = v.union(
 )
 
 /** The only state in which a share resolves to its article. */
-function isPublic(article: Doc<'articles'> | null): article is Doc<'articles'> {
+export function isPublic(
+  article: Doc<'articles'> | null
+): article is Doc<'articles'> {
   return article !== null && article.published === true
 }
 
@@ -207,7 +209,7 @@ export function shareCodeSecret(): string | null {
 }
 
 /** An article's text, ready to search. */
-type Shareable = {
+export type Shareable = {
   canonical: CanonicalText
   sentences: Sentence[]
   index: PassageIndex
@@ -326,6 +328,27 @@ function locate(
     return { status: 'exact', from: sentenceStart, to: sentenceEnd }
   }
   return { status: 'changed' }
+}
+
+/**
+ * The current text of a share's line, as `resolve` shows it: for an `exact`
+ * or `moved` line, its sentences in the article now (at most
+ * `MAX_SHARE_QUOTE` characters); null when it is changed or gone, or when
+ * the article is past the size limits (`text` null). A cleared row has no
+ * line.
+ */
+export function currentLineText(
+  share: Doc<'shares'>,
+  article: Doc<'articles'>,
+  text: Shareable | null
+): string | null {
+  if (share.quote === null || !text) return null
+  const located = locate(share, article, text)
+  if (located.status !== 'exact' && located.status !== 'moved') return null
+  return sentenceRangeText(text.sentences, located.from, located.to).slice(
+    0,
+    MAX_SHARE_QUOTE
+  )
 }
 
 async function consumeLimits(

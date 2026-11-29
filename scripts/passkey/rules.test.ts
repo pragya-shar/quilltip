@@ -46,6 +46,7 @@ beforeAll(async () => {
   process.env.CONVEX_SITE_URL = 'https://backend.example.test'
   process.env.SITE_URL = ORIGIN
   process.env.SPONSOR_PUBLIC_KEY = SPONSOR
+  process.env.PASSKEY_REGISTRATION = 'open'
 })
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout'] })
