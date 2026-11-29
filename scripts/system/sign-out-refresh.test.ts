@@ -322,7 +322,17 @@ describe('when the sign-out code cannot load', () => {
       localStorage.removeItem(TOKEN)
       localStorage.removeItem(REFRESH)
     })
+    sessionStorage.setItem(
+      'quilltip:passkey:lost',
+      JSON.stringify({
+        id: 'AAAAAAAAAAAAAAAAAAAAAA',
+        until: Date.now() + 60_000,
+        at: Date.now(),
+      })
+    )
     expect(await endOnThisDevice(signOut)).toBe(true)
+    // A lost passkey's id kept in this tab goes too.
+    expect(sessionStorage.getItem('quilltip:passkey:lost')).toBeNull()
     expect(signOut).toHaveBeenCalledTimes(1)
     expect(localStorage.getItem(RECORD)).toBeNull()
     expect(localStorage.getItem(REFRESH)).toBeNull()
