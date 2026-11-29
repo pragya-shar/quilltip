@@ -285,7 +285,7 @@ test('the article reads in full with its title, byline and end', async ({
   ).toContainText('$18.40')
   await expect(
     page.locator('.qt-read__dock .qt-read__testnet-first')
-  ).toHaveText('Quilltip runs on Stellar testnet. Tips have no cash value.')
+  ).toHaveText('Stellar testnet. No cash value.')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -1026,7 +1026,7 @@ test('the body is a labelled region whose keys are named once they work, and the
 test('the testnet sentence is above the bar before the first tip on this device, and stays on the next load', async ({
   page,
 }) => {
-  const SENTENCE = 'Quilltip runs on Stellar testnet. Tips have no cash value.'
+  const SENTENCE = 'Stellar testnet. No cash value.'
   const line = page.locator('.qt-read__dock .qt-read__testnet-first')
   await open(page)
   // Before any press that moves value, for a reader with a balance.
