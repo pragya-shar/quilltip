@@ -1197,16 +1197,16 @@ test.describe('confirm it is you, over the sheet it was asked from', () => {
     expect(await saves(page)).toBe('0')
     await press(changeButton(page))
     await expect.poll(() => saves(page)).toBe('1')
+    // Confirmed on the session held: no new sign-in was made.
     expect(
-      await page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              signinFixtureState: () => { signIns: number }
-            }
-          ).signinFixtureState().signIns
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            signinFixtureState: () => { signIns: number; confirmed?: boolean }
+          }
+        ).signinFixtureState()
       )
-    ).toBe(1)
+    ).toMatchObject({ signIns: 0, confirmed: true })
   })
 
   test('a wrong password says so and confirms nothing', async ({ page }) => {

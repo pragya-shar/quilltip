@@ -19,11 +19,9 @@ import { sheetStack } from '../../../shell/sheetStack'
 import { fixtureAuth } from './fakeAuth'
 
 // Stands in for a sheet that changes where earnings go (Add money, the
-// editor's wallet): the change is refused on the session the page opened
-// with, as the server refuses an older session, and allowed once a new
-// sign-in was made. The confirm sheet opens over it and leaves it in
+// editor's wallet): the change is refused unless the stand-in server says
+// the held session is fresh, as convex/lib/freshSession.ts decides. The confirm sheet opens over it and leaves it in
 // place. `data-saves` counts saved changes.
-const atLoad = fixtureAuth.signIns()
 const CHANGE_SHEET = 'fixture-earnings'
 
 function ChangeBody() {
@@ -33,7 +31,7 @@ function ChangeBody() {
   const [saves, setSaves] = useState(0)
   const save = () => {
     try {
-      if (fixtureAuth.signIns() === atLoad)
+      if (!fixtureAuth.isFresh())
         throw Object.assign(new Error('Server Error'), { data: SIGN_IN_AGAIN })
       setSaves((n) => n + 1)
       setRefused(false)

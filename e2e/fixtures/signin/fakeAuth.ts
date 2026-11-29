@@ -21,6 +21,8 @@ type State = {
   signIns: number
   /** The signed-in account's email, as users.getCurrentUser answers it. */
   email?: string
+  /** The held session was confirmed (convex/confirm.ts): it is fresh. */
+  confirmed?: boolean
 }
 
 function read(): State {
@@ -151,6 +153,8 @@ export function useConvexAuth() {
 export const fixtureAuth = {
   isAuthenticated: () => state.authenticated,
   signIns: () => state.signIns,
+  /** As the server's freshness check: the held session was confirmed. */
+  isFresh: () => state.authenticated && state.confirmed === true,
   subscribe(listener: () => void) {
     listeners.add(listener)
     return () => {
@@ -163,8 +167,37 @@ export const fixtureAuth = {
 
 // The shell's balance asks for these since the balance page merged. This
 // fixture has no backend: no client, no answers, nothing sent.
+// As convex/confirm.ts: the caller's own password marks the held session
+// fresh; the session is not replaced (no sign-in is counted).
+async function confirmPassword({ password }: { password: string }) {
+  await wait(250)
+  if (params.has('offline')) throw new TypeError('Failed to fetch')
+  if (!state.authenticated || !state.email)
+    throw Object.assign(new Error('Server Error'), { data: 'NOT_SIGNED_IN' })
+  if (state.accounts[state.email] !== password)
+    throw Object.assign(new Error('Server Error'), {
+      data: 'INVALID_CREDENTIALS',
+    })
+  write({ ...state, confirmed: true })
+  return { confirmed: true }
+}
+const nameOf = (fn: unknown) => {
+  try {
+    return getFunctionName(fn as FunctionReference<'query'>)
+  } catch {
+    return ''
+  }
+}
+
 export function useConvex() {
-  return null
+  return {
+    url: 'http://127.0.0.1/fixture',
+    async query(fn: unknown) {
+      if (nameOf(fn) === 'confirm:sessionIsFresh') return fixtureAuth.isFresh()
+      if (nameOf(fn) === 'users:getCurrentUser') return currentUser()
+      return undefined
+    },
+  }
 }
 
 // The signed-in person's own row (users.getCurrentUser), for the confirm
@@ -199,6 +232,7 @@ export function useMutation() {
   return async () => undefined
 }
 
-export function useAction() {
+export function useAction(fn?: unknown) {
+  if (nameOf(fn) === 'confirm:confirmPassword') return confirmPassword
   return async () => undefined
 }
