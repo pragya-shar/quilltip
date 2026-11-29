@@ -1,6 +1,7 @@
 'use client'
 
 import '../pocket.css'
+import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { TextLink } from '@/system/components/TextLink'
 import { sheetStack } from '@/shell/sheetStack'

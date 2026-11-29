@@ -21,6 +21,7 @@ import { A, B, tokenNames } from './sessionToken'
 
 // Styles play no part here, and the unit config does not load CSS.
 vi.mock('../../components/pocket/pocket.css', () => ({}))
+vi.mock('../../components/pocket/money/addMoney.css', () => ({}))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/pocket',
   useRouter: () => ({ push: () => {} }),
