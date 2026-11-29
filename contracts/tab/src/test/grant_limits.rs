@@ -103,6 +103,10 @@ fn l2_only_the_admin_sets_the_limits_and_each_is_positive() {
         );
     }
     f.set_grant_limits(3 * GIFT, 2 * GIFT, GIFT);
+    let fields = event_fields(&f, "grant_limits_set");
+    assert_eq!(i128_of(&fields["daily_cap"]), 3 * GIFT);
+    assert_eq!(i128_of(&fields["reader_cap"]), 2 * GIFT);
+    assert_eq!(i128_of(&fields["key_cap"]), GIFT);
     assert_eq!(
         f.client().grant_limits(),
         Some(GrantLimits {
@@ -111,10 +115,6 @@ fn l2_only_the_admin_sets_the_limits_and_each_is_positive() {
             key_cap: GIFT,
         })
     );
-    let fields = event_fields(&f, "grant_limits_set");
-    assert_eq!(i128_of(&fields["daily_cap"]), 3 * GIFT);
-    assert_eq!(i128_of(&fields["reader_cap"]), 2 * GIFT);
-    assert_eq!(i128_of(&fields["key_cap"]), GIFT);
 }
 
 #[test]
@@ -194,7 +194,8 @@ fn l5_no_granted_key_gets_a_spend_limit_above_the_key_cap() {
 fn l6_a_refused_grant_writes_nothing() {
     let f = Fixture::new();
     let funder = grantor_only(&f);
-    f.set_grant_limits(GIFT, GIFT, GIFT);
+    // Only the day's budget is in reach.
+    f.set_grant_limits(GIFT, 10 * GIFT, 10 * GIFT);
     let (reader, a) = first(&f, &funder, GIFT, GIFT);
     assert!(a.is_ok());
     let held = f.balance(&f.tab);
