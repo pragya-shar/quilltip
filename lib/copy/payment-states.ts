@@ -43,6 +43,12 @@ export const ESTIMATE = {
    * prompt, and its result states the exact amount once it is sent.
    */
   tabCaption: 'The exact amount shows once you send.',
+  /** A figure the estimate cannot give yet, as assistive technology reads it. */
+  none: 'Not available',
+  /** Under the rows when the typed amount has no estimate (#701). */
+  noAmount: 'No estimate for this amount.',
+  /** Under the rows while there is no XLM price (#701). */
+  noPrice: 'No estimate without an XLM price.',
 } as const
 
 /**

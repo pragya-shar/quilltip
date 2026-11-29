@@ -28,6 +28,10 @@ import {
   expectOpensOnTitle,
 } from './helpers/dialogFocus'
 
+/** The estimate's caption as shown: the line also holds unseen sizer copies
+    of its other captions (#701). */
+const SHOWN_CAPTION = '.pay-amount-caption-line:not([data-sizer])'
+
 /**
  * The v2 article, highlight and basket tip flows in every state: the real
  * tip components, payment kit, runner, call encoder, wallet runtime and
@@ -200,10 +204,12 @@ const STATES: State[] = [
       await expect(dialog.getByText('About 4 XLM')).toBeVisible()
       // The button and the quote write the amount the same way (#676).
       await expect(dialog.getByText(quoteCopy('$1'))).toBeVisible()
-      await expect(dialog.getByText(ESTIMATE.caption)).toBeVisible()
+      await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
+        ESTIMATE.caption
+      )
       // With an amount chosen, the label keeps its detail (#670).
       await expect(
-        dialog.locator('.pay-amount-caption').getByText(TESTNET_LABEL_DETAIL)
+        dialog.locator(SHOWN_CAPTION).getByText(TESTNET_LABEL_DETAIL)
       ).toBeVisible()
       await expectTestnetLabel(dialog)
       await expect(
@@ -2189,6 +2195,209 @@ test.describe('the article tip button keeps the reader styling (#669)', () => {
           padding: ['6px', '8px', '6px', '18px'],
           fontSize: '15px',
         })
+        expect(errors).toEqual([])
+      })
+    })
+  }
+})
+
+test.describe('the estimate keeps its shape (#701)', () => {
+  /**
+   * Where the dialog's parts sit in its content (its own scroll aside), and
+   * the dialog's top. A part that is not there reads null.
+   */
+  const shape = (dialog: Locator) =>
+    dialog.evaluate((node) => {
+      const box = node.getBoundingClientRect()
+      const round = (value: number) => Math.round(value * 10) / 10
+      const at = (el: Element | null | undefined) =>
+        el
+          ? round(el.getBoundingClientRect().top - box.top + node.scrollTop)
+          : null
+      const block = node.querySelector('.pay-amount')
+      return {
+        dialogTop: round(box.top),
+        field: at(node.querySelector('.tip-input')),
+        presets: at(node.querySelector('.tip-presets')),
+        estimate: at(block),
+        estimateHeight: block ? round(block.getBoundingClientRect().height) : 0,
+        send: at(
+          [...node.querySelectorAll('button')].find((button) =>
+            /^Send /.test(button.textContent?.trim() ?? '')
+          )
+        ),
+      }
+    })
+
+  /** Records each thing the estimate's live line says, from now on. */
+  const listen = (dialog: Locator) =>
+    dialog.evaluate((node) => {
+      const state = window as unknown as { __estimateNews: string[] }
+      state.__estimateNews = []
+      const live = node.querySelector('.tip-v2-estimate-news')
+      if (!live) return
+      new MutationObserver(() => {
+        const text = live.textContent ?? ''
+        if (text) state.__estimateNews.push(text)
+      }).observe(live, { childList: true, characterData: true, subtree: true })
+    })
+  const news = (page: Page) =>
+    page.evaluate(
+      () => (window as unknown as { __estimateNews: string[] }).__estimateNews
+    )
+
+  for (const width of [375, 768, 1440]) {
+    test.describe(`at ${width} px`, () => {
+      test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
+
+      test('nothing moves while the amount goes out of range and back (#701)', async ({
+        page,
+      }) => {
+        const errors = await open(page)
+        const dialog = await openArticleTip(page)
+        await connect(dialog)
+        await expect(
+          dialog.getByRole('button', { name: SEND_TIP })
+        ).toBeVisible()
+        await listen(dialog)
+        const valid = await shape(dialog)
+
+        // Typed one key at a time: "500" is over the $100 maximum.
+        const field = dialog.getByLabel('Other amount')
+        await field.click()
+        await field.pressSequentially('500')
+        await expect(
+          dialog.getByRole('button', { name: 'Send tip', exact: true })
+        ).toBeVisible()
+        const typing = await shape(dialog)
+        // Each figure reads "Not available", not a label with nothing after.
+        const tree = await dialog.locator('.pay-amount').ariaSnapshot()
+        expect(tree).toMatch(/To the author\s+- definition: Not available/)
+        expect(tree).toMatch(/Platform fee\s+- definition: Not available/)
+        expect(tree).not.toContain('–')
+        await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
+          ESTIMATE.noAmount
+        )
+
+        // Still out of range: nothing new is said.
+        await field.pressSequentially('0')
+        await field.blur()
+        await expect(field).toHaveAttribute('aria-invalid', 'true')
+        const blurred = await shape(dialog)
+
+        await field.fill('2')
+        await expect(
+          dialog.getByRole('button', { name: 'Send $2 tip' })
+        ).toBeVisible()
+        const back = await shape(dialog)
+
+        expect(typing).toEqual(valid)
+        expect(blurred).toEqual(valid)
+        expect(back).toEqual(valid)
+        expect(await news(page)).toEqual([ESTIMATE.noAmount])
+        expect(errors).toEqual([])
+      })
+
+      test('without a price the estimate keeps its size and place (#701)', async ({
+        page,
+      }) => {
+        await open(page)
+        const dialog = await openArticleTip(page)
+        await expect(
+          dialog.getByRole('button', { name: 'Connect wallet' })
+        ).toBeVisible()
+        const valid = await shape(dialog)
+
+        // Both measured before the wallet step: a wallet connected on the
+        // first page would stay connected on the second.
+        const other = await page.context().newPage()
+        const errors = await open(other, 'article=price')
+        const priceless = await openArticleTip(other)
+        await expect(
+          priceless.getByRole('button', { name: 'Connect wallet' })
+        ).toBeVisible()
+        await listen(priceless)
+        const without = await shape(priceless)
+        await expect(priceless.locator(SHOWN_CAPTION)).toContainText(
+          ESTIMATE.noPrice
+        )
+        // The amount's parts keep their distances and the block its height.
+        const under = (s: Awaited<ReturnType<typeof shape>>) => ({
+          presets: s.presets! - s.field!,
+          estimate: s.estimate === null ? null : s.estimate - s.field!,
+          estimateHeight: s.estimateHeight,
+        })
+        expect(under(without)).toEqual(under(valid))
+        // Nothing is said on open: the reader did not change anything.
+        expect(
+          await priceless.locator('.tip-v2-estimate-news').textContent()
+        ).toBe('')
+        expect(await news(other)).toEqual([])
+        // Connected, the reader learns why: the price notice, and the block
+        // keeps its height.
+        await connect(priceless)
+        await expect(
+          priceless.locator('.pay-panel-title', {
+            hasText: 'No XLM price right now',
+          })
+        ).toBeVisible()
+        expect((await shape(priceless)).estimateHeight).toBe(
+          without.estimateHeight
+        )
+        expect(errors).toEqual([])
+      })
+    })
+  }
+})
+
+test.describe("the tip dialog's top stays put (#701)", () => {
+  const SHOTS_701 = process.env.TIP_DIALOG_701_SHOTS
+  for (const [width, height] of [
+    [768, 1024],
+    [1440, 900],
+    [1920, 1080],
+  ] as const) {
+    test.describe(`at ${width} x ${height}`, () => {
+      test.use({ viewport: { width, height } })
+
+      test('a part that grows moves only what is below it (#701)', async ({
+        page,
+      }) => {
+        const errors = await open(page)
+        const dialog = await openArticleTip(page)
+        await connect(dialog)
+        const send = dialog.getByRole('button', { name: SEND_TIP })
+        await expect(send).toBeVisible()
+        // Let the entry animation finish before reading positions.
+        await dialog.evaluate((node) =>
+          Promise.all(node.getAnimations().map((a) => a.finished))
+        )
+        if (SHOTS_701) {
+          await page.screenshot({
+            path: `${SHOTS_701}/tip-dialog-${width}x${height}.png`,
+          })
+        }
+        const tops = () =>
+          dialog.evaluate((node) => {
+            const round = (value: number) => Math.round(value * 10) / 10
+            const top = (el: Element | null) =>
+              el ? round(el.getBoundingClientRect().top) : null
+            return {
+              dialog: top(node),
+              title: top(node.querySelector('h2')),
+              field: top(node.querySelector('.tip-input')),
+              presets: top(node.querySelector('.tip-presets')),
+              estimate: top(node.querySelector('.pay-amount')),
+            }
+          })
+        const before = await tops()
+        // A part at the end of the form grows by 200 px, as a tab notice can.
+        await dialog.evaluate((node) => {
+          const grow = document.createElement('div')
+          grow.style.height = '200px'
+          node.querySelector('.tip-v2-body')!.append(grow)
+        })
+        expect(await tops()).toEqual(before)
         expect(errors).toEqual([])
       })
     })

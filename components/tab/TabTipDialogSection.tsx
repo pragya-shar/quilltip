@@ -1,13 +1,8 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import {
-  PaymentNotice,
-  TestnetLabel,
-  TransactionProgress,
-  XlmAmount,
-} from '@/components/payments'
+import { PaymentNotice, TransactionProgress } from '@/components/payments'
 import { Button } from '@/components/ui/button'
 import { useTabServices } from '@/hooks/tab/TabServicesContext'
 import { useTabTip, type TabTipTarget } from '@/hooks/tab/useTabTip'
@@ -18,16 +13,23 @@ import { formatCents } from '@/lib/tip/v2/amount'
 import {
   checkTabTipAmount,
   nextLimitsChange,
-  tabTipLimitsAt,
+  tabTipMaxOf,
   type TabTipAmountCheck,
   type TabTipMax,
 } from '@/lib/tab-ui/tip-limits'
 import { TabTipAvailabilityNotice } from './TabTipAvailabilityNotice'
-import { TabTipDialogSkeleton } from './TabTipDialogSkeleton'
+import { NoTabLineWords } from './NoTabLineWords'
+import { TabFreeWords } from './TabFreeWords'
+import {
+  TabTipDialogSkeleton,
+  type TabTipPlaceholder,
+} from './TabTipDialogSkeleton'
 import { TabTipOutcomeNotice } from './TabTipOutcomeNotice'
 
 /**
  * Where the tab section stands, for the dialog around it:
+ * - `loading`: the section is still finding out (#701); the dialog keeps
+ *   the shape it expected until another phase arrives.
  * - `unavailable`: no quick tip here (no tab, no key on this device, …);
  *   the wallet tip is the primary action.
  * - `ready`: the tab can send the dialog's amount; its button is primary.
@@ -37,6 +39,7 @@ import { TabTipOutcomeNotice } from './TabTipOutcomeNotice'
  *   shows only this section.
  */
 export type TabTipDialogPhase =
+  | 'loading'
   | 'unavailable'
   | 'ready'
   | 'blocked'
@@ -60,6 +63,11 @@ export type TabTipDialogProps = TabTipTarget & {
   /** Closes the dialog after a result. */
   onDone?: () => void
   onAccepted?: (receiptId: string) => void
+  /**
+   * The shape to hold while the section loads: what the dialog expects from
+   * the reader's tab (#701). Defaults to the one "no tab" line.
+   */
+  placeholder?: TabTipPlaceholder
   /**
    * Moves to the dialog's wallet tip, keeping the amount and passage; it
    * opens no wallet prompt. Offered where no quick tip can be made here.
@@ -109,6 +117,7 @@ export function TabTipDialogSection({
   onInvalidAmount,
   onDone,
   onAccepted,
+  placeholder = { shape: 'line' },
   onTipFromWallet,
   ...target
 }: TabTipDialogProps) {
@@ -151,20 +160,25 @@ export function TabTipDialogSection({
   const result = outcome?.kind === 'accepted' || outcome?.kind === 'unconfirmed'
   const phase: TabTipDialogPhase = running
     ? 'busy'
-    : result
-      ? 'result'
-      : ready
-        ? check && !check.ok
-          ? 'blocked'
-          : 'ready'
-        : 'unavailable'
+    : availability.kind === 'loading'
+      ? 'loading'
+      : result
+        ? 'result'
+        : ready
+          ? check && !check.ok
+            ? 'blocked'
+            : 'ready'
+          : 'unavailable'
 
   // While the tab can send, the dialog's presets follow its maximum at the
-  // current price; a stale price offers no tab maximum.
-  const maxCents =
-    ready && limits ? tabTipLimitsAt(limits, now).tipMaxCents : null
-  const tipMax = limits?.tipMax ?? null
-  useEffect(
+  // current price; a stale price offers no tab maximum. The dialog hears the
+  // maximum and the phase before the browser paints (#701): a tab that
+  // answers late would otherwise show, for a frame, the refusal of a preset
+  // the maximum is about to lower.
+  const max = ready && limits ? tabTipMaxOf(limits, now) : null
+  const maxCents = max?.cents ?? null
+  const tipMax = max?.stroops ?? null
+  useLayoutEffect(
     () =>
       onMaxChange?.(
         maxCents !== null && tipMax !== null
@@ -173,8 +187,8 @@ export function TabTipDialogSection({
       ),
     [maxCents, tipMax, onMaxChange]
   )
-  useEffect(() => onPhaseChange?.(phase), [phase, onPhaseChange])
-  useEffect(() => () => onMaxChange?.(null), [onMaxChange])
+  useLayoutEffect(() => onPhaseChange?.(phase), [phase, onPhaseChange])
+  useLayoutEffect(() => () => onMaxChange?.(null), [onMaxChange])
 
   // A refusal answered the amount it was sent with; a new amount clears it.
   const sentAmount = useRef<number | null>(null)
@@ -223,15 +237,18 @@ export function TabTipDialogSection({
     return null
   }
   if (availability.kind === 'loading') {
-    return <TabTipDialogSkeleton />
+    return <TabTipDialogSkeleton {...placeholder} amountCents={amountCents} />
   }
   if (availability.kind === 'tab-none') {
     return (
       <p className="tip-tab-line">
-        {TAB_TIP_DIALOG.noTab}{' '}
-        <Link href={manageHref} className="tip-tab-link">
-          {TAB_ACTIONS.open}
-        </Link>
+        <NoTabLineWords
+          link={(label) => (
+            <Link href={manageHref} className="tip-tab-link">
+              {label}
+            </Link>
+          )}
+        />
       </p>
     )
   }
@@ -278,15 +295,7 @@ export function TabTipDialogSection({
         <h3 id={titleId} className="tip-tab-title">
           {TAB_TIP_DIALOG.heading}
         </h3>
-        {ready ? (
-          <span className="tip-tab-free">
-            <span>
-              <XlmAmount amount={availability.free} /> {TAB_TIP_DIALOG.free}
-            </span>
-            {/* The amount carries the network beside it (#676). */}
-            <TestnetLabel />
-          </span>
-        ) : null}
+        {ready ? <TabFreeWords free={availability.free} /> : null}
       </div>
 
       {ready ? null : (

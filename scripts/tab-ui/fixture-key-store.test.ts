@@ -6,7 +6,9 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { keygenLines } from '../../e2e/fixtures/tab-ui/keygen-report'
 import {
+  KEYGEN_ATTEMPTS,
   makeReadyKeys,
   memoryKeyStore,
   newKeyStepLog,
@@ -108,6 +110,112 @@ describe('the #700 fixture key store', () => {
     } finally {
       if (own) Object.defineProperty(subtle, 'generateKey', own)
       else delete (subtle as unknown as Record<string, unknown>).generateKey
+    }
+  })
+  it('probe-hang: a rejected support check in the retry is tried again, counted and printed (#658)', async () => {
+    const ready = await makeReadyKeys(1)
+    const subtle = globalThis.crypto.subtle
+    const own = Object.getOwnPropertyDescriptor(subtle, 'generateKey')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // Fresh modules: the library keeps a settled check's answer per page.
+      vi.resetModules()
+      const fresh = await import('../../e2e/fixtures/tab-ui/key-store')
+      const log = fresh.newKeyStepLog()
+      const store = fresh.memoryKeyStore(
+        { generate: 'probe-hang' },
+        log,
+        () => ready
+      )
+      expect(await settled(store.generate(SCOPE))).toBe(false)
+      // The retry's support check: its first generateKey rejects, as CI's
+      // Linux WebKit's sometimes does; the fixture checks again.
+      const stalling = subtle.generateKey
+      let rejected = false
+      subtle.generateKey = function (this: SubtleCrypto, ...args: unknown[]) {
+        if (!rejected) {
+          rejected = true
+          log.supportChecks += 1
+          return Promise.reject(
+            new DOMException('rejected', 'OperationError')
+          ) as never
+        }
+        return (stalling as (...a: unknown[]) => Promise<unknown>).apply(
+          this,
+          args
+        )
+      } as typeof stalling
+      const key = await store.generate(SCOPE)
+      expect(log.retry).toBe(key.info.publicKey)
+      expect(log.supportChecks).toBe(3)
+      expect(warn.mock.calls.map((c) => c[0])).toEqual([
+        'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError',
+      ])
+    } finally {
+      warn.mockRestore()
+      if (own) Object.defineProperty(subtle, 'generateKey', own)
+      else delete (subtle as unknown as Record<string, unknown>).generateKey
+    }
+  })
+})
+
+describe('the fixture’s ready keys when the engine rejects a key generation', () => {
+  const rejectFirst = (times: number) => {
+    const real = globalThis.crypto.subtle.generateKey.bind(
+      globalThis.crypto.subtle
+    )
+    let calls = 0
+    return vi
+      .spyOn(globalThis.crypto.subtle, 'generateKey')
+      .mockImplementation(((...args: Parameters<typeof real>) => {
+        calls += 1
+        if (calls <= times)
+          return Promise.reject(new DOMException('rejected', 'OperationError'))
+        return real(...args)
+      }) as typeof real)
+  }
+
+  it('retries a generateKey that rejects once, notes it, and the start goes on with one fixed line', async () => {
+    const spy = rejectFirst(1)
+    try {
+      const steps: string[] = []
+      const keys = await makeReadyKeys(2, (step) => steps.push(step))
+      expect(keys).toHaveLength(2)
+      expect(spy).toHaveBeenCalledTimes(3)
+      expect(steps).toEqual([
+        'fixture keygen attempt 1 failed (OperationError), retried',
+      ])
+      expect(keygenLines(steps, 'webkit')).toEqual([
+        'FIXTURE-KEYGEN-RETRIED engine=webkit attempt=1 error=OperationError',
+      ])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it(`fails the start after ${KEYGEN_ATTEMPTS} rejected attempts, naming each failure`, async () => {
+    const spy = rejectFirst(KEYGEN_ATTEMPTS)
+    try {
+      const steps: string[] = []
+      await expect(
+        makeReadyKeys(1, (step) => steps.push(step))
+      ).rejects.toThrow(
+        'generateKey failed 3 times (OperationError, OperationError, OperationError)'
+      )
+      expect(spy).toHaveBeenCalledTimes(KEYGEN_ATTEMPTS)
+      expect(steps).toEqual([
+        'fixture keygen attempt 1 failed (OperationError), retried',
+        'fixture keygen attempt 2 failed (OperationError), retried',
+        'fixture keygen failed 3 times (OperationError, OperationError, OperationError)',
+      ])
+      // Two retried attempts and the failed start: every rejection is counted.
+      expect(keygenLines(steps, 'webkit')).toEqual([
+        'FIXTURE-KEYGEN-RETRIED engine=webkit attempt=1 error=OperationError',
+        'FIXTURE-KEYGEN-RETRIED engine=webkit attempt=2 error=OperationError',
+        'FIXTURE-KEYGEN-FAILED engine=webkit errors=OperationError,OperationError,OperationError',
+      ])
+    } finally {
+      spy.mockRestore()
     }
   })
 })
