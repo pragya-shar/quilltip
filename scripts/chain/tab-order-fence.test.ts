@@ -924,7 +924,7 @@ describe('a Tab contract without the grant views', () => {
     ).rejects.toThrow(/server's copy/)
   })
 
-  it("a reconciliation's own gift event id is not a grant: the old-code reading still applies (HG1)", async () => {
+  it("a reconciliation's own gift event id is not a grant: the old-code reading still applies", async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await tip(t, s, { cents: 10, keyId: 0 })
@@ -947,7 +947,7 @@ describe('a Tab contract without the grant views', () => {
     expect((await account(t)).orderFence).toBeUndefined()
   })
 
-  it('a grant event marks the account for good: after the gift is spent, the old-code reading still stops (HG2)', async () => {
+  it('a grant event marks the account for good: after the gift is spent, the old-code reading still stops', async () => {
     const t = convexTest(schema, modules)
     await opened(t, Z)
     expect((await account(t)).grantSeenAt).toEqual(expect.any(Number))
@@ -965,6 +965,20 @@ describe('a Tab contract without the grant views', () => {
       t.action(internal.chain.tabReconcile.runApply, { reader: READER })
     ).rejects.toThrow(/server's copy/)
   })
+
+  it.each([
+    ['GiftGranted', () => giftGranted(GIFT, GIFT)],
+    ['GrantKeyRaised', () => grantKeyRaised(0, GIFT)],
+  ])(
+    '%s alone marks the account as one a grant reached',
+    async (_name, event) => {
+      const t = convexTest(schema, modules)
+      await seed(t)
+      expect((await account(t)).grantSeenAt).toBeUndefined()
+      await ingest(t, ...tx(event()))
+      expect((await account(t)).grantSeenAt).toEqual(expect.any(Number))
+    }
+  )
 
   it('the setting unset during a read stops the read at its close', async () => {
     const t = convexTest(schema, modules)

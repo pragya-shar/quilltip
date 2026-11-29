@@ -617,6 +617,11 @@ released-line merge `d77eca41`):
    only when `withFields` is 0 on every page: a failed push prints rows.
 4. Roll back.
 
+Once grants are on, accounts a grant reached carry the optional field
+`tabAccounts.grantSeenAt`, which code from before it refuses when its
+schema is pushed: a rollback past it needs that field cleared first, or a
+target that knows it.
+
 ```bash
 bunx convex run chain/tabReconcile:clearAutoTries '{}'
 bunx convex run chain/tabReconcile:clearAutoTries '{"apply":true}'
