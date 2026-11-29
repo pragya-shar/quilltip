@@ -13,12 +13,14 @@
  * `--suite` runs only the named suites and starts only their servers. CI runs
  * the suites as parallel shards (`.github/workflows/ci.yml`).
  *
- * `--build-only` starts each selected server alone, waits until it answers
- * and stops it; no browser runs. A server bundles product code with its own
+ * `--build-only` loads each selected server in a fresh process and exits
+ * after its build and bind complete; no browser runs. A server bundles product code with its own
  * stand-ins, so a stand-in that lacks an export the bundled code imports
  * fails here, as it fails a CI shard, in about a minute for every suite.
  */
-import { spawn, type ChildProcess } from 'child_process'
+import { spawn, spawnSync, type ChildProcess } from 'child_process'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { selectFixtures, type Fixture } from './fixture-suites'
 
 const READY_TIMEOUT_MS = 120_000
@@ -56,36 +58,29 @@ async function portAnswers(port: number): Promise<boolean> {
   }
 }
 
-/** Start each server alone and stop it once it answers: every build checked. */
-async function buildOnly(selected: readonly Fixture[]): Promise<number> {
+/** Each entry builds its bundle and binds its port before its import resolves. */
+function buildOnly(selected: readonly Fixture[]): number {
   const failed: string[] = []
   for (const fixture of selected) {
-    if (await portAnswers(fixture.port)) {
-      console.error(
-        `FIXTURE-BUILD-FAILED ${fixture.name}: port ${fixture.port} is already in use`
-      )
-      failed.push(fixture.name)
-      continue
-    }
-    const server = spawn(process.execPath, [fixture.server], {
-      stdio: 'inherit',
-    })
-    const exited = new Promise((resolve) => server.once('exit', resolve))
-    try {
-      await waitForPort(fixture.port, server)
+    // Waiting for an HTTP response could mistake another checkout's server
+    // for this one. Only the process loading this entry can report success.
+    const entry = pathToFileURL(resolve(fixture.server)).href
+    const result = spawnSync(
+      process.execPath,
+      ['--eval', 'await import(process.argv[1]); process.exit(0)', entry],
+      { stdio: 'inherit', timeout: READY_TIMEOUT_MS }
+    )
+    if (result.status === 0) {
       console.log(`FIXTURE-BUILD-OK ${fixture.name}`)
-    } catch (error) {
+    } else {
       console.error(
-        `FIXTURE-BUILD-FAILED ${fixture.name}: ${error instanceof Error ? error.message : error}`
+        `FIXTURE-BUILD-FAILED ${fixture.name}: ${result.error?.message ?? result.signal ?? result.status}`
       )
       failed.push(fixture.name)
-    } finally {
-      if (server.exitCode === null) server.kill()
-      await exited
     }
   }
   console.log(
-    `FIXTURE-BUILDS ${selected.length - failed.length} of ${selected.length} answered${failed.length ? `; failed: ${failed.join(', ')}` : ''}`
+    `FIXTURE-BUILDS ${selected.length - failed.length} of ${selected.length} built${failed.length ? `; failed: ${failed.join(', ')}` : ''}`
   )
   return failed.length ? 1 : 0
 }

@@ -1,4 +1,13 @@
-import { readFileSync, readdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { build, type Plugin } from 'esbuild'
 import { describe, expect, it } from 'vitest'
@@ -143,4 +152,34 @@ describe('fixture runtimes standing in for convex/react', () => {
     },
     60_000
   )
+})
+
+it('build-only reports the result of its own entry on a non-default port', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'quilltip-fixture-build-'))
+  const dir = path.join(cwd, 'e2e/fixtures/wallet')
+  const runner = path.join(root, 'scripts/run-fixture-e2e.ts')
+  const serve =
+    "Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ready') })"
+  const run = (entry: string) => {
+    writeFileSync(path.join(dir, 'server.mjs'), entry)
+    return spawnSync('bun', [runner, '--build-only', '--suite', 'wallet'], {
+      cwd,
+      timeout: 5_000,
+      encoding: 'utf8',
+    })
+  }
+  try {
+    mkdirSync(dir, { recursive: true })
+    const good = run(serve)
+    expect(good.status, good.stderr).toBe(0)
+    expect(good.stdout).toContain('FIXTURE-BUILD-OK wallet')
+    const broken = run(
+      serve + "\nawait Bun.sleep(25); throw Error('build failed')"
+    )
+    expect(broken.status).toBe(1)
+    expect(broken.stderr).toContain('FIXTURE-BUILD-FAILED wallet')
+    expect(broken.stdout).not.toContain('FIXTURE-BUILD-OK')
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
 })
