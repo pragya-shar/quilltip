@@ -985,6 +985,20 @@ describe('the dry run pages', () => {
       EMAIL_KEY_PLAN_PAGE + 1
     )
   })
+
+  test('each page names the cursor it was read from, so the helper can check the chain', async () => {
+    const t = newTest()
+    for (const email of ['one@example.test', 'two@example.test'])
+      await signUp(t, email)
+    const page = (cursor: string | null) =>
+      t.query(internal.auth.planEmailKeys, {
+        paginationOpts: { numItems: 1, cursor },
+      })
+    const first = await page(null)
+    expect(first.startCursor).toBeNull()
+    const second = await page(first.continueCursor)
+    expect(second.startCursor).toBe(first.continueCursor)
+  })
 })
 
 describe('a reset mail queued across a deploy or a rollback', () => {
