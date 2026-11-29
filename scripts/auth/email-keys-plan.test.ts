@@ -152,5 +152,33 @@ describe('email key dry run summary', () => {
         fs.rmSync(dir, { recursive: true, force: true })
       }
     })
+
+    it('a page that is not valid JSON fails with a fixed message: no part of an address, no account id', () => {
+      const lines: string[] = []
+      const keep = (...parts: unknown[]) =>
+        lines.push(parts.map(String).join(' '))
+      vi.spyOn(console, 'log').mockImplementation(keep)
+      vi.spyOn(console, 'error').mockImplementation(keep)
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'email-keys-'))
+      try {
+        const file = path.join(dir, 'page.json')
+        // An unquoted address: a parser stops at "secret" and may quote it.
+        fs.writeFileSync(
+          file,
+          '{\n "rows": [ { "accountId": "a1", "key": secret.person@example.test } ]\n'
+        )
+        expect(runEmailKeysPlan([file])).toBe(1)
+        const out = lines.join('\n')
+        expect(out).toContain('This file is not valid JSON.')
+        expect(out).not.toMatch(/secret|person|example/i)
+        expect(out).not.toContain('a1')
+        // A file that cannot be read says only that.
+        lines.length = 0
+        expect(runEmailKeysPlan([path.join(dir, 'missing.json')])).toBe(1)
+        expect(lines.join('\n')).toContain('It cannot be read.')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
   })
 })
