@@ -3,6 +3,7 @@
 //
 //   NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3299 bun run build
 //   bun run perf:font-fallbacks
+//   FONT_FALLBACK_ALL_FACES=1 bun run perf:font-fallbacks   # every font's ratio
 //
 // Text paints in a metric-matched local face (system/font-fallbacks.css and
 // app/font-fallbacks.css) until the web font arrives. For each route, engine
@@ -447,7 +448,13 @@ function checkFaces(
     console.log(
       `  fallback faces, fonts blocked: ${blocked.fallbackFaces.join('; ')}`
     )
-  const summary = `fonts ${String(ratios.length).padStart(2)}  worst ${ratios[0] ? `${ratios[0].ratio.toFixed(3)} (${ratios[0].font})` : '-'}`
+  const worst = `fonts ${String(ratios.length).padStart(2)}  worst ${ratios[0] ? `${ratios[0].ratio.toFixed(3)} (${ratios[0].font})` : '-'}`
+  // FONT_FALLBACK_ALL_FACES=1: every font's ratio, not only the worst, so a
+  // change to one face's metrics can be measured on its own.
+  const summary =
+    process.env.FONT_FALLBACK_ALL_FACES === '1' && ratios.length > 1
+      ? `${worst}  all: ${ratios.map(({ font, ratio }) => `${font} ${ratio.toFixed(3)}`).join(', ')}`
+      : worst
   return { failures, summary }
 }
 
