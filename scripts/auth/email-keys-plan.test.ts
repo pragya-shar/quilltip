@@ -35,6 +35,8 @@ describe('email key dry run summary', () => {
           // sharesKey false for both, but the step must leave them.
           row('a3', 'Twin@Example.test'),
         ],
+        startCursor: null,
+        continueCursor: 'next',
         isDone: false,
       },
       {
@@ -44,6 +46,8 @@ describe('email key dry run summary', () => {
           row('a5', 'DONE@example.test', false, true),
           row('a6', 'zed@example.test'),
         ],
+        startCursor: 'next',
+        continueCursor: 'end',
         isDone: true,
       },
     ])
@@ -65,6 +69,7 @@ describe('email key dry run summary', () => {
         {
           rows: [row('a1', 'x@example.test')],
           isDone: true,
+          startCursor: null,
           continueCursor: 'c',
         },
         null,
@@ -77,8 +82,46 @@ describe('email key dry run summary', () => {
   })
 
   it('counts an account once when a page is read twice', () => {
-    const page = { rows: [row('a1', 'x@example.test')], isDone: true }
+    const page = {
+      rows: [row('a1', 'x@example.test')],
+      startCursor: null,
+      continueCursor: 'end',
+      isDone: true,
+    }
     expect(summarizePlan([page, page]).accounts).toBe(1)
+  })
+
+  it('withholds all IDs if the first or a middle page is missing or pages are out of order', () => {
+    const first = {
+      rows: [row('one', 'twin@example.test')],
+      startCursor: null,
+      continueCursor: 'middle',
+      isDone: false,
+    }
+    const middle = {
+      rows: [row('two', 'Twin@example.test')],
+      startCursor: 'middle',
+      continueCursor: 'last',
+      isDone: false,
+    }
+    const last = {
+      rows: [row('three', 'unique@example.test')],
+      startCursor: 'last',
+      continueCursor: 'end',
+      isDone: true,
+    }
+    for (const pages of [
+      [last],
+      [first, last],
+      [middle, first, last],
+      [first, middle],
+    ]) {
+      expect(summarizePlan(pages)).toMatchObject({ complete: false, toKey: [] })
+    }
+    expect(summarizePlan([first, middle, last])).toMatchObject({
+      complete: true,
+      toKey: ['three'],
+    })
   })
 
   describe('output', () => {
@@ -94,15 +137,17 @@ describe('email key dry run summary', () => {
           file,
           JSON.stringify({
             rows: [row('a1', 'Secret.Person@Example.test')],
+            startCursor: null,
+            continueCursor: 'next',
             isDone: false,
           })
         )
         expect(runEmailKeysPlan([file])).toBe(1)
         const out = lines.join('\n')
-        expect(out).toContain('To key: 1.')
-        expect(out).toContain('a1')
+        expect(out).toContain('To key: 0.')
+        expect(out).not.toContain('a1')
         expect(out).not.toMatch(/secret\.person|Secret\.Person/i)
-        expect(out).toContain('read the next page first')
+        expect(out).toContain('Read every page in order')
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
       }

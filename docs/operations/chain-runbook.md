@@ -289,8 +289,9 @@ release).
    its key. Two accounts not yet keyed that differ only by case both show
    `sharesKey: false` in the dry run, so do not choose from that field
    alone. The helper groups all pages by key, and every account in a group
-   of two or more is left for review. It exits with 1 until the last page
-   (`isDone`) is among the files.
+   of two or more is left for review. It prints account IDs only after it verifies every
+   cursor from the first page through the final page. If any page is missing
+   or out of order, it exits with 1. Supply the complete set in order.
 
 4. For each listed id, a window operation with exactly that id
    ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):

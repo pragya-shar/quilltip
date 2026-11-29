@@ -15,6 +15,7 @@
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { isDeepStrictEqual } from 'node:util'
 
 export type PlanRow = {
   accountId: string
@@ -22,6 +23,13 @@ export type PlanRow = {
   key: string
   keyed: boolean
   sharesKey: boolean
+}
+
+type PlanPage = {
+  rows: PlanRow[]
+  startCursor: string | null
+  continueCursor: string
+  isDone: boolean
 }
 
 export type PlanSummary = {
@@ -32,7 +40,7 @@ export type PlanSummary = {
   /** Keys held by two or more accounts, and how many accounts they hold. */
   collisions: number
   collisionAccounts: number
-  /** True when the last page says `isDone`. */
+  /** True when the pages form an unbroken chain from the first page to the last. */
   complete: boolean
 }
 
@@ -40,34 +48,63 @@ export type PlanSummary = {
  * The JSON object a page file holds. The file also holds the tool's own
  * lines; the result is the text from the first line that starts with "{".
  */
-export function pageFromText(text: string): {
-  rows: PlanRow[]
-  isDone: boolean
-} {
+export function pageFromText(text: string): PlanPage {
   const start = text.search(/^\{/m)
   if (start < 0) throw new Error('No dry run result in this file.')
   const page = JSON.parse(text.slice(start)) as {
     rows?: unknown
+    startCursor?: unknown
+    continueCursor?: unknown
     isDone?: unknown
   }
-  if (!Array.isArray(page.rows) || typeof page.isDone !== 'boolean') {
+  if (
+    !Array.isArray(page.rows) ||
+    typeof page.isDone !== 'boolean' ||
+    (page.startCursor !== null && typeof page.startCursor !== 'string') ||
+    typeof page.continueCursor !== 'string'
+  ) {
     throw new Error('This file is not a page of auth:planEmailKeys.')
   }
   for (const row of page.rows as PlanRow[]) {
     if (
+      !row ||
       typeof row.accountId !== 'string' ||
       typeof row.key !== 'string' ||
+      typeof row.sharesKey !== 'boolean' ||
       typeof row.keyed !== 'boolean'
     ) {
       throw new Error('A row is not in the dry run shape.')
     }
   }
-  return { rows: page.rows as PlanRow[], isDone: page.isDone }
+  return {
+    rows: page.rows as PlanRow[],
+    startCursor: page.startCursor,
+    continueCursor: page.continueCursor,
+    isDone: page.isDone,
+  }
 }
 
-export function summarizePlan(
-  pages: { rows: PlanRow[]; isDone: boolean }[]
-): PlanSummary {
+function allPagesRead(pages: PlanPage[]): boolean {
+  const seen = new Set<string | null>()
+  let previous: PlanPage | undefined
+  for (const page of pages) {
+    if (previous && isDeepStrictEqual(previous, page)) continue
+    if (
+      previous?.isDone ||
+      seen.has(page.startCursor) ||
+      page.startCursor !== (previous?.continueCursor ?? null)
+    )
+      return false
+    seen.add(page.startCursor)
+    if (!page.isDone && (!page.continueCursor || seen.has(page.continueCursor)))
+      return false
+    previous = page
+  }
+  return previous?.isDone === true
+}
+
+export function summarizePlan(pages: PlanPage[]): PlanSummary {
+  const complete = allPagesRead(pages)
   const byId = new Map<string, PlanRow>()
   for (const page of pages)
     for (const row of page.rows) byId.set(row.accountId, row)
@@ -79,16 +116,18 @@ export function summarizePlan(
   return {
     accounts: rows.length,
     keyed: rows.filter((row) => row.keyed).length,
-    toKey: rows
-      .filter(
-        (row) =>
-          !row.keyed && !row.sharesKey && byKey.get(row.key)!.length === 1
-      )
-      .map((row) => row.accountId)
-      .sort(),
+    toKey: complete
+      ? rows
+          .filter(
+            (row) =>
+              !row.keyed && !row.sharesKey && byKey.get(row.key)!.length === 1
+          )
+          .map((row) => row.accountId)
+          .sort()
+      : [],
     collisions: groups.length,
     collisionAccounts: groups.reduce((n, group) => n + group.length, 0),
-    complete: pages.at(-1)?.isDone === true,
+    complete,
   }
 }
 
@@ -107,7 +146,7 @@ export function runEmailKeysPlan(files: string[]): number {
       `Shared keys left for a person: ${summary.collisions} (${summary.collisionAccounts} accounts).`,
       summary.complete
         ? 'All pages read.'
-        : 'The last page is not isDone: read the next page first.',
+        : 'Read every page in order, starting with a null cursor. No account IDs can be used yet.',
       ...summary.toKey,
     ].join('\n')
   )

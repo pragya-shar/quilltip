@@ -524,7 +524,12 @@ export const planEmailKeys = internalQuery({
         sharesKey: (await keyedOthers(ctx, key, account._id)).length > 0,
       })
     }
-    return { rows, isDone: page.isDone, continueCursor: page.continueCursor }
+    return {
+      rows,
+      startCursor: paginationOpts.cursor,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    }
   },
 })
 
