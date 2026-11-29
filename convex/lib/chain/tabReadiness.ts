@@ -36,7 +36,7 @@
 import { ConvexError } from 'convex/values'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import type { Doc } from '../../_generated/dataModel'
-import type { QueryCtx } from '../../_generated/server'
+import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { readChainEnv } from './env'
 import { acceptorPublicKeyHex } from './voucher'
 
@@ -63,8 +63,9 @@ export const TAB_STATE_MAX_AGE_MS = 90 * 60 * 1000
  * allows: one failed hourly refresh leaves a state up to two hours old in
  * use, and the quarter covers the refresh's own duration and a late cron.
  *
- * Only operations that add funds or acceptances apply it (they pass the
- * time). Reads never do: a read's answer must not depend on the clock.
+ * Opening a tab and adding money apply it (they pass the time). Tab tips do
+ * not yet: their check asks this rule without the time. Reads never do: a
+ * read's answer must not depend on the clock.
  */
 export const TAB_STATE_MAX_SILENCE_MS = 135 * 60 * 1000
 
@@ -206,13 +207,14 @@ export async function readTabReadiness(
  * deployment is not ready. Withdrawals, cancellations and key revocations
  * never call it: a reader can always leave.
  *
- * Call it from a mutation only: it reads the server clock, and also
- * refuses when the Tab's state has not been read for too long
- * (`TAB_STATE_MAX_SILENCE_MS`). When that limit alone refuses, it logs one
- * line with `TAB_STATE_STALE_LOG_CODE`: no secret, only the two times.
+ * It takes a mutation's context, so a read cannot call it: it reads the
+ * server clock, and also refuses when the Tab's state has not been read
+ * for too long (`TAB_STATE_MAX_SILENCE_MS`). When that limit alone
+ * refuses, it logs one line with `TAB_STATE_STALE_LOG_CODE`: no secret,
+ * only the two times.
  */
 export async function requireTabReady(
-  ctx: QueryCtx,
+  ctx: MutationCtx,
   env: EnvLike = process.env,
   now: number = Date.now()
 ): Promise<void> {

@@ -87,21 +87,80 @@ export const storeChainConfig = internalMutation({
     /**
      * When the refresh began its reads. Stored as `refreshedAt`, so rows are
      * ordered by when their values were read, not by when they arrived.
-     * Without it the store time is used.
+     * Without it the store time is used. A time that is not a number, or is
+     * later than now, counts as now: no refresh began in the future.
      */
     startedAt: v.optional(v.number()),
   },
+  /**
+   * `stored`: the refresh became the row. `tabStateMerged`: it began before
+   * the stored one and was not stored, but its whole read of the Tab was
+   * combined into the row (see the handler).
+   */
+  returns: v.object({ stored: v.boolean(), tabStateMerged: v.boolean() }),
   handler: async (ctx, args) => {
     const existing = await ctx.db
       .query('chainConfig')
       .withIndex('by_network', (q) => q.eq('network', args.network))
       .first()
-    const { startedAt, ...values } = args
-    const row = { ...values, refreshedAt: startedAt ?? Date.now() }
+    const now = Date.now()
+    /** A stored time is never in the future and always a number. */
+    const pastTime = (value: number | undefined): number | undefined =>
+      value === undefined || !Number.isFinite(value)
+        ? undefined
+        : Math.min(value, now)
+    const { startedAt, tabStateReadAt: givenReadAt, ...values } = args
+    const tabStateReadAt = pastTime(givenReadAt)
+    const row = {
+      ...values,
+      ...(tabStateReadAt === undefined ? {} : { tabStateReadAt }),
+      refreshedAt: pastTime(startedAt) ?? now,
+    }
     // Two refreshes can overlap (the hourly one and one started by hand),
-    // and the one that began first can arrive last. Its values are older in
-    // every part, so it never replaces the stored one.
-    if (existing && row.refreshedAt < existing.refreshedAt) return
+    // and the one that began first can arrive last. It never replaces the
+    // stored one.
+    if (existing && row.refreshedAt < existing.refreshedAt) {
+      // Its read of the Tab can still be the newest whole one: the stored
+      // refresh may have failed its Tab reads and kept parts from an older
+      // refresh. Such a read is not thrown away. It is combined into the
+      // row toward "not ready", because some stored parts may be newer than
+      // it: paused if either says so, only the keys and role holders both
+      // list, and the Tab's state counts as read when this refresh began.
+      const wholeTabRead =
+        tabStateReadAt !== undefined &&
+        args.tabAcceptorKeys !== undefined &&
+        args.tabSettlers !== undefined &&
+        args.paused.tab !== undefined
+      const sameSet =
+        existing.chainEpoch === args.chainEpoch &&
+        existing.coreContractId === args.coreContractId &&
+        existing.tabContractId === args.tabContractId
+      if (
+        wholeTabRead &&
+        sameSet &&
+        (existing.tabStateReadAt === undefined ||
+          tabStateReadAt > existing.tabStateReadAt)
+      ) {
+        const inBoth = (stored: string[] | undefined, read: string[]) =>
+          stored === undefined
+            ? read
+            : read.filter((value) => stored.includes(value))
+        await ctx.db.patch(existing._id, {
+          tabAcceptorKeys: inBoth(
+            existing.tabAcceptorKeys,
+            args.tabAcceptorKeys!
+          ),
+          tabSettlers: inBoth(existing.tabSettlers, args.tabSettlers!),
+          tabStateReadAt,
+          paused: {
+            ...existing.paused,
+            tab: existing.paused.tab === true || args.paused.tab === true,
+          },
+        })
+        return { stored: false, tabStateMerged: true }
+      }
+      return { stored: false, tabStateMerged: false }
+    }
     if (!existing) {
       await ctx.db.insert('chainConfig', row)
     } else if (
@@ -120,6 +179,7 @@ export const storeChainConfig = internalMutation({
         lastError: args.lastError,
       })
     }
+    return { stored: true, tabStateMerged: false }
   },
 })
 
@@ -176,10 +236,21 @@ export async function readView(
 /**
  * Hourly cron. Does nothing until `CORE_CONTRACT_ID` is set. A failed view
  * keeps the previous value and records `lastError`.
+ *
+ * `stored` is false when a refresh that began later was stored first: this
+ * one's values are not the row. `tabStateMerged` says its whole read of the
+ * Tab was still combined into the row.
  */
 export const refreshChainConfig = internalAction({
   args: {},
-  handler: async (ctx) => {
+  handler: async (
+    ctx
+  ): Promise<{
+    refreshed: boolean
+    stored?: boolean
+    tabStateMerged?: boolean
+    errors?: string[]
+  }> => {
     const chain = readChainEnv()
     if (!chain.coreContractId) return { refreshed: false }
     // Every value below is read at or after this moment. The store orders
@@ -300,26 +371,29 @@ export const refreshChainConfig = internalAction({
       Object.fromEntries(
         Object.entries(o).filter(([, value]) => value !== undefined)
       ) as Partial<T>
-    await ctx.runMutation(internal.chain.config.storeChainConfig, {
-      network: chain.network,
-      chainEpoch: chain.chainEpoch,
-      ...defined({
-        coreContractId: chain.coreContractId ?? undefined,
-        tabContractId: chain.tabContractId ?? undefined,
-        nftContractId: chain.nftContractId ?? undefined,
-        tokenContractId: chain.tokenContractId ?? undefined,
-        minTip,
-        feeBps,
-        nftThreshold,
-        nftThresholdToken,
-        tabAcceptorKeys,
-        tabSettlers,
-        tabStateReadAt,
-        lastError: errors.length ? errors.join('; ').slice(0, 500) : undefined,
-      }),
-      paused: defined(paused),
-      startedAt,
-    })
+    const outcome: { stored: boolean; tabStateMerged: boolean } =
+      await ctx.runMutation(internal.chain.config.storeChainConfig, {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        ...defined({
+          coreContractId: chain.coreContractId ?? undefined,
+          tabContractId: chain.tabContractId ?? undefined,
+          nftContractId: chain.nftContractId ?? undefined,
+          tokenContractId: chain.tokenContractId ?? undefined,
+          minTip,
+          feeBps,
+          nftThreshold,
+          nftThresholdToken,
+          tabAcceptorKeys,
+          tabSettlers,
+          tabStateReadAt,
+          lastError: errors.length
+            ? errors.join('; ').slice(0, 500)
+            : undefined,
+        }),
+        paused: defined(paused),
+        startedAt,
+      })
     if (chain.v2Enabled) {
       // One line per cause, with its own code; never a secret or a key.
       const readiness = await ctx.runQuery(internal.chain.tabReadiness.read, {})
@@ -329,7 +403,7 @@ export const refreshChainConfig = internalAction({
         )
       }
     }
-    return { refreshed: true, errors }
+    return { refreshed: true, ...outcome, errors }
   },
 })
 

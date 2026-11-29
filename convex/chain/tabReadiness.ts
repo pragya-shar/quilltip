@@ -20,6 +20,9 @@ async function detail(ctx: QueryCtx) {
     ...evaluateTabReadiness(process.env, config),
     v2Enabled: readChainEnv().v2Enabled,
     refreshedAt: config?.refreshedAt ?? null,
+    // When the Tab's state was last read whole: the clock limit on opening
+    // a tab and adding money counts from here, not from `refreshedAt`.
+    tabStateReadAt: config?.tabStateReadAt ?? null,
   }
 }
 
