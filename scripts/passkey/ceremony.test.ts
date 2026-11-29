@@ -411,6 +411,8 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
     expect(signInSession.confirmingSince()).not.toBeNull()
 
     signInSession.settle()
+    // A tap needs a held challenge: wait for the one fetched after the run.
+    await vi.waitFor(() => expect(flow.hasFresh()).toBe(true))
     startRegistration.mockRejectedValueOnce(
       Object.assign(new Error('x'), { name: 'NotAllowedError' })
     )
