@@ -157,6 +157,7 @@ import type * as users from "../users.js";
 import type * as waitlist from "../waitlist.js";
 import type * as walletLink from "../walletLink.js";
 import type * as write from "../write.js";
+import type * as writerLines from "../writerLines.js";
 import type * as xlmPrice from "../xlmPrice.js";
 
 import type {
@@ -315,6 +316,7 @@ declare const fullApi: ApiFromModules<{
   waitlist: typeof waitlist;
   walletLink: typeof walletLink;
   write: typeof write;
+  writerLines: typeof writerLines;
   xlmPrice: typeof xlmPrice;
 }>;
 
