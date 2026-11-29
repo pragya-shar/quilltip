@@ -152,6 +152,7 @@ import type * as schema_practice from "../schema/practice.js";
 import type * as schema_sponsor from "../schema/sponsor.js";
 import type * as schema_tokens from "../schema/tokens.js";
 import type * as schema_write from "../schema/write.js";
+import type * as search from "../search.js";
 import type * as shares from "../shares.js";
 import type * as shelf from "../shelf.js";
 import type * as sponsor from "../sponsor.js";
@@ -328,6 +329,7 @@ declare const fullApi: ApiFromModules<{
   "schema/sponsor": typeof schema_sponsor;
   "schema/tokens": typeof schema_tokens;
   "schema/write": typeof schema_write;
+  search: typeof search;
   shares: typeof shares;
   shelf: typeof shelf;
   sponsor: typeof sponsor;

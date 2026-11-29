@@ -599,6 +599,45 @@ describe('a balance and this device not set up: the key check decides', () => {
     })
     expect(opened).toEqual([])
     expect(assigned).toEqual([])
+    // Never silent: the bar says nothing was sent.
+    expect(text()).toContain('Nothing sent')
+  })
+
+  it('another reader signing in while a press waits: it opens nothing for them', async () => {
+    const KEY = '__convexAuthJWT_httpsxconvexcloud'
+    const token = (sub: string) =>
+      `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
+    const { paymentsStore } = await import('@/lib/payments/store')
+    process.env.NEXT_PUBLIC_CONVEX_URL = 'https://x.convex.cloud'
+    localStorage.setItem(KEY, token('u1|s1'))
+    act(() => paymentsStore.readSession())
+    try {
+      render({ live: deviceLive('checking'), passage: LINE })
+      act(() => held().click())
+      // Another reader's token in this browser before the answer.
+      localStorage.setItem(KEY, token('u2|s2'))
+      act(() => paymentsStore.readSession())
+      render({ live: deviceLive('no') })
+      act(() => vi.advanceTimersByTime(6000))
+      expect(opened).toEqual([])
+      expect(assigned).toEqual([])
+    } finally {
+      localStorage.removeItem(KEY)
+      act(() => paymentsStore.readSession())
+      delete process.env.NEXT_PUBLIC_CONVEX_URL
+    }
+  })
+
+  it('after one press ran out its wait, the next press waits again', async () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    act(() => vi.advanceTimersByTime(5100))
+    expect(held().hasAttribute('data-loading')).toBe(false)
+    act(() => vi.advanceTimersByTime(500))
+    act(() => held().click())
+    act(() => vi.advanceTimersByTime(100))
+    // Still waiting for the check: the wait's own limit starts afresh.
+    expect(held().hasAttribute('data-loading')).toBe(true)
   })
 
   it('a check that never answers holds the press 5 s at most, then the set-up', async () => {
