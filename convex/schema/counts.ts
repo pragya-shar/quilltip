@@ -160,6 +160,26 @@ export const countsTables = {
     .index('by_count', ['count', 'passageId']),
 
   /**
+   * A line's figure for its writer alone, as of the last daily copy: the
+   * count with its label and no floor (`writerLineOf`). Only the writer's
+   * own reads (`convex/writerLines.ts`) read it; no public read does. Like
+   * every copy it keeps a day and no time. It holds no row for a line at 0.
+   */
+  writerLineSnapshots: defineTable({
+    articleId: v.id('articles'),
+    passageId: v.string(),
+    authorId: v.id('users'),
+    label: labelValidator,
+    count: v.number(),
+    day: v.string(),
+    /** Copied from `passageStats.quote`; server only, never returned. */
+    quote: v.union(v.string(), v.null()),
+  })
+    .index('by_article_passage', ['articleId', 'passageId'])
+    .index('by_article_count', ['articleId', 'count', 'passageId'])
+    .index('by_author_count', ['authorId', 'count', 'passageId']),
+
+  /**
    * The daily snapshot's position (one row, key `daily`): `articleTipStats`
    * first, then `passageStats`. A run copies each running figure that
    * differs from its public copy; a run already finished today does nothing.

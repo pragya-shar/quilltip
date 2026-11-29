@@ -70,6 +70,13 @@ export const SHARDS: readonly Shard[] = [
   { shard: 'presentation', suites: 'recovery,avatar', browsers: 'chromium' },
   { shard: 'payments', suites: 'payments', browsers: 'chromium' },
   { shard: 'wallet', suites: 'wallet', browsers: 'chromium' },
+  // Article images (#615): the server HTML, the read-only body and the
+  // writing editor, in Chromium and WebKit.
+  {
+    shard: 'article-images',
+    suites: 'article-images',
+    browsers: 'chromium webkit',
+  },
   // The tab session-key suite runs in all three engines.
   { shard: 'tab', suites: 'tab', browsers: 'chromium firefox webkit' },
   // The tab screens: every state in Chromium, key paths in all three.

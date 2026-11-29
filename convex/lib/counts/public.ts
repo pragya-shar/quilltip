@@ -49,6 +49,14 @@ function labelAndCount(f: Running): { label: CountLabel; count: number } {
     : { label: 'tips', count: f.tipCount }
 }
 
+/**
+ * A line's figure for its own writer: the same one figure, with no floor.
+ * Never for a public read: below the floor it can be one person's tip.
+ */
+export function writerLineOf(f: Running): { label: CountLabel; count: number } {
+  return labelAndCount(f)
+}
+
 /** A line's public figure: its count, or 0 below the contributor floor. */
 export function publicLineOf(f: Running): { label: CountLabel; count: number } {
   const { label, count } = labelAndCount(f)

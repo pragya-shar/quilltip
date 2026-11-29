@@ -7,10 +7,13 @@
  *   `baseUpdatedAt`, and a newer save is never overwritten (`draft-changed`),
  *   so one device can never silently replace another's words; with `clientId` a repeated create
  *   returns the draft it already made. It never touches the excerpt, tags,
- *   cover image or writer notes.
+ *   cover image or writer notes. The document is stored as every article
+ *   body is (`storedArticleContent`: a link mark keeps only its address).
  * - `publish` requires the `updatedAt` the writer last saw, so the text
  *   published is the text on their screen; it refuses a document that is too
- *   large, and makes a permanent copy only when `permanentCopy` is true. The
+ *   large or holds an image from outside this deployment's storage and the
+ *   listed hosts (`image-host`, with the refusal text in `message`), and
+ *   makes a permanent copy only when `permanentCopy` is true. The
  *   readability refusal (`document-not-readable`) cannot fire yet:
  *   `READING_SANITIZER` (`convex/lib/write/document.ts`) is null until the
  *   article view's sanitiser is in this tree.
@@ -62,6 +65,9 @@ import {
   wordsOf,
 } from './lib/write/document'
 import { permanentStorageEnabled } from './permanentStorage'
+import { storedArticleContent } from './lib/articleContent'
+import { refusedImageSource } from './lib/articleImages'
+import { imageSourceRefusal } from '../lib/security/imageSourceRefusal'
 import { chainOrNull, registrationOf } from './publishing'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
@@ -206,10 +212,9 @@ export const saveDraft = mutation({
     }
     const shape = documentShapeProblem(args.content)
     if (shape) throw new ConvexError(shape)
-    if (
-      isDocumentTooLarge(args.content) ||
-      sanitizerFindsTooLarge(args.content)
-    ) {
+    // As stored: a link mark keeps only its address (`storedArticleContent`).
+    const content = storedArticleContent(args.content)
+    if (isDocumentTooLarge(content) || sanitizerFindsTooLarge(content)) {
       throw new ConvexError({ code: 'draft-too-large' })
     }
 
@@ -240,11 +245,11 @@ export const saveDraft = mutation({
           : article.slug
       await ctx.db.patch(article._id, {
         title: args.title,
-        content: args.content,
-        readTime: estimateArticleReadingMinutes(args.content),
+        content,
+        readTime: estimateArticleReadingMinutes(content),
         searchContent: buildSearchContent(args.title, article.excerpt, {
           tags: article.tags,
-          content: args.content,
+          content,
         }),
         ...(slug !== article.slug ? { slug } : {}),
         updatedAt,
@@ -290,7 +295,7 @@ export const saveDraft = mutation({
     const id = await ctx.db.insert('articles', {
       slug,
       title: args.title,
-      content: args.content,
+      content,
       published: false,
       authorId: userId,
       authorUsername: user.username,
@@ -298,13 +303,13 @@ export const saveDraft = mutation({
       authorAvatar: user.avatar,
       tags: [],
       searchContent: buildSearchContent(args.title, undefined, {
-        content: args.content,
+        content,
       }),
       viewCount: 0,
       highlightCount: 0,
       tipCount: 0,
       totalTipsUsd: 0,
-      readTime: estimateArticleReadingMinutes(args.content),
+      readTime: estimateArticleReadingMinutes(content),
       createdAt: now,
       updatedAt: now,
     })
@@ -316,7 +321,7 @@ export const saveDraft = mutation({
         createdAt: now,
       })
     }
-    await syncArticleUploadReferences(ctx, id, null, { content: args.content })
+    await syncArticleUploadReferences(ctx, id, null, { content })
     await syncDeskRow(ctx, id)
     return { id, updatedAt: now, created: true }
   },
@@ -360,6 +365,15 @@ export const publish = mutation({
     }
     const reading = checkReadingDocument(article.content)
     if (!reading.ok) throw new ConvexError({ code: reading.code })
+    // Images only from this deployment's storage and the listed hosts, as
+    // `articles.publishArticle` requires.
+    const refused = refusedImageSource(article)
+    if (refused) {
+      throw new ConvexError({
+        code: 'image-host',
+        message: imageSourceRefusal(refused.src),
+      })
+    }
 
     const user = await ctx.db.get(userId)
     if (!user) throw new ConvexError({ code: 'not-signed-in' })

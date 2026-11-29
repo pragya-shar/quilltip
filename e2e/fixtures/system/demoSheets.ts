@@ -13,6 +13,11 @@ export const sheets: SheetDeclarations = {
       props?.amount ? `Add money to tip ${props.amount}` : 'Add money',
     load: () => slow(() => import('./DemoSheetBody')),
   },
+  // Opened from inside the lazy sheet: a sheet over a sheet.
+  'demo-inner': {
+    title: 'A sheet over a sheet',
+    load: () => import('./DemoSheetBody'),
+  },
   'demo-broken': {
     title: 'Withdraw',
     load: () => {
