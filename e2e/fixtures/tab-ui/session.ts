@@ -8,9 +8,9 @@ import {
   TAB_DB_NAME,
   closeTabDb,
   createSessionKeyStore,
-  supportsWebCryptoEd25519,
 } from '../../../lib/stellar/v2/tab'
 import { noteSeenKeyIds } from '../../../lib/tab-ui/device-memory'
+import { supportsEd25519WithRetry } from '../key-support'
 import { FIXTURE_READER, FIXTURE_TAB } from './constants'
 import { traceKeyCalls } from './key-steps'
 import { SCENARIOS, type DeviceSetup } from './scenarios'
@@ -114,7 +114,9 @@ async function setUpDevice(kind: DeviceSetup) {
   // The library checks Ed25519 support on its first key and keeps the
   // answer; checking first keeps that check apart in the steps (#658).
   noteBoot('key support check')
-  noteBoot(`key support checked: ${await supportsWebCryptoEd25519()}`)
+  noteBoot(
+    `key support checked: ${await supportsEd25519WithRetry({ note: noteBoot })}`
+  )
   const key = await store.generate(scope)
   noteBoot('key generated')
   if (kind === 'pending') return

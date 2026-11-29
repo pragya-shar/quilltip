@@ -14,13 +14,13 @@
 import {
   TabClientError,
   sessionKeyStatus,
-  supportsWebCryptoEd25519,
   type LocalSessionKeyInfo,
   type SessionKey,
   type SessionKeyScope,
   type SessionKeyStore,
 } from '../../../lib/stellar/v2/tab'
 import { bytesToHex } from '../../../lib/stellar/v2/tab/bytes'
+import { supportsEd25519WithRetry } from '../key-support'
 import type { KeyStepPlan, Scenario } from './scenarios'
 
 /**
@@ -221,8 +221,9 @@ export function memoryKeyStore(
       if (plan.generate === 'probe-hang') {
         if (call === 1) stallFirstSupportCheck(log)
         // The library's own support check, as its `generate` runs it: a new
-        // one for every attempt unless an earlier one settled.
-        if (!(await supportsWebCryptoEd25519()))
+        // one for every attempt unless an earlier one settled. A rejected
+        // check is the engine's (#658), tried again by the fixture.
+        if (!(await supportsEd25519WithRetry()))
           throw new Error('This browser has no WebCrypto Ed25519.')
       }
       const key = keep(scope, take())
