@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   SIGNED_IN_MARKER,
+  SIGN_OUT_SERVER_LIMIT_MS,
   isSigningOut,
   markSignedIn,
   settleSignedOut,
@@ -74,6 +75,101 @@ describe('the signed-in marker', () => {
     const storage = memoryStorage({ [RECORD]: '{}', [KIT]: 'G...' })
     expect(await settleSignedOut(storage, async () => {})).toBe(false)
     expect(walletKeys(storage)).toEqual([])
+  })
+})
+
+describe('a sign-out always ends on this device', () => {
+  const REFRESH = '__convexAuthRefreshToken_example'
+
+  it('a server that answers in time: confirmed, and the library erased the sign-in', async () => {
+    const storage = memoryStorage({
+      [TOKEN]: 't',
+      [REFRESH]: 'r',
+      [SIGNED_IN_MARKER]: '1',
+    })
+    const cleanups = vi.fn(async () => {})
+    const outcome = await signOutHere(
+      async () => {
+        storage.removeItem(TOKEN)
+        storage.removeItem(REFRESH)
+      },
+      storage,
+      WHO,
+      cleanups,
+      null
+    )
+    expect(outcome).toBe('confirmed')
+    expect(cleanups).toHaveBeenCalledTimes(1)
+    expect(storage.getItem(SIGNED_IN_MARKER)).toBeNull()
+  })
+
+  it('a server that never answers: past the limit the stored sign-in is erased here, the cleanups run, and it says so', async () => {
+    vi.useFakeTimers()
+    try {
+      const storage = memoryStorage({
+        [TOKEN]: 't',
+        [REFRESH]: 'r',
+        [SIGNED_IN_MARKER]: '1',
+        unrelated: 'kept',
+      })
+      const cleanups = vi.fn(async () => {})
+      let settled = false
+      const outcome = signOutHere(
+        () => new Promise<void>(() => {}),
+        storage,
+        WHO,
+        cleanups,
+        null
+      ).finally(() => (settled = true))
+      await vi.advanceTimersByTimeAsync(SIGN_OUT_SERVER_LIMIT_MS - 1)
+      // Still waiting for the server, the sign-in still stored.
+      expect(settled).toBe(false)
+      expect(storage.getItem(TOKEN)).toBe('t')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await outcome).toBe('this-device')
+      expect([...storage.map.keys()]).toEqual(['unrelated'])
+      expect(cleanups).toHaveBeenCalledTimes(1)
+      expect(isSigningOut()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps sign-out unconfirmed when storage refuses to erase the refresh token', async () => {
+    const storage = memoryStorage({ [TOKEN]: 't', [REFRESH]: 'r' })
+    const remove = storage.removeItem.bind(storage)
+    storage.removeItem = (key: string) => {
+      if (key === REFRESH) throw new Error('Read-only storage')
+      remove(key)
+    }
+    const cleanup = vi.fn(async () => {})
+    const result = await signOutHere(
+      () => new Promise<void>(() => {}),
+      storage,
+      WHO,
+      cleanup,
+      null,
+      1
+    )
+    expect(result).toBe('unverified')
+    expect(storage.getItem(REFRESH)).toBe('r')
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(isSigningOut()).toBe(false)
+  })
+
+  it('a rejected call with no stored sign-in confirms only local sign-out', async () => {
+    const storage = memoryStorage({ [TOKEN]: 't', [SIGNED_IN_MARKER]: '1' })
+    const outcome = await signOutHere(
+      async () => {
+        storage.removeItem(TOKEN)
+        throw new Error('already signed out')
+      },
+      storage,
+      WHO,
+      async () => {},
+      null
+    )
+    expect(outcome).toBe('this-device')
   })
 })
 
