@@ -17,6 +17,8 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import { isDeepStrictEqual } from 'node:util'
 
+import { LIVE_WINDOW_FUNCTION_SHAPES } from './lib/live-window'
+
 export type PlanRow = {
   accountId: string
   storedId: string
@@ -46,6 +48,15 @@ export type PlanSummary = {
 
 /** A page file that cannot be used; its message is fixed text only. */
 class PageError extends Error {}
+
+/**
+ * The window tool's own check of `auth:applyEmailKey`'s `accountId`: the
+ * helper lists only ids the step's command accepts, and refuses a page
+ * whose rows hold anything else there (an address in the wrong field, an
+ * edited file).
+ */
+const accountIdCheck =
+  LIVE_WINDOW_FUNCTION_SHAPES['auth:applyEmailKey']!.args.accountId!
 
 /**
  * The JSON object a page file holds. The file also holds the tool's own
@@ -78,7 +89,8 @@ export function pageFromText(text: string): PlanPage {
   for (const row of page.rows as PlanRow[]) {
     if (
       !row ||
-      typeof row.accountId !== 'string' ||
+      accountIdCheck(row.accountId) !== null ||
+      typeof row.storedId !== 'string' ||
       typeof row.key !== 'string' ||
       typeof row.sharesKey !== 'boolean' ||
       typeof row.keyed !== 'boolean'
@@ -147,15 +159,19 @@ export function runEmailKeysPlan(files: string[]): number {
     return 2
   }
   const pages: PlanPage[] = []
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     try {
       pages.push(pageFromText(fs.readFileSync(file, 'utf8')))
     } catch (error) {
       // Only this file's own fixed messages, or that it cannot be read: never
       // a stack or a parser message, which could quote part of an address.
+      // The file is named by its place in the list, not its path: a path can
+      // hold an address too.
       const own =
         error instanceof PageError ? error.message : 'It cannot be read.'
-      console.error(`${file}: ${own} No account IDs can be used.`)
+      console.error(
+        `Page file ${index + 1}: ${own} No account IDs can be used.`
+      )
       return 1
     }
   }
