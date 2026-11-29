@@ -225,6 +225,20 @@ async function userIdOn(page: Page) {
   return userIdWith(await tokenOf(page))
 }
 
+/**
+ * Playwright's WebKit on Linux has no WebAuthn: it defines
+ * `PublicKeyCredential` as a plain object, not a constructor. The page then
+ * offers the email form alone (`lib/passkey/support.ts`), and the WebAuthn
+ * library would refuse to start. So on Linux, WebKit checks that fallback,
+ * and CI runs these passkey tests in WebKit on macOS, which has WebAuthn
+ * (job "Playwright (local auth, WebKit passkeys)").
+ */
+function noWebAuthnHere(browserName: string): boolean {
+  return browserName === 'webkit' && process.platform === 'linux'
+}
+const NO_WEBAUTHN =
+  "Playwright's WebKit on Linux has no WebAuthn; CI runs this in WebKit on macOS"
+
 test.describe('passkey account', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
@@ -234,6 +248,7 @@ test.describe('passkey account', () => {
     context,
     page,
   }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
     const auth = await authenticatorFor(browserName, context, page)
     const token = await createAccountOnPage(page)
     const ids = await auth.credentialIds()
@@ -272,6 +287,7 @@ test.describe('passkey account', () => {
     context,
     page,
   }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
     await authenticatorFor(browserName, context, page)
     await createAccountOnPage(page)
     const signIn = await openSignIn(page, 'sign-in')
@@ -305,6 +321,7 @@ test.describe('passkey account', () => {
     context,
     page,
   }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
     const auth = await authenticatorFor(browserName, context, page)
     const signIn = await openSignIn(page, 'sign-in')
     await auth.refuseNext()
@@ -319,8 +336,10 @@ test.describe('passkey account', () => {
   })
 
   test('the passkey button and the email fields fit a phone', async ({
+    browserName,
     page,
   }) => {
+    test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
     const passkey = await openSignIn(page, 'sign-in')
     // The passkey is the one primary button; the email submit is secondary.
     await expect(passkey).toHaveAttribute('data-variant', 'primary')
@@ -340,5 +359,27 @@ test.describe('passkey account', () => {
       .getByLabel('Email')
       .evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
     expect(inputSize).toBeGreaterThanOrEqual(16)
+  })
+
+  test('a browser without WebAuthn gets the email form alone', async ({
+    browserName,
+    page,
+  }) => {
+    test.skip(
+      !noWebAuthnHere(browserName),
+      'This browser has WebAuthn; the tests above sign in with a passkey'
+    )
+    await page.goto(
+      onLocalhost(`/signin?returnTo=${encodeURIComponent('/terms')}`)
+    )
+    expect(
+      await page.evaluate(() => typeof window.PublicKeyCredential)
+    ).not.toBe('function')
+    await expect(page.getByLabel('Email')).toBeEditable()
+    await expect(page.getByLabel('Password', { exact: true })).toBeEditable()
+    await expect(
+      page.getByRole('button', { name: 'Sign in', exact: true })
+    ).toBeVisible()
+    await expect(page.getByRole('button', { name: /passkey/i })).toHaveCount(0)
   })
 })

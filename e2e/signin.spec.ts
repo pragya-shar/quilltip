@@ -963,10 +963,71 @@ test.describe('fit and contrast', () => {
   })
 })
 
+/**
+ * The page draws the passkey button only in a browser with WebAuthn
+ * (`lib/passkey/support.ts`). The fixture's stand-in flow never calls
+ * WebAuthn, so these suites set what the page sees, the same in every
+ * engine: Playwright's WebKit on Linux has no WebAuthn (it defines
+ * `PublicKeyCredential` as a plain object, not a constructor), while
+ * Chromium and WebKit on macOS have it. A real ceremony runs in
+ * e2e/passkey-account.spec.ts.
+ */
+function browserWithWebAuthn() {
+  if (typeof window.PublicKeyCredential !== 'function') {
+    Object.defineProperty(window, 'PublicKeyCredential', {
+      configurable: true,
+      writable: true,
+      value: function PublicKeyCredential() {},
+    })
+  }
+  if (typeof navigator.credentials?.create !== 'function') {
+    const refuse = () =>
+      Promise.reject(
+        new DOMException('Not in this fixture.', 'NotAllowedError')
+      )
+    Object.defineProperty(navigator, 'credentials', {
+      configurable: true,
+      value: { create: refuse, get: refuse },
+    })
+  }
+}
+
+function browserWithoutWebAuthn() {
+  Object.defineProperty(window, 'PublicKeyCredential', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  })
+}
+
+// A browser without passkeys (some in-app browsers) gets the email form
+// alone, with no passkey button.
+test.describe('a browser without passkeys', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithoutWebAuthn)
+  })
+
+  test('shows the email form alone', async ({ page }) => {
+    await page.goto('/signin')
+    await expect(page.getByLabel('Email')).toBeEditable()
+    await expect(page.getByLabel('Password', { exact: true })).toBeEditable()
+    await expect(
+      page.getByRole('button', { name: 'Sign in', exact: true })
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Sign in with a passkey' })
+    ).toHaveCount(0)
+  })
+})
+
 // The passkey button's code loads after the page. The fixture's stand-in
 // (fixtures/signin/passkeyFlow.ts) holds that load at a gate or fails it
 // once; a run counts one ceremony.
 test.describe('the passkey button loads after the page', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithWebAuthn)
+  })
+
   const passkey = (page: Page) =>
     page.getByRole('button', { name: 'Sign in with a passkey' })
   const fixture = (page: Page) =>
