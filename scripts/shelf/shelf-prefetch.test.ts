@@ -2,7 +2,9 @@
 /**
  * The Shelf never prefetches an article on render (its rows open articles,
  * old pages or pages behind the route check): its links go through the
- * shell's AppLink. Each row is rendered against the real route tree and
+ * shell's AppLink, which draws a plain link to a page the old layout
+ * serves, so a click is one document load and nothing is prefetched. Each
+ * row is rendered against the real route tree and
  * every link is checked; scripts/system/legacy-routes.test.ts holds every
  * surface to AppLink.
  */
@@ -87,7 +89,7 @@ beforeAll(async () => {
   )
 })
 
-test('a rendered Shelf prefetches no page the old layout serves', () => {
+test('a rendered Shelf links each page the old layout serves with a plain link', () => {
   const pages = [...markup.matchAll(/<a\b[^>]*>/g)]
     .map((m) => ({
       href: /href="([^"]*)"/.exec(m[0])?.[1] ?? '',
@@ -98,5 +100,6 @@ test('a rendered Shelf prefetches no page the old layout serves', () => {
     '/priya/notes-on-a-borrowed-kitchen',
     '/noor/ras-al-hadd?highlight=keptfixture0001',
   ])
-  for (const link of pages) expect(link.prefetch, link.href).toBe('false')
+  // Not drawn by next/link, so no client navigation and no prefetch.
+  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
 })
