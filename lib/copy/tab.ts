@@ -137,7 +137,7 @@ export const TAB_HISTORY = {
   to: (name: string) => `To ${name}`,
   readMore: 'Read more',
   /** The settler's rule (convex/lib/chain/settler.ts), not a fixed wait. */
-  accepted: 'Settles at 5 XLM to this writer, or after 6 hours',
+  accepted: 'Settles on Stellar testnet, usually within a minute',
 } as const
 
 export const TAB_CLOSE = {
@@ -178,7 +178,7 @@ export const TAB_SETTLEMENT = {
 export const TAB_TIP = {
   heading: 'Tip from your tab',
   noPrompt:
-    'No wallet prompt. Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old.',
+    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
   /** After the amount: "12.5 XLM free in your tab". */
   freeSuffix: 'free in your tab',
   amountLabel: 'Tip amount',
@@ -243,11 +243,16 @@ export const TAB_TIP_DIALOG = {
   walletHeading: 'From your wallet',
   noTab: 'Tip without a wallet prompt from a prepaid tab.',
   loading: 'Checking your tab…',
-  /** Under the amount field while a quick tip is on offer. */
-  maxHint: (max: string) => `Tab tips go up to ${max} at today’s XLM price.`,
-  aboveMax: (max: string) => ({
-    title: `Tab tips go up to ${max} right now`,
-    detail: `That is the most a tab tip can be at today’s XLM price. Choose ${max} or less, or send this amount from your wallet.`,
+  /**
+   * Under the amount field while a quick tip is on offer. The limit is set
+   * in XLM (`TAB_TIP_MAX`); the dollar figure is that limit at the cached
+   * price, a hint in the #670 form, never a real market price (#676).
+   */
+  maxHint: (xlm: string, usd: string) =>
+    `Tab tips go up to ${xlm}, worth about ${usd} if this were real XLM.`,
+  aboveMax: (xlm: string, usd: string) => ({
+    title: `Tab tips go up to ${xlm}`,
+    detail: `That is about ${usd} if this were real XLM. Choose ${usd} or less, or send this amount from your wallet.`,
   }),
   dailyLimit: (left: string) => ({
     title: 'This is over today’s tab limit',
