@@ -1,0 +1,274 @@
+// @vitest-environment happy-dom
+import { act, createElement as element, type ReactElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { copyText } from '@/system/clipboard'
+import { Choice } from '@/system/components/Choice'
+import { Choices } from '@/system/components/Choices'
+import {
+  COPY_BY_HAND_LABEL,
+  COPY_LINK_TOAST,
+  CopyLinkChoice,
+} from '@/system/components/CopyLinkChoice'
+import { dismissToast, toastStore } from '@/system/toast'
+
+// The choices sheet body: the order it draws, the cost read with its button,
+// and the copy of a link with its toast or, when refused, a copy by hand.
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+// Children as the third argument, which createElement's types refuse for a
+// required `children` prop.
+const createElement = element as unknown as (
+  type: unknown,
+  props: unknown,
+  ...children: unknown[]
+) => ReactElement
+
+const ADDRESS = 'https://quilltip.test/a/sample#s-p-3'
+
+let root: Root
+let host: HTMLDivElement
+let writeText: ReturnType<typeof vi.fn>
+let execCommand: ReturnType<typeof vi.fn>
+
+function setClipboard(api: 'works' | 'refuses' | 'absent') {
+  writeText = vi.fn(() =>
+    api === 'works'
+      ? Promise.resolve()
+      : Promise.reject(new DOMException('denied', 'NotAllowedError'))
+  )
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: api === 'absent' ? undefined : { writeText },
+  })
+}
+
+function setSelectionCopy(works: boolean) {
+  execCommand = vi.fn(() => works)
+  Object.defineProperty(document, 'execCommand', {
+    configurable: true,
+    value: execCommand,
+  })
+}
+
+beforeEach(() => {
+  Object.defineProperty(window, 'isSecureContext', {
+    configurable: true,
+    value: true,
+  })
+  setClipboard('works')
+  setSelectionCopy(false)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  for (const item of toastStore.get()) dismissToast(item.id)
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+})
+
+async function press(button: HTMLElement) {
+  await act(async () => {
+    button.click()
+    await Promise.resolve()
+  })
+}
+
+function buttonNamed(name: string): HTMLButtonElement {
+  const found = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === name
+  )
+  if (!found) throw new Error(`no button "${name}"`)
+  return found
+}
+
+describe('copyText', () => {
+  it('copies with the Clipboard API', async () => {
+    expect(await copyText(ADDRESS)).toBe(true)
+    expect(writeText).toHaveBeenCalledWith(ADDRESS)
+    expect(execCommand).not.toHaveBeenCalled()
+  })
+
+  it('copies by selection when the Clipboard API refuses', async () => {
+    setClipboard('refuses')
+    setSelectionCopy(true)
+    expect(await copyText(ADDRESS)).toBe(true)
+    expect(execCommand).toHaveBeenCalledWith('copy')
+    // The helper's text area is gone again.
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it('copies by selection outside a secure context', async () => {
+    Object.defineProperty(window, 'isSecureContext', { value: false })
+    setSelectionCopy(true)
+    expect(await copyText(ADDRESS)).toBe(true)
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it('returns false when nothing copies, and gives focus back', async () => {
+    setClipboard('absent')
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    expect(await copyText(ADDRESS)).toBe(false)
+    expect(document.activeElement).toBe(opener)
+  })
+})
+
+describe('Choices', () => {
+  function draw(onDismiss = vi.fn(), onSelect = vi.fn()) {
+    act(() =>
+      root.render(
+        createElement(
+          Choices,
+          {
+            lead: createElement('h3', null, 'Tip this line $1'),
+            note: 'This browser cannot tip from your balance.',
+            onDismiss,
+          },
+          createElement(
+            CopyLinkChoice,
+            { primary: true, href: ADDRESS },
+            'Copy link to this line'
+          ),
+          createElement(
+            Choice,
+            {
+              cost: 'This spends $1 from your Stellar wallet.',
+              onSelect,
+            },
+            'Tip $1 from your wallet'
+          )
+        )
+      )
+    )
+    return { onDismiss, onSelect }
+  }
+
+  it('draws lead, note, the choices in order, then the way out', () => {
+    draw()
+    const order = [
+      ...host.querySelectorAll(
+        'h3, .qt-choices__note, button, .qt-choice__cost'
+      ),
+    ].map((node) => node.textContent)
+    expect(order).toEqual([
+      'Tip this line $1',
+      'This browser cannot tip from your balance.',
+      'Copy link to this line',
+      'This spends $1 from your Stellar wallet.',
+      'Tip $1 from your wallet',
+      'Keep reading',
+    ])
+    expect(buttonNamed('Copy link to this line').dataset.variant).toBe(
+      'primary'
+    )
+    expect(buttonNamed('Tip $1 from your wallet').dataset.variant).toBe(
+      'secondary'
+    )
+    expect(buttonNamed('Keep reading').dataset.block).toBe('true')
+  })
+
+  it('reads the cost with its button and acts only on a press', async () => {
+    const { onDismiss, onSelect } = draw()
+    const wallet = buttonNamed('Tip $1 from your wallet')
+    const cost = host.querySelector('.qt-choice__cost')
+    expect(wallet.getAttribute('aria-describedby')).toBe(cost?.id)
+    expect(onSelect).not.toHaveBeenCalled()
+    await press(wallet)
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    await press(buttonNamed('Keep reading'))
+    expect(onDismiss).toHaveBeenCalledTimes(1)
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it('copies the link and says so in a toast', async () => {
+    draw()
+    await press(buttonNamed('Copy link to this line'))
+    expect(writeText).toHaveBeenCalledWith(ADDRESS)
+    expect(toastStore.get()).toMatchObject([
+      { tone: 'done', ...COPY_LINK_TOAST },
+    ])
+    expect(host.querySelector('input')).toBeNull()
+  })
+
+  it('takes its own toast words', async () => {
+    act(() =>
+      root.render(
+        createElement(
+          CopyLinkChoice,
+          {
+            href: ADDRESS,
+            toast: { description: 'It opens on this article.' },
+          },
+          'Copy link'
+        )
+      )
+    )
+    await press(buttonNamed('Copy link'))
+    expect(toastStore.get()).toMatchObject([
+      { title: 'Link copied', description: 'It opens on this article.' },
+    ])
+  })
+
+  it('shows the link for a copy by hand when the copy is refused', async () => {
+    setClipboard('refuses')
+    const onCopied = vi.fn()
+    act(() =>
+      root.render(
+        createElement(
+          CopyLinkChoice,
+          { href: ADDRESS, onCopied },
+          'Copy link to this line'
+        )
+      )
+    )
+    await press(buttonNamed('Copy link to this line'))
+    const field = host.querySelector('input')
+    expect(field?.value).toBe(ADDRESS)
+    expect(field?.readOnly).toBe(true)
+    expect(document.activeElement).toBe(field)
+    const label = host.querySelector(`label[for="${field?.id}"]`)
+    expect(label?.textContent).toBe(COPY_BY_HAND_LABEL)
+    expect(toastStore.get()).toEqual([])
+    expect(onCopied).toHaveBeenCalledWith(false)
+  })
+
+  it('changes nothing after its sheet closes during the copy', async () => {
+    let finish = () => {}
+    writeText = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onCopied = vi.fn()
+    act(() =>
+      root.render(
+        createElement(
+          CopyLinkChoice,
+          { href: ADDRESS, onCopied },
+          'Copy link to this line'
+        )
+      )
+    )
+    const button = buttonNamed('Copy link to this line')
+    await press(button)
+    // A second press while the browser copies starts no second copy.
+    await press(button)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    act(() => root.render(null))
+    await act(async () => {
+      finish()
+      await Promise.resolve()
+    })
+    expect(onCopied).toHaveBeenCalledWith(true)
+    expect(toastStore.get()).toMatchObject([COPY_LINK_TOAST])
+    expect(host.querySelector('input')).toBeNull()
+    expect(errors).not.toHaveBeenCalled()
+  })
+})

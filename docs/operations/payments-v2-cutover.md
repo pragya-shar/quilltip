@@ -897,10 +897,11 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
 - Convex dashboard, **Functions**: `chain/indexer:pollEvents`,
   `tabSettler:settleDue` and `tipEarnings:syncV2TipEarnings` exist. Their
   cron logs show that they return without work (no contract configured).
-  Without v2 settings the five v2 crons make no RPC call and write no row
+  Without v2 settings the six v2 crons make no RPC call and write no row
   (`scripts/chain/crons-unconfigured.test.ts`). Together they add about
-  5,100 short function calls a day (indexer, earnings sync and settler every
-  minute, recheck every 2 minutes, config refresh hourly).
+  5,200 short function calls a day (indexer, earnings sync and settler every
+  minute, recheck every 2 minutes, the Tab state's age check every 15
+  minutes, config refresh hourly).
 - A release-only public query answers:
   `bunx convex run chain/config:getChainConfig` returns `"v2Enabled": false`
   and no contract IDs. (`/api/health` ships with the release frontend, so it is checked in
