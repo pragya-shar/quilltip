@@ -183,7 +183,10 @@ async function api(url, request) {
       state.nextKeyId += 1
       state.tab.keys = [
         ...state.tab.keys,
-        serverKey(keyId, body.publicKey, options),
+        {
+          ...serverKey(keyId, body.publicKey, options),
+          extractable: body.extractable === true,
+        },
       ]
       state.seededKeyId = keyId
       return json({ keyId })
