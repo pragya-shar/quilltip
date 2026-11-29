@@ -363,6 +363,67 @@ describe('IndexedDB refusing the CryptoKey', () => {
   })
 })
 
+describe("whenNoProtectedKey: 'reject': no key where none can be protected", () => {
+  const reject = { whenNoProtectedKey: 'reject' } as const
+
+  it('no subtle, and NotSupportedError from each step: PROTECTED_KEY_UNSUPPORTED, no key', async () => {
+    const engines = [
+      {
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+      ...(['generateKey', 'sign', 'verify'] as const).map(
+        (step) => fakeCrypto({ [step]: fail('NotSupportedError') }).crypto
+      ),
+    ]
+    for (const engine of engines) {
+      const { error, stored } = await failedGenerate(engine, reject)
+      expect(error).toMatchObject({
+        code: 'PROTECTED_KEY_UNSUPPORTED',
+        detail: ['1 check: unsupported'],
+      })
+      expect(stored).toEqual([])
+    }
+  })
+
+  it('IndexedDB refusing the CryptoKey twice: PROTECTED_KEY_UNSUPPORTED, no key', async () => {
+    const { crypto: fake } = fakeCrypto({ generateKey: unclonableOn(2, 4) })
+    const { error, stored } = await failedGenerate(fake, reject)
+    expect(error).toMatchObject({
+      code: 'PROTECTED_KEY_UNSUPPORTED',
+      detail: [
+        '1 store: DataCloneError',
+        '2 store: DataCloneError',
+        'store: refused twice',
+      ],
+    })
+    expect(stored).toEqual([])
+  })
+
+  it('a failed attempt is still CRYPTO_UNAVAILABLE, not PROTECTED_KEY_UNSUPPORTED', async () => {
+    const { crypto: fake } = fakeCrypto({ sign: fail('OperationError') })
+    const { error, stored } = await failedGenerate(fake, reject)
+    expect(error).toMatchObject({ code: 'CRYPTO_UNAVAILABLE' })
+    expect(stored).toEqual([])
+  })
+
+  it('a supported engine still gets its protected key', async () => {
+    const { crypto: fake } = fakeCrypto()
+    const { store, reopen } = storeWith(fake, reject)
+    const key = await store.generate(SCOPE)
+    expect(await backendsOf(store, key, reopen)).toEqual(everywhere(WEBCRYPTO))
+  })
+
+  it('forceFallback still makes the in-page key, for test fixtures', async () => {
+    const { crypto: fake } = fakeCrypto()
+    const { store, reopen } = storeWith(fake, {
+      ...reject,
+      forceFallback: true,
+    })
+    const key = await store.generate(SCOPE)
+    expect(await backendsOf(store, key, reopen)).toEqual(everywhere(NOBLE))
+  })
+})
+
 describe('the abort signal stops the attempts', () => {
   it('aborted during a failed attempt: no further attempt starts', async () => {
     const controller = new AbortController()

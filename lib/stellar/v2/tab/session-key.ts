@@ -119,6 +119,16 @@ export type SessionKeyStoreOptions = TabDbOptions & {
   crypto?: Crypto
   /** Skip WebCrypto and use the fallback (tests and the fixture page). */
   forceFallback?: boolean
+  /**
+   * What `generate` does when this browser cannot hold a protected key: no
+   * WebCrypto Ed25519, or IndexedDB refusing the CryptoKey twice (#764).
+   * - `'in-page-key'` (the default): make the extractable `@noble/curves`
+   *   key, as before.
+   * - `'reject'`: make no key and reject with `PROTECTED_KEY_UNSUPPORTED`.
+   * A failed attempt is not this case: it always ends in
+   * `CRYPTO_UNAVAILABLE`.
+   */
+  whenNoProtectedKey?: 'in-page-key' | 'reject'
   now?: () => number
   /** The pause between WebCrypto attempts. Tests pass a fake clock. */
   sleep?: (ms: number) => Promise<void>
@@ -128,9 +138,7 @@ export type GenerateOptions = {
   /**
    * Stops `generate` between steps: no further attempt starts and no key is
    * stored once it aborts. It rejects with the signal's reason. A caller
-   * with a time limit aborts it at the limit, so a late attempt cannot start
-   * a new one. No caller passes one yet: the key step's limit (#700) is to
-   * pass it once both changes are in.
+   * may abort it; no caller does yet.
    */
   signal?: AbortSignal
 }
@@ -567,12 +575,24 @@ export function createSessionKeyStore(
       const detail: string[] = []
       let lastError: unknown
       let refusedClones = 0
+      // The one policy point for a browser that cannot hold a protected key.
+      const noProtectedKey = (reason: string) => {
+        if (options.whenNoProtectedKey === 'reject')
+          throw new TabClientError(
+            'PROTECTED_KEY_UNSUPPORTED',
+            'This browser cannot keep a protected quick-tip key.',
+            lastError,
+            [...detail, reason]
+          )
+        return fallback()
+      }
       for (let attempt = 1; attempt <= WEBCRYPTO_ATTEMPTS; attempt++) {
         if (attempt > 1) await sleep(WEBCRYPTO_RETRY_PAUSE_MS * (attempt - 1))
         stopIfAborted(signal)
         const check = await checkWebCrypto(cryptoImpl)
         stopIfAborted(signal)
-        if (check.kind === 'unsupported') return fallback()
+        if (check.kind === 'unsupported')
+          return noProtectedKey(`${attempt} check: unsupported`)
         if (check.kind === 'failed') {
           lastError = check.error
           detail.push(
@@ -603,7 +623,7 @@ export function createSessionKeyStore(
           lastError = error
           refusedClones += 1
           detail.push(`${attempt} store: DataCloneError`)
-          if (refusedClones >= 2) return fallback()
+          if (refusedClones >= 2) return noProtectedKey('store: refused twice')
         }
       }
       throw new TabClientError(

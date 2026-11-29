@@ -9,6 +9,12 @@ export type TabClientErrorCode =
   | 'STORAGE_UNAVAILABLE'
   /** No key: no secure random source, or every WebCrypto attempt failed. */
   | 'CRYPTO_UNAVAILABLE'
+  /**
+   * This browser cannot make or store a protected (non-extractable) key, so
+   * it gets no quick-tip key and tips from the wallet. Trying again does not
+   * help. `generate` gives it with `whenNoProtectedKey: 'reject'` (#764).
+   */
+  | 'PROTECTED_KEY_UNSUPPORTED'
   /** The session key record is not in this browser. */
   | 'KEY_NOT_FOUND'
   /** The caller passed a malformed value. */

@@ -118,14 +118,15 @@ currentLedger)` does the same for a loaded key.
 
 Expected outcomes are results, not exceptions. `TabClientError` has a `code`:
 
-| Code                  | Meaning                                                      |
-| --------------------- | ------------------------------------------------------------ |
-| `STORAGE_UNAVAILABLE` | IndexedDB is missing or blocked (some private modes).        |
-| `CRYPTO_UNAVAILABLE`  | No secure random source, or WebCrypto failed every attempt.  |
-| `KEY_NOT_FOUND`       | `markUnusable` on a key this browser does not hold.          |
-| `INVALID_INPUT`       | Malformed argument.                                          |
-| `LEDGER_CONFLICT`     | An acceptance does not extend this browser's signed history. |
-| `NOT_CONFIGURED`      | `NEXT_PUBLIC_TAB_CONTRACT_ID` is not set.                    |
+| Code                        | Meaning                                                            |
+| --------------------------- | ------------------------------------------------------------------ |
+| `STORAGE_UNAVAILABLE`       | IndexedDB is missing or blocked (some private modes).              |
+| `CRYPTO_UNAVAILABLE`        | No secure random source, or WebCrypto failed every attempt.        |
+| `PROTECTED_KEY_UNSUPPORTED` | No protected key in this browser (`whenNoProtectedKey: 'reject'`). |
+| `KEY_NOT_FOUND`             | `markUnusable` on a key this browser does not hold.                |
+| `INVALID_INPUT`             | Malformed argument.                                                |
+| `LEDGER_CONFLICT`           | An acceptance does not extend this browser's signed history.       |
+| `NOT_CONFIGURED`            | `NEXT_PUBLIC_TAB_CONTRACT_ID` is not set.                          |
 
 ## How the UI presents each state
 
@@ -233,7 +234,11 @@ vouchers this browser signed can be promoted, so this adds no exposure.
   refuses the `CryptoKey` with `DataCloneError` twice. Any other WebCrypto
   failure is a failed attempt: `generate` tries again, up to
   `WEBCRYPTO_ATTEMPTS`, then rejects with `CRYPTO_UNAVAILABLE` and stores no
-  key. `supportsWebCryptoEd25519` caches only an answer, never a failed check,
+  key. A storage error other than `DataCloneError` (a full disk, a blocked
+  database) is not retried: `generate` rejects with it at once and stores no
+  key. With `whenNoProtectedKey: 'reject'`, a browser that cannot hold the
+  protected key gets no key either: `generate` rejects with
+  `PROTECTED_KEY_UNSUPPORTED`. `supportsWebCryptoEd25519` caches only an answer, never a failed check,
   which it rejects with `CRYPTO_UNAVAILABLE` (#764). The error's `detail`
   lists each failed attempt's step and error name, never key material.
   `generate(scope, { signal })` stops between steps once the signal aborts:
