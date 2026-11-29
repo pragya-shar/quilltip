@@ -5,20 +5,22 @@ import dynamic from 'next/dynamic'
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentType,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { useBalanceReading } from '@/shell/balance'
-import { useKeptLines } from '@/hooks/read/useKeptLines'
+import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
 import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
-import { useArticleView } from '@/hooks/read/useArticleView'
+import type { ArticleViewStatus } from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi } from './LineEngine'
 import { LiveBoundary } from './LiveBoundary'
+import { ArticleViewRead, KeptLinesRead } from './LiveReads'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
 import { loadLiveTip } from './liveTipLoader'
 import type { PaintedSpan } from './paintPassages'
@@ -58,7 +60,8 @@ export function ReaderIsland({
   const [tippedHere, setTipped] = useState<PaintedSpan[]>([])
   const tippedBefore = useTippedLines(article.id)
   const signedIn = useBalanceReading().auth === 'signed-in'
-  const keptOnServer = useKeptLines(article.id, signedIn)
+  // The reader's kept lines, read live; a failed read keeps none marked.
+  const [keptOnServer, setKeptOnServer] = useState<KeptLine[] | undefined>()
   const [kept, setKept] = useState<
     (PaintedSpan & { id: Id<'highlights'>; text: string })[]
   >([])
@@ -78,10 +81,14 @@ export function ReaderIsland({
   const actions = usePassageActions({ quiet: true })
 
   // The text never waits for this: a note only if the article moved on.
-  const status = useArticleView(article.writer.username, article.slug, {
-    _id: article.id,
-    ...article.version,
-  })
+  // A failed read is `unknown`: the text stays, tipping closes.
+  const [status, setStatus] = useState<ArticleViewStatus>('server')
+  const serverVersion = useMemo(
+    () => ({ _id: article.id, ...article.version }),
+    [article.id, article.version]
+  )
+  const statusUnknown = useCallback(() => setStatus('unknown'), [])
+  const keptUnread = useCallback(() => setKeptOnServer(undefined), [])
   const said = useRef(false)
   useEffect(() => {
     if (said.current || status !== 'changed') return
@@ -219,8 +226,29 @@ export function ReaderIsland({
       />
     )
 
+  const liveReads = (
+    <>
+      <LiveBoundary onError={statusUnknown}>
+        <ArticleViewRead
+          username={article.writer.username}
+          slug={article.slug}
+          server={serverVersion}
+          onStatus={setStatus}
+        />
+      </LiveBoundary>
+      <LiveBoundary onError={keptUnread}>
+        <KeptLinesRead
+          articleId={article.id}
+          signedIn={signedIn}
+          onLines={setKeptOnServer}
+        />
+      </LiveBoundary>
+    </>
+  )
+
   return (
     <>
+      {liveReads}
       <LineEngine
         article={article}
         locked={locked}
@@ -257,6 +285,7 @@ export function ReaderIsland({
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}
+          closed={status === 'unknown'}
         />
       ) : null}
     </>
