@@ -567,11 +567,11 @@ test.describe('You rows at 375 and 412', () => {
 })
 
 // Quilltip never recovers money; an email restores the profile only.
-const ONLY_YOU = 'Only you can approve tips and withdrawals from money you add.'
+const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
 const NO_BACKUP =
   'If you lose every passkey and have no backup, this balance cannot be recovered.'
 
-test('under Account, every account is told only it can approve tips and withdrawals', async ({
+test('under Account, an account that is not a passkey account is told only it can send tips or withdraw', async ({
   page,
 }) => {
   await open(page)
@@ -581,14 +581,13 @@ test('under Account, every account is told only it can approve tips and withdraw
   await expect(page.locator('.qt-you')).not.toContainText(/email/i)
 })
 
-test('a passkey account is also told what losing every passkey means', async ({
+test('a passkey account is told only what losing every passkey means', async ({
   page,
 }) => {
   await open(page, 'passkey')
   const account = page.locator('section[aria-labelledby="you-account"]')
-  await expect(account.locator('.qt-you__money')).toHaveText(
-    `${ONLY_YOU} ${NO_BACKUP}`
-  )
+  await expect(account.locator('.qt-you__money')).toHaveText(NO_BACKUP)
+  await expect(page.getByText(ONLY_YOU)).toHaveCount(0)
   // No way to add a backup passkey is offered until one exists.
   await expect(page.getByText(/backup passkey/i)).toHaveCount(0)
   await expect(page.locator('.qt-you')).not.toContainText(/email/i)

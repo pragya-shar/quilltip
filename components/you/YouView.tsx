@@ -27,15 +27,17 @@ import {
 } from './sheetIds'
 
 /**
- * Said to every signed-in person, under Account. True in every
- * configuration the contract allows: a withdrawal and every tip from money
- * the reader adds need the reader's own key. Practice money is narrower: a
- * grantor's key alone can register a key that spends the gift, so the
- * sentence names money you add, not the whole balance.
+ * Said under Account to an account that is not a passkey account (a wallet
+ * or an email account). It holds only money its reader added: a grant of
+ * practice money is refused to it on the server (PRACTICE_NOT_PASSKEY,
+ * pinned by "serves a passkey account only" in
+ * scripts/chain/practice-store.test.ts). Change that rule and this
+ * sentence must change with it. "Send", not "approve": quick tips are not
+ * approved one by one.
  */
-export const ONLY_YOU =
-  'Only you can approve tips and withdrawals from money you add.'
-/** Added for a passkey account only; still true once a backup exists. */
+export const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
+/** Said to a passkey account instead of ONLY_YOU (its balance holds
+ * practice money granted by Quilltip); still true once a backup exists. */
 export const NO_BACKUP =
   'If you lose every passkey and have no backup, this balance cannot be recovered.'
 
@@ -44,7 +46,7 @@ export const NO_BACKUP =
  * name, handle, line) edits in a sheet; Sign out is the shell's control
  * (it says first what sign-out would strand, then runs the cleanups);
  * Delete account opens a sheet that says what deleting means; under it,
- * one sentence on money (ONLY_YOU, and NO_BACKUP for a passkey
+ * one sentence on money (ONLY_YOU, or NO_BACKUP for a passkey
  * account). Send feedback, last, opens a sheet. Only settings that work
  * are listed.
  *
@@ -169,7 +171,7 @@ export function YouView() {
           onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
         />
         <p className="qt-you__plain qt-you__money">
-          {view.passkeyAccount ? `${ONLY_YOU} ${NO_BACKUP}` : ONLY_YOU}
+          {view.passkeyAccount ? NO_BACKUP : ONLY_YOU}
         </p>
       </section>
 
