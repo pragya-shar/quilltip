@@ -31,15 +31,20 @@ function notFoundFilesAbove(root: string, segments: string[]): string[] {
 describe('the article route and the writer not-found screen', () => {
   it('keeps no legacy writer route: the shell serves /{handle}', () => {
     expect(has('[username]')).toBe(false)
-    expect(existsSync(join(SHELL, '(public)', '[username]', 'page.tsx'))).toBe(
-      true
-    )
+    expect(
+      existsSync(join(SHELL, '(public)', '[username]', '(writer)', 'page.tsx'))
+    ).toBe(true)
   })
 
-  it("puts only the shell's own not-found on the writer and article routes", () => {
+  it("gives the writer page its own not-found, in its group, and the article only the shell's", () => {
+    // The writer's own title sits in the (writer) group, which wraps the
+    // writer page alone: an article route never loads it.
     expect(notFoundFilesAbove(SHELL, ['(public)', '[username]'])).toEqual([
       'not-found.tsx',
     ])
+    expect(
+      notFoundFilesAbove(SHELL, ['(public)', '[username]', '(writer)'])
+    ).toEqual(['not-found.tsx', '(public)/[username]/(writer)/not-found.tsx'])
     expect(
       notFoundFilesAbove(SHELL, ['(public)', '[username]', '[slug]'])
     ).toEqual(['not-found.tsx'])

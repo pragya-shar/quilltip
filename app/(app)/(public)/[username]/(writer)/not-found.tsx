@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import AppNotFound from '../../not-found'
+import AppNotFound from '../../../not-found'
 import { WRITER_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
 
 // An unknown handle: the writer's not-found title in the first response
