@@ -265,15 +265,58 @@ const readProgressValidator = v.object({
   grantViews: v.optional(v.boolean()),
 })
 
-/** A view call to a function the deployed contract does not have. */
+/**
+ * A view call that the host refused because the contract's code has no
+ * function of that name. The testnet RPC answers a simulation of `gift` on
+ * the Tab from before the grant work with exactly
+ * `HostError: Error(WasmVm, MissingValue)`; a host with diagnostics adds
+ * "trying to invoke non-existent contract function". A missing storage
+ * entry is `Error(Storage, MissingValue)` and does not match.
+ */
 export function isMissingFunction(error: unknown): boolean {
   const text = error instanceof Error ? error.message : String(error)
-  return /non-existent contract function/i.test(text)
+  return (
+    /Error\(WasmVm, MissingValue\)/.test(text) ||
+    /non-existent contract function/i.test(text)
+  )
 }
 
 /**
- * A grant view (`gift`, `is_granted_key`), or null when the contract has
- * none: `p.grantViews` records the answer for the rest of the read.
+ * Whether the contract is the Tab from before the grant work, after one
+ * grant view was refused as missing: `config` answers (the contract and
+ * its code are there) and the other grant view is refused as missing too.
+ * Anything else is a fault and the read stops, so a fault is never read as
+ * no gift.
+ */
+async function isPreGrantTab(
+  view: View,
+  missing: 'gift' | 'is_granted_key',
+  readerArg: xdr.ScVal
+): Promise<boolean> {
+  try {
+    await view('config', [])
+  } catch {
+    return false
+  }
+  try {
+    if (missing === 'gift') {
+      await view('is_granted_key', [
+        readerArg,
+        nativeToScVal(0, { type: 'u32' }),
+      ])
+    } else {
+      await view('gift', [readerArg])
+    }
+    return false
+  } catch (error) {
+    return isMissingFunction(error)
+  }
+}
+
+/**
+ * A grant view (`gift`, `is_granted_key`), or null when the contract is the
+ * Tab from before the grant work (`isPreGrantTab`, checked once per read):
+ * `p.grantViews` records the answer for the rest of the read.
  */
 async function grantView(
   view: View,
@@ -287,7 +330,11 @@ async function grantView(
     p.grantViews = true
     return read
   } catch (error) {
-    if (p.grantViews === undefined && isMissingFunction(error)) {
+    if (
+      p.grantViews === undefined &&
+      isMissingFunction(error) &&
+      (await isPreGrantTab(view, method, args[0]!))
+    ) {
       p.grantViews = false
       return null
     }
@@ -485,14 +532,19 @@ export type ReconcileResult =
         | 'MISSING_READ'
         | 'MISMATCH_PAID'
         | 'BALANCE_MISMATCH'
+        | 'RESUME_MISMATCH'
       detail: string
     }
   | {
-      /** `run` read part of the chain and continues in another invocation. */
+      /**
+       * `run` read part of the chain: call it again with `resume` (a dry
+       * run's caller does; `runApply` schedules it for an applying run).
+       */
       status: 'continuing'
       invocation: number
       marksRead: number
       pairsRead: number
+      resume: Resume
     }
   | {
       status: 'nothing_to_do' | 'dry_run' | 'applied'
@@ -519,6 +571,9 @@ function namesReader(
     eventReader(row) === account.readerAddress
   )
 }
+
+/** `pending` or `error` events one reconciliation reads, per state. */
+export const UNHANDLED_SCAN = 5000
 
 const refuse = (
   reason: Extract<ReconcileResult, { status: 'refused' }>['reason'],
@@ -595,18 +650,30 @@ export const reconcile = internalMutation({
         `The indexer has not applied ledger ${L} (cursor ${cursor?.lastLedger ?? 'none'}).`
       )
     }
+    // A `pending` event at or before L is missing from the state the read
+    // is compared with. An `error` event of the reader blocks at any ledger:
+    // part of its writes may stand, and lifting the fence would let tips go
+    // on against a mirror that lacks it. A full page that names no such
+    // event refuses too, since an event past the page could.
     for (const handled of ['pending', 'error'] as const) {
       const rows = await ctx.db
         .query('chainEvents')
         .withIndex('by_handled', (q) => q.eq('handled', handled))
-        .take(1000)
+        .take(UNHANDLED_SCAN)
       const blocking = rows.find(
-        (row) => row.ledger <= L && namesReader(row, account)
+        (row) =>
+          (handled === 'error' || row.ledger <= L) && namesReader(row, account)
       )
       if (blocking) {
         return refuse(
           'EVENTS_UNHANDLED',
           `Event ${blocking.eventId} (${blocking.type}) is ${handled}; dispatch it first.`
+        )
+      }
+      if (rows.length === UNHANDLED_SCAN) {
+        return refuse(
+          'EVENTS_UNHANDLED',
+          `More than ${UNHANDLED_SCAN} events are ${handled}; resolve them first.`
         )
       }
     }
@@ -903,6 +970,35 @@ type Snapshot = {
 
 type Continuing = Extract<ReconcileResult, { status: 'continuing' }>
 
+/** Where a read that goes on in another invocation of `run` continues. */
+type Resume = {
+  snapshot: Snapshot
+  progress: ReadProgress
+  invocation: number
+  /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
+  attempt: number
+  /** The pair limit of the run it continues; a call must repeat it. */
+  scope: { keyId?: number; writer?: string }
+}
+
+const resumeValidator = v.object({
+  snapshot: v.object({
+    tabAccountId: v.id('tabAccounts'),
+    readerAddress: v.string(),
+    tabContractId: v.string(),
+    digest: v.string(),
+    pairs: v.array(pairValidator),
+    unmarkedKeyIds: v.array(v.number()),
+  }),
+  progress: readProgressValidator,
+  invocation: v.number(),
+  attempt: v.number(),
+  scope: v.object({
+    keyId: v.optional(v.number()),
+    writer: v.optional(v.string()),
+  }),
+})
+
 export type ReconcileSteps = {
   snapshot: () => Promise<Snapshot | null>
   /**
@@ -984,13 +1080,14 @@ export async function reconcileWhenIndexed(
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"…"}'
  *
- * `keyId` and `writer` limit it to one pair. Without `apply` it is a dry run.
- * One invocation makes at most `CALLS_PER_RUN` view calls. A reader with
- * more keys and pairs returns `continuing`, and the read goes on in a
- * scheduled invocation from the same snapshot; the result of the last one
- * is in the function logs (`tabReconcile.run result`). The invocation that
- * finishes the read can take up to `INDEXER_WAIT_MS` while it waits for the
- * indexer.
+ * `keyId` and `writer` limit it to one pair. Without `apply` it is a dry run
+ * and writes nothing. One invocation makes at most `CALLS_PER_RUN` view
+ * calls and never schedules anything. A reader with more keys and pairs
+ * gets `continuing` with a `resume` value: call `run` again with the same
+ * arguments plus that `resume`, until another status comes back. For an
+ * applying run, `runApply` does that through the scheduler. The invocation
+ * that finishes the read can take up to `INDEXER_WAIT_MS` while it waits
+ * for the indexer.
  */
 export const run = internalAction({
   args: {
@@ -999,54 +1096,51 @@ export const run = internalAction({
     writer: v.optional(v.string()),
     apply: v.optional(v.boolean()),
     note: v.optional(v.string()),
-    /** Set by `run` itself when it continues a read. */
-    resume: v.optional(
-      v.object({
-        snapshot: v.object({
-          tabAccountId: v.id('tabAccounts'),
-          readerAddress: v.string(),
-          tabContractId: v.string(),
-          digest: v.string(),
-          pairs: v.array(pairValidator),
-          unmarkedKeyIds: v.array(v.number()),
-        }),
-        progress: readProgressValidator,
-        invocation: v.number(),
-        /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
-        attempt: v.number(),
-      })
-    ),
+    /** The `resume` of the previous invocation's `continuing` answer. */
+    resume: v.optional(resumeValidator),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
     const chain = readChainEnv()
     const rpc = createBackendRpcClient()
     const resume = args.resume
+    // A resume continues one read: the same reader and the same pair limit.
+    if (
+      resume &&
+      (resume.snapshot.readerAddress !== args.reader ||
+        resume.scope.keyId !== args.keyId ||
+        resume.scope.writer !== args.writer)
+    ) {
+      return {
+        status: 'refused',
+        reason: 'RESUME_MISMATCH',
+        detail: 'The resume value belongs to another reader or pair limit.',
+      }
+    }
     const invocation = (resume?.invocation ?? 0) + 1
     // A snapshot after the first is a new attempt; reads in one invocation
     // after the first wait for the next invocation, so it keeps its budget.
     let attempt = resume?.attempt ?? 0
     let snapshots = 0
     let reads = 0
-    const continueWith = async (
+    const continueWith = (
       snap: Snapshot,
       progress: ReadProgress
-    ): Promise<Continuing> => {
-      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
-        reader: args.reader,
-        // A run limited to one pair stays limited to it.
-        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
-        ...(args.writer !== undefined ? { writer: args.writer } : {}),
-        ...(args.apply !== undefined ? { apply: args.apply } : {}),
-        ...(args.note ? { note: args.note } : {}),
-        resume: { snapshot: snap, progress, invocation, attempt },
-      })
-      return {
-        status: 'continuing',
+    ): Continuing => ({
+      status: 'continuing',
+      invocation,
+      marksRead: progress.marksRead,
+      pairsRead: progress.paid.length,
+      resume: {
+        snapshot: snap,
+        progress,
         invocation,
-        marksRead: progress.marksRead,
-        pairsRead: progress.paid.length,
-      }
-    }
+        attempt,
+        scope: {
+          ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+          ...(args.writer !== undefined ? { writer: args.writer } : {}),
+        },
+      },
+    })
     let result: ReconcileResult
     try {
       result = await reconcileWhenIndexed(
@@ -1135,6 +1229,43 @@ export const run = internalAction({
         'tabReconcile.run result',
         JSON.stringify({ reader: args.reader, invocation, result })
       )
+    }
+    return result
+  },
+})
+
+/**
+ * An applying reconciliation of any size (internal):
+ *
+ *   bunx convex run chain/tabReconcile:runApply '{"reader":"G…","note":"…"}'
+ *
+ * Runs `run` with `apply` and, while it answers `continuing`, schedules
+ * itself with that `resume`, so a read with more keys and pairs than one
+ * invocation goes on from the same snapshot. A run limited to one pair
+ * (`keyId`, `writer`) stays limited to it. The last invocation's result is
+ * in the function logs (`tabReconcile.run result`).
+ */
+export const runApply = internalAction({
+  args: {
+    reader: v.string(),
+    keyId: v.optional(v.number()),
+    writer: v.optional(v.string()),
+    note: v.optional(v.string()),
+    resume: v.optional(resumeValidator),
+  },
+  handler: async (ctx, args): Promise<ReconcileResult> => {
+    const result: ReconcileResult = await ctx.runAction(
+      internal.chain.tabReconcile.run,
+      { ...args, apply: true }
+    )
+    if (result.status === 'continuing') {
+      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
+        reader: args.reader,
+        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+        ...(args.writer !== undefined ? { writer: args.writer } : {}),
+        ...(args.note ? { note: args.note } : {}),
+        resume: result.resume,
+      })
     }
     return result
   },
