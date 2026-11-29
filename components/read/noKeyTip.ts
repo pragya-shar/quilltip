@@ -1,4 +1,5 @@
 import type { Money } from '@/hooks/read/payments'
+import type { KeyCause } from './protectedKey'
 
 /** The choices sheet's id for a reader whose browser cannot tip from the
  * balance (declared in shell/sheets/read.ts). */
@@ -16,4 +17,6 @@ export type NoKeyTipProps = {
   anchor: string | null
   /** The balance covers this tip. */
   funded: boolean
+  /** Why this browser cannot (no Web Locks, a private window), if known. */
+  cause: KeyCause
 }

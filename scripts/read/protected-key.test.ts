@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { keyHoldOf, type KeyChecks } from '@/components/read/protectedKey'
+import {
+  keyCheckOf,
+  keyHoldOf,
+  type KeyChecks,
+} from '@/components/read/protectedKey'
+import { noteOf } from '@/components/read/sheets/NoKeyTip'
 import { lineAddress } from '@/components/read/sheets/lineAddress'
 
 function checks(store: boolean[], engine: boolean[]) {
@@ -61,6 +66,55 @@ describe('keyHoldOf', () => {
     const c = checks([true], [false, false])
     expect(await keyHoldOf('gone', c)).toBe('no')
     expect(c.engine).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('keyCheckOf: the cause of a "no"', () => {
+  it('no Web Locks, a store that cannot open, or an engine that fails', async () => {
+    expect(
+      await keyCheckOf('storage-unavailable', checks([], []), 'no-lock')
+    ).toEqual({ hold: 'no', cause: 'no-lock' })
+    expect(
+      await keyCheckOf('storage-unavailable', checks([false, false], []))
+    ).toEqual({ hold: 'no', cause: 'private' })
+    expect(await keyCheckOf('none', checks([], [false, false]))).toEqual({
+      hold: 'no',
+      cause: null,
+    })
+    expect(await keyCheckOf('none', checks([], []))).toEqual({
+      hold: 'yes',
+      cause: null,
+    })
+  })
+})
+
+describe('the choices sheet names the cause', () => {
+  it('no Web Locks', () => {
+    expect(noteOf('no-lock', true, true)).toBe(
+      'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
+    )
+    expect(noteOf('no-lock', false, true)).toBe(
+      'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
+    )
+  })
+  it('a private window, on a line or the article', () => {
+    expect(noteOf('private', true, true)).toBe(
+      'A private window cannot tip from your balance. Your balance stays as it is. Open this line in a normal window to tip.'
+    )
+    expect(noteOf('private', true, false)).toBe(
+      'A private window cannot tip from your balance. Your balance stays as it is. Open this article in a normal window to tip.'
+    )
+    expect(noteOf('private', false, true)).toBe(
+      'A private window cannot tip from a balance. In a normal window you can add money and tip.'
+    )
+  })
+  it('no known cause keeps the general words', () => {
+    expect(noteOf(null, true, true)).toBe(
+      'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
+    )
+    expect(noteOf(null, false, true)).toBe(
+      'This browser cannot tip from a balance. In a normal window of an updated browser you can add money and tip.'
+    )
   })
 })
 

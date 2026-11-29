@@ -2600,8 +2600,9 @@ test('a funded reader on a browser without key storage gets choices, not a set-u
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText(LINES.gate)
   await expect(sheet).toContainText('to Tomás Reyes')
+  // The store cannot open, as in a private window: the sheet says so.
   await expect(sheet).toContainText(
-    'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
+    'A private window cannot tip from your balance. Your balance stays as it is. Open this line in a normal window to tip.'
   )
   // Never a wallet prompt, quick tips, a lost balance or the testnet line.
   await expect(sheet).not.toContainText(
@@ -2629,6 +2630,30 @@ test('a funded reader on a browser without key storage gets choices, not a set-u
   )
   expect(await page.evaluate(() => window.scrollY)).toBe(before.y)
   expect(Math.abs((await lineTop()) - top)).toBeLessThanOrEqual(1)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('a browser without Web Locks is told so, with the same choices', async ({
+  page,
+}) => {
+  await open(page, '&pay=no-key&cause=no-lock')
+  await tapLine(page, 'person next to')
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Tip this line $1' })
+  )
+  const sheet = page.getByRole('dialog', { name: 'Tip this line $1' })
+  await expect(sheet).toContainText(
+    'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
+  )
+  await expect(
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  ).toBeVisible()
+  await expect(
+    sheet.getByRole('button', { name: 'Keep reading' })
+  ).toBeVisible()
   expect((await server(page)).requests).toBe(0)
 })
 
