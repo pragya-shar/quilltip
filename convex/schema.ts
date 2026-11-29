@@ -1,4 +1,3 @@
-import { tipXlmPresetValidator } from './lib/articleTipExpectation'
 import { defineSchema, defineTable } from 'convex/server'
 import { v } from 'convex/values'
 import { authTables } from '@convex-dev/auth/server'
@@ -12,6 +11,9 @@ import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
 import { writeTables } from './schema/write'
+
+/** The XLM presets that v1 tip intents recorded (`amountXlm`). */
+const tipXlmPresetValidator = v.union(v.literal(1), v.literal(2), v.literal(5))
 
 export default defineSchema({
   ...authTables,
