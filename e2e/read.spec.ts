@@ -2219,12 +2219,67 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   expect(gap).toBeLessThan(40)
 })
 
-test('back from the set-up, the line is chosen again where the reader left it', async ({
+test('set-up in place: the quick-tips sheet over the same line, then the tip is ready and nothing is sent', async ({
   page,
 }) => {
   await open(page, '&pay=device')
-  // The line in the middle of the screen; the place saved is the sentence
-  // at the reading line (a third down), which a restore would move there.
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await settled(page)
+  const lineTop = () =>
+    page.evaluate(
+      () =>
+        document
+          .querySelector('mark.qt-mark[data-state="chosen"]')!
+          .getBoundingClientRect().top
+    )
+  const before = { url: page.url(), top: await lineTop() }
+  const setUp = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Set up to tip $1' })
+  // Never a control that cannot be pressed.
+  await expect(setUp).toBeEnabled()
+  await expect(setUp).not.toHaveAttribute('aria-disabled', 'true')
+  const loads: string[] = []
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) loads.push(frame.url())
+  })
+  await press(page, setUp)
+  const sheet = page.getByRole('dialog', { name: 'Quick tips' })
+  await expect(sheet).toBeVisible()
+  // Opened with the tip it is for, to set up (not renew).
+  const opened = JSON.parse(
+    (await sheet
+      .locator('[data-fixture="quick-tips"]')
+      .getAttribute('data-props'))!
+  )
+  expect(opened).toMatchObject({ need: { cents: 100 }, verb: 'set-up' })
+  await press(page, sheet.getByRole('button', { name: 'Back to your tip' }))
+  await expect(sheet).toBeHidden()
+  // The same page, the same line, where it was; the tip ready, not sent.
+  expect(loads).toEqual([])
+  expect(page.url()).toBe(before.url)
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await settled(page)
+  expect(Math.abs((await lineTop()) - before.top)).toBeLessThanOrEqual(2)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect((await server(page)).requests).toBe(0)
+  // The next press tips.
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  expect((await server(page)).accepted).toHaveLength(1)
+})
+
+test('back from sign-in, the line is chosen again where the reader left it', async ({
+  page,
+}) => {
+  await open(page, '&pay=signed-out&offer=high')
   await tapLine(page, 'person next to')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
@@ -2245,10 +2300,12 @@ test('back from the set-up, the line is chosen again where the reader left it', 
     page,
     page
       .locator('.qt-read__dock')
-      .getByRole('button', { name: 'Set up to tip $1' })
+      .getByRole('link', { name: 'Tip this line $1', exact: true })
   )
-  await expect(page).toHaveURL(/\/dashboard\/tab/)
-  await page.goBack()
+  await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+  await signedIn(page)
+  // Back on the article, signed in.
+  await page.goto(`${ARTICLE_PATH}?run=${run}`)
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
   )
@@ -2261,19 +2318,22 @@ test('back from the set-up, the line is chosen again where the reader left it', 
   expect((await server(page)).requests).toBe(0)
 })
 
-test('back from the set-up, a reader who scrolled before sign-in answered stays where they are', async ({
+test('back from sign-in, a reader who scrolled before the lines arrived stays where they are', async ({
   page,
 }) => {
-  await open(page, '&pay=device&auth=delay-1500&hold-return-lines')
+  await open(page, '&pay=signed-out&offer=high')
   await tapLine(page, 'person next to')
   await press(
     page,
     page
       .locator('.qt-read__dock')
-      .getByRole('button', { name: 'Set up to tip $1' })
+      .getByRole('link', { name: 'Tip this line $1', exact: true })
   )
-  await expect(page).toHaveURL(/\/dashboard\/tab/)
-  await page.goBack()
+  await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+  await signedIn(page)
+  await page.goto(
+    `${ARTICLE_PATH}?run=${run}&auth=delay-1500&hold-return-lines`
+  )
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
@@ -2299,41 +2359,6 @@ test('back from the set-up, a reader who scrolled before sign-in answered stays 
   expect(
     Math.abs((await page.evaluate(() => window.scrollY)) - after)
   ).toBeLessThanOrEqual(2)
-})
-
-test('with a balance and this device not set up, one press leads to the set-up and keeps the tip', async ({
-  page,
-}) => {
-  await open(page, '&pay=device')
-  await tapLine(page, 'person next to')
-  const setUp = page
-    .locator('.qt-read__dock')
-    .getByRole('button', { name: 'Set up to tip $1' })
-  // Never a control that cannot be pressed.
-  await expect(setUp).toBeEnabled()
-  await expect(setUp).not.toHaveAttribute('aria-disabled', 'true')
-  await press(page, setUp)
-  await expect(page).toHaveURL(/\/dashboard\/tab/)
-  const stored = await page.evaluate(() =>
-    JSON.parse(sessionStorage.getItem('quilltip:sign-in-intent') ?? 'null')
-  )
-  expect(stored).toMatchObject({
-    intent: {
-      kind: 'tip',
-      path: ARTICLE_PATH,
-      passage: { text: LINES.gate },
-      amount: { cents: 100 },
-    },
-  })
-  expect((await server(page)).requests).toBe(0)
-  // Back on the article, set up: the line is chosen again and the tip is
-  // ready, with nothing sent.
-  await page.goto(`${ARTICLE_PATH}?run=${run}`)
-  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
-    LINES.gate
-  )
-  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
-  expect((await server(page)).requests).toBe(0)
 })
 
 test('tips paused: one quiet line in the bar, nothing to press', async ({

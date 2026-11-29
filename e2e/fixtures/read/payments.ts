@@ -70,6 +70,8 @@ let state = {
   available: scenario === 'needs-funds' ? 40 : 1840,
   online: navigator.onLine,
   phase: { phase: 'idle' } as TipPhase,
+  /** `device`: quick tips were set up here (the quick-tips stand-in). */
+  setUp: false,
 }
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
@@ -77,6 +79,8 @@ const set = (next: Partial<typeof state>) => {
   state = { ...state, ...next }
   emit()
 }
+/** The quick-tips stand-in finished: this device can tip now. */
+export const setUpQuickTipsHere = () => set({ setUp: true })
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -148,7 +152,7 @@ function unavailable(): UnavailableReason | null {
     case 'own-article':
       return 'own-article'
     case 'device':
-      return 'device'
+      return state.setUp ? null : 'device'
     case 'paused':
       return 'settlement-off'
     case 'not-tippable':
