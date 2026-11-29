@@ -11,6 +11,10 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
  * - `draft`: none (default) or some: the signed-in person's latest draft.
  * - `delay`: ms before auth and drafts answer, like a slow backend (300).
  * - `title`: long, a title of three lines at 390 and 360 (four at 320).
+ * - `arrive`: load (default) or client: Today is drawn only after the page
+ *   hydrated, as an arrival from inside the app is, so its inline script
+ *   never runs; `stale` first leaves that level on <html>, as an earlier
+ *   visit could.
  */
 export type FixtureState = {
   data: 'ready' | 'empty' | 'unreachable' | 'long' | 'worst'
@@ -18,6 +22,8 @@ export type FixtureState = {
   draft: DraftSummary | null
   delay: number
   title: 'long' | null
+  arrive: 'load' | 'client'
+  stale: string | null
 }
 
 export const FIXTURE_NOW = Date.UTC(2026, 10, 28, 7)
@@ -45,6 +51,10 @@ export function stateFrom(search: string): FixtureState {
         : null,
     delay: Number(params.get('delay') ?? 300) || 0,
     title: params.get('title') === 'long' ? 'long' : null,
+    arrive: params.get('arrive') === 'client' ? 'client' : 'load',
+    stale: /^[1-3]$/.test(params.get('stale') ?? '')
+      ? params.get('stale')
+      : null,
   }
 }
 

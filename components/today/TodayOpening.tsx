@@ -3,6 +3,8 @@ import { Avatar } from '@/system/components/Avatar'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { Prose } from '@/system/components/Prose'
+import { OpeningFit } from './OpeningFit'
+import { FIT_SCRIPT } from './fitOpening'
 import type { TodayOpeningArticle } from './types'
 
 const PUBLISHED = new Intl.DateTimeFormat('en', {
@@ -10,16 +12,6 @@ const PUBLISHED = new Intl.DateTimeFormat('en', {
   day: 'numeric',
   timeZone: 'UTC',
 })
-
-/**
- * Before the first paint, on a phone too short for the whole opening:
- * shortens it, one level at a time (`data-today-fit` on <html>), until Read
- * more clears the bar. The space to keep clear is the opening's
- * `scroll-margin-bottom` (today.css). With no script the whole opening
- * shows. Only <html> changes, so the page hydrates as rendered.
- */
-const FIT_SCRIPT =
-  "try{var d=document,o=d.currentScript.parentNode,m=parseFloat(getComputedStyle(o).scrollMarginBottom),k=0,b=function(){var y=0;o.querySelectorAll('.qt-today__onward').forEach(function(e){var x=e.getBoundingClientRect();if(x.height)y=x.bottom});return y+scrollY};while(m&&k<3&&b()>innerHeight-m)d.documentElement.setAttribute('data-today-fit',++k)}catch(e){}"
 
 /** The levels a part of the opening shows at: "0 1" shows at levels 0 and 1. */
 const fits = (levels: number[]) => levels.join(' ')
@@ -131,7 +123,7 @@ export function TodayOpening({
         <Avatar name={article.author.name} size={30} decorative />
         <span className="qt-today__byline-text">
           <AppLink href={writerHref} className="qt-today__writer">
-            {article.author.name}
+            <bdi>{article.author.name}</bdi>
           </AppLink>
           <span className="qt-today__meta">
             {article.readMinutes} min
@@ -180,11 +172,16 @@ export function TodayOpening({
           ) : null}
         </p>
       ))}
+      {/* Fits the opening before the first paint of a full load; on an
+          arrival from inside the app, OpeningFit does. */}
       {article.shorter.length ? (
-        <script
-          nonce={nonce}
-          dangerouslySetInnerHTML={{ __html: FIT_SCRIPT }}
-        />
+        <>
+          <script
+            nonce={nonce}
+            dangerouslySetInnerHTML={{ __html: FIT_SCRIPT }}
+          />
+          <OpeningFit />
+        </>
       ) : null}
     </article>
   )

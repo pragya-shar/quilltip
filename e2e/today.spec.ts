@@ -385,6 +385,41 @@ test.describe('a phone too short for the whole opening', () => {
     )
   })
 
+  test('an arrival from inside the app fits the opening too, and clears an old level', async ({
+    page,
+  }) => {
+    // Too short: the level is fitted again, not the one left on <html>.
+    await page.setViewportSize({ width: 360, height: 640 })
+    await page.goto('/?arrive=client&stale=3&title=long')
+    const readMore = page
+      .getByRole('article')
+      .getByRole('link', { name: /^Read more: / })
+    await expect(readMore).toBeVisible()
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.getAttribute('data-today-fit')
+      )
+    ).toBe('1')
+    const box = (await readMore.boundingBox())!
+    const bar = (await page.locator('.qt-navbar__list').boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
+    // Tall enough: the old level goes, and the whole opening shows.
+    await page.setViewportSize({ width: 390, height: 1000 })
+    await page.goto('/?arrive=client&stale=3')
+    await expect(page.getByRole('article')).toBeVisible()
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.hasAttribute('data-today-fit')
+      )
+    ).toBe(false)
+    await expect(
+      page.getByRole('article').getByRole('link', { name: /^Read more: / })
+    ).toHaveAttribute(
+      'href',
+      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+    )
+  })
+
   test.describe('with no script', () => {
     test.use({ javaScriptEnabled: false })
     test('the whole opening shows, with its own Read more', async ({
