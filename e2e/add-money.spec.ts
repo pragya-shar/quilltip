@@ -662,6 +662,8 @@ test.describe('a browser without Web Locks', () => {
     await open(page, NO_LOCK, '/balance')
     await press(page.getByRole('button', { name: 'Open the quick tips sheet' }))
     const s = sheet(page)
+    // One heading: the sheet's own title. No set-up title below it.
+    await expect(s.getByRole('heading')).toHaveCount(1)
     await expect(s.getByRole('heading', { name: 'Quick tips' })).toBeVisible()
     await expect(s).not.toContainText('Set up quick tips')
     await expect(s).toContainText(

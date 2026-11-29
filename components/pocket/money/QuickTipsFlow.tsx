@@ -76,7 +76,7 @@ export function QuickTipsFlow({
 }: {
   services: AddMoneyServices
   /** "Set up quick tips on this device", or Renew. A browser that cannot
-   * keep quick tips is offered no set-up: its heading is "Quick tips". */
+   * keep quick tips is offered no set-up, and no heading of its own. */
   heading: string
   /** The tip the reader wanted, when a tip opened the sheet. */
   tip: Money | null
@@ -482,9 +482,11 @@ export function QuickTipsFlow({
 
   return (
     <>
-      <h3 className="qt-add__heading">
-        {reading?.device === 'storage-unavailable' ? 'Quick tips' : heading}
-      </h3>
+      {/* A browser that cannot keep quick tips is offered no set-up: the
+          sheet's own title, "Quick tips", is the one heading. */}
+      {reading?.device === 'storage-unavailable' ? null : (
+        <h3 className="qt-add__heading">{heading}</h3>
+      )}
       <div className="qt-add" ref={settle} data-step={step.at}>
         <div ref={message} tabIndex={-1} className="qt-add__content">
           {body}
