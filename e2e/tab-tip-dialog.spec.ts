@@ -1442,7 +1442,12 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         return gate
       }
 
-      const start = async (page: Page, state: string, query = '') => {
+      const start = async (
+        page: Page,
+        state: string,
+        query = '',
+        variant: Variant = 'article'
+      ) => {
         await page.addInitScript(recordFrames)
         if (large) {
           await page.addInitScript((css) => {
@@ -1454,7 +1459,88 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
           }, DOUBLE)
         }
         const errors = await open(page, state, query)
-        return { errors, dialog: await openDialog(page, 'article') }
+        return { errors, dialog: await openDialog(page, variant) }
+      }
+
+      /**
+       * The tip form's code, held back until the recorder has a frame of the
+       * dialog with its loading bars: the loading phase is seen on every run.
+       * Polled, with a time limit.
+       */
+      const holdFormCode = async (page: Page) => {
+        const gate = {
+          released: '' as '' | 'after a loading frame' | 'timed out',
+        }
+        await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
+          const response = await route.fetch()
+          const body = await response.text()
+          if (body.includes('tip-v2-body')) {
+            const until = Date.now() + 10_000
+            while (!gate.released && Date.now() < until) {
+              const seen = await page
+                .evaluate(() =>
+                  (
+                    (
+                      window as unknown as {
+                        __frames?: { g: { loading: boolean } | null }[]
+                      }
+                    ).__frames ?? []
+                  ).some((f) => !!f.g?.loading)
+                )
+                .catch(() => false)
+              if (seen) gate.released = 'after a loading frame'
+              else await new Promise((resolve) => setTimeout(resolve, 50))
+            }
+            gate.released ||= 'timed out'
+          }
+          await route.fulfill({ response, body })
+        })
+        return gate
+      }
+
+      if (width === 320 || width === 375 || width === 768) {
+        for (const variant of ['article', 'passage'] as const) {
+          test(`${variant}: the dialog's top holds from the loading bars to the result (#855)`, async ({
+            page,
+          }) => {
+            const gate = await holdFormCode(page)
+            const { errors, dialog } = await start(
+              page,
+              'tip-ready',
+              '',
+              variant
+            )
+            const send = tabSection(dialog).getByRole('button', {
+              name: /from your tab$/,
+            })
+            await expect(send).toBeVisible({ timeout: 15_000 })
+            await send.click()
+            await expect(
+              tabSection(dialog).getByText('Tip sent from your tab', {
+                exact: true,
+              })
+            ).toBeVisible({ timeout: 15_000 })
+            await page.waitForTimeout(300)
+            const all = (
+              await page.evaluate(
+                () =>
+                  (window as unknown as { __frames: { g: Geometry }[] })
+                    .__frames
+              )
+            )
+              .map((f) => f.g)
+              .filter((g): g is NonNullable<Geometry> => !!g)
+            expect(gate.released).toBe('after a loading frame')
+            // The loading bars and the form were both recorded.
+            expect(all.some((g) => g.loading)).toBe(true)
+            expect(all.some((g) => g.field >= 0)).toBe(true)
+            // One top in every frame, from the bars to the result.
+            expect([...new Set(all.map((g) => g.dialog))]).toEqual([
+              all[0]!.dialog,
+            ])
+            expect(errors).toEqual([])
+          })
+        }
       }
 
       for (const state of ['tip-ready', 'tip-no-tab']) {
