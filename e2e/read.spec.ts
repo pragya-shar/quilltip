@@ -2446,22 +2446,16 @@ test('an engine that passes the key check keeps the set-up', async ({
 }) => {
   await open(page, '&pay=device')
   await tapLine(page, 'person next to')
+  // Settled: the answer is in, and the words stayed.
+  await expect(page.locator('.qt-read__dock-row')).toHaveAttribute(
+    'data-key-hold',
+    'yes'
+  )
   await expect(
     page
       .locator('.qt-read__dock')
       .getByRole('button', { name: 'Set up to tip $1' })
   ).toBeVisible()
-})
-
-test('no balance, on a browser without key storage: one quiet line, no Add money', async ({
-  page,
-}) => {
-  await open(page, '&pay=no-key-empty')
-  const dock = page.locator('.qt-read__dock')
-  await expect(dock).toContainText(
-    'This browser cannot tip from your balance. A normal window in an updated browser can.'
-  )
-  await expect(dock.getByRole('button', { name: /Add money/ })).toHaveCount(0)
 })
 
 test('a funded reader with no line chosen copies the article address', async ({

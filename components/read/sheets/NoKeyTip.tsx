@@ -6,9 +6,10 @@ import { PassageMark } from '@/system/components/PassageMark'
 import { Prose } from '@/system/components/Prose'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import type { NoKeyTipProps } from '../noKeyTip'
+import { lineAddress } from './lineAddress'
 
 /**
- * For a reader with money in the balance on a browser that cannot hold a
+ * For a signed-in reader with a balance on a browser that cannot hold a
  * protected quick-tip key: no tip can go from the balance here. The sheet
  * says so without alarm, offers the line's own address for a browser that
  * can, and Keep reading. It never opens a wallet by itself and never says
@@ -19,41 +20,45 @@ export default function NoKeyTip({
   props,
   close,
 }: SheetBodyProps<NoKeyTipProps>) {
+  // "This line" only when the link opens on it.
+  const onLine = props.line !== null && props.anchor !== null
   return (
     <Choices
       lead={
-        <>
-          {/* The title names the writer for a tip on the article; for a
-              line, the line leads and the writer follows it. */}
-          {props.line ? (
-            <>
-              <Prose variant="line" className="qt-nokey__line">
-                <p>
-                  <PassageMark state="chosen">{props.line}</PassageMark>
-                </p>
-              </Prose>
-              <p className="qt-nokey__to">to {props.writerName}</p>
-            </>
-          ) : null}
-        </>
+        props.line ? (
+          <>
+            <Prose variant="line" className="qt-nokey__line">
+              <p>
+                <PassageMark state="chosen">{props.line}</PassageMark>
+              </p>
+            </Prose>
+            <p className="qt-nokey__to">to {props.writerName}</p>
+          </>
+        ) : null
       }
-      note="This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser."
+      note={
+        props.funded
+          ? 'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
+          : 'This browser cannot tip from a balance. In a normal window of an updated browser you can add money and tip.'
+      }
       dismissLabel="Keep reading"
       onDismiss={close}
     >
       <CopyLinkChoice
         primary
-        href={props.href}
-        toast={
-          props.line
-            ? { title: 'Link copied', description: 'It opens on this line.' }
-            : {
-                title: 'Link copied',
-                description: 'It opens on this article.',
-              }
-        }
+        href={lineAddress(
+          window.location.origin,
+          props.articleHref,
+          onLine ? props.anchor : null
+        )}
+        toast={{
+          title: 'Link copied',
+          description: onLine
+            ? 'It opens on this line.'
+            : 'It opens on this article.',
+        }}
       >
-        {props.line ? 'Copy link to this line' : 'Copy link to this article'}
+        {onLine ? 'Copy link to this line' : 'Copy link to this article'}
       </CopyLinkChoice>
     </Choices>
   )

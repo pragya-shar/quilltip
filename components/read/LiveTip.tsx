@@ -92,18 +92,28 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // set up for. A key that works here needs no check.
   const deviceKind = balance.deviceKind ?? null
   const needsCheck = !balance.deviceReady && deviceKind !== null
-  const [keyHold, setKeyHold] = useState<KeyHold>('unknown')
+  // The answer for the device kind it was checked for: a new kind (a key
+  // made, a store that opened) is checked again, and reads as checking
+  // until it answers.
+  const [checked, setChecked] = useState<{
+    kind: string
+    hold: KeyHold
+  } | null>(null)
   useEffect(() => {
-    if (!needsCheck) return
+    if (!needsCheck || deviceKind === null) return
     let current = true
     void keyHoldOf(deviceKind).then((hold) => {
-      if (current) setKeyHold(hold)
+      if (current) setChecked({ kind: deviceKind, hold })
     })
     return () => {
       current = false
     }
   }, [needsCheck, deviceKind])
-  const shownHold: KeyHold = needsCheck ? keyHold : 'unknown'
+  const shownHold: KeyHold = !needsCheck
+    ? 'unknown'
+    : checked?.kind === deviceKind
+      ? checked.hold
+      : 'checking'
   useEffect(
     () => onLive({ tip, balance, short, outcome, keyHold: shownHold }),
     [tip, balance, outcome, shownHold, onLive]
