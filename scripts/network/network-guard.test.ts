@@ -34,17 +34,20 @@ import { checkConvexDev } from '../convex-dev'
 import { runLiveWindowCli } from '../live-window'
 import {
   LIVE_WINDOW_FUNCTIONS,
+  LIVE_WINDOW_FUNCTION_SHAPES,
   LIVE_WINDOW_LOG_ENV,
   LIVE_WINDOW_RESTORE_ENV,
   LIVE_WINDOW_MAX_HOURS,
   LIVE_WINDOW_OPERATIONS,
   appendLiveWindowLog,
   checkoutChanges,
+  describeLiveWindowArgs,
   envFilesAssigningApproval,
   evaluateLiveWindow,
   formatLiveWindowLogLine,
   isAllowedUntrackedPath,
   liveWindowLogPath,
+  liveWindowWarning,
   parseLiveWindowApproval,
   parseLiveWindowRequest,
   readLiveWindowFacts,
@@ -1424,6 +1427,7 @@ describe('window approval: the allowed operations', () => {
       'chain/indexer:ingestBackfill',
       'chain/tabReconcile:run',
       'auth:applyEmailKey',
+      'testAccounts:setTestAccount',
     ]
     for (const fn of LIVE_WINDOW_FUNCTIONS) {
       expect(windowCodes(['convex-run', fn])).toEqual(
@@ -1449,6 +1453,7 @@ describe('window approval: the allowed operations', () => {
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
       'auth:applyEmailKey',
+      'testAccounts:setTestAccount',
     ])
     expect(LIVE_WINDOW_OPERATIONS).toEqual([
       'deploy-dry-run',
@@ -1548,7 +1553,17 @@ describe('window approval: every runbook command', () => {
     )
     const expected = JSON.stringify(json === undefined ? {} : JSON.parse(json))
     expect(decision.request?.convexArgs).toEqual(['run', fn, expected])
+    // The detail shows these arguments as given, byte for byte.
+    expect(decision.request?.detail).toBe(`convex-run ${fn} ${expected}`)
     expect(decision.guard.liveWindowApproved).toBe(true)
+  })
+
+  it('hides the arguments in the detail for the test flag only', () => {
+    expect(
+      Object.entries(LIVE_WINDOW_FUNCTION_SHAPES)
+        .filter(([, shape]) => shape.detail)
+        .map(([fn]) => fn)
+    ).toEqual(['testAccounts:setTestAccount'])
   })
 
   it('allows the writer totals rebuild switch, as true or false only', () => {
@@ -1731,6 +1746,167 @@ describe('window approval: the email lookup key step', () => {
       expect(
         windowCodes(['convex-run', fn, `{"accountId":"${ROW_ID}"}`])
       ).toEqual(['LIVE_WINDOW_OPERATION'])
+    }
+  })
+})
+
+// Reserved example addresses only (RFC 2606 and RFC 6761).
+const QA_EMAIL = 'qa-flag@example.test'
+const QA_USER = 'j97f3k2m8n4p6q1r5s7t9v0w2x4y6z8a'
+
+describe('window approval: the test account flag', () => {
+  const FN = 'testAccounts:setTestAccount'
+  const flag = (json: string | undefined) =>
+    windowCodes(
+      json === undefined ? ['convex-run', FN] : ['convex-run', FN, json]
+    )
+
+  it.each([
+    [`{"userId":"${QA_USER}","isTestAccount":true}`, '<id>', 'userId'],
+    [`{"email":"${QA_EMAIL}","isTestAccount":true}`, '<address>', 'email'],
+    // Key order does not matter.
+    [`{"isTestAccount":true,"email":"${QA_EMAIL}"}`, '<address>', 'email'],
+  ])('allows %s', (json, placeholder, key) => {
+    const decision = evaluateLiveWindow(
+      ['convex-run', FN, json],
+      WINDOW_ENV,
+      WINDOW_FACTS,
+      WINDOW_FILES
+    )
+    // The Convex call gets the real arguments; the detail gets neither.
+    expect(decision.request?.convexArgs).toEqual([
+      'run',
+      FN,
+      JSON.stringify(JSON.parse(json)),
+    ])
+    expect(decision.request?.detail).toBe(
+      `convex-run ${FN} {"${key}":"${placeholder}","isTestAccount":true}`
+    )
+  })
+
+  it.each([
+    // The flag: literally true, and always present.
+    [`{"userId":"${QA_USER}","isTestAccount":false}`, 'must be true'],
+    [`{"email":"${QA_EMAIL}","isTestAccount":false}`, 'must be true'],
+    [`{"userId":"${QA_USER}"}`, 'needs the argument "isTestAccount"'],
+    [`{"email":"${QA_EMAIL}"}`, 'needs the argument "isTestAccount"'],
+    [`{"userId":"${QA_USER}","isTestAccount":"true"}`, 'must be true'],
+    [`{"userId":"${QA_USER}","isTestAccount":1}`, 'must be true'],
+    [`{"userId":"${QA_USER}","isTestAccount":null}`, 'must be true'],
+    // Exactly one of userId and email.
+    [
+      `{"userId":"${QA_USER}","email":"${QA_EMAIL}","isTestAccount":true}`,
+      'exactly one of userId and email',
+    ],
+    ['{"isTestAccount":true}', 'exactly one of userId and email'],
+    // No other key.
+    [
+      `{"userId":"${QA_USER}","isTestAccount":true,"note":"QA"}`,
+      'argument "note" is not allowed',
+    ],
+    [
+      `{"accountId":"${QA_USER}","isTestAccount":true}`,
+      'argument "accountId" is not allowed',
+    ],
+    // A string ID and a well-formed address only.
+    ['{"userId":42,"isTestAccount":true}', 'must be a document ID'],
+    ['{"userId":"Not-An-Id","isTestAccount":true}', 'must be a document ID'],
+    [`{"userId":["${QA_USER}"],"isTestAccount":true}`, 'must be a document ID'],
+    ['{"email":42,"isTestAccount":true}', 'must be an email address'],
+    [
+      `{"email":["${QA_EMAIL}"],"isTestAccount":true}`,
+      'must be an email address',
+    ],
+    ['{"email":"","isTestAccount":true}', 'must be an email address'],
+    ['{"email":"qa-flag","isTestAccount":true}', 'must be an email address'],
+    [
+      '{"email":"@example.test","isTestAccount":true}',
+      'must be an email address',
+    ],
+    ['{"email":"qa-flag@","isTestAccount":true}', 'must be an email address'],
+    [
+      '{"email":"qa-flag@example","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      '{"email":"qa-flag@@example.test","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      '{"email":"qa@flag@example.test","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      '{"email":"qa flag@example.test","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      '{"email":"qa-flag@example..test","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      '{"email":"qa-flag@example.test.","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      '{"email":"qa-fläg@example.test","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      '{"email":"qa-flag@example.test\\n","isTestAccount":true}',
+      'must be an email address',
+    ],
+    [
+      `{"email":"${'q'.repeat(243)}@example.test","isTestAccount":true}`,
+      'must be an email address',
+    ],
+  ])('refuses %s', (json, reason) => {
+    expect(flag(json)).toEqual(['LIVE_WINDOW_OPERATION'])
+    expect(windowMessage(['convex-run', FN, json])).toContain(reason)
+  })
+
+  it('refuses no arguments, and allows 254 characters', () => {
+    expect(flag(undefined)).toEqual(['LIVE_WINDOW_OPERATION'])
+    expect(
+      flag(`{"email":"${'q'.repeat(241)}@example.test","isTestAccount":true}`)
+    ).toEqual([])
+  })
+
+  it('never echoes a refused address or ID', () => {
+    for (const json of [
+      '{"email":"MARKER qa-flag@example.test","isTestAccount":true}',
+      '{"email":"MARKER@@example.test","isTestAccount":true}',
+      '{"email":"MARKER@example.test","isTestAccount":false}',
+      '{"email":"MARKER@example.test","userId":"markermarkermarker","isTestAccount":true}',
+      '{"userId":"MARKER","isTestAccount":true}',
+      '{"userId":"markermarkermarker","isTestAccount":"MARKER"}',
+    ]) {
+      const message = windowMessage(['convex-run', FN, json])
+      expect(message).toContain('LIVE_WINDOW_OPERATION')
+      expect(message.toLowerCase()).not.toContain('marker')
+      const label = describeLiveWindowArgs(['convex-run', FN, json])
+      expect(label).toBe(`convex-run ${FN}`)
+    }
+  })
+
+  it('keeps the address and ID out of the lock label and the warning', () => {
+    for (const json of [
+      `{"email":"${QA_EMAIL}","isTestAccount":true}`,
+      `{"userId":"${QA_USER}","isTestAccount":true}`,
+    ]) {
+      const args = ['convex-run', FN, json]
+      expect(describeLiveWindowArgs(args)).toBe(`convex-run ${FN}`)
+      const decision = evaluateLiveWindow(
+        args,
+        WINDOW_ENV,
+        WINDOW_FACTS,
+        WINDOW_FILES
+      )
+      const warning = liveWindowWarning(decision, WINDOW_FACTS.now)
+      expect(warning).toContain(`Operation:  convex-run ${FN}`)
+      for (const secret of [QA_EMAIL, QA_USER]) {
+        expect(warning).not.toContain(secret)
+      }
     }
   })
 })
@@ -2588,6 +2764,105 @@ describe('window CLI', () => {
         event: 'finished',
         sha256: sha256File(target),
       })
+    })
+  })
+
+  describe('the test account flag: no address or ID in any output', () => {
+    const FN = 'testAccounts:setTestAccount'
+    const SECRETS = [QA_EMAIL, QA_USER, 'qa-flag', 'example.test']
+
+    /** Every line the run printed, logged (as written) or locked with. */
+    function rendered(result: ReturnType<typeof cli>): string {
+      return [
+        result.out,
+        ...result.logged.map((entry) =>
+          formatLiveWindowLogLine(entry, WINDOW_FACTS.now)
+        ),
+        ...result.locked,
+      ].join('\n')
+    }
+
+    function expectNoSecret(text: string) {
+      for (const secret of SECRETS) expect(text).not.toContain(secret)
+    }
+
+    it.each([
+      ['email', `{"email":"${QA_EMAIL}","isTestAccount":true}`, '<address>'],
+      ['userId', `{"userId":"${QA_USER}","isTestAccount":true}`, '<id>'],
+    ])(
+      'by %s: check, run, lock, build failure and takeover',
+      (key, json, placeholder) => {
+        const shown = `convex-run ${FN} {"${key}":"${placeholder}","isTestAccount":true}`
+        const runs = {
+          check: cli(['check', 'convex-run', FN, json]),
+          run: cli(['run', 'convex-run', FN, json]),
+          busy: cli(['run', 'convex-run', FN, json], { lock: 'busy' }),
+          takeover: cli(['run', '--take-over-lock', 'convex-run', FN, json], {
+            lock: 'takeover',
+          }),
+          buildFails: cli(['run', 'convex-run', FN, json], {
+            buildFails: true,
+          }),
+          logFails: cli(['run', 'convex-run', FN, json], { logFails: true }),
+        }
+        for (const [name, result] of Object.entries(runs)) {
+          expectNoSecret(rendered(result))
+          for (const entry of result.logged) {
+            expect([shown, `convex-run ${FN}`], name).toContain(entry.operation)
+          }
+        }
+        expect(runs.check.code).toBe(0)
+        expect(runs.check.out).toContain(`Operation allowed: ${shown}`)
+        expect(runs.check.logged.map((e) => e.operation)).toEqual([shown])
+        expect(runs.run.code).toBe(0)
+        expect(runs.run.out).toContain(`Operation:  ${shown}`)
+        expect(runs.run.locked).toEqual([
+          `lock ${LIVE} convex-run ${FN}`,
+          'release',
+        ])
+        expect(runs.run.logged.map((e) => [e.event, e.operation])).toEqual([
+          ['allowed', shown],
+          ['built', shown],
+          ['finished', shown],
+        ])
+        // Only the Convex call itself carries the real arguments.
+        expect(runs.run.spawned).toEqual([
+          ['run', FN, JSON.stringify(JSON.parse(json))],
+        ])
+        expect(runs.busy.logged.map((e) => [e.event, e.operation])).toEqual([
+          ['refused', shown],
+        ])
+        expect(runs.takeover.logged.map((e) => e.event)).toContain('takeover')
+        expect(runs.buildFails.logged.at(-1)).toMatchObject({
+          event: 'finished',
+          operation: shown,
+        })
+        expect(runs.logFails.code).toBe(1)
+        expect(runs.logFails.spawned).toEqual([])
+      }
+    )
+
+    it('a refused request: printed, logged and locked without the address', () => {
+      for (const json of [
+        `{"email":"${QA_EMAIL}","isTestAccount":false}`,
+        `{"email":"${QA_EMAIL}","userId":"${QA_USER}","isTestAccount":true}`,
+        '{"email":"qa-flag@@example.test","isTestAccount":true}',
+        `{"userId":"${QA_USER}","isTestAccount":true,"to":"${QA_EMAIL}"}`,
+      ]) {
+        for (const argv of [
+          ['check', 'convex-run', FN, json],
+          ['run', 'convex-run', FN, json],
+        ]) {
+          const result = cli(argv)
+          expect(result.code).toBe(1)
+          expect(result.spawned).toEqual([])
+          expect(result.locked).toEqual([])
+          expect(result.logged.map((e) => [e.event, e.operation])).toEqual([
+            ['refused', `convex-run ${FN}`],
+          ])
+          expectNoSecret(rendered(result))
+        }
+      }
     })
   })
 
