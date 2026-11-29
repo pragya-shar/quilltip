@@ -115,6 +115,16 @@
 }
 
 @layer surfaces {
+  /* You's rows say whole what they are: a long name, a narrow phone or a
+     larger text size wraps a title or subtitle to more lines, never cuts it
+     with an ellipsis. */
+  .qt-you .qt-row__title,
+  .qt-you .qt-row__subtitle {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
   .qt-you__sign-out {
     display: flex;
     padding-block: var(--qt-space-2);
