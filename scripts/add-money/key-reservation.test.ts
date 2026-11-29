@@ -16,8 +16,16 @@ import {
   setupLock,
   type ReservationDeps,
 } from '@/lib/addMoney/keyReservation'
-import { sentKeyRequests } from '@/lib/addMoney/keyRequests'
-import type { LockManagerLike } from '@/lib/browser/crossTabLock'
+import {
+  keysThatCount,
+  noteSentKey,
+  promoteSentKey,
+  sentKeyRequests,
+} from '@/lib/addMoney/keyRequests'
+import {
+  holdCrossTabLock,
+  type LockManagerLike,
+} from '@/lib/browser/crossTabLock'
 import { browser } from './stand-ins'
 
 const TAB = 'C'.padEnd(56, 'T')
@@ -248,6 +256,49 @@ describe('confirming and releasing', () => {
     expect(reservedHere(page.locks)).toEqual(['ef'.repeat(32)])
     expect(page.holding()).toContain(sentKeyLock(TAB, 'ef'.repeat(32)))
     expect(page.holding()).not.toContain(sentKeyLock(TAB, KEY))
+  })
+})
+
+describe('a note being approved', () => {
+  const approving = (page: { storage: Storage }) =>
+    noteSentKey(TAB, READER, { ...request, approving: true }, page.storage)
+
+  it('counts while a page holds its key, and not after', async () => {
+    const b = browser()
+    const [one, two] = [b.open(), b.open()]
+    approving(two)
+    // Another page holds the key: its approval may still be sent.
+    expect(await holdCrossTabLock(sentKeyLock(TAB, KEY), one.locks)).toBe(
+      'taken'
+    )
+    expect(await setupCheck(depsFor(two), TAB, READER, none)).toBe('confirming')
+    // That page has gone: nothing was sent, and nothing blocks.
+    one.close()
+    expect(await setupCheck(depsFor(two), TAB, READER, none)).toBe('free')
+    // The check gave the free lock back: another page may take it.
+    const three = b.open()
+    expect(await holdCrossTabLock(sentKeyLock(TAB, KEY), three.locks)).toBe(
+      'taken'
+    )
+  })
+
+  it('never counts for the device itself', () => {
+    const page = browser().open()
+    approving(page)
+    const held = [{ publicKey: KEY, keyIds: [] as number[] }]
+    expect(
+      keysThatCount(held, sentKeyRequests(TAB, READER, page.storage), 0)
+    ).toEqual([])
+  })
+
+  it('is promoted only when it exists', () => {
+    const page = browser().open()
+    expect(promoteSentKey(TAB, READER, KEY, page.storage)).toBe(false)
+    approving(page)
+    expect(promoteSentKey(TAB, READER, KEY, page.storage)).toBe(true)
+    expect(sentKeyRequests(TAB, READER, page.storage)[0]).not.toHaveProperty(
+      'approving'
+    )
   })
 })
 

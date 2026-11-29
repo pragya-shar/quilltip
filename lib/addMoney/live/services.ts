@@ -651,6 +651,27 @@ export function createLiveServices(
    * closed keeps the key's lock until the key is bound or the page closes:
    * other pages are refused that key. */
   const reserved = new Map<string, { key: string; reader: string }>()
+  /**
+   * Per request (by hash): the approvals still open for it, and whether
+   * its send has started. A request is let go only when neither holds: a
+   * stale wallet prompt that ends late never frees a request that a later
+   * attempt sent.
+   */
+  const flights = new Map<string, { approves: number; sending: boolean }>()
+  const flight = (hash: string) => {
+    let f = flights.get(hash)
+    if (!f) flights.set(hash, (f = { approves: 0, sending: false }))
+    return f
+  }
+  /** Lets go of the request's reservation, unless it may still be sent. */
+  const releaseIfIdle = (hash: string, reader: string, publicKey: string) => {
+    const f = flights.get(hash)
+    if (f && (f.approves > 0 || f.sending)) return
+    flights.delete(hash)
+    if (!reserved.has(hash)) return
+    reserved.delete(hash)
+    cancelReservation(deps, deps.config().tabContractId, reader, publicKey)
+  }
   /** Reserves a key for one request, or throws the refusal. */
   const reserve = async (
     tab: string,
@@ -853,11 +874,20 @@ export function createLiveServices(
           prepared.maxTime
         )
       }
-      // Not sent after all: the reservation goes with it.
+      // This approval is open until it ends, one way or the other.
+      const open = key ? flight(payload.hash) : null
+      if (open) open.approves++
+      let ended = false
+      const end = () => {
+        if (!open || ended) return
+        ended = true
+        open.approves--
+      }
+      // Not sent after all: the reservation goes with it, unless another
+      // attempt still uses it.
       const unreserve = () => {
-        if (!key) return
-        reserved.delete(payload.hash)
-        cancelReservation(deps, c.tabContractId, address, key.publicKey)
+        end()
+        if (key) releaseIfIdle(payload.hash, address, key.publicKey)
       }
       let signedXdr: string
       try {
@@ -879,12 +909,16 @@ export function createLiveServices(
         unreserve()
         throw new StepError({ kind: 'envelope-changed' })
       }
+      end()
       return { requestId: prepared.requestId, kind: 'tx', signedXdr }
     },
     async submit(signedCall, prepared) {
       const c = deps.config()
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
       const { hash, source } = deps.parse(signedCall.signedXdr, c)
+      // From here the request may be sent: nothing lets it go but its own
+      // refusal or failure.
+      if (prepared.key) flight(hash).sending = true
       // Reserved at the approval; a call that skipped it reserves now.
       if (prepared.key && !reserved.has(hash))
         await reserve(
@@ -897,6 +931,7 @@ export function createLiveServices(
         )
       const refused = () => {
         if (!prepared.key) return
+        flights.delete(hash)
         reserved.delete(hash)
         cancelReservation(deps, c.tabContractId, source, prepared.key.publicKey)
       }
@@ -954,16 +989,9 @@ export function createLiveServices(
     drop(prepared, address) {
       // A signature that came after the reader left is never sent: the
       // key, and the reader's setup, are free again.
+      // Unless another attempt still approves or sends the same request.
       if (!prepared.key || prepared.payload.kind !== 'tx') return
-      const hash = prepared.payload.hash
-      if (!reserved.has(hash)) return
-      reserved.delete(hash)
-      cancelReservation(
-        deps,
-        deps.config().tabContractId,
-        address,
-        prepared.key.publicKey
-      )
+      releaseIfIdle(prepared.payload.hash, address, prepared.key.publicKey)
     },
     async retireAfterBind(address) {
       // A bound key needs no hold: its note guards it until it is cleared.
@@ -1013,6 +1041,7 @@ export function createLiveServices(
       const r = reserved.get(hash)
       if (result === 'FAILED' && !signal.aborted) {
         clearSentHash(c.tabContractId, hash, deps.storage())
+        flights.delete(hash)
         reserved.delete(hash)
         if (r) cancelReservation(deps, c.tabContractId, r.reader, r.key)
       }

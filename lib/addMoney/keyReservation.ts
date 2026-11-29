@@ -35,6 +35,9 @@
  *   whose locks the browser freed; the note still keeps the key from being
  *   sent again.
  * - A one-off storage failure reads as no storage until the next reading.
+ * - A tab whose storage still shows a note as approving, after the sending
+ *   tab promoted it and closed, may reserve a second key: storage that
+ *   lags between tabs is not the locks' to settle.
  */
 import {
   crossTabLockName,

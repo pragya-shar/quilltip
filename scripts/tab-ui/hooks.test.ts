@@ -86,6 +86,10 @@ type World = {
   calls: string[]
   /** false: a browser without Web Locks. */
   locks?: boolean
+  /** Requests that reached the network (after the sending step). */
+  delivered: number
+  /** The sent-key notes as the wallet signed. */
+  atSigning?: unknown[]
   /** The network's answer to a poll; SUCCESS by default. */
   poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
   /** The browser, and this page of it: its locks and its storage. */
@@ -165,6 +169,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
       world.calls.push(request.call.method)
       onStep?.('simulating')
       onStep?.('signing')
+      world.atSigning = sentKeyRequests(TAB, READER, world.page.storage)
       if (world.send === 'rejected')
         return { status: 'wallet_failed', error: { kind: 'rejected' } } as never
       if (world.send === 'balance')
@@ -179,6 +184,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
           detail: 'Error(Contract, #10)',
         } as never
       onStep?.('sending')
+      world.delivered++
       return { status: 'sent', hash: 'aa'.repeat(32) }
     },
     poll: async () => world.poll ?? 'SUCCESS',
@@ -281,6 +287,7 @@ function newWorld(tab: MyTab | null): World {
     listeners: new Set(),
     calls: [],
     prepared: [],
+    delivered: 0,
     ...(() => {
       const b = browser()
       return { browser: b, page: b.open() }
@@ -409,6 +416,28 @@ describe('useTabOperation', () => {
       })
     })
 
+    it('reads a key another tab is still approving as made here, not sent', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      const k1 = await store.generate(scope)
+      noteSentKey(
+        TAB,
+        READER,
+        {
+          publicKey: k1.info.publicKey,
+          hash: 'aa'.repeat(32),
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+          approving: true,
+        },
+        world.page.storage
+      )
+      const services = makeServices(world, store)
+      const out: { op?: Op; device?: DeviceKey } = {}
+      render(services, createElement(OperationProbe, { services, world, out }))
+      await until(() => out.device?.view !== undefined)
+      expect(out.device!.view).toEqual({ kind: 'pending' })
+    })
+
     it('never sends a key Add money noted, once that request can no longer land', async () => {
       const world = newWorld(openTab())
       const store = createSessionKeyStore(db)
@@ -506,6 +535,34 @@ describe('useTabOperation', () => {
       await new Promise((done) => setTimeout(done, 0))
       expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
       expect(world.page.holding()).toEqual([])
+    })
+
+    it('stops the send when the note cannot be marked sent, and frees the key', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      // The first write (the reservation) works; the second (the mark) fails.
+      const setItem = world.page.storage.setItem.bind(world.page.storage)
+      let writes = 0
+      world.page.storage.setItem = (k: string, v: string) => {
+        if (++writes > 1) throw new Error('quota')
+        setItem(k, v)
+      }
+      const out = await newKey(world, store)
+      expect(world.delivered).toBe(0)
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsBusy,
+      })
+      await new Promise((done) => setTimeout(done, 0))
+      expect(world.page.holding()).toEqual([])
+    })
+
+    it('notes the key as being approved while the wallet signs', async () => {
+      const world = newWorld(openTab())
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.atSigning).toEqual([
+        expect.objectContaining({ approving: true }),
+      ])
     })
 
     it('marks the note sent once the send starts', async () => {

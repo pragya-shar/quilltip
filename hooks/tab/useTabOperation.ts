@@ -454,12 +454,30 @@ export function useTabOperation(ctx: TabOperationContext) {
           })
           if (reserved !== 'reserved') throw new KeyReservationRefused(reserved)
           const key = sendsKey
-          const outcome = await services.send(req, (step) => {
-            // Sent from here on: the note counts even if this page closes.
-            if (step === 'sending')
-              promoteReservation(deps, config.tabContractId, address, key)
-            onStep?.(step)
-          })
+          let outcome: Awaited<ReturnType<TabServices['send']>>
+          let started = false
+          try {
+            outcome = await services.send(req, (step) => {
+              // Sent from here on: the note counts even if this page
+              // closes. A note that cannot be marked stops the send here,
+              // before anything leaves.
+              if (step === 'sending') {
+                if (
+                  !promoteReservation(deps, config.tabContractId, address, key)
+                )
+                  throw new KeyReservationRefused('busy')
+                started = true
+              }
+              onStep?.(step)
+            })
+          } catch (error) {
+            // Stopped before the send (a refusal, or an error before it):
+            // the key is free again. After the send started it may have
+            // left: the note stays.
+            if (!started)
+              cancelReservation(deps, config.tabContractId, address, key)
+            throw error
+          }
           // Not sent: the key is free again. Sent: the note stays until
           // the key is bound or its request can no longer be confirmed.
           if (outcome.status !== 'sent')

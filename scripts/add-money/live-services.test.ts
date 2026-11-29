@@ -1278,3 +1278,41 @@ describe('an approval the reader left', () => {
     expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
   })
 })
+
+describe('a stale wallet prompt never frees a request that was sent', () => {
+  async function staleThenSent(end: 'signs' | 'rejects') {
+    const page = browser().open()
+    const h = harness({ locks: page.locks })
+    const p = await h.services.prepare(addWithKey, READER)
+    let finish: (v: { signedTxXdr: string }) => void = () => {}
+    let fail: (e: Error) => void = () => {}
+    vi.mocked(h.deps.wallet.signTransaction).mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = resolve as never
+          fail = reject
+        })
+    )
+    // Attempt 1 opens the wallet and is left open; attempt 2 is sent.
+    const first = h.services.approve(p, READER)
+    await new Promise((done) => setTimeout(done, 0))
+    const signed = await h.services.approve(p, READER)
+    await h.services.submit(signed, p)
+    expect(h.sent).toHaveLength(1)
+    // Then attempt 1 ends, and the flow drops what it brings.
+    if (end === 'signs') {
+      finish({ signedTxXdr: 'SIGNED' })
+      await first
+      h.services.drop(p, READER)
+    } else {
+      fail(new Error('declined'))
+      await first.catch(() => {})
+    }
+    await new Promise((done) => setTimeout(done, 0))
+    expect(sentKeyRequests(TAB, READER, h.storage)).toHaveLength(1)
+    expect(page.holding()).toContain(sentKeyLock(TAB, p.key!.publicKey))
+  }
+
+  it('when the stale prompt signs late', () => staleThenSent('signs'))
+  it('when the stale prompt is declined late', () => staleThenSent('rejects'))
+})
