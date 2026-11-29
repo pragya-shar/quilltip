@@ -1,6 +1,7 @@
 'use client'
 
-import { Choices, CopyLinkChoice } from './choicesStandIn'
+import { Choices } from '@/system/components/Choices'
+import { CopyLinkChoice } from '@/system/components/CopyLinkChoice'
 import { PassageMark } from '@/system/components/PassageMark'
 import { Prose } from '@/system/components/Prose'
 import type { SheetBodyProps } from '@/shell/sheets/types'
