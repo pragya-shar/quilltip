@@ -165,6 +165,9 @@ export type NetworkGuardCode =
   | 'LIVE_READ_CREDENTIAL'
   | 'LIVE_READ_CHECKOUT'
   | 'LIVE_READ_IN_FILE'
+  // One live run at a time per deployment (scripts/lib/live-lock.ts).
+  | 'LIVE_LOCK_BUSY'
+  | 'LIVE_LOCK_UNREADABLE'
 
 export type NetworkGuardRefusal = {
   code: NetworkGuardCode

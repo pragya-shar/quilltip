@@ -1304,7 +1304,14 @@ export function liveWindowWarning(
 }
 
 export type LiveWindowLogEntry = {
-  event: 'check' | 'allowed' | 'refused' | 'built' | 'finished' | 'dashboard'
+  event:
+    | 'check'
+    | 'allowed'
+    | 'refused'
+    | 'built'
+    | 'finished'
+    | 'dashboard'
+    | 'takeover'
   operation: string
   deployment?: string
   commit?: string
@@ -1315,6 +1322,8 @@ export type LiveWindowLogEntry = {
   sha256?: string
   /** The git tree the run's build was exported from and checked against. */
   tree?: string
+  /** takeover: the holder of the lock this run replaced (scripts/lib/live-lock.ts). */
+  replaced?: string
 }
 
 export function liveWindowLogPath(env: EnvLike, home = os.homedir()): string {
@@ -1338,6 +1347,7 @@ export function formatLiveWindowLogLine(
     exitCode: entry.exitCode ?? null,
     sha256: entry.sha256 ?? null,
     tree: entry.tree ?? null,
+    replaced: entry.replaced ?? null,
   })}\n`
 }
 
