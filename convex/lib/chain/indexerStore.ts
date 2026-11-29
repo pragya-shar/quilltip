@@ -118,17 +118,17 @@ async function dispatch(
   role: ContractRole,
   now: number,
   budget: DebitBudget,
-  /** The caller hands events in chain order (`inChainOrder`): no fence. */
-  inChainOrder = false
+  /** `anyOrder` of `ingestEvents` (handler tests only): no order check. */
+  checkOrder = true
 ): Promise<HandlerResult> {
   const handler = EVENT_HANDLERS[`${role}:${doc.type}`]
   if (!handler) return 'pending'
   // A Tab event handled for the first time after a newer one of its
   // account: out of chain order, whichever path brought it (a re-dispatch,
-  // a replay over a gap, a backfill).
+  // a replay over a gap, a backfill, a caller that says it is in order).
   const outOfOrder =
     role === 'tab' &&
-    !inChainOrder &&
+    checkOrder &&
     doc.firstHandledAt === undefined &&
     (await handledAfter(ctx, doc))
   let result: HandlerResult
@@ -184,8 +184,17 @@ export async function ingestEvents(
      * events may reach the handlers out of chain order.
      */
     fence?: string
-    /** The caller hands whole transactions in chain order: no order fence. */
+    /**
+     * The caller hands whole transactions in chain order: no `fence` is
+     * set for it. An event older than its account's high-water mark is
+     * still fenced (`out_of_order`).
+     */
     inChainOrder?: boolean
+    /**
+     * Handler tests that hand events in any order, to check that the
+     * handlers agree: no order check at all. No Convex function sets it.
+     */
+    anyOrder?: boolean
   }
 ): Promise<IngestResult> {
   const budget = newDebitBudget()
@@ -281,7 +290,7 @@ export async function ingestEvents(
       role,
       args.now,
       budget,
-      args.inChainOrder === true
+      args.anyOrder !== true
     )
     if (args.fence && role === 'tab') {
       const reader = await fenceEventAccount(ctx, doc, args.fence, args.now)
