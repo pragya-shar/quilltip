@@ -108,7 +108,10 @@ describe('createWalletChallenge', () => {
   it('binds the account, address, network, origin and a short lifetime', async () => {
     const { t, writer, key, challenge } = await setup()
     expect(challenge.networkPassphrase).toBe(Networks.TESTNET)
-    expect(challenge.expiresAt).toBe(T0 + WALLET_CHALLENGE_TTL_MS)
+    const stored = await t.run(({ db }) => db.get(challenge.challengeId))
+    expect(challenge.expiresAt).toBe(stored!.issuedAt + WALLET_CHALLENGE_TTL_MS)
+    // The rows written before it move the test clock by a ms or two at most.
+    expect(stored!.issuedAt - T0).toBeLessThan(10)
     for (const part of [
       key.publicKey(),
       writer,
@@ -130,8 +133,8 @@ describe('createWalletChallenge', () => {
       'manageData',
     ])
     expect(tx.timeBounds).toEqual({
-      minTime: String(T0 / 1000),
-      maxTime: String((T0 + WALLET_CHALLENGE_TTL_MS) / 1000),
+      minTime: String(Math.floor(stored!.issuedAt / 1000)),
+      maxTime: String(Math.ceil(stored!.expiresAt / 1000)),
     })
     const row = await t.run(({ db }) => db.get(challenge.challengeId))
     expect(row?.userId).toBe(writer)
@@ -258,7 +261,7 @@ describe('verifyWalletChallenge', () => {
 
   it('refuses an expired challenge and uses it up', async () => {
     const { t, writer, key, challenge } = await setup()
-    vi.setSystemTime(T0 + WALLET_CHALLENGE_TTL_MS + 1)
+    vi.setSystemTime(challenge.expiresAt + 1)
     const args = {
       challengeId: challenge.challengeId,
       origin: ORIGIN,
