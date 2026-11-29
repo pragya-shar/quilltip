@@ -3516,6 +3516,40 @@ describe('in-page keys (#764)', () => {
     expect(await account(t)).toMatchObject({ status: 'CLOSED' })
   })
 
+  it('a reader whose only key is an earlier in-page key can still deposit', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(row._id, {
+        pendingKeys: [
+          { publicKey: SESSION_PUBLIC, extractable: true, declaredAt: T0 },
+        ],
+      })
+    })
+    await ingest(t, ev.keyRegistered(READER, 0))
+    expect(
+      await t.run(async (ctx) => ctx.db.query('tabSessionKeys').collect())
+    ).toEqual([expect.objectContaining({ keyId: 0, extractable: true })])
+
+    // The top-up is prepared, and its Deposited event moves the balance.
+    expect(
+      await as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
+        amount: (BigInt(2) * XLM).toString(),
+      })
+    ).toMatchObject({ tabContractId: TAB })
+    await ingest(t, ev.deposited(READER, BigInt(2) * XLM, BigInt(12) * XLM))
+    expect(await as(t, s.readerId).query(api.tabs.getMyTab, {})).toMatchObject({
+      status: 'OPEN',
+      confirmedBalance: (BigInt(12) * XLM).toString(),
+      available: (BigInt(12) * XLM).toString(),
+    })
+    // The old key still signs a tip against the new balance.
+    await tip(t, s)
+    expect(await receiptStatuses(t)).toEqual(['ACCEPTED'])
+  })
+
   it('a key registered without a declaration is recorded as protected', async () => {
     const t = convexTest(schema, modules)
     await seed(t, { open: false })
