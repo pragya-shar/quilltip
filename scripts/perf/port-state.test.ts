@@ -86,3 +86,32 @@ it('httpGet gives the status and body of an answer, and "no answer" past its lim
     reason: 'no answer in time',
   })
 })
+
+it('httpGet follows a redirect, as fetch does, and stops after five', async () => {
+  const http = await import('http')
+  const redirecting = http.createServer((request, response) => {
+    if (request.url === '/login') {
+      response.writeHead(307, { location: '/login/' })
+      return response.end()
+    }
+    if (request.url === '/loop') {
+      response.writeHead(302, { location: '/loop' })
+      return response.end()
+    }
+    response.end('the page')
+  })
+  const port = await listenOnFreePort(redirecting, '127.0.0.1')
+  try {
+    expect(await httpGet(`http://127.0.0.1:${port}/login`, 1000)).toEqual({
+      answered: true,
+      status: 200,
+      body: 'the page',
+    })
+    expect(await httpGet(`http://127.0.0.1:${port}/loop`, 1000)).toEqual({
+      answered: false,
+      reason: 'more than 5 redirects',
+    })
+  } finally {
+    redirecting.close()
+  }
+})

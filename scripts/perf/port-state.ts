@@ -65,16 +65,38 @@ export type HttpAnswer =
  * One GET with the http client (Node's, or Bun's under Bun), ended after
  * `ms`, every failure resolved here: a refusal, a reset while the request is
  * written or read, or no answer in time. Used where a fetch could meet a
- * dying server.
+ * dying server. Like fetch, it follows redirects (at most 5, inside the same
+ * `ms`), so a page that redirects is read where it lands.
  */
-export function httpGet(url: string, ms: number): Promise<HttpAnswer> {
+export async function httpGet(url: string, ms: number): Promise<HttpAnswer> {
+  const deadline = performance.now() + ms
+  let target = url
+  for (let hop = 0; ; hop++) {
+    const left = hop === 0 ? ms : Math.round(deadline - performance.now())
+    if (left <= 0) return { answered: false, reason: 'no answer in time' }
+    const { answer, location } = await getOnce(target, left)
+    const redirects =
+      answer.answered &&
+      [301, 302, 303, 307, 308].includes(answer.status) &&
+      location !== undefined
+    if (!redirects) return answer
+    if (hop === 5) return { answered: false, reason: 'more than 5 redirects' }
+    target = new URL(location, target).toString()
+  }
+}
+
+/** One GET, with its Location header when it has one. */
+function getOnce(
+  url: string,
+  ms: number
+): Promise<{ answer: HttpAnswer; location?: string }> {
   return new Promise((resolve) => {
     let settled = false
-    const done = (answer: HttpAnswer) => {
+    const done = (answer: HttpAnswer, location?: string) => {
       if (settled) return
       settled = true
       clearTimeout(limit)
-      resolve(answer)
+      resolve({ answer, location })
     }
     // The limit is this timer, not only the request's `timeout` option: under
     // Bun, which runs the perf checks, an idle request never fired it.
@@ -87,7 +109,10 @@ export function httpGet(url: string, ms: number): Promise<HttpAnswer> {
       response.setEncoding('utf8')
       response.on('data', (chunk: string) => (body += chunk))
       response.on('end', () =>
-        done({ answered: true, status: response.statusCode ?? 0, body })
+        done(
+          { answered: true, status: response.statusCode ?? 0, body },
+          response.headers.location
+        )
       )
       response.on('error', (error: NodeJS.ErrnoException) =>
         done({ answered: false, reason: error.code ?? error.message })
