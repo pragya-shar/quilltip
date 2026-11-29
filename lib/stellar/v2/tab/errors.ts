@@ -12,7 +12,7 @@ export type TabClientErrorCode =
   /**
    * This browser cannot make or store a protected (non-extractable) key, so
    * it gets no quick-tip key and tips from the wallet. Trying again does not
-   * help. `generate` gives it with `whenNoProtectedKey: 'reject'` (#764).
+   * help (#764).
    */
   | 'PROTECTED_KEY_UNSUPPORTED'
   /** The session key record is not in this browser. */

@@ -4,10 +4,13 @@
  *
  * - A key is an ed25519 pair. With WebCrypto Ed25519 the private key is a
  *   non-extractable `CryptoKey`: scripts can use it but cannot read it.
- * - Where WebCrypto Ed25519 is missing, the fallback is `@noble/curves` with
- *   the 32-byte seed in IndexedDB. Such a key is `extractable: true`, and the
- *   caller passes that flag to `tabs.prepareOpen` / `prepareRegisterKey` so
- *   Convex and the UI can show it.
+ * - Quilltip makes only that protected key (#764). Where WebCrypto Ed25519
+ *   is missing, or IndexedDB cannot store the `CryptoKey`, `generate` makes
+ *   no key and rejects with `PROTECTED_KEY_UNSUPPORTED`; that browser tips
+ *   from the wallet. An in-page key (`@noble/curves`, the 32-byte seed in
+ *   IndexedDB, `extractable: true`) is made only for test fixtures, with
+ *   `forceFallback`. In-page keys made before this rule keep working: this
+ *   module still reads and signs with them until they expire or are revoked.
  * - Records are keyed by Tab contract, reader address and public key. A new
  *   key is pending (`keyIds: []`) until `bindKeyIds` matches it, by public
  *   key, to the `key_id` the chain assigned.
@@ -50,7 +53,7 @@ export type LocalSessionKeyInfo = {
   publicKey: string
   /** On-chain `key_id`s bound to this public key; empty while pending. */
   keyIds: number[]
-  /** True for the `@noble/curves` fallback: the seed is readable by scripts. */
+  /** True for an in-page `@noble/curves` key: the seed is readable by scripts. */
   extractable: boolean
   backend: SessionKeyBackend
   createdAt: number
@@ -117,18 +120,11 @@ export type KeyStatus =
 export type SessionKeyStoreOptions = TabDbOptions & {
   /** Defaults to `globalThis.crypto`. */
   crypto?: Crypto
-  /** Skip WebCrypto and use the fallback (tests and the fixture page). */
-  forceFallback?: boolean
   /**
-   * What `generate` does when this browser cannot hold a protected key: no
-   * WebCrypto Ed25519, or IndexedDB refusing the CryptoKey twice (#764).
-   * - `'in-page-key'` (the default): make the extractable `@noble/curves`
-   *   key, as before.
-   * - `'reject'`: make no key and reject with `PROTECTED_KEY_UNSUPPORTED`.
-   * A failed attempt is not this case: it always ends in
-   * `CRYPTO_UNAVAILABLE`.
+   * Test fixtures only: make an in-page `@noble/curves` key, readable by
+   * scripts. No product module sets it (scripts/tab/no-in-page-key.test.ts).
    */
-  whenNoProtectedKey?: 'in-page-key' | 'reject'
+  forceFallback?: boolean
   now?: () => number
   /** The pause between WebCrypto attempts. Tests pass a fake clock. */
   sleep?: (ms: number) => Promise<void>
@@ -323,7 +319,7 @@ async function checkWebCrypto(
  * browser-compat-data, api/SubtleCrypto.json). No engine is known to report
  * an unknown algorithm with another error. Anything else, including a key
  * that comes back extractable or a signature that does not verify, is a
- * failed check, never a reason for the fallback.
+ * failed check, never a definite answer.
  */
 async function probe(cryptoImpl: Crypto | undefined): Promise<WebCryptoCheck> {
   const subtle = cryptoImpl?.subtle
@@ -560,32 +556,32 @@ export function createSessionKeyStore(
       checkScope(scope)
       const { signal } = generateOptions
       const sleep = options.sleep ?? pause
-      const fallback = async () => {
+      const inPageKey = async () => {
         const record = await newRecord(scope, false)
         stopIfAborted(signal)
         await put(record)
         return handle(record)
       }
       stopIfAborted(signal)
-      if (options.forceFallback) return fallback()
-      // The fallback key is readable by scripts, so only a definite answer
-      // selects it: the engine has no WebCrypto Ed25519, or IndexedDB twice
-      // refuses to store the CryptoKey. A failed attempt is tried again, up
-      // to WEBCRYPTO_ATTEMPTS, and then the step fails with no key (#764).
-      // `detail` names each failed attempt's step and error, never a key.
+      // The in-page key: test fixtures only.
+      if (options.forceFallback) return inPageKey()
+      // Only the protected key (#764). A definite answer that this browser
+      // cannot hold it (no WebCrypto Ed25519, or IndexedDB twice refusing the
+      // CryptoKey) ends in PROTECTED_KEY_UNSUPPORTED. A failed attempt is
+      // tried again, up to WEBCRYPTO_ATTEMPTS, then ends in
+      // CRYPTO_UNAVAILABLE. Either way no key is made. `detail` names each
+      // attempt's step and error, never a key.
       const detail: string[] = []
       let lastError: unknown
       let refusedClones = 0
-      // The one policy point for a browser that cannot hold a protected key.
-      const noProtectedKey = (reason: string) => {
-        if (options.whenNoProtectedKey === 'reject')
-          throw new TabClientError(
-            'PROTECTED_KEY_UNSUPPORTED',
-            'This browser cannot keep a protected quick-tip key.',
-            lastError,
-            [...detail, reason]
-          )
-        return fallback()
+      // A browser that cannot hold a protected key gets none (#764).
+      const noProtectedKey = (reason: string): never => {
+        throw new TabClientError(
+          'PROTECTED_KEY_UNSUPPORTED',
+          'This browser cannot keep a protected quick-tip key.',
+          lastError,
+          [...detail, reason]
+        )
       }
       for (let attempt = 1; attempt <= WEBCRYPTO_ATTEMPTS; attempt++) {
         if (attempt > 1) await sleep(WEBCRYPTO_RETRY_PAUSE_MS * (attempt - 1))
@@ -616,7 +612,7 @@ export function createSessionKeyStore(
         } catch (error) {
           if (!isDataCloneError(error)) throw error
           // An engine that generates the key but cannot store a CryptoKey
-          // in IndexedDB falls back rather than losing the key on reload.
+          // in IndexedDB cannot keep a protected key across a reload.
           // Engines seen to refuse it (all since fixed): Safari 10 in
           // embedders without the key-wrapping callback (WebKit bug 162554,
           // fixed 2016), service workers in WebKit (bug 183167, fixed 2024),
