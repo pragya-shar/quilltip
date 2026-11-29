@@ -44,7 +44,7 @@ import {
   type NetworkGuardRefusal,
   type NetworkGuardResult,
 } from '../../convex/lib/networkGuard'
-import { isAccountAddress, type ArgCheck } from './live-window'
+import { isAccountAddress, pageOptions, type ArgCheck } from './live-window'
 import { assertScriptTestnetOnly } from './network-guard'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
@@ -107,12 +107,13 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
     required: [],
     readOnly: 'An internal query: Convex refuses writes in a query.',
   },
-  // Email normalization window: the dry run of the step. Its output holds
-  // email addresses: private, never in an issue or a pull request.
-  'auth:planEmailNormalization': {
+  // Email lookup keys: the dry run of the step, one page at a time (at most
+  // 200 rows). Its output holds email addresses: private, never in an issue
+  // or a pull request.
+  'auth:planEmailKeys': {
     type: 'internalQuery',
-    args: {},
-    required: [],
+    args: { paginationOpts: pageOptions(200) },
+    required: ['paginationOpts'],
     readOnly: 'An internal query: Convex refuses writes in a query.',
   },
   // Cutover stage 1, step 4: article images by host.

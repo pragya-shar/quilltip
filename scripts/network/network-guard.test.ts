@@ -1423,7 +1423,7 @@ describe('window approval: the allowed operations', () => {
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
       'chain/tabReconcile:run',
-      'auth:applyEmailNormalization',
+      'auth:applyEmailKey',
     ]
     for (const fn of LIVE_WINDOW_FUNCTIONS) {
       expect(windowCodes(['convex-run', fn])).toEqual(
@@ -1448,7 +1448,7 @@ describe('window approval: the allowed operations', () => {
       'earningsTotalsBackfill:reset',
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
-      'auth:applyEmailNormalization',
+      'auth:applyEmailKey',
     ])
     expect(LIVE_WINDOW_OPERATIONS).toEqual([
       'deploy-dry-run',
@@ -1536,7 +1536,7 @@ describe('window approval: every runbook command', () => {
     ['chain/indexer:replayFrom', '{"fromLedger":123456,"gapBackfilled":true}'],
     ['chain/indexer:ingestBackfill', '{"events":[{"id":"0001"}]}'],
     // Email normalization window: one account per call.
-    ['auth:applyEmailNormalization', `{"accountId":"${ROW_ID}"}`],
+    ['auth:applyEmailKey', `{"accountId":"${ROW_ID}"}`],
   ])('allows convex-run %s %s', (fn, json) => {
     const args =
       json === undefined ? ['convex-run', fn] : ['convex-run', fn, json]
@@ -1703,7 +1703,7 @@ describe('window approval: every runbook command', () => {
   })
 })
 
-describe('window approval: the email normalization step', () => {
+describe('window approval: the email lookup key step', () => {
   it.each([
     // Missing, extra or malformed arguments.
     undefined,
@@ -1716,16 +1716,17 @@ describe('window approval: the email normalization step', () => {
   ])('refuses apply with %s', (json) => {
     const args =
       json === undefined
-        ? ['convex-run', 'auth:applyEmailNormalization']
-        : ['convex-run', 'auth:applyEmailNormalization', json]
+        ? ['convex-run', 'auth:applyEmailKey']
+        : ['convex-run', 'auth:applyEmailKey', json]
     expect(windowCodes(args)).toEqual(['LIVE_WINDOW_OPERATION'])
   })
 
   it('refuses the plan and near names in the window', () => {
     for (const fn of [
-      'auth:planEmailNormalization',
-      'auth:applyemailnormalization',
-      'auth:applyEmailNormalization ',
+      'auth:planEmailKeys',
+      'auth:applyemailkey',
+      'auth:applyEmailKey ',
+      'auth:applyEmailNormalization',
     ]) {
       expect(
         windowCodes(['convex-run', fn, `{"accountId":"${ROW_ID}"}`])

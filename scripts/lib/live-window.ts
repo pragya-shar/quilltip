@@ -232,6 +232,31 @@ const isDocumentId: ArgCheck = (v) =>
     ? null
     : 'must be a document ID'
 
+/**
+ * Convex pagination options with exactly `numItems` (1 to `max`) and
+ * `cursor` (a page cursor or null), nothing else: no `maximumRowsRead`,
+ * `endCursor` or `id`.
+ */
+export function pageOptions(max: number): ArgCheck {
+  const count = integer(1, max)
+  return (v) => {
+    if (
+      !v ||
+      typeof v !== 'object' ||
+      Array.isArray(v) ||
+      Object.getPrototypeOf(v) !== Object.prototype
+    ) {
+      return 'must be an object with numItems and cursor'
+    }
+    const keys = Object.keys(v).sort()
+    if (keys.join(',') !== 'cursor,numItems') {
+      return 'must have exactly numItems and cursor'
+    }
+    const o = v as { numItems: unknown; cursor: unknown }
+    return count(o.numItems) ?? isCursor(o.cursor)
+  }
+}
+
 export const isNote: ArgCheck = (v) =>
   typeof v === 'string' && /^[\x20-\x7e]{1,500}$/.test(v)
     ? null
@@ -382,9 +407,9 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
     args: { events: isEventList },
     required: ['events'],
   },
-  // Email normalization: one account per call, as the plan lists it. The
-  // function judges the plan again and leaves anything else as it is.
-  'auth:applyEmailNormalization': {
+  // Email lookup keys: one account per call, as the dry run lists it. It
+  // writes the key only, never an address.
+  'auth:applyEmailKey': {
     args: { accountId: isDocumentId },
     required: ['accountId'],
   },
