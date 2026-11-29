@@ -72,8 +72,10 @@ export const MAX_SIGNATURE_LEDGERS = 120
 /** A ledger reading older than this is not used for a signature's expiry. */
 export const MAX_LEDGER_AGE_MS = 30_000
 /**
- * The page's reading and the server's clock may differ by this many ledgers
- * (about a minute); further apart, one of them is wrong and nothing is signed.
+ * The server's clock may be ahead of the page's reading by at most this many
+ * ledgers (about a minute); further ahead, one of them is wrong and nothing is
+ * signed. A server clock behind the reading is the ledger when the request was
+ * prepared (the sponsor keeps a request for minutes): it only lowers the bound.
  */
 export const MAX_CLOCK_DISAGREEMENT = 12
 /** The default context rule every passkey account has. */
@@ -125,11 +127,12 @@ function approve(
     refused('ENTRY_SHAPE')
   }
   const toSign = req.payload.entries[0]!
-  // The expiry's bound needs the page's own ledger reading and the server's
-  // clock to agree, and takes the lower of the two: a server, or one RPC
-  // answer, that could set it alone could keep one approval valid for months.
-  // The server's suggested expiry is used only when it is within that bound
-  // (lower only shortens the approval); above it, refused.
+  // The expiry's bound is the lower of the page's own ledger reading and the
+  // server's clock: a server, or one RPC answer, that could set it alone could
+  // keep one approval valid for months. A server clock far ahead of the
+  // reading means one of them is wrong; one behind it is an older prepared
+  // request and only lowers the bound. The server's suggested expiry is used
+  // only when it is within that bound (lower only shortens the approval).
   const now = (o.now ?? Date.now)()
   const reading = o.ledger()
   if (
@@ -144,7 +147,8 @@ function approve(
   const server = req.clock.sequence
   if (
     !Number.isInteger(server) ||
-    Math.abs(server - reading.sequence) > MAX_CLOCK_DISAGREEMENT
+    server <= 0 ||
+    server - reading.sequence > MAX_CLOCK_DISAGREEMENT
   ) {
     refused('LEDGER_DISAGREES')
   }

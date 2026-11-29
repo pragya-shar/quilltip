@@ -121,9 +121,10 @@ export const ENTRY_REFUSED_MESSAGE = 'Nothing was approved.'
 /**
  * Checks one entry to sign. `account` is the person's own passkey account
  * (C…), as the signed-in page knows it. `expiration` is the ledger up to
- * which the signature will be valid, set by the signer and bounded by
- * `maxExpiration`: the latest ledger the page read itself from the build's
- * network, plus a few minutes. Neither ever comes from the server.
+ * which the signature will be valid, as prepared, and bounded by
+ * `maxExpiration`, which the signer computes from the page's own ledger
+ * reading (`lib/balance/passkeySigner.ts`). A bound that is not a positive
+ * integer (a missing clock gives NaN) refuses the entry.
  */
 export function checkEntryToSign(
   entryBase64: string,
@@ -161,6 +162,8 @@ export function checkEntryToSign(
       matchCall(entry.root, expected, reader, tab, token)
     }
     if (
+      !Number.isInteger(maxExpiration) ||
+      maxExpiration <= 0 ||
       !Number.isInteger(expiration) ||
       expiration <= 0 ||
       expiration > maxExpiration ||
