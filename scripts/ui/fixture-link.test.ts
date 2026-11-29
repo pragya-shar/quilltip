@@ -167,6 +167,8 @@ const NOT_STAND_INS: Record<string, string> = {
   [SHELL_STUB]: "the shell's shared stub itself",
   'e2e/fixtures/you/page.tsx':
     'a comment that points at the stand-ins in its server.mjs',
+  'e2e/system-gallery.spec.ts':
+    "a comment on the gallery's links, which the system server.mjs stands in for",
   'scripts/ui/fixture-link.test.ts': 'this test',
   'scripts/perf/link-prefetch-guard.ts':
     "the #630 source guard: it reads the app's own next/link imports",
