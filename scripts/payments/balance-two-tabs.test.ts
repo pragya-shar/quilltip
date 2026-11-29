@@ -77,6 +77,8 @@ function tab(
           async (_lockName, fn) => ({ ran: true, value: await fn() })
         : (lockName, fn) =>
             withCrossTabLock(lockName, fn, { ifAvailable: true, locks }),
+    // This browser has locks exactly when the stand-in is given.
+    locksSupported: () => locks !== null,
   })
   return { outbox, queue, reports }
 }
@@ -308,5 +310,39 @@ describe('a second acceptance from two tabs', () => {
   it('cannot happen with the lock: one tip accepted', async () => {
     const accepted = await runRace(createWebLocks())
     expect(accepted.size).toBe(1)
+  })
+})
+
+describe('a lock request that fails in a browser that has locks', () => {
+  it('is treated as held: nothing is sent and the shared entry stays', async () => {
+    const store = memoryStore()
+    const outbox = createOutbox(store)
+    const reports: Array<[string, JobStatus]> = []
+    let sends = 0
+    const signer: QueueSigner = {
+      scope: { readerAddress: A.readerAddress },
+      send: async () => {
+        sends++
+        return accepted
+      },
+    }
+    const queue = createSendQueue(A, {
+      context: () => ({ binding: A, signer, keyId: 0 }),
+      outbox,
+      convex: {
+        prepareTip: async () => undefined as never,
+        submitTip: async () => undefined as never,
+      },
+      newRequestId: () => 'fresh',
+      report: (id, job) => reports.push([id, job]),
+      lock: async () => ({ ran: false, reason: 'unsupported' }),
+      locksSupported: () => true,
+    })
+    outbox.put(entry(), true)
+    queue.enqueue(entry())
+    await queue.idle()
+    expect(sends).toBe(0)
+    expect(outbox.list(A.userId)).toHaveLength(1)
+    expect(reports.at(-1)).toEqual(['req-1', { status: 'checking' }])
   })
 })

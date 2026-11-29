@@ -30,6 +30,8 @@ const fake = vi.hoisted(() => ({
   /** The session's answer is not in the client (dropped while unmounted). */
   cold: false,
   coldReads: 0,
+  /** Ends the send in flight as accepted, when a test asks. */
+  accept: null as null | (() => void),
 }))
 
 const answers = vi.hoisted(() => {
@@ -129,7 +131,16 @@ vi.mock('@/lib/payments/live/signer', () => ({
     // A send in flight that has not answered yet (a slow server).
     send: (entry: OutboxEntry) => {
       fake.sends.push({ requestId: entry.requestId, userId: entry.userId })
-      return new Promise(() => {})
+      return new Promise((resolve) => {
+        fake.accept = () =>
+          resolve({
+            kind: 'accepted',
+            receiptId: `r-${entry.requestId}`,
+            amount: '1',
+            writer: 'GW',
+            alreadyAccepted: false,
+          })
+      })
     },
   }),
 }))
@@ -140,9 +151,17 @@ const target: TipTarget = { kind: 'article', articleId: ARTICLE }
 
 let root: Root | null = null
 afterEach(async () => {
+  fake.accept = null
+  fake.sends.length = 0
+  fake.cold = false
+  fake.coldReads = 0
   forgetEngineMemory()
   await act(async () => root?.unmount())
   root = null
+  for (const id of Object.keys(paymentsStore.get().registrations))
+    paymentsStore.unregister(id)
+  paymentsStore.setAuth('loading')
+  paymentsStore.setSession(null)
   window.localStorage.clear()
 })
 

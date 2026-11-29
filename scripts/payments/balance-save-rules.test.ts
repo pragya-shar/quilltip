@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * The save rules around a balance tip's signed voucher: a resend is never saved again, so a failed re-save never turns a
  * voucher that left into "not charged"; a refusal made on the device ends
@@ -312,14 +313,44 @@ describe('the stored outbox', () => {
     expect(store.data.get('quilltip-balance-outbox')).not.toContain('old-b')
   })
 
-  it('sign-out drops unsent tips and keeps signed ones for their outcome', () => {
-    const outbox = createOutbox(memoryStore())
+  it('sign-out drops unsent tips and keeps signed ones for their outcome, without words', () => {
+    const store = memoryStore()
+    const outbox = createOutbox(store)
     outbox.put(entry({ requestId: 'unsent' }))
     outbox.put(
-      entry({ requestId: 'signed', submit: { signature: 's' } as never })
+      entry({
+        requestId: 'signed',
+        passage: { text: 'A private line', startOffset: 3, endOffset: 17 },
+        meta: {
+          articleTitle: 'Twenty grams',
+          writerName: 'Mara',
+          href: '/m/t',
+        },
+        submit: { signature: 's' } as never,
+      })
     )
-    outbox.dropUnsigned()
+    outbox.leaveAtSignOut()
+    const [kept] = outbox.list('u')
     expect(outbox.list('u').map((e) => e.requestId)).toEqual(['signed'])
+    expect(kept).toMatchObject({
+      submit: { signature: 's' },
+      passage: { text: '', startOffset: 3, endOffset: 17 },
+      meta: { articleTitle: '', writerName: '', href: null },
+    })
+    const raw = store.data.get('quilltip-balance-outbox')!
+    for (const word of ['A private line', 'Twenty grams', 'Mara'])
+      expect(raw).not.toContain(word)
+  })
+
+  it('the sign-out cleanup runs it', async () => {
+    const { cleanups } = await import('../../shell/signOut/pocket')
+    const run = cleanups.find((c) => c.name === 'unsent tips')!
+    const before = window.localStorage.getItem('quilltip-balance-outbox')
+    createOutbox().put(entry({ requestId: 'unsent-2' }), true)
+    await run.run({ unfinished: [] } as never)
+    expect(createOutbox().list('u')).toEqual([])
+    if (before === null)
+      window.localStorage.removeItem('quilltip-balance-outbox')
   })
 })
 

@@ -102,14 +102,28 @@ export function entriesToCheck(
   )
 }
 
-/** The request ids to ask about for these entries, each tip's first id too. */
+/** The key the server answers a prepared row under (`prepareIds`). */
+export const PREPARE_KEY = 'prepare:'
+
+/**
+ * What to ask the server about for a tip: every request id it has had,
+ * and, for a signed tip, the prepared row its voucher names. The row covers
+ * an entry an earlier version renamed without keeping its first id.
+ */
+export function keysOf(entry: OutboxEntry): string[] {
+  return entry.submit?.prepareId
+    ? [...idsOf(entry), `${PREPARE_KEY}${entry.submit.prepareId}`]
+    : idsOf(entry)
+}
+
+/** The keys to ask about for these entries (`keysOf`), each once. */
 export function idsToCheck(
   entries: OutboxEntry[],
   listedAccepted: ReadonlySet<string>,
   now: number
 ): string[] {
   return [
-    ...new Set(entriesToCheck(entries, listedAccepted, now).flatMap(idsOf)),
+    ...new Set(entriesToCheck(entries, listedAccepted, now).flatMap(keysOf)),
   ]
 }
 
@@ -142,7 +156,7 @@ export function conclude(
   now: number
 ): Conclusion | null {
   const { requestId } = entry
-  const ids = idsOf(entry)
+  const ids = keysOf(entry)
   const accepted = ids
     .map((id) => answers.get(id))
     .find(

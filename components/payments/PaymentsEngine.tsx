@@ -44,10 +44,11 @@ import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
 import { tipAmount } from '@/lib/payments/money'
 import {
-  EXPIRED_CONFIRMED,
+  PREPARE_KEY,
   conclude,
   idsOf,
   idsToCheck,
+  keysOf,
   type RequestAnswer,
 } from '@/lib/payments/reconcile'
 import {
@@ -96,6 +97,12 @@ const READER_PAGE = 20
 const NO_JOBS: Record<string, JobStatus> = {}
 /** How often an unanswered tip is resubmitted while the page is open. */
 const RESUME_EVERY_MS = 10_000
+/** The longest wait between two questions about a tip not known yet. */
+const ASK_MAX_EVERY_MS = 300_000
+/** A device being checked is read again after this long. */
+const READ_AGAIN_MS = 5_000
+/** Request ids per question (`TIP_REQUEST_CHECK_MAX` on the server). */
+const ASK_GROUP = 50
 const CLOCK_MS = 30_000
 
 /**
@@ -110,6 +117,13 @@ const kept: {
   queue: { key: string; queue: SendQueue } | null
   jobs: { key: string; jobs: Record<string, JobStatus> }
   tips: { pair: string | null; all: Record<string, unknown> }
+  /**
+   * Every tip this page has seen in the outbox, by the id it was pressed
+   * with (its first id): the last entry seen, with any voucher it ever held.
+   * A control whose tip left the outbox (another tab ended it) is decided
+   * from this, under every id the tip had.
+   */
+  seen: { pair: string | null; tips: Map<string, OutboxEntry> }
   live: {
     context: QueueContext
     mutations: {
@@ -124,6 +138,7 @@ const kept: {
   queue: null,
   jobs: { key: '', jobs: {} },
   tips: { pair: null, all: {} },
+  seen: { pair: null, tips: new Map() },
   live: {
     context: { binding: null, signer: null, keyId: null },
     mutations: null,
@@ -149,6 +164,7 @@ export function forgetEngineMemory(): void {
   kept.queue = null
   kept.jobs = { key: '', jobs: {} }
   kept.tips = { pair: null, all: {} }
+  kept.seen = { pair: null, tips: new Map() }
 }
 
 let sharedOutbox: ReturnType<typeof createOutbox> | null = null
@@ -370,17 +386,26 @@ export function PaymentsEngine() {
     })
   }, [signer, bindingKey, devicesKey, stopKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A device still being checked (a failed read among them) is read again
+  // after a while, not only when the server's answer changes.
+  const [readAgain, setReadAgain] = useState(0)
   useEffect(() => {
     if (!signer || !session || session.status !== 'open') return
     if (signer.scope.readerAddress !== address) return
     const key = bindingKey
     let alive = true
+    let again = 0
     void signer
       .deviceState(session.devices, session.ledger, Date.now())
       .then((reading) => {
         // A late answer for a reader no longer bound acts on nothing.
         if (!alive) return
         setReadingState({ key, reading })
+        if (reading.state === 'checking')
+          again = window.setTimeout(
+            () => setReadAgain((n) => n + 1),
+            READ_AGAIN_MS
+          )
         // A new approval this browser sent is bound now: its older keys
         // go, even when the sheet that sent it was closed meanwhile.
         return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
@@ -388,8 +413,9 @@ export function PaymentsEngine() {
       .catch(() => {})
     return () => {
       alive = false
+      window.clearTimeout(again)
     }
-  }, [signer, devicesKey, session?.ledger?.sequence]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [signer, devicesKey, session?.ledger?.sequence, readAgain]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const device: DeviceState = !hasBalance
     ? 'unavailable'
@@ -506,20 +532,50 @@ export function PaymentsEngine() {
   const checking = useRef(false)
   const checkMutation = useRef(checkTipRequests)
   checkMutation.current = checkTipRequests
+  /** The server's answers for these ids, asked in groups the server takes
+   * whole; null when any group could not be asked. */
+  const askInGroups = useCallback(
+    async (ids: string[]): Promise<Map<string, RequestAnswer> | null> => {
+      const out = new Map<string, RequestAnswer>()
+      try {
+        for (let i = 0; i < ids.length; i += ASK_GROUP) {
+          const group = ids.slice(i, i + ASK_GROUP)
+          const part: RequestAnswer[] = await checkMutation.current({
+            requestIds: group.filter((id) => !id.startsWith(PREPARE_KEY)),
+            prepareIds: group
+              .filter((id) => id.startsWith(PREPARE_KEY))
+              .map((id) => id.slice(PREPARE_KEY.length)),
+          })
+          for (const a of part) out.set(a.requestId, a)
+        }
+        return out
+      } catch {
+        return null
+      }
+    },
+    []
+  )
   useEffect(() => {
     if (!checkKey || !userId || !pair) return
     const ids = checkKey.split(',')
     const forUser = userId
     let alive = true
+    let timer = 0
+    let wait = RESUME_EVERY_MS
     const check = () => {
+      if (!alive) return
+      timer = window.setTimeout(check, wait)
+      // Asked less often while nothing ends, up to every 5 minutes.
+      wait = Math.min(wait * 2, ASK_MAX_EVERY_MS)
       if (checking.current || !paymentsStore.bound(pair)) return
       checking.current = true
-      checkMutation
-        .current({ requestIds: ids })
-        .then((answers: RequestAnswer[]) => {
-          if (!alive || !paymentsStore.bound(pair)) return
-          const byId = new Map(answers.map((a) => [a.requestId, a]))
-          for (const entry of outbox.list(forUser)) {
+      // The tips asked about, as they were when asked: one another tab
+      // removes meanwhile is still ended here by its answer.
+      const asked = outbox.list(forUser)
+      void askInGroups(ids)
+        .then((byId) => {
+          if (!byId || !alive || !paymentsStore.bound(pair)) return
+          for (const entry of asked) {
             const ended = conclude(entry, byId, Date.now())
             if (!ended) continue
             // Kept when storage refuses the removal: asked again later.
@@ -529,18 +585,14 @@ export function PaymentsEngine() {
             for (const id of idsOf(entry)) setJob(id, ended.job)
           }
         })
-        .catch(() => {
-          // Offline or refused: the tips stay not known, asked again.
-        })
         .finally(() => {
           checking.current = false
         })
     }
     check()
-    const id = window.setInterval(check, RESUME_EVERY_MS)
     return () => {
       alive = false
-      window.clearInterval(id)
+      window.clearTimeout(timer)
     }
   }, [checkKey, userId, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -728,52 +780,94 @@ export function PaymentsEngine() {
     [registrations]
   )
 
+  // What this page has seen of each tip, for a control whose tip leaves
+  // the outbox without an end reported here.
+  if (pair && kept.seen.pair !== pair) kept.seen = { pair, tips: new Map() }
+  if (pair)
+    for (const e of entries) {
+      const key = e.originId ?? e.requestId
+      const was = kept.seen.tips.get(key)
+      kept.seen.tips.set(key, {
+        ...e,
+        originId: key === e.requestId ? undefined : key,
+        // Once signed, always treated as signed: "none" proves nothing then.
+        submit: e.submit ?? was?.submit,
+        createdAt: Math.min(e.createdAt, was?.createdAt ?? e.createdAt),
+      })
+    }
+
   // A control waiting on a tip that has left this browser's outbox with no
-  // end reported here (another tab ran it and ended it): the server's
-  // answer for its request id ends it, as sent or as a confirmed refusal.
+  // end reported here (another tab ran it and ended it). The server is
+  // asked about every id the tip had, and the same rules decide as for an
+  // entry here (lib/payments/reconcile.ts): Sent only on an acceptance that
+  // matches the tip, refused only with proof for every id. Proof by "none":
+  // no id the tip ever had holds a prepared row once the server's window
+  // and its margin have passed, and the tip never held a voucher; a voucher
+  // belongs to a prepared row, and without one under any id nothing could
+  // be accepted, so nothing was charged.
   const known = new Set(entries.flatMap(idsOf))
-  const orphanKey = Object.values(tipState)
-    .map((t) => t.phase)
-    .filter(
-      (p): p is Extract<TipPhase, { phase: 'sending' | 'checking' }> =>
-        awaitsJob(p) &&
-        !known.has(p.requestId) &&
-        !ENDED.has(jobs[p.requestId]?.status ?? '')
-    )
-    .map((p) => p.requestId)
+  const orphans = Object.entries(tipState).flatMap(([id, t]) =>
+    awaitsJob(t.phase) &&
+    !known.has(t.phase.requestId) &&
+    !ENDED.has(jobs[t.phase.requestId]?.status ?? '')
+      ? [{ id, phase: t.phase }]
+      : []
+  )
+  const orphanKey = orphans
+    .map((o) => o.phase.requestId)
     .sort()
     .join(',')
+  const orphansRef = useRef(orphans)
+  orphansRef.current = orphans
   useEffect(() => {
     if (!orphanKey || !pair) return
-    const ids = orphanKey.split(',')
     let alive = true
+    let timer = 0
+    let wait = RESUME_EVERY_MS
     const ask = () => {
-      if (!paymentsStore.bound(pair)) return
-      checkMutation
-        .current({ requestIds: ids })
-        .then((answers: RequestAnswer[]) => {
-          if (!alive || !paymentsStore.bound(pair)) return
-          for (const a of answers)
-            if (a.state === 'accepted')
-              setJob(a.requestId, {
-                status: 'sent',
-                receiptId: a.receipt.receiptId,
-              })
-            else if (a.state === 'closed')
-              setJob(a.requestId, {
-                status: 'failed',
-                code: EXPIRED_CONFIRMED,
-              })
-        })
-        .catch(() => {})
+      if (!alive || !paymentsStore.bound(pair)) return
+      const now = Date.now()
+      const tips = orphansRef.current.flatMap(({ id, phase }) => {
+        const reg = paymentsStore.get().registrations[id]
+        const seen = kept.seen.tips.get(phase.requestId)
+        const entry: OutboxEntry | null =
+          seen ??
+          (reg
+            ? {
+                requestId: phase.requestId,
+                userId: '',
+                articleId: reg.target.articleId,
+                passage:
+                  reg.target.kind === 'passage' ? reg.target.passage : null,
+                amountCents: phase.amount.cents,
+                estimate: '0',
+                // Not seen here: its age is counted from now.
+                createdAt: now,
+                meta: { articleTitle: '', writerName: '', href: null },
+              }
+            : null)
+        return entry ? [{ pressed: phase.requestId, entry }] : []
+      })
+      const ids = [...new Set(tips.flatMap((t) => keysOf(t.entry)))]
+      void askInGroups(ids).then((answers) => {
+        if (!alive || !paymentsStore.bound(pair) || !answers) return
+        for (const t of tips) {
+          const ended = conclude(t.entry, answers, Date.now())
+          if (!ended) continue
+          for (const id of new Set([t.pressed, ...idsOf(t.entry)]))
+            setJob(id, ended.job)
+          kept.seen.tips.delete(t.pressed)
+        }
+      })
+      // Asked less often while nothing ends it, up to every 5 minutes.
+      wait = Math.min(wait * 2, ASK_MAX_EVERY_MS)
+      timer = window.setTimeout(ask, wait)
     }
     // After a moment: the outbox change and the job report race.
-    const first = window.setTimeout(ask, 1_000)
-    const id = window.setInterval(ask, RESUME_EVERY_MS)
+    timer = window.setTimeout(ask, 1_000)
     return () => {
       alive = false
-      window.clearTimeout(first)
-      window.clearInterval(id)
+      window.clearTimeout(timer)
     }
   }, [orphanKey, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -837,7 +931,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [jobs, setTipState])
+  }, [jobs, pair, setTipState])
 
   const sendRef = useRef(send)
   sendRef.current = send

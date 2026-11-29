@@ -50,6 +50,7 @@ import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
 import {
   crossTabLockName,
+  crossTabLocksSupported,
   withCrossTabLock,
   type CrossTabLockResult,
 } from '@/lib/browser/crossTabLock'
@@ -100,6 +101,8 @@ export type SendQueueDeps = {
     name: string,
     fn: () => Promise<void>
   ): Promise<CrossTabLockResult<void>>
+  /** Whether this browser has a lock across tabs (`crossTabLocksSupported`). */
+  locksSupported?(): boolean
 }
 
 /** The lock a tip's job holds: one name for the tip, whatever its request
@@ -176,7 +179,14 @@ export function createSendQueue(
     // being checked, and learns the end from the server. 'lost': the lock
     // was taken away mid-run, so its outcome is not known here; the entry
     // stays for the next resume and the server's answer.
-    if (held.reason === 'held' || held.reason === 'lost') {
+    // A request that failed in a browser that has locks proves nothing
+    // about the tip: another tab may be running it. Treated as held.
+    const locks = (deps.locksSupported ?? crossTabLocksSupported)()
+    if (
+      held.reason === 'held' ||
+      held.reason === 'lost' ||
+      (held.reason === 'unsupported' && locks)
+    ) {
       if (bound()) deps.report(entry.requestId, { status: 'checking' })
       return
     }

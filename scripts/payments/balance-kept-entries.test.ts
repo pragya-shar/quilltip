@@ -294,4 +294,30 @@ describe('a reload while a tip is not known', () => {
     expect(shown).not.toBe('idle')
     expect(ids).toEqual(['lost-1'])
   }, 20000)
+
+  it('a tip waiting for its reader’s press holds no control: the reader can tip', async () => {
+    start()
+    const waiting: OutboxEntry = {
+      requestId: 'waits-1',
+      userId: fake.user,
+      articleId: ARTICLE,
+      passage: LINE.kind === 'passage' ? LINE.passage : null,
+      amountCents: 100,
+      estimate: '7853700',
+      createdAt: Date.now() - 30_000,
+      meta,
+      waiting: true,
+    }
+    createOutbox().put(waiting, true)
+    paymentsStore.register('control', { target: LINE, meta })
+    await mountEngine()
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
+      { timeout: 3000 }
+    )
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50))
+    })
+    expect(paymentsStore.get().tips.control?.state.phase).toBe('idle')
+  }, 20000)
 })

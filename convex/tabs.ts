@@ -271,12 +271,16 @@ const keyArgs = {
  * is decided at the server's current time, not a cached read. Reads only.
  */
 export const checkTipRequests = mutation({
-  args: { requestIds: v.array(v.string()) },
+  args: {
+    requestIds: v.array(v.string()),
+    prepareIds: v.optional(v.array(v.string())),
+  },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx)
     return tipRequestStates(ctx, {
       userId,
       requestIds: args.requestIds,
+      prepareIds: args.prepareIds,
       now: Date.now(),
     })
   },

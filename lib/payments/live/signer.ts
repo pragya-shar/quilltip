@@ -130,12 +130,14 @@ export function createSigner(readerAddress: string): Signer {
           seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
         })
         return deviceReading(view)
-      } catch {
-        return {
-          state: 'unavailable',
-          keyId: null,
-          view: 'storage-unavailable',
-        }
+      } catch (error) {
+        // Storage this browser cannot give (no IndexedDB, a private window
+        // that refuses it) is unavailable. Any other failed read is one
+        // read: the device reads as being checked, never as unable to tip,
+        // and the next reading decides.
+        return storageRefused(error)
+          ? { state: 'unavailable', keyId: null, view: 'storage-unavailable' }
+          : { state: 'checking', keyId: null, view: 'unchecked' }
       }
     },
     async heldKeyIds() {
@@ -154,4 +156,11 @@ export function createSigner(readerAddress: string): Signer {
       })
     },
   }
+}
+
+/** Whether a failed key-store read means this browser has no storage. */
+export function storageRefused(error: unknown): boolean {
+  if (typeof globalThis.indexedDB === 'undefined') return true
+  const name = (error as { name?: unknown } | null)?.name
+  return name === 'SecurityError' || name === 'InvalidStateError'
 }

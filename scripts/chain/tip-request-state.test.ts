@@ -91,6 +91,56 @@ describe('checkTipRequests', () => {
     expect(answers).toEqual([{ requestId: 'never-prepared', state: 'none' }])
   })
 
+  it('tells another account nothing about a reader’s tip that is only prepared', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await prepare(t, s, { requestId: 'theirs-prepared-1' })
+    const answers = await as(t, s.authorId).mutation(
+      api.tabs.checkTipRequests,
+      { requestIds: ['theirs-prepared-1'] }
+    )
+    expect(answers).toEqual([
+      { requestId: 'theirs-prepared-1', state: 'unknown' },
+    ])
+  })
+
+  it('answers by the prepared row a voucher names, under prepare:<id>', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { requestId: 'by-row-1' })
+    const before = await as(t, s.readerId).mutation(api.tabs.checkTipRequests, {
+      requestIds: [],
+      prepareIds: [p.prepareId],
+    })
+    expect(before).toEqual([
+      { requestId: `prepare:${p.prepareId}`, state: 'open' },
+    ])
+    await submit(t, s, p)
+    const [after] = await as(t, s.readerId).mutation(
+      api.tabs.checkTipRequests,
+      {
+        requestIds: [],
+        prepareIds: [p.prepareId],
+      }
+    )
+    expect(after).toMatchObject({
+      requestId: `prepare:${p.prepareId}`,
+      state: 'accepted',
+    })
+    // Another account learns nothing from the row either.
+    const [theirs] = await as(t, s.authorId).mutation(
+      api.tabs.checkTipRequests,
+      {
+        requestIds: [],
+        prepareIds: [p.prepareId],
+      }
+    )
+    expect(theirs).toEqual({
+      requestId: `prepare:${p.prepareId}`,
+      state: 'unknown',
+    })
+  })
+
   it('tells another account nothing about a reader’s tip', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

@@ -15,6 +15,13 @@ import {
   type QueueSigner,
 } from '../../lib/payments/send-queue'
 import { paymentsStore } from '../../lib/payments/store'
+import {
+  CHECKING_AFTER_MS,
+  readerItemsOf,
+  sendingItemOf,
+} from '../../lib/payments/views'
+import { rowWords } from '../../components/pocket/copy'
+import { OUTBOX_MAX_AGE_MS } from '../../lib/payments/outbox'
 import type { JobStatus } from '../../lib/payments/tip-machine'
 import { sendBalanceTip } from '../../lib/payments/tip'
 import type { SignTabTipResult } from '../../lib/stellar/v2/tab'
@@ -215,5 +222,68 @@ describe('a waiting tip’s Send', () => {
     paymentsStore.sendWaiting('w-2')
     tokenNames(A_AGAIN)
     expect(paymentsStore.get().waitingSends).toEqual([])
+  })
+})
+
+describe('a signed tip with no answer, in Balance', () => {
+  const at = 1_800_000_000_000
+  const voucher = { signature: 's' } as never
+  it('reads "Checking your tip" only once signed and past the first moments', () => {
+    const signed = tip({ createdAt: at, submit: voucher })
+    expect(
+      sendingItemOf(signed, at + CHECKING_AFTER_MS - 1).checking
+    ).toBeUndefined()
+    expect(sendingItemOf(signed, at + CHECKING_AFTER_MS + 1).checking).toBe(
+      true
+    )
+    // Unsigned: nothing left the device, so it is still sending.
+    expect(
+      sendingItemOf(tip({ createdAt: at }), at + 60_000).checking
+    ).toBeUndefined()
+    // Waiting for its reader's press: not being checked.
+    expect(
+      sendingItemOf(
+        tip({ createdAt: at, submit: voucher, waiting: true }),
+        at + 60_000
+      ).checking
+    ).toBeUndefined()
+  })
+
+  it('says so on the row, and the list builds it with the time', () => {
+    const signed = tip({ createdAt: at, submit: voucher })
+    const [row] = readerItemsOf({
+      entries: [],
+      outbox: [signed],
+      session: undefined,
+      now: at + 60_000,
+    })
+    expect(row?.checking).toBe(true)
+    expect(rowWords(row!)).toMatchObject({
+      status: 'sending',
+      short: 'Checking your tip',
+    })
+    expect(rowWords({ ...row!, checking: undefined }).short).toBe('Sending')
+  })
+})
+
+describe('the stored outbox when a page opens', () => {
+  it('removes entries older than a day from storage, not only from what is read', () => {
+    const now = 1_800_000_000_000
+    const data = new Map<string, string>()
+    const store = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+    }
+    data.set(
+      'quilltip-balance-outbox',
+      JSON.stringify([
+        tip({ requestId: 'old', createdAt: now - OUTBOX_MAX_AGE_MS - 1 }),
+        tip({ requestId: 'new', createdAt: now }),
+      ])
+    )
+    createOutbox(store, () => now)
+    const raw = data.get('quilltip-balance-outbox')!
+    expect(raw).not.toContain('"old"')
+    expect(raw).toContain('"new"')
   })
 })

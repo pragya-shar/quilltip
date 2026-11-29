@@ -90,9 +90,13 @@ export type Outbox = {
   update(requestId: string, patch: Partial<OutboxEntry>): boolean
   /** False if a reload could still find the entry. */
   remove(requestId: string): boolean
-  /** Removes every entry with no signed submit (nothing of it left the
-   * device), for every user: what a sign-out leaves behind. */
-  dropUnsigned(): void
+  /**
+   * What a sign-out leaves behind, for every user: entries with no signed
+   * submit go (nothing of them left the device); a signed one keeps only
+   * what its outcome needs (its ids, amount, target offsets and voucher),
+   * not the article title, the writer's name or the line's text.
+   */
+  leaveAtSignOut(): void
   subscribe(listener: () => void): () => void
   /** A stable value per change, for `useSyncExternalStore`. */
   version(): number
@@ -236,10 +240,16 @@ export function createOutbox(
       }, store !== null)
       return removed || store === null
     },
-    dropUnsigned: () => {
+    leaveAtSignOut: () => {
       change((entries) => {
-        const signed = entries.filter((e) => e.submit)
-        return signed.length === entries.length ? entries : signed
+        if (entries.length === 0) return entries
+        return entries
+          .filter((e) => e.submit)
+          .map((e) => ({
+            ...e,
+            meta: { articleTitle: '', writerName: '', href: null },
+            passage: e.passage ? { ...e.passage, text: '' } : null,
+          }))
       })
     },
     subscribe: (listener) => {

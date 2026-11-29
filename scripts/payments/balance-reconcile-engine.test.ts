@@ -133,17 +133,31 @@ vi.mock('convex/react', () => ({
         throw new Error('the stand-in signer never calls the server')
       }
     // The server's answer for its request id.
-    return async ({ requestIds }: { requestIds: string[] }) => {
+    return async ({
+      requestIds,
+      prepareIds = [],
+    }: {
+      requestIds: string[]
+      prepareIds?: string[]
+    }) => {
       const server = fake.server
       server.checks.push(requestIds)
       if (server.unreachable) throw new Error('offline')
-      return requestIds.map(
-        (requestId): RequestAnswer =>
-          server.accepted.get(requestId) ??
-          (server.closed.has(requestId)
-            ? { requestId, state: 'closed' }
-            : { requestId, state: 'open' })
-      )
+      const answer = (requestId: string, key = requestId): RequestAnswer => {
+        const accepted = server.accepted.get(requestId)
+        return accepted
+          ? { ...accepted, requestId: key }
+          : server.closed.has(requestId)
+            ? { requestId: key, state: 'closed' }
+            : { requestId: key, state: 'open' }
+      }
+      // A prepared row "prep-<id>" answers as its request <id>.
+      return [
+        ...requestIds.map((id) => answer(id)),
+        ...prepareIds.map((p) =>
+          answer(p.replace(/^prep-/, ''), `prepare:${p}`)
+        ),
+      ]
     }
   },
 }))
