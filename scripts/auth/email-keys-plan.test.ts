@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -23,6 +24,10 @@ const row = (
   keyed,
   sharesKey,
 })
+
+// Ids in the shape the window tool accepts for auth:applyEmailKey.
+const ID_A = 'k57a1b2c3d4e5f6g7h8j9k0m1n2p3q4r'
+const ID_B = 'j97b2c3d4e5f6g7h8j9k0m1n2p3q4r5s'
 
 describe('email key dry run summary', () => {
   it('keys only accounts without a key whose key no other account has', () => {
@@ -67,7 +72,7 @@ describe('email key dry run summary', () => {
       'Installing dependencies from the lockfile (frozen, no scripts)…',
       JSON.stringify(
         {
-          rows: [row('a1', 'x@example.test')],
+          rows: [row(ID_A, 'x@example.test')],
           isDone: true,
           startCursor: null,
           continueCursor: 'c',
@@ -76,9 +81,28 @@ describe('email key dry run summary', () => {
         2
       ),
     ].join('\n')
-    expect(pageFromText(text).rows.map((r) => r.accountId)).toEqual(['a1'])
+    expect(pageFromText(text).rows.map((r) => r.accountId)).toEqual([ID_A])
     expect(() => pageFromText('no result')).toThrow('No dry run result')
     expect(() => pageFromText('{"rows":1}')).toThrow('not a page')
+  })
+
+  it('lists generated account ids in the shape Convex gives them', () => {
+    // Ids of lower-case letters and digits, the window tool's rule for a
+    // Convex document id. (convex-test ids end in the table name and are
+    // not in this shape.)
+    const alphabet = '0123456789abcdefghjkmnpqrstvwxyz'
+    const generated = Array.from({ length: 50 }, () =>
+      Array.from(randomBytes(32), (b) => alphabet[b % 32]).join('')
+    )
+    const page = {
+      rows: generated.map((id) => row(id, `Reader.${id}@Example.test`)),
+      startCursor: null,
+      continueCursor: 'end',
+      isDone: true,
+    }
+    const summary = summarizePlan([pageFromText(JSON.stringify(page))])
+    expect(summary).toMatchObject({ complete: true, accounts: 50 })
+    expect(summary.toKey).toEqual([...generated].sort())
   })
 
   it('counts an account once when a page is read twice', () => {
@@ -136,7 +160,7 @@ describe('email key dry run summary', () => {
         fs.writeFileSync(
           file,
           JSON.stringify({
-            rows: [row('a1', 'Secret.Person@Example.test')],
+            rows: [row(ID_A, 'Secret.Person@Example.test')],
             startCursor: null,
             continueCursor: 'next',
             isDone: false,
@@ -145,7 +169,7 @@ describe('email key dry run summary', () => {
         expect(runEmailKeysPlan([file])).toBe(1)
         const out = lines.join('\n')
         expect(out).toContain('To key: 0.')
-        expect(out).not.toContain('a1')
+        expect(out).not.toContain(ID_A)
         expect(out).not.toMatch(/secret\.person|Secret\.Person/i)
         expect(out).toContain('Read every page in order')
       } finally {
@@ -176,6 +200,75 @@ describe('email key dry run summary', () => {
         lines.length = 0
         expect(runEmailKeysPlan([path.join(dir, 'missing.json')])).toBe(1)
         expect(lines.join('\n')).toContain('It cannot be read.')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('a row with something else than an account id there is refused before any id is printed', () => {
+      const lines: string[] = []
+      const keep = (...parts: unknown[]) =>
+        lines.push(parts.map(String).join(' '))
+      vi.spyOn(console, 'log').mockImplementation(keep)
+      vi.spyOn(console, 'error').mockImplementation(keep)
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'email-keys-'))
+      try {
+        const write = (name: string, page: object) => {
+          const file = path.join(dir, name)
+          fs.writeFileSync(file, JSON.stringify(page, null, 2))
+          return file
+        }
+        // A good first page: its id must not be printed either.
+        const first = write('email-keys-0001.json', {
+          rows: [row(ID_A, 'Plain@Example.test')],
+          startCursor: null,
+          continueCursor: 'next',
+          isDone: false,
+        })
+        for (const accountId of [
+          // The wrong field: the stored address where the id belongs.
+          'Secret.Person@Example.test',
+          ID_B.toUpperCase(),
+          `${ID_B}/`,
+          'short1',
+        ]) {
+          lines.length = 0
+          const second = write('email-keys-0002.json', {
+            rows: [{ ...row(ID_B, 'Secret.Person@Example.test'), accountId }],
+            startCursor: 'next',
+            continueCursor: 'end',
+            isDone: true,
+          })
+          expect(runEmailKeysPlan([first, second])).toBe(1)
+          const out = lines.join('\n')
+          expect(out).toContain('A row is not in the dry run shape.')
+          expect(out).not.toContain(ID_A)
+          expect(out).not.toMatch(new RegExp(ID_B, 'i'))
+          expect(out).not.toMatch(/secret|person|plain|example\.test/i)
+        }
+        // A row with no stored address is refused too.
+        lines.length = 0
+        const { storedId: _omit, ...noStored } = row(ID_B, 'x@example.test')
+        void _omit
+        const missing = write('email-keys-0002.json', {
+          rows: [noStored],
+          startCursor: 'next',
+          continueCursor: 'end',
+          isDone: true,
+        })
+        expect(runEmailKeysPlan([first, missing])).toBe(1)
+        expect(lines.join('\n')).toContain('A row is not in the dry run shape.')
+        // The same pages with good rows list both ids.
+        lines.length = 0
+        const good = write('email-keys-0002.json', {
+          rows: [row(ID_B, 'other@example.test')],
+          startCursor: 'next',
+          continueCursor: 'end',
+          isDone: true,
+        })
+        expect(runEmailKeysPlan([first, good])).toBe(0)
+        // Sorted, one id a line, after the counts.
+        expect(lines.join('\n').split('\n').slice(-2)).toEqual([ID_B, ID_A])
       } finally {
         fs.rmSync(dir, { recursive: true, force: true })
       }
