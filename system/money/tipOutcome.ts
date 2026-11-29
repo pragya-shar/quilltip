@@ -22,6 +22,7 @@ export type TipOutcome = 'sent' | 'refused' | 'unknown'
 const outcomes = {
   TAB_OVER_BALANCE: 'refused',
   TAB_OVER_GIFT: 'refused',
+  TAB_GIFT_TOPPING_UP: 'refused',
   TAB_OVER_KEY_LIMIT: 'refused',
   TAB_RECEIPT_CAP: 'refused',
   TAB_DAILY_LIMIT: 'refused',
