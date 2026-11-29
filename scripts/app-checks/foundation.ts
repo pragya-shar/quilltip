@@ -31,4 +31,16 @@ export const checks: readonly AppCheck[] = [
       'e2e/fixtures/system/crossing.config.ts',
     ],
   },
+  {
+    // An open sheet is one history entry, with the real router: Back
+    // closes it in place. Chromium and WebKit.
+    name: 'sheets and Back',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/system/sheet-back.config.ts',
+    ],
+  },
 ]
