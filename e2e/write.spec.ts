@@ -116,6 +116,26 @@ async function press(page: Page, target: Locator) {
  */
 const afterFocusCheck = (page: Page) =>
   page.evaluate(() => new Promise<void>((done) => setTimeout(done, 25)))
+/**
+ * Presses a shortcut with the editor's Mod key: Meta where the page's
+ * platform is Apple's, Control elsewhere, as ProseMirror reads it
+ * (prosemirror-keymap). Playwright's ControlOrMeta follows the machine that
+ * runs the test instead, which differs from the browser's when the browser
+ * runs elsewhere.
+ */
+async function pressMod(page: Page, key: string) {
+  const apple = await page.evaluate(() =>
+    /Mac|iP(hone|[oa]d)/.test(navigator.platform)
+  )
+  await page.keyboard.press(`${apple ? 'Meta' : 'Control'}+${key}`)
+}
+/**
+ * Selects every word of the body as a pointer or the system's Select All
+ * does: a page selection the editor reads. Not by Mod-A, which WebKit on
+ * Linux (Safari's identity, Linux keys) takes as "to the line's start", a
+ * pairing no device has.
+ */
+const selectAllWords = (page: Page) => body(page).selectText()
 const title = (page: Page) => page.getByLabel('Title')
 const status = (page: Page) => page.locator('.qt-write__status-text')
 
@@ -980,7 +1000,10 @@ test.describe('the editor', () => {
     await page.goto(`/write/${id}`)
     await expect(body(page)).toContainText('Linked words')
     await body(page).click()
-    await page.keyboard.press('ControlOrMeta+a')
+    // Selected after the editor's own check on focus, which would put its
+    // stored caret back over a selection made sooner.
+    await afterFocusCheck(page)
+    await selectAllWords(page)
     const style = page.getByRole('button', { name: 'Text style', exact: true })
     await style.click()
     const bold = page.getByRole('menuitem', { name: 'Bold', exact: true })
@@ -1181,8 +1204,8 @@ test.describe('the editor', () => {
     await startDraft(page)
     await title(page).fill('Links')
     await typeInBody(page, 'A word to link.')
-    await page.keyboard.press('ControlOrMeta+a')
-    await page.keyboard.press('ControlOrMeta+k')
+    await selectAllWords(page)
+    await pressMod(page, 'k')
     const sheet = page.getByRole('dialog', { name: 'Add a link' })
     await expect(sheet).toBeVisible()
     await sheet.getByLabel('Link address').fill('example.com')
@@ -1232,7 +1255,7 @@ test.describe('the editor', () => {
       await page.keyboard.press('ArrowLeft')
     await page.keyboard.up('Shift')
     await expect.poll(heard).toMatch(/^archive\|/)
-    await page.keyboard.press('ControlOrMeta+k')
+    await pressMod(page, 'k')
     let sheet = page.getByRole('dialog', { name: 'Add a link' })
     await sheet.getByLabel('Link address').fill('example.com/one')
     await sheet.getByRole('button', { name: 'Add link' }).click()
@@ -1244,7 +1267,7 @@ test.describe('the editor', () => {
     // the caret came back on.
     for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft')
     await expect.poll(heard).toBe('|in a link')
-    await page.keyboard.press('ControlOrMeta+k')
+    await pressMod(page, 'k')
     sheet = page.getByRole('dialog', { name: 'Change the link' })
     await sheet.getByLabel('Link address').fill('example.com/two')
     await sheet.getByRole('button', { name: 'Change link' }).click()
