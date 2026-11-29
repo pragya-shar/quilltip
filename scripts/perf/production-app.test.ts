@@ -40,10 +40,27 @@ const STAND_IN = join(dir, 'stand-in.mjs')
 writeFileSync(
   STAND_IN,
   `import { createServer } from 'http'
-const { PORT, MODE, BUILD, BACKEND } = process.env
+import { readFileSync, writeFileSync } from 'fs'
+const { PORT, MODE, BUILD, BACKEND, COLLIDE_FILE } = process.env
+// COLLIDE_FILE: ports to bind in turn, one per start, as if the OS had
+// handed out a number another process holds on 127.0.0.1.
+let port = Number(PORT)
+if (COLLIDE_FILE) {
+  const left = readFileSync(COLLIDE_FILE, 'utf8').split('\\n').filter(Boolean)
+  if (left.length) {
+    port = Number(left.shift())
+    writeFileSync(COLLIDE_FILE, left.join('\\n'))
+  }
+}
 if (MODE === 'exit') process.exit(3)
 let connections = 0
+let firstLogin = true
 const server = createServer(async (req, res) => {
+  // 'slow-first': the first /login answer takes 2.5 s, as a cold app can.
+  if (req.url === '/login' && MODE === 'slow-first' && firstLogin) {
+    firstLogin = false
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+  }
   if (req.url === '/perf-backend-probe' && MODE === 'probe-hangs') return
   if (req.url === '/perf-backend-probe' && BACKEND)
     await fetch(BACKEND).catch(() => {})
@@ -55,7 +72,7 @@ server.on('connection', (socket) => {
   connections += 1
   if (MODE === 'reset-first' && connections <= 4) socket.resetAndDestroy()
 })
-server.listen(Number(PORT), MODE === 'ipv4-only' ? '127.0.0.1' : undefined, () => {
+server.listen(port, MODE === 'ipv4-only' ? '127.0.0.1' : undefined, () => {
   if (MODE === 'no-port-line') return
   if (MODE === 'split-port-line' || MODE === 'split-with-stderr') {
     // The line in two writes, cut inside the port number.
@@ -193,6 +210,8 @@ async function start(
   > & {
     backendUrl?: string
     build?: string
+    /** Ports the stand-in binds in turn (see COLLIDE_FILE). */
+    collideFile?: string
   } = {}
 ) {
   try {
@@ -205,6 +224,7 @@ async function start(
         MODE: mode,
         BUILD: options.build ?? BUILD_ID,
         BACKEND: options.backendUrl ?? '',
+        COLLIDE_FILE: options.collideFile ?? '',
       },
     })
     cleanups.push(() => app?.kill())
@@ -298,6 +318,86 @@ test('the start goes on through connections the app resets, with no error outsid
   // fetch turned such a reset into an uncaught error on macOS (#742).
   const app = await start('reset-first')
   expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
+})
+
+/** A server on 127.0.0.1 that answers nothing, or another app's page. */
+async function loopbackHolder(kind: 'silent' | 'foreign') {
+  const holder =
+    kind === 'silent'
+      ? createTcpServer((socket) => socket.on('error', () => {}))
+      : createServer((_req, res) => res.end('<html>another app</html>'))
+  const port = await listenOnFreePort(holder, '127.0.0.1')
+  cleanups.push(() => holder.close())
+  return port
+}
+
+/** A file of ports the stand-in binds in turn, one per start. */
+function collideFile(ports: number[]) {
+  const file = join(mkdtempSync(join(tmpdir(), 'collide-')), 'ports')
+  writeFileSync(file, ports.join('\n'))
+  return file
+}
+
+// Linux refuses a "::" bind on a number a 127.0.0.1 listener holds, so this
+// collision cannot be made there (and does not happen); CI runs Linux.
+const collisionPossible = process.platform !== 'linux'
+
+for (const kind of ['silent', 'foreign'] as const)
+  test.skipIf(!collisionPossible)(
+    `a port the app got that another process holds on 127.0.0.1 (${kind}) is given up for another`,
+    async () => {
+      const held = await loopbackHolder(kind)
+      const app = await start('ours', { collideFile: collideFile([held]) })
+      expect(app.port).not.toBe(held)
+      expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(
+        BUILD_ID
+      )
+      expect(launcherSteps.join('\n')).toContain(
+        `127.0.0.1:${held} is not this app`
+      )
+    }
+  )
+
+test('a slow first answer on 127.0.0.1 is not taken for another process', async () => {
+  // The first /login takes longer than the probe's limit, so 127.0.0.1 gives
+  // no answer while [::1] then answers: 127.0.0.1 is asked again, gets this
+  // build, and the app starts on its first port.
+  const app = await start('slow-first')
+  expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
+  const steps = launcherSteps.join('\n')
+  expect(steps).not.toContain('is not this app')
+  expect(steps.match(/spawned/g)).toHaveLength(1)
+})
+
+test.skipIf(!collisionPossible)(
+  'three such ports in a row end in a plain failure that names them',
+  async () => {
+    const held = [
+      await loopbackHolder('foreign'),
+      await loopbackHolder('foreign'),
+      await loopbackHolder('foreign'),
+    ]
+    const error = await start('ours', { collideFile: collideFile(held) }).catch(
+      (e: Error) => e
+    )
+    expect(String(error)).toContain(
+      'Each port the app got was held on 127.0.0.1 by another local process'
+    )
+    for (const port of held) expect(String(error)).toContain(`${port} (`)
+  }
+)
+
+test('a named port another server answers on fails at once, with no start', async () => {
+  const held = await loopbackHolder('foreign')
+  process.env.TEST_APP_PORT = String(held)
+  try {
+    await expect(start('ours', { portVar: 'TEST_APP_PORT' })).rejects.toThrow(
+      'Another server already answers'
+    )
+    expect(launcherSteps.join('\n')).not.toContain('spawned')
+  } finally {
+    delete process.env.TEST_APP_PORT
+  }
 })
 
 test('two launches at once end on different ports, each on its own build', async () => {
