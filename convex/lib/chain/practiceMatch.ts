@@ -19,6 +19,8 @@ export type GrantEvent = {
   funder: string
   reader: string
   amount: bigint
+  /** The granted key's id, from `SessionGranted` (a key the grant made). */
+  keyId?: number
   now: number
 }
 
@@ -52,8 +54,15 @@ export async function matchPracticeGrant(
             ? 'failed_landed'
             : null
   if (row && reason === null) {
-    if (row.indexedAt === undefined) {
-      await ctx.db.patch(row._id, { indexedAt: e.now })
+    if (row.indexedAt === undefined || row.keyId === undefined) {
+      // The key's id from the event, so a grant closed by its event (not by
+      // the send's answer) can still be renewed.
+      await ctx.db.patch(row._id, {
+        indexedAt: row.indexedAt ?? e.now,
+        ...(row.keyId === undefined && e.keyId !== undefined
+          ? { keyId: e.keyId }
+          : {}),
+      })
     }
     return 'matched'
   }

@@ -909,13 +909,31 @@ async function grantSteps(
         now: Date.now(),
       })
     }
+    if (tab !== null) {
+      // A refusal by the Tab after the server's own caps passed: the
+      // server's settings are above the contract's (operator log only).
+      console.error(
+        JSON.stringify({
+          code: 'PRACTICE_TAB_REFUSED',
+          tabCode: tab,
+          name: TAB_ERROR_NAMES[tab] ?? 'other',
+        })
+      )
+    }
     if (keyCap) {
       throw new ConvexError({
         code: 'PRACTICE_KEY_NEEDED',
         message: 'Practice money needs a new device key on this phone.',
       })
     }
-    const mapped = tab !== null ? TAB_REFUSALS[tab] : undefined
+    // 56 on anything but a raise can only be a first grant above `key_cap`
+    // (a new key is capped, never refused): a settings mismatch.
+    const mapped =
+      tab === 56
+        ? TAB_REFUSALS[53]
+        : tab !== null
+          ? TAB_REFUSALS[tab]
+          : undefined
     if (mapped) throw new ConvexError(mapped)
     throw error
   }
@@ -938,14 +956,19 @@ const TAB_REFUSALS: Record<number, PracticeErrorData> = {
     code: 'PRACTICE_CAP_REACHED',
     message: 'You have had all the practice money there is for now.',
   },
-  56: {
-    code: 'PRACTICE_CAP_REACHED',
-    message: 'You have had all the practice money there is for now.',
-  },
   57: {
     code: 'PRACTICE_NOT_READY',
     message: 'The practice treasury is not ready.',
   },
+}
+
+/** The names of the Tab's grant refusals (`TabError`). */
+const TAB_ERROR_NAMES: Record<number, string> = {
+  53: 'GrantLimitsUnset',
+  54: 'GrantDailyCapReached',
+  55: 'GrantReaderCapReached',
+  56: 'GrantKeyCapExceeded',
+  57: 'InvalidGrantLimits',
 }
 
 /** The Tab's contract error code in a refused simulation or transaction, or null. */

@@ -626,13 +626,28 @@ describe("the Tab's grant refusals as the server's own", () => {
     [53, 'PRACTICE_NOT_READY'],
     [54, 'PRACTICE_BUSY'],
     [55, 'PRACTICE_CAP_REACHED'],
+    // A first grant above the Tab's key cap: a settings mismatch, never
+    // "you have had it all".
+    [56, 'PRACTICE_NOT_READY'],
     [57, 'PRACTICE_NOT_READY'],
   ])(
-    'code %i at the simulation answers %s and gives the reservation back',
+    'code %i at the simulation answers %s, gives the reservation back and logs the Tab code',
     async (code, answer) => {
       const { t, as } = await setup()
       node.tabRefuses = { code }
+      const lines: string[] = []
+      vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+        lines.push(a.map(String).join(' '))
+      })
       const g = await first(as)
+      vi.restoreAllMocks()
+      expect(
+        lines.filter(
+          (l) =>
+            l.includes('PRACTICE_TAB_REFUSED') &&
+            l.includes(`"tabCode":${code}`)
+        )
+      ).toHaveLength(1)
       expect(g.code).toBe(answer)
       expect((await grants(t))[0]).toMatchObject({ status: 'failed' })
       expect(await given(t)).toEqual(['0'])
@@ -712,6 +727,47 @@ describe("the Tab's grant refusals as the server's own", () => {
     const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
     const key = scValToNative(sent.args[3] as xdr.ScVal)
     expect(key[0]).toBe('New')
+  })
+
+  it('a new key refused at the key cap is not a raise: no second fallback, a settings answer', async () => {
+    const s = await setup()
+    await liveKey(s)
+    // Every grant_gift is refused with 56: the raise, then the new key.
+    node.tabRefuses = { code: 56 }
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+    )
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+    const gifts = (await grants(s.t)).filter((r) => r.kind === 'gift')
+    expect(gifts.map((r) => r.status)).toEqual(['failed', 'failed'])
+    expect(gifts[0]!.error).toBe('PRACTICE_KEY_CAP')
+    expect(gifts[1]!.error).not.toBe('PRACTICE_KEY_CAP')
+    expect(node.sent).toHaveLength(1)
+  })
+
+  it("a key-cap close from another day does not stop today's raise", async () => {
+    const s = await setup()
+    await liveKey(s)
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.insert('practiceGrants', {
+        userId: user._id,
+        reader: READER,
+        kind: 'gift',
+        amount: '1',
+        day: '2000-01-02',
+        status: 'failed',
+        error: 'PRACTICE_KEY_CAP',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+    )
+    expect(g.code).toBe('ALLOWED')
+    const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+    expect(scValToNative(sent.args[3] as xdr.ScVal)[0]).toBe('Raise')
   })
 
   it('without a device key it asks for one, and the next gift comes with a new key', async () => {

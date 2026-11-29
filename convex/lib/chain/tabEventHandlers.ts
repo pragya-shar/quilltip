@@ -721,7 +721,8 @@ async function checkGrant(
   event: Parameters<ChainEventHandler>[1],
   name: 'session_granted' | 'gift_granted',
   reader: string,
-  amount: bigint
+  amount: bigint,
+  keyId?: number
 ): Promise<void> {
   await matchPracticeGrant(ctx, {
     event: name,
@@ -731,6 +732,7 @@ async function checkGrant(
     funder: address(event.doc.topics[1], 'funder'),
     reader,
     amount,
+    ...(keyId !== undefined ? { keyId } : {}),
     now: event.now,
   })
 }
@@ -760,7 +762,7 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   const amount = int(d.amount, 'amount')
   int(d.spend_limit, 'spend_limit')
   // Before the account: a grant to a reader with no tab account is checked too.
-  await checkGrant(ctx, event, 'session_granted', reader, amount)
+  await checkGrant(ctx, event, 'session_granted', reader, amount, keyId)
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
   await markGrantSeen(ctx, account, event.now)

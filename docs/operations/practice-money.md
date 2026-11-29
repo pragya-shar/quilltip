@@ -62,7 +62,18 @@ work has no `grant_limits()`. Set the server's caps at or below the
 contract's. A grant the Tab refuses with its codes 53 to 57 answers with the
 server's own refusal (`PRACTICE_NOT_READY`, `PRACTICE_BUSY` or
 `PRACTICE_CAP_REACHED`). A raise refused at the Tab's key cap closes with
-`PRACTICE_KEY_CAP`, and the next gift that day comes with a new key.
+`PRACTICE_KEY_CAP`, and the next gift that day comes with a new key. A 56 on
+anything but a raise can only be a first grant above the Tab's `key_cap`, a
+settings mismatch: it answers `PRACTICE_NOT_READY`. Every refusal by the Tab
+logs `PRACTICE_TAB_REFUSED` with the contract's code number and name: after
+the server's own caps passed, it means the server's settings are above the
+contract's.
+
+A grant whose event the indexer saw is never closed as failed: when a later
+answer would fail it (not landed, or past the node's history), it closes as
+sent, keeps its amount, and logs `PRACTICE_FAIL_REFUSED_INDEXED` (no alert).
+Its key's id comes from the event (`SessionGranted`), so that key can still
+be renewed.
 
 The contract's limits bound grants made through the Tab: at most `daily_cap`
 a UTC day (twice that across 00:00 UTC, and no total over days),

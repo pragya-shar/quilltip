@@ -1057,6 +1057,7 @@ describe('a grant made by the reservation matches the event it publishes', () =>
         funder: Keypair.random().publicKey(),
         reader: r.reader,
         amount: AMOUNT,
+        keyId: 0,
         now: NOW,
       })
     )
@@ -1072,8 +1073,10 @@ describe('a grant made by the reservation matches the event it publishes', () =>
     })
     vi.restoreAllMocks()
     const row = await t.run((ctx) => ctx.db.get(r.grantId))
-    // It landed: closed as sent, never pending for ever.
+    // It landed: closed as sent, never pending for ever, with its key's id
+    // from the event, so the key can still be renewed.
     expect(row?.status).toBe('sent')
+    expect(row?.keyId).toBe(0)
     expect(
       errors.some((l) => l.includes('PRACTICE_FAIL_REFUSED_INDEXED'))
     ).toBe(true)
