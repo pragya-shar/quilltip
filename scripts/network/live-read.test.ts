@@ -1378,7 +1378,7 @@ describe('read-only path: the listed functions in the Convex source', () => {
       expect(runApply.args).toContain(name)
     // It applies: run with apply true, and its continuation the same.
     expect(runApply.body).toMatch(
-      /ctx\.runAction\(\s*internal\.chain\.tabReconcile\.run,\s*\{ \.\.\.args, apply: true \}/
+      /ctx\.runAction\(\s*internal\.chain\.tabReconcile\.run,\s*\{\s*\.\.\.(?:args|rest),\s*apply: true,?\s*\}/
     )
   })
 

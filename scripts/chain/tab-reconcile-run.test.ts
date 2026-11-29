@@ -262,6 +262,55 @@ describe('an applying chain whose account changes between invocations', () => {
   })
 })
 
+describe('an applying chain whose account is deleted between invocations', () => {
+  it('ends with the refusal in the result line, schedules nothing more and writes no account back', async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const before = await account(t)
+    const rpc = chainAt(BigInt(before.confirmedBalance))
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const first = await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+      note: 'Ticket 1',
+    })
+    expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
+    const reads = rpc.calls()
+    const vouchers = () => t.run((ctx) => ctx.db.query('tabVouchers').collect())
+    const vouchersBefore = await vouchers()
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.delete(a._id)
+    })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+
+    const lines = logged.filter((l) => l.startsWith('tabReconcile.run result'))
+    expect(lines).toHaveLength(1)
+    const parsed = JSON.parse(
+      lines[0]!.slice('tabReconcile.run result '.length)
+    )
+    expect(parsed).toMatchObject({
+      reader: READER,
+      invocation: 2,
+      result: { status: 'refused', reason: 'RESUME_MISMATCH' },
+    })
+    expect(rpc.calls()).toBe(reads)
+    const pending = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+    )
+    expect(pending).toEqual([])
+    // No account was written back, and the pairs are as they were.
+    expect(await t.run((ctx) => ctx.db.query('tabAccounts').collect())).toEqual(
+      []
+    )
+    expect(await vouchers()).toEqual(vouchersBefore)
+  })
+})
+
 describe('a read that is refused and read again', () => {
   it('after STALE_READ the next read waits for the next invocation: one read per invocation, three attempts, the refusal in the logs and in the answer', async () => {
     const t = convexTest(schema, modules)

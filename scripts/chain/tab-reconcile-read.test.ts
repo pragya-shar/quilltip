@@ -330,6 +330,21 @@ describe('waiting for the indexer before the check (#648)', () => {
     expect(log).toMatchObject({ snapshots: 1, reads: [1000], sleeps: [] })
   })
 
+  it('starts the wait for the indexer when a slow read is in, not before it', async () => {
+    // The read takes 200 s; the indexer covers it 40 s after that.
+    const { steps, log } = fake({
+      covered: (now) => (now >= 240_000 ? 1008 : 992),
+      results: [dryRun(1000)],
+    })
+    const readChain = steps.readChain
+    steps.readChain = async (snap) => {
+      await steps.sleep(200_000)
+      return readChain(snap)
+    }
+    expect(await reconcileWhenIndexed(steps)).toEqual(dryRun(1000))
+    expect(log.checked).toEqual([{ ledger: 1000, covered: 1008 }])
+  })
+
   it('polls every 5 s until the indexer covers the read, then checks', async () => {
     // The indexer's next run, 40 s later, covers ledger 1008.
     const { steps, log } = fake({

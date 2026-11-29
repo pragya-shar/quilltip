@@ -913,9 +913,39 @@ export async function fenceEventAccount(
   return reader
 }
 
+/**
+ * Before an `error` row of a Tab event is dispatched again: its account is
+ * fenced (`handler_error`), also when the error is older than the fence on
+ * handler errors. An account already fenced keeps its fence and gets its
+ * automatic reconciliation tries back (`autoTries`), since the retry may be
+ * what lets a reconciliation finish. Returns the reader, or null when there
+ * is no such account.
+ */
+export async function fenceForRetry(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  now: number
+): Promise<string | null> {
+  const reader = accountReader(doc)
+  if (!reader) return null
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  if (!account) return null
+  if (account.orderFence) {
+    const { since, reason } = account.orderFence
+    await ctx.db.patch(account._id, {
+      orderFence: { since, reason },
+      updatedAt: now,
+    })
+  } else {
+    await fence(ctx, account, 'handler_error', now)
+  }
+  return reader
+}
+
 /** The reader a Tab event names: second topic, third for grant events. */
 export function eventReader(doc: Doc<'chainEvents'>): string | null {
-  const grant = doc.type === 'session_granted' || doc.type === 'gift_granted'
+  const name = eventName(doc)
+  const grant = name === 'session_granted' || name === 'gift_granted'
   const raw = doc.topics[grant ? 2 : 1]
   return typeof raw === 'string' &&
     (StrKey.isValidEd25519PublicKey(raw) || StrKey.isValidContract(raw))
@@ -928,7 +958,17 @@ export function eventReader(doc: Doc<'chainEvents'>): string | null {
  * for `claimed`, whose address is a writer's and changes no tab account.
  */
 export function accountReader(doc: Doc<'chainEvents'>): string | null {
-  return doc.type === 'claimed' ? null : eventReader(doc)
+  return eventName(doc) === 'claimed' ? null : eventReader(doc)
+}
+
+/**
+ * The event's name: its type, or for an undecodable event whose topics
+ * decoded, the first topic.
+ */
+function eventName(doc: Doc<'chainEvents'>): string {
+  return doc.type === 'undecodable' && typeof doc.topics[0] === 'string'
+    ? doc.topics[0]
+    : doc.type
 }
 
 /** The latest position already recorded on this account, including before lastEventId existed. */
