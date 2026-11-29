@@ -1,3 +1,4 @@
+import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -1792,4 +1793,44 @@ test('choices: Keep reading closes the sheet onto its opener', async ({
     () => (window as unknown as { __copied: string[] }).__copied
   )
   expect(copied).toEqual([])
+})
+
+// Parts drawn only after a press load after the page (system/lazyPart.ts).
+// Here the part's own file is held back, so it is still loading at the
+// press: it must still open, take focus and be announced as before.
+
+test('the amount tray opens and takes focus when its code comes late', async ({
+  page,
+}) => {
+  await holdLazyPart(page, 'AmountTray')
+  await open(page)
+  const group = liveTip(page)
+  const amount = group.getByRole('button', { name: 'Change amount' })
+  await amount.focus()
+  await page.keyboard.press('Enter')
+  // Waiting: never "open" with nothing drawn.
+  await expect(amount).toHaveAttribute('aria-expanded', 'false')
+  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
+  await expect(tray).toBeVisible({ timeout: 5000 })
+  await expect(amount).toHaveAttribute('aria-expanded', 'true')
+  await expect(
+    tray.getByRole('radio', { name: '$1', exact: true })
+  ).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(tray).toBeHidden()
+  await expect(amount).toBeFocused()
+})
+
+test('a toast whose code comes late is shown and announced once', async ({
+  page,
+}) => {
+  await holdLazyPart(page, 'Toast')
+  await open(page)
+  await page.getByRole('button', { name: 'Sent', exact: true }).first().click()
+  const toast = page.getByText('You tipped Tomás $3')
+  await expect(toast).toBeVisible({ timeout: 5000 })
+  // In the polite region, once.
+  await expect(
+    page.locator('[role="status"]').getByText('You tipped Tomás $3')
+  ).toHaveCount(1)
 })

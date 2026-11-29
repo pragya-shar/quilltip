@@ -1,9 +1,15 @@
 'use client'
 
 import { focusArrival } from '@/system/focusRescue'
+import { holdPresses } from '@/system/pressGuard'
+import {
+  FIRST_OPEN_WAIT_MS,
+  holdPressedLook,
+  sheetOpener,
+} from './sheets/pressedOpener'
+import { Button } from '@/system/components/Button'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
-import { Sheet } from '@/system/components/Sheet'
 import { watchInputModality } from '@/system/inputModality'
 import {
   MODAL_ENTRY_EVENT,
@@ -17,11 +23,9 @@ import {
 import { isAddressInView, settleAddressInView } from './address'
 import { appHistory } from './appHistory'
 import { firstPage } from './firstPage'
-import { PocketBody } from './pocket/PocketBody'
-import { PocketPanel } from './pocket/PocketPanel'
-import { sheetFor } from './sheetRegistry'
-import { declaredSheet } from './sheets'
-import { LazySheet } from './sheets/LazySheet'
+import { PocketBodyPart, PocketPanelPart } from './pocket/pocketFrame'
+import { SheetLayerPart } from './sheetLayerPart'
+import { preloadWhenIdle } from '@/system/lazyPart'
 import { sheetStack } from './sheetStack'
 import { useSheets } from './useSheets'
 import { useWide } from './useWide'
@@ -36,9 +40,22 @@ export function SheetHost() {
   const wide = useWide()
   // Mounted once with the shell: from now on, pages arrive by navigation.
   useEffect(() => firstPage.markShown(), [])
+  // What opens a sheet can tell whether anything will draw it.
+  useEffect(() => sheetStack.attachHost(), [])
   // From the first page on, so the press that opens the first sheet is
   // known (Safari focuses no pressed control: the sheet's opener).
   useEffect(() => watchInputModality(), [])
+  // The balance's frame is not in the first load; it loads when idle.
+  useEffect(() => {
+    const layer = preloadWhenIdle(SheetLayerPart)
+    const panel = preloadWhenIdle(PocketPanelPart)
+    const body = preloadWhenIdle(PocketBodyPart)
+    return () => {
+      layer()
+      panel()
+      body()
+    }
+  }, [])
   // A change of path after the first page is an in-app navigation.
   const pathname = usePathname()
   const firstPath = useRef(pathname)
@@ -101,49 +118,54 @@ export function SheetHost() {
     if (pathname !== lastPath.current && !sameView) sheetStack.closeAll()
     lastPath.current = pathname
   }, [pathname])
-  return (
-    <>
-      {entries.map((entry) => {
-        const close = () => sheetStack.close(entry.id)
-        switch (entry.id) {
-          case 'pocket':
-            return wide ? (
-              <PocketPanel key={entry.key} open={entry.open} onClose={close} />
-            ) : (
-              <Sheet
-                key={entry.key}
-                open={entry.open}
-                onClose={close}
-                title="Balance"
-              >
-                <PocketBody />
-              </Sheet>
-            )
-          default: {
-            // A sheet registered by loaded code, else one declared to load
-            // on demand (shell/sheets), else nothing.
-            const Registered = sheetFor(entry.id)
-            if (Registered)
-              return (
-                <Registered
-                  key={entry.key}
-                  open={entry.open}
-                  onClose={close}
-                  props={entry.props}
-                />
-              )
-            return declaredSheet(entry.id) ? (
-              <LazySheet
-                key={entry.key}
-                id={entry.id}
-                open={entry.open}
-                onClose={close}
-                props={entry.props}
-              />
-            ) : null
-          }
-        }
-      })}
-    </>
-  )
+  // Drawing a sheet is not in the first load: the layer loads when the
+  // page is idle, when an opener is pointed at or focused (warmSheet), or
+  // with the first sheet. The history and focus rules above are here from
+  // the first paint.
+  const layer = SheetLayerPart.useStatus()
+  // While the sheet layer's code is on its way, nothing covers the page: as
+  // on a first open (shell/sheets/LazySheet.tsx), pointer presses on it do
+  // nothing and the opener keeps its pressed look, until the layer draws.
+  const waitingForLayer =
+    entries.length > 0 && layer !== 'ready' && layer !== 'failed'
+  useLayoutEffect(() => {
+    if (!waitingForLayer) return
+    holdPresses(FIRST_OPEN_WAIT_MS)
+    const again = setInterval(
+      () => holdPresses(FIRST_OPEN_WAIT_MS),
+      FIRST_OPEN_WAIT_MS / 2
+    )
+    const release = holdPressedLook(sheetOpener())
+    return () => {
+      clearInterval(again)
+      // After the commit: the sheet that now draws takes its own hold in
+      // the same commit (LazySheet), so the opener never loses its look.
+      queueMicrotask(release)
+    }
+  }, [waitingForLayer])
+  const retry = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
+  const layerFailed = layer === 'failed' && entries.length > 0
+  useEffect(() => {
+    if (layerFailed) retry.current?.focus({ preventScroll: true })
+  }, [layerFailed])
+  if (entries.length === 0) return null
+  // The layer's code did not load after its retries: the press that asked
+  // for a sheet is answered, never swallowed.
+  if (layerFailed)
+    return (
+      <div className="qt-sheet-unloaded" role="alert">
+        <p>This did not load.</p>
+        <Button
+          ref={retry}
+          variant="primary"
+          onClick={() => SheetLayerPart.preload()}
+        >
+          Try again
+        </Button>
+        <Button variant="quiet" onClick={() => sheetStack.closeAll()}>
+          Close
+        </Button>
+      </div>
+    )
+  return <SheetLayerPart.Part entries={entries} wide={wide} />
 }

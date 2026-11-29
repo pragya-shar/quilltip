@@ -1149,3 +1149,92 @@ test.describe('the passkey button loads after the page', () => {
     await expect.poll(() => fixture(page)).toEqual({ loads: 2, ceremonies: 1 })
   })
 })
+
+test.describe('confirm it is you, over the sheet it was asked from', () => {
+  const changeSheet = (page: Page) => sheet(page, 'Where your earnings go')
+  const changeButton = (page: Page) =>
+    changeSheet(page).getByRole('button', { name: 'Change where earnings go' })
+  const confirmSheet = (page: Page) => sheet(page, 'Confirm it’s you')
+  const saves = (page: Page) =>
+    changeSheet(page).locator('[data-saves]').getAttribute('data-saves')
+
+  async function refused(page: Page) {
+    await page.goto('/confirm?as-reader')
+    await press(
+      page.getByRole('button', { name: 'Open where your earnings go' })
+    )
+    await settled(changeSheet(page))
+    await press(changeButton(page))
+    await expect(
+      changeSheet(page).getByText(
+        'To change where your earnings go, confirm it’s you.'
+      )
+    ).toBeVisible()
+    expect(await saves(page)).toBe('0')
+  }
+
+  test('the password of the signed-in account confirms; the change waits for its own press', async ({
+    page,
+  }) => {
+    await refused(page)
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
+    const dialog = confirmSheet(page)
+    await expect(dialog).toBeVisible()
+    await settled(dialog)
+    // The email is the signed-in one, shown, not a field to change.
+    await expect(dialog).toContainText(`Signed in as ${EMAIL}`)
+    await expect(dialog.getByRole('textbox', { name: 'Email' })).toHaveCount(0)
+    await dialog.getByLabel('Password').fill(PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Confirm', exact: true }))
+    await expect(dialog).toBeHidden()
+    // The sheet it was asked from is still open, saying so, and nothing
+    // was saved yet: focus is on the change itself.
+    await expect(changeSheet(page)).toBeVisible()
+    await expect(changeSheet(page).getByText('Confirmed.')).toBeVisible()
+    expect((await activeId(page)).text).toBe('Change where earnings go')
+    expect(await saves(page)).toBe('0')
+    await press(changeButton(page))
+    await expect.poll(() => saves(page)).toBe('1')
+    // Confirmed on the session held: no new sign-in was made.
+    expect(
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            signinFixtureState: () => { signIns: number; confirmed?: boolean }
+          }
+        ).signinFixtureState()
+      )
+    ).toMatchObject({ signIns: 0, confirmed: true })
+  })
+
+  test('a wrong password says so and confirms nothing', async ({ page }) => {
+    await refused(page)
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
+    const dialog = confirmSheet(page)
+    await settled(dialog)
+    await dialog.getByLabel('Password').fill('not the password')
+    await press(dialog.getByRole('button', { name: 'Confirm', exact: true }))
+    await expect(dialog).toContainText('That password does not match.')
+    await expect(dialog).toBeVisible()
+  })
+
+  test('closing it changes nothing, and the sheet under it stays open', async ({
+    page,
+  }) => {
+    await refused(page)
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
+    const dialog = confirmSheet(page)
+    await settled(dialog)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(changeSheet(page)).toBeVisible()
+    await expect(changeSheet(page).getByText('Nothing changed.')).toBeVisible()
+    expect(await saves(page)).toBe('0')
+  })
+})
