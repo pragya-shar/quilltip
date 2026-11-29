@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useConvex } from 'convex/react'
+import { useConvex, useConvexAuth } from 'convex/react'
 import { ConvexHttpClient } from 'convex/browser'
 import { useAuthActions } from '@convex-dev/auth/react'
 import type { PasskeyKind, PasskeyResult } from '@/lib/passkey/ceremony'
@@ -10,8 +10,9 @@ import { createPasskeyFlow, type PasskeyFlow } from '@/lib/passkey/flow'
 /**
  * Creates an account with a passkey, or signs in with one, through Convex
  * Auth's own `signIn('passkey', …)`: the session and its confirmation are the
- * same as a password's. The challenge is fetched when the screen mounts, so
- * `run` (called from the tap) opens the system sheet at once. It is fetched
+ * same as a password's. The challenge is fetched once the screen is up and
+ * signed out, so `run` (called from the tap) opens the system sheet at once.
+ * It is fetched
  * over plain HTTP with no session, not through the page's Convex client:
  * that client counts every request in flight as unsaved, so a mount-time
  * fetch made leaving the page ask "Leave page?" and rode on a session that
@@ -43,13 +44,21 @@ export function usePasskeyAuth(kind: PasskeyKind) {
       signIn: (provider, params) => signInRef.current(provider, params),
     })
     flow.current = f
-    // Ahead of the tap; a failure here is retried by the tap itself.
-    void f.prepare().catch(() => {})
     return () => {
       f.dispose()
       if (flow.current === f) flow.current = null
     }
   }, [kind, convex])
+
+  // Ahead of the tap, once the page knows it is signed out. While a held
+  // session is still being checked (a page opened as a sign-out ends),
+  // nothing is asked: a request then raced the session's own check. A tap
+  // before this fetches the challenge itself.
+  const { isLoading, isAuthenticated } = useConvexAuth()
+  const signedOut = !isLoading && !isAuthenticated
+  useEffect(() => {
+    if (signedOut) void flow.current?.prepare().catch(() => {})
+  }, [signedOut, kind, convex])
 
   /** Call from the tap handler, with nothing awaited before it. */
   const run = useCallback((): Promise<PasskeyResult> | null => {
