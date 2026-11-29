@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { onJob, tapOnce } from '@/lib/payments/tip-machine'
 import { createSendQueue } from '@/lib/payments/send-queue'
 import { createOutbox, type OutboxEntry } from '@/lib/payments/outbox'
-import { installWebLocks } from '../payments/webLocks'
+import { installWebLocks } from '../browser/webLocks'
 import { sendBalanceTip } from '@/lib/payments/tip'
 import { formatMoney, tipAmount } from '@/lib/payments/money'
 import {

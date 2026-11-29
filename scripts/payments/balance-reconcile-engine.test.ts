@@ -23,7 +23,7 @@ import { paymentsStore } from '../../lib/payments/store'
 import type { TipPhase, TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
-import { installWebLocks } from './webLocks'
+import { installWebLocks } from '../browser/webLocks'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true

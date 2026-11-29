@@ -12,6 +12,12 @@
  *
  * No timeout: the browser releases a lock when its tab closes. A throw in
  * `fn` releases the lock and rejects.
+ *
+ * A browser without Web Locks (`crossTabLocksSupported()` false) cannot
+ * keep two tabs apart, so it gets no quick tips: the balance tip queue
+ * sends nothing there (an unsent tip reads "not sent"; one signed by an
+ * earlier page stays "checking" until the server answers for it), and Add
+ * money offers money only, with no device key.
  */
 export type CrossTabLockResult<T> =
   | { ran: true; value: T }
