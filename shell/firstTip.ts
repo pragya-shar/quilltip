@@ -8,8 +8,19 @@ import { figureHold } from './figureHold'
 
 export { firstTipUnderWay, type FirstTipState }
 
-// The balance figures wait while a first tip is on its way.
-figureHold.plug(firstTipUnderWay, firstTipState.subscribe)
+/** From the press that makes a passkey until the tip is under way. */
+let pressing = false
+let pressChanged: () => void = () => {}
+
+// The balance figures, and the bar's account slot, wait from the press of
+// "Create a passkey and tip $1" while a first tip is on its way.
+figureHold.plug(
+  () => pressing || firstTipUnderWay(),
+  (listener) => {
+    pressChanged = listener
+    return firstTipState.subscribe(listener)
+  }
+)
 
 /**
  * A newcomer's first tip: a signed-out press on "Tip this line $1" that
@@ -74,7 +85,12 @@ export const firstTip = {
     if (state.phase !== 'ready' || state.id !== id) return false
     if (untakenTimer) clearTimeout(untakenTimer)
     untakenTimer = null
-    set({ phase: 'handed', id, articleId: state.articleId })
+    set({
+      phase: 'handed',
+      id,
+      articleId: state.articleId,
+      ...(state.detail ? { detail: state.detail } : {}),
+    })
     if (handedTimer) clearTimeout(handedTimer)
     handedTimer = setTimeout(() => firstTip.settled(id), HANDED_LIMIT_MS)
     return true
@@ -105,6 +121,12 @@ export const firstTip = {
  * end as `refused`: nothing was sent, the bar says so, and the figures show
  * again. */
 export const firstTipWriter = {
+  /** The press that makes a passkey (true) and its end, either way. */
+  pressing(on: boolean) {
+    if (pressing === on) return
+    pressing = on
+    pressChanged()
+  },
   set(next: FirstTipState) {
     const before = firstTipState.get()
     set(next)

@@ -544,7 +544,13 @@ export function TipBar({
     : (firstPaint.offer?.short ?? NO_AMOUNT)
   const shownState:
     | TipController['state']
-    | { phase: 'other'; words: string; amount: Money; busy: boolean } =
+    | {
+        phase: 'other'
+        words: string
+        amount: Money
+        busy: boolean
+        detail?: string
+      } =
     // Taken: the control as it was, amount button included, so nothing
     // moves under the finger; the pressed look and aria-busy say it.
     taken && (live || firstPaint.known)
@@ -569,7 +575,18 @@ export function TipBar({
                   amount: state.amount,
                   busy: true,
                 }
-              : state
+              : newcomer.phase === 'handed' &&
+                  newcomer.detail &&
+                  (state.phase === 'holding' || state.phase === 'sending')
+                ? // A first tip: the wait keeps its words until Sent.
+                  {
+                    phase: 'other',
+                    words: 'Sending',
+                    amount: state.amount,
+                    busy: true,
+                    detail: newcomer.detail,
+                  }
+                : state
   // While a first tip opens, the bar shows it as taken, not sent: its
   // amount, "Sending", and the wait's words, in both of the bar's places.
   // The view loads with the first tip (the sheet opens long before).

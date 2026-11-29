@@ -182,6 +182,13 @@ export default function FirstTipBody({
       <TextLink href="/terms">{words.terms}</TextLink>.
     </p>
   )
+  // Where the press makes a passkey: where the phone keeps it, first.
+  const finePasskey = (
+    <p className="qt-newcomer__fine">
+      {words.savesPasskey} {words.fine}
+      <TextLink href="/terms">{words.terms}</TextLink>.
+    </p>
+  )
   const haveAccount = (
     <Button variant="quiet" size="l" block onClick={() => toSignIn('sign-in')}>
       {words.haveAccount}
@@ -511,7 +518,7 @@ export default function FirstTipBody({
             {/* Signed in already: no sign-in, no other account to make. */}
             {asGift ? null : haveAccount}
           </div>
-          {fine}
+          {asGift ? fine : finePasskey}
           {asGift ? null : wallet}
         </div>
       )

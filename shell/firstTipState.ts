@@ -26,11 +26,13 @@ export type FirstTipState =
       amount: IntentAmount
       /** One sentence the bar shows with the Sent result, once. */
       note?: string
+      /** The wait's words, kept under "Sending $1" until Sent. */
+      detail?: string
     }
   /** The bar took it and its controller is sending: still not accepted,
    * so no figure moves yet. Settled by the bar on acceptance or refusal
    * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
-  | { phase: 'handed'; id: string; articleId: string }
+  | { phase: 'handed'; id: string; articleId: string; detail?: string }
   | { phase: 'refused'; id: string; articleId: string }
 
 type Listener = () => void

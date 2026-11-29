@@ -317,16 +317,27 @@ function Article() {
           busy: true,
           detail: first.detail,
         }
-      : signedIn &&
-          phase.phase === 'idle' &&
-          s.balanceCents < amount.cents &&
-          tipped.length > 0
-        ? {
-            phase: 'needs-funds',
-            amount,
-            available: dollars(s.balanceCents),
+      : first.phase === 'handed' &&
+          first.detail &&
+          (phase.phase === 'holding' || phase.phase === 'sending')
+        ? // As the tip bar does: the wait keeps its words until Sent.
+          {
+            phase: 'other',
+            words: 'Sending',
+            amount: phase.amount,
+            busy: true,
+            detail: first.detail,
           }
-        : phase
+        : signedIn &&
+            phase.phase === 'idle' &&
+            s.balanceCents < amount.cents &&
+            tipped.length > 0
+          ? {
+              phase: 'needs-funds',
+              amount,
+              available: dollars(s.balanceCents),
+            }
+          : phase
 
   return (
     <article className="qt-page qt-newcomer-fixture" data-width="read">

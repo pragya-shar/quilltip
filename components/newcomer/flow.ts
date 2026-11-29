@@ -209,12 +209,15 @@ export function createFlow(deps: Deps) {
     barWaiting = false
     if (!intent) return
     mark('qt:first-tip:ready')
+    // One wait, one set of words: "Opening your account" stays under
+    // "Sending $1" through the bar's own sending, until Sent.
     firstTipWriter.set({
       phase: 'ready',
       id: tipId(),
       articleId: intent.articleId,
       passage: intent.passage,
       amount: intent.amount,
+      detail: words.opening,
     })
   }
 
@@ -549,6 +552,8 @@ export function createFlow(deps: Deps) {
       // The system prompt: first, with nothing awaited before it.
       const making = services.createPasskey(prepared.create)
       set({ name: 'prompting' })
+      // The bar's account slot and figures wait from this press.
+      firstTipWriter.pressing(true)
       making.then(
         (created) => {
           passkey = created
@@ -565,9 +570,11 @@ export function createFlow(deps: Deps) {
           limitAfter()
           ui.close()
           void runGrant(runId)
+          firstTipWriter.pressing(false)
         },
         (error) => {
           lock.release()
+          firstTipWriter.pressing(false)
           const kind = failureOf(error)
           if (kind === 'unsupported') {
             set({ name: 'unsupported', why: 'no' })
@@ -700,6 +707,7 @@ export function createFlow(deps: Deps) {
       const shared = firstTip.get()
       if ('id' in shared && shared.id === tipId())
         firstTipWriter.set({ phase: 'idle' })
+      firstTipWriter.pressing(false)
       runId += 1
       stopTimer?.()
       stopLimit?.()

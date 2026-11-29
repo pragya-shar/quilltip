@@ -21,6 +21,7 @@ import {
 } from '@/components/newcomer/services'
 import { tabLock, LOCK_KEY, LOCK_STALE_MS } from '@/components/newcomer/tabLock'
 import { words } from '@/components/newcomer/words'
+import { figureHold } from '@/shell/figureHold'
 
 const intent = tipIntent({
   path: '/tomas/ledger',
@@ -110,6 +111,7 @@ async function opened(s: ReturnType<typeof setup>) {
 
 beforeEach(() => {
   firstTipWriter.set({ phase: 'idle' })
+  firstTipWriter.pressing(false)
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -625,5 +627,48 @@ describe('practice money already on another browser', () => {
     expect(firstTip.get().phase).toBe('refused')
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'elsewhere' })
     expect(words.refused.elsewhere).toMatch(/not sent/)
+  })
+})
+
+describe('the bar waits from the press that makes a passkey', () => {
+  it('holds the account slot and figures from the press until the tip is under way', async () => {
+    const made = later<{ id: string }>()
+    const s = await opened(
+      setup({ createPasskey: vi.fn(() => made.promise) as never })
+    )
+    expect(figureHold.held()).toBe(false)
+    s.flow.create()
+    // The system prompt is up: nothing of the account yet, and the slot waits.
+    expect(figureHold.held()).toBe(true)
+    made.resolve({ id: 'p' })
+    await tick()
+    expect(firstTipUnderWay()).toBe(true)
+    expect(figureHold.held()).toBe(true)
+  })
+
+  it('lets go when the prompt is cancelled', async () => {
+    const made = later<{ id: string }>()
+    const s = await opened(
+      setup({ createPasskey: vi.fn(() => made.promise) as never })
+    )
+    s.flow.create()
+    expect(figureHold.held()).toBe(true)
+    made.reject(new NewcomerError('cancelled'))
+    await tick()
+    expect(figureHold.held()).toBe(false)
+  })
+
+  it("keeps the wait's words through the hand-off", async () => {
+    const s = await opened(setup())
+    s.flow.create()
+    for (let i = 0; i < 6 && firstTip.get().phase !== 'ready'; i++) await tick()
+    const ready = firstTip.get()
+    expect(ready).toMatchObject({ phase: 'ready', detail: words.opening })
+    if (ready.phase !== 'ready') return
+    expect(firstTip.handed(ready.id)).toBe(true)
+    expect(firstTip.get()).toMatchObject({
+      phase: 'handed',
+      detail: words.opening,
+    })
   })
 })

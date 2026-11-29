@@ -194,11 +194,14 @@ test.describe('the main path: one prompt', () => {
     await expect(line(page)).toHaveAttribute('data-state', /holding/)
     // No figure moves before acceptance, the balance in the bar included,
     // though the account and its practice money arrive first.
-    for (let i = 0; i < 6; i++) {
-      if (!/Sending/.test(await tipButton(page).innerText())) break
-      if (/Opening your account/.test(await tipButton(page).innerText()))
-        await expect(page.locator('.qt-navbar')).not.toContainText('$')
-      await page.waitForTimeout(400)
+    // One wait, one set of words: "Opening your account" stays under
+    // "Sending" until Sent, through the bar's own sending.
+    for (let i = 0; i < 12; i++) {
+      const shown = await tipButton(page).innerText()
+      if (!/Sending/.test(shown)) break
+      expect(shown).toContain('Opening your account')
+      await expect(page.locator('.qt-navbar')).not.toContainText('$')
+      await page.waitForTimeout(200)
     }
     // The motion loaded on first use (when the line was chosen) and draws
     // the band.

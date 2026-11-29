@@ -61,6 +61,7 @@ export const words = {
   waitingForPasskey: 'Waiting for your passkey',
   haveAccount: 'I have an account',
   wallet: 'Use a Stellar wallet instead',
+  savesPasskey: 'Your phone saves the passkey with your passwords.',
   fine: 'Quilltip runs on Stellar testnet. Tips are practice money. By continuing you agree to the ',
   terms: 'Terms',
 
