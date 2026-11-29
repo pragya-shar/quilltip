@@ -91,6 +91,31 @@ async function pointAt(page: Page, needle: string, { scroll = true } = {}) {
  * Waits until the page has stopped scrolling: WebKit can still be moving a
  * moment after a landing or a chosen line, and a tap must hit where it aims.
  */
+/**
+ * Waits until the page has fired no scroll event for `quietMs`. For the
+ * browser's own smooth scrolls (PageDown): under load WebKit can pause one
+ * for longer than `settled`'s 100 ms polls, which then reads a page still
+ * in mid-scroll as still.
+ */
+async function scrollQuiet(page: Page, quietMs = 600) {
+  await page.evaluate(
+    (quietMs) =>
+      new Promise<void>((done) => {
+        let timer = setTimeout(finish, quietMs)
+        function finish() {
+          removeEventListener('scroll', again)
+          done()
+        }
+        function again() {
+          clearTimeout(timer)
+          timer = setTimeout(finish, quietMs)
+        }
+        addEventListener('scroll', again, { passive: true })
+      }),
+    quietMs
+  )
+}
+
 async function settled(page: Page) {
   let last = -1
   await expect
@@ -2287,15 +2312,23 @@ test('back from the set-up, a reader who scrolled before sign-in answered stays 
   await expect
     .poll(() => page.evaluate(() => window.scrollY))
     .toBeGreaterThan(before)
-  await settled(page)
+  // The browser's own PageDown scroll has ended, not only paused: the
+  // position is its target, a page further on, and it holds.
+  await scrollQuiet(page)
   const after = await page.evaluate(() => window.scrollY)
+  const viewport = page.viewportSize()!.height
+  expect(after - before).toBeGreaterThan(viewport / 2)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(after)
   await page.evaluate(() => window.mountReadFixtureLines!())
   // The line is chosen again once both auth and the controls are ready.
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate,
     { timeout: 5000 }
   )
-  await settled(page)
+  // The return chose the line and moved nothing: the reader is still at
+  // the PageDown target, once every scroll has ended.
+  await scrollQuiet(page)
   expect(
     Math.abs((await page.evaluate(() => window.scrollY)) - after)
   ).toBeLessThanOrEqual(2)
