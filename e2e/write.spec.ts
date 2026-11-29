@@ -1079,8 +1079,11 @@ test.describe('the editor', () => {
     await page.getByRole('menuitem', { name: 'Remove link' }).click()
     await expect(body(page).locator('a')).toHaveCount(0)
     await expect(body(page)).toContainText('Linked words')
-    // Nothing selected: the marks are not offered.
+    // Nothing selected: the marks are not offered. The editor has just
+    // taken focus back from the menu: collapse the selection after its own
+    // focus check, which would put the stored selection back over it.
     await expect(body(page)).toBeFocused()
+    await afterFocusCheck(page)
     await page.keyboard.press('ArrowRight')
     await style.click()
     await expect(page.getByRole('menuitem', { name: 'Bold' })).toHaveCount(0)
