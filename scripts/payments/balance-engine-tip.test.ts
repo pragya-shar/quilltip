@@ -436,7 +436,12 @@ describe('PaymentsEngine tip()', () => {
     }
     answers.overrides.set('balance:session', {
       ...session,
-      limits: { ...session.limits, acceptedTodayCents: 500 },
+      // Today's UTC day, so the test holds on any date.
+      limits: {
+        ...session.limits,
+        acceptedDay: new Date().toISOString().slice(0, 10),
+        acceptedTodayCents: 500,
+      },
     })
     paymentsStore.register('control', { target: line('Line A', 0), meta })
     await shellController('control').tip()
