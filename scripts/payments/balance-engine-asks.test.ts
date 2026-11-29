@@ -22,6 +22,7 @@ import type { TipTarget } from '../../lib/payments/types'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
 import { tokenNames } from './sessionToken'
+import { writeTipIds } from '../../lib/payments/tipEnds'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -35,12 +36,16 @@ const fake = vi.hoisted(() => ({
   /** The device readings the signer gives, in order; the last repeats. */
   readings: [] as { state: string; keyId: number | null; view: string }[],
   reads: 0,
+  /** Request ids the session lists as accepted. */
+  recent: [] as string[],
+  /** Renders that get no session answer yet (it comes late). */
+  coldRenders: 0,
 }))
 
 const answers = vi.hoisted(() => {
   const at = Date.now()
   const cache = new Map<string, unknown>()
-  const session = (user: string) => ({
+  const session = (user: string, recent: string[]) => ({
     userId: user,
     sessionId: `session-${user}`,
     accountAddress: 'GREADER',
@@ -79,17 +84,20 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
-    recentRequestIds: [],
+    recentRequestIds: [...recent],
     onChain: true,
   })
   return {
-    of(name: string, user: string): unknown {
-      const key = name === 'balance:session' ? `${name}:${user}` : name
+    of(name: string, user: string, recent: string[]): unknown {
+      const key =
+        name === 'balance:session'
+          ? `${name}:${user}:${recent.join(',')}`
+          : name
       if (!cache.has(key))
         cache.set(
           key,
           name === 'balance:session'
-            ? session(user)
+            ? session(user, recent)
             : name === 'balance:acceptedRequests'
               ? []
               : name === 'balance:tipContext'
@@ -105,10 +113,15 @@ const answers = vi.hoisted(() => {
 
 vi.mock('convex/react', () => ({
   useConvexAuth: () => answers.auth,
-  useQuery: (fn: unknown, args: unknown) =>
-    args === 'skip'
-      ? undefined
-      : answers.of(getFunctionName(fn as never), fake.user),
+  useQuery: (fn: unknown, args: unknown) => {
+    if (args === 'skip') return undefined
+    const name = getFunctionName(fn as never)
+    if (name === 'balance:session' && fake.coldRenders > 0) {
+      fake.coldRenders--
+      return undefined
+    }
+    return answers.of(name, fake.user, fake.recent)
+  },
   usePaginatedQuery: () => answers.page,
   useMutation: (fn: unknown) => {
     if (getFunctionName(fn as never) !== 'tabs:checkTipRequests')
@@ -168,6 +181,8 @@ function start() {
   fake.answers = new Map()
   fake.readings = []
   fake.reads = 0
+  fake.recent = []
+  fake.coldRenders = 0
   detach = paymentsStore.attachShell()
   tokenNames(`${fake.user}|session-${fake.user}`)
   paymentsStore.setAuth('signed-in')
@@ -286,7 +301,20 @@ describe('what a remount keeps', () => {
       },
     }
     paymentsStore.register('control', { target: LINE, meta })
+    // The first renders have no session answer, so no reader yet.
+    fake.coldRenders = 3
     await mountEngine()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    // The answer arrives; a registration change renders the engine.
+    fake.coldRenders = 0
+    await act(async () => {
+      paymentsStore.register('other', {
+        target: { kind: 'article', articleId: ARTICLE },
+        meta,
+      })
+    })
     await vi.waitFor(
       () => expect(paymentsStore.get().tips.control?.state.phase).toBe('sent'),
       { timeout: 3000 }
@@ -295,8 +323,7 @@ describe('what a remount keeps', () => {
 })
 
 describe('a tip this page never saw', () => {
-  it('counts its age from the first question, and ends only after the window', async () => {
-    start()
+  const press = () => {
     const memory = engineMemoryForTest()
     memory.tips = {
       pair: pair(),
@@ -313,17 +340,86 @@ describe('a tip this page never saw', () => {
     }
     fake.answers.set('never-seen', { requestId: 'never-seen', state: 'none' })
     paymentsStore.register('control', { target: LINE, meta })
+  }
+
+  it('with no record of its ids: never refused, and after the window it cannot be confirmed', async () => {
+    start()
+    press()
     await mountEngine()
     await tick(2_000)
     expect(fake.questions.flat()).toContain('never-seen')
     // Five minutes after the first question: still not known.
     for (let i = 0; i < 10; i++) await tick(30_000)
     expect(paymentsStore.get().tips.control?.state.phase).toBe('checking')
-    // Past the server's window and its margin: a confirmed refusal.
+    for (let i = 0; i < 4; i++) await tick(30_000)
+    expect(paymentsStore.get().tips.control?.state.phase).toBe('unconfirmed')
+    // And the questions stop.
+    const asked = fake.questions.length
+    for (let i = 0; i < 4; i++) await tick(60_000)
+    expect(fake.questions.length).toBe(asked)
+  }, 30000)
+
+  it('with the running tab’s record of every id: a confirmed refusal after the window', async () => {
+    start()
+    writeTipIds(fake.user, ['never-seen'])
+    press()
+    await mountEngine()
+    await tick(2_000)
+    for (let i = 0; i < 10; i++) await tick(30_000)
+    expect(paymentsStore.get().tips.control?.state.phase).toBe('checking')
     for (let i = 0; i < 4; i++) await tick(30_000)
     expect(paymentsStore.get().tips.control?.state).toMatchObject({
       phase: 'failed',
       code: 'EXPIRED_CONFIRMED',
     })
   }, 30000)
+})
+
+describe('when the engine asks at once', () => {
+  it('when the session newly lists an asked id', async () => {
+    start()
+    createOutbox().put(signed('listed-1'), true)
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.questions.length).toBeGreaterThan(0))
+    await tick(1_000)
+    const before = fake.questions.length
+    // The session lists it now; a render follows.
+    fake.recent = ['listed-1']
+    await act(async () => {
+      paymentsStore.register('other', {
+        target: { kind: 'article', articleId: ARTICLE },
+        meta,
+      })
+    })
+    await tick(100)
+    expect(fake.questions.length).toBeGreaterThan(before)
+  })
+
+  it('when the page is shown again', async () => {
+    start()
+    createOutbox().put(signed('shown-1'), true)
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.questions.length).toBeGreaterThan(0))
+    await tick(1_000)
+    const before = fake.questions.length
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+    await tick(100)
+    expect(fake.questions.length).toBeGreaterThan(before)
+  })
+})
+
+describe('a device read that keeps failing', () => {
+  it('is read again less and less often', async () => {
+    start()
+    fake.readings = [{ state: 'checking', keyId: null, view: 'unchecked' }]
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.reads).toBe(1))
+    // 5, 10, 20, 40 s: about four more reads in 75 s, not fifteen.
+    for (let i = 0; i < 15; i++) await tick(5_000)
+    expect(fake.reads).toBeGreaterThanOrEqual(4)
+    expect(fake.reads).toBeLessThanOrEqual(6)
+  })
 })

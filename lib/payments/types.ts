@@ -114,6 +114,9 @@ export type TipPhase =
   /** A receipt exists for this tip's request and it is not the tip the
    * reader chose: its own facts. Nothing is marked as sent here. */
   | { phase: 'found'; receipt: FoundTip }
+  /** It could not be confirmed here whether the tip went through: no
+   * promise either way; Balance lists every tip that went through. */
+  | { phase: 'unconfirmed'; amount: Money }
   /** Checked before sending: nothing was sent. */
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }

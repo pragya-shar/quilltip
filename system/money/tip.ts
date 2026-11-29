@@ -41,6 +41,12 @@ export type TipControlPhase =
    * the button is the usual one, and a new tip takes a fresh press.
    */
   | { phase: 'found'; receipt: FoundReceipt }
+  /**
+   * It could not be confirmed here whether the tip went through (the money
+   * layer cannot ask about every id it had). No promise either way: the
+   * note sends the reader to Balance, and the button is the usual one.
+   */
+  | { phase: 'unconfirmed'; amount: MoneyValue }
   /** Refused, confirmed by the server, or stopped before anything was
    * sent: nothing was paid. */
   | { phase: 'failed'; amount: MoneyValue }
@@ -83,6 +89,7 @@ export function buttonAmount(
   switch (state.phase) {
     case 'idle':
     case 'found':
+    case 'unconfirmed':
       return amount
     case 'failed':
     case 'needs-funds':
@@ -105,6 +112,7 @@ export function pressHoldAfter(
   return phase === 'failed' ||
     phase === 'needs-funds' ||
     phase === 'found' ||
+    phase === 'unconfirmed' ||
     // A tip that was not known: a new one takes a fresh press.
     from === 'checking'
     ? 500
@@ -121,6 +129,7 @@ export function amountChoosable(state: TipControlPhase): boolean {
   return (
     state.phase === 'idle' ||
     state.phase === 'found' ||
+    state.phase === 'unconfirmed' ||
     state.phase === 'failed' ||
     state.phase === 'needs-funds'
   )
@@ -167,6 +176,7 @@ export function tipButtonParts(
     // A previous tip was found: the note says what it was; the button is
     // the usual one for this article or line.
     case 'found':
+    case 'unconfirmed':
     case 'idle': {
       if (!amount) return { words: 'Choose an amount', amount: null }
       if (target === 'passage')
@@ -200,8 +210,13 @@ export function tipNote(state: TipControlPhase): string | null {
       targetLabel ? `, for ${targetLabel}` : ''
     }. Nothing more was sent.`
   }
+  if (state.phase === 'unconfirmed') return TIP_UNCONFIRMED_WORDS
   return null
 }
+
+/** The note for a tip whose outcome could not be confirmed here. */
+export const TIP_UNCONFIRMED_WORDS =
+  'We could not confirm this tip. Your Balance lists every tip that went through.'
 
 /** The tip the reader chose, by identity: what a receipt must match. */
 export type TipIntent = { cents: number; writer: string; target: string }

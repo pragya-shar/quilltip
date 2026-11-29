@@ -24,6 +24,8 @@ export type JobStatus =
   | { status: 'checking' }
   | { status: 'sent'; receiptId?: string }
   | { status: 'found'; receipt: FoundTip }
+  /** Not known, and it can no longer be found out here: not a refusal. */
+  | { status: 'unconfirmed' }
   | { status: 'failed'; code: string }
 
 export type TapCheck = {
@@ -111,6 +113,8 @@ export function onJob(phase: TipPhase, job: JobStatus | undefined): TipPhase {
       return { phase: 'sent', requestId, amount }
     case 'found':
       return { phase: 'found', receipt: job.receipt }
+    case 'unconfirmed':
+      return { phase: 'unconfirmed', amount }
     case 'checking':
       return phase.phase === 'checking'
         ? phase

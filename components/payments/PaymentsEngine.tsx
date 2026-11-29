@@ -45,6 +45,7 @@ import { targetKey } from '@/lib/payments/target'
 import { tipAmount } from '@/lib/payments/money'
 import {
   PREPARE_KEY,
+  SERVER_WINDOW_MS,
   conclude,
   idsOf,
   idsToCheck,
@@ -53,7 +54,7 @@ import {
   stillAsAsked,
   type RequestAnswer,
 } from '@/lib/payments/reconcile'
-import { noteTipEnd, readTipEnd } from '@/lib/payments/tipEnds'
+import { readTipIds, sweepTipIds, writeTipIds } from '@/lib/payments/tipEnds'
 import {
   awaitsJob,
   onJob,
@@ -208,7 +209,7 @@ function whenIdle(run: () => void): () => void {
 
 const NO_TIP_STATES: Record<string, never> = {}
 /** Job reports that end a tip. */
-const ENDED = new Set(['sent', 'found', 'failed'])
+const ENDED = new Set(['sent', 'found', 'failed', 'unconfirmed'])
 
 function useStoreValue<T>(
   select: (s: ReturnType<typeof paymentsStore.get>) => T
@@ -248,6 +249,26 @@ export function PaymentsEngine() {
     outbox.version,
     () => 0
   )
+  // A page shown again (after a freeze, from the back-forward cache) reads
+  // the outbox again: another tab may have changed it with no event here.
+  const [shown, setShown] = useState(0)
+  useEffect(() => {
+    const again = () => {
+      if (document.visibilityState === 'visible') setShown((n) => n + 1)
+    }
+    document.addEventListener('visibilitychange', again)
+    window.addEventListener('pageshow', again)
+    return () => {
+      document.removeEventListener('visibilitychange', again)
+      window.removeEventListener('pageshow', again)
+    }
+  }, [])
+  // Records of tips' ids older than a day go: on start, then hourly.
+  useEffect(() => {
+    sweepTipIds()
+    const id = window.setInterval(() => sweepTipIds(), 60 * 60 * 1000)
+    return () => window.clearInterval(id)
+  }, [])
   const userId = rawSession?.userId ?? null
   // The pair the server answered for. Everything this engine publishes or
   // sends is bound to it, and only while the session token names it too.
@@ -300,7 +321,7 @@ export function PaymentsEngine() {
                 : entry
             )
         : [],
-    [outbox, userId, pair, outboxVersion] // eslint-disable-line react-hooks/exhaustive-deps
+    [outbox, userId, pair, outboxVersion, shown] // eslint-disable-line react-hooks/exhaustive-deps
   )
   // The session lists only the newest accepted ids; ask about this device's
   // own unanswered tips by id, wherever they are in the reader's history.
@@ -504,7 +525,7 @@ export function PaymentsEngine() {
       },
       newRequestId: () => crypto.randomUUID(),
       report,
-      noteTip: (ids, end) => noteTipEnd(binding.userId, ids, end),
+      noteIds: (ids) => void writeTipIds(binding.userId, ids),
     })
     kept.queue = { key: queueKey, queue: made }
     return made
@@ -619,7 +640,6 @@ export function PaymentsEngine() {
             // The control waits on the id it was pressed with; after a fresh
             // prepare that is the tip's first id.
             for (const id of idsOf(entry)) setJob(id, ended.job)
-            noteTipEnd(forUser, idsOf(entry), ended.job)
           }
         })
         .finally(() => {
@@ -887,13 +907,8 @@ export function PaymentsEngine() {
       const now = Date.now()
       const tips = orphansRef.current.flatMap(({ id, phase }) => {
         const pressed = phase.requestId
-        const record = readTipEnd(forUser, pressed)
-        // Another tab knows how it ended: that end, under every id.
-        if (record?.end) {
-          for (const x of new Set([pressed, ...record.ids]))
-            setJob(x, record.end)
-          return []
-        }
+        // Every id the tip has had, as the tab that ran it wrote them.
+        const record = readTipIds(forUser, pressed, undefined, now)
         const reg = paymentsStore.get().registrations[id]
         const seen =
           [pressed, ...(record?.ids ?? [])]
@@ -931,7 +946,16 @@ export function PaymentsEngine() {
             }
           : base
         return [
-          { pressed, entry, ids: [...new Set([pressed, ...idsOf(entry)])] },
+          {
+            pressed,
+            entry,
+            ids: [
+              ...new Set([pressed, ...(record?.ids ?? []), ...idsOf(entry)]),
+            ],
+            // Only a live record lists every id: without one, nothing here
+            // can prove a refusal.
+            complete: record !== null,
+          },
         ]
       })
       wait = nextAskIn(
@@ -947,12 +971,18 @@ export function PaymentsEngine() {
       void askInGroups(keys).then((answers) => {
         if (!alive || !paymentsStore.bound(pair) || !answers) return
         for (const t of tips) {
-          // Every id it had must prove a refusal; an acceptance under any
-          // of them ends it.
-          const ended = conclude(t.entry, answers, Date.now(), t.ids)
-          if (!ended) continue
-          for (const id of t.ids) setJob(id, ended.job)
-          noteTipEnd(forUser, t.ids, ended.job)
+          // Every id it had must prove a refusal, and only a live record
+          // can say which ids those are; an acceptance under any ends it.
+          const at = Date.now()
+          const ended = conclude(t.entry, answers, at, t.ids, t.complete)
+          if (ended) {
+            for (const id of t.ids) setJob(id, ended.job)
+            continue
+          }
+          // Not every id is known here, and the window has passed: it cannot
+          // be found out here. Not a refusal; the questions stop.
+          if (!t.complete && at - t.entry.createdAt > SERVER_WINDOW_MS)
+            for (const id of t.ids) setJob(id, { status: 'unconfirmed' })
         }
       })
     }

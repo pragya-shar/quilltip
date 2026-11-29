@@ -104,17 +104,12 @@ export type SendQueueDeps = {
   /** Whether this browser has a lock across tabs (`crossTabLocksSupported`). */
   locksSupported?(): boolean
   /**
-   * Tells the other tabs a tip's ids and, once this job knows it, its end
-   * (lib/payments/tipEnds.ts): written on a rename and on every end.
+   * Writes every id the tip has had for the other tabs
+   * (lib/payments/tipEnds.ts), while this job holds the tip's lock: before
+   * the first prepare and on every rename, before the new id is used.
    */
-  noteTip?(ids: string[], end: JobStatus | null): void
+  noteIds?(ids: string[]): void
 }
-
-/** Job reports that end a tip: an acceptance, a found receipt, a refusal. */
-const ends = (job: JobStatus) =>
-  job.status === 'sent' ||
-  job.status === 'found' ||
-  (job.status === 'failed' && tipOutcome(job.code) === 'refused')
 
 /** The lock a tip's job holds: one name for the tip, whatever its request
  * id becomes after a fresh prepare. */
@@ -232,11 +227,14 @@ export function createSendQueue(
     }
     // The control waits on the id it sent; a fresh prepare renames the entry.
     const first = fresh.originId ?? fresh.requestId
-    const ids = () => [...new Set([first, fresh.requestId, current])]
+    let past = fresh.pastIds ?? []
+    const ids = () => [...new Set([first, ...past, fresh.requestId, current])]
+    // Before anything is asked of the server: the other tabs can then
+    // always learn every id this tip has had.
+    deps.noteIds?.(ids())
     const report = (job: JobStatus) => {
       deps.report(fresh.requestId, job)
       if (current !== fresh.requestId) deps.report(current, job)
-      if (ends(job)) deps.noteTip?.(ids(), job)
     }
     // A persisted entry can resume after a reload. Only offer a new tip once
     // the original has been discarded; otherwise keep its existing request.
@@ -262,17 +260,23 @@ export function createSendQueue(
         renameRequest: (from, to) => {
           // The old voucher belongs to the old request: never resent
           // under the new one.
+          const before = [...new Set([...past, from])].filter(
+            (x) => x !== first
+          )
+          // The other tabs learn the new id before it is used.
+          deps.noteIds?.([...ids(), to])
           if (
             !deps.outbox.update(from, {
               requestId: to,
-              originId: fresh.originId ?? fresh.requestId,
+              originId: first,
+              // Every id the tip has had stays with it.
+              pastIds: before,
               submit: undefined,
             })
           )
             throw new Error('Could not save the new tip request ID')
+          past = before
           current = to
-          // A tab that has not seen the new id learns it from storage.
-          deps.noteTip?.(ids(), null)
         },
       })
     } catch (error) {

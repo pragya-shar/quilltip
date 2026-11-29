@@ -14,7 +14,7 @@ import {
   PaymentsEngine,
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
-import { noteTipEnd } from '../../lib/payments/tipEnds'
+import { writeTipIds } from '../../lib/payments/tipEnds'
 import { createOutbox, type SignedSubmit } from '../../lib/payments/outbox'
 import { paymentsStore } from '../../lib/payments/store'
 import type { TipTarget } from '../../lib/payments/types'
@@ -318,8 +318,9 @@ describe('a tip another tab ran, and how soon it ends', () => {
       submit: undefined,
     })
     o.update('renamed-1', { submit: voucherOf('renamed-1') })
-    // The other tab's queue writes the rename for the other tabs.
-    noteTipEnd(fake.user, ['pressed-1', 'renamed-1'], null)
+    // The other tab's queue wrote the tip's ids before its first prepare
+    // and again on the rename, before using the new id.
+    writeTipIds(fake.user, ['pressed-1', 'renamed-1'])
     fake.answers.set('renamed-1', accepted('renamed-1'))
     fake.answers.set(
       'prepare:prep-renamed-1',

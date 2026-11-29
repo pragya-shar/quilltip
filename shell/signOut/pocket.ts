@@ -23,7 +23,7 @@ export const cleanups: readonly SignOutCleanup[] = [
         import('@/lib/payments/tipEnds'),
       ]).then(([outbox, ends]) => {
         outbox.createOutbox().leaveAtSignOut()
-        ends.forgetTipEnds()
+        ends.forgetTipIds()
       }),
   },
   {

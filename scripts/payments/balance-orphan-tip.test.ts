@@ -20,6 +20,7 @@ import { paymentsStore } from '../../lib/payments/store'
 import type { TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
+import { writeTipIds } from '../../lib/payments/tipEnds'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
 ;(
@@ -311,6 +312,8 @@ describe('a tip another tab ran and ended', () => {
 
   it('the other tab\'s prepare was refused (no row): the pressing tab must not stay "Checking" for ever', async () => {
     await pressWhileOtherTabHoldsIt()
+    // The other tab's queue wrote the tip's ids before its prepare.
+    writeTipIds(fake.user, ['pressed-1'])
     // The other tab: prepare refused (a Convex refusal leaves no row); it
     // removes the entry and reports the refusal in its own tab only.
     await otherTabWrites((o) => o.remove('pressed-1'))
@@ -323,5 +326,13 @@ describe('a tip another tab ran and ended', () => {
     // No id ever held a prepared row, and the window has passed: a
     // confirmed refusal, nothing was charged.
     expect(state).toMatchObject({ phase: 'failed', code: 'EXPIRED_CONFIRMED' })
+  }, 60000)
+
+  it('with no record of its ids, the pressing tab never says "not charged": it cannot confirm it', async () => {
+    await pressWhileOtherTabHoldsIt()
+    await otherTabWrites((o) => o.remove('pressed-1'))
+    releaseOther?.()
+    for (let i = 0; i < 120; i++) await tick(10_000)
+    expect(control().state.phase).toBe('unconfirmed')
   }, 60000)
 })

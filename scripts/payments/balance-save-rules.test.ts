@@ -326,7 +326,8 @@ describe('the stored outbox', () => {
           writerName: 'Mara',
           href: '/m/t',
         },
-        submit: { signature: 's' } as never,
+        shareCode: 'code-1',
+        submit: { signature: 's', shareCode: 'code-1' } as never,
       })
     )
     outbox.leaveAtSignOut()
@@ -338,7 +339,7 @@ describe('the stored outbox', () => {
       meta: { articleTitle: '', writerName: '', href: null },
     })
     const raw = store.data.get('quilltip-balance-outbox')!
-    for (const word of ['A private line', 'Twenty grams', 'Mara'])
+    for (const word of ['A private line', 'Twenty grams', 'Mara', 'code-1'])
       expect(raw).not.toContain(word)
   })
 
@@ -372,5 +373,68 @@ describe('the share code', () => {
     const { d, calls } = deps({ submit: () => Promise.resolve(acceptedOf()) })
     await sendBalanceTip(entry(), 0, d)
     expect(calls.submits[0]).not.toHaveProperty('shareCode')
+  })
+})
+
+describe('the queue tells the other tabs every id a tip has had', () => {
+  it('before the first prepare, and on a rename before the new id is used', async () => {
+    const outbox = createOutbox(memoryStore())
+    const events: string[] = []
+    outbox.put(entry(), true)
+    const queue = createSendQueue(
+      { userId: 'u', readerAddress: 'G' },
+      {
+        context: () => ({
+          binding: { userId: 'u', readerAddress: 'G' },
+          signer: {
+            scope: { readerAddress: 'G' },
+            send: (e, keyId, q) => {
+              let signs = 0
+              return sendBalanceTip(e, keyId, {
+                ...q,
+                // The first signature meets a changed ledger: a fresh
+                // prepare under a new id.
+                sign: async (p) =>
+                  ++signs === 1
+                    ? ({ kind: 'retry_prepare' } as SignTabTipResult)
+                    : signedOf(p),
+                commit: async () => {},
+                sleep: async () => {},
+              })
+            },
+          },
+          keyId: 0,
+        }),
+        outbox,
+        convex: {
+          prepareTip: async (a) => {
+            events.push(`prepare ${a.requestId}`)
+            return prepared(a.requestId) as never
+          },
+          submitTip: async () => {
+            events.push('submit')
+            return acceptedOf() as never
+          },
+        },
+        newRequestId: () => 'fresh-1',
+        report: () => {},
+        lock: async (_n, fn) => ({ ran: true, value: await fn() }),
+        noteIds: (ids) => void events.push(`ids ${ids.join(',')}`),
+      }
+    )
+    queue.enqueue(entry())
+    await queue.idle()
+    expect(events).toEqual([
+      'ids req-1',
+      'prepare req-1',
+      'ids req-1,fresh-1',
+      'prepare fresh-1',
+      'submit',
+    ])
+    // The entry keeps every id it has had.
+    expect(outbox.list('u')[0]).toMatchObject({
+      requestId: 'fresh-1',
+      originId: 'req-1',
+    })
   })
 })

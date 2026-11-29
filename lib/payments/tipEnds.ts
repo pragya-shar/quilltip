@@ -1,27 +1,26 @@
 /**
- * What every tab of this browser knows about a tip after it leaves the
- * outbox: the ids it has had and, once a tab knows it, how it ended. The tab
- * that renames a tip (a fresh prepare) or ends it writes a small record to
- * storage, under each id the tip has had, kept a day. A tab whose control
- * still waits on that tip reads it first, so a tab that was frozen or
- * suspended while another tab renamed and ended the tip still learns every
- * id, and the end, without having rendered any of it.
+ * Every id a tip has had, for the other tabs of this browser. The tab that
+ * runs a tip writes its record before the first prepare, while it holds the
+ * tip's lock, and again on every rename before the new id is used, so a
+ * live record lists every id the tip has had. One record per tip, under its
+ * first id; each later id points to it. Kept a day, swept on start and
+ * hourly, cleared at sign-out.
  *
- * A record is a hint between tabs of one browser, never proof from the
- * server: an end is written only by a tab that had the server's answer (an
- * acceptance, a refusal by the server, or the reconciliation's proof).
+ * A record holds ids only, never an end and never words: another tab
+ * learns how a tip ended only from the server, asking about every id the
+ * record lists. Without a live record a tab cannot know every id, so it
+ * never decides a refusal (lib/payments/reconcile.ts, `conclude`).
  */
-import type { JobStatus } from './tip-machine'
+const RECORD = 'quilltip-tip-ids:'
+const ALIAS = 'quilltip-tip-alias:'
+/** Records older than this are not trusted and are swept. */
+export const TIP_IDS_MAX_AGE_MS = 24 * 60 * 60 * 1000
+/** The most records kept; the oldest go first. */
+export const TIP_IDS_MAX = 200
 
-const PREFIX = 'quilltip-tip-end:'
-/** Records older than this are removed when read. */
-export const TIP_END_MAX_AGE_MS = 24 * 60 * 60 * 1000
-
-export type TipEnd = {
+export type TipIds = {
   /** Every id the tip has had, its first id first. */
   ids: string[]
-  /** How it ended, once a tab knows; null while it is not known. */
-  end: JobStatus | null
   at: number
 }
 
@@ -36,81 +35,114 @@ function defaultStore(): Store | null {
   }
 }
 
-const keyOf = (userId: string, id: string) => `${PREFIX}${userId}:${id}`
+const recordKey = (userId: string, first: string) =>
+  `${RECORD}${userId}:${first}`
+const aliasKey = (userId: string, id: string) => `${ALIAS}${userId}:${id}`
 
-function parse(raw: string | null): TipEnd | null {
+function parse(raw: string | null): TipIds | null {
   if (!raw) return null
   try {
-    const v = JSON.parse(raw) as TipEnd
-    return Array.isArray(v?.ids) && typeof v.at === 'number'
-      ? {
-          ids: v.ids.filter((x) => typeof x === 'string'),
-          end: v.end ?? null,
-          at: v.at,
-        }
+    const v = JSON.parse(raw) as TipIds
+    return Array.isArray(v?.ids) &&
+      v.ids.length > 0 &&
+      v.ids.every((x) => typeof x === 'string') &&
+      typeof v.at === 'number'
+      ? { ids: v.ids, at: v.at }
       : null
   } catch {
     return null
   }
 }
 
-/** The record for a tip by any id it has had, or null. */
-export function readTipEnd(
+/** The live record of a tip, by any id it has had; null when there is
+ * none or it is older than a day. */
+export function readTipIds(
   userId: string,
   id: string,
   store: Store | null = defaultStore(),
   now = Date.now()
-): TipEnd | null {
+): TipIds | null {
   if (!store) return null
   try {
-    const record = parse(store.getItem(keyOf(userId, id)))
-    if (!record) return null
-    if (now - record.at > TIP_END_MAX_AGE_MS) {
-      for (const x of record.ids) store.removeItem(keyOf(userId, x))
-      return null
-    }
-    return record
+    const first = store.getItem(aliasKey(userId, id)) ?? id
+    const record = parse(store.getItem(recordKey(userId, first)))
+    if (!record || !record.ids.includes(id)) return null
+    return now - record.at > TIP_IDS_MAX_AGE_MS ? null : record
   } catch {
     return null
   }
 }
 
 /**
- * Adds ids to a tip's record and, when given, its end, under every id. An
- * end once written stays: a later write without one keeps it.
+ * Writes the tip's record: these ids, first id first, added to what the
+ * record already lists. Called by the tab that holds the tip's lock. False
+ * when storage refused it.
  */
-export function noteTipEnd(
+export function writeTipIds(
   userId: string,
   ids: string[],
-  end: JobStatus | null = null,
   store: Store | null = defaultStore(),
   now = Date.now()
-): void {
-  if (!store || ids.length === 0) return
+): boolean {
+  const first = ids[0]
+  if (!store || !first) return false
   try {
-    const known = ids
-      .map((id) => readTipEnd(userId, id, store, now))
-      .filter((r): r is TipEnd => r !== null)
-    const all = [...new Set([...ids, ...known.flatMap((r) => r.ids)])]
-    const was = known.find((r) => r.end)?.end ?? null
-    const record: TipEnd = { ids: all, end: end ?? was, at: now }
-    const raw = JSON.stringify(record)
-    for (const id of all) store.setItem(keyOf(userId, id), raw)
+    const was = parse(store.getItem(recordKey(userId, first)))
+    const all = [...new Set([...(was?.ids ?? []), ...ids])]
+    store.setItem(
+      recordKey(userId, first),
+      JSON.stringify({ ids: all, at: now })
+    )
+    for (const id of all.slice(1)) store.setItem(aliasKey(userId, id), first)
+    return true
   } catch {
-    // Storage refused: the server's answer still ends the tip, later.
+    return false
   }
 }
 
-/** Removes every record (a sign-out): no tip of the last reader stays. */
-export function forgetTipEnds(store: Store | null = defaultStore()): void {
+function ourKeys(store: Store): string[] {
+  const keys: string[] = []
+  for (let i = 0; i < (store.length ?? 0); i++) {
+    const k = store.key?.(i)
+    if (k && (k.startsWith(RECORD) || k.startsWith(ALIAS))) keys.push(k)
+  }
+  return keys
+}
+
+/**
+ * Removes records older than a day, and the oldest beyond `TIP_IDS_MAX`,
+ * with their aliases, for every user on the device.
+ */
+export function sweepTipIds(
+  store: Store | null = defaultStore(),
+  now = Date.now()
+): void {
   if (!store || typeof store.key !== 'function') return
   try {
-    const keys: string[] = []
-    for (let i = 0; i < (store.length ?? 0); i++) {
-      const k = store.key(i)
-      if (k?.startsWith(PREFIX)) keys.push(k)
+    const records = ourKeys(store)
+      .filter((k) => k.startsWith(RECORD))
+      .map((k) => ({ k, r: parse(store.getItem(k)) }))
+    const live = records
+      .filter((x) => x.r && now - x.r.at <= TIP_IDS_MAX_AGE_MS)
+      .sort((a, b) => b.r!.at - a.r!.at)
+    const keep = new Set(live.slice(0, TIP_IDS_MAX).map((x) => x.k))
+    for (const { k } of records) if (!keep.has(k)) store.removeItem(k)
+    // An alias whose record is gone goes too.
+    for (const k of ourKeys(store).filter((x) => x.startsWith(ALIAS))) {
+      const user = k.slice(ALIAS.length).split(':')[0]
+      const first = store.getItem(k)
+      if (!first || !keep.has(recordKey(user!, first))) store.removeItem(k)
     }
-    for (const k of keys) store.removeItem(k)
+  } catch {
+    // Nothing to do.
+  }
+}
+
+/** Removes every record (a sign-out): nothing of the last reader stays. */
+export function forgetTipIds(store: Store | null = defaultStore()): void {
+  if (!store || typeof store.key !== 'function') return
+  try {
+    for (const k of ourKeys(store)) store.removeItem(k)
   } catch {
     // Nothing to do.
   }

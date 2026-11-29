@@ -84,9 +84,13 @@ export function foundTipOf(receipt: AcceptedFacts): FoundTip | null {
 
 /** Every request id a tip has had: its first (`originId`) and its own. */
 export function idsOf(entry: OutboxEntry): string[] {
-  return entry.originId && entry.originId !== entry.requestId
-    ? [entry.originId, entry.requestId]
-    : [entry.requestId]
+  return [
+    ...new Set([
+      ...(entry.originId ? [entry.originId] : []),
+      ...(entry.pastIds ?? []),
+      entry.requestId,
+    ]),
+  ]
 }
 
 /** The entries to ask the server about now (rule 4). */
@@ -154,7 +158,12 @@ export function conclude(
   answers: ReadonlyMap<string, RequestAnswer>,
   now: number,
   /** More ids the tip has had than the entry carries (other tabs' record). */
-  more: string[] = []
+  more: string[] = [],
+  /**
+   * False when the caller cannot list every id the tip has had (no live
+   * record of a tip another tab ran): then nothing ends it as refused.
+   */
+  canRefuse = true
 ): Conclusion | null {
   const { requestId } = entry
   const ids = [...new Set([...more, ...keysOf(entry)])]
@@ -176,6 +185,7 @@ export function conclude(
       ? { requestId, job: { status: 'found', receipt: found } }
       : null
   }
+  if (!canRefuse) return null
   // A voucher that names no prepared row cannot be shown to be dead.
   if (entry.submit && !entry.submit.prepareId) return null
   if (ids.every((id) => provesNone(entry, answers.get(id), now)))

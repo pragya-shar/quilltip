@@ -51,6 +51,9 @@ export type OutboxEntry = {
   /** The tip's first request id, kept when a fresh prepare renames it: the
    * name of its lock across tabs (`tipLockName`). */
   originId?: string
+  /** Ids between the first and the current one, after more than one fresh
+   * prepare: the tip is asked about under all of them. */
+  pastIds?: string[]
   /** The user and session in which the reader last pressed Send. */
   pressedFor?: string
   /** Never sent by itself again, only when its reader presses Send on it:
