@@ -506,3 +506,57 @@ test('a handle edited by hand stops following the name', async ({ page }) => {
   await sheet.getByLabel('Name').fill('Ada Reader')
   await expect(sheet.getByLabel('Handle')).toHaveValue('ada')
 })
+
+// The phone widths around 390 that the projects do not run: 375 (small
+// iPhone) and 412 (common Android). Run once per engine, from the 390
+// project, at both seeds. Every row of You is inside the page with no
+// sideways scroll, at least 56 px tall, and shows its fixed words whole.
+test.describe('You rows at 375 and 412', () => {
+  test.beforeEach(({}, testInfo) => {
+    test.skip(!testInfo.project.name.endsWith('-390'), 'once per engine')
+  })
+  for (const width of [375, 412])
+    for (const seed of ['signed-in', 'new'])
+      test(`at ${width}, ${seed}: every row fits`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 812 })
+        await open(page, seed)
+        const rows = page.locator('.qt-you .qt-row')
+        await expect(rows.first()).toBeVisible()
+        expect(await rows.count()).toBeGreaterThanOrEqual(3)
+        const measured = await page.evaluate(() => {
+          const page = document.documentElement
+          return {
+            overflow: page.scrollWidth - page.clientWidth,
+            rows: [...document.querySelectorAll('.qt-you .qt-row')].map(
+              (row) => {
+                const box = row.getBoundingClientRect()
+                const cut = [
+                  ...row.querySelectorAll('.qt-row__title, .qt-row__subtitle'),
+                ]
+                  .filter((part) => part.scrollWidth > part.clientWidth + 0.5)
+                  .map((part) => part.textContent)
+                return {
+                  text: row.textContent,
+                  left: box.left,
+                  right: box.right,
+                  height: box.height,
+                  cut,
+                }
+              }
+            ),
+          }
+        })
+        expect(measured.overflow, 'sideways scroll').toBeLessThanOrEqual(0)
+        for (const row of measured.rows) {
+          expect(row.left, row.text ?? '').toBeGreaterThanOrEqual(0)
+          expect(row.right, row.text ?? '').toBeLessThanOrEqual(width)
+          expect(row.height, row.text ?? '').toBeGreaterThanOrEqual(56)
+          expect(row.cut, row.text ?? '').toEqual([])
+        }
+        // The account's own words in the head wrap; they never widen it.
+        const head = await page
+          .locator('.qt-you__head')
+          .evaluate((el) => el.getBoundingClientRect().right)
+        expect(head).toBeLessThanOrEqual(width)
+      })
+})
