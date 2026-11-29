@@ -292,7 +292,7 @@ describe('one prompt: the gift', () => {
     }
   )
 
-  it('no answer from the gift: Try again sends the same tip, with no new passkey', async () => {
+  it('no answer from the gift: asked again with the same key, never "not sent"', async () => {
     const grantGift = vi
       .fn()
       .mockRejectedValueOnce(new NewcomerError('network'))
@@ -302,13 +302,16 @@ describe('one prompt: the gift', () => {
     await tick()
     await tick()
     await tick()
-    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
-    s.flow.retry()
+    expect(s.flow.get()).toEqual({ name: 'away' })
     expect(firstTip.get().phase).toBe('opening')
-    await tick()
+    s.timers.find((t) => t.ms === PENDING_RETRY_MS)!.run()
     await tick()
     await tick()
     expect(firstTip.get().phase).toBe('ready')
+    expect(grantGift.mock.calls.map((c) => c[0])).toEqual([
+      { devicePublicKey: 'dev' },
+      { devicePublicKey: 'dev' },
+    ])
     expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
     expect(s.services.openAccount).toHaveBeenCalledTimes(1)
   })
@@ -469,10 +472,13 @@ describe('a press elsewhere, a late gift, a lost key', () => {
     expect(s.flow.get()).toEqual({ name: 'away' })
   })
 
-  it('a gift that fails after the account opened never says the account did not open', async () => {
+  it('a gift refused after the account opened never says the account did not open', async () => {
     const s = await opened(
       setup({
-        grantGift: vi.fn(() => Promise.reject(new NewcomerError('network'))),
+        grantGift: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'network' as const,
+        })),
       })
     )
     s.flow.create()
@@ -504,28 +510,37 @@ describe('a press elsewhere, a late gift, a lost key', () => {
   })
 })
 
-describe('the overall end', () => {
-  it('no account in time: the tip is not sent, and the sheet says the account did not open', async () => {
+describe('past the usual wait, nothing ends on a guess', () => {
+  it('no account answer: the bar keeps "Sending", the attempt and its lock are kept', async () => {
     const s = await opened(
       setup({ openAccount: vi.fn(() => new Promise<never>(() => {})) })
     )
     s.flow.create()
     await tick()
-    s.timers.find((t) => t.ms === FLOW_LIMIT_MS)!.run()
-    expect(firstTip.get().phase).toBe('refused')
-    expect(s.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
-    expect(s.ui.open).toHaveBeenCalledWith(intent)
-    expect(s.store.has(LOCK_KEY)).toBe(false)
+    expect(s.timers.some((t) => t.ms === FLOW_LIMIT_MS)).toBe(false)
+    expect({
+      bar: firstTip.get().phase,
+      view: s.flow.get(),
+      reopened: s.ui.open.mock.calls.length,
+      lock: s.store.has(LOCK_KEY),
+    }).toEqual({
+      bar: 'opening',
+      view: { name: 'away' },
+      reopened: 0,
+      lock: true,
+    })
   })
 
-  it('an account but no gift in time: refused as no answer, the account kept', async () => {
+  it('no gift answer: the bar keeps "Sending", the account is kept', async () => {
     const s = await opened(
       setup({ grantGift: vi.fn(() => new Promise<never>(() => {})) })
     )
     s.flow.create()
     for (let i = 0; i < 3; i++) await tick()
-    s.timers.find((t) => t.ms === FLOW_LIMIT_MS)!.run()
-    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+    expect({ bar: firstTip.get().phase, view: s.flow.get() }).toEqual({
+      bar: 'opening',
+      view: { name: 'away' },
+    })
   })
 })
 

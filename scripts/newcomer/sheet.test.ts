@@ -233,10 +233,8 @@ describe('true words on every view', () => {
       'elsewhere',
       'network',
     ] as const) {
-      answer.grantGift = async () =>
-        reason === 'network'
-          ? Promise.reject(new NewcomerError('network'))
-          : { ok: false, reason }
+      // A refusal the server answered; no answer at all keeps waiting.
+      answer.grantGift = async () => ({ ok: false, reason })
       const el = await show(100)
       const flow = pageFlow(services)
       await act(async () => flow.create())

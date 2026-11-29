@@ -8,6 +8,7 @@ import {
 import {
   NewcomerError,
   type CreatedPasskey,
+  type GiftResult,
   type NewcomerFailure,
   type NewcomerServices,
   type OpenedAccount,
@@ -79,13 +80,21 @@ type Deps = {
   now?: () => number
 }
 
-/** The longest a first tip may wait for its account and gift after the
- * passkey. Past it the tip is not sent, and the sheet says where the
- * account stands. */
+/** The wait in which a first tip's account and gift usually answer. Past
+ * it nothing ends on a guess: an answer that may still land keeps the
+ * attempt, the bar says "Still sending", and the grant is asked again
+ * less often. */
 export const FLOW_LIMIT_MS = 30_000
 
 /** How often a sent, unconfirmed grant is asked again. */
 export const PENDING_RETRY_MS = 3_000
+
+/** How often it is asked again past FLOW_LIMIT_MS. */
+export const PENDING_SLOW_RETRY_MS = 10_000
+
+/** How often a waiting flow tells the store it is still at work (well
+ * under the store's OPENING_LIMIT_MS backstop). */
+export const ALIVE_EVERY_MS = 15_000
 
 /** A prepared challenge is asked for again past this (the server keeps one
  * for 5 minutes). */
@@ -170,23 +179,19 @@ export function createFlow(deps: Deps) {
       detail,
     })
   }
-  /** The overall end: no answer in FLOW_LIMIT_MS, the tip is not sent. */
+  /** While the bar waits, the store hears that this attempt goes on, so
+   * its backstop never ends a tip whose answer may still land. */
   const limitAfter = () => {
     stopLimit?.()
-    stopLimit = after(FLOW_LIMIT_MS, () => {
-      if (!barWaiting) return
-      runId += 1
-      barRefused()
-      lock.release()
-      // Still opening at the end: its outcome is unknown.
-      if (accountOpening) accountUnknown = true
-      set(
-        account
-          ? { name: 'refused', reason: 'network' }
-          : { name: 'account-failed', reason: 'unknown' }
-      )
-      if (intent) ui.open(intent)
-    })
+    const id = tipId()
+    const beat = () => {
+      stopLimit = after(ALIVE_EVERY_MS, () => {
+        if (!barWaiting || tipId() !== id) return
+        firstTipWriter.alive(id)
+        beat()
+      })
+    }
+    beat()
   }
   const barSlowAfter = (ms: number) => {
     stopTimer?.()
@@ -327,6 +332,7 @@ export function createFlow(deps: Deps) {
 
   /** After the passkey: the account, then the gift. */
   const runGrant = async (id: number) => {
+    const startedAt = now()
     try {
       await openTheAccount()
       if (id !== runId) return
@@ -334,19 +340,25 @@ export function createFlow(deps: Deps) {
       if (id !== runId) return
       // A key that script can read is not offered for the gift.
       if (key.extractable) throw new NewcomerError('failed', 'device')
-      let gift = await services.grantGift({
-        devicePublicKey: key.publicKey,
-      })
+      // No answer is not a refusal: the grant may have landed. It is asked
+      // again with the same key (the server answers the same grant).
+      const askGift = (): Promise<GiftResult> =>
+        services
+          .grantGift({ devicePublicKey: key.publicKey })
+          .catch(() => ({ ok: 'pending' as const }))
+      let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
-      // asked again until it answers or the overall limit ends the wait.
+      // asked again until the server answers, less often past the limit.
       while (gift.ok === 'pending') {
         if (id !== runId) return
         if (barWaiting) barOpening(words.slow)
-        await new Promise<void>((resolve) => after(PENDING_RETRY_MS, resolve))
+        const wait =
+          now() - startedAt < FLOW_LIMIT_MS
+            ? PENDING_RETRY_MS
+            : PENDING_SLOW_RETRY_MS
+        await new Promise<void>((resolve) => after(wait, resolve))
         if (id !== runId) return
-        gift = await services.grantGift({
-          devicePublicKey: key.publicKey,
-        })
+        gift = await askGift()
       }
       if (id !== runId) return
       lock.release()

@@ -64,8 +64,9 @@ export const SLOW_AFTER_MS = 8_000
 /** A handed tip the bar never settles stops holding the figures. */
 export const HANDED_LIMIT_MS = 30_000
 
-/** The backstop for a tip still opening: past the flow's own 30 s end, the
- * store ends it, so the figures are never held for ever. */
+/** The backstop for a tip still opening whose flow went quiet: the flow
+ * says it is alive while it waits (`firstTipWriter.alive`), so only an
+ * opening that nothing is working on ends here. */
 export const OPENING_LIMIT_MS = 45_000
 
 let handedTimer: ReturnType<typeof setTimeout> | null = null
@@ -127,6 +128,12 @@ export const firstTipWriter = {
     pressing = on
     pressChanged()
   },
+  /** The flow still works on this opening: its backstop starts again. */
+  alive(id: string) {
+    const state = firstTipState.get()
+    if (state.phase !== 'opening' || state.id !== id) return
+    armUntaken(state)
+  },
   set(next: FirstTipState) {
     const before = firstTipState.get()
     set(next)
@@ -141,16 +148,23 @@ export const firstTipWriter = {
     if (untakenTimer) clearTimeout(untakenTimer)
     untakenTimer = null
     if (next.phase !== 'ready' && next.phase !== 'opening') return
-    const { id, phase, articleId } = next
-    untakenTimer = setTimeout(
-      () => {
-        untakenTimer = null
-        const state = firstTipState.get()
-        if (state.phase !== phase || !('id' in state) || state.id !== id) return
-        // Nothing was sent: the bar says so, as for any refusal.
-        set({ phase: 'refused', id, articleId })
-      },
-      phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
-    )
+    armUntaken(next)
   },
+}
+
+function armUntaken(
+  next: Extract<FirstTipState, { phase: 'ready' | 'opening' }>
+) {
+  if (untakenTimer) clearTimeout(untakenTimer)
+  const { id, phase, articleId } = next
+  untakenTimer = setTimeout(
+    () => {
+      untakenTimer = null
+      const state = firstTipState.get()
+      if (state.phase !== phase || !('id' in state) || state.id !== id) return
+      // Nothing was sent: the bar says so, as for any refusal.
+      set({ phase: 'refused', id, articleId })
+    },
+    phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
+  )
 }

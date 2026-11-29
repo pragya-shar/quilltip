@@ -506,7 +506,7 @@ test.describe('when it stops', () => {
     await expect(caption(page)).toContainText('132 tips')
   })
 
-  test('the network dropped at the gift: "Try again: tip $1" sends it', async ({
+  test('no answer from the gift: the bar keeps sending, asks again, and the tip is sent', async ({
     page,
     context,
     browserName,
@@ -515,12 +515,10 @@ test.describe('when it stops', () => {
     await open(page, '?gift=network-once&openMs=300&giftMs=300')
     await pressTip(page)
     await createPasskey(page)
-    await expect(sheet(page)).toContainText(
-      'Stellar testnet did not answer, so the tip was not sent.'
-    )
-    await sheet(page).getByRole('button', { name: 'Try again: tip $1' }).tap()
-    await expect(sheet(page)).toBeHidden()
+    // No answer is not a refusal: nothing says the tip was not sent.
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    await expect(sheet(page)).toBeHidden()
+    await expect(page.getByText('not sent')).toHaveCount(0)
     expect(await prompts(page)).toEqual(['create'])
   })
 

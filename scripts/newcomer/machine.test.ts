@@ -14,6 +14,7 @@ import {
   DISPOSE_AFTER_MS,
   FLOW_LIMIT_MS,
   PENDING_RETRY_MS,
+  PENDING_SLOW_RETRY_MS,
   PREPARED_MAX_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
@@ -267,110 +268,76 @@ describe('one press, at most one account, one grant request, one tip', () => {
     })
   })
 
-  it('the 30 s limit with the account still opening, then Try again: one openAccount call at a time', async () => {
+  it('the account answers after 30 s: the same attempt goes on: one account, one grant, one ready', async () => {
     const oa = manual<OpenedAccount>()
     const r = rig({ openAccount: oa.fn })
     r.flow.open(one)
     await flush()
     r.flow.create()
     await flush()
-    expect(oa.fn).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS)
-    expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
-    r.flow.retry()
-    await flush()
-    expect({ openAccountInFlight: oa.fn.mock.calls.length }).toEqual({
-      openAccountInFlight: 1,
+    await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS + 15_000)
+    const at45 = { view: r.flow.get(), bar: firstTip.get().phase }
+    // Another press meanwhile: the attempt under way keeps its own line.
+    r.flow.open(two)
+    const elsewhere = r.flow.get()
+    r.flow.dismiss()
+    oa.calls[0]!.resolve({ account: 'acct' })
+    for (let i = 0; i < 4; i++) await flush()
+    const ready = firstTip.get()
+    expect({
+      at45,
+      elsewhere,
+      accounts: oa.fn.mock.calls.length,
+      grants: r.services.grantGift.mock.calls.length,
+      refusals: phases.filter((p) => p === 'refused').length,
+      ready: ready.phase === 'ready' ? ready.passage?.text : ready.phase,
+    }).toEqual({
+      at45: { view: { name: 'away' }, bar: 'opening' },
+      elsewhere: { name: 'still-opening' },
+      accounts: 1,
+      grants: 1,
+      refusals: 0,
+      ready: 'Line one.',
     })
   })
 
-  it('the account opens after the 30 s limit: the sheet stops saying it did not open', async () => {
-    const oa = manual<OpenedAccount>()
-    const r = rig({ openAccount: oa.fn })
-    r.flow.open(one)
-    await flush()
-    r.flow.create()
-    await flush()
-    await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS)
-    oa.calls[0]!.resolve({ account: 'acct' })
-    await flush()
-    // The account is open (and, live, signed in): the sheet no longer says
-    // it did not open.
-    expect({ view: r.flow.get().name }).toEqual({ view: 'refused' })
-  })
-
-  it('after the late account and "Not now", the next press asks for its gift', async () => {
-    const oa = manual<OpenedAccount>()
-    const r = rig({ openAccount: oa.fn })
-    r.flow.open(one)
-    await flush()
-    r.flow.create()
-    await flush()
-    await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS)
-    oa.calls[0]!.resolve({ account: 'acct' })
-    await flush()
-    r.flow.dismiss()
-    await vi.advanceTimersByTimeAsync(5 * 60_000)
-    // Signed in now, practice money never started: the bar opens the same
-    // start, and its press asks for the gift.
-    r.flow.open(one, { signedIn: true })
-    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'network' })
-    r.flow.retry()
-    for (let i = 0; i < 4; i++) await flush()
-    expect({
-      grantRequests: r.services.grantGift.mock.calls.length,
-      passkeys: r.services.createPasskey.mock.calls.length,
-      bar: firstTip.get().phase,
-    }).toEqual({ grantRequests: 1, passkeys: 1, bar: 'ready' })
-  })
-
-  it('the limit fires with the grant in flight; the first grant lands late; Try again gives one ready, for the line and amount shown', async () => {
+  it('the grant lands at 45 s: one account, one grant, one tip, and the reader was never told it was not sent', async () => {
     const gg = manual<GiftResult>()
     const r = rig({ grantGift: gg.fn })
+    const views: string[] = []
+    r.flow.subscribe(() => views.push(r.flow.get().name))
     r.flow.open(one)
     await flush()
     r.flow.create()
     await flush()
     await flush()
     expect(gg.fn).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS)
-    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'network' })
-    // The first request succeeds late on the server.
+    await vi.advanceTimersByTimeAsync(45_000)
+    const at45 = firstTip.get().phase
     gg.calls[0]!.resolve({ ok: true })
-    await flush()
-    const afterLate = firstTip.get().phase
-    // The sheet reopened for this press: another press on the page meanwhile.
-    r.flow.open(two)
-    r.flow.retry()
-    await flush()
-    await flush()
-    // The server replays the same grant for the same device key.
-    gg.calls[1]!.resolve({ ok: true })
-    await flush()
+    for (let i = 0; i < 4; i++) await flush()
     const ready = firstTip.get()
+    if (ready.phase !== 'ready') throw new Error(`not ready: ${ready.phase}`)
+    firstTip.handed(ready.id)
+    firstTip.settled(ready.id)
     expect({
-      afterLate,
-      readyTransitions: phases.filter((p) => p === 'ready').length,
-      grantRequests: gg.fn.mock.calls.length,
-      sameKey: gg.fn.mock.calls.map(
-        (c) => (c[0] as { devicePublicKey: string }).devicePublicKey
-      ),
-      prompts: r.services.createPasskey.mock.calls.length,
+      at45,
       accounts: r.services.openAccount.mock.calls.length,
-      ready:
-        ready.phase === 'ready'
-          ? { amount: ready.amount.cents, line: ready.passage?.text }
-          : ready.phase,
+      grants: gg.fn.mock.calls.length,
+      passkeys: r.services.createPasskey.mock.calls.length,
+      tips: phases.filter((p) => p === 'handed').length,
+      refusals: phases.filter((p) => p === 'refused').length,
+      reopened: r.ui.open.mock.calls.length,
+      saidNotSent: views.some((v) => v === 'refused' || v === 'account-failed'),
     }).toEqual({
-      afterLate: 'refused',
-      readyTransitions: 1,
-      grantRequests: 2,
-      sameKey: ['dev-1', 'dev-1'],
-      prompts: 1,
+      at45: 'opening',
       accounts: 1,
-      // Try again sends the tip the sheet showed when it said "Try again:
-      // tip $X": the second press ($2, line two).
-      ready: { amount: 200, line: 'Line two.' },
+      grants: 1,
+      passkeys: 1,
+      tips: 1,
+      refusals: 0,
+      reopened: 0,
+      saidNotSent: false,
     })
   })
 
@@ -383,7 +350,7 @@ describe('one press, at most one account, one grant request, one tip', () => {
       })),
       grantGift: vi
         .fn()
-        .mockRejectedValueOnce(new NewcomerError('network'))
+        .mockResolvedValueOnce({ ok: false, reason: 'network' })
         .mockResolvedValueOnce({ ok: true }),
     })
     r.flow.open(one)
@@ -529,7 +496,7 @@ describe('one press, at most one account, one grant request, one tip', () => {
 })
 
 describe('the waits and their races', () => {
-  it('slow words at 8 s, the end at 30 s, each once; nothing after', async () => {
+  it('slow words at 8 s; past 30 s and for minutes after, still waiting, never refused', async () => {
     const oa = manual<OpenedAccount>()
     const r = rig({ openAccount: oa.fn })
     r.flow.open(one)
@@ -538,26 +505,22 @@ describe('the waits and their races', () => {
     await flush()
     await vi.advanceTimersByTimeAsync(SLOW_AFTER_MS)
     const at8 = firstTip.get()
-    await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS - SLOW_AFTER_MS)
-    const at30 = firstTip.get().phase
-    const opensAt30 = r.ui.open.mock.calls.length
     await vi.advanceTimersByTimeAsync(10 * 60_000)
+    const later = firstTip.get()
     expect({
       at8: at8.phase === 'opening' ? at8.detail : at8.phase,
-      at30,
-      opensAt30,
-      opensLater: r.ui.open.mock.calls.length,
-      lock: [...r.storage.items.keys()],
+      later: later.phase === 'opening' ? later.detail : later.phase,
+      opens: r.ui.open.mock.calls.length,
+      lockHeld: r.storage.items.size > 0,
     }).toEqual({
       at8: words.slow,
-      at30: 'refused',
-      opensAt30: 1,
-      opensLater: 1,
-      lock: [],
+      later: words.slow,
+      opens: 0,
+      lockHeld: true,
     })
   })
 
-  it('a grant that stays pending: asked every 3 s, stopped by the 30 s end, never ready after it', async () => {
+  it('a grant that stays pending: asked every 3 s, then every 10 s past 30 s, and never refused', async () => {
     const r = rig({
       grantGift: vi.fn(async () => ({ ok: 'pending' }) as const),
     })
@@ -567,18 +530,20 @@ describe('the waits and their races', () => {
     await flush()
     await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS)
     const asksAt30 = r.services.grantGift.mock.calls.length
-    const at30 = firstTip.get().phase
     await vi.advanceTimersByTimeAsync(60_000)
+    const asksIn60 = r.services.grantGift.mock.calls.length - asksAt30
     expect({
       asksAt30Max: asksAt30 <= FLOW_LIMIT_MS / PENDING_RETRY_MS + 1,
-      at30,
-      asksAfter: r.services.grantGift.mock.calls.length - asksAt30,
+      asksIn60Max: asksIn60 <= 60_000 / PENDING_SLOW_RETRY_MS + 1,
+      asksIn60Min: asksIn60 >= 60_000 / PENDING_SLOW_RETRY_MS - 1,
+      bar: firstTip.get().phase,
       view: r.flow.get(),
     }).toEqual({
       asksAt30Max: true,
-      at30: 'refused',
-      asksAfter: 0,
-      view: { name: 'refused', reason: 'network' },
+      asksIn60Max: true,
+      asksIn60Min: true,
+      bar: 'opening',
+      view: { name: 'away' },
     })
   })
 
@@ -665,7 +630,10 @@ describe('the waits and their races', () => {
 describe('nothing of a first tip outlives a sign-out', () => {
   it("after sign-out (no reload), the next person's signed-out press starts fresh, not on the last account's refusal", async () => {
     const r = rig({
-      grantGift: vi.fn(() => Promise.reject(new NewcomerError('network'))),
+      grantGift: vi.fn(async () => ({
+        ok: false as const,
+        reason: 'network' as const,
+      })),
     })
     installNewcomerServices(r.services as never)
     resetPageFlow()
@@ -711,7 +679,12 @@ describe('Try again takes the tab lock', () => {
   it('Try again while another tab is making an account: told so, nothing asked', async () => {
     const storage = memory()
     const a = rig(
-      { grantGift: vi.fn(() => Promise.reject(new NewcomerError('network'))) },
+      {
+        grantGift: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'network' as const,
+        })),
+      },
       { tab: 'a', storage }
     )
     a.flow.open(one)
