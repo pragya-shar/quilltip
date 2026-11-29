@@ -138,6 +138,25 @@ describe('return paths are same-site paths only', () => {
     expect(getSafeReturnPath('/search?q=a%2Fb')).toBe('/search?q=a%2Fb')
   })
 
+  it('decodes only the path part: a query or hash keeps any encoded character', () => {
+    for (const path of [
+      '/search?q=100%25',
+      '/search?q=a%5Cb',
+      '/search?q=line%0Abreak',
+      '/search?q=%E0',
+      '/a#x%25',
+    ])
+      expect(sameSitePath(path, '/f'), path).toBe(path)
+    expect(returnPathFrom(params({ returnTo: '/search?q=100%25' }))).toBe(
+      '/search?q=100%25'
+    )
+    expect(returnPathFrom(params({ returnTo: '/search?q=%E0' }))).toBe(
+      '/search?q=%E0'
+    )
+    // The path part is still decoded and checked.
+    expect(sameSitePath('/%2F%2Fevil.example?q=1', '/f')).toBe('/f')
+  })
+
   it('keeps a dot segment that stays on the site', () => {
     expect(sameSitePath('/a/../b')).toBe('/a/../b')
     expect(getSafeReturnPath('/a/../b')).toBe('/a/../b')
@@ -168,6 +187,9 @@ describe('return paths are same-site paths only', () => {
     ])
       expect(returnPathFrom(params({ returnTo })), returnTo).toBe('/')
     expect(returnPathFrom(params({ returnTo: '/signing' }))).toBe('/signing')
+    // Judged on the resolved path: these reach the sign-in page too.
+    for (const returnTo of ['/./signin', '/a/../signin?x=1', '/%2e/signin'])
+      expect(returnPathFrom(params({ returnTo })), returnTo).toBe('/')
     // next and redirect were never written to /signin.
     expect(returnPathFrom(params({ next: '/b' }))).toBe('/')
     expect(returnPathFrom(params({ redirect: '/b' }))).toBe('/')
