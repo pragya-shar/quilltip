@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, Fragment } from 'react'
+import { act, createElement, Fragment, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -7,37 +7,52 @@ import {
   WRITER_NOT_FOUND_TITLE,
 } from '../../lib/seo/notFoundTitles'
 
-// The screen's header and footer need the app's providers; they play no part
-// in the page title.
-vi.mock('@/components/layout/AppNavigation', () => ({ default: () => null }))
-vi.mock('@/components/layout/SiteFooter', () => ({ SiteFooter: () => null }))
-vi.mock('next/link', () => import('../../e2e/fixtures/nft/link'))
+// The writer screen's header and footer need the app's providers; the title
+// is NotFoundScreen's.
+vi.mock('@/components/profile/AuthorNotFoundPage', () => ({
+  AuthorNotFoundPage: ({ username }: { username: string }) =>
+    createElement('h1', null, `No writer by that name: ${username}`),
+}))
 
-const { AuthorNotFoundPage } =
-  await import('../../components/profile/AuthorNotFoundPage')
+const { NotFoundScreen } = await import('../../components/error/NotFoundScreen')
 
-/** The site 404's own title, rendered by React as the page metadata is. */
-function SiteTitle({ text }: { text: string }) {
-  return createElement('title', null, text)
+/** The page metadata as Next renders it for the site 404: no title. */
+function Metadata({ version }: { version: number }) {
+  return createElement('meta', {
+    name: 'robots',
+    content: `noindex, v${version}`,
+  })
+}
+
+/** The page a link leads to, with its own metadata title. */
+const DESTINATION_TITLE = 'Articles · Quilltip'
+function Destination() {
+  return createElement(
+    Fragment,
+    null,
+    createElement('title', null, DESTINATION_TITLE),
+    createElement('h1', null, 'Articles')
+  )
 }
 
 let root: Root
 let host: HTMLDivElement
 
-function render(siteTitle: string, writerScreen: boolean) {
-  act(() => {
-    root.render(
-      createElement(
-        Fragment,
-        null,
-        createElement(SiteTitle, { text: siteTitle }),
-        writerScreen
-          ? createElement(AuthorNotFoundPage, { username: 'qzz-not-a-writer' })
-          : null
-      )
-    )
+async function render(children: ReactNode) {
+  await act(async () => {
+    root.render(children)
   })
 }
+
+const siteNotFound = (version: number) =>
+  createElement(
+    Fragment,
+    null,
+    createElement(Metadata, { version }),
+    createElement(NotFoundScreen, {
+      fallback: createElement('h1', null, 'This page is missing.'),
+    })
+  )
 
 const titles = () =>
   [...document.head.querySelectorAll('title')].map((t) => t.textContent)
@@ -57,26 +72,40 @@ afterEach(() => {
   host.remove()
 })
 
-describe('the writer not-found screen names the page (#731)', () => {
-  it('keeps its title when React updates the site title after it, and gives it back when it goes', () => {
-    // The prerendered site 404, then the writer screen chosen in the browser.
-    render(PAGE_NOT_FOUND_TITLE, false)
+describe('the site 404 has one page title (#731)', () => {
+  it('an unknown writer: one "Writer not found" title, kept through a late metadata update, and the next page owns its title', async () => {
+    window.history.replaceState(null, '', '/qzz-not-a-writer-0000')
+    await render(siteNotFound(1))
+    expect(host.querySelector('h1')?.textContent).toBe(
+      'No writer by that name: qzz-not-a-writer-0000'
+    )
+    expect(titles()).toEqual([WRITER_NOT_FOUND_TITLE])
+    expect(document.title).toBe(WRITER_NOT_FOUND_TITLE)
+
+    // A late update of the page metadata (seen on the live site after
+    // hydration) leaves the one title as it is.
+    await render(siteNotFound(2))
+    expect(
+      document.head
+        .querySelector('meta[name="robots"]')
+        ?.getAttribute('content')
+    ).toBe('noindex, v2')
+    expect(titles()).toEqual([WRITER_NOT_FOUND_TITLE])
+    expect(document.title).toBe(WRITER_NOT_FOUND_TITLE)
+
+    // Navigating away: the 404's title goes, and the destination's is the
+    // only one.
+    window.history.replaceState(null, '', '/articles')
+    await render(createElement(Destination))
+    expect(titles()).toEqual([DESTINATION_TITLE])
+    expect(document.title).toBe(DESTINATION_TITLE)
+  })
+
+  it('any other unknown address: one "Page not found" title', async () => {
+    window.history.replaceState(null, '', '/qa-missing-route/deep/path')
+    await render(siteNotFound(1))
+    expect(host.querySelector('h1')?.textContent).toBe('This page is missing.')
+    expect(titles()).toEqual([PAGE_NOT_FOUND_TITLE])
     expect(document.title).toBe(PAGE_NOT_FOUND_TITLE)
-    render(PAGE_NOT_FOUND_TITLE, true)
-    expect(document.title).toBe(WRITER_NOT_FOUND_TITLE)
-    // Its own <title>, first in the head, beside the site's.
-    expect(titles()).toEqual([WRITER_NOT_FOUND_TITLE, PAGE_NOT_FOUND_TITLE])
-
-    // A later commit that writes the site's title (seen on the live site
-    // after hydration: it put "Page not found" back) leaves the page title.
-    const later = `${PAGE_NOT_FOUND_TITLE} (updated)`
-    render(later, true)
-    expect(titles()).toEqual([WRITER_NOT_FOUND_TITLE, later])
-    expect(document.title).toBe(WRITER_NOT_FOUND_TITLE)
-
-    // Without the screen, the site's title is the page title again.
-    render(later, false)
-    expect(titles()).toEqual([later])
-    expect(document.title).toBe(later)
   })
 })

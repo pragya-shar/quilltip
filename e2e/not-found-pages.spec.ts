@@ -158,14 +158,21 @@ test('any other unknown address: 404, "Page not found · Quilltip"', async ({
   await expect(page).toHaveTitle('Page not found · Quilltip')
 })
 
-test('an unknown writer served the prerendered site 404, as the host serves it: the writer title stays after hydration', async ({
+/** Every <title> in the document, in order: the page must have one. */
+async function titleElements(page: Page) {
+  return page
+    .locator('title')
+    .evaluateAll((tags) => tags.map((tag) => tag.textContent))
+}
+
+test('an unknown writer served the prerendered site 404, as the host serves it: one title, kept after hydration, and the next page owns its title', async ({
   page,
 }) => {
   // The deployed host answers every missing URL with the prerendered site
-  // 404, titled "Page not found", and the writer screen is chosen in the
-  // browser from the address. On the live site the tab went back to "Page
-  // not found" after hydration (React rewrote the site's title after the
-  // screen had set its own). Serve that page at a writer address.
+  // 404, and the writer screen is chosen in the browser from the address.
+  // On the live site the tab went back to "Page not found" after hydration:
+  // React rewrote the site's title after the screen had set its own. Serve
+  // that page at a writer address.
   await page.route('**/qzz-not-a-writer-0000', async (route) => {
     const siteNotFound = await route.fetch({
       url: new URL('/qa-missing-route/deep/path', route.request().url()).href,
@@ -174,15 +181,23 @@ test('an unknown writer served the prerendered site 404, as the host serves it: 
   })
   const response = await page.goto('/qzz-not-a-writer-0000')
   expect(response?.status()).toBe(404)
+  const main = page.getByRole('main')
   await expect(
-    page
-      .getByRole('main')
-      .getByRole('heading', { level: 1, name: 'No writer by that name.' })
+    main.getByRole('heading', { level: 1, name: 'No writer by that name.' })
   ).toBeVisible()
   await page.waitForLoadState('networkidle')
   await expect(page).toHaveTitle('Writer not found · Quilltip')
-  // It stays once hydration and late updates have settled.
+  // One title, still the writer's once hydration and late updates settle.
   await page.waitForTimeout(2_000)
-  await expect(page).toHaveTitle('Writer not found · Quilltip')
+  expect(await titleElements(page)).toEqual(['Writer not found · Quilltip'])
   expect(await headings(page)).toEqual(['No writer by that name.'])
+
+  // Away from the 404 in the app: the destination's title is the only one.
+  await main.getByRole('link', { name: 'Browse articles', exact: true }).click()
+  await expect(page).toHaveURL(/\/articles$/)
+  await expect(page).not.toHaveTitle(/not found/i)
+  const destination = await titleElements(page)
+  console.log(`after leaving the writer 404: ${JSON.stringify(destination)}`)
+  expect(destination).toHaveLength(1)
+  expect(destination[0]).toBe(await page.title())
 })
