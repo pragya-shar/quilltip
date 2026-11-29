@@ -35,6 +35,7 @@ import { centsToBaseUnits } from '@/lib/payments/money'
 import {
   OUTBOX_TTL_MS,
   createOutbox,
+  waitsForReader,
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
@@ -67,6 +68,7 @@ import {
   TIP_LADDER,
   balanceViewOf,
   effectiveChoice,
+  sendablePressedAmount,
   tipBlocked,
   readerItemsOf,
   pageState,
@@ -115,6 +117,8 @@ function whenIdle(run: () => void): () => void {
   return () => window.clearTimeout(id)
 }
 
+const NO_TIP_STATES: Record<string, never> = {}
+
 function useStoreValue<T>(
   select: (s: ReturnType<typeof paymentsStore.get>) => T
 ) {
@@ -159,6 +163,31 @@ export function PaymentsEngine() {
     rawSession?.userId && rawSession.sessionId
       ? pairOf(rawSession.userId, rawSession.sessionId)
       : null
+  const pairRef = useRef(pair)
+  pairRef.current = pair
+  // Signed in, but the server answers no session (no user row for this
+  // token): the views say payments are unavailable instead of loading for
+  // ever, and come back when an answer arrives (the query stays live).
+  const noSession = useRef(false)
+  useEffect(() => {
+    if (isAuthenticated && !isLoading && rawSession === null) {
+      noSession.current = true
+      paymentsStore.fail()
+    } else if (rawSession && noSession.current) {
+      noSession.current = false
+      paymentsStore.set({ engine: 'ready' })
+    }
+  }, [isAuthenticated, isLoading, rawSession])
+  // Unmounted (sign-out, or loaded again): the unavailable it set for a
+  // missing session goes with it, so the next account does not read
+  // unavailable while its own answer loads.
+  useEffect(
+    () => () => {
+      if (noSession.current && paymentsStore.get().engine === 'failed')
+        paymentsStore.set({ engine: 'ready' })
+    },
+    []
+  )
   const owner = useStoreValue((s) => s.owner)
   const live = useStoreValue((s) => bindingHolds(s, pair))
   // Before any watcher publishes (their effects run after this layout
@@ -169,8 +198,17 @@ export function PaymentsEngine() {
     if (pair && owner !== pair) paymentsStore.claim(pair)
   }, [pair, owner])
   const entries = useMemo(
-    () => (userId ? outbox.list(userId) : []),
-    [outbox, userId, outboxVersion] // eslint-disable-line react-hooks/exhaustive-deps
+    () =>
+      userId && pair
+        ? outbox
+            .list(userId)
+            .map((entry) =>
+              waitsForReader(entry, pair)
+                ? { ...entry, waiting: true as const }
+                : entry
+            )
+        : [],
+    [outbox, userId, pair, outboxVersion] // eslint-disable-line react-hooks/exhaustive-deps
   )
   // The session lists only the newest accepted ids; ask about this device's
   // own unanswered tips by id, wherever they are in the reader's history.
@@ -328,6 +366,9 @@ export function PaymentsEngine() {
       )
     return createSendQueue(binding, {
       context: () => latest.current,
+      // Read when each job starts: the token is read again, so a send
+      // queued behind one in flight never starts under another pair.
+      mayStart: () => paymentsStore.bound(pair),
       outbox,
       convex: {
         prepareTip: (args) =>
@@ -348,7 +389,7 @@ export function PaymentsEngine() {
       newRequestId: () => crypto.randomUUID(),
       report,
     })
-  }, [bindingKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bindingKey, pair]) // eslint-disable-line react-hooks/exhaustive-deps
   // A new reader gets a new queue; the old one stops. (Not on effect
   // cleanup: a development remount must keep the queue it made.)
   const lastQueue = useRef<SendQueue | null>(null)
@@ -392,25 +433,62 @@ export function PaymentsEngine() {
   useEffect(() => {
     if (device !== 'ready' || !queue) return
     const resume = () => {
+      // An early exit only: each job checks the binding again when it
+      // starts (the queue's mayStart), which is the guard.
       if (!paymentsStore.bound(pair)) return
       for (const entry of unansweredEntries(entries, session))
-        queue.enqueue(entry)
+        if (!entry.waiting) queue.enqueue(entry)
     }
     resume()
     const id = window.setInterval(resume, RESUME_EVERY_MS)
     return () => window.clearInterval(id)
   }, [device, entries, recent, queue, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // An account switch away: the last pair's unsigned tips are kept, but
+  // never sent by themselves again. They wait for their reader, who sees
+  // them in Balance and sends one with a press (sendWaiting).
+  const lastPairForOutbox = useRef(pair)
+  useEffect(() => {
+    const last = lastPairForOutbox.current
+    lastPairForOutbox.current = pair
+    if (!last || last === pair) return
+    const lastUser = last.split('|')[0]!
+    for (const entry of outbox.list(lastUser))
+      if (!entry.submit && !entry.waiting)
+        outbox.update(entry.requestId, { waiting: true })
+  }, [pair, outbox])
+
+  // A press on Send for a waiting tip: sent once, now, for its reader.
+  const waitingSends = useStoreValue((s) => s.waitingSends)
+  useEffect(() => {
+    if (waitingSends.length === 0 || !queue || !userId || !pair) return
+    paymentsStore.set({ waitingSends: [] })
+    if (!paymentsStore.bound(pair)) return
+    for (const requestId of waitingSends) {
+      const entry = outbox.list(userId).find((e) => e.requestId === requestId)
+      if (!entry || !waitsForReader(entry, pair)) continue
+      const { waiting: _sent, ...rest } = entry
+      const confirmed = { ...rest, pressedFor: pair }
+      outbox.put(confirmed)
+      queue.enqueue(confirmed)
+    }
+  }, [waitingSends, queue, userId, pair, outbox])
+
   const send = useCallback<
     (target: TipTarget, cents: Cents, meta: TipMeta, requestId: string) => void
   >(
     (target, cents, meta, requestId) => {
-      // Never for a pair the session token does not name now.
-      if (!session || !binding || !queue || !paymentsStore.bound(pair)) return
+      // Never for a pair the session token does not name now. Its callers
+      // (a controller's tip() and a taken tap) check this first; this is
+      // the net under them, so the outbox never holds an entry made under
+      // another pair, and each job checks again when it starts.
+      if (!session || !binding || !queue || !pair || !paymentsStore.bound(pair))
+        return
       const price = session.prices[0]?.usd ?? 0
       const entry: OutboxEntry = {
         requestId,
         userId: binding.userId,
+        pressedFor: pair,
         articleId: target.articleId,
         passage: target.kind === 'passage' ? target.passage : null,
         amountCents: cents,
@@ -484,9 +562,28 @@ export function PaymentsEngine() {
   const queuedTaps = useStoreValue((s) => s.queuedTaps)
   const missedTaps = useStoreValue((s) => s.missedTaps)
   const watches = useStoreValue((s) => s.watches)
-  const [tipState, setTipState] = useState<
-    Record<string, { phase: TipPhase; chosen: Cents | null }>
-  >({})
+  // Each control's phase and choice belong to one pair (user and session):
+  // kept by pair, so after an account change no control shows or acts on
+  // the last account's phase ("Sending", "You have …"), from the first
+  // render of the new pair.
+  type TipStates = Record<string, { phase: TipPhase; chosen: Cents | null }>
+  const [tipStateByPair, setTipStateByPair] = useState<{
+    pair: string | null
+    all: TipStates
+  }>({ pair, all: {} })
+  const tipState: TipStates =
+    tipStateByPair.pair === pair ? tipStateByPair.all : NO_TIP_STATES
+  const setTipState = useCallback(
+    (update: (all: TipStates) => TipStates) =>
+      setTipStateByPair((state) => {
+        const all = state.pair === pairRef.current ? state.all : NO_TIP_STATES
+        const next = update(all)
+        return state.pair === pairRef.current && next === state.all
+          ? state
+          : { pair: pairRef.current, all: next }
+      }),
+    []
+  )
   const [contexts, setContexts] = useState<
     Record<string, { tippable: boolean; reason: string | null } | undefined>
   >({})
@@ -516,11 +613,19 @@ export function PaymentsEngine() {
 
   const sendRef = useRef(send)
   sendRef.current = send
-  // The phase a tap sees at once, before React renders the last tap's.
+  // The phase a tap sees at once, before React renders the last tap's, and
+  // the choices by target: both for the current pair only, cleared in the
+  // render that sees a new pair.
   const phases = useRef<Record<string, TipPhase>>({})
   const balanceRef = useRef(balance)
   balanceRef.current = balance
   const chosenByTarget = useRef<Record<string, Cents>>({})
+  const refsPair = useRef(pair)
+  if (refsPair.current !== pair) {
+    refsPair.current = pair
+    phases.current = {}
+    chosenByTarget.current = {}
+  }
 
   // Back online, a control that said "Offline" is ready again; nothing is
   // sent by that.
@@ -675,18 +780,27 @@ export function PaymentsEngine() {
     if (!live) return
     paymentsStore.set({ tips: controllers })
     // A tap made before the engine was ready: send it once, for what was
-    // pressed (its own target, request id and amount, never raised), not
-    // for whatever the control shows now.
+    // pressed (its own target, request id and amount), not for whatever
+    // the control shows now. A press never sends an amount other than the
+    // one on the button: if the reader's ladder does not offer it, nothing
+    // is sent and the control says so (`missed`).
     for (const [id, controller] of Object.entries(controllers)) {
       if (!(id in queuedTaps)) continue
       if (!controller.ready) continue
       const tap = paymentsStore.takeTap(id, pair)
       if (!tap || controller.unavailable) continue
-      const cents = effectiveChoice(
+      const cents = sendablePressedAmount(
         tap.cents,
         controller.amounts.map((a) => a.cents)
       )
-      if (cents === null) continue
+      if (cents === null) {
+        // "Nothing sent" only where the press could otherwise have gone:
+        // a control blocked for another reason (today's limit, no price)
+        // keeps that reason's sentence.
+        if (controller.blocked === null || controller.blocked === 'balance')
+          paymentsStore.missTap(id)
+        continue
+      }
       const b = balanceRef.current
       const decision = tapOnce(
         phases.current,

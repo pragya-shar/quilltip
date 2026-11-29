@@ -83,6 +83,21 @@ export function defaultChoice(amounts: readonly number[]): number | null {
 }
 
 /**
+ * The amount a press made earlier may send now: exactly the cents on the
+ * button when it was pressed, if the reader's ladder offers them, else
+ * nothing. A press never sends another amount, lower or higher. The one
+ * rule for every early press: the engine's queued taps and the tip bar's
+ * own hand-off both call it.
+ */
+export function sendablePressedAmount(
+  pressedCents: number,
+  offered: readonly number[] | null | undefined
+): number | null {
+  if (!Number.isFinite(pressedCents) || pressedCents <= 0) return null
+  return (offered ?? []).includes(pressedCents) ? pressedCents : null
+}
+
+/**
  * The amount the button states and sends: the reader's choice while it is
  * offered, else the largest offered amount not above it, else none. Never
  * above the choice.
@@ -206,7 +221,10 @@ export function balanceViewOf(input: {
     }
 
   const price = read?.usd ?? 0
-  const sending = unansweredEntries(input.outbox, session)
+  // A tip waiting for its reader was never sent: it is not taken off.
+  const sending = unansweredEntries(input.outbox, session).filter(
+    (e) => !e.waiting
+  )
   const reserved = sending.reduce(
     (sum, e) => sum + BigInt(e.estimate),
     BigInt(0)
@@ -343,6 +361,7 @@ export function sendingItemOf(entry: OutboxEntry): ActivityItem {
     reason: null,
     at: entry.createdAt,
     lagging: false,
+    ...(entry.waiting ? { waiting: true as const } : {}),
     txHash: null,
     exact: null,
   }
