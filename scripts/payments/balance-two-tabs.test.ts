@@ -106,7 +106,7 @@ describe('two tabs and one queued tip', () => {
     })
     one.outbox.put(entry(), true)
     one.queue.enqueue(entry())
-    await new Promise((r) => setTimeout(r, 0))
+    await new Promise((r) => setTimeout(r, 10))
     // The other tab resumes the same stored entry (a storage event).
     two.queue.enqueue(two.outbox.list(A.userId)[0]!)
     await two.queue.idle()
@@ -134,7 +134,7 @@ describe('two tabs and one queued tip', () => {
     })
     one.outbox.put(entry(), true)
     one.queue.enqueue(entry())
-    await new Promise((r) => setTimeout(r, 0))
+    await new Promise((r) => setTimeout(r, 10))
     const renamed = two.outbox.list(A.userId)[0]!
     expect(renamed).toMatchObject({ requestId: 'one-fresh', originId: 'req-1' })
     expect(tipLockName(renamed)).toBe(tipLockName(entry()))
@@ -294,7 +294,7 @@ describe('the second acceptance from two tabs (read of 780, High 2)', () => {
     const shared = race.two.outbox.list(A.userId)[0]!
     // Tab 2 starts first and freezes in its sign; tab 1 then runs.
     race.two.queue.enqueue(shared)
-    await new Promise((r) => setTimeout(r, 0))
+    await new Promise((r) => setTimeout(r, 10))
     race.one.queue.enqueue(entry())
     await Promise.all([race.one.queue.idle(), race.two.queue.idle()])
     return race.accepted
