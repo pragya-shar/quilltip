@@ -741,6 +741,17 @@ async function checkGrant(
  * amount of 0 when it keys an unspent gift); `gift_after` is absolute, so
  * neither counts the gift twice.
  */
+/** Marks the account as one a grant reached (`grantSeenAt`), once. */
+async function markGrantSeen(
+  ctx: Parameters<ChainEventHandler>[0],
+  account: Doc<'tabAccounts'>,
+  now: number
+): Promise<void> {
+  if (account.grantSeenAt === undefined) {
+    await ctx.db.patch(account._id, { grantSeenAt: now })
+  }
+}
+
 const sessionGranted: ChainEventHandler = async (ctx, event) => {
   const reader = address(event.doc.topics[2], 'reader')
   const d = data(event)
@@ -752,6 +763,7 @@ const sessionGranted: ChainEventHandler = async (ctx, event) => {
   await checkGrant(ctx, event, 'session_granted', reader, amount)
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
+  await markGrantSeen(ctx, account, event.now)
   await setGiftFromEvent(ctx, account, event, giftAfter)
   const key = await tabKey(ctx, account._id, keyId)
   // `KeyRegistered` comes first in the same transaction, so in chain order
@@ -777,6 +789,7 @@ const giftGranted: ChainEventHandler = async (ctx, event) => {
   await checkGrant(ctx, event, 'gift_granted', reader, amount)
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
+  await markGrantSeen(ctx, account, event.now)
   await setGiftFromEvent(ctx, account, event, giftAfter)
   return 'done'
 }
@@ -792,6 +805,7 @@ const grantKeyRaised: ChainEventHandler = async (ctx, event) => {
   const spendLimit = int(d.spend_limit, 'spend_limit')
   const account = await accountFor(ctx, event, reader, false)
   if (!account) return 'orphan'
+  await markGrantSeen(ctx, account, event.now)
   const key = await tabKey(ctx, account._id, keyId)
   if (!key) return 'orphan'
   if (spendLimit > BigInt(key.spendLimit)) {
@@ -912,6 +926,7 @@ async function fence(
     })
   )
   await ctx.db.patch(account._id, {
+    // Undated: the cron dates it when it first sees it (due at once).
     orderFence: { since: now, reason },
     updatedAt: now,
   })
@@ -941,8 +956,9 @@ export async function fenceEventAccount(
  * Before an `error` row of a Tab event is dispatched again: its account is
  * fenced (`handler_error`), also when the error is older than the fence on
  * handler errors. An account already fenced keeps its fence and gets its
- * automatic reconciliation tries back (`autoTries`), since the retry may be
- * what lets a reconciliation finish. Returns the reader, or null when there
+ * automatic reconciliation tries back (`autoTries`), due at once, since the
+ * retry may be what lets a reconciliation finish. A try that still runs
+ * keeps its hold. Returns the reader, or null when there
  * is no such account.
  */
 export async function fenceForRetry(
@@ -955,9 +971,15 @@ export async function fenceForRetry(
   const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
   if (!account) return null
   if (account.orderFence) {
-    const { since, reason } = account.orderFence
+    const { since, reason, autoRunUntil, autoRunStart } = account.orderFence
     await ctx.db.patch(account._id, {
-      orderFence: { since, reason },
+      // Undated, so due at once; a try that still runs keeps its hold.
+      orderFence: {
+        since,
+        reason,
+        ...(autoRunUntil !== undefined ? { autoRunUntil } : {}),
+        ...(autoRunStart !== undefined ? { autoRunStart } : {}),
+      },
       updatedAt: now,
     })
   } else {

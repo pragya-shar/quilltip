@@ -15,6 +15,7 @@ import { readChainEnv } from '../../convex/lib/chain/env'
 import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import { DAY_LEDGERS } from '../../convex/lib/chain/tabLedger'
+import { PRE_GRANT_TAB_WASM } from '../../convex/chain/tabReconcile'
 import {
   networkIdOf,
   receiptLeafHex,
@@ -75,6 +76,8 @@ export function withTabEnv() {
       SETTLEMENT_ENABLED: 'true',
       TAB_ACCEPTOR_SECRET: shared.keys.acceptor.seed,
       TAB_SETTLER_SECRET: SETTLER.secret(),
+      // The Tab in these suites may be the code from before the grant work.
+      TAB_PRE_GRANT_WASM: PRE_GRANT_TAB_WASM,
     })) {
       vi.stubEnv(k, v)
     }
