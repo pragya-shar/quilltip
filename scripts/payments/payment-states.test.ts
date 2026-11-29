@@ -813,6 +813,8 @@ describe('Convex tab refusals', () => {
       TAB_PREPARE_EXPIRED: 'refused:timedOut',
       TAB_DUPLICATE_REFERENCE: 'refused:duplicate',
       TAB_NO_WITHDRAWAL: 'refused:noWithdrawal',
+      // A client declared an in-page key (#764): the wallet-tip explanation.
+      TAB_KEY_UNPROTECTED: 'key-unprotected',
     }
     const key = (code: string) => {
       const r = refusalFromTabError(code)
@@ -823,6 +825,8 @@ describe('Convex tab refusals', () => {
           return `gate:${r.gate.kind}`
         case 'tips-unavailable':
           return `tips-unavailable:${r.reason}`
+        case 'key-unprotected':
+          return 'key-unprotected'
         case 'refused': {
           const name = Object.entries(TAB_REFUSAL_COPY).find(
             ([, copy]) => copy === r.copy
