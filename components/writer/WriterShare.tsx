@@ -1,13 +1,15 @@
 'use client'
 
-import { IconButton } from '@/system/components/IconButton'
+import { Icon } from '@/system/components/Icon'
 import { ShareIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 
 /**
  * Share this page: the system's share where the browser has one, else the
  * link copied, with the toast "Link copied". When the browser refuses the
- * copy too, the toast shows the link to copy by hand.
+ * copy too, the toast shows the link to copy by hand. Drawn like the
+ * header's own Back (a plain icon button), which keeps the page's first
+ * load small.
  */
 export function WriterShare({ href }: { href: string }) {
   const share = async () => {
@@ -32,6 +34,14 @@ export function WriterShare({ href }: { href: string }) {
     else showToast({ title: url })
   }
   return (
-    <IconButton icon={ShareIcon} label="Share" onClick={() => void share()} />
+    <button
+      type="button"
+      className="qt-icon-button"
+      data-variant="plain"
+      aria-label="Share"
+      onClick={() => void share()}
+    >
+      <Icon icon={ShareIcon} size={24} />
+    </button>
   )
 }
