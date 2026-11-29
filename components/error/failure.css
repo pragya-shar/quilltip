@@ -88,11 +88,6 @@
 .failure-profile .failure-link {
   justify-content: center;
 }
-.failure-search-label {
-  display: block;
-  margin-bottom: 8px;
-  font-size: 14px;
-}
 .failure-page input {
   min-height: 48px;
   border-color: var(--ui-input);

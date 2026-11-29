@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createElement, type ReactNode } from 'react'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ArticleListingThumbnail } from '../../components/articles/ArticleListingThumbnail'
@@ -9,17 +9,8 @@ import { NftCard } from '../../components/nft/NftCard'
 import { shownCoverImage } from '../../lib/tiptap/articleImage'
 import type { ArticleForDisplay } from '../../types/index'
 
-// Cards render outside a Next app here: a plain link, a signed-out reader.
-vi.mock('next/link', () => ({
-  default: ({
-    children,
-    href,
-    ...props
-  }: {
-    children: ReactNode
-    href: string
-  }) => createElement('a', { href, ...props }, children),
-}))
+// Cards render outside a Next app here: the fixtures' link, a signed-out reader.
+vi.mock('next/link', () => import('../../e2e/fixtures/nft/link'))
 // Styles play no part here; the unit config has no CSS pipeline.
 vi.mock('../../components/nft/nft-card.css', () => ({}))
 vi.mock('@/components/providers/AuthContext', () => ({
