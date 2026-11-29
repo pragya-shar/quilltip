@@ -7,6 +7,10 @@ import type { ActivityItem } from '@/lib/pocket/types'
  * "You were not charged" is said only when nothing of the tip was paid.
  */
 
+/** A tip kept through a sign-out keeps no words of its own: this title, no
+ * writer and no line. */
+export const KEPT_TITLE = 'A tip from before you signed out'
+
 export type RowWords = {
   /** How the row draws (ActivityRow): sending, pending, done or failed. */
   status: ActivityStatus

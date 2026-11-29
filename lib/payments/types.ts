@@ -222,6 +222,9 @@ export type ActivityItem = {
   /** Signed and sent, with no answer yet past the first moments: its
    * outcome is not known until the server answers for its request id. */
   checking?: true
+  /** Kept through a sign-out with no words of its own: no writer, no
+   * line, a plain title (`KEPT_TITLE`). */
+  kept?: true
   txHash: string | null
   /** The exact token amounts, for the detail view. */
   exact: { token: 'XLM'; gross: string; net: string } | null

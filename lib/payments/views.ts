@@ -353,26 +353,22 @@ export function activityItemOf(
 }
 
 /** A tip of this browser the server has not answered yet. */
-/** The words for a tip kept through a sign-out, which keeps none of its own. */
-export const KEPT_TITLE = 'A tip from before you signed out'
-export const KEPT_WRITER = 'the writer'
 
 /** After this long with no answer, a signed tip reads as being checked. */
 export const CHECKING_AFTER_MS = 15_000
 
 export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
+  const kept = !entry.meta.articleTitle && !entry.meta.writerName
   return {
     id: `sending:${entry.requestId}`,
     requestId: entry.requestId,
     role: 'reader',
-    // A tip kept through a sign-out keeps no words of its own: plain ones.
-    counterparty: {
-      name: entry.meta.writerName || KEPT_WRITER,
-      username: null,
-    },
+    // A tip kept through a sign-out keeps no words of its own: a plain
+    // title, and no writer.
+    counterparty: { name: entry.meta.writerName, username: null },
     article: {
       id: entry.articleId,
-      title: entry.meta.articleTitle || KEPT_TITLE,
+      title: entry.meta.articleTitle,
       href: entry.meta.href,
     },
     passage: entry.passage?.text ?? null,
@@ -389,6 +385,7 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
     at: entry.createdAt,
     lagging: false,
     ...(entry.waiting ? { waiting: true as const } : {}),
+    ...(kept ? { kept: true as const } : {}),
     ...(!entry.waiting &&
     entry.submit &&
     now - entry.createdAt > CHECKING_AFTER_MS

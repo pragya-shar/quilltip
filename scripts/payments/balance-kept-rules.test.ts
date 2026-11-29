@@ -287,3 +287,31 @@ describe('the stored outbox when a page opens', () => {
     expect(raw).toContain('"new"')
   })
 })
+
+describe('a signed tip kept through a sign-out', () => {
+  it('shows a plain title, no writer and no line, and is checked', () => {
+    const outbox = createOutbox({
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => void store.set(k, v),
+    })
+    const store = new Map<string, string>()
+    outbox.put(
+      tip({
+        createdAt: Date.now() - 60_000,
+        passage: { text: 'A private line', startOffset: 1, endOffset: 15 },
+        submit: { prepareId: 'p', signature: 's' } as never,
+      }),
+      true
+    )
+    outbox.leaveAtSignOut()
+    const [kept] = outbox.list(READER.userId)
+    const row = sendingItemOf(kept!, Date.now())
+    expect(row).toMatchObject({
+      kept: true,
+      checking: true,
+      counterparty: { name: '' },
+      passage: '',
+    })
+    expect(rowWords(row).short).toBe('Checking your tip')
+  })
+})

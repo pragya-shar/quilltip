@@ -280,23 +280,6 @@ afterEach(async () => {
   document.body.innerHTML = ''
 })
 
-async function pressWhileOtherTabHoldsIt() {
-  start()
-  vi.spyOn(crypto, 'randomUUID').mockReturnValue(
-    'pressed-1' as `${string}-${string}-${string}-${string}-${string}`
-  )
-  otherTabHolds('pressed-1')
-  paymentsStore.register('control', { target: LINE, meta })
-  await mountEngine()
-  await vi.waitFor(() => expect(control()?.ready).toBe(true), {
-    timeout: 3000,
-  })
-  await act(async () => control().tip())
-  await vi.waitFor(() => expect(control().state.phase).toBe('checking'), {
-    timeout: 3000,
-  })
-}
-
 const pair = () => `${fake.user}|session-${fake.user}`
 const entryOf = (o: Partial<OutboxEntry>): OutboxEntry => ({
   requestId: 'x-1',
