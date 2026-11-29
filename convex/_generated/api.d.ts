@@ -142,6 +142,7 @@ import type * as schema_sponsor from "../schema/sponsor.js";
 import type * as schema_tokens from "../schema/tokens.js";
 import type * as schema_write from "../schema/write.js";
 import type * as shares from "../shares.js";
+import type * as shelf from "../shelf.js";
 import type * as sponsor from "../sponsor.js";
 import type * as sponsorStore from "../sponsorStore.js";
 import type * as stellarVerify from "../stellarVerify.js";
@@ -306,6 +307,7 @@ declare const fullApi: ApiFromModules<{
   "schema/tokens": typeof schema_tokens;
   "schema/write": typeof schema_write;
   shares: typeof shares;
+  shelf: typeof shelf;
   sponsor: typeof sponsor;
   sponsorStore: typeof sponsorStore;
   stellarVerify: typeof stellarVerify;

@@ -27,8 +27,10 @@ const destinations = [
   ['Stats', '/dashboard/stats', '/dashboard/stats'],
   ['Wallet', '/dashboard/wallet', '/dashboard/wallet'],
   ['Help & support', '/support', '/support'],
-  ['Articles', '/articles', '/articles'],
-  ['Your library', '/library', '/library'],
+  // The reading room and the library moved: /articles to Today, /library to
+  // the Shelf (permanent redirects).
+  ['Articles', '/articles', '/'],
+  ['Your library', '/library', '/shelf'],
   ['Writing desk', '/write', '/write'],
 ] as const
 
@@ -50,7 +52,7 @@ async function expectDestination(page: Page, label: string, path: string) {
       break
     case 'Your library':
       await expect(
-        page.getByRole('heading', { name: 'Your library.', exact: true })
+        page.getByRole('heading', { level: 1, name: 'Shelf', exact: true })
       ).toBeVisible()
       break
     case 'View profile':
@@ -71,9 +73,7 @@ async function expectDestination(page: Page, label: string, path: string) {
       await expect(page.locator('main h1').first()).toBeVisible()
       break
     case 'Articles':
-      await expect(
-        page.getByRole('heading', { name: 'Story time.', exact: true })
-      ).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
       break
     case 'Wallet':
       await expect(
