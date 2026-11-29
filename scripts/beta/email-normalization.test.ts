@@ -22,6 +22,7 @@ import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { deliveryEmail, emailKey } from '../../convex/lib/email'
 import { EMAIL_KEY_PLAN_PAGE, UNKEYED_SCAN_CAP } from '../../convex/auth'
+import { authTables } from '@convex-dev/auth/server'
 import { Scrypt } from 'lucia'
 
 // Each sign-up and sign-in hashes a password (scrypt): more than the
@@ -592,6 +593,28 @@ describe('no new signal: every kind of address gets the base answer and work', (
 })
 
 describe("the key on the auth library's table", () => {
+  test('the table keeps every field and index the library defines', () => {
+    // convex/schema.ts copies the library's authAccounts and adds the key.
+    // A library upgrade that adds or changes a field or an index must reach
+    // the copy too, or the library's own reads and writes fail.
+    type Table = {
+      ' indexes'(): { indexDescriptor: string; fields: string[] }[]
+      validator: { fields: object }
+    }
+    const ours: Table = schema.tables.authAccounts
+    const library: Table = authTables.authAccounts
+    const indexes = (table: Table) =>
+      table[' indexes']().map(
+        (i) => `${i.indexDescriptor}(${i.fields.join(',')})`
+      )
+    expect(indexes(ours)).toEqual(expect.arrayContaining(indexes(library)))
+    const fields = (table: Table) =>
+      table.validator.fields as Record<string, unknown>
+    for (const [name, validator] of Object.entries(fields(library)))
+      expect(JSON.stringify(fields(ours)[name])).toBe(JSON.stringify(validator))
+    expect(indexes(ours)).toContain('providerAndEmailKey(provider,emailKey)')
+  })
+
   const keyed = (t: T, key: string) =>
     t.run(async (ctx) =>
       (
