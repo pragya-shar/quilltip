@@ -716,6 +716,59 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # Passkey accounts in WebKit, with real Convex Auth and a virtual
+  # authenticator (e2e/passkey-account.spec.ts). Playwright's WebKit on Linux
+  # has no WebAuthn, so there the page offers email only and the Linux job
+  # checks that fallback; WebKit on macOS has WebAuthn, as Safari does.
+  e2e-auth-webkit:
+    name: Playwright (local auth, WebKit passkeys)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install WebKit
+        run: bunx playwright install webkit
+
+      - name: Passkey accounts (WebKit, phone)
+        # --project takes several names, so it comes after the file.
+        run: bun run test:e2e:auth passkey-account.spec.ts --project=iphone-webkit
+        env:
+          AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
+          AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
+
+      # As in the Linux job: only failure notes proven free of the run's
+      # password, key and tokens are uploaded.
+      - name: Copy the failure notes without secrets
+        id: scrub
+        if: always()
+        run: >-
+          bun scripts/auth-e2e/scrub-failure-notes.ts
+          "$RUNNER_TEMP/auth-e2e-output"
+          "$RUNNER_TEMP/auth-e2e-failure-notes"
+          "$RUNNER_TEMP/auth-e2e-secrets.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.scrub.outcome == 'success'
+        with:
+          name: local-auth-webkit-failures
+          path: ${{ runner.temp }}/auth-e2e-failure-notes/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 3
+
   # Passes when every job passed, or was skipped because What changed found
   # nothing it could affect. Fails when What changed itself did not pass.
   required:
@@ -734,6 +787,7 @@ jobs:
         contracts-integration,
         e2e-fixtures,
         e2e-auth,
+        e2e-auth-webkit,
       ]
     if: always()
     steps:
@@ -753,6 +807,7 @@ jobs:
           CONTRACTS_INTEGRATION_RESULT: ${{ needs.contracts-integration.result }}
           E2E_FIXTURES_RESULT: ${{ needs.e2e-fixtures.result }}
           E2E_AUTH_RESULT: ${{ needs.e2e-auth.result }}
+          E2E_AUTH_WEBKIT_RESULT: ${{ needs.e2e-auth-webkit.result }}
         run: |
           failed=0
 
@@ -789,6 +844,7 @@ jobs:
           check_result "Page-load Budget" "$PERF_BUDGET_RESULT" "$PLAN_APP"
           check_result "Font Fallbacks" "$FONT_FALLBACKS_RESULT" "$PLAN_APP"
           check_result "Playwright (local auth)" "$E2E_AUTH_RESULT" "$PLAN_APP"
+          check_result "Playwright (local auth, WebKit passkeys)" "$E2E_AUTH_WEBKIT_RESULT" "$PLAN_APP"
           check_result "Contracts" "$CONTRACTS_RESULT" "$PLAN_CONTRACTS"
           check_result "Contracts (local network)" "$CONTRACTS_INTEGRATION_RESULT" "$PLAN_CONTRACTS_INTEGRATION"
           check_result "Playwright (fixtures)" "$E2E_FIXTURES_RESULT" "$fixtures"
