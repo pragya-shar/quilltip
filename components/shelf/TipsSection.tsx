@@ -31,6 +31,9 @@ export function TipsSection({
   view: ShelfTipsView
   now: number
 }) {
+  // Shown only with rows (or while they load): the empty Shelf speaks for
+  // all of them.
+  if (view.status === 'ready' && view.items.length === 0) return null
   return (
     <section className="qt-shelf__section" aria-labelledby="shelf-tips">
       <Heading level={2} variant="section" id="shelf-tips">
@@ -41,10 +44,6 @@ export function TipsSection({
           <Skeleton shape="block" height="5rem" />
           <Skeleton shape="block" height="5rem" />
         </div>
-      ) : view.items.length === 0 ? (
-        <p className="qt-shelf__empty">
-          Lines you tip land here, each with its receipt.
-        </p>
       ) : (
         <>
           <ul className="qt-shelf__list">
