@@ -11,8 +11,9 @@
  *   the request itself failed before `fn` started: `fn` did not run.
  *   Callers then do nothing that needs the lock.
  * - `ran: false, reason: 'aborted'`: `signal` ended the wait; `fn` did not
- *   run. With `ifAvailable` the signal is not passed on: Web Locks refuse
- *   the two together, and such a request never waits.
+ *   run. With `ifAvailable` the signal is not passed on (Web Locks refuse
+ *   the two together; such a request never waits), but it is still
+ *   honoured: aborted before the grant starts `fn`, `fn` never runs.
  * - `ran: false, reason: 'lost'`: the lock was taken away after `fn`
  *   started (another context stole it, or the page is being torn down).
  *   `fn` may still be running: its outcome is not known here.
@@ -91,6 +92,9 @@ export async function withCrossTabLock<T>(
   const locks = options.locks === undefined ? lockManager() : options.locks
   if (!locks || typeof locks.request !== 'function')
     return { ran: false, reason: 'unsupported' }
+  // Cancelled before anything started: in every mode, `fn` never runs.
+  if (options.signal?.aborted) return { ran: false, reason: 'aborted' }
+  let cancelled = false
   let ran = false
   let done = false
   let value: T | undefined
@@ -110,6 +114,12 @@ export async function withCrossTabLock<T>(
       },
       async (lock) => {
         if (lock === null) return
+        // The caller's cancellation, honoured here too: with `ifAvailable`
+        // the signal is not given to the browser.
+        if (options.signal?.aborted) {
+          cancelled = true
+          return
+        }
         ran = true
         try {
           value = await fn()
@@ -128,6 +138,7 @@ export async function withCrossTabLock<T>(
     }
   }
   if (failed) throw (failed as { error: unknown }).error
+  if (cancelled) return { ran: false, reason: 'aborted' }
   if (!ran) return { ran: false, reason: 'held' }
   // The request ended before `fn` did: the lock was not held to the end.
   if (!done) return { ran: false, reason: 'lost' }

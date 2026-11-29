@@ -10,6 +10,12 @@
  * 3. `verifyWalletChallenge({ challengeId, origin, proof })` checks the proof
  *    and links the address as verified.
  *
+ * Both steps need a fresh session (`lib/freshSession.ts`): an older one gets
+ * `SIGN_IN_AGAIN`, for every kind of account. A passkey account, whose
+ * address can never change, gets `ADDRESS_IS_ACCOUNT` first, so it is not
+ * sent to sign in again for nothing. A refused verify still uses the
+ * challenge up.
+ *
  * A challenge is used once: the first verification attempt marks it used
  * whatever the outcome. Verification failures are returned, not thrown, so
  * that mark is kept. Convex runs each mutation as a serialisable transaction,
@@ -38,6 +44,7 @@ import {
   walletNetworkPassphrase,
 } from './lib/walletVerification'
 import { hasPasskeyAccount } from './lib/passkey/accountOf'
+import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
 
 export const CHALLENGES_PER_USER = 10
 export const CHALLENGE_WINDOW_MS = 10 * 60 * 1000
@@ -49,6 +56,7 @@ export type CreateChallengeError =
   | 'ORIGIN_NOT_ALLOWED'
   | 'RATE_LIMITED'
   | 'ADDRESS_IS_ACCOUNT'
+  | 'SIGN_IN_AGAIN'
 
 /** Reasons `verifyWalletChallenge` returns for a refused proof. */
 export type VerifyChallengeFailure =
@@ -61,6 +69,7 @@ export type VerifyChallengeFailure =
   | 'TRANSACTION_CHANGED'
   | 'ADDRESS_IN_USE'
   | 'ADDRESS_IS_ACCOUNT'
+  | 'SIGN_IN_AGAIN'
 
 /**
  * Origins allowed to request a challenge: SITE_URL's origin, any in
@@ -126,6 +135,9 @@ export const createWalletChallenge = mutation({
     // A passkey account's address is the account itself (see accountOf.ts).
     if (await hasPasskeyAccount(ctx, userId)) {
       throw new ConvexError('ADDRESS_IS_ACCOUNT')
+    }
+    if (!(await hasFreshSession(ctx, userId))) {
+      throw new ConvexError(SIGN_IN_AGAIN)
     }
     const limit = await consumeFixedWindow(
       ctx,
@@ -196,6 +208,15 @@ export const verifyWalletChallenge = mutation({
       await ctx.db.patch(challenge._id, { usedAt: now, outcome })
     }
 
+    // A passkey account's address never changes: that answer comes first.
+    if (await hasPasskeyAccount(ctx, userId)) {
+      await settle('ADDRESS_IS_ACCOUNT')
+      return fail('ADDRESS_IS_ACCOUNT')
+    }
+    if (!(await hasFreshSession(ctx, userId, now))) {
+      await settle(SIGN_IN_AGAIN)
+      return fail(SIGN_IN_AGAIN)
+    }
     if (now > challenge.expiresAt) {
       await settle('CHALLENGE_EXPIRED')
       return fail('CHALLENGE_EXPIRED')

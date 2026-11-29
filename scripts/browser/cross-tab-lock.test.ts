@@ -121,7 +121,7 @@ describe('crossTabLocksSupported', () => {
   })
 })
 
-describe('what the read of the lock asked for', () => {
+describe('a lock lost, cancelled or refused, and its names', () => {
   it('says "lost", not done, when the lock is taken away after fn started', async () => {
     let finish!: () => void
     const stolen: LockManagerLike = {
@@ -225,6 +225,40 @@ describe('what the read of the lock asked for', () => {
         locks,
       })
     ).toEqual({ ran: true, value: 7 })
+  })
+
+  it('still honours the signal with ifAvailable: aborted before the grant, fn never starts', async () => {
+    const locks = createWebLocks()
+    let runs = 0
+    const fn = async () => void runs++
+    // Already aborted.
+    const before = new AbortController()
+    before.abort()
+    expect(
+      await withCrossTabLock('n', fn, {
+        ifAvailable: true,
+        signal: before.signal,
+        locks,
+      })
+    ).toEqual({ ran: false, reason: 'aborted' })
+    // Aborted after the request, before the grant's callback starts.
+    const during = new AbortController()
+    const pending = withCrossTabLock('n', fn, {
+      ifAvailable: true,
+      signal: during.signal,
+      locks,
+    })
+    during.abort()
+    expect(await pending).toEqual({ ran: false, reason: 'aborted' })
+    expect(runs).toBe(0)
+    // The lock is free again.
+    expect(
+      await withCrossTabLock('n', fn, { ifAvailable: true, locks })
+    ).toEqual({
+      ran: true,
+      value: undefined,
+    })
+    expect(runs).toBe(1)
   })
 
   it('is "unsupported" when navigator.locks throws or has no request', async () => {
