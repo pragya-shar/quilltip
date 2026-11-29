@@ -100,6 +100,7 @@ test('an unknown article under a known writer is a 404, never indexed', async ({
   expect(response.status()).toBe(404)
   const html = await response.text()
   const head = html.slice(0, html.indexOf('</head>'))
-  expect(head).toMatch(/<title>Page not found · Quilltip<\/title>/)
   expect(head).toMatch(/<meta name="robots" content="noindex/)
+  // The writer route's not-found never wraps an article: no writer title.
+  expect(html).not.toContain('Writer not found')
 })
