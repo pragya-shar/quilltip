@@ -67,7 +67,6 @@ import {
   READER_HANDLE_ALPHABET,
   READER_HANDLE_PREFIX,
   READER_HANDLE_SUFFIX_LENGTH,
-  isGeneratedHandle,
   isReaderHandle,
 } from '../lib/profile/handleRules'
 import { findHandleOwner } from './lib/handleOwner'
@@ -340,7 +339,14 @@ export const beginRegistration = mutation({
       { userHandle, username }
     )
     // The passkey is saved under the handle the account will have.
-    const options = creationOptions(cfg, challenge, userHandle, username, [])
+    // The account gets the handle; the passkey is saved as "Quilltip".
+    const options = creationOptions(
+      cfg,
+      challenge,
+      userHandle,
+      PASSKEY_USER_NAME,
+      []
+    )
     return { challengeId, expiresAt, options }
   },
 })
@@ -410,17 +416,12 @@ export const beginSignIn = mutation({
 })
 
 /**
- * The passkey name for a signed-in person: their handle, as You shows it.
- * Never their email. An email account that never chose a handle has only
- * the hex kind, which is not a name: its passkey is saved as "Quilltip".
+ * The name a passkey is saved under, in the system sheet and the password
+ * manager: "Quilltip", for every passkey. Never a generated handle, an id or
+ * an email. Once the person chooses a handle, the page tells the browser
+ * "{handle} on Quilltip" where it supports that (signalCurrentUserDetails).
  */
-function passkeyName(user: Doc<'users'>): string {
-  if (!user.username) return 'Quilltip'
-  if (isGeneratedHandle(user.username) && !isReaderHandle(user.username)) {
-    return 'Quilltip'
-  }
-  return user.username
-}
+export const PASSKEY_USER_NAME = 'Quilltip'
 
 /** Signed in, with a fresh session: a challenge to add a passkey. */
 export const beginAddPasskey = mutation({
@@ -467,7 +468,7 @@ export const beginAddPasskey = mutation({
       cfg,
       challenge,
       userHandle,
-      passkeyName(user),
+      PASSKEY_USER_NAME,
       []
     )
     return { challengeId, expiresAt, options }

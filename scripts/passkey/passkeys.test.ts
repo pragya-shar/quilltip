@@ -195,16 +195,16 @@ describe('create a passkey account', () => {
   it('creates one signed-in account with no email and schedules one deploy', async () => {
     const t = newTest()
     const { userId, sessionId, credential, begun } = await createAccount(t)
-    // Saved under the handle the account gets, which You shows.
-    expect(begun.options.user.name).toMatch(/^reader_[a-z2-9]{5}$/)
-    expect(begun.options.user.displayName).toBe(begun.options.user.name)
+    // Saved as "Quilltip", never under a generated handle.
+    expect(begun.options.user.name).toBe('Quilltip')
+    expect(begun.options.user.displayName).toBe('Quilltip')
     expect(begun.options.rp.id).toBe(RP)
     expect(begun.options.authenticatorSelection.residentKey).toBe('required')
     expect(begun.options.pubKeyCredParams).toEqual([
       { type: 'public-key', alg: -7 },
     ])
     const user = await t.run((ctx) => ctx.db.get(userId))
-    expect(user?.username).toBe(begun.options.user.name)
+    expect(user?.username).toMatch(/^reader_[a-z2-9]{5}$/)
     expect(user?.email).toBeUndefined()
     // Not yet: the address counts once the deploy is confirmed.
     expect(user?.stellarAddress).toBeUndefined()
@@ -243,7 +243,9 @@ describe('create a passkey account', () => {
   it('gives the account another handle when its own was taken in between', async () => {
     const t = newTest()
     const r = await registration(t)
-    const name = r.begun.options.user.name
+    const name = (await t.run((ctx) =>
+      ctx.db.get(r.begun.challengeId as Id<'passkeyChallenges'>)
+    ))!.username!
     await t.run((ctx) =>
       ctx.db.insert('users', {
         username: name,
