@@ -30,7 +30,7 @@ import {
   errorCode,
   ev,
   i128,
-  ingest,
+  ingestAnyOrder as ingest,
   modules,
   seed,
   tabEvent,

@@ -9,9 +9,8 @@
  */
 import { Button } from '@/system/components/Button'
 import { Dialog } from '@/system/components/Dialog'
-import { browserStorage } from '@/lib/wallet/remembered-wallet'
 import { WARNING_LIMIT_MS, signOutWarnings } from './index'
-import { signOutHere, type SignOutOutcome } from './session'
+import { signOutEverywhere, type SignOutOutcome } from './session'
 import type { SignOutWarning } from './types'
 import type { SignOutViewer } from './viewer'
 
@@ -51,12 +50,12 @@ export async function checkSignOut(
   return { userId, sentences }
 }
 
-/** Signs out through the shell, the cleanups after. */
+/** Signs out through the shell's one sign-out, the cleanups after. */
 export function leaveHere(
   signOut: () => Promise<void>,
   userId: string | null
 ): Promise<SignOutOutcome> {
-  return signOutHere(signOut, browserStorage(), { userId })
+  return signOutEverywhere(signOut, userId)
 }
 
 /**

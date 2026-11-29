@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  backendPortOf,
   runnerEnv,
   chosen,
   expand,
@@ -7,6 +8,7 @@ import {
   matrixOf,
   order,
   stepsOf,
+  withBackendPort,
 } from './local'
 
 const FIXTURE = {
@@ -104,6 +106,70 @@ describe('local CI steps', () => {
     expect(checksBuild!.build).toBe(budgetBuild!.build)
     expect(steps[3]!.after).toBe('b')
     expect(steps[1]!.env.S).toBe('tab')
+  })
+
+  it('builds and checks with one stand-in backend port when given one', () => {
+    const planned = stepsOf(
+      workflow,
+      [
+        { job: 'checks', matrix: {} },
+        { job: 'budget', matrix: {} },
+        { job: 'lint', matrix: {} },
+      ],
+      '/t'
+    )
+    const steps = order(withBackendPort(planned, 3307))
+    for (const step of steps) {
+      expect(step.env.PERF_CONVEX_PORT, step.name).toBe('3307')
+      if ('NEXT_PUBLIC_CONVEX_URL' in step.env)
+        expect(step.env.NEXT_PUBLIC_CONVEX_URL, step.name).toBe(
+          'http://127.0.0.1:3307'
+        )
+    }
+    // Builds are still shared, and each check still follows its build.
+    const builds = steps.filter((s) => s.build)
+    expect(new Set(builds.map((s) => s.build)).size).toBe(1)
+    for (const step of steps.filter((s) => s.needsBuild))
+      expect(step.needsBuild).toBe(builds[0]!.build)
+    expect(builds[0]!.build).toContain('3307')
+    expect(builds[0]!.build).not.toContain('3299')
+    // The planned steps are not changed.
+    expect(planned.every((s) => s.env.PERF_CONVEX_PORT === undefined)).toBe(
+      true
+    )
+  })
+
+  it('changes only an address on the CI port', () => {
+    const [step] = withBackendPort(
+      [
+        {
+          job: 'j',
+          name: 'n',
+          run: 'x',
+          cwd: '/',
+          env: { NEXT_PUBLIC_CONVEX_URL: 'https://placeholder.convex.cloud' },
+        },
+      ],
+      3307
+    )
+    expect(step!.env.NEXT_PUBLIC_CONVEX_URL).toBe(
+      'https://placeholder.convex.cloud'
+    )
+    expect(step!.env.PERF_CONVEX_PORT).toBe('3307')
+  })
+
+  it('takes the port from --backend-port, then PERF_CONVEX_PORT', () => {
+    expect(backendPortOf([], {})).toBeUndefined()
+    expect(backendPortOf([], { PERF_CONVEX_PORT: '3307' })).toBe(3307)
+    expect(
+      backendPortOf(['--backend-port', '3303'], { PERF_CONVEX_PORT: '3307' })
+    ).toBe(3303)
+    expect(backendPortOf(['--backend-port', '3299'], {})).toBeUndefined()
+    expect(() => backendPortOf(['--backend-port', 'x'], {})).toThrow(
+      'The backend port must be 1 to 65535'
+    )
+    expect(() => backendPortOf(['--backend-port'], {})).toThrow()
+    expect(() => backendPortOf([], { PERF_CONVEX_PORT: '70000' })).toThrow()
   })
 
   it('reads matrix entries from an include list, a key list or another job', () => {
