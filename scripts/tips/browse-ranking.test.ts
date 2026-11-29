@@ -20,6 +20,7 @@ import {
   RANKING_BYTE_BUDGET,
   RANKING_BYTE_RESERVE,
   RANKING_DOCUMENT_RESERVE,
+  readRankingTallies,
 } from '../../convex/lib/rankingReads'
 import { COUNTED, KINDS, type Kind } from '../ranking/tipKinds'
 
@@ -251,7 +252,11 @@ describe('browse ranking through the listing (#818)', () => {
     const t = newTest()
     const writer = await user(t, 'writer')
     const reader = await user(t, 'reader')
-    const oldest = await article(t, writer, 'oldest', 1)
+    // Outside the window, neither its paid tips nor its stored count rank it.
+    const oldest = await article(t, writer, 'oldest', 1, {
+      tipCount: 99,
+      totalTipsUsd: 99,
+    })
     await tips(t, oldest, reader, PAID, 5)
     for (let i = 0; i < RANKING_WINDOW; i++) {
       const id = await article(t, writer, `n${i}`, 10 + i)
@@ -320,6 +325,26 @@ describe('browse ranking through the listing (#818)', () => {
       { articleId: exact, count: 50, complete: true },
       { articleId: passages, count: 50, complete: false },
     ])
+  })
+
+  it('reads at most 51 rows per article across both tables', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const id = await article(t, writer, 'many', 1)
+    await tips(t, id, reader, PAID, 30)
+    await tips(t, id, reader, PAID, 40, 'highlightTips')
+    const read = await t.run(async (ctx) => {
+      const { tallies } = await readRankingTallies(ctx, [
+        { id, authorId: writer },
+      ])
+      return tallies.get(id)
+    })
+    expect(read).toEqual({
+      count: RANKING_ROWS_PER_ARTICLE,
+      complete: false,
+      rowsRead: RANKING_ROWS_PER_ARTICLE + 1,
+    })
   })
 
   it('drops rule T visibly above 200 flagged accounts', async () => {
