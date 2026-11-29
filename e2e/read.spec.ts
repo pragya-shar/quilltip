@@ -2335,3 +2335,14 @@ test('with a balance and this device not set up, one press leads to the set-up a
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   expect((await server(page)).requests).toBe(0)
 })
+
+test('tips paused: one quiet line in the bar, nothing to press', async ({
+  page,
+}) => {
+  await open(page, '&pay=paused')
+  await tapLine(page, 'person next to')
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Tipping is paused')
+  await expect(dock.getByRole('button', { name: /^Tip/ })).toBeDisabled()
+  expect((await server(page)).requests).toBe(0)
+})

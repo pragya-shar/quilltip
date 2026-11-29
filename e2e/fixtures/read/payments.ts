@@ -37,6 +37,8 @@ export type Scenario =
   | 'not-tippable'
   | 'loading'
   | 'device'
+  /** Tips paused: the backend's state is too old to accept a tip. */
+  | 'paused'
 
 const params = new URLSearchParams(location.search)
 export const scenario = (params.get('pay') ?? 'ready') as Scenario
@@ -147,6 +149,8 @@ function unavailable(): UnavailableReason | null {
       return 'own-article'
     case 'device':
       return 'device'
+    case 'paused':
+      return 'settlement-off'
     case 'not-tippable':
       return 'not-tippable'
     default:
