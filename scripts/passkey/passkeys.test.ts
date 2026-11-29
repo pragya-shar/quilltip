@@ -1742,3 +1742,100 @@ describe('add a passkey to an email account', () => {
     ).toBe('NOT_SIGNED_IN')
   })
 })
+
+describe('a change of the receiving address needs a fresh session, for every kind of account', () => {
+  const as = (t: T, who: { userId: string; sessionId: string }) =>
+    t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
+
+  /** The session's own creation time: ages count from it. */
+  async function born(t: T, who: { sessionId: string }) {
+    const session = await t.run((ctx) =>
+      ctx.db.get(who.sessionId as Id<'authSessions'>)
+    )
+    return session!._creationTime
+  }
+
+  async function passwordAccount(t: T) {
+    const result = (await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: {
+        email: 'writer@example.test',
+        password: PASSWORD,
+        flow: 'signUp',
+      },
+    })) as { tokens: { token: string } }
+    return subject(result.tokens.token)
+  }
+
+  const link = (t: T, who: { userId: string; sessionId: string }) =>
+    errorCode(
+      as(t, who).mutation(api.walletLink.createWalletChallenge, {
+        address: Keypair.random().publicKey(),
+        origin: ORIGIN,
+      })
+    )
+  const clear = (t: T, who: { userId: string; sessionId: string }) =>
+    errorCode(
+      as(t, who).mutation(api.users.updateProfile, { stellarAddress: null })
+    )
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+  })
+
+  it('a password account: ten minutes after sign-in yes, one ms later SIGN_IN_AGAIN', async () => {
+    const t = newTest()
+    const who = await passwordAccount(t)
+    vi.setSystemTime((await born(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS)
+    expect(await link(t, who)).toBeNull()
+    expect(await clear(t, who)).toBeNull()
+    vi.setSystemTime((await born(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
+    expect(await link(t, who)).toBe('SIGN_IN_AGAIN')
+    expect(await clear(t, who)).toBe('SIGN_IN_AGAIN')
+  })
+
+  it('a passkey account: SIGN_IN_AGAIN on an older session, before any other answer', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    vi.setSystemTime((await born(t, made)) + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
+    expect(await link(t, made)).toBe('SIGN_IN_AGAIN')
+    expect(await clear(t, made)).toBe('SIGN_IN_AGAIN')
+    // A new passkey sign-in is fresh; the address is still the account's own.
+    const { run } = await signInWith(t, made.credential)
+    const again = subject(
+      ((await run()) as { tokens: { token: string } }).tokens.token
+    )
+    expect(again.sessionId).not.toBe(made.sessionId)
+    expect(await link(t, again)).toBe('ADDRESS_IS_ACCOUNT')
+  })
+
+  it('a passkey account whose deploy failed: an older session cannot link a wallet', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const row = (await rowOf(t, made.userId))!
+    await claim(t, row._id)
+    await t.mutation(internal.passkeyAccountStore.markFailed, {
+      rowId: row._id,
+      attempt: await attemptOf(t, row._id),
+      contractId: row.account!.contractId,
+      stage: 'failed',
+      error: 'x',
+      retry: false,
+    })
+    // Two hours later, the session left signed in on some device.
+    vi.setSystemTime((await born(t, made)) + 2 * 60 * 60_000)
+    expect(await link(t, made)).toBe('SIGN_IN_AGAIN')
+    expect(await clear(t, made)).toBe('SIGN_IN_AGAIN')
+    const user = await t.run((ctx) => ctx.db.get(made.userId))
+    expect(verifiedStellarAddress(user, PASSPHRASE)).toBeNull()
+    expect((await rowOf(t, made.userId))!.account).toMatchObject({
+      stage: 'failed',
+    })
+    // The owner signs in with the passkey and may link one.
+    const { run } = await signInWith(t, made.credential)
+    const again = subject(
+      ((await run()) as { tokens: { token: string } }).tokens.token
+    )
+    expect(await link(t, again)).toBeNull()
+  })
+})

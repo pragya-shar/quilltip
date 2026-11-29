@@ -7,6 +7,7 @@ import { isArticleListingReady } from './lib/articleListingReady'
 import { syncAvatarUploadReference } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { hasPasskeyAccount } from './lib/passkey/accountOf'
+import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
 import {
   profileBioError,
   profileNameError,
@@ -68,6 +69,10 @@ export const updateProfile = mutation({
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
 
+    // Any change of where tips go needs a fresh session (lib/freshSession.ts).
+    if ('stellarAddress' in args && !(await hasFreshSession(ctx, userId))) {
+      throw new ConvexError(SIGN_IN_AGAIN)
+    }
     // An address is linked only through proof of control
     // (walletLink.verifyWalletChallenge). Here it can only be removed.
     if (args.stellarAddress) {
