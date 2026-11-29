@@ -2,12 +2,15 @@
 
 import '@/components/highlights/highlights.css'
 import { useArticleHighlightTipStats } from '@/hooks/convex'
-import { earningsLabel } from '@/lib/copy/network-status'
+import {
+  earningsLabel,
+  isTestnetValue,
+  usdEstimateNote,
+} from '@/lib/copy/network-status'
 import type { Id } from '@/types/convex'
 import {
   HEATMAP_GRADIENT_CSS,
   getHeatmapColor,
-  formatTipAmount,
 } from '@/lib/stellar/highlight-utils'
 import { Flame, TrendingUp, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -155,8 +158,13 @@ export function HighlightHeatmap({
                       {highlight.tipCount} tip
                       {highlight.tipCount !== 1 ? 's' : ''}
                     </span>
+                    {/* "≈ $0.10, testnet, no real value", as under the
+                        writer's earnings (#691). */}
                     <span className="font-semibold text-ui-primary">
-                      {formatTipAmount(highlight.totalAmountCents)}
+                      {usdEstimateNote(
+                        highlight.totalAmountCents / 100,
+                        isTestnetValue()
+                      )}
                     </span>
                   </div>
                   <blockquote>&ldquo;{highlight.text}&rdquo;</blockquote>

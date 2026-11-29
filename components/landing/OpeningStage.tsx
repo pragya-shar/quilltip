@@ -21,6 +21,7 @@ export function OpeningStage({ onFinish }: { onFinish: () => void }) {
   const nib = useRef<HTMLSpanElement>(null)
   const inkpot = useRef<HTMLSpanElement>(null)
   const skip = useRef<HTMLButtonElement>(null)
+  const controls = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
     const holdUntil = 4100
@@ -52,6 +53,7 @@ export function OpeningStage({ onFinish }: { onFinish: () => void }) {
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const skipButton = skip.current
+    const controlBox = controls.current
     skipButton?.focus({ preventScroll: true })
     let cancelled = false
     let started = false
@@ -462,7 +464,14 @@ export function OpeningStage({ onFinish }: { onFinish: () => void }) {
     addEventListener('touchmove', advance, { passive: true })
     addEventListener('resize', onFinish)
     return () => {
-      const restoreFocus = document.activeElement === skipButton
+      // Focus on the opening's controls leaves with them. From "Skip
+      // opening" it goes to the headline, as before; from the opening's
+      // reading link it goes to the hero's (#694), which stops being inert
+      // in the same commit. Focus anywhere else stays where it is.
+      const focused = document.activeElement
+      const restoreFocus = focused === skipButton
+      const toReadingLink =
+        !restoreFocus && !!focused && !!controlBox?.contains(focused)
       cancelled = true
       cancelAnimationFrame(frame)
       cancelFontWait()
@@ -473,6 +482,24 @@ export function OpeningStage({ onFinish }: { onFinish: () => void }) {
         requestAnimationFrame(() => {
           if (heading.isConnected && !heading.closest('[inert]'))
             heading.focus({ preventScroll: true })
+        })
+      // After the commit, before the next frame: focus is never left on the
+      // body for a frame, so a screen reader hears only the link it lands on.
+      if (toReadingLink)
+        queueMicrotask(() => {
+          const link = site.querySelector<HTMLElement>(
+            '.hero-actions a[href="/articles"]'
+          )
+          if (!link?.isConnected || link.closest('[inert]')) return
+          // The page is at the top, where the opening plays. When the link is
+          // in view there, the move does not scroll; when it is not, focus
+          // brings it into view. That happens only on short screens: the link
+          // ends at y 339 at 375 px wide and y 392 at 1280 px wide, so below
+          // about 340 px (about 390 px wide) of height. No test reaches it.
+          const box = link.getBoundingClientRect()
+          link.focus({
+            preventScroll: box.top >= 0 && box.bottom <= innerHeight,
+          })
         })
       heading.style.removeProperty('transform-origin')
       document.body.style.overflow = previousOverflow
@@ -504,7 +531,7 @@ export function OpeningStage({ onFinish }: { onFinish: () => void }) {
           </span>
           {/* The way to reading while the hero waits (#598): the hero's own
               link is inert until the opening ends. */}
-          <div className="opening-controls">
+          <div ref={controls} className="opening-controls">
             <Link href="/articles" className="opening-skip opening-read">
               <span>I’m here to read</span>
             </Link>

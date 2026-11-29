@@ -2,7 +2,8 @@
 /**
  * The tab screens' hooks with stand-in services: the operation state
  * machine (confirmation from indexed state, wallet refusal, Convex refusal,
- * resume after a reload) and the quick-tip hook with the real tab library.
+ * resume after a reload), the time limit of the device key step (#700),
+ * and the quick-tip hook with the real tab library.
  */
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
@@ -14,18 +15,22 @@ import {
   type ReactNode,
 } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TabOperationProgress } from '../../components/tab/TabOperationProgress'
 import { TabServicesContext } from '../../hooks/tab/TabServicesContext'
-import { useDeviceKey } from '../../hooks/tab/useDeviceKey'
+import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
 import { useTabTip } from '../../hooks/tab/useTabTip'
+import { FAILURE_COPY } from '../../lib/copy/payment-states'
 import {
   createLocalLedger,
   createSessionKeyStore,
+  type SessionKey,
   type SessionKeyStore,
 } from '../../lib/stellar/v2/tab'
 import { writePendingOperation } from '../../lib/tab-ui/device-memory'
+import { KeyStepTimeout, deviceKeyWithinLimit } from '../../lib/tab-ui/key-step'
 import type { MyTab, MyTabTips, TabServices } from '../../lib/tab-ui/types'
 import {
   FakeTabServer,
@@ -34,6 +39,11 @@ import {
   TAB,
   WRITER_G,
 } from '../tab/helpers'
+
+// The operation screen renders the payment kit; its styles are not needed.
+vi.mock('@/components/payments/payments.css', () => ({}))
+vi.mock('@/components/tab/tab.css', () => ({}))
+vi.mock('@/components/payments/testnet-label.css', () => ({}))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -65,6 +75,8 @@ type World = {
   prepareCode: string | null
   listeners: Set<() => void>
   calls: string[]
+  /** The public key of each open or new-key prepare, in order. */
+  prepared: string[]
 }
 
 function makeServices(world: World, store: SessionKeyStore): TabServices {
@@ -106,9 +118,17 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
       ),
     useTabSettlement: () => ({ settlementEnabled: true, tabReady: true }),
     useWalletAccess: () => ({ gate: { kind: 'ready' }, address: READER }),
-    prepareOpen: async () => (refusal(), context),
+    prepareOpen: async (args) => (
+      world.prepared.push(args.publicKey),
+      refusal(),
+      context
+    ),
     prepareDeposit: async () => (refusal(), context),
-    prepareRegisterKey: async () => (refusal(), context),
+    prepareRegisterKey: async (args) => (
+      world.prepared.push(args.publicKey),
+      refusal(),
+      context
+    ),
     prepareRevokeKey: async () => (refusal(), context),
     prepareWithdrawStart: async () => (refusal(), context),
     prepareWithdraw: async () => (
@@ -205,11 +225,12 @@ type Op = ReturnType<typeof useTabOperation>
 function OperationProbe(props: {
   services: TabServices
   world: World
-  out: { op?: Op }
+  out: { op?: Op; device?: DeviceKey }
 }) {
   const { services, world, out } = props
   const tab = services.useMyTab()
   const device = useDeviceKey(services, tab, null, READER)
+  out.device = device
   out.op = useTabOperation({
     surface: 'reader',
     services,
@@ -235,6 +256,7 @@ function newWorld(tab: MyTab | null): World {
     prepareCode: null,
     listeners: new Set(),
     calls: [],
+    prepared: [],
   }
 }
 
@@ -339,6 +361,436 @@ describe('useTabOperation', () => {
     }
     emit(world)
     expect(out.op!.applied).toBe(true)
+  })
+
+  it('when the device key cannot be made: no key, nothing sent, the key state with Try again (#764)', async () => {
+    const world = newWorld(openTab())
+    // Every WebCrypto check fails: the bounded attempts end in
+    // CRYPTO_UNAVAILABLE, with no fallback key.
+    const failing = new Proxy(crypto.subtle, {
+      get(target, prop) {
+        if (prop === 'sign')
+          return () =>
+            Promise.reject(new DOMException('stand-in', 'OperationError'))
+        const value = Reflect.get(target, prop)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        subtle: failing,
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+      sleep: async () => {},
+    })
+    const services = makeServices(world, store)
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationScreen, { services, world, out }))
+    await until(() => out.op !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.op!.view).toMatchObject({
+      kind: 'progress',
+      failure: FAILURE_COPY.keyTimedOut,
+    })
+    expect(world.calls).toEqual([])
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    expect(await store.list(scope)).toEqual([])
+    // What the reader sees: the heading, the sentence and one action.
+    const screen = container.querySelector('.pay-progress')
+    expect(screen?.getAttribute('data-phase')).toBe('failed')
+    expect(screen?.querySelector('h3')?.textContent).toBe(
+      'Quick tips could not be set up on this device'
+    )
+    expect(screen?.textContent).toContain(
+      'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.'
+    )
+    expect(
+      [...(screen?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
+    ).toEqual(['Try again'])
+  })
+})
+
+/** OperationProbe that also renders the operation's screen. */
+function OperationScreen(props: {
+  services: TabServices
+  world: World
+  out: { op?: Op }
+}) {
+  const { services, out } = props
+  const tab = services.useMyTab()
+  const device = useDeviceKey(services, tab, null, READER)
+  const op = useTabOperation({
+    surface: 'reader',
+    services,
+    address: READER,
+    gate: { kind: 'ready' },
+    tab,
+    device,
+  })
+  out.op = op
+  return op.view.kind === 'idle'
+    ? null
+    : createElement(TabOperationProgress, {
+        view: op.view,
+        onRetry: op.retry,
+        onDone: () => {},
+      })
+}
+
+const SCOPE = { tabContractId: TAB, readerAddress: READER }
+const LIMIT_MS = 150
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * The real key store, with the first `generate` (or `getByPublicKey`)
+ * replaced: `hang` never settles, `reject` fails at once, `late` stores a
+ * real key after `lateMs`. `forgetDelayMs` holds every deletion back, so a
+ * late key stays listed for a while after it arrives. `list` slows the
+ * reads of the keys once a key was generated: the first one never settles
+ * (`hang-once`), or each one waits that many ms. `hangNextList()` makes the
+ * next read of the keys never settle.
+ */
+function slowStore(
+  real: SessionKeyStore,
+  plan: {
+    generate?: 'hang' | 'reject' | { lateMs: number }
+    read?: 'hang'
+    forgetDelayMs?: number
+    list?: 'hang-once' | number
+  }
+) {
+  const late: { key?: SessionKey; removed: boolean } = { removed: false }
+  const removed: string[] = []
+  let generateCalls = 0
+  let readCalls = 0
+  let generated = false
+  let listHung = false
+  let hangNext = false
+  const store: SessionKeyStore = {
+    ...real,
+    generate: (scope) => {
+      generateCalls += 1
+      if (generateCalls > 1 || !plan.generate) {
+        const key = real.generate(scope)
+        key.then(
+          () => (generated = true),
+          () => {}
+        )
+        return key
+      }
+      if (plan.generate === 'hang') return new Promise(() => {})
+      if (plan.generate === 'reject')
+        return Promise.reject(new Error('The key could not be stored.'))
+      return wait(plan.generate.lateMs)
+        .then(() => real.generate(scope))
+        .then((key) => (late.key = key))
+    },
+    list: (scope) => {
+      if (hangNext) {
+        hangNext = false
+        return new Promise(() => {})
+      }
+      if (generated && plan.list === 'hang-once' && !listHung) {
+        listHung = true
+        return new Promise(() => {})
+      }
+      if (generated && typeof plan.list === 'number')
+        return wait(plan.list).then(() => real.list(scope))
+      return real.list(scope)
+    },
+    getByPublicKey: (scope, publicKey) => {
+      readCalls += 1
+      if (readCalls === 1 && plan.read === 'hang') return new Promise(() => {})
+      return real.getByPublicKey(scope, publicKey)
+    },
+    forget: async (scope, publicKey) => {
+      await wait(plan.forgetDelayMs ?? 0)
+      await real.forget(scope, publicKey)
+      removed.push(publicKey)
+      if (publicKey === late.key?.info.publicKey) late.removed = true
+    },
+  }
+  return {
+    store,
+    late,
+    removed,
+    calls: () => ({ generateCalls, readCalls }),
+    hangNextList: () => {
+      hangNext = true
+    },
+  }
+}
+
+function failureOf(op: Op) {
+  const view = op.view
+  return view.kind === 'progress' && 'tabOperation' in view.source
+    ? { poll: view.source.poll, failure: view.failure }
+    : null
+}
+
+const keysIn = async (store: SessionKeyStore) =>
+  (await store.list(SCOPE)).map((k) => k.info.publicKey)
+
+describe('the device key step has a time limit (#700)', () => {
+  it('a key step that never settles stops at the limit; nothing is prepared, and a retry opens with one key', async () => {
+    const world = newWorld(null)
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { generate: 'hang' })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    const started = Date.now()
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-open', amount: '100000000' })
+    })
+    expect(Date.now() - started).toBeGreaterThanOrEqual(LIMIT_MS - 5)
+    expect(failureOf(out.op!)).toEqual({
+      poll: 'FAILED',
+      failure: FAILURE_COPY.keyTimedOut,
+    })
+    expect(out.op!.active).toBe(false)
+    expect(world.prepared).toEqual([])
+    expect(world.calls).toEqual([])
+    expect(await keysIn(real)).toEqual([])
+
+    act(() => out.op!.retry())
+    await until(() => world.calls.length === 1)
+    expect(slow.calls().generateCalls).toBe(2)
+    expect(world.calls).toEqual(['open_session'])
+    expect(world.prepared).toHaveLength(1)
+    expect(await keysIn(real)).toEqual(world.prepared)
+  })
+
+  for (const when of ['before', 'after'] as const) {
+    it(`a key that arrives after the limit is removed and never used, when it arrives ${when} the retry`, async () => {
+      const world = newWorld(openTab())
+      const real = createSessionKeyStore(db)
+      const slow = slowStore(real, {
+        generate: { lateMs: LIMIT_MS * 2 },
+        // Keeps the late key listed after it arrives, so a retry can see it.
+        forgetDelayMs: when === 'before' ? 300 : 0,
+      })
+      const services = makeServices(world, slow.store)
+      services.keyStepLimitMs = LIMIT_MS
+      const out: { op?: Op; device?: DeviceKey } = {}
+      render(services, createElement(OperationProbe, { services, world, out }))
+      await until(() => out.device?.localKeys !== undefined)
+      await act(async () => {
+        await out.op!.start({ flow: 'tab-new-key' })
+      })
+      expect(failureOf(out.op!)?.failure).toEqual(FAILURE_COPY.keyTimedOut)
+      expect(slow.late.key).toBeUndefined()
+
+      if (when === 'before') {
+        // The late key arrives, and this page lists it before its deletion.
+        await until(() => slow.late.key !== undefined)
+        act(() => void window.dispatchEvent(new Event('focus')))
+        const lateKey = slow.late.key!.info.publicKey
+        await until(
+          () =>
+            out.device?.localKeys?.some((k) => k.publicKey === lateKey) === true
+        )
+        expect(slow.late.removed).toBe(false)
+      }
+      act(() => out.op!.retry())
+      await until(() => world.calls.length === 1)
+      await until(() => slow.late.removed, 3_000)
+
+      const lateKey = slow.late.key!.info.publicKey
+      expect(world.calls).toEqual(['register_key'])
+      expect(world.prepared).toHaveLength(1)
+      expect(world.prepared).not.toContain(lateKey)
+      expect(await keysIn(real)).toEqual(world.prepared)
+    })
+  }
+
+  it('a read of the pending key that never settles stops at the limit and keeps that key', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { read: 'hang' })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    // A declined wallet step leaves a pending key.
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    const pending = await keysIn(real)
+    expect(pending).toHaveLength(1)
+    await until(() => out.device?.localKeys?.length === 1)
+
+    // Its read hangs: the limit stops the attempt, and the key stays.
+    world.send = 'sent'
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(failureOf(out.op!)?.failure).toEqual(FAILURE_COPY.keyTimedOut)
+    expect(slow.calls()).toEqual({ generateCalls: 1, readCalls: 1 })
+    await wait(LIMIT_MS)
+    expect(await keysIn(real)).toEqual(pending)
+
+    // The retry reads it again and reuses it.
+    act(() => out.op!.retry())
+    await until(() => world.calls.length === 2)
+    expect(slow.calls()).toEqual({ generateCalls: 1, readCalls: 2 })
+    expect(world.prepared).toEqual([...pending, ...pending])
+    expect(await keysIn(real)).toEqual(pending)
+  })
+  it('a re-read of the keys that never settles stops at the limit, and the key that step made is deleted', async () => {
+    const world = newWorld(openTab())
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { list: 'hang-once' })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(failureOf(out.op!)?.failure).toEqual(FAILURE_COPY.keyTimedOut)
+    expect(world.prepared).toEqual([])
+    await until(() => slow.removed.length === 1)
+    expect(await keysIn(real)).toEqual([])
+
+    act(() => out.op!.retry())
+    await until(() => world.calls.length === 1)
+    expect(world.prepared).toHaveLength(1)
+    expect(world.prepared).not.toContain(slow.removed[0])
+    expect(await keysIn(real)).toEqual(world.prepared)
+  })
+
+  it('a re-read of the keys that never settles after a reused key stops at the limit, keeps that key, and the retry reuses it', async () => {
+    const real = createSessionKeyStore(db)
+    // A pending key from an earlier attempt: its public key may have been sent.
+    const pending = (await real.generate(SCOPE)).info.publicKey
+    const world = newWorld(openTab())
+    const slow = slowStore(real, {})
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys?.length === 1)
+    slow.hangNextList()
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(failureOf(out.op!)).toEqual({
+      poll: 'FAILED',
+      failure: FAILURE_COPY.keyTimedOut,
+    })
+    expect(world.prepared).toEqual([])
+    await wait(LIMIT_MS)
+    expect(slow.removed).toEqual([])
+    expect(await keysIn(real)).toEqual([pending])
+
+    act(() => out.op!.retry())
+    await until(() => world.calls.length === 1)
+    expect(world.prepared).toEqual([pending])
+    expect(slow.calls()).toEqual({ generateCalls: 0, readCalls: 2 })
+    expect(await keysIn(real)).toEqual([pending])
+  })
+
+  it('a key step that fails before the limit keeps the general copy', async () => {
+    const world = newWorld(openTab())
+    const real = createSessionKeyStore(db)
+    const slow = slowStore(real, { generate: 'reject' })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(failureOf(out.op!)).toEqual({
+      poll: 'FAILED',
+      failure: FAILURE_COPY.notSent,
+    })
+    expect(slow.calls().generateCalls).toBe(1)
+    expect(world.prepared).toEqual([])
+    expect(world.calls).toEqual([])
+    expect(await keysIn(real)).toEqual([])
+  })
+
+  it('with no limit from the services, the key step stops at 10 s and not before', async () => {
+    vi.useFakeTimers()
+    try {
+      const store: SessionKeyStore = {
+        ...createSessionKeyStore(db),
+        generate: () => new Promise<SessionKey>(() => {}),
+      }
+      let outcome: unknown = 'pending'
+      void deviceKeyWithinLimit({
+        store,
+        scope: SCOPE,
+        localKeys: [],
+        refresh: async () => {},
+      }).then(
+        () => (outcome = 'key'),
+        (error: unknown) => (outcome = error)
+      )
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(outcome).toBe('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toBeInstanceOf(KeyStepTimeout)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an attempt that ends early has listed its key first, so a retry reuses it and makes no second key', async () => {
+    const world = newWorld(openTab())
+    world.send = 'rejected'
+    const real = createSessionKeyStore(db)
+    // Each read of the keys takes 200 ms once a key exists.
+    const slow = slowStore(real, { list: 200 })
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = 2_000
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    world.send = 'sent'
+    // At once, before any later read of the keys could finish.
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(world.calls).toEqual(['register_key', 'register_key'])
+    expect(world.prepared).toHaveLength(2)
+    expect(new Set(world.prepared).size).toBe(1)
+    expect(slow.calls().generateCalls).toBe(1)
+    expect(await keysIn(real)).toEqual([world.prepared[0]])
+  })
+
+  it('a key that an abandoned attempt left (the page closed before its deletion) is reused once, and only one key reaches prepare', async () => {
+    const real = createSessionKeyStore(db)
+    // An earlier page stored it after the limit and closed before deleting it.
+    const left = (await real.generate(SCOPE)).info.publicKey
+    const world = newWorld(openTab())
+    const slow = slowStore(real, {})
+    const services = makeServices(world, slow.store)
+    services.keyStepLimitMs = LIMIT_MS
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.localKeys?.length === 1)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(world.calls).toEqual(['register_key'])
+    expect(world.prepared).toEqual([left])
+    expect(slow.calls()).toEqual({ generateCalls: 0, readCalls: 1 })
+    expect(await keysIn(real)).toEqual([left])
   })
 })
 

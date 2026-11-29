@@ -451,7 +451,9 @@ function persist() {
 }
 
 // A reload in the middle: `resume=mint:SUBMITTED` or `resume=transfer:PREPARED`
-// seeds the stored submission ID and the server's record of it.
+// seeds the stored submission ID and the server's record of it. It runs on
+// every load, a reload too: a test that reloads with `resume=` gets the stored
+// ID back. No test does today.
 const resume = params.get('resume')
 if (resume) {
   const [action, value] = resume.split(':') as ['mint' | 'transfer', string]
