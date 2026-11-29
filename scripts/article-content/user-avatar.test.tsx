@@ -126,11 +126,11 @@ describe('profile photos (#633)', () => {
     ])
   })
 
-  it('the profile page share image uses the check, and the editor only uploads', () => {
+  it('the writer page and its share image use the image check, and the editor only uploads', () => {
     const read = (path: string) =>
       readFileSync(join(__dirname, '../..', path), 'utf8')
-    expect(read('app/(legacy)/[username]/(writer)/page.tsx')).toContain(
-      'const avatar = shownAvatar(profile.avatar)'
+    expect(read('components/writer/writerModel.ts')).toContain(
+      'avatar: safeImageSrc(read.avatar, sources)'
     )
     const editor = read('components/profile/ProfileAvatarEditor.tsx')
     for (const gone of ['Paste image URL', 'updateProfile', 'wikimedia']) {

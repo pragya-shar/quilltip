@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { useBalanceReading } from '@/shell/balance'
@@ -48,17 +49,24 @@ const body = () => document.getElementById(READ_BODY_ID)
 export function ReaderIsland({
   article,
   tip,
+  lines = true,
+  note,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
   tip: TipFirstPaint
+  /** False on a page without the article's text (the writer page): no
+   * lines to choose, keep or mark, so the bar tips the whole article. */
+  lines?: boolean
+  /** One fine line under the tip bar's row. */
+  note?: ReactNode
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
   const [tippedHere, setTipped] = useState<PaintedSpan[]>([])
   const tippedBefore = useTippedLines(article.id)
   const signedIn = useBalanceReading().auth === 'signed-in'
-  const keptOnServer = useKeptLines(article.id, signedIn)
+  const keptOnServer = useKeptLines(article.id, signedIn && lines)
   const [kept, setKept] = useState<
     (PaintedSpan & { id: Id<'highlights'>; text: string })[]
   >([])
@@ -221,19 +229,21 @@ export function ReaderIsland({
 
   return (
     <>
-      <LineEngine
-        article={article}
-        locked={locked}
-        kept={kept}
-        keptOnServer={keptOnServer}
-        tippedHere={tippedHere}
-        tippedBefore={tippedBefore.lines}
-        onPassage={setPassage}
-        onKeep={onResumedKeep}
-        onResumeCeiling={setResumeCeiling}
-        onArrival={setArrivalArmed}
-        api={engine}
-      />
+      {lines ? (
+        <LineEngine
+          article={article}
+          locked={locked}
+          kept={kept}
+          keptOnServer={keptOnServer}
+          tippedHere={tippedHere}
+          tippedBefore={tippedBefore.lines}
+          onPassage={setPassage}
+          onKeep={onResumedKeep}
+          onResumeCeiling={setResumeCeiling}
+          onArrival={setArrivalArmed}
+          api={engine}
+        />
+      ) : null}
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
         <LiveBoundary key={liveRun} onError={liveThrew}>
@@ -257,6 +267,7 @@ export function ReaderIsland({
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}
+          note={note}
         />
       ) : null}
     </>

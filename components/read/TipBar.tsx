@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
@@ -89,6 +90,9 @@ type TipBarProps = {
   onArrivalDone?: () => void
   /** A resumed tip intent's ceiling, in cents, after sign-in. */
   resumeCeiling?: number | null
+  /** One fine line under the dock's row (the writer page: where the tip
+   * goes). */
+  note?: ReactNode
 }
 
 /** Presses this close together are one. A press just after a sheet or
@@ -207,6 +211,7 @@ export function TipBar({
   arrivalArmed = false,
   onArrivalDone = () => {},
   resumeCeiling = null,
+  note = null,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
@@ -810,6 +815,7 @@ export function TipBar({
           {control}
         </div>
       </div>
+      {note ? <p className="qt-read__dock-note">{note}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>
