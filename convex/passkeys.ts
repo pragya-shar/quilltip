@@ -580,7 +580,9 @@ export function isRegistrationOpen(
  * the passkey leads; closed, the email form leads and the passkey stays as a
  * quiet way in for people who already have one. Public, like the switch's
  * effect: a closed switch already answers every registration with
- * `PASSKEY_UNAVAILABLE`.
+ * `PASSKEY_UNAVAILABLE`. Open says only that the switch is on: a
+ * registration can still be refused (no sponsor key, new accounts paused,
+ * the caller's limit).
  */
 export const registrationIsOpen = query({
   args: {},
