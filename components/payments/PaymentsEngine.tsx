@@ -468,7 +468,7 @@ export function PaymentsEngine() {
           ? { key: bindingKey, jobs: { ...state.jobs, [requestId]: job } }
           : state
       ),
-    [bindingKey]
+    [bindingKey, setJobState]
   )
 
   // Reconcile with the server, by each tip's own request id
@@ -719,7 +719,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [jobs])
+  }, [jobs, setTipState])
 
   const sendRef = useRef(send)
   sendRef.current = send
@@ -755,7 +755,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [online])
+  }, [online, setTipState])
 
   const controllers = useMemo(() => {
     const out: Record<string, TipController> = {}
@@ -883,6 +883,7 @@ export function PaymentsEngine() {
     publicAmounts,
     pair,
     publicTerms,
+    setTipState,
   ])
 
   useEffect(() => {
