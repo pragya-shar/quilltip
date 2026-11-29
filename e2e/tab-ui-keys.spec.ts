@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 import path from 'node:path'
 
+import { KEY_STEP_LIMIT_MS } from '../lib/tab-ui/key-step'
 import { expectFixtureReady } from './fixtures/tab-ui/ready'
 
 const SHOTS = process.env.TAB_UI_SCREENSHOTS
@@ -182,10 +183,15 @@ const KEY_TIMED_OUT = {
 type KeyStepLog = {
   generateCalls: number
   late: string | null
+  retry: string | null
+  given: string[]
   removed: string[]
+  supportChecks: number
 }
+type KeyCall = { step: string; ms: number }
 type Fixture = {
   keyStepLog(): KeyStepLog
+  keyCalls(): KeyCall[]
   localKeys(): Promise<string[]>
 }
 const keyStepLog = (page: Page) =>
@@ -199,6 +205,80 @@ const localKeys = (page: Page) =>
 
 type Keys = { calls: string[]; tab: { keys: { publicKey: string | null }[] } }
 const backendKeys = (page: Page) => backend(page) as unknown as Promise<Keys>
+
+/**
+ * The key step's state for a failed wait (#700): the payment panel's phase
+ * and screen reader tree, the key store's log and the key calls after setup
+ * (`traceKeyCalls`), each with when it started and settled. Public keys,
+ * ids and counts only: every 64-hex value in it must be a public key the
+ * store gave or a transaction hash the stand-in gave this session.
+ */
+async function keyStepReport(page: Page): Promise<string> {
+  const progress = page.locator('.tab-ui .pay-progress').first()
+  const shown = (await progress.count()) > 0
+  const phase = shown
+    ? await progress.getAttribute('data-phase', { timeout: 2_000 })
+    : 'no payment panel'
+  const tree = shown
+    ? await progress.ariaSnapshot({ timeout: 2_000 })
+    : '(no payment panel)'
+  const { log, calls } = await page.evaluate(() => {
+    const f = (window as unknown as { tabFixture: Fixture }).tabFixture
+    return { log: f.keyStepLog(), calls: f.keyCalls() }
+  })
+  const report = [
+    `phase: ${phase}`,
+    `aria tree:\n${tree}`,
+    `keyStepLog: ${JSON.stringify(log)}`,
+    `key calls: ${calls.map((c) => `${c.step} @${c.ms} ms`).join(', ') || 'none'}`,
+  ].join('\n')
+  const publicKeys = new Set(
+    [...log.given, ...log.removed, log.late, log.retry].filter(
+      (key): key is string => !!key
+    )
+  )
+  // The exact transaction hashes the stand-in gave this session, never a
+  // value judged by its shape: a raw private key is 64 hex characters too.
+  const { sentHashes } = (await backend(page)) as unknown as {
+    sentHashes: string[]
+  }
+  const other = unknownHex(report, new Set([...publicKeys, ...sentHashes]))
+  expect(
+    other,
+    `the key-step report holds only public keys and transaction ids:\n${report}`
+  ).toEqual([])
+  return report
+}
+
+/**
+ * The 64-hex values in a key-step report that are not in `allowed` (the
+ * public keys the store gave and the transaction hashes the stand-in gave):
+ * any of them could be key material.
+ */
+function unknownHex(report: string, allowed: Set<string>): string[] {
+  return (report.match(/\b[0-9a-f]{64}\b/g) ?? []).filter(
+    (hex) => !allowed.has(hex)
+  )
+}
+
+/** Waits; when the wait fails, prints the key-step report, then fails. */
+async function reportOnFailedWait(
+  page: Page,
+  what: string,
+  wait: () => Promise<void>
+) {
+  try {
+    await wait()
+  } catch (error) {
+    const report = await keyStepReport(page).catch(
+      (reason: unknown) => `the report could not be read: ${reason}`
+    )
+    console.log(
+      `KEY-STEP-REPORT ${test.info().project.name} ${what}\n${report}`
+    )
+    throw error
+  }
+}
 
 async function axe(page: Page) {
   const results = await new AxeBuilder({ page })
@@ -254,6 +334,21 @@ async function expectKeyTimedOut(
   ).toBeFocused()
 }
 
+test('the key-step report check names a 64-hex value that is no given public key or transaction hash, also in a /tx/ link (#700)', () => {
+  const key = 'ab'.repeat(32)
+  const hash = `${'0'.repeat(63)}1`
+  const other = 'cd'.repeat(32)
+  const allowed = new Set([key, hash])
+  const report = `keyStepLog: {"given":["${key}"]}\n- /url: https://stellar.expert/explorer/testnet/tx/${hash}`
+  expect(unknownHex(report, allowed)).toEqual([])
+  expect(
+    unknownHex(
+      `${report}\n- /url: https://stellar.expert/explorer/testnet/tx/${other}`,
+      allowed
+    )
+  ).toEqual([other])
+})
+
 for (const width of [375, 1440]) {
   test(`a key step that never finishes stops at the limit with nothing sent, and Try again opens the tab with one key (#700, ${width} px)`, async ({
     page,
@@ -271,17 +366,20 @@ for (const width of [375, 1440]) {
     expect(await localKeys(page)).toEqual([])
 
     await page.keyboard.press('Enter')
-    await expect(text(page, 'Your tab is open')).toBeVisible({
-      timeout: 10_000,
-    })
+    await reportOnFailedWait(page, 'the retry', () =>
+      expect(text(page, 'Your tab is open')).toBeVisible({ timeout: 10_000 })
+    )
     const state = await backendKeys(page)
     expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
       'prepare:open_session',
     ])
-    const keys = await localKeys(page)
-    expect(keys).toHaveLength(1)
-    expect(state.tab.keys.map((k) => k.publicKey)).toEqual(keys)
-    expect((await keyStepLog(page)).generateCalls).toBe(2)
+    // A new attempt (a second generate), ending with the retry's key.
+    const log = await keyStepLog(page)
+    expect(log.generateCalls).toBe(2)
+    expect(log.retry).not.toBeNull()
+    expect(await localKeys(page)).toEqual([log.retry])
+    expect(state.tab.keys.map((k) => k.publicKey)).toEqual([log.retry])
+    await keyStepReport(page)
     expect(errors).toEqual([])
   })
 
@@ -299,9 +397,11 @@ for (const width of [375, 1440]) {
     // The retry starts before the first key arrives.
     expect((await keyStepLog(page)).late).toBeNull()
     await page.keyboard.press('Enter')
-    await expect(text(page, 'Quick tips are on for this device')).toBeVisible({
-      timeout: 10_000,
-    })
+    await reportOnFailedWait(page, 'the retry', () =>
+      expect(text(page, 'Quick tips are on for this device')).toBeVisible({
+        timeout: 10_000,
+      })
+    )
     // The first key arrives later and is deleted.
     await expect
       .poll(async () => (await keyStepLog(page)).removed.length, {
@@ -315,10 +415,14 @@ for (const width of [375, 1440]) {
     expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
       'prepare:register_key',
     ])
-    const keys = await localKeys(page)
-    expect(keys).toHaveLength(1)
-    expect(keys).not.toContain(log.late)
-    expect(state.tab.keys.map((k) => k.publicKey)).toEqual(keys)
+    // A new attempt (a second generate), ending with the retry's key, not
+    // the stalled attempt's late one.
+    expect(log.generateCalls).toBe(2)
+    expect(log.retry).not.toBeNull()
+    expect(log.retry).not.toBe(log.late)
+    expect(await localKeys(page)).toEqual([log.retry])
+    expect(state.tab.keys.map((k) => k.publicKey)).toEqual([log.retry])
+    await keyStepReport(page)
     expect(errors).toEqual([])
   })
 
@@ -336,17 +440,96 @@ for (const width of [375, 1440]) {
     expect(await localKeys(page)).toEqual([])
     // No reload: the retry's own support check and key.
     await page.keyboard.press('Enter')
-    await expect(text(page, 'Quick tips are on for this device')).toBeVisible({
-      timeout: 10_000,
-    })
+    await reportOnFailedWait(page, 'the retry', () =>
+      expect(text(page, 'Quick tips are on for this device')).toBeVisible({
+        timeout: 10_000,
+      })
+    )
     const state = await backendKeys(page)
     expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
       'prepare:register_key',
     ])
-    const keys = await localKeys(page)
-    expect(keys).toHaveLength(1)
-    expect(state.tab.keys.map((k) => k.publicKey)).toEqual(keys)
-    expect((await keyStepLog(page)).generateCalls).toBe(2)
+    // A new support check (the stalled one, then the retry's), ending with
+    // the retry's key.
+    const log = await keyStepLog(page)
+    expect(log.supportChecks).toBe(2)
+    expect(log.generateCalls).toBe(2)
+    expect(log.retry).not.toBeNull()
+    expect(await localKeys(page)).toEqual([log.retry])
+    expect(state.tab.keys.map((k) => k.publicKey)).toEqual([log.retry])
+    await keyStepReport(page)
+    expect(errors).toEqual([])
+  })
+}
+
+/**
+ * The real key step end to end, once per engine and width (#700): the
+ * library's IndexedDB store and WebCrypto in a fresh context, with the
+ * product's own limit (`KEY_STEP_LIMIT_MS`), not a fixture's, so reaching it
+ * means the step did not finish, not that a runner was slow.
+ *
+ * CI's Linux WebKit sometimes never finishes this step (#658), so in WebKit
+ * two outcomes pass: quick tips are on with the one key the step made, or
+ * the step reached the limit and nothing was sent. Two outcomes are
+ * acceptable there only because every other state still fails the test:
+ * still pending after the limit and a margin, any other failure, a second
+ * key, a prepare without a key, a page error. The limit outcome prints one
+ * fixed line, `KEY-STEP-LIMIT-REACHED engine=<name>`, and the report, so a
+ * CI log read counts it.
+ *
+ * Chromium and Firefox have never stalled this step, so there the limit
+ * fails the test: a regression that stops the real key step cannot pass as
+ * a stall. In WebKit such a regression also fails the other WebKit tests
+ * that make real keys (device setup and the quick tip flows).
+ */
+for (const width of [375, 1440]) {
+  test(`the real key step: quick tips are on with one key, or the limit is reached with nothing sent and reported (#700, ${width} px)`, async ({
+    page,
+  }) => {
+    // Start-up (the 5 s expect) + the product's limit + 5 s for the
+    // stand-in prepare, send and indexing + 10 s for the checks.
+    test.setTimeout(5_000 + KEY_STEP_LIMIT_MS + 5_000 + 10_000)
+    await page.setViewportSize({ width, height: 900 })
+    const errors = await open(page, 'op-key-real')
+    await page
+      .getByRole('button', { name: 'Set up quick tips' })
+      .first()
+      .click()
+    const on = text(page, 'Quick tips are on for this device')
+    const failed = page.locator('.tab-ui .pay-progress[data-phase="failed"]')
+    await reportOnFailedWait(page, 'the real key step', () =>
+      expect(on.or(failed)).toBeVisible({ timeout: KEY_STEP_LIMIT_MS + 5_000 })
+    )
+    const engine = page.context().browser()?.browserType().name() ?? 'unknown'
+    const log = await keyStepLog(page)
+    expect(log.generateCalls).toBe(1)
+    if (await failed.isVisible()) {
+      const report = await keyStepReport(page)
+      // The limit is an accepted outcome in WebKit only (see above).
+      expect(
+        engine,
+        `the real key step reached the limit in ${engine}:\n${report}`
+      ).toBe('webkit')
+      // Only the key step's own limit is an accepted failure.
+      await expect(
+        failed.getByRole('heading', { name: KEY_TIMED_OUT.title, level: 3 })
+      ).toBeVisible()
+      expect((await backendKeys(page)).calls).toEqual([])
+      console.log(`KEY-STEP-LIMIT-REACHED engine=${engine}\n${report}`)
+      test.info().annotations.push({
+        type: 'key-step-limit',
+        description: `engine=${engine} width=${width}`,
+      })
+    } else {
+      const state = await backendKeys(page)
+      expect(state.calls.filter((c) => c.startsWith('prepare:'))).toEqual([
+        'prepare:register_key',
+      ])
+      expect(log.given).toHaveLength(1)
+      expect(await localKeys(page)).toEqual(log.given)
+      expect(state.tab.keys.map((k) => k.publicKey)).toEqual(log.given)
+      await keyStepReport(page)
+    }
     expect(errors).toEqual([])
   })
 }

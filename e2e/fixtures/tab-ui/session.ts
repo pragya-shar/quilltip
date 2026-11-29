@@ -63,9 +63,14 @@ export async function seedDevice(kind: DeviceSetup) {
   const untrace = traceKeyCalls(noteBoot)
   try {
     await setUpDevice(kind)
+    // A #700 state's ready keys, made here, before any timed step.
+    await services.prepareKeyStep()
   } finally {
     untrace()
   }
+  // In a #700 state the key calls stay traced, so a failed wait can name
+  // the call that did not settle.
+  if (scenario?.keyStep) traceKeyCalls(services.noteKeyCall)
   noteBoot('device ready')
 }
 
@@ -128,6 +133,7 @@ export const services = createFixtureServices({
   snapshot: services.snapshot,
   /** The operations' key store calls, and the keys this browser holds (#700). */
   keyStepLog: () => services.keyStepLog,
+  keyCalls: () => services.keyCalls,
   localKeys: async () =>
     (await services.keyStore().list(scope)).map((k) => k.info.publicKey),
   control: (patch: Record<string, unknown>) =>

@@ -7,7 +7,6 @@ import { useSyncExternalStore } from 'react'
 import {
   createLocalLedger,
   createSessionKeyStore,
-  type SessionKey,
   type SessionKeyStore,
 } from '../../../lib/stellar/v2/tab'
 import type { WalletGateState } from '../../../lib/payments/ui-state'
@@ -24,6 +23,14 @@ import type {
   WalletFunds,
 } from '../../../lib/tab-ui/types'
 import { FIXTURE_PASSPHRASE, FIXTURE_TAB } from './constants'
+import {
+  countedKeyStore,
+  makeReadyKeys,
+  memoryKeyStore,
+  newKeyStepLog,
+  type KeyStepLog,
+  type ReadyKey,
+} from './key-store'
 import type { KeyStepPlan } from './scenarios'
 
 type Snapshot = {
@@ -51,60 +58,19 @@ class ConvexLikeError extends Error {
   }
 }
 
-/** What the key store did for the operations, read by the tests (#700). */
-export type KeyStepLog = {
-  generateCalls: number
-  /** The public key the first, late `generate` stored. */
-  late: string | null
-  /** Public keys deleted from the store. */
-  removed: string[]
-}
-
-/**
- * The real key store, with the operation's first `generate` replaced as the
- * scenario's key step plan says (#700).
- */
-function withKeyStep(
-  real: SessionKeyStore,
-  plan: KeyStepPlan,
-  log: KeyStepLog
-): SessionKeyStore {
-  return {
-    ...real,
-    generate: (scope) => {
-      log.generateCalls += 1
-      if (log.generateCalls > 1) return real.generate(scope)
-      if (plan.generate === 'hang') return new Promise<SessionKey>(() => {})
-      if (plan.generate === 'probe-hang') {
-        // Nothing in this page made a key yet, so the first generateKey is
-        // the support check inside `generate`.
-        const subtle = globalThis.crypto.subtle
-        const generateKey = subtle.generateKey
-        subtle.generateKey = (() => {
-          subtle.generateKey = generateKey
-          return new Promise<never>(() => {})
-        }) as typeof generateKey
-        return real.generate(scope)
-      }
-      return new Promise((r) => setTimeout(r, plan.lateMs ?? 0))
-        .then(() => real.generate(scope))
-        .then((key) => {
-          log.late = key.info.publicKey
-          return key
-        })
-    },
-    forget: async (scope, publicKey) => {
-      await real.forget(scope, publicKey)
-      log.removed.push(publicKey)
-    },
-  }
-}
-
 export function createFixtureServices(params: {
   session: string
   state: string
   keyStep?: KeyStepPlan
-}): TabServices & { snapshot(): Snapshot | null; keyStepLog: KeyStepLog } {
+}): TabServices & {
+  snapshot(): Snapshot | null
+  keyStepLog: KeyStepLog
+  /** Makes the ready keys of a #700 state, during the page's setup. */
+  prepareKeyStep(): Promise<void>
+  /** The key calls after setup in a #700 state (`traceKeyCalls`). */
+  keyCalls: { step: string; ms: number }[]
+  noteKeyCall(step: string): void
+} {
   const query = `session=${encodeURIComponent(params.session)}&state=${encodeURIComponent(params.state)}`
   async function post<T>(path: string, body: unknown): Promise<T> {
     const res = await fetch(`/api/${path}?${query}`, {
@@ -159,19 +125,33 @@ export function createFixtureServices(params: {
     )
   const ready = (s: Snapshot | null) => (s && !s.loading ? s : undefined)
 
-  const keyStepLog: KeyStepLog = { generateCalls: 0, late: null, removed: [] }
+  const keyStepLog = newKeyStepLog()
+  const readyKeys: ReadyKey[] = []
+  const keyCalls: { step: string; ms: number }[] = []
+  const plan = params.keyStep
   let store: SessionKeyStore | null = null
   const keyStore = () =>
-    (store ??= params.keyStep
-      ? withKeyStep(createSessionKeyStore(), params.keyStep, keyStepLog)
-      : createSessionKeyStore())
+    (store ??= !plan
+      ? createSessionKeyStore()
+      : plan.generate === 'real'
+        ? countedKeyStore(createSessionKeyStore(), keyStepLog)
+        : memoryKeyStore(plan, keyStepLog, () => readyKeys))
 
   const signer = { current: null as string | null }
 
   return {
     snapshot: () => snapshot,
     keyStepLog,
-    keyStepLimitMs: params.keyStep?.limitMs,
+    keyCalls,
+    noteKeyCall: (step) => {
+      keyCalls.push({ step, ms: Math.round(performance.now()) })
+    },
+    prepareKeyStep: async () => {
+      // Two keys: the retry's, and the late key of `late`.
+      if (plan && plan.generate !== 'real')
+        readyKeys.push(...(await makeReadyKeys(2)))
+    },
+    keyStepLimitMs: plan?.limitMs,
     config: () => ({
       networkPassphrase: FIXTURE_PASSPHRASE,
       tabContractId: FIXTURE_TAB,

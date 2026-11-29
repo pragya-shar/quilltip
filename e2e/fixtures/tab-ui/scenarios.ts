@@ -41,10 +41,13 @@ export type KeyStepPlan = {
    * `hang`: the first `generate` never settles. `late`: it stores its key
    * `lateMs` after it started. `probe-hang`: the page's first WebCrypto
    * `generateKey`, the Ed25519 support check inside `generate`, never
-   * settles.
+   * settles. In these three the retry's key comes from the fixture's
+   * in-memory store (key-store.ts). `real`: the library's IndexedDB store
+   * and WebCrypto, end to end.
    */
-  generate: 'hang' | 'late' | 'probe-hang'
-  limitMs: number
+  generate: 'hang' | 'late' | 'probe-hang' | 'real'
+  /** The key step's limit; unset: the product's own (`KEY_STEP_LIMIT_MS`). */
+  limitMs?: number
   lateMs?: number
 }
 
@@ -766,6 +769,14 @@ const S: Scenario[] = [
     device: 'none',
     seed: (s) => open(s),
     keyStep: { generate: 'probe-hang', limitMs: 1_500 },
+  },
+  {
+    id: 'op-key-real',
+    title: 'Setting up quick tips: the real key step, with the product limit',
+    view: 'home',
+    device: 'none',
+    seed: (s) => open(s),
+    keyStep: { generate: 'real' },
   },
   {
     id: 'op-opening',
