@@ -93,6 +93,41 @@ describe('passkey ceremony', () => {
     c.dispose()
   })
 
+  it('fetches and schedules nothing after dispose, even for a fetch already going', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let answer!: (v: unknown) => void
+      begin.mockImplementationOnce(
+        () => new Promise((r) => (answer = r)) as never
+      )
+      const c = ceremony()
+      const going = c.prepare()
+      c.dispose()
+      answer({ challengeId: 'c1', expiresAt: now + 5 * 60_000, options: {} })
+      await going
+      // No renewal was scheduled: an hour later, still one fetch.
+      await vi.advanceTimersByTimeAsync(60 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(1)
+      await expect(c.prepare()).rejects.toThrow()
+      expect(begin).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a run that ends after dispose fetches no next challenge', async () => {
+    const c = ceremony()
+    await c.prepare()
+    let release!: (v: unknown) => void
+    startRegistration.mockReturnValueOnce(new Promise((r) => (release = r)))
+    const run = c.run()
+    c.dispose()
+    release({ id: 'x', rawId: 'x' })
+    await run
+    await new Promise((r) => setTimeout(r, 0))
+    expect(begin).toHaveBeenCalledTimes(1)
+  })
+
   it('ignores a second tap while a run is going', async () => {
     const c = ceremony()
     await c.prepare()

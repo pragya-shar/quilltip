@@ -99,4 +99,69 @@ describe('createFlowLoader', () => {
     expect(flow.dispose).toHaveBeenCalledTimes(1)
     expect(flow.prepare).not.toHaveBeenCalled()
   })
+
+  it('stays busy until the challenge is held, so a tap never waits for the network', async () => {
+    const challenge = deferred<unknown>()
+    const flow = { ...fakeFlow(), prepare: vi.fn(() => challenge.promise) }
+    const loader = createFlowLoader(async () => flow)
+    loader.start()
+    await tick()
+    // The code is here, the challenge is not: still busy, a tap does nothing.
+    expect(loader.state()).toBe('loading')
+    expect(loader.run()).toBeNull()
+    expect(flow.run).not.toHaveBeenCalled()
+    challenge.resolve({})
+    await tick()
+    expect(loader.state()).toBe('ready')
+  })
+
+  it('a failed challenge fetch says so, and the next tap fetches it again with the code already loaded', async () => {
+    const flow = {
+      ...fakeFlow(),
+      prepare: vi
+        .fn<() => Promise<unknown>>()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({}),
+    }
+    const load = vi.fn(async () => flow as LoadedFlow)
+    const loader = createFlowLoader(load)
+    loader.start()
+    await tick()
+    expect(loader.state()).toBe('failed')
+    expect(loader.run()).toBeNull()
+    await tick()
+    expect(loader.state()).toBe('ready')
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(flow.prepare).toHaveBeenCalledTimes(2)
+  })
+
+  it('after a run, busy again until the next challenge is held', async () => {
+    const next = deferred<unknown>()
+    let ended!: () => void
+    const done = new Promise<{ ok: false; failure: { kind: 'cancelled' } }>(
+      (r) => (ended = () => r({ ok: false, failure: { kind: 'cancelled' } }))
+    )
+    const flow = {
+      ...fakeFlow(),
+      prepare: vi
+        .fn<() => Promise<unknown>>()
+        .mockResolvedValueOnce({})
+        .mockImplementationOnce(() => next.promise),
+      run: vi.fn(() => done),
+    }
+    const loader = createFlowLoader(async () => flow as LoadedFlow)
+    loader.start()
+    await tick()
+    expect(loader.state()).toBe('ready')
+    expect(loader.run()).toBe(done)
+    // The challenge was used: busy while the run goes and until the next.
+    expect(loader.state()).toBe('loading')
+    ended()
+    await tick()
+    expect(loader.state()).toBe('loading')
+    expect(loader.run()).toBeNull()
+    next.resolve({})
+    await tick()
+    expect(loader.state()).toBe('ready')
+  })
 })

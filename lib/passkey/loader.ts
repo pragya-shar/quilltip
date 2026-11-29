@@ -30,26 +30,48 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
     for (const listener of listeners) listener()
   }
 
-  /** Loads the flow and fetches its challenge. Safe to call again. */
+  /**
+   * Loads the flow (once) and fetches its challenge. Ready only when both
+   * are held: a tap without a held challenge would wait for the network
+   * before WebAuthn, which a strict browser refuses. Safe to call again.
+   */
   function start() {
     if (gone || state === 'loading' || state === 'ready') return
     set('loading')
-    load().then(
-      (loaded) => {
-        if (gone) return loaded.dispose()
+    const loading = flow ? Promise.resolve(flow) : load()
+    loading
+      .then((loaded) => {
+        if (gone) {
+          loaded.dispose()
+          return false
+        }
         flow = loaded
-        set('ready')
-        // A failed challenge fetch is retried by the tap itself.
-        void loaded.prepare().catch(() => {})
-      },
-      () => {
-        if (!gone) set('failed')
-      }
-    )
+        return loaded.prepare().then(() => true)
+      })
+      .then(
+        (held) => {
+          if (held && !gone) set('ready')
+        },
+        () => {
+          if (!gone) set('failed')
+        }
+      )
   }
 
   function run(): Promise<PasskeyResult> | null {
-    if (state === 'ready' && flow) return flow.run()
+    if (state === 'ready' && flow) {
+      const started = flow.run()
+      // The challenge is used once; the button waits for the next one.
+      if (started) {
+        set('loading')
+        void started.finally(() => {
+          if (gone || state !== 'loading') return
+          state = 'idle'
+          start()
+        })
+      }
+      return started
+    }
     if (state === 'failed' || state === 'idle') start()
     return null
   }

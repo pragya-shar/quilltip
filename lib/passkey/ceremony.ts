@@ -94,10 +94,15 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   let timer: ReturnType<typeof setTimeout> | null = null
   let running = false
 
+  // After dispose nothing more is fetched or scheduled: a fetch or a run
+  // that ends later must not start renewals no screen is waiting for.
+  let disposed = false
+
   const fresh = (p: Prepared | null): p is Prepared =>
     p !== null && p.expiresAt - now() > RENEW_BEFORE_MS
 
   function schedule(p: Prepared) {
+    if (disposed) return
     if (timer) clearTimeout(timer)
     const wait = Math.max(1_000, p.expiresAt - now() - RENEW_BEFORE_MS)
     timer = setTimeout(() => {
@@ -108,6 +113,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
 
   /** Fetches a challenge ahead of the tap. Safe to call again. */
   function prepare(): Promise<Prepared> {
+    if (disposed) return Promise.reject(new Error('passkey ceremony closed'))
     if (fresh(held)) return Promise.resolve(held)
     if (fetching) return fetching
     fetching = deps
@@ -168,11 +174,12 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       )
       .finally(() => {
         running = false
-        void prepare().catch(() => {})
+        if (!disposed) void prepare().catch(() => {})
       })
   }
 
   function dispose() {
+    disposed = true
     if (timer) clearTimeout(timer)
     timer = null
   }
