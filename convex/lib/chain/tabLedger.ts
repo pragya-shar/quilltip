@@ -18,7 +18,7 @@ import { ConvexError } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
-import { evaluateTabReadiness } from './tabReadiness'
+import { tabReadyForOperation } from './tabReadiness'
 import {
   creditAuthorEarnings,
   newRowTotalsFields,
@@ -66,6 +66,11 @@ export const MAX_KEY_LIFETIME_LEDGERS = 30 * DAY_LEDGERS
 export const TAB_PREPARE_TTL_MS = 300_000
 /** A cached XLM price older than this is not used to price a tab tip. */
 export const TAB_PRICE_MAX_AGE_MS = 30 * 60 * 1000
+/**
+ * How far ahead of the server's clock a price's time may be: the price is
+ * stamped by the action that read it, whose clock can run a little ahead.
+ */
+export const TAB_PRICE_CLOCK_SKEW_MS = 5_000
 /**
  * A reader's limits are set in dollars: the most one tip may be, and the
  * most a day's tips may add up to, converted to XLM at the price the tip is
@@ -268,20 +273,30 @@ export async function indexedLedger(
  * server's clock: the client converts with that price, so a wrong browser
  * clock cannot make an old price convert.
  */
+/**
+ * A price a tab request may use: a positive finite figure, read at most
+ * `TAB_PRICE_MAX_AGE_MS` ago. A time further ahead than the clock skew, or
+ * not a number, is no usable price either.
+ */
+export function tabPriceIsFresh(
+  price: { priceUsd: number; fetchedAt: number },
+  now: number
+): boolean {
+  return (
+    price.priceUsd > 0 &&
+    Number.isFinite(price.priceUsd) &&
+    Number.isFinite(price.fetchedAt) &&
+    price.fetchedAt - now <= TAB_PRICE_CLOCK_SKEW_MS &&
+    now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS
+  )
+}
+
 export async function requireFreshPrice(
   ctx: QueryCtx,
   now: number
 ): Promise<void> {
   const price = await ctx.db.query('xlmPriceCache').first()
-  // A time in the future, or not a number, is no usable price either.
-  if (
-    !price ||
-    !(price.priceUsd > 0) ||
-    !Number.isFinite(price.priceUsd) ||
-    !Number.isFinite(price.fetchedAt) ||
-    price.fetchedAt > now ||
-    !(now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS)
-  )
+  if (!price || !tabPriceIsFresh(price, now))
     tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
 }
 
@@ -492,9 +507,11 @@ export async function checkTabTip(
   if (!config || config.chainEpoch !== chain.chainEpoch || !config.minTip) {
     tabError('CHAIN_CONFIG_MISSING', 'The chain configuration is not loaded.')
   }
-  // Keys, settlement and the Tab's state: the same check the screens read
+  // Keys, settlement and the Tab's state: the check the screens read
   // (`tabReady`), so a tip is not prepared or accepted that cannot settle.
-  if (!evaluateTabReadiness(args.env ?? process.env, config).ready) {
+  // With the clock too: a state that is no longer refreshed stops counting
+  // here as it does for a top-up, since the Tab may have been paused since.
+  if (!tabReadyForOperation(args.env ?? process.env, config, args.now)) {
     tabError('TAB_NOT_READY', 'Quick tips are unavailable right now.')
   }
   const minTip = BigInt(config.minTip)

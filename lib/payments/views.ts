@@ -11,6 +11,7 @@ import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
 import type { OutboxEntry } from './outbox'
+import { acceptsTabTipsAt } from './tab-state'
 import type {
   ActivityItem,
   ActivityView,
@@ -187,10 +188,17 @@ export function balanceViewOf(input: {
     limits: null,
     amounts: [],
     noAmountReason: null,
-    settlement: session?.settlement ?? {
-      enabled: false,
-      expectedWithinMs: LAG_NOTICE_MS,
-    },
+    // `accepting`: tab tips are accepted now, by this clock
+    // (`acceptsTabTipsAt`); `enabled` alone says whether settlement runs.
+    settlement: session?.settlement
+      ? {
+          ...session.settlement,
+          accepting: acceptsTabTipsAt(session.settlement, input.now),
+        }
+      : {
+          enabled: false,
+          expectedWithinMs: LAG_NOTICE_MS,
+        },
     online: input.online,
     network: 'testnet',
     exact: null,

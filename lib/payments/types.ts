@@ -157,8 +157,18 @@ export type BalanceView = {
   /** Why no amount fits now, when none does. `price`: no price is known to
    * convert the balance with, so no amount is known to fit. */
   noAmountReason: 'cap' | 'daily' | 'balance' | 'price' | null
-  /** Tips accepted but slower than the expected settlement time are lagging. */
-  settlement: { enabled: boolean; expectedWithinMs: number }
+  /**
+   * Tips accepted but slower than the expected settlement time are lagging.
+   * `accepting`: the server accepts tab tips now by the client's clock
+   * (`acceptsTabTipsAt`); false while settlement is off, the deployment is
+   * not ready, or the Tab state is older than the server's limit. Absent
+   * counts as `enabled`.
+   */
+  settlement: {
+    enabled: boolean
+    expectedWithinMs: number
+    accepting?: boolean
+  }
   online: boolean
   network: 'testnet'
   /** The exact token amount of `available`. Null until read. */
