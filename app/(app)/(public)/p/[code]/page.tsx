@@ -1,0 +1,165 @@
+import type { Metadata } from 'next'
+import { notFound } from 'next/navigation'
+import { ArticleView } from '@/components/read/ArticleView'
+import { loadArticle } from '@/components/read/loadArticle'
+import { readCover, toReadArticle } from '@/components/read/readModel'
+import { readNextBudget, readNextFor } from '@/components/read/readNext'
+import { articleTippable, publicTipTerms } from '@/components/read/tipState'
+import {
+  articleParts,
+  landingOf,
+  shareDescription,
+  sharePath,
+} from '@/lib/share/landing'
+import { readShare } from '@/lib/share/readShare'
+import {
+  getPublishedArticle,
+  proxyAnsweredMissing,
+} from '@/lib/seo/publicContent'
+import {
+  SITE_NAME,
+  articlePath,
+  toMetaDescription,
+} from '@/lib/seo/siteMetadata'
+import { readingPlainText } from '@/lib/tiptap/readingPlainText'
+import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
+import { READ_LIMIT_MS, retryHrefFor } from '@/shell/public/boundedRead'
+import { PushedHeader } from '@/shell/PushedHeader'
+import { PushedScreen } from '@/shell/PushedScreen'
+import { ReadingUnavailable } from '@/system/components/ReadingUnavailable'
+
+type SharePageProps = { params: Promise<{ code: string }> }
+
+// A shared line has one address; its article is read from where the share
+// points. A moved handle is not followed here: `resolve` gives the current
+// address.
+const reads = {
+  article: getPublishedArticle,
+  moved: async () => null,
+  proxyMissing: proxyAnsweredMissing,
+}
+
+/**
+ * The share and its article, under one read limit for both (1.5 s, as the
+ * article page): the share first, the article in what is left.
+ */
+async function load(code: string) {
+  const startedAt = Date.now()
+  const share = await readShare(code)
+  if (share.kind !== 'found') return { share, startedAt } as const
+  const landing = landingOf(code, share.resolved)
+  const parts = articleParts(share.resolved.article.href)
+  if (!landing || !parts) return { share: { kind: 'missing' }, startedAt } as const
+  const left = READ_LIMIT_MS - (Date.now() - startedAt)
+  if (left <= 0) return { share: { kind: 'unreachable' }, startedAt } as const
+  const article = await loadArticle(parts.username, parts.slug, reads, left)
+  return { share, landing, article, startedAt } as const
+}
+
+export async function generateMetadata({
+  params,
+}: SharePageProps): Promise<Metadata> {
+  const { code } = await params
+  const loaded = await load(code)
+  if (loaded.share.kind === 'unreachable')
+    return { title: 'Article unavailable', robots: { index: false } }
+  if (
+    loaded.share.kind !== 'found' ||
+    !('article' in loaded) ||
+    loaded.article.kind !== 'found'
+  )
+    return {
+      title: loaded.article?.kind === 'unreachable'
+        ? 'Article unavailable'
+        : 'Page not found',
+      robots: { index: false },
+    }
+  const article = loaded.article.article
+  const authorName = article.author.name || article.author.username
+  const description = shareDescription(
+    loaded.landing,
+    toMetaDescription(
+      article.excerpt?.trim() || readingPlainText(article.content)
+    )
+  )
+  const url = sharePath(code)
+  const cover = readCover(article.coverImage)
+  const images = cover ? [{ url: cover }] : undefined
+  return {
+    title: article.title,
+    referrer: 'no-referrer',
+    description,
+    authors: [{ name: authorName }],
+    // The article is the page; this address is one way into it.
+    alternates: {
+      canonical: articlePath(article.author.username, article.slug),
+    },
+    openGraph: {
+      type: 'article',
+      siteName: SITE_NAME,
+      title: article.title,
+      description,
+      url,
+      images,
+      authors: [authorName],
+    },
+    twitter: {
+      card: images ? 'summary_large_image' : 'summary',
+      title: article.title,
+      description,
+      images: images?.map((image) => image.url),
+    },
+  }
+}
+
+function Unreachable({ code }: { code: string }) {
+  return (
+    <PushedScreen>
+      <div className="qt-page" data-width="read">
+        <PushedHeader fallbackHref="/" backLabel="Back to Today" />
+        <ReadingUnavailable
+          what="This article"
+          retryHref={retryHrefFor(sharePath(code), {})}
+        />
+      </div>
+    </PushedScreen>
+  )
+}
+
+/**
+ * A shared line: the article view, server-rendered, with the shared line
+ * chosen before paint (`shared`), or, when the line changed, the article
+ * at the top with one notice. No banner, no card and no sharer's name. An
+ * unknown code, a removed article and a cleared row are the same 404; a
+ * read that runs out of time is the article's unreachable state.
+ */
+export default async function SharePage({ params }: SharePageProps) {
+  const { code } = await params
+  const loaded = await load(code)
+  if (loaded.share.kind === 'unreachable') return <Unreachable code={code} />
+  if (loaded.share.kind !== 'found' || !('article' in loaded)) notFound()
+  if (loaded.article.kind === 'unreachable') return <Unreachable code={code} />
+  if (loaded.article.kind !== 'found') notFound()
+  const article = loaded.article.article
+
+  const { html } = renderReadingHtml(article.content)
+  if (html === undefined) return <Unreachable code={code} />
+  const left = readNextBudget(Date.now() - loaded.startedAt)
+  const [readNext, tippable, tipTerms] = await Promise.all([
+    readNextFor(article._id, left),
+    articleTippable(article._id, left),
+    publicTipTerms(left),
+  ])
+  return (
+    <ArticleView
+      article={{ ...toReadArticle(article), tippable }}
+      bodyHtml={html}
+      readNext={readNext}
+      tipTerms={tipTerms}
+      shared={loaded.landing}
+    />
+  )
+}
+
+export const dynamic = 'force-dynamic'
+export const dynamicParams = true
