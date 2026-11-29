@@ -660,6 +660,7 @@ describe('write.publish', () => {
     expect(
       await errorCode(
         w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
           id: d.id,
           baseUpdatedAt: d.updatedAt - 1,
         })
@@ -674,6 +675,7 @@ describe('write.publish', () => {
     expect(
       await errorCode(
         w.other.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
           id: d.id,
           baseUpdatedAt: d.updatedAt,
         })
@@ -688,6 +690,7 @@ describe('write.publish', () => {
     vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
     const d = await draft(w)
     const result = await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
@@ -705,6 +708,7 @@ describe('write.publish', () => {
     const w = await setup()
     const first = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: first.id,
       baseUpdatedAt: first.updatedAt,
     })
@@ -731,6 +735,7 @@ describe('write.publish', () => {
       })
     })
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: (await row(w, d.id))!.updatedAt,
     })
@@ -751,6 +756,7 @@ describe('write.publish', () => {
     const w = await setup()
     const off = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: off.id,
       baseUpdatedAt: off.updatedAt,
       permanentCopy: true,
@@ -761,6 +767,7 @@ describe('write.publish', () => {
     vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
     const on = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: on.id,
       baseUpdatedAt: on.updatedAt,
       permanentCopy: true,
@@ -782,7 +789,11 @@ describe('write.publish', () => {
     const base = (await row(w, d.id))!.updatedAt
     expect(
       await errorCode(
-        w.writer.mutation(api.write.publish, { id: d.id, baseUpdatedAt: base })
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: base,
+        })
       )
     ).toBe('document-too-large')
     expect((await row(w, d.id))!.published).toBe(false)
@@ -792,13 +803,18 @@ describe('write.publish', () => {
     const w = await setup()
     const d = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
     const base = (await row(w, d.id))!.updatedAt
     expect(
       await errorCode(
-        w.writer.mutation(api.write.publish, { id: d.id, baseUpdatedAt: base })
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: base,
+        })
       )
     ).toBe('already-published')
   })
@@ -830,6 +846,7 @@ describe('what a publish stores', () => {
     })
     expect((await row(w, d.id))!.content).toEqual(crafted)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
@@ -842,6 +859,34 @@ describe('what a publish stores', () => {
     expect(published.content).toEqual(
       sanitizeReadingDoc(crafted as never, { storageOrigin: null })
     )
+  })
+
+  test('the earlier publish paths store the reading form too', async () => {
+    const w = await setup()
+    const reading = sanitizeReadingDoc(crafted as never, {
+      storageOrigin: null,
+    })
+    // articles.publishArticle
+    const legacy = await w.writer.mutation(api.write.saveDraft, {
+      title: 'The Ferry Timetable',
+      content: crafted,
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
+    )
+    await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
+    const viaPublish = (await row(w, legacy.id))!
+    expect(viaPublish.published).toBe(true)
+    expect(viaPublish.content).toEqual(reading)
+    // articles.createArticle, published
+    const created = await w.writer.mutation(api.articles.createArticle, {
+      title: 'The Ferry Once More',
+      content: crafted,
+      excerpt: 'A morning crossing.',
+      published: true,
+    })
+    expect((await row(w, created))!.content).toEqual(reading)
+    expect(JSON.stringify(reading)).not.toContain('javascript:')
   })
 
   test('the excerpt comes from the words; tags and the cover are kept', async () => {
@@ -860,6 +905,10 @@ describe('what a publish stores', () => {
       })
     )
     await w.writer.mutation(api.write.publish, {
+      shown: {
+        cover: 'https://elsewhere.example/cover.png',
+        tags: ['hidden-tag'],
+      },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
@@ -881,6 +930,7 @@ describe('what a publish stores', () => {
         ctx.db.patch(d.id, { tags: ['Lighthouses'], updatedAt: d.updatedAt })
       )
       await w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: ['Lighthouses'] },
         id: d.id,
         baseUpdatedAt: d.updatedAt,
         ...(remove ? { removeTags: true } : {}),
@@ -913,11 +963,88 @@ describe('what a publish stores', () => {
       })
     )
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: 'https://elsewhere.example/cover.png', tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
       removeCover: true,
     })
     expect((await row(w, d.id))!.coverImage).toBeUndefined()
+  })
+
+  test('a cover or tags other than the sheet showed are a change: nothing is published', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Harbour Lights',
+      content: doc('The lamps come on at dusk.'),
+    })
+    // The sheet showed one tag and no cover; the earlier editor, on
+    // another device, then set others. The time is the draft's own, so
+    // asking again at it does not pass either.
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, { tags: ['Lighthouses'], updatedAt: d.updatedAt })
+    )
+    const shown = { cover: null, tags: ['Lighthouses'] }
+    for (const change of [
+      { tags: ['Politics'] },
+      { tags: ['Lighthouses', 'Politics'] },
+      { coverImage: 'https://elsewhere.example/cover.png' },
+    ]) {
+      await w.t.run((ctx) =>
+        ctx.db.patch(d.id, {
+          tags: ['Lighthouses'],
+          coverImage: undefined,
+          ...change,
+        })
+      )
+      const base = (await row(w, d.id))!.updatedAt
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown,
+            id: d.id,
+            baseUpdatedAt: base,
+          })
+        ),
+        JSON.stringify(change)
+      ).toBe('draft-changed')
+      // Removing what was shown does not pass either.
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown,
+            id: d.id,
+            baseUpdatedAt: base,
+            removeTags: true,
+            removeCover: true,
+          })
+        ),
+        JSON.stringify(change)
+      ).toBe('draft-changed')
+      expect((await row(w, d.id))!.published).toBe(false)
+    }
+  })
+
+  test('a blank tag is not shown and not published', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Harbour Lights',
+      content: doc('The lamps come on at dusk.'),
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, {
+        tags: [' Lighthouses ', '', '   ', 'Ferries'],
+        coverImage: '  ',
+        updatedAt: d.updatedAt,
+      })
+    )
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: ['Lighthouses', 'Ferries'] },
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.tags).toEqual(['Lighthouses', 'Ferries'])
+    expect(published.coverImage).toBeUndefined()
   })
 
   describe('pictures', () => {
@@ -945,6 +1072,7 @@ describe('what a publish stores', () => {
         content,
       })
       await w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
         id: d.id,
         baseUpdatedAt: d.updatedAt,
       })
@@ -983,6 +1111,7 @@ describe('what a publish stores', () => {
       expect(
         await errorCode(
           w.writer.mutation(api.write.publish, {
+            shown: { cover: null, tags: [] },
             id: d.id,
             baseUpdatedAt: d.updatedAt,
           })
@@ -1006,6 +1135,7 @@ describe('what a publish stores', () => {
       expect(
         await errorCode(
           w.writer.mutation(api.write.publish, {
+            shown: { cover: null, tags: [] },
             id: d.id,
             baseUpdatedAt: d.updatedAt,
           })
@@ -1285,8 +1415,13 @@ describe('review: publish rules and steps', () => {
     })
     return { id: d.id, updatedAt: (await row(w, d.id))!.updatedAt }
   }
-  const publishOf = (w: World, d: { id: Id<'articles'>; updatedAt: number }) =>
+  const publishOf = (
+    w: World,
+    d: { id: Id<'articles'>; updatedAt: number },
+    tags: string[] = []
+  ) =>
     w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
@@ -1331,7 +1466,9 @@ describe('review: publish rules and steps', () => {
     const expected = await w.t.run(async (ctx) =>
       publishContentAnchor((await ctx.db.get(d.id))!)
     )
-    const result = await publishOf(w, { id: d.id, updatedAt: base.updatedAt })
+    const result = await publishOf(w, { id: d.id, updatedAt: base.updatedAt }, [
+      'Essays',
+    ])
     expect(result.contentHash).toBe(expected.contentHash)
     const other = await ready(
       w,
@@ -1399,6 +1536,7 @@ describe('publishing without a receiving address', () => {
       publishContentAnchor((await ctx.db.get(first.id))!)
     )
     const result = await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: first.id,
       baseUpdatedAt: first.updatedAt,
     })
@@ -1422,6 +1560,7 @@ describe('publishing without a receiving address', () => {
       })
     })
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: again.id,
       baseUpdatedAt: (await row(w, again.id))!.updatedAt,
     })
