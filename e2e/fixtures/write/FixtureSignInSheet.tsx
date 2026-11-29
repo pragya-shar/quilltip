@@ -6,7 +6,8 @@ import { Sheet } from '../../../system/components/Sheet'
 import type { SheetComponentProps } from '../../../shell/sheetRegistry'
 import { signInAs } from './convex-react'
 
-/** A stand-in sign-in sheet: signs in as the fixture's existing writer.
+/** A stand-in sign-in sheet: signs in as the fixture's existing writer,
+ * or makes a new account (the fixture's newcomer).
  * It keeps what it was opened with, for the tests: the sign-in package
  * takes only intents its own builders made. As the real sheet does, it
  * keeps the intent while open and marks it once the sign-in succeeds, so
@@ -38,6 +39,18 @@ export function FixtureSignInSheet({
         }}
       >
         Sign in as Kim
+      </Button>
+      {/* A new account made in this tab: no name and no chosen link yet. */}
+      <Button
+        variant="secondary"
+        block
+        onClick={() => {
+          markIntentSignedIn()
+          signInAs('u5')
+          onClose()
+        }}
+      >
+        Create an account
       </Button>
     </Sheet>
   )

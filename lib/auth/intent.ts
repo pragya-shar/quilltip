@@ -1,4 +1,9 @@
 import { sameSitePath } from './returnPath'
+import {
+  PROFILE_NAME_MAX_LENGTH,
+  profileNameError,
+} from '@/lib/profile/profileRules'
+import { HANDLE_MAX_LENGTH, handleFormatError } from '@/lib/profile/handleRules'
 import { isSigningOut } from '@/shell/signOut/state'
 import {
   INTENT_KEY,
@@ -78,6 +83,10 @@ export type SignInIntent = Built &
         kind: 'publish'
         path: string
         draftId: string
+        /** A newcomer's name and link, typed before signing up, to save
+         * and publish under once the account is made in this tab. */
+        name?: string
+        handle?: string
       }
     | {
         /** Words only on this device, to go to the account after sign-in. */
@@ -185,9 +194,30 @@ export function parseIntent(value: unknown): SignInIntent | null {
         passage: line,
       })
     }
-    case 'publish':
+    case 'publish': {
       if (!id(value.draftId)) return null
+      // Both or neither, each by the profile's own rule; anything else
+      // drops the whole intent.
+      if ((value.name === undefined) !== (value.handle === undefined))
+        return null
+      if (value.name !== undefined) {
+        if (
+          !shortString(value.name, PROFILE_NAME_MAX_LENGTH) ||
+          profileNameError(value.name) !== null ||
+          !shortString(value.handle, HANDLE_MAX_LENGTH) ||
+          handleFormatError(value.handle) !== null
+        )
+          return null
+        return built({
+          kind: 'publish',
+          path: at,
+          draftId: value.draftId,
+          name: value.name,
+          handle: value.handle,
+        })
+      }
       return built({ kind: 'publish', path: at, draftId: value.draftId })
+    }
     case 'draft':
       if (!id(value.draftId)) return null
       return built({ kind: 'draft', path: at, draftId: value.draftId })

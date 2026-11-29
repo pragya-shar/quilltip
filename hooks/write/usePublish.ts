@@ -31,6 +31,7 @@ import {
 } from '@/lib/drafts/justPublished'
 import { firstFullSentence } from '@/lib/drafts/shareLine'
 import { tipsBeforePublishing } from '@/lib/drafts/tipsRegistrar'
+import { WRITER_SHARE } from '@/lib/drafts/writerShare'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -41,6 +42,11 @@ export type PublishProps = {
   session: DraftSession
   /** The chosen line went with an edit. */
   shareLineLost: boolean
+  /** Signed out: Publish signs the writer up first, keeping the name and
+   * link typed here for the publish that follows (EditorApp). */
+  signIn?: (fields: { name: string; handle: string } | null) => void
+  /** Back from signing up: the name and link typed before it. */
+  kept?: { name: string; handle: string }
 }
 
 function plainError(error: unknown): string {
@@ -58,7 +64,8 @@ const OFFLINE_WORDS =
 const LEFT = Symbol('left')
 const OFFLINE = Symbol('offline')
 
-export function usePublish({ session, shareLineLost }: PublishProps) {
+export function usePublish(props: PublishProps) {
+  const { session, shareLineLost } = props
   const router = useRouter()
   const convex = useConvex()
   useSyncExternalStore(
@@ -112,10 +119,15 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     api.publishing.registrationState,
     serverId ? { articleId: serverId as Id<'articles'> } : 'skip'
   )
-  const tipsWords = tipsBeforePublishing(
-    serverId ? registration : undefined,
-    link === undefined ? undefined : link?.state === 'verified'
-  )
+  // Signed out, the account is not known yet: the one line true for every
+  // writer (design: the Publish sheet keeps it).
+  const signedOut = user === null
+  const tipsWords = signedOut
+    ? `You keep ${WRITER_SHARE} of every tip.`
+    : tipsBeforePublishing(
+        serverId ? registration : undefined,
+        link === undefined ? undefined : link?.state === 'verified'
+      )
   // What an earlier editor set on the draft, which Write does not edit: a
   // cover image and tags, both kept unless the writer removes them here.
   const row = useQuery(
@@ -134,7 +146,8 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     doc,
     sources: deploymentSources(),
     user: { name: user?.name, username: user?.username },
-    saved: session.status.kind === 'saved',
+    // Signed out, signing up adds the draft to the account first.
+    saved: signedOut || session.status.kind === 'saved',
     held: session.held,
     cover,
   })
@@ -142,9 +155,8 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   // holds is published unseen.
   const loading =
     user === undefined ||
-    link === undefined ||
-    !tipsWords ||
-    (!!serverId && row === undefined)
+    (!signedOut &&
+      (link === undefined || !tipsWords || (!!serverId && row === undefined)))
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
   /** Publishes; `profile` when the first-article form was shown. */
@@ -316,6 +328,9 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
 
   return {
     loading,
+    signedOut,
+    signIn: props.signIn ?? null,
+    kept: props.kept ?? null,
     check,
     tipsWords,
     user,

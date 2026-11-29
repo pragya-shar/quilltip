@@ -19,23 +19,26 @@ export type HandleStatus =
   | 'available'
   | 'taken'
   | 'current'
+  /** Signed out: the link's form is fine, and the account checks it once
+   * there is one (handles.checkHandle needs a signed-in person). */
+  | 'unchecked'
 
 const CHECK_AFTER_MS = 300
 
-export function useHandleEditor(initial: string) {
+export function useHandleEditor(initial: string, { check = true } = {}) {
   const [value, setValue] = useState(initial)
   const handle = value.trim()
   const formatError = handle ? handleFormatError(handle) : null
   // Check a handle once the writer pauses, never one the rule refuses.
   const [asked, setAsked] = useState<string | null>(null)
   useEffect(() => {
-    if (!handle || formatError) {
+    if (!check || !handle || formatError) {
       setAsked(null)
       return
     }
     const timer = setTimeout(() => setAsked(handle), CHECK_AFTER_MS)
     return () => clearTimeout(timer)
-  }, [handle, formatError])
+  }, [check, handle, formatError])
   const answer = useQuery(
     api.handles.checkHandle,
     asked ? { handle: asked } : 'skip'
@@ -45,6 +48,7 @@ export function useHandleEditor(initial: string) {
   let status: HandleStatus
   if (!handle) status = 'empty'
   else if (formatError) status = 'invalid'
+  else if (!check) status = 'unchecked'
   else if (asked !== handle || answer === undefined) status = 'checking'
   else status = answer.status === 'invalid' ? 'invalid' : answer.status
 

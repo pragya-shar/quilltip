@@ -1,6 +1,14 @@
 'use client'
 
-import { useState, type FormEvent, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
+import { useConvex } from 'convex/react'
+import { api } from '@/convex/_generated/api'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { Skeleton } from '@/system/components/Skeleton'
@@ -9,7 +17,11 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { useHandleEditor } from '@/hooks/profile/useHandleEditor'
 import { usePublish, type PublishProps } from '@/hooks/write/usePublish'
 import { profileNameError } from '@/lib/profile/profileRules'
-import { handleBaseFromName } from '@/lib/profile/handleRules'
+import {
+  HANDLE_MAX_LENGTH,
+  handleBaseFromName,
+  handleFormatError,
+} from '@/lib/profile/handleRules'
 import { WRITER_LINK_PREFIX } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { CoverThumb } from './CoverThumb'
@@ -31,12 +43,54 @@ const TAGS_SHOWN = 6
  */
 export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const publish = usePublish(props)
-  const handle = useHandleEditor('')
+  const convex = useConvex()
+  // Signed out, the account cannot check a link yet: it is checked once
+  // the writer has signed up, before anything is published.
+  const handle = useHandleEditor('', { check: !publish.signedOut })
   const [name, setName] = useState('')
   // Until the writer types a link of their own, it follows the name (the
   // same check as a typed one; saved only by Publish).
   const [linkTyped, setLinkTyped] = useState(false)
   const [tried, setTried] = useState(false)
+  const linkField = useRef<HTMLInputElement>(null)
+
+  // Back from signing up with the name and link typed before it, on an
+  // account made just now (no name or chosen link yet): the same press
+  // publishes once the link is checked free. A taken link stops here with
+  // the nearest free one filled in; the writer presses once more.
+  const kept = publish.kept
+  const newAccount =
+    !publish.loading && !publish.signedOut && publish.check.needsNameAndLink
+  const [carried, setCarried] = useState<'no' | 'filled' | 'done'>('no')
+  const [takenLine, setTakenLine] = useState<string | null>(null)
+  useEffect(() => {
+    if (!kept || !newAccount || carried !== 'no') return
+    setName(kept.name)
+    handle.setValue(kept.handle)
+    setLinkTyped(true)
+    setCarried('filled')
+  }, [kept, newAccount, carried, handle])
+  useEffect(() => {
+    if (!kept || carried !== 'filled') return
+    if (handle.handle !== kept.handle) return
+    if (handle.status === 'available') {
+      setCarried('done')
+      if (!profileNameError(name) && publish.check.refusals.length === 0)
+        void publish.publish({ name, saveHandle: handle.save })
+      return
+    }
+    if (handle.status !== 'taken') return
+    setCarried('done')
+    void nearestFree(convex, kept.handle).then((free) => {
+      if (free) handle.setValue(free)
+      setTakenLine(
+        free
+          ? `${kept.handle} was taken, so your link is now ${free}. You can change it before you publish.`
+          : `${kept.handle} was taken. Choose another link before you publish.`
+      )
+      linkField.current?.focus()
+    })
+  }, [kept, carried, handle, name, publish, convex])
   // Every tag that is published is shown: past the first few, behind a
   // count the writer opens.
   const [allTags, setAllTags] = useState(false)
@@ -86,7 +140,10 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
 
   const form = publish.check.needsNameAndLink
   const nameError = form ? profileNameError(name) : null
-  const formReady = !form || (!nameError && handle.status === 'available')
+  const linkReady =
+    handle.status === 'available' ||
+    (publish.signedOut && handle.status === 'unchecked')
+  const formReady = !form || (!nameError && linkReady)
   const linkError =
     tried || handle.status === 'taken' ? (handle.error ?? null) : null
   // Publish is not pressable until the name is given and the link is
@@ -94,7 +151,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const notReady = !form
     ? null
     : (nameError ??
-      (handle.status === 'available'
+      (linkReady
         ? null
         : handle.status === 'checking'
           ? 'Checking that the link is free…'
@@ -109,6 +166,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const publishNow = () => {
     setTried(true)
     if (blocked || !formReady) return
+    // Signed out: sign up first; the name and link go with the press.
+    if (publish.signIn) {
+      publish.signIn({ name: name.trim(), handle: handle.handle })
+      return
+    }
     void publish.publish(form ? { name, saveHandle: handle.save } : null)
   }
 
@@ -154,6 +216,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
             spellCheck={false}
             value={handle.value}
             onChange={(event) => {
+              setTakenLine(null)
               handle.setValue(event.target.value)
               // Cleared: the name suggests one again.
               setLinkTyped(event.target.value.trim() !== '')
@@ -167,9 +230,17 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
                   ? 'That link is free.'
                   : handle.status === 'checking'
                     ? 'Checking…'
-                    : 'Letters, numbers and underscores.'
+                    : handle.status === 'unchecked'
+                      ? 'Checked when you publish.'
+                      : 'Letters, numbers and underscores.'
             }
+            ref={linkField}
           />
+          {takenLine ? (
+            <p className="qt-write-publish__note" role="status">
+              {takenLine}
+            </p>
+          ) : null}
         </div>
       ) : null}
 
@@ -285,15 +356,46 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           >
             Publish
           </Button>
-          {/* Under the button, so the button never moves as the reason
-              comes and goes. */}
-          {notReady ? (
-            <p className="qt-write-publish__note" aria-live="polite">
-              {notReady}
+          {publish.signIn ? (
+            <Button
+              type="button"
+              variant="quiet"
+              size="l"
+              block
+              onClick={() => publish.signIn?.(null)}
+            >
+              I have an account
+            </Button>
+          ) : null}
+          {/* The reason, under the buttons, in room kept for two lines
+              while the form is shown: the sheet grows from the bottom, so
+              a line coming and going would move Publish. */}
+          {form ? (
+            <p className="qt-write-publish__reason" aria-live="polite">
+              {/* Said once: not again when the link's own error says it. */}
+              {notReady !== linkError ? notReady : null}
             </p>
           ) : null}
         </>
       )}
     </form>
   )
+}
+
+/** The nearest free form of a link that was taken (`link_2`, `link_3`…),
+ * by the account's own check; null when none of the first few is free. */
+async function nearestFree(
+  convex: ReturnType<typeof useConvex>,
+  handle: string
+): Promise<string | null> {
+  for (let n = 2; n <= 9; n++) {
+    const suffix = `_${n}`
+    const candidate = `${handle.slice(0, HANDLE_MAX_LENGTH - suffix.length)}${suffix}`
+    if (handleFormatError(candidate)) continue
+    const answer = await convex
+      .query(api.handles.checkHandle, { handle: candidate })
+      .catch(() => null)
+    if (answer?.status === 'available') return candidate
+  }
+  return null
 }
