@@ -6,8 +6,9 @@
  * The ranking keeps to RANKING_BYTE_BUDGET of the bytes, and stops counting
  * while the remaining budget is below RANKING_BYTE_RESERVE or the remaining
  * documents below RANKING_DOCUMENT_RESERVE: the candidates not counted then
- * fall outside the window and `rankingWindowShort` tells the reader. The
- * listing still loads.
+ * fall outside the window and `rankingWindowShort` is set in the browse
+ * meta, which reaches the client. No screen shows the flag today (not
+ * built). The listing still loads.
  *
  * scripts/tips/browse-ranking.test.ts pins the worst case under the budget
  * for rows of the measured full shape (every field present, strings at 64

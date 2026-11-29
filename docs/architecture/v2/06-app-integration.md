@@ -310,12 +310,19 @@ of the trending score count tips by `countsAsPaid`, with these settings:
 - With no counted article, Featured falls back to the newest articles with
   the line "No reader-supported stories yet".
 
-The listing reports in `browseMeta` when a count is not exact: the read budget
-cut the window short (`rankingWindowShort`; the articles left out sort as
-outside the window), an article has more than 50 tip rows
+The listing sets flags in `browseMeta` when a count is not exact: the read
+budget cut the window short (`rankingWindowShort`; the articles left out sort
+as outside the window), an article has more than 50 tip rows
 (`rankingIncomplete`), or more than 200 test accounts are flagged
-(`testAccountsIncomplete`; test accounts then count for that request). Listing
-cards show no tip count.
+(`testAccountsIncomplete`; test accounts then count for that request). The
+flags reach the client; no screen shows them to the reader today (not built).
+Listing cards show no tip count.
+
+Ranking ignores test accounts; a ranking count can therefore be lower than the
+article's own tip figure.
+
+Ranking reads tip rows only, by the rule above. It reads no stored earnings
+(`authorEarnings`) and treats no stored total as paid.
 
 Not a count by this rule: the stored `articles.tipCount` and `totalTipsUsd`.
 A new article starts them at 0 and no tip updates them; earlier articles keep

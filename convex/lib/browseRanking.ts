@@ -51,6 +51,10 @@ export type RankingTally = {
   rowsRead: number
 }
 
+/**
+ * Flags of the browse meta (`browseMeta`). They reach the client with the
+ * listing; no screen shows them today (not built).
+ */
 export type RankingMeta = {
   /** The read budget ran low: newer candidates were counted, the rest not. */
   rankingWindowShort?: boolean

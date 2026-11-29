@@ -7,7 +7,13 @@ import { convexTest } from 'convex-test'
 import { getConvexSize, type GenericValidator } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
+import {
+  paginateReadingRoomMatches,
+  readingRoomRankKey,
+} from '../../convex/lib/articleBrowseSort'
+import { rankingWindow } from '../../convex/lib/browseRanking'
+import type { ReadingRoomRank } from '../../convex/lib/readingRoomIndex'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
   RANKING_ROWS_PER_ARTICLE,
@@ -482,6 +488,157 @@ describe('getRankingTallies: only listed articles get a count (#818)', () => {
     expect((await ask(t, Array(RANKING_WINDOW).fill(listed))).tallies).toEqual([
       { articleId: listed, count: 2, complete: true },
     ])
+  })
+})
+
+describe('every listing path ranks and shows alike (#818)', () => {
+  // One writer, so the writer search covers every article.
+  async function setup() {
+    const t = newTest()
+    const writer = await user(t, 'stonewriter')
+    const reader = await user(t, 'reader')
+    const qa = await user(t, 'qareader', true)
+    const a = await article(t, writer, 'a', 1, {
+      tipCount: 7,
+      totalTipsUsd: 7.5,
+    })
+    await tips(t, a, reader, PAID, 2)
+    const b = await article(t, writer, 'b', 2, {
+      tipCount: 3,
+      totalTipsUsd: 1,
+      highlightCount: 4,
+    })
+    await tips(t, b, reader, PAID, 1, 'highlightTips')
+    const c = await article(t, writer, 'c', 3, { tipCount: 9, totalTipsUsd: 9 })
+    await tips(t, c, qa, PAID, 3)
+    await article(t, writer, 'd', 4, { highlightCount: 1 })
+    await t.mutation(internal.readingRoomIndex.backfill, {})
+    const slugOf = new Map(
+      (await t.run((ctx) => ctx.db.query('articles').collect())).map((r) => [
+        r._id as string,
+        r.slug,
+      ])
+    )
+    return { t, slugOf }
+  }
+  const search = { search: 'stonewriter', searchByWriterOrTitle: true }
+
+  async function scan(t: T): Promise<ReadingRoomRank[]> {
+    const rows: ReadingRoomRank[] = []
+    let cursor: string | null = null
+    for (;;) {
+      const batch: {
+        page: ReadingRoomRank[]
+        isDone: boolean
+        continueCursor: string
+      } = await t.query(api.articles.scanReadingRoomSearch, {
+        search: search.search,
+        paginationOpts: { cursor, numItems: 50 },
+      })
+      rows.push(...batch.page)
+      if (batch.isDone) return rows
+      cursor = batch.continueCursor
+    }
+  }
+
+  it('no listing output carries the stored tip figures', async () => {
+    const { t } = await setup()
+    const plain = await list(t, {})
+    const indexed = await t.query(api.articles.listArticles, {
+      ...search,
+      limit: 50,
+    })
+    expect('scanRequired' in indexed).toBe(false)
+    const rows = await scan(t)
+    const page = await t.query(api.articles.loadReadingRoomSearchPage, {
+      ids: rows.map((r) => r.articleId),
+    })
+    for (const [path, cards] of [
+      ['plain list', plain.articles],
+      ['indexed reading room', indexed.articles],
+      ['search page', page],
+      ['scan rows', rows],
+    ] as const) {
+      expect(cards.length, path).toBe(4)
+      for (const card of cards) {
+        expect(card, path).not.toHaveProperty('tipCount')
+        expect(card, path).not.toHaveProperty('totalTipsUsd')
+      }
+    }
+  })
+
+  it('the server listing, the indexed branch and the client scan sort alike', async () => {
+    const { t, slugOf } = await setup()
+    const rows = await scan(t)
+    const window = rankingWindow(rows, readingRoomRankKey).map(
+      (r) => r.articleId
+    )
+    const { tallies, ...rankingMeta } = await t.query(
+      api.articles.getRankingTallies,
+      { articleIds: window }
+    )
+    for (const [view, sort] of [
+      ['featured', 'newest'],
+      ['latest', 'most_tipped'],
+      ['trending', 'newest'],
+    ] as const) {
+      const server = slugs(await list(t, { view, sort }))
+      const indexed = (
+        await t.query(api.articles.listArticles, {
+          ...search,
+          view,
+          sort,
+          limit: 50,
+        })
+      ).articles.map((a) => a.slug)
+      // The client scan path, as hooks/convex/useArticles.ts runs it.
+      const client = paginateReadingRoomMatches(rows, {
+        view,
+        sort,
+        limit: 50,
+        tallies: new Map(
+          tallies.map((x) => [x.articleId, { ...x, rowsRead: 0 }])
+        ),
+        rankingMeta,
+      }).slice.map((r) => slugOf.get(r.articleId))
+      expect(indexed, `${view} ${sort} indexed`).toEqual(server)
+      expect(client, `${view} ${sort} client`).toEqual(server)
+    }
+    // The expected orders: b (passage tip) and a (2 tips) count; c's tips
+    // are from a test account.
+    expect(slugs(await list(t, { view: 'featured' }))).toEqual(['a', 'b'])
+    expect(slugs(await list(t, { view: 'trending' }))).toEqual([
+      'b',
+      'a',
+      'd',
+      'c',
+    ])
+  })
+})
+
+/** Ranking reads tip rows only: no earnings module, no earnings table. */
+describe('the ranking reads no stored earnings (#818)', () => {
+  const sources = import.meta.glob(
+    [
+      '../../convex/lib/browseRanking.ts',
+      '../../convex/lib/browseRankingTally.ts',
+      '../../convex/lib/rankingReads.ts',
+      '../../convex/lib/articleBrowseSort.ts',
+    ],
+    { query: '?raw', import: 'default', eager: true }
+  ) as Record<string, string>
+
+  it('imports no earnings module and names no earnings table', () => {
+    expect(Object.keys(sources)).toHaveLength(4)
+    for (const [path, source] of Object.entries(sources)) {
+      const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1])
+      for (const name of imports) {
+        expect(name, path).not.toMatch(/[Ee]arnings/)
+      }
+      expect(source, path).not.toMatch(
+        /'authorEarnings'|totalEarned|earned(Cents|BaseUnits)/
+      )
+    }
   })
 })
 
