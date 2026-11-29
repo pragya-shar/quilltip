@@ -59,6 +59,8 @@ const openingValidator = v.object({
   shorter: v.array(
     v.object({
       words: v.number(),
+      /** The cut ends inside a sentence: "…" follows the last word. */
+      ellipsis: v.boolean(),
       readMoreHref: v.string(),
       minutesLeft: v.number(),
       peek: v.string(),
@@ -346,6 +348,7 @@ export const opening = query({
           peek: text.peek,
           shorter: shorterOpeningsOf(article.content, text).map((cut) => ({
             words: cut.words,
+            ellipsis: cut.ellipsis,
             readMoreHref: top
               ? href
               : `${href}#${readAnchor(cut.nextParagraph)}`,

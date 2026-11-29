@@ -180,7 +180,7 @@ function wordsThroughSentences(paragraph: Node): number[] {
 /**
  * A paragraph cut to at most `max` words: after the last whole sentence
  * that keeps at least half of them (or the opening's minimum), else at a
- * word with an ellipsis. `sentence` is the index, among the paragraph's
+ * word with an ellipsis (`wordCut`). `sentence` is the index, among the paragraph's
  * sentences, of the first one not fully shown: where reading continues.
  */
 function cutParagraph(
@@ -202,9 +202,10 @@ function cutParagraph(
       words: shown,
       sentence: whole,
     }
+  const cut = wordCut(text, max)
   return {
-    text: `${words.slice(0, max).join(' ')}…`,
-    words: max,
+    text: `${words.slice(0, cut).join(' ')}…`,
+    words: cut,
     sentence: whole,
   }
 }
@@ -273,30 +274,68 @@ export function openingOf(content: unknown): {
   }
 }
 
+/** The fewest words a shorter opening shows: about three lines on a phone. */
+export const SHORTER_FLOOR_WORDS = 20
+
 /**
  * Word budgets of the shorter openings, in order. A phone too short for
  * the whole opening shows the longest of them whose Read more clears the
- * bar (the page measures before its first paint); the last shows only the
- * title and the byline. Each is the body's first words, cut after a whole
- * sentence, so each is a part of the whole opening.
+ * bar (the page measures before its first paint); the last is a floor, and
+ * where even the floor does not clear the bar, it stays and Read more needs
+ * a scroll. Each is a part of the whole opening.
  */
-export const SHORTER_WORDS = [60, 35, 0] as const
+export const SHORTER_WORDS = [60, 35, SHORTER_FLOOR_WORDS] as const
 
 export type ShorterOpening = {
-  /** The body's first `words` words are shown. */
+  /** The body's first `words` words are shown; never 0. */
   words: number
+  /** The cut ends inside a sentence: the page shows "…" after it. */
+  ellipsis: boolean
   /** The `bodyParagraphs` index where reading continues. */
   nextParagraph: number
   /** The first words not shown (PEEK_WORDS at most). */
   peek: string
 }
 
+/** Quotes and brackets that open: a word cut never ends on one left open. */
+const OPENERS: Record<string, string> = {
+  '“': '”',
+  '‘': '’',
+  '"': '"',
+  "'": "'",
+  '(': ')',
+  '[': ']',
+  '{': '}',
+  '«': '»',
+  '‹': '›',
+}
+
+/** At most `max` whole words of `text`, never ending on a word that opens
+ * a quote or a bracket it does not close, nor straight after a comma; at
+ * least one word. */
+function wordCut(text: string, max: number): number {
+  const words = text.split(' ').filter(Boolean)
+  let shown = Math.min(Math.max(max, 1), words.length)
+  const opensUnclosed = (word: string) => {
+    const close = OPENERS[word[0] ?? '']
+    return close !== undefined && !word.slice(1).includes(close)
+  }
+  const afterComma = (word: string) => /[,،，、]$/.test(word)
+  while (
+    shown > 1 &&
+    (opensUnclosed(words[shown - 1]!) || afterComma(words[shown - 1]!))
+  )
+    shown--
+  return shown
+}
+
 /**
  * The shorter openings of an article whose opening is `whole`, one per
  * SHORTER_WORDS budget: whole paragraphs up to the budget and, when that
- * shows less than half of it, the next paragraph cut after a sentence. A
- * budget no sentence fits takes the next shorter one's cut, and none
- * shows more than `whole`, so a page can always shorten to any of them.
+ * shows less than half of it, the next paragraph cut after a sentence,
+ * else at a word with an ellipsis. None shows more than `whole` or than
+ * the budget before it, so a page can always shorten to any of them, and
+ * none shows 0 words.
  */
 export function shorterOpeningsOf(
   content: unknown,
@@ -311,26 +350,31 @@ export function shorterOpeningsOf(
     while (index < all.length && words + counts[index]! <= budget)
       words += counts[index++]!
     if (words < budget / 2 && index < all.length) {
-      const cut = cutParagraph(nodes[index]!, all[index]!, budget - words)
-      // Only a cut after a whole sentence: a cut at a word shows an
-      // ellipsis the whole opening does not have.
-      if (!cut.text.endsWith('…') && cut.words < counts[index]!)
-        words += cut.words
+      words += cutParagraph(nodes[index]!, all[index]!, budget - words).words
     }
     return words
   })
-  // Never more than the whole opening, nor than the budget before.
+  // Never more than the whole opening, nor than the budget before; never
+  // fewer than one word.
   for (let i = 0; i < cuts.length; i++)
-    cuts[i] = Math.min(cuts[i]!, i ? cuts[i - 1]! : whole.shownWords)
+    cuts[i] = Math.max(
+      1,
+      Math.min(cuts[i]!, i ? cuts[i - 1]! : whole.shownWords)
+    )
   return cuts.map((words) => {
     let paragraph = 0
     let before = 0
     while (paragraph < all.length && before + counts[paragraph]! <= words)
       before += counts[paragraph++]!
+    const inside = words - before
     return {
       words,
+      ellipsis:
+        inside > 0 &&
+        paragraph < all.length &&
+        !wordsThroughSentences(nodes[paragraph]!).includes(inside),
       nextParagraph: Math.min(paragraph, Math.max(all.length - 1, 0)),
-      peek: peekAfter(all, paragraph, words - before),
+      peek: peekAfter(all, paragraph, inside),
     }
   })
 }
