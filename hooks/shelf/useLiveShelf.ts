@@ -6,32 +6,47 @@ import {
   usePaginatedQuery,
   useQuery,
 } from 'convex/react'
-import { useMemo } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { ShelfSource } from '@/components/shelf/source'
 import type { KeptView, ShelfTipsView, YouMark } from '@/components/shelf/types'
-import { useActivity } from '@/hooks/payments/useActivity'
+import { figuresShown, paymentsStore } from '@/lib/payments/store'
+import type { ActivityView } from '@/lib/payments/types'
 
 function useAuth() {
   const { isLoading, isAuthenticated } = useConvexAuth()
   return isLoading ? 'loading' : isAuthenticated ? 'signed-in' : 'signed-out'
 }
 
+/** The store's reader activity while it may be shown, else what to say. */
+function readerActivityNow(): ActivityView | 'unavailable' | null {
+  const s = paymentsStore.get()
+  if (figuresShown(s) && s.readerActivity) return s.readerActivity
+  return s.auth === 'signed-in' && s.engine === 'failed' ? 'unavailable' : null
+}
+
 /**
  * The reader's tips: the money layer's reader activity (`activity.mine`,
  * role reader: the caller's own tips from their own balance account,
- * newest first, at most 50 a page), as the balance sheet reads it. The
- * Shelf shows the newest three; the receipt opens with the layer's item.
+ * newest first, at most 50 a page), as the engine publishes it to the
+ * payments store and only while the store's figures may be shown. Read
+ * from the store itself, so the Shelf's first load carries no payments code
+ * beyond the store. The Shelf shows the newest three; the receipt opens with
+ * the layer's item.
  */
 function useTips(signedIn: boolean): ShelfTipsView {
-  const activity = useActivity('reader')
+  const activity = useSyncExternalStore(
+    paymentsStore.subscribe,
+    readerActivityNow,
+    () => null
+  )
   return useMemo((): ShelfTipsView => {
-    if (!signedIn || activity.status === 'loading')
-      return signedIn
-        ? { status: 'loading' }
-        : { status: 'ready', items: [], receiptProps: () => null }
-    if (activity.status === 'unavailable') return { status: 'unavailable' }
+    if (!signedIn)
+      return { status: 'ready', items: [], receiptProps: () => null }
+    if (activity === 'unavailable' || activity?.status === 'unavailable')
+      return { status: 'unavailable' }
+    if (!activity || activity.status === 'loading') return { status: 'loading' }
     const items = activity.items.filter((item) => item.role === 'reader')
     return {
       status: 'ready',
