@@ -17,6 +17,7 @@ import { Value } from 'convex/values'
 // every page, and the barrel brings its other hooks into every first load
 // (about 1.7 KB gzip on `/` and `/login`).
 import { useCurrentUser } from '@/hooks/convex/useUsers'
+import { endOnThisDevice } from '@/shell/signOut/thisDevice'
 import {
   TOKEN_CONFIRMATION_TIMEOUT_MS,
   authGate,
@@ -169,8 +170,16 @@ export function useAuth(): AuthContextType {
     // session ends, or ends on this device past the server's limit, and the
     // cleanups run, before the page moves. A full page load, so no copy of
     // the token stays in memory.
-    const { signOutFromLegacyPage } = await import('@/shell/signOut/legacy')
-    await signOutFromLegacyPage(convexSignOut, userId)
+    let legacy: typeof import('@/shell/signOut/legacy')
+    try {
+      legacy = await import('@/shell/signOut/legacy')
+    } catch {
+      // That code did not load (offline, a failed deploy): the sign-in still
+      // ends on this device, without the server.
+      endOnThisDevice()
+      return
+    }
+    await legacy.signOutFromLegacyPage(convexSignOut, userId)
     window.location.replace('/signin')
   }, [beginSignOut, convexSignOut, userId])
 

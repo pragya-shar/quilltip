@@ -469,6 +469,77 @@ async function signOutFromMenu(page: Page) {
     .click()
 }
 
+/**
+ * Watches the sign-out flow's chunk (shell/signOut/signOutFlow.tsx, the
+ * one that holds "Sign out anyway") and aborts it while `blocked()`.
+ * Returns whether it has arrived.
+ */
+async function watchSignOutFlow(page: Page, blocked: () => boolean) {
+  const seen = { arrived: false }
+  await page.route('**/_next/static/chunks/**', async (route) => {
+    const response = await route.fetch()
+    const body = await response.text()
+    if (body.includes('Sign out anyway')) {
+      if (blocked()) return route.abort()
+      seen.arrived = true
+    }
+    await route.fulfill({ response, body })
+  })
+  return seen
+}
+
+test.describe('Sign out on You never does nothing', () => {
+  test('with its code blocked, the press says so, Try again asks again, and it signs out on this device', async ({
+    page,
+  }) => {
+    await watchSignOutFlow(page, () => true)
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+  })
+
+  test('offline, with its code warmed, the press signs out on this device', async ({
+    page,
+  }) => {
+    const flow = await watchSignOutFlow(page, () => false)
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    // Warmed once the page is idle, before any press.
+    await expect.poll(() => flow.arrived, { timeout: 10_000 }).toBe(true)
+    await page.context().setOffline(true)
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    // Past the server's limit (4 s) the stored sign-in is erased and the
+    // page leaves for /signin, which cannot load while offline.
+    await page.waitForTimeout(7_000)
+    await page.context().setOffline(false)
+    await page.goto('/signin')
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await staysOn(page, '/signin', 2_000)
+  })
+})
+
 test.describe('signing out from a legacy page ends the session first', () => {
   test('with the sign-out held 1 s on its way, lands on the sign-in form and a reload stays signed out', async ({
     page,

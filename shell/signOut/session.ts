@@ -21,6 +21,7 @@
  */
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
+import { eraseStoredSession } from './thisDevice'
 import {
   SIGN_OUT_BEFORE,
   SIGN_OUT_CLEANUPS,
@@ -38,26 +39,10 @@ import {
 } from './state'
 
 export { SIGNED_IN_MARKER, isSigningOut, markSignedIn } from './state'
+export { eraseStoredSession } from './thisDevice'
 
 /** How long a sign-out waits for the server before it ends on this device. */
 export const SIGN_OUT_SERVER_LIMIT_MS = 4_000
-
-/** Convex Auth's stored sign-in: the session token and the refresh token. */
-const STORED_SESSION_PREFIXES = ['__convexAuthJWT', '__convexAuthRefreshToken']
-
-/** Removes this browser's stored sign-in. */
-export function eraseStoredSession(storage: MarkerStorage | null) {
-  if (!storage) return
-  const keys: string[] = []
-  safely(() => {
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i)
-      if (key && STORED_SESSION_PREFIXES.some((p) => key.startsWith(p)))
-        keys.push(key)
-    }
-  })
-  for (const key of keys) safely(() => storage.removeItem(key))
-}
 
 /**
  * How a sign-out ended: 'confirmed' when the server answered in time;

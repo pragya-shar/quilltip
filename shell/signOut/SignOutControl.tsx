@@ -1,33 +1,14 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
-import { Dialog } from '@/system/components/Dialog'
-import { browserStorage } from '@/lib/wallet/remembered-wallet'
-import { WARNING_LIMIT_MS, signOutWarnings, type SignOutWarning } from './index'
-import { signOutHere } from './session'
-import { noteSignedOutThisDevice } from './thisDevice'
-import { useSignOutViewer, type SignOutViewer } from './viewer'
+import { Notice } from '@/system/components/Notice'
+import { loadSignOutFlow, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
+import { endOnThisDevice, noteSignedOutThisDevice } from './thisDevice'
+import type { SignOutWarning } from './types'
+import { useSignOutViewer } from './viewer'
 
-/** The signed-in user's id, or null when it is not known within `limitMs`. */
-async function whoIsSigningOut(
-  viewer: SignOutViewer,
-  limitMs: number
-): Promise<string | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      viewer(),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), limitMs)
-      }),
-    ])
-  } catch {
-    return null
-  } finally {
-    clearTimeout(timer)
-  }
-}
+type Flow = Awaited<ReturnType<typeof loadSignOutFlow>>
 
 type SignOutControlProps = {
   /** Convex Auth's `useAuthActions().signOut`. */
@@ -46,6 +27,12 @@ type SignOutControlProps = {
  * the signed-in user's id from the shell (`SignOutViewerContext`). A
  * warning check, or the id, that fails or runs late never blocks; the
  * cleanups run after either way (`signOutHere`).
+ *
+ * Only the button is in a page's first load. The flow and the dialog are
+ * one chunk, warmed once the page is idle and loaded on press. If it does
+ * not load, the press says so, with Try again and a sign-out on this
+ * device that needs neither that code nor the server (`endOnThisDevice`):
+ * Sign out never does nothing.
  */
 export function SignOutControl({
   signOut,
@@ -57,16 +44,20 @@ export function SignOutControl({
   // Who is signing out, asked when the sign-out starts, for the actions
   // that run before it too.
   const who = useRef<string | null>(null)
+  const flow = useRef<Flow | null>(null)
   const [checking, setChecking] = useState(false)
   const [said, setSaid] = useState<string[] | null>(null)
   const [leaving, setLeaving] = useState(false)
+  const [unloaded, setUnloaded] = useState(false)
+
+  useEffect(() => warmSignOutFlowWhenIdle(), [])
 
   const leave = async () => {
+    const loaded = flow.current
+    if (!loaded) return
     setLeaving(true)
     try {
-      const outcome = await signOutHere(signOut, browserStorage(), {
-        userId: who.current,
-      })
+      const outcome = await loaded.leaveHere(signOut, who.current)
       if (outcome === 'this-device') {
         // Ended here only: said on the sign-in page, reached with a full
         // page load so no copy of the token stays in memory.
@@ -83,12 +74,21 @@ export function SignOutControl({
 
   const start = async () => {
     setChecking(true)
+    setUnloaded(false)
     try {
+      try {
+        flow.current = await loadSignOutFlow()
+      } catch {
+        setUnloaded(true)
+        return
+      }
       // Who is signing out, from the shell, for every check.
-      const limit = limitMs ?? WARNING_LIMIT_MS
-      const userId = await whoIsSigningOut(viewer, limit)
+      const { userId, sentences } = await flow.current.checkSignOut(
+        viewer,
+        warnings,
+        limitMs
+      )
       who.current = userId
-      const sentences = await signOutWarnings(warnings, limit, { userId })
       if (sentences.length > 0) setSaid(sentences)
       else await leave()
     } finally {
@@ -96,6 +96,7 @@ export function SignOutControl({
     }
   }
 
+  const Dialog = flow.current?.SignOutDialog
   return (
     <>
       <Button
@@ -105,27 +106,30 @@ export function SignOutControl({
       >
         Sign out
       </Button>
-      <Dialog
-        open={said !== null}
-        onClose={() => setSaid(null)}
-        role="alertdialog"
-        title="Sign out?"
-        description={said?.join(' ')}
-        actions={
-          <>
-            <Button
-              variant="danger"
-              loading={leaving}
-              onClick={() => void leave()}
-            >
-              Sign out anyway
+      {unloaded ? (
+        <Notice
+          tone="failure"
+          live
+          title="Sign-out did not load."
+          action={
+            <Button variant="secondary" onClick={() => void start()}>
+              Try again
             </Button>
-            <Button variant="secondary" onClick={() => setSaid(null)}>
-              Stay
-            </Button>
-          </>
-        }
-      />
+          }
+        >
+          <Button variant="quiet" onClick={endOnThisDevice}>
+            Sign out on this device
+          </Button>
+        </Notice>
+      ) : null}
+      {said !== null && Dialog ? (
+        <Dialog
+          said={said}
+          leaving={leaving}
+          onLeave={() => void leave()}
+          onStay={() => setSaid(null)}
+        />
+      ) : null}
     </>
   )
 }

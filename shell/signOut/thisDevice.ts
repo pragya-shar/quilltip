@@ -4,7 +4,26 @@
  * for this tab, read and removed by the page that shows it.
  */
 
+import { safely, type MarkerStorage } from './state'
+
 const KEY = 'quilltip:signed-out-this-device'
+
+/** Convex Auth's stored sign-in: the session token and the refresh token. */
+const STORED_SESSION_PREFIXES = ['__convexAuthJWT', '__convexAuthRefreshToken']
+
+/** Removes this browser's stored sign-in. */
+export function eraseStoredSession(storage: MarkerStorage | null) {
+  if (!storage) return
+  const keys: string[] = []
+  safely(() => {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i)
+      if (key && STORED_SESSION_PREFIXES.some((p) => key.startsWith(p)))
+        keys.push(key)
+    }
+  })
+  for (const key of keys) safely(() => storage.removeItem(key))
+}
 
 /** The words the next page shows. */
 export const SIGNED_OUT_THIS_DEVICE = 'Signed out on this device.'
@@ -36,4 +55,25 @@ export function takeSignedOutThisDevice(): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Ends the sign-in on this device without the server and without the
+ * sign-out's own code: when that code cannot load (offline, a failed
+ * deploy), a sign-out still ends here. The stored sign-in is erased, the
+ * next page says "Signed out on this device.", and the sign-in page is
+ * reached with a full page load, so no copy of the token stays in memory.
+ * The shell's signed-in marker stays, so the next shell page runs the
+ * packages' cleanups (shell/SignOutWatch.tsx).
+ */
+export function endOnThisDevice() {
+  let storage: MarkerStorage | null = null
+  try {
+    storage = window.localStorage
+  } catch {
+    storage = null
+  }
+  eraseStoredSession(storage)
+  noteSignedOutThisDevice()
+  window.location.replace('/signin')
 }
