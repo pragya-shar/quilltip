@@ -251,6 +251,55 @@ test.describe('testnet label', () => {
     expect(missing).toEqual([])
   })
 
+  test('the label has its own type and colour (#691)', async ({ page }) => {
+    // testnet-label.css, which TestnetLabel imports. This fixture loads no
+    // other module that imports it, so the label's look here comes from that
+    // import alone.
+    await open(page, 'label-testnet')
+    const root = page.locator('[aria-label="Fixture"]')
+    const look = await root.evaluate((node) => {
+      const probe = document.createElement('span')
+      probe.style.color = 'var(--ui-muted-foreground)'
+      probe.style.fontFamily = 'var(--ui-font)'
+      node.append(probe)
+      const want = getComputedStyle(probe)
+      const [plain, detailed] = [...node.querySelectorAll('.pay-network')]
+      const label = getComputedStyle(plain!)
+      const name = getComputedStyle(plain!.querySelector('.pay-network-name')!)
+      const detail = getComputedStyle(
+        detailed!.querySelector('.pay-network-detail')!
+      )
+      const result = {
+        gap: [label.rowGap, label.columnGap],
+        colour: label.color === want.color,
+        name: {
+          font: name.fontFamily === want.fontFamily,
+          size: name.fontSize,
+          weight: name.fontWeight,
+          lineHeight: name.lineHeight,
+          tracking: name.letterSpacing,
+          transform: name.textTransform,
+        },
+        detail: { size: detail.fontSize, weight: detail.fontWeight },
+      }
+      probe.remove()
+      return result
+    })
+    expect(look).toEqual({
+      gap: ['2px', '8px'],
+      colour: true,
+      name: {
+        font: true,
+        size: '11px',
+        weight: '600',
+        lineHeight: '15.4px',
+        tracking: '0.88px',
+        transform: 'uppercase',
+      },
+      detail: { size: '12px', weight: '400' },
+    })
+  })
+
   test('tab tips with no transaction of their own have no explorer link', async ({
     page,
   }) => {
@@ -719,7 +768,7 @@ test.describe('details', () => {
       'About 7.91 XLM',
       'About 0.2 XLM',
     ])
-    await expect(caption).toContainText(quoteCopy('$1.00'))
+    await expect(caption).toContainText(quoteCopy('$1'))
     // Without a price there is no estimate: dashes, never "About 0 XLM".
     await open(page, 'amount-estimate-none')
     await expect(page.locator('.pay-amount-total strong')).toHaveText('–')

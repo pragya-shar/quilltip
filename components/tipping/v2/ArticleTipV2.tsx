@@ -1,6 +1,6 @@
 'use client'
 
-import { lazy, Suspense, useState } from 'react'
+import { Suspense, useId, useState } from 'react'
 import { useQuery } from 'convex/react'
 import { Heart } from 'lucide-react'
 import { api } from '@/convex/_generated/api'
@@ -14,7 +14,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
-import { TipButtonSkeleton } from '@/components/articles/TipButtonSkeleton'
+import {
+  TIP_ARTICLE_LABEL,
+  TipButtonSkeleton,
+} from '@/components/articles/TipButtonSkeleton'
+import { TestnetLabel } from '@/components/payments/TestnetLabel'
 import { TipsUnavailableNote } from '@/components/tipping/TipsUnavailableNote'
 import { useLastTipV2 } from '@/hooks/useLastTipV2'
 import { articleScope } from '@/lib/tip/v2/pending'
@@ -23,13 +27,14 @@ import { TIP_DIALOG } from '@/lib/copy/tip-flow'
 import { cn } from '@/lib/utils'
 import { LastTipLine } from './LastTipLine'
 import { TipBasketButton } from './TipBasketButton'
+import { TipCodeBoundary, retryableLazy } from './TipCodeBoundary'
 import { TipDialogLoading } from './TipDialogLoading'
 import '../tipping.css'
 import './tip-v2.css'
 
 // The form, the payment kit, the wallet and RPC code load when the reader
 // opens the dialog, not with the article page.
-const TipDialogV2 = lazy(() =>
+const tipDialog = retryableLazy(() =>
   import('./TipDialogV2').then((mod) => ({ default: mod.TipDialogV2 }))
 )
 
@@ -53,6 +58,7 @@ export function ArticleTipV2({
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const last = useLastTipV2(articleScope(articleId))
+  const networkId = useId()
 
   if (eligibility === undefined) return <TipButtonSkeleton />
   const unavailable =
@@ -87,9 +93,10 @@ export function ArticleTipV2({
           <Button
             variant="outline"
             className={cn('tip-trigger gap-2', className)}
+            aria-describedby={networkId}
           >
             <Heart className="w-4 h-4" aria-hidden="true" />
-            Tip article
+            {TIP_ARTICLE_LABEL}
           </Button>
         </DialogTrigger>
         <DialogContent
@@ -105,28 +112,38 @@ export function ArticleTipV2({
             </DialogDescription>
           </DialogHeader>
           {open ? (
-            <Suspense fallback={<TipDialogLoading />}>
-              <TipDialogV2
-                variant="article"
-                articleId={articleId}
-                articleSlug={articleSlug}
-                articleTitle={articleTitle}
-                authorName={authorName}
-                eligibility={eligibility}
-                onBusyChange={setBusy}
-                onOpenBasket={() => {
-                  setOpen(false)
-                  requestOpenBasket()
-                }}
-                onDone={() => {
-                  setOpen(false)
-                  last.refresh()
-                }}
-              />
-            </Suspense>
+            <TipCodeBoundary onRetry={tipDialog.retry}>
+              {() => {
+                const TipDialogV2 = tipDialog.Component
+                return (
+                  <Suspense fallback={<TipDialogLoading />}>
+                    <TipDialogV2
+                      variant="article"
+                      articleId={articleId}
+                      articleSlug={articleSlug}
+                      articleTitle={articleTitle}
+                      authorName={authorName}
+                      eligibility={eligibility}
+                      onBusyChange={setBusy}
+                      onOpenBasket={() => {
+                        setOpen(false)
+                        requestOpenBasket()
+                      }}
+                      onDone={() => {
+                        setOpen(false)
+                        last.refresh()
+                      }}
+                    />
+                  </Suspense>
+                )
+              }}
+            </TipCodeBoundary>
           ) : null}
         </DialogContent>
       </Dialog>
+      {/* After the button and in the same render, so it never moves the
+          button (#691). */}
+      <TestnetLabel id={networkId} className="tip-offer-network" />
       {last.pending && last.status && !open ? (
         <LastTipLine
           uiState={last.status.uiState}

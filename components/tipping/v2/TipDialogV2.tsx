@@ -32,13 +32,13 @@ import { useTipV2Flow } from '@/hooks/useTipV2Flow'
 import { useTipBasket } from '@/hooks/useTipBasket'
 import { useWalletOwnership } from '@/hooks/useWalletOwnership'
 import { resolvePaymentView } from '@/lib/payments/ui-state'
-import { coreTipSplit } from '@/lib/payments/format'
+import { coreTipSplit, formatXlm } from '@/lib/payments/format'
 import { buildLoginHref } from '@/lib/auth/safeReturnPath'
 import { v2Runtime } from '@/lib/stellar/v2/chain-runtime'
 import { AMOUNT_ERRORS, BASKET_COPY, TIP_DIALOG } from '@/lib/copy/tip-flow'
 import { TAB_TIP_DIALOG } from '@/lib/copy/tab'
 import { ESTIMATE } from '@/lib/copy/payment-states'
-import { tabTipPresets } from '@/lib/tab-ui/tip-limits'
+import { tabTipPresets, type TabTipMax } from '@/lib/tab-ui/tip-limits'
 import {
   TIP_MAX_CENTS,
   TIP_PRESET_CENTS,
@@ -72,6 +72,15 @@ type AddResult =
   | { ok: true }
   | { ok: false; title: string; detail: string }
   | null
+
+function focusWalletAction(actions: HTMLDivElement | null) {
+  if (!actions) return
+  const control = actions.querySelector<HTMLElement>(
+    'button:not([disabled]), a[href]'
+  )
+  const target = control ?? actions
+  target.focus()
+}
 
 /**
  * The v2 tip dialog body: amount, wallet gate, progress and result, on the
@@ -108,7 +117,8 @@ export function TipDialogV2({
   /** The preset the reader pressed; null until then (the first preset). */
   const [picked, setPicked] = useState<number | null>(null)
   /** The largest tab tip at today's price while the tab can send. */
-  const [tabMaxCents, setTabMaxCents] = useState<number | null>(null)
+  const [tabMax, setTabMax] = useState<TabTipMax | null>(null)
+  const tabMaxCents = tabMax?.cents ?? null
   const [tabPhase, setTabPhase] = useState<TabTipDialogPhase>('unavailable')
   const [custom, setCustom] = useState('')
   const [message, setMessage] = useState('')
@@ -117,6 +127,8 @@ export function TipDialogV2({
   const ids = { custom: useId(), error: useId(), note: useId(), hint: useId() }
   const customRef = useRef<HTMLInputElement>(null)
   const sendRef = useRef<HTMLButtonElement>(null)
+  /** The wallet tip's actions: its send, or the gate's next step. */
+  const walletActionsRef = useRef<HTMLDivElement>(null)
   /** The reader acted in the gate; focus "Send tip" once it opens. */
   const gateActed = useRef(false)
 
@@ -202,6 +214,11 @@ export function TipDialogV2({
       ? flowCondition.gate.kind
       : walletGate.kind
   useEffect(() => {
+    // Wallet discovery can finish after the reader chooses Tip from wallet.
+    // Hand off only if they are still waiting in the wallet action group.
+    if (walletActionsRef.current === document.activeElement) {
+      focusWalletAction(walletActionsRef.current)
+    }
     // The wallet picker returns focus inside the dialog, not to the gate, so
     // the gate's own hand-off cannot run; finish it here.
     if (gateKind === 'ready' && gateActed.current) {
@@ -549,8 +566,8 @@ export function TipDialogV2({
                       data-covered={amountError ? '' : undefined}
                     >
                       {TIP_DIALOG.customHint(minLabel, maxLabel)}
-                      {tabMaxCents !== null
-                        ? ` ${TAB_TIP_DIALOG.maxHint(formatCents(tabMaxCents))}`
+                      {tabMax !== null
+                        ? ` ${TAB_TIP_DIALOG.maxHint(formatXlm(tabMax.stroops), formatCents(tabMax.cents))}`
                         : null}
                     </p>
                     {amountError ? (
@@ -615,10 +632,12 @@ export function TipDialogV2({
             writerName={authorName}
             manageHref="/dashboard/tab"
             amountCents={check.ok ? check.cents : null}
-            onMaxChange={setTabMaxCents}
+            onMaxChange={setTabMax}
             onPhaseChange={onTabPhase}
             onInvalidAmount={onTabInvalidAmount}
             onDone={onDone}
+            // Focus only: the amount and passage stay, no wallet prompt.
+            onTipFromWallet={() => focusWalletAction(walletActionsRef.current)}
           />
 
           {tabOwns ? null : (
@@ -659,7 +678,13 @@ export function TipDialogV2({
                 </details>
               ) : null}
 
-              <div className="tip-actions">
+              <div
+                ref={walletActionsRef}
+                role="group"
+                aria-label={TAB_TIP_DIALOG.walletHeading}
+                tabIndex={-1}
+                className="tip-actions"
+              >
                 <WalletGate
                   state={gate}
                   // With the tab ready, its send is the one primary action.

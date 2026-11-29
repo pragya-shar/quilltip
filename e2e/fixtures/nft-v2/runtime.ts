@@ -189,13 +189,6 @@ const v1Unminted = {
   rarity: 'common',
 }
 
-/** `nfts.getNFTByArticle` as the backend returns it, with `v1ActionsPaused`. */
-function nftRecord(record: unknown) {
-  return record && typeof record === 'object'
-    ? { ...record, v1ActionsPaused: false }
-    : record
-}
-
 function eligibility(stateName: string, extra: Record<string, unknown> = {}) {
   return {
     state: stateName,
@@ -458,7 +451,9 @@ function persist() {
 }
 
 // A reload in the middle: `resume=mint:SUBMITTED` or `resume=transfer:PREPARED`
-// seeds the stored submission ID and the server's record of it.
+// seeds the stored submission ID and the server's record of it. It runs on
+// every load, a reload too: a test that reloads with `resume=` gets the stored
+// ID back. No test does today.
 const resume = params.get('resume')
 if (resume) {
   const [action, value] = resume.split(':') as ['mint' | 'transfer', string]
@@ -559,7 +554,7 @@ export function useQuery(ref: unknown, args?: unknown) {
     case 'nftsV2.getMintProgress':
       return current.progress
     case 'nfts.getNFTByArticle':
-      return nftRecord(current.record)
+      return current.record
     case 'walletLink.getMyWalletLink':
       return viewerOf() === 'signed-out' ? null : current.walletLink
     case 'nftsV2.getNftSubmissionStatus': {

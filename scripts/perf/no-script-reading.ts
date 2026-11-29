@@ -27,11 +27,7 @@ import {
   FIXTURE_WRITER,
 } from './convex-fixture'
 import { startFixtureBackend } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 
 type Role = Parameters<Page['getByRole']>[0]
 /** A locator by role and accessible name, inside an optional landmark. */
@@ -88,8 +84,11 @@ export const READING = {
 }
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
 )
@@ -198,7 +197,8 @@ async function check(page: Page, failures: string[], label: string) {
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+  const app = await startProductionApp({ portVar: 'PERF_APP_PORT', backend })
+  if (app) BASE_URL = app.baseUrl
   const failures: string[] = []
   try {
     // Guards: no article text on a draft or unknown path, and a 404.

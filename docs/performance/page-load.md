@@ -280,12 +280,23 @@ shows. Screenshots before and after at 375, 768 and 1440 px, signed in and
 signed out, with and without reduced motion, are pixel-identical apart from
 animation timing.
 
-- **Toasts (reverted):** loading the toaster on demand saved about 9.7 KB per
-  route, and Sonner showed toasts raised before it mounted. But its live
-  region was then created in the same moment as such a toast, which screen
-  readers may not announce, and that could not be checked with a screen
-  reader here. The toaster stays in the first load; a test checks that a
-  saved profile's toast appears in the `aria-live` region.
+- **Toasts:** loading the toaster on demand saved about 9.7 KB per route,
+  and Sonner showed toasts raised before it mounted. But its live region was
+  then created in the same moment as such a toast, which screen readers may
+  not announce, so it was reverted. It is now lazy again
+  (`components/providers/Providers.tsx`), loaded at hydration rather than at
+  the first toast, and the Toaster holds every toast until its empty region
+  has existed for two frames (`components/ui/sonner.tsx`): a toast raised
+  before it loaded, or in the same moment, goes into a region that is already
+  there. `scripts/ui/toaster-region.test.ts` checks the order (region first,
+  message at least two frames later) and that Providers loads the Toaster with
+  `next/dynamic` and no server render; e2e `account-navigation.spec.ts` checks
+  that a saved profile's toast appears in the `aria-live` region. The empty
+  region is no longer in the server HTML; it appears after hydration. The
+  hold relies on two sonner 2.0.8 behaviours (the Toaster's `id` only filters
+  which toasts it lists; toasts raised before it subscribed are replayed).
+  bun.lock pins 2.0.8 and CI installs with `--frozen-lockfile`, so an upgrade
+  comes as a lockfile change, which must pass `toaster-region.test.ts`.
 - **Site header:** the mobile navigation sheet (Radix dialog, focus trap,
   scroll lock) loads after the page has loaded and the browser is idle, on
   hover or focus of the menu button, or on the first press. The button is a
@@ -884,7 +895,7 @@ secrets:
 1. Build with `NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3299`.
 2. The script starts a stand-in for the public queries on port 3299, serving
    synthetic data (`scripts/perf/convex-fixture.ts`), and `next start` on
-   `PERF_APP_PORT` or a free port. See [Starting the app](#starting-the-app).
+   `PERF_APP_PORT` or a port it picks. See [Starting the app](#starting-the-app).
 3. For each route it reads the server HTML, then loads the page in Chromium on
    mobile (Slow 4G and 4x CPU applied through the DevTools protocol) and on
    desktop: one unmeasured warm-up load, then three measured loads.
@@ -942,9 +953,12 @@ sign-in suite (`bun run test:e2e:auth`) start `next start` through one helper,
 `scripts/perf/production-app.ts`. It:
 
 1. uses the port in the check's variable (`PERF_APP_PORT`, `CSP_APP_PORT`,
-   `EARLY_TAPS_APP_PORT` or `AUTH_E2E_PORT`), or a free port;
-2. stops when that port already answers, when `next start` exits before it
-   answers, when the server serves another build than `.next/BUILD_ID`, or
+   `EARLY_TAPS_APP_PORT` or `AUTH_E2E_PORT`) exactly, with no retry on
+   another port; without one, it starts `next start -p 0` and reads the port
+   the app bound from its `- Local:` line, so no other check, test or browser
+   on the machine can take that port first;
+2. stops when a named port already answers or another server holds it, when
+   `next start` exits before it answers, when the server serves another build than `.next/BUILD_ID`, or
    when the app does not answer at `localhost`, where Next.js requests its
    own rewrites;
 3. for a check with the fixture backend, stops unless the app queries that
@@ -952,8 +966,8 @@ sign-in suite (`bun run test:e2e:auth`) start `next start` through one helper,
 4. gives each request to the starting app 2 s, and stops the app's whole
    process group when the check ends, fails, or gets SIGINT or SIGTERM.
 
-With `PERF_BASE_URL` set, `perf:budget`, `perf:font-fallbacks` and
-`perf:unpublish-refresh` start no app and use the server at that address. The
+With `PERF_BASE_URL` set, the perf checks and `bun run test:e2e:csp` start no
+app and use the server at that address. The
 sign-in suite always starts its own.
 
 #### Two checks at once

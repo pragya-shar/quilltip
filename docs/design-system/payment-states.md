@@ -38,7 +38,11 @@ shared components in `components/payments/` that render them.
    reads "About".
 5. **Every amount and every transaction link carries the testnet label.**
    The fixture suite fails when a state with either has no "Stellar testnet"
-   label.
+   label. Every button on the article page that offers a tip carries it too:
+   the label follows the button in the same group, renders with it, and is
+   the button's accessible description (#691). While the tip area loads, its
+   placeholder draws the button and the label with their classes and their
+   words hidden, so the area keeps its height when they arrive.
 6. **A payment in progress always renders.** Standing conditions (tips
    unavailable, paused, the wallet gate, other notices) only block starting a
    new payment or a retry. With a payment in progress they render above the
@@ -63,7 +67,7 @@ shared components in `components/payments/` that render them.
 | `SessionKeyRow`       | One quick-tip key on the tab page: device, expiry, spend used, revoke, renew | `label`, `expiresAround`, `expired`, `revoked`, `used`, `limit`, `onRevoke`, `onRenew`                                                                                                                                              |
 | `XlmAmount`           | An inline XLM amount with tabular figures, kept on one line                  | `amount`, `estimate`                                                                                                                                                                                                                |
 | `ShortAddress`        | "GBZX…MADI", the full address in the tooltip                                 | `address`                                                                                                                                                                                                                           |
-| `TestnetLabel`        | "Stellar testnet", optionally with "Practice funds only"                     | `detail`                                                                                                                                                                                                                            |
+| `TestnetLabel`        | "Stellar testnet", optionally with "Practice funds only"                     | `detail`, `id`                                                                                                                                                                                                                      |
 | `ExplorerLink`        | "View the transaction" on stellar.expert (testnet), new tab                  | `hash`                                                                                                                                                                                                                              |
 
 `PaymentPanel`, `TransactionSteps`, `PaymentSpinner`, `NoticeActionButton`
@@ -416,6 +420,14 @@ Send and contract failures: "Not sent" with "Nothing was sent.", or for
 `not_sent`, "Stellar testnet is busy" with "Stellar testnet did not accept it.
 Try again in a minute."
 
+A tab open or a new key whose device key step passes its limit (10 s,
+`lib/tab-ui/key-step.ts`, #700) stops before anything is prepared or signed.
+"Try again" starts a new key step:
+
+| Phase  | Title                                         | Detail                                                                                   |
+| ------ | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Failed | Quick tips could not be set up on this device | Nothing was sent and no payment was made. Try again. If it fails again, reload the page. |
+
 A tab operation that failed or timed out is known only from the client's own
 RPC polling, so its copy names no money:
 
@@ -624,10 +636,12 @@ Notes:
   line.
 - **Secondary:** the cents quote, when the caller has one, after the testnet
   label: "Worth about {usd} if this were real XLM", for example
-  "Worth about $0.12 if this were real XLM", or
-  "Worth under $0.01 if this were real XLM". It says what the same amount
-  would be worth as real XLM; it is not the price, and the testnet amount
-  has no value.
+  "Worth about $5 if this were real XLM", "Worth about $12.50 if this were
+  real XLM", or "Worth under $0.01 if this were real XLM". It says what the
+  same amount would be worth as real XLM; it is not the price, and the
+  testnet amount has no value. `{usd}` is in the send buttons' form
+  (`formatCents`): whole dollars carry no cents, so one amount reads the
+  same across one screen (#676).
 - **Estimates:** before prepare returns, the XLM figure is a conversion from
   the chosen cents. Pass `estimate`: every figure reads "About …". One
   summary rounds as a whole, through `estimateSummary`: every figure at the
@@ -663,6 +677,8 @@ Notes:
 - Every amount and every transaction link carries `TestnetLabel` ("Stellar
   testnet"): `AmountSummary` always, a result with a summary or a link, the
   checking step with a link, and notices that show an amount.
+  A `refused` notice whose copy states an XLM amount (the tab's daily and
+  device limits) passes `showsAmount`, so it carries the label too (#676).
   `TestnetLabel detail` adds "Practice funds only" where a reader first meets
   an amount: the first tip dialog step, and every estimate in
   `AmountSummary` (the dialog and the basket once an amount is chosen).

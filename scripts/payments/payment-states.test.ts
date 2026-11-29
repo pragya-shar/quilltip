@@ -880,11 +880,18 @@ describe('amounts and dates', () => {
 
   test('the cents quote is optional and says the XLM is not real (#670)', () => {
     expect(formatCentsQuote(50)).toBe('$0.50')
+    // The send buttons' dollar form: whole dollars carry no cents (#676).
+    expect(formatCentsQuote(500)).toBe('$5')
+    expect(formatCentsQuote(1250)).toBe('$12.50')
+    expect(formatCentsQuote(100)).toBe('$1')
+    expect(formatCentsQuote(12.4)).toBe('$0.12')
+    expect(formatCentsQuote(123456)).toBe('$1,234.56')
     expect(formatCentsQuote(null)).toBeNull()
     expect(formatCentsQuote(Number.NaN)).toBeNull()
     expect(formatCentsQuote(0)).toBeNull()
     expect(formatCentsQuote(0.4)).toBe('under-a-cent')
-    expect(quoteCopy('$1.00')).toBe('Worth about $1.00 if this were real XLM')
+    expect(quoteCopy('$5')).toBe('Worth about $5 if this were real XLM')
+    expect(quoteCopy('$12.50')).toBe('Worth about $12.50 if this were real XLM')
     expect(quoteCopy('$0.12')).toBe('Worth about $0.12 if this were real XLM')
     expect(quoteCopy('under-a-cent')).toBe(
       'Worth under $0.01 if this were real XLM'
@@ -989,27 +996,42 @@ describe('amounts and dates', () => {
       totals.push((BigInt(next()) % (magnitude * BigInt(10))) + BigInt(1))
     }
     for (let i = 9_900_000; i <= 10_100_000; i += 37) totals.push(BigInt(i))
+    // The same checks for every case, collected and asserted once, so the
+    // sweep costs its arithmetic, not 200,000 expect calls (#742).
     let checked = 0
+    const mismatches: string[] = []
     for (const gross of totals) {
       const split = coreTipSplit(gross.toString())!
       const { total, parts } = estimateSummary(split.gross, [
         split.writer,
         split.fee,
       ])
-      expect(total).not.toBeNull()
       const [writer, fee] = parts
-      expect(writer).not.toBeNull()
-      // Every figure at the total's precision.
-      for (const part of parts) {
-        if (part) expect(part.decimals).toBe(total!.decimals)
+      if (!total || !writer) {
+        mismatches.push(`${gross}: no total or no writer figure`)
+        continue
       }
-      if (total!.under || writer!.under) continue
+      // Every figure at the total's precision.
+      for (const part of parts)
+        if (part && part.decimals !== total.decimals)
+          mismatches.push(
+            `${gross}: a part at ${part.decimals} decimals, the total at ${total.decimals}`
+          )
+      if (total.under || writer.under) continue
       const feeShown = fee && !fee.under ? BigInt(fee.stroops) : BigInt(0)
-      expect(BigInt(writer!.stroops) + feeShown).toBe(BigInt(total!.stroops))
+      const sum = BigInt(writer.stroops) + feeShown
+      if (sum !== BigInt(total.stroops))
+        mismatches.push(
+          `${gross}: writer ${writer.stroops} + fee ${feeShown} = ${sum}, total ${total.stroops}`
+        )
       checked++
     }
+    expect(
+      mismatches.slice(0, 5),
+      `${mismatches.length} of ${totals.length} estimates do not add up; the first five`
+    ).toEqual([])
     expect(checked).toBeGreaterThan(30_000)
-  })
+  }, 15_000)
 
   test('the Core split rounds the fee down and gives the writer the rest', () => {
     expect(coreTipSplit('40')).toEqual({ gross: '40', writer: '39', fee: '1' })
