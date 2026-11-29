@@ -65,13 +65,15 @@ export async function generateMetadata({
 }: WriterPageProps): Promise<Metadata> {
   const { username } = await params
   const handle = decoded(username)
-  if (
-    !handle ||
-    isReservedFirstSegment(handle) ||
-    (await proxyAnsweredMissing())
-  )
+  if (!handle || isReservedFirstSegment(handle))
     return {
       title: { absolute: PAGE_NOT_FOUND_TITLE },
+      robots: { index: false },
+    }
+  // The proxy found no writer by this handle.
+  if (await proxyAnsweredMissing())
+    return {
+      title: { absolute: WRITER_NOT_FOUND_TITLE },
       robots: { index: false },
     }
   const read = await getWriterPage(handle, ARTICLES_STEP)
