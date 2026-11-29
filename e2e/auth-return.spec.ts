@@ -471,18 +471,25 @@ async function signOutFromMenu(page: Page) {
 /**
  * Watches the sign-out flow's chunk (shell/signOut/signOutFlow.tsx, the
  * one that holds "Sign out anyway") and aborts it while `blocked()`.
- * Returns whether it has arrived.
+ * Returns whether it has arrived, and whether any chunk could not be
+ * inspected: the test's own fetch of a chunk can be cut (a reset under
+ * load), so it tries once more, and if that is cut too it lets the browser
+ * fetch the chunk itself so the next page still loads. A blocked test then
+ * fails on `uninspected`: the code it blocks may have slipped through.
  */
 async function watchSignOutFlow(page: Page, blocked: () => boolean) {
-  const seen = { arrived: false }
+  const seen = { arrived: false, uninspected: false }
   await page.route('**/_next/static/chunks/**', async (route) => {
-    // The test's own fetch of a chunk can be cut (a reset under load, or
-    // the page leaving): the browser then fetches it itself, so a chunk
-    // the next page needs is never lost to the watch.
-    let response: Awaited<ReturnType<typeof route.fetch>>
-    try {
-      response = await route.fetch()
-    } catch {
+    let response: Awaited<ReturnType<typeof route.fetch>> | null = null
+    for (let attempt = 0; attempt < 2 && !response; attempt++) {
+      try {
+        response = await route.fetch()
+      } catch {
+        response = null
+      }
+    }
+    if (!response) {
+      seen.uninspected = true
       await route.continue().catch(() => {})
       return
     }
@@ -500,7 +507,7 @@ test.describe('Sign out on You never does nothing', () => {
   test('with its code blocked, the press says so, Try again asks again, and it still signs out with the server', async ({
     page,
   }) => {
-    await watchSignOutFlow(page, () => true)
+    const watch = await watchSignOutFlow(page, () => true)
     // Whether the page asked the server to end the session.
     let askedServer = false
     page.on('websocket', (socket) =>
@@ -535,12 +542,13 @@ test.describe('Sign out on You never does nothing', () => {
     await page.reload()
     await staysOn(page, '/signin', 2_000)
     await expect(signInButton(page)).toBeVisible()
+    expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
   })
 
   test('with its code blocked and the server held, it signs out on this device past the limit', async ({
     page,
   }) => {
-    await watchSignOutFlow(page, () => true)
+    const watch = await watchSignOutFlow(page, () => true)
     await holdSignOut(page, 'never')
     await page.goto(loginUrl('/you'))
     await signIn(page)
@@ -558,6 +566,7 @@ test.describe('Sign out on You never does nothing', () => {
     await page.reload()
     await staysOn(page, '/signin', 2_000)
     await expect(signInButton(page)).toBeVisible()
+    expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
   })
 
   test('offline, with its code warmed, the press signs out on this device', async ({
