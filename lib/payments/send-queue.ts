@@ -12,10 +12,9 @@
  *    A signed submit is sent only after its save to storage held
  *    (`sendBalanceTip`). A job that throws after a submit was saved (by
  *    this job, as it recorded, or by an earlier page) is left in the outbox
- *    for resume: it may have reached the server. One that throws with no
- *    saved submit is removed and reported `NOT_SENT`: nothing left the
- *    device. The job decides from what it recorded, never by reading
- *    storage back. A tip whose job keeps throwing is not run again in
+ *    for resume: it may have reached the server. An unsigned tip is reported
+ *    `NOT_SENT` once its entry is discarded. If storage refuses deletion,
+ *    the original request remains pending until it resumes or expires. A tip whose job keeps throwing is not run again in
  *    this page after `maxErrors` attempts; it stays in the outbox until the
  *    server lists it or its prepare window ends.
  * 3. **Bound to one reader.** A queue is created for one user id and reader
@@ -35,7 +34,7 @@
  *    for the reader who pressed it.
  */
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
-import type { Outbox, OutboxEntry } from './outbox'
+import { OUTBOX_TTL_MS, type Outbox, type OutboxEntry } from './outbox'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
 
@@ -134,7 +133,7 @@ export function createSendQueue(
     const c = bound()
     if (!c || c.keyId === null) return
     const fresh = find(entry.requestId)
-    if (!fresh) return
+    if (!fresh || Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
     // Whether a signed submit of this tip may have left the device: one
     // saved by an earlier page, or one this job saved (a submit is sent only
@@ -144,6 +143,12 @@ export function createSendQueue(
     const report = (job: JobStatus) => {
       deps.report(fresh.requestId, job)
       if (current !== fresh.requestId) deps.report(current, job)
+    }
+    // A persisted entry can resume after a reload. Only offer a new tip once
+    // the original has been discarded; otherwise keep its existing request.
+    const finishRefusal = (code: string) => {
+      const removed = deps.outbox.remove(current)
+      report(removed ? { status: 'failed', code } : { status: 'sending' })
     }
     let outcome: TabTipOutcome
     try {
@@ -158,7 +163,8 @@ export function createSendQueue(
           return kept
         },
         renameRequest: (from, to) => {
-          deps.outbox.update(from, { requestId: to })
+          if (!deps.outbox.update(from, { requestId: to }))
+            throw new Error('Could not save the new tip request ID')
           current = to
         },
       })
@@ -181,8 +187,7 @@ export function createSendQueue(
       }
       // No signed submit was saved, so none was sent: nothing left the
       // device.
-      deps.outbox.remove(current)
-      report({ status: 'failed', code: NOT_SENT })
+      finishRefusal(NOT_SENT)
       return
     }
     if (!bound()) return
@@ -192,16 +197,13 @@ export function createSendQueue(
     }
     if (outcome.kind === 'unconfirmed') return
     if (outcome.kind === 'refused' && KEEP_ON_REFUSAL.has(outcome.code)) return
-    deps.outbox.remove(current)
-    report({
-      status: 'failed',
-      code:
-        outcome.kind === 'refused'
-          ? outcome.code
-          : outcome.kind === 'stopped'
-            ? `STOPPED_${outcome.reason}`
-            : 'UNREACHABLE',
-    })
+    finishRefusal(
+      outcome.kind === 'refused'
+        ? outcome.code
+        : outcome.kind === 'stopped'
+          ? `STOPPED_${outcome.reason}`
+          : 'UNREACHABLE'
+    )
   }
 
   return {

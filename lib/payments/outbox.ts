@@ -64,13 +64,15 @@ type Store = Pick<Storage, 'getItem' | 'setItem'>
 
 export type Outbox = {
   list(userId: string): OutboxEntry[]
-  put(entry: OutboxEntry): void
+  /** Sending requires a stored entry. An unsigned draft may be kept in memory. */
+  put(entry: OutboxEntry, requireStorage?: boolean): boolean
   /**
-   * False when the browser kept the change in memory only (storage refused
-   * the write): a reload would not see it.
+   * True only when storage holds the change. A signed submit and its
+   * request ID are never changed in memory alone.
    */
   update(requestId: string, patch: Partial<OutboxEntry>): boolean
-  remove(requestId: string): void
+  /** False if a reload could still find the entry. */
+  remove(requestId: string): boolean
   subscribe(listener: () => void): () => void
   /** A stable value per change, for `useSyncExternalStore`. */
   version(): number
@@ -105,26 +107,37 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
   let version = 0
   const listeners = new Set<() => void>()
 
-  const read = (): OutboxEntry[] => {
-    if (!store) return memory
+  const storedEntries = (): OutboxEntry[] | null => {
+    if (!store) return null
     try {
       const raw = store.getItem(KEY)
       const parsed: unknown = raw ? JSON.parse(raw) : []
-      return Array.isArray(parsed) ? parsed.filter(isEntry) : []
+      return Array.isArray(parsed) ? parsed.filter(isEntry) : null
     } catch {
-      return memory
+      return null
     }
   }
-  /** True only when storage holds the entries. */
-  const write = (entries: OutboxEntry[]): boolean => {
-    memory = entries
-    let kept = store !== null
-    try {
-      store?.setItem(KEY, JSON.stringify(entries))
-    } catch {
-      // Quota or a blocked store: memory still holds the entries.
-      kept = false
+  const change = (
+    edit: (entries: OutboxEntry[]) => OutboxEntry[] | null,
+    requireStorage = false
+  ): boolean => {
+    const stored = storedEntries()
+    if (requireStorage && !stored) return false
+    const before = stored ?? memory
+    const after = edit(before)
+    if (!after) return false
+    if (after === before) return stored !== null
+    let kept = false
+    if (stored && store) {
+      try {
+        store.setItem(KEY, JSON.stringify(after))
+        kept = true
+      } catch {
+        // The store can be readable even when writes are blocked.
+      }
     }
+    if (requireStorage && !kept) return false
+    memory = after
     version++
     for (const listener of listeners) listener()
     return kept
@@ -140,25 +153,37 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
   }
 
   return {
-    list: (userId) => read().filter((e) => e.userId === userId),
+    list: (userId) =>
+      (storedEntries() ?? memory).filter((e) => e.userId === userId),
     // One entry per request id; putting it again keeps its signed submit.
-    put: (entry) => {
-      const entries = read()
-      const was = entries.find((e) => e.requestId === entry.requestId)
-      const next =
-        was?.submit && !entry.submit ? { ...entry, submit: was.submit } : entry
-      write([...entries.filter((e) => e.requestId !== entry.requestId), next])
-    },
-    update: (requestId, patch) => {
-      const entries = read()
-      const index = entries.findIndex((entry) => entry.requestId === requestId)
-      if (index === -1) return false
-      const updated = entries.slice()
-      updated[index] = { ...entries[index]!, ...patch }
-      return write(updated)
-    },
+    put: (entry, requireStorage) =>
+      change((entries) => {
+        const was = entries.find((e) => e.requestId === entry.requestId)
+        const next =
+          was?.submit && !entry.submit
+            ? { ...entry, submit: was.submit }
+            : entry
+        return [...entries.filter((e) => e.requestId !== entry.requestId), next]
+      }, requireStorage),
+    update: (requestId, patch) =>
+      change(
+        (entries) => {
+          const index = entries.findIndex(
+            (entry) => entry.requestId === requestId
+          )
+          if (index === -1) return null
+          const updated = entries.slice()
+          updated[index] = { ...entries[index]!, ...patch }
+          return updated
+        },
+        Boolean(patch.submit || patch.requestId)
+      ),
     remove: (requestId) => {
-      write(read().filter((e) => e.requestId !== requestId))
+      const removed = change((entries) => {
+        const remaining = entries.filter((e) => e.requestId !== requestId)
+        return remaining.length === entries.length ? entries : remaining
+      }, store !== null)
+      return removed || store === null
     },
     subscribe: (listener) => {
       listeners.add(listener)

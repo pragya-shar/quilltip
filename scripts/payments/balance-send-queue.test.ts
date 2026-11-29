@@ -5,7 +5,11 @@
  * bound to one reader across sign-out and sign-in.
  */
 import { describe, expect, it } from 'vitest'
-import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
+import {
+  createOutbox,
+  OUTBOX_TTL_MS,
+  type OutboxEntry,
+} from '../../lib/payments/outbox'
 import {
   createSendQueue,
   type QueueBinding,
@@ -651,6 +655,82 @@ describe('a tip is never sent unsaved', () => {
     // under its request id, or sent later.
     expect(outbox.list(A.userId)).toEqual([])
     expect(JSON.parse(data.get('quilltip-balance-outbox') ?? '[]')).toEqual([])
+  })
+
+  it('keeps the same tip pending when neither saving nor discarding is possible', async () => {
+    const backing = memoryStore()
+    let blocked = false
+    const store = {
+      getItem: backing.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new Error('storage is read only')
+        backing.setItem(key, value)
+      },
+    }
+    const submits: string[] = []
+    const reports: Array<[string, JobStatus]> = []
+    const page = () => {
+      const outbox = createOutbox(store)
+      const queue = createSendQueue(A, {
+        outbox,
+        context: () => ({
+          binding: A,
+          signer: liveSigner(A, submits),
+          keyId: 0,
+        }),
+        convex: {
+          prepareTip: async () => ({ prepareId: SIGNED.prepareId }) as never,
+          submitTip: async () =>
+            ({
+              receiptId: 'accepted',
+              receipt: SIGNED.receipt,
+              voucher: { writer: 'GWRITER' },
+              alreadyAccepted: false,
+            }) as never,
+        },
+        newRequestId: () => {
+          throw new Error('expected the original request ID')
+        },
+        report: (id, job) => reports.push([id, job]),
+      })
+      return { outbox, queue }
+    }
+    const first = page()
+    const tip = entry(A, { pressedFor: 'user-a|session-1' })
+    first.outbox.put(tip)
+    blocked = true
+    first.queue.enqueue(tip)
+    await first.queue.idle()
+    expect(submits).toEqual([])
+    expect(last(reports, tip.requestId)).toEqual({ status: 'sending' })
+    expect(first.outbox.list(A.userId)).toEqual([tip])
+    first.queue.dispose()
+
+    // Reload in the same session, once the device can save again.
+    blocked = false
+    const reloaded = page()
+    const [pending] = reloaded.outbox.list(A.userId)
+    expect(pending).toEqual(tip)
+    reloaded.queue.enqueue(pending!)
+    await reloaded.queue.idle()
+    expect(submits).toEqual([tip.requestId])
+    expect(last(reports, tip.requestId)).toEqual({ status: 'sent' })
+  })
+
+  it('never signs an expired unsigned entry left in read-only storage', async () => {
+    const server = fakeServer()
+    const signer = signerFor(
+      A,
+      accepting(server, A, () => A)
+    )
+    const { outbox, make } = setup(A, signer)
+    const tip = entry(A, { createdAt: Date.now() - OUTBOX_TTL_MS - 1 })
+    outbox.put(tip)
+    const queue = make(A)
+    queue.enqueue(tip)
+    await queue.idle()
+    expect(signer.calls).toEqual([])
+    expect(server.submits).toEqual([])
   })
 
   it('keeps a tip as not known when the outbox cannot be read after its submit was saved', async () => {

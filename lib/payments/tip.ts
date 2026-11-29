@@ -124,7 +124,7 @@ export async function sendBalanceTip(
       sign: deps.sign,
       commit: deps.commit,
       newRequestId: () => {
-        if (first) {
+        if (first || unsaved) {
           first = false
           return current
         }
