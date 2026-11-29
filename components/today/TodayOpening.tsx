@@ -3,6 +3,8 @@ import { Avatar } from '@/system/components/Avatar'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
 import { Prose } from '@/system/components/Prose'
+import { OpeningFit } from './OpeningFit'
+import { FIT_SCRIPT } from './fitOpening'
 import type { TodayOpeningArticle } from './types'
 
 const PUBLISHED = new Intl.DateTimeFormat('en', {
@@ -11,18 +13,109 @@ const PUBLISHED = new Intl.DateTimeFormat('en', {
   timeZone: 'UTC',
 })
 
+/** The levels a part of the opening shows at: "0 1" shows at levels 0 and 1. */
+const fits = (levels: number[]) => levels.join(' ')
+
+/**
+ * The opening's paragraphs, with the words a shorter level hides in runs
+ * marked `data-l` (hidden from that level on). `cuts[k]` is the number of
+ * the body's words level k + 1 shows.
+ */
+function Paragraphs({
+  paragraphs,
+  cuts,
+}: {
+  paragraphs: string[]
+  cuts: number[]
+}) {
+  const hiddenFrom = (word: number) => {
+    const level = cuts.findIndex((words) => word >= words)
+    return level < 0 ? 0 : level + 1
+  }
+  let first = 0
+  return paragraphs.map((text, index) => {
+    const words = text.split(' ')
+    const runs: { level: number; text: string }[] = []
+    words.forEach((word, i) => {
+      const level = hiddenFrom(first + i)
+      const last = runs[runs.length - 1]
+      if (last && last.level === level) last.text += ` ${word}`
+      else runs.push({ level, text: last ? ` ${word}` : word })
+    })
+    first += words.length
+    const whole = runs.length === 1 ? runs[0]!.level : 0
+    return (
+      // Each paragraph takes its direction from its text: the lead-in's
+      // first line in WebKit follows dir, not unicode-bidi alone.
+      <p key={index} dir="auto" data-l={whole || undefined}>
+        {whole
+          ? text
+          : runs.map((run, i) =>
+              run.level ? (
+                <span key={i} data-l={run.level}>
+                  {run.text}
+                </span>
+              ) : (
+                run.text
+              )
+            )}
+      </p>
+    )
+  })
+}
+
+/** Equal parts of the levels shown once, marked with every level they serve. */
+function grouped<T>(items: T[], key: (item: T) => string) {
+  const groups = new Map<string, { item: T; levels: number[] }>()
+  items.forEach((item, level) => {
+    const k = key(item)
+    const group = groups.get(k)
+    if (group) group.levels.push(level)
+    else groups.set(k, { item, levels: [level] })
+  })
+  return [...groups.values()]
+}
+
 /**
  * The opening: an article already underway. Title, byline, its first
  * paragraphs in the reading face (the first line in small capitals), then,
  * when the article goes on, its next words in one line fading into Read
  * more, so the fade never covers text the reader was shown. Read more as
- * a plain link and the time left. Server HTML; nothing here needs a script, and
- * nothing moves or covers it.
+ * a plain link and the time left. Server HTML; nothing here needs a script,
+ * and nothing moves or covers it. On a short phone a script before the
+ * first paint shows a shorter opening with its own Read more, so Read more
+ * is on the first screen and never skips a word that was hidden.
  */
-export function TodayOpening({ article }: { article: TodayOpeningArticle }) {
+export function TodayOpening({
+  article,
+  nonce,
+}: {
+  article: TodayOpeningArticle
+  /** The CSP nonce for the inline script that fits the opening. */
+  nonce?: string
+}) {
   const writerHref = `/${encodeURIComponent(article.author.username)}`
+  const levels = [
+    {
+      readMoreHref: article.readMoreHref,
+      minutesLeft: article.minutesLeft,
+      peek: article.continues ? article.peek : '',
+    },
+    ...article.shorter,
+  ]
+  const peeks = grouped(levels, (level) => level.peek).filter(
+    (group) => group.item.peek
+  )
+  const onwards = grouped(
+    levels,
+    (level) => `${level.readMoreHref} ${level.minutesLeft}`
+  )
   return (
-    <article className="qt-today__opening" aria-labelledby="today-title">
+    <article
+      className="qt-today__opening"
+      aria-labelledby="today-title"
+      data-fits={article.shorter.length || undefined}
+    >
       <Heading level={1} variant="display" id="today-title">
         {article.title}
       </Heading>
@@ -30,7 +123,7 @@ export function TodayOpening({ article }: { article: TodayOpeningArticle }) {
         <Avatar name={article.author.name} size={30} decorative />
         <span className="qt-today__byline-text">
           <AppLink href={writerHref} className="qt-today__writer">
-            {article.author.name}
+            <bdi>{article.author.name}</bdi>
           </AppLink>
           <span className="qt-today__meta">
             {article.readMinutes} min
@@ -44,33 +137,52 @@ export function TodayOpening({ article }: { article: TodayOpeningArticle }) {
       </p>
       <div
         className="qt-today__text"
-        data-continues={article.continues ? '' : undefined}
+        data-continues={peeks.length ? '' : undefined}
       >
         <Prose className="qt-today__prose" leadIn>
-          {article.paragraphs.map((text, index) => (
-            <p key={index}>{text}</p>
-          ))}
+          <Paragraphs
+            paragraphs={article.paragraphs}
+            cuts={article.shorter.map((cut) => cut.words)}
+          />
         </Prose>
         {/* What comes next, faded: a sign the article goes on. Read more
             continues where it starts, so it is not read here. */}
-        {article.continues && article.peek ? (
-          <p className="qt-today__peek" aria-hidden="true">
-            {article.peek}
+        {peeks.map(({ item, levels }) => (
+          <p
+            key={levels[0]}
+            className="qt-today__peek"
+            aria-hidden="true"
+            data-fit={fits(levels)}
+          >
+            {item.peek}
           </p>
-        ) : null}
+        ))}
       </div>
-      <p className="qt-today__onward">
-        {/* Continues where the opening stopped (the paragraph anchor). */}
-        <Button href={article.readMoreHref} variant="primary" size="l">
-          {/* Named like the list's links, "Read more: {title}", in one
-              hidden span: a hidden span beside visible text adds a space. */}
-          <span aria-hidden="true">Read more</span>
-          <span className="qt-visually-hidden">{`Read more: ${article.title}`}</span>
-        </Button>
-        {article.minutesLeft > 0 ? (
-          <span className="qt-today__left">{article.minutesLeft} min left</span>
-        ) : null}
-      </p>
+      {onwards.map(({ item, levels }) => (
+        <p key={levels[0]} className="qt-today__onward" data-fit={fits(levels)}>
+          {/* Continues at the start of the paragraph the opening ended in. */}
+          <Button href={item.readMoreHref} variant="primary" size="l">
+            {/* Named like the list's links, "Read more: {title}", in one
+                hidden span: a hidden span beside visible text adds a space. */}
+            <span aria-hidden="true">Read more</span>
+            <span className="qt-visually-hidden">{`Read more: ${article.title}`}</span>
+          </Button>
+          {item.minutesLeft > 0 ? (
+            <span className="qt-today__left">{item.minutesLeft} min left</span>
+          ) : null}
+        </p>
+      ))}
+      {/* Fits the opening before the first paint of a full load; on an
+          arrival from inside the app, OpeningFit does. */}
+      {article.shorter.length ? (
+        <>
+          <script
+            nonce={nonce}
+            dangerouslySetInnerHTML={{ __html: FIT_SCRIPT }}
+          />
+          <OpeningFit />
+        </>
+      ) : null}
     </article>
   )
 }

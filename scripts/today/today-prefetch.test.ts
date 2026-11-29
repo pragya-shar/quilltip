@@ -64,6 +64,14 @@ beforeAll(async () => {
           continues: true,
           peek: 'Three.',
           minutesLeft: 4,
+          shorter: [
+            {
+              words: 0,
+              readMoreHref: '/tomas/what-the-ledger-kept#s-0-0',
+              minutesLeft: 6,
+              peek: 'One.',
+            },
+          ],
         } as never,
       }),
       createElement(MoreToday, {

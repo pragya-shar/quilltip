@@ -53,7 +53,7 @@ export function TodayView({
       {!result ? (
         <ReadingUnavailable what="Today" retryHref={retryHref} />
       ) : result.opening ? (
-        <TodayOpening article={result.opening} />
+        <TodayOpening article={result.opening} nonce={nonce} />
       ) : (
         <>
           {/* EmptyState sets its title in a paragraph; the page's one
