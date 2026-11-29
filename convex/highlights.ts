@@ -1,5 +1,5 @@
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
-import { verifiedTipFilter } from './lib/verifiedTips'
+import { AGGREGATE_LIMIT, countedTipStats } from './lib/tipReads'
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
@@ -184,6 +184,8 @@ export const getUserHighlightsWithTips = query({
         count: v.number(),
         totalUsd: v.number(),
         hasTips: v.boolean(),
+        /** False above `AGGREGATE_LIMIT` rows: a lower bound. */
+        complete: v.boolean(),
       }),
     })
   ),
@@ -217,20 +219,18 @@ export const getUserHighlightsWithTips = query({
       highlights.map(async (highlight) => {
         const article = await ctx.db.get(highlight.articleId)
 
-        // Get all tips for this highlight (by highlightId hash)
-        const tips = await ctx.db
-          .query('highlightTips')
-          .withIndex('by_highlight', (q) =>
-            q.eq('highlightId', highlight.highlightId)
-          )
-          .filter(verifiedTipFilter)
-          .collect()
-
-        const tipCount = tips.length
-        const totalTipsUsd = tips.reduce(
-          (sum, tip) => sum + tip.amountCents / 100,
-          0
+        // Passage tips that count (`countsAsPaid`, #712), as
+        // `highlightTips.getByHighlight` counts them.
+        const counted = countedTipStats(
+          await ctx.db
+            .query('highlightTips')
+            .withIndex('by_highlight', (q) =>
+              q.eq('highlightId', highlight.highlightId)
+            )
+            .take(AGGREGATE_LIMIT + 1)
         )
+        const tipCount = counted.count
+        const totalTipsUsd = counted.amountCents / 100
 
         return {
           ...highlight,
@@ -246,6 +246,7 @@ export const getUserHighlightsWithTips = query({
             count: tipCount,
             totalUsd: totalTipsUsd,
             hasTips: tipCount > 0,
+            complete: counted.complete,
           },
         }
       })

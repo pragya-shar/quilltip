@@ -19,12 +19,16 @@
  *   `earningsAppliedAt`, set with the earnings credit in `setReceiptStatus`).
  *   A receipt only partly paid stays out until it is `SETTLED`, although the
  *   lifetime count includes it from its first paid part (#707).
+ * - **One rule for figures (#712).** Every tip count or total a reader or a
+ *   writer sees uses `countsAsPaid`, through `countedTipStats` for the
+ *   article and passage stats. The table "Which tips count" in
+ *   docs/architecture/v2/06-app-integration.md lists each figure.
  * - **Not governed here.** `verifiedTipFilter` and `isVerifiedTip`
  *   (`lib/verifiedTips.ts`: `CONFIRMED` with `verifiedAt`) are a separate
- *   rule, used by the article, highlight and user tip stats, the v1 NFT
- *   threshold, the v1 cleanup and the earnings backfill. The v2 NFT threshold
- *   is decided by the contract from `Core.article_total`, which tab tips
- *   never reach.
+ *   rule, kept on purpose for the v1 NFT threshold, the v1 cleanup, the
+ *   earnings backfill and `users.getUserStats` (whose tip fields no screen
+ *   shows). The v2 NFT threshold is decided by the contract from
+ *   `Core.article_total`, which tab tips never reach.
  * - **Amounts.** v2 base-unit amounts are the recorded on-chain values
  *   (`grossBaseUnits`, `feeBaseUnits`, `netBaseUnits` from the `Tipped` event),
  *   never a client value.
@@ -33,6 +37,7 @@
  */
 import type { Doc, Id } from '../_generated/dataModel'
 import type { DatabaseReader } from '../_generated/server'
+import { roundCents } from './authorEarnings'
 import { currentChainEpoch } from './chain/env'
 import { enrichWithUser, type PublicUser } from './enrich'
 
@@ -117,6 +122,26 @@ export function paidToExpectedAuthor(
   return (
     !!authorStellarAddress && tip.onChainAuthorAddress === authorStellarAddress
   )
+}
+
+/**
+ * The rows of one aggregate read that count (`countsAsPaid`), with their
+ * count and USD total. Read at most `AGGREGATE_LIMIT + 1` rows: beyond
+ * `AGGREGATE_LIMIT` the figures cover the first `AGGREGATE_LIMIT` rows only
+ * and `complete` is false, so a screen shows them as a lower bound.
+ */
+export function countedTipStats<R extends PaidFields & { amountCents: number }>(
+  rows: readonly R[]
+): { tips: R[]; count: number; amountCents: number; complete: boolean } {
+  const tips = rows.slice(0, AGGREGATE_LIMIT).filter(countsAsPaid)
+  return {
+    tips,
+    count: tips.length,
+    amountCents: roundCents(
+      tips.reduce((sum, tip) => sum + tip.amountCents, 0)
+    ),
+    complete: rows.length <= AGGREGATE_LIMIT,
+  }
 }
 
 export function clampPageSize(numItems: number): number {

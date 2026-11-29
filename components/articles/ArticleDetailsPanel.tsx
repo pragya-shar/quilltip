@@ -1,7 +1,7 @@
 'use client'
 
 import nextDynamic from 'next/dynamic'
-import { earningsLabel } from '@/lib/copy/network-status'
+import { AT_LEAST, earningsLabel } from '@/lib/copy/network-status'
 import { useEffect, useState } from 'react'
 import ShareButtons from './ShareButtons'
 import {
@@ -39,7 +39,8 @@ interface ArticleDetailsPanelProps {
   tocHeadings: TocHeading[]
   highlights: Doc<'highlights'>[] | undefined
   tipsByHighlight: Record<string, { count: number; totalUsd: number }>
-  tipStats?: { count?: number; total?: number } | null
+  /** `complete: false`: more rows than one read, so the figures are a lower bound. */
+  tipStats?: { count?: number; total?: number; complete?: boolean } | null
   arweaveStatus?: string | null
   arweaveTxId?: string | null
   arweaveUrl?: string | null
@@ -68,6 +69,8 @@ export function ArticleDetailsPanel({
   }, [articleId])
   const showToc = tocHeadings.length >= 3
   const noteCount = highlights?.filter((h) => h.note?.trim()).length ?? 0
+  // Above one read's rows the tip figures are a lower bound (#712).
+  const tipBound = tipStats?.complete === false ? `${AT_LEAST} ` : ''
 
   return (
     <Accordion type="single" collapsible className="reader-details">
@@ -154,14 +157,16 @@ export function ArticleDetailsPanel({
                 <div className="reader-stats">
                   <div className="flex justify-between text-sm">
                     <span className="text-muted-foreground">Total Tips</span>
-                    <span className="font-semibold">{tipStats.count || 0}</span>
+                    <span className="font-semibold">
+                      {`${tipBound}${tipStats.count || 0}`}
+                    </span>
                   </div>
                   <div className="flex justify-between text-sm">
                     <span className="text-muted-foreground">
                       {earningsLabel('Total earned')}
                     </span>
                     <span className="font-semibold">
-                      ${(tipStats.total || 0).toFixed(2)}
+                      {`${tipBound}$${(tipStats.total || 0).toFixed(2)}`}
                     </span>
                   </div>
                 </div>
