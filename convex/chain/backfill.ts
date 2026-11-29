@@ -14,6 +14,7 @@ import { internalMutation } from '../_generated/server'
 import { readChainEnv } from '../lib/chain/env'
 import {
   accountReader,
+  recordedEventId,
   TAB_EVENT_HANDLERS,
 } from '../lib/chain/tabEventHandlers'
 import { tabAccountForReader } from '../lib/chain/tabLedger'
@@ -105,10 +106,11 @@ export const seedTabEventOrder = internalMutation({
       if (
         !account ||
         account.network !== chain.network ||
-        account.tabContractId !== chain.tabContractId ||
-        (account.lastEventId !== undefined && account.lastEventId >= latest)
+        account.tabContractId !== chain.tabContractId
       )
         continue
+      const recorded = recordedEventId(account)
+      if (recorded !== undefined && recorded >= latest) continue
       advancing++
       if (args.apply) await ctx.db.patch(account._id, { lastEventId: latest })
     }

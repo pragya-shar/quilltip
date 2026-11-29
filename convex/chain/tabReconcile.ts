@@ -67,6 +67,7 @@ import {
   eventReader,
   giftDebitsAfter,
   pruneGiftDebits,
+  recordedEventId,
 } from '../lib/chain/tabEventHandlers'
 import { opsUserIds } from './indexer'
 
@@ -813,8 +814,11 @@ export const reconcile = internalMutation({
     }
     const giftDebitsLater = await giftDebitsAfter(ctx, account._id, synthetic)
     const current = (await ctx.db.get(account._id))!
+    const recorded = recordedEventId(current)
     await ctx.db.patch(account._id, {
       confirmedBalance: chainBalance.toString(),
+      lastEventId:
+        recorded !== undefined && recorded > synthetic ? recorded : synthetic,
       balanceEventId: synthetic,
       balanceLedger: L,
       settledSinceBalance: current.settledSinceBalance.filter(

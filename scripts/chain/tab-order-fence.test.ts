@@ -12,6 +12,7 @@ import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
+import { endOfLedgerEventId } from '../../convex/chain/tabReconcile'
 import { internal } from '../../convex/_generated/api'
 import {
   EVENT_HANDLERS,
@@ -26,6 +27,7 @@ import {
   LEDGER,
   READER,
   TAB,
+  TOKEN,
   VALID_UNTIL,
   WRITER,
   XLM,
@@ -261,6 +263,57 @@ describe("an account's high-water mark", () => {
     expect((await account(t)).lastEventId).toBe(newer.id)
   })
 
+  it.each([
+    ['an earlier epoch', { chainEpoch: 'prior-testnet-epoch' }],
+    ['another contract', { contractId: TOKEN }],
+    ['a pending event', { handled: 'pending' }],
+  ] as const)('excludes %s from seeded positions', async (_, change) => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const original = await account(t)
+    const key = ev.keyRegistered(READER, 4, VALID_UNTIL, XLM, {
+      ledger: LEDGER + 4,
+    })
+    await t.run(async (ctx) => {
+      await ingestEvents(ctx, { ...env(), events: [key] })
+      const row = await ctx.db
+        .query('chainEvents')
+        .withIndex('by_event_id', (q) => q.eq('eventId', key.id))
+        .unique()
+      await ctx.db.patch(row!._id, change)
+      await ctx.db.patch(original._id, { lastEventId: original.lastEventId })
+    })
+
+    const result = await t.mutation(internal.chain.backfill.seedTabEventOrder, {
+      apply: true,
+    })
+    expect(result).toMatchObject({ advancing: 0, updated: 0 })
+    expect((await account(t)).lastEventId).toBe(original.lastEventId)
+  })
+
+  it('keeps the reconciled position of an account stored before event-order tracking', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const original = await account(t)
+    const ledger = LEDGER + 100
+    await t.run((ctx) =>
+      ctx.db.patch(original._id, {
+        balanceLedger: ledger,
+        balanceEventId: endOfLedgerEventId(ledger),
+        lastEventId: undefined,
+      })
+    )
+    const before = await account(t)
+    for (const apply of [false, true]) {
+      const result = await t.mutation(
+        internal.chain.backfill.seedTabEventOrder,
+        { apply }
+      )
+      expect(result).toMatchObject({ advancing: 0, updated: 0 })
+      expect(await account(t)).toEqual(before)
+    }
+  })
+
   it('resumes the history scan across pages while new events are indexed', async () => {
     const t = convexTest(schema, modules)
     await opened(t, Z)
@@ -472,6 +525,7 @@ describe('a key registered after the snapshot', () => {
     }))!
     expect(again.unmarkedKeyIds).toContain(1)
     expect((await reconcile(again)).status).toBe('applied')
+    expect((await account(t)).lastEventId).toBe(endOfLedgerEventId(L))
     const key1 = await t.run(async (ctx) =>
       (await ctx.db.query('tabSessionKeys').collect()).find(
         (k) => k.keyId === 1

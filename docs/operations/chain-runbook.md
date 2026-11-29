@@ -322,9 +322,9 @@ the indexer logs `CHAIN_TAB_ORDER_FENCE` with the reason:
 
 A fenced reader sees the tab tip refused with `TAB_RECONCILE_PENDING` ("The
 tab balance is being checked against Stellar. Tip from your wallet for
-now."). Wallet tips are not affected. An event handled again after it was
-handled once (a row forced back to `pending`) is handled as before and sets
-no fence.
+now."). Wallet tips are not affected. The indexer uses `firstHandledAt` to
+recognize an event it already handled. Older rows can lack that timestamp.
+Retrying one after a newer event can fence the account until reconciliation.
 
 When upgrading a deployment that already has Tab accounts, restore their event
 positions before replaying historical events or retrying pending ones. Run
@@ -333,7 +333,12 @@ positions before replaying historical events or retrying pending ones. Run
 on every page and verify a final dry run reports zero updates needed
 (`advancing: 0` on each page). Forward indexing can continue during this
 step. It only advances an account's position from its own stored events for
-the configured Tab and chain epoch. It can resume after an interruption.
+the configured Tab and chain epoch, and preserves the position from a later
+reconciliation. It can resume after an interruption. Before enabling practice
+grants, check the current Tab contract's event rows for `handled: "error"`
+in the current network and chain epoch. Resolve outstanding handler errors
+and reconcile the affected accounts. A zero-update seed does not check for
+those errors.
 
 `/ops/chain` and `chain/tabReconcile:listReconcileRequired` list fenced
 readers under "Waiting for a reconciliation", with the reason. Only a

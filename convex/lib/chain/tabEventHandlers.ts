@@ -932,7 +932,9 @@ export function accountReader(doc: Doc<'chainEvents'>): string | null {
 }
 
 /** The latest position already recorded on this account, including before lastEventId existed. */
-function recordedEventId(account: Doc<'tabAccounts'>): string | undefined {
+export function recordedEventId(
+  account: Doc<'tabAccounts'>
+): string | undefined {
   if (account.lastEventId !== undefined) return account.lastEventId
   let latest: string | undefined
   const include = (eventId: string | undefined) => {
