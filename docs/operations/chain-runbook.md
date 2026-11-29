@@ -603,8 +603,9 @@ the set, and the contract instances are gone. The indexer stops with
 Opening a tab, topping up and tab tips are offered only while the
 deployment is ready for them (`convex/lib/chain/tabReadiness.ts`). While it
 is not, readers see "Quick tips are unavailable right now" before they try,
-and the server refuses those operations with `TAB_NOT_READY`. There is one
-case where a reader learns it only after trying: the clock limit below.
+and the server refuses those operations with `TAB_NOT_READY`. The clock
+limit below is applied by the screens too, with their own clock: the tip
+bar says "Tipping is paused" and Add money says adding is paused.
 Closing a tab,
 withdrawing and revoking a key are never refused for readiness. Wallet tips
 (direct, passage and batch) do not depend on it.
@@ -639,20 +640,44 @@ from the environment each time. Role holders, acceptor keys and the pause
 state come from the hourly config refresh; run it after a chain change.
 
 The reads above answer from the stored state and do not look at the clock.
-Opening a tab and topping up also refuse when the Tab's state was last read
-whole more than 135 minutes ago (two hourly refreshes and a quarter of an
-hour), so a state stops counting if the refresh has stopped. Then `tabReady`
-can still read `true`, and the screens still offer opening a tab and a
-top-up, while the server answers `TAB_NOT_READY`. To see it, compare
-`tabStateReadAt` from `chain/tabReadiness:read` with the time now: the limit
-counts from that time, the last whole read of the Tab. `refreshedAt` can be
-later, because a refresh whose Tab reads failed still moves it. Then run the
-refresh. Tab tips do not apply this clock limit yet.
+Opening a tab, topping up and tab tips (at prepare and at acceptance) also
+refuse when the Tab's state was last read whole more than 135 minutes ago
+(two hourly refreshes and a quarter of an hour), so a state stops counting
+if the refresh has stopped. With the refresh stopped, **every tab tip stops
+135 minutes after the last whole read.** Then `tabReady` can still read
+`true`: the reads do not look at the clock. The balance read
+(`balance:session`) gives the screens `tabStateReadAt` and the limit
+(`tabStateMaxSilenceMs`), and the screens stop offering tips and top-ups by
+their own clock. `/ops/chain` shows "Tab state read" with the latest time
+tips stop (`tabStateStopsAt` from `chain/tabReadiness:read`), flagged once
+it has passed. The limit counts from `tabStateReadAt`, the last whole read of the
+Tab. `refreshedAt` can be later, because a refresh whose Tab reads failed
+still moves it.
 
-When the clock limit alone refuses, the server logs one line per refused
-operation with the code `TAB_NOT_READY_STATE_STALE`, the time of the last
-whole read (`tabStateReadAt`), `refreshedAt`, the age and the limit in
-milliseconds. It holds no secret. If you see it:
+The check `watch tab state age` runs every 15 minutes while
+`CHAIN_V2_ENABLED` is on. It writes nothing and logs only codes and times,
+never a secret:
+
+- `TAB_STATE_READ_LATE`: the state still counts but was read more than 90
+  minutes ago, so refreshes are failing. Tips still go through. It gives
+  `stopsAt`, the latest time tab tips stop unless a refresh reads the Tab
+  whole first. They can stop sooner: at the second failed refresh, the
+  stored-time rule already refuses (`config_missing`). Treat it as a
+  warning.
+- `TAB_NOT_READY_<CAUSE>` with `"source":"watch"`: tab tips are stopped
+  for that cause, one line per cause. When refreshes run but their Tab
+  reads fail, this is `TAB_NOT_READY_CONFIG_MISSING`, about 120 minutes
+  after the last whole read.
+- `TAB_NOT_READY_STATE_STALE`: the clock limit alone stops tab features
+  (the refreshes stopped altogether). The check logs it (`"source":"watch"`)
+  whether or not a reader tries anything, and each refused operation logs it
+  once (no `source`). It gives `tabStateReadAt`, `refreshedAt`, the age and
+  the limit in milliseconds.
+
+**Alert on every code that starts with `TAB_NOT_READY_`**: all tab tips are
+stopped. Treat `TAB_STATE_READ_LATE` as a warning.
+
+If you see any of them:
 
 1. Run the refresh and read its result:
    `bunx convex run chain/config:refreshChainConfig '{}'`. `errors` lists the
