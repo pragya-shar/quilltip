@@ -154,6 +154,8 @@ function env(over: Record<string, string | undefined>) {
 async function setup(over: Record<string, string | undefined> = {}) {
   node.reset()
   treasury = Keypair.random()
+  // One setup's overrides never leak into the next.
+  vi.unstubAllEnvs()
   env(over)
   const t = convexTest(schema, modules)
   const now = Date.now()
@@ -216,10 +218,14 @@ describe('the treasury key is its own, and open alerts stop grants', () => {
     'TAB_SETTLER_SECRET',
     'TAB_ACCEPTOR_SECRET',
     'SPONSOR_SECRET',
+    'SPONSOR_PUBLIC_KEY',
   ]) {
     it(`a treasury key equal to ${name}: not ready, and no grant is reserved or signed`, async () => {
       const { t, as } = await setup()
-      vi.stubEnv(name, treasury.secret())
+      vi.stubEnv(
+        name,
+        name === 'SPONSOR_PUBLIC_KEY' ? treasury.publicKey() : treasury.secret()
+      )
       const r = await t.action(internal.practice.checkReadiness, {})
       expect(r?.failed).toContain('key_shared')
       const g = await first(as)
@@ -251,15 +257,137 @@ describe('the treasury key is its own, and open alerts stop grants', () => {
     expect(node.sent).toEqual([])
   })
 
-  it('settings that cannot hold together are refused', async () => {
-    for (const over of [
-      { PRACTICE_MAX_TREASURY_STROOPS: '100000000' },
+  it.each([
+    ['a ceiling at the floor', { PRACTICE_MAX_TREASURY_STROOPS: '100000000' }],
+    [
+      "a reader's daily cap above the reader's total",
       { PRACTICE_READER_DAILY_STROOPS: '4000000000' },
+    ],
+    [
+      'a daily budget above the total budget',
       { PRACTICE_DAILY_BUDGET_STROOPS: '30000000000' },
-    ]) {
-      const { as } = await setup(over)
-      expect((await first(as)).code).toBe('PRACTICE_CONFIG_INVALID')
+    ],
+    ['a value in exponent form', { PRACTICE_GIFT_CENTS: '5e2' }],
+    ['a hex value', { PRACTICE_MAX_TREASURY_STROOPS: '0x3B9ACA00' }],
+  ])('settings that cannot hold: %s is refused', async (_name, over) => {
+    const { as } = await setup(over)
+    expect((await first(as)).code).toBe('PRACTICE_CONFIG_INVALID')
+  })
+})
+
+describe('the action passes each cap to the reservation', () => {
+  // The gift is 500 cents at 0.1273 USD: 392,772,977 stroops.
+  const GIFT = 392_772_977
+  /** One stroop already given: to the reader on an earlier day, and in all. */
+  async function oneStroopGiven(t: T) {
+    await t.run(async (ctx) => {
+      const userId = (await ctx.db.query('users').first())!._id
+      await ctx.db.insert('practiceGrants', {
+        userId,
+        reader: READER,
+        kind: 'gift',
+        amount: '1',
+        day: '2026-01-01',
+        status: 'sent',
+        txHash: 'b'.repeat(64),
+        indexedAt: 0,
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      await ctx.db.insert('practiceTotals', { scope: 'all', givenStroops: '1' })
+    })
+  }
+  const cases: [string, Record<string, string>, string][] = [
+    [
+      "the reader's daily cap",
+      { PRACTICE_READER_DAILY_STROOPS: String(GIFT - 1) },
+      'PRACTICE_CAP_REACHED',
+    ],
+    [
+      "the reader's total",
+      {
+        PRACTICE_READER_DAILY_STROOPS: String(GIFT),
+        PRACTICE_READER_TOTAL_STROOPS: String(GIFT),
+      },
+      'PRACTICE_CAP_REACHED',
+    ],
+    [
+      'the daily budget',
+      { PRACTICE_DAILY_BUDGET_STROOPS: String(GIFT - 1) },
+      'PRACTICE_BUSY',
+    ],
+    [
+      'the total budget',
+      {
+        PRACTICE_DAILY_BUDGET_STROOPS: String(GIFT),
+        PRACTICE_TOTAL_BUDGET_STROOPS: String(GIFT),
+      },
+      'PRACTICE_BUSY',
+    ],
+  ]
+  it.each(cases)(
+    '%s one stroop short refuses the grant before anything is sent',
+    async (_name, over, code) => {
+      const { t, as } = await setup(over)
+      await oneStroopGiven(t)
+      const g = await first(as)
+      expect(g.code).toBe(code)
+      expect(node.sent).toEqual([])
     }
+  )
+
+  it("the reader's total and the total budget at exactly what is given let it through", async () => {
+    const { t, as } = await setup({
+      PRACTICE_READER_DAILY_STROOPS: String(GIFT),
+      PRACTICE_READER_TOTAL_STROOPS: String(GIFT + 1),
+      PRACTICE_DAILY_BUDGET_STROOPS: String(GIFT),
+      PRACTICE_TOTAL_BUDGET_STROOPS: String(GIFT + 1),
+    })
+    await oneStroopGiven(t)
+    expect((await first(as)).code).not.toMatch(/CAP_REACHED|BUSY/)
+  })
+})
+
+describe('the ceiling and the never-indexed alert in readiness', () => {
+  it('a balance at the ceiling is ready; above it, ready with a warning and an operator line', async () => {
+    const { t } = await setup()
+    node.balance = '5000000000'
+    expect(await t.action(internal.practice.checkReadiness, {})).toMatchObject({
+      ready: true,
+      failed: [],
+    })
+    node.balance = '5000000001'
+    const lines: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+      lines.push(a.map(String).join(' '))
+    })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('above_ceiling')
+    expect(
+      lines.some((l) => l.includes('PRACTICE_TREASURY_ABOVE_CEILING'))
+    ).toBe(true)
+    vi.restoreAllMocks()
+  })
+
+  it('a sent grant never indexed fails readiness with grant_not_indexed', async () => {
+    const { t } = await setup()
+    await t.run(async (ctx) => {
+      const userId = (await ctx.db.query('users').first())!._id
+      await ctx.db.insert('practiceGrants', {
+        userId,
+        reader: READER,
+        kind: 'session',
+        amount: '1',
+        day: '2026-01-01',
+        status: 'sent',
+        txHash: 'a'.repeat(64),
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('grant_not_indexed')
   })
 })
 
@@ -321,14 +449,6 @@ describe('the treasury readiness fails closed', () => {
         node.minDeposit = BigInt(0)
       },
       'config_unreadable',
-    ],
-    [
-      'a balance above the ceiling',
-      () => ({}),
-      () => {
-        node.balance = '5000000001'
-      },
-      'above_ceiling',
     ],
   ]
 

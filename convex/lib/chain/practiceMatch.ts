@@ -9,6 +9,7 @@
  * operator acknowledges it. Only public values are stored and logged.
  */
 import type { MutationCtx } from '../../_generated/server'
+import { addGiven as addGivenFor } from '../practiceTotals'
 
 export type GrantEvent = {
   event: 'session_granted' | 'gift_granted'
@@ -29,25 +30,41 @@ export async function matchPracticeGrant(
     .query('practiceGrants')
     .withIndex('by_tx_hash', (q) => q.eq('txHash', e.txHash))
     .first()
-  const kindOk = row
-    ? e.event === 'session_granted'
-      ? row.kind === 'session'
-      : row.kind !== 'session'
-    : false
+  // The event the reservation expected; a record from before that field:
+  // a raise publishes `GiftGranted`, everything else `SessionGranted`.
+  const expected = row
+    ? (row.expectedEvent ??
+      (row.kind !== 'session' && row.keyId !== undefined
+        ? 'gift_granted'
+        : 'session_granted'))
+    : null
   const reason = !row
     ? 'no_record'
     : row.reader !== e.reader
       ? 'reader'
-      : !kindOk
+      : expected !== e.event
         ? 'kind'
         : BigInt(row.amount) !== e.amount
           ? 'amount'
-          : null
+          : row.status === 'failed'
+            ? 'failed_landed'
+            : null
   if (row && reason === null) {
     if (row.indexedAt === undefined) {
       await ctx.db.patch(row._id, { indexedAt: e.now })
     }
     return 'matched'
+  }
+  if (row && reason === 'failed_landed') {
+    // A grant closed as failed landed after all: count it again, since it
+    // gave its amount back when it failed, and raise the alert.
+    await addGivenFor(ctx, row.day, BigInt(row.amount))
+    await ctx.db.patch(row._id, {
+      status: 'sent',
+      indexedAt: e.now,
+      error: undefined,
+      updatedAt: e.now,
+    })
   }
   const seen = await ctx.db
     .query('practiceUnexplained')

@@ -715,12 +715,6 @@ async function setGiftFromEvent(
   }
 }
 
-/**
- * `SessionGranted`: the gift, and the key it registered spends gift only.
- * From `grant_session` (a first grant) or `grant_gift` with a new key (an
- * amount of 0 when it keys an unspent gift); `gift_after` is absolute, so
- * neither counts the gift twice.
- */
 /** Checks a grant event against the server's grant record. */
 async function checkGrant(
   ctx: Parameters<ChainEventHandler>[0],
@@ -741,6 +735,12 @@ async function checkGrant(
   })
 }
 
+/**
+ * `SessionGranted`: the gift, and the key it registered spends gift only.
+ * From `grant_session` (a first grant) or `grant_gift` with a new key (an
+ * amount of 0 when it keys an unspent gift); `gift_after` is absolute, so
+ * neither counts the gift twice.
+ */
 const sessionGranted: ChainEventHandler = async (ctx, event) => {
   const reader = address(event.doc.topics[2], 'reader')
   const d = data(event)

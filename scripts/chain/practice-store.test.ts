@@ -854,6 +854,11 @@ describe('the caps on practice money (per reader, per day, in all)', () => {
       error: 'SPONSOR_SIMULATION_FAILED',
       now: NOW,
     })
+    // The failed grant gives its amount back once.
+    expect(
+      (await t.run((ctx) => ctx.db.query('practiceTotals').collect()))[0]
+        ?.givenStroops
+    ).toBe(AMOUNT.toString())
     expect(
       await code(
         reserve(
@@ -862,6 +867,45 @@ describe('the caps on practice money (per reader, per day, in all)', () => {
         )
       )
     ).toBe('ALLOWED')
+  })
+
+  it('the total is seeded from grants recorded before it existed', async () => {
+    const t = convexTest(schema, modules)
+    const total = AMOUNT * BigInt(2)
+    const a = await reserve(t, args(await user(t), { kind: 'session', total }))
+    // As if the total had not existed when that grant was reserved.
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('practiceTotals').collect()) {
+        await ctx.db.delete(row._id)
+      }
+    })
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: a.grantId,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      now: NOW,
+    })
+    expect(
+      (await t.run((ctx) => ctx.db.query('practiceTotals').collect()))[0]
+        ?.givenStroops
+    ).toBe('0')
+    for (let d = 1; d <= 2; d++) {
+      expect(
+        await code(
+          reserve(
+            t,
+            args(await user(t), { kind: 'session', total, now: NOW + d * DAY })
+          )
+        )
+      ).toBe('ALLOWED')
+    }
+    expect(
+      await code(
+        reserve(
+          t,
+          args(await user(t), { kind: 'session', total, now: NOW + 3 * DAY })
+        )
+      )
+    ).toBe('PRACTICE_BUSY')
   })
 
   it('an open alert refuses every kind of grant before any limit is used', async () => {
@@ -905,5 +949,7 @@ describe('the caps on practice money (per reader, per day, in all)', () => {
       note: 'test',
     })
     expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
+    // Still closed a day later.
+    expect(await code(reserve(t, args(id, { now: NOW + DAY })))).toBe('ALLOWED')
   })
 })

@@ -2,26 +2,30 @@
 
 Testnet practice money (`convex/practice.ts`, `convex/practiceStore.ts`)
 comes from the practice treasury through the Tab's grant entry points. A
-granted key spends gift only, so a reader's own money is never at stake.
-What is at stake is the treasury's money. These settings bound it.
+granted key spends gift only, so a grant never reaches a reader's own money.
+What a grant puts at stake is the treasury's money. These settings bound it.
 
 ## Caps and budgets
 
-Every value is a positive integer. All of them except the floor and the
-ceiling are checked in the reservation (`practiceStore.reserve`), in the
-same transaction that records the grant, before the treasury signs anything
-and before any network read. A failed grant gives its amount back.
+Every value is a positive integer, written in digits only. The four caps
+and budgets in stroops are checked in the reservation
+(`practiceStore.reserve`), in the same transaction that records the grant,
+before the treasury signs anything and before any network read. A failed
+grant gives its amount back. The gift and the key's life set what a grant
+is; the floor and the ceiling are readiness checks. The caps are per
+account: a person with many accounts is bound only by the budgets for
+everyone.
 
-| Setting                         | Default                 | First contact (one synthetic reader)                                 | What it bounds                               |
-| ------------------------------- | ----------------------- | -------------------------------------------------------------------- | -------------------------------------------- |
-| `PRACTICE_GIFT_CENTS`           | 500                     | `ceil(125 × price)`: at least 1 XLM                                  | each gift                                    |
-| `PRACTICE_KEY_DAYS`             | 7 (at most 7)           | 2: no tip in a key's last day                                        | a granted key's life                         |
-| `PRACTICE_READER_DAILY_STROOPS` | 1000000000 (100 XLM)    | one gift at a 25% lower price (g)                                    | one reader, per UTC day                      |
-| `PRACTICE_READER_TOTAL_STROOPS` | 3000000000 (300 XLM)    | g                                                                    | one reader, in all (by user and by address)  |
-| `PRACTICE_DAILY_BUDGET_STROOPS` | 5000000000 (500 XLM)    | g                                                                    | everyone, per UTC day                        |
-| `PRACTICE_TOTAL_BUDGET_STROOPS` | 20000000000 (2,000 XLM) | g                                                                    | everyone, in all                             |
-| `PRACTICE_MIN_TREASURY_STROOPS` | 100000000 (10 XLM)      | 100000000                                                            | the floor: below it plus one gift, not ready |
-| `PRACTICE_MAX_TREASURY_STROOPS` | 5000000000 (500 XLM)    | the funding (floor + 2g + two grant fees), rounded up to a whole XLM | the ceiling: above it, not ready             |
+| Setting                         | Default                 | First contact (one synthetic reader)                        | What it bounds                               |
+| ------------------------------- | ----------------------- | ----------------------------------------------------------- | -------------------------------------------- |
+| `PRACTICE_GIFT_CENTS`           | 500                     | `ceil(125 × price)`: at least 1 XLM                         | each gift                                    |
+| `PRACTICE_KEY_DAYS`             | 7 (at most 7)           | 2: no tip in a key's last day                               | a granted key's life                         |
+| `PRACTICE_READER_DAILY_STROOPS` | 1000000000 (100 XLM)    | one gift at a 25% lower price (g)                           | one reader, per UTC day                      |
+| `PRACTICE_READER_TOTAL_STROOPS` | 3000000000 (300 XLM)    | g                                                           | one reader, in all (by user and by address)  |
+| `PRACTICE_DAILY_BUDGET_STROOPS` | 5000000000 (500 XLM)    | g                                                           | everyone, per UTC day                        |
+| `PRACTICE_TOTAL_BUDGET_STROOPS` | 20000000000 (2,000 XLM) | g                                                           | everyone, in all                             |
+| `PRACTICE_MIN_TREASURY_STROOPS` | 100000000 (10 XLM)      | 100000000                                                   | the floor: below it plus one gift, not ready |
+| `PRACTICE_MAX_TREASURY_STROOPS` | 5000000000 (500 XLM)    | the funding (floor + 2g + 1 XLM), rounded up to a whole XLM | the ceiling: above it, a warning and a sweep |
 
 The settings must hold together: the ceiling above the floor, a reader's
 daily cap at most the reader's total, the daily budget at most the total
@@ -50,7 +54,11 @@ rise.
 The server's caps bind the server's own code. A stolen treasury key does not
 go through that code: it can grant up to the treasury's balance. So fund the
 treasury in small top-ups and keep it under `PRACTICE_MAX_TREASURY_STROOPS`.
-Readiness fails (`above_ceiling`) when it is above.
+Anyone can pay XLM into the treasury, so a balance above the ceiling does
+not stop grants: readiness warns (`above_ceiling`) and the log has
+`PRACTICE_TREASURY_ABOVE_CEILING`. The operator then sends the excess back
+to the funding account. The ceiling is the operator's rule; it binds only
+our own server.
 
 ## The treasury key is its own
 
@@ -75,9 +83,15 @@ The indexer matches every `SessionGranted` and `GiftGranted` with the grant
 record of the same transaction.
 
 - **A grant on chain with no matching record** (no record with its
-  transaction, or one with another reader, kind or amount): the log has
+  transaction, or one with another reader, event or amount): the log has
   `CHAIN_PRACTICE_GRANT_UNEXPLAINED` with the event id and transaction hash,
-  and the event is stored in `practiceUnexplained`.
+  and the event is stored in `practiceUnexplained`. Each record names the
+  event it publishes: `GiftGranted` when it raises a live granted key,
+  otherwise `SessionGranted` (a first grant, a renewal or a new phone, and a
+  daily gift that comes with a new key).
+- **A grant that landed after its record was closed as failed** (reason
+  `failed_landed`): the record becomes `sent` again, its amount counts again,
+  and the alert is raised.
 - **A sent record whose event was not seen** after 30 minutes
   (`INDEX_WAIT_MS`): each `practice:reconcile` run logs
   `PRACTICE_GRANT_NOT_INDEXED` with the transaction hashes.
@@ -87,7 +101,9 @@ While either is open, readiness fails (`unexplained_grant`,
 Treat an unexplained grant as a leaked treasury key until shown otherwise:
 unset `PRACTICE_GRANTS_ENABLED`, have the admin revoke the treasury's
 `grantor` role, and move the treasury's balance back. After looking into
-each one, close it with a note:
+each one, close it with a note. The call logs
+`PRACTICE_ALERT_ACKNOWLEDGED` with the ids, and a grant record keeps the
+time and the note (`alertAcknowledgedAt`, `alertNote`):
 
 ```bash
 bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["<event id>"],"note":"<what was found>"}'

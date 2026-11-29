@@ -111,6 +111,7 @@ import type * as lib_passkey_messages from "../lib/passkey/messages.js";
 import type * as lib_passkey_signInChallenge from "../lib/passkey/signInChallenge.js";
 import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
+import type * as lib_practiceTotals from "../lib/practiceTotals.js";
 import type * as lib_readingRoomIndex from "../lib/readingRoomIndex.js";
 import type * as lib_signInAgain from "../lib/signInAgain.js";
 import type * as lib_sponsor_clientError from "../lib/sponsor/clientError.js";
@@ -287,6 +288,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passkey/signInChallenge": typeof lib_passkey_signInChallenge;
   "lib/passkey/webauthn": typeof lib_passkey_webauthn;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
+  "lib/practiceTotals": typeof lib_practiceTotals;
   "lib/readingRoomIndex": typeof lib_readingRoomIndex;
   "lib/signInAgain": typeof lib_signInAgain;
   "lib/sponsor/clientError": typeof lib_sponsor_clientError;

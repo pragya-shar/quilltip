@@ -32,6 +32,7 @@ import {
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { addGiven, dayRow, ensureTotal } from './lib/practiceTotals'
 import {
   currentLedgerEstimate,
   tabAccountForReader,
@@ -48,35 +49,6 @@ function practiceError(code: string, message: string): never {
 
 export function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
-}
-
-async function dayRow(ctx: MutationCtx, day: string) {
-  return ctx.db
-    .query('practiceDays')
-    .withIndex('by_day', (q) => q.eq('day', day))
-    .unique()
-}
-
-async function totalRow(ctx: QueryCtx) {
-  return ctx.db
-    .query('practiceTotals')
-    .withIndex('by_scope', (q) => q.eq('scope', 'all'))
-    .unique()
-}
-
-async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
-  const clamp = (n: bigint) => (n < BigInt(0) ? BigInt(0) : n).toString()
-  const row = await dayRow(ctx, day)
-  const givenStroops = clamp(
-    (row ? BigInt(row.givenStroops) : BigInt(0)) + delta
-  )
-  if (row) await ctx.db.patch(row._id, { givenStroops })
-  else await ctx.db.insert('practiceDays', { day, givenStroops })
-  const total = await totalRow(ctx)
-  const all = clamp((total ? BigInt(total.givenStroops) : BigInt(0)) + delta)
-  if (total) await ctx.db.patch(total._id, { givenStroops: all })
-  else
-    await ctx.db.insert('practiceTotals', { scope: 'all', givenStroops: all })
 }
 
 /**
@@ -97,6 +69,7 @@ async function openAlerts(ctx: QueryCtx, now: number) {
       q
         .eq('status', 'sent')
         .eq('indexedAt', undefined)
+        .eq('alertAcknowledgedAt', undefined)
         .lt('updatedAt', now - INDEX_WAIT_MS)
     )
     .take(20)
@@ -398,11 +371,7 @@ export const reserve = internalMutation({
           "Today's practice money is given out. Come back tomorrow."
         )
       }
-      const total = await totalRow(ctx)
-      if (
-        (total ? BigInt(total.givenStroops) : BigInt(0)) + amount >
-        BigInt(args.totalBudgetStroops)
-      ) {
+      if ((await ensureTotal(ctx)) + amount > BigInt(args.totalBudgetStroops)) {
         practiceError('PRACTICE_BUSY', 'Practice money is given out for now.')
       }
       // One reader's practice money, per day and in all: every grant of
@@ -475,6 +444,7 @@ export const reserve = internalMutation({
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
       ...(renews !== null ? { replaces: renews } : {}),
+      expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
       status: 'pending',
       createdAt: args.now,
@@ -569,12 +539,13 @@ export const fail = internalMutation({
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
     if (row.txHash && !args.force) return
+    // Before the status changes, so a first seeding of the total counts it.
+    await addGiven(ctx, row.day, -BigInt(row.amount))
     await ctx.db.patch(args.grantId, {
       status: 'failed',
       error: args.error.slice(0, 200),
       updatedAt: args.now,
     })
-    await addGiven(ctx, row.day, -BigInt(row.amount))
   },
 })
 
@@ -701,15 +672,28 @@ export const acknowledgeAlerts = internalMutation({
         .query('practiceGrants')
         .withIndex('by_tx_hash', (q) => q.eq('txHash', txHash))
         .first()
-      if (row && row.status === 'sent' && row.indexedAt === undefined) {
+      if (
+        row &&
+        row.status === 'sent' &&
+        row.indexedAt === undefined &&
+        row.alertAcknowledgedAt === undefined
+      ) {
         await ctx.db.patch(row._id, {
-          indexedAt: now,
+          alertAcknowledgedAt: now,
           alertNote: note,
-          updatedAt: now,
         })
         grants++
       }
     }
+    console.log(
+      JSON.stringify({
+        code: 'PRACTICE_ALERT_ACKNOWLEDGED',
+        eventIds: args.eventIds ?? [],
+        txHashes: args.txHashes ?? [],
+        events,
+        grants,
+      })
+    )
     return { events, grants }
   },
 })

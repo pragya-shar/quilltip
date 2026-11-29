@@ -104,7 +104,7 @@ const UNAVAILABLE = 'Practice money is not available right now.'
 function intSetting(env: EnvLike, name: string, fallback: number): number {
   const raw = env[name]?.trim()
   if (!raw) return fallback
-  const n = Number(raw)
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN
   if (!Number.isSafeInteger(n) || n <= 0)
     refuse('PRACTICE_CONFIG_INVALID', `${name} must be a positive integer.`)
   return n
@@ -151,8 +151,9 @@ export function practiceConfig(env: EnvLike = process.env) {
     /** The treasury's floor. Default 10 XLM. */
     minTreasury: stroops('PRACTICE_MIN_TREASURY_STROOPS', 100_000_000),
     /**
-     * The treasury's ceiling: above it the treasury is not ready, since its
-     * balance is what a stolen treasury key can take. Default 500 XLM.
+     * The treasury's ceiling: above it readiness warns (`above_ceiling`) and
+     * the operator sends the excess back, since the balance is what a stolen
+     * treasury key can take. Default 500 XLM.
      */
     maxTreasury: stroops('PRACTICE_MAX_TREASURY_STROOPS', 5_000_000_000),
   }
@@ -403,7 +404,9 @@ async function checkTreasury(
       ? centsToStroops(cfg.giftCents, price.priceUsd)
       : BigInt(0)
     if (balance < cfg.minTreasury + gift) failed.push('below_floor_plus_gift')
-    if (balance > cfg.maxTreasury) failed.push('above_ceiling')
+    // Anyone can pay XLM into the treasury, so a balance above the ceiling
+    // is an operator alert (send the excess back), not a stop.
+    if (balance > cfg.maxTreasury) warnings.push('above_ceiling')
   } catch {
     failed.push('account_unreadable')
   }
@@ -500,6 +503,10 @@ async function runCheck(
       code: r.ready ? 'PRACTICE_READY_WITH_WARNINGS' : 'PRACTICE_NOT_READY',
       detail: [...r.failed, ...r.warnings].join(', '),
     })
+  }
+  if (r.warnings.includes('above_ceiling')) {
+    // The operator sends the treasury's excess back to the funding account.
+    console.error(JSON.stringify({ code: 'PRACTICE_TREASURY_ABOVE_CEILING' }))
   }
   return r
 }

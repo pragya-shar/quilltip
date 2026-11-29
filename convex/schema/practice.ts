@@ -51,11 +51,24 @@ export const practiceTables = {
     error: v.optional(v.string()),
     /**
      * When the indexer saw this grant's event on chain (`SessionGranted` or
-     * `GiftGranted` with the same transaction), or when an operator closed
-     * the check by hand (`practiceStore.acknowledgeAlerts`, with `alertNote`).
-     * A `sent` grant without it after `INDEX_WAIT_MS` is an alert.
+     * `GiftGranted` with the same transaction). A `sent` grant without it
+     * after `INDEX_WAIT_MS`, and not acknowledged, is an alert.
      */
     indexedAt: v.optional(v.number()),
+    /**
+     * The grant event this grant publishes on chain, set at the
+     * reservation: `gift_granted` when it raises a live granted key,
+     * otherwise `session_granted` (a first grant, or a new granted key from
+     * `grant_gift`).
+     */
+    expectedEvent: v.optional(
+      v.union(v.literal('session_granted'), v.literal('gift_granted'))
+    ),
+    /**
+     * When an operator closed this grant's never-indexed alert by hand
+     * (`practiceStore.acknowledgeAlerts`), with `alertNote`.
+     */
+    alertAcknowledgedAt: v.optional(v.number()),
     alertNote: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -65,7 +78,12 @@ export const practiceTables = {
     .index('by_tx_hash', ['txHash'])
     .index('by_day_status', ['day', 'status'])
     .index('by_status_updated', ['status', 'updatedAt'])
-    .index('by_status_indexed', ['status', 'indexedAt', 'updatedAt']),
+    .index('by_status_indexed', [
+      'status',
+      'indexedAt',
+      'alertAcknowledgedAt',
+      'updatedAt',
+    ]),
 
   /**
    * The fresh value a gift key renewal signs (`lib/balance/renewal.ts`):

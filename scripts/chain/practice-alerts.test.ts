@@ -48,16 +48,37 @@ const granted = (
     ),
   ].map((e) => ({ ...e, txHash: o.txHash ?? HASH }))
 
+const giftGranted = (amount: bigint, txHash = HASH): RawRpcEvent[] =>
+  [
+    tabEvent(
+      'gift_granted',
+      [FUNDER, READER],
+      [
+        ['amount', i128(amount)],
+        ['gift_after', i128(amount)],
+      ]
+    ),
+  ].map((e) => ({ ...e, txHash }))
+
 async function record(
   t: T,
-  o: { status?: 'pending' | 'sent'; amount?: bigint; reader?: string } = {}
+  o: {
+    status?: 'pending' | 'sent' | 'failed'
+    amount?: bigint
+    reader?: string
+    kind?: 'session' | 'gift' | 'key'
+    keyId?: number
+    expectedEvent?: 'session_granted' | 'gift_granted'
+  } = {}
 ) {
   return t.run(async (ctx) => {
     const userId = (await ctx.db.query('users').first())!._id
     return ctx.db.insert('practiceGrants', {
       userId,
       reader: o.reader ?? READER,
-      kind: 'session',
+      kind: o.kind ?? 'session',
+      ...(o.keyId !== undefined ? { keyId: o.keyId } : {}),
+      ...(o.expectedEvent ? { expectedEvent: o.expectedEvent } : {}),
       amount: (o.amount ?? GIFT).toString(),
       day: new Date(Date.now()).toISOString().slice(0, 10),
       status: o.status ?? 'sent',
@@ -140,6 +161,80 @@ describe('practice grant events and their records', () => {
     expect(await unexplained(t)).toHaveLength(1)
   })
 
+  it.each([
+    [
+      'a key grant with no money (a renewal or a new phone)',
+      {
+        kind: 'key' as const,
+        amount: BigInt(0),
+        expectedEvent: 'session_granted' as const,
+      },
+      'session',
+    ],
+    [
+      'a daily gift that comes with a new key',
+      { kind: 'gift' as const, expectedEvent: 'session_granted' as const },
+      'session',
+    ],
+    [
+      'a daily gift that raises a live key',
+      {
+        kind: 'gift' as const,
+        keyId: 0,
+        expectedEvent: 'gift_granted' as const,
+      },
+      'gift',
+    ],
+    [
+      'a raise recorded before records named their event',
+      { kind: 'gift' as const, keyId: 0 },
+      'gift',
+    ],
+  ])(
+    '%s matches the event it publishes: no alert',
+    async (_name, rec, event) => {
+      const t = convexTest(schema, modules)
+      await seed(t)
+      const id = await record(t, rec)
+      const amount = 'amount' in rec ? rec.amount : GIFT
+      await ingest(
+        t,
+        ...(event === 'gift' ? giftGranted(amount) : granted(amount))
+      )
+      expect((await t.run((ctx) => ctx.db.get(id)))?.indexedAt).toEqual(
+        expect.any(Number)
+      )
+      expect(await unexplained(t)).toEqual([])
+    }
+  )
+
+  it('a raise record answered by a new-key event is an alert (kind)', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await record(t, { kind: 'gift', keyId: 0, expectedEvent: 'gift_granted' })
+    errorLines()
+    await ingest(t, ...granted(GIFT))
+    expect((await unexplained(t))[0]).toMatchObject({ reason: 'kind' })
+  })
+
+  it('a grant that lands after its record failed counts again and is an alert', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const id = await record(t, { status: 'failed' })
+    await t.run((ctx) =>
+      ctx.db.insert('practiceTotals', { scope: 'all', givenStroops: '0' })
+    )
+    errorLines()
+    await ingest(t, ...granted(GIFT))
+    const row = await t.run((ctx) => ctx.db.get(id))
+    expect(row).toMatchObject({ status: 'sent' })
+    expect((await unexplained(t))[0]).toMatchObject({ reason: 'failed_landed' })
+    const totals = await t.run((ctx) =>
+      ctx.db.query('practiceTotals').collect()
+    )
+    expect(totals[0]?.givenStroops).toBe(GIFT.toString())
+  })
+
   it('a sent record whose event is never seen is an alert after the wait', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
@@ -172,6 +267,9 @@ describe('practice grant events and their records', () => {
         note: 'checked by hand',
       })
     ).toEqual({ events: 1, grants: 1 })
+    expect(await alerts(t)).toMatchObject({ unexplained: 0, unindexed: 0 })
+    // Closed for good, not only for another wait.
+    vi.advanceTimersByTime(2 * INDEX_WAIT_MS)
     expect(await alerts(t)).toMatchObject({ unexplained: 0, unindexed: 0 })
   })
 })
