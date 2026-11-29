@@ -164,6 +164,9 @@ export function startFixtureBackend(port: number): Server {
     console.error(`Fixture backend could not listen on ${port}:`, error)
     process.exit(1)
   })
+  server.on('listening', () =>
+    console.log(`Fixture backend listening on 127.0.0.1:${port}`)
+  )
   server.listen(port, '127.0.0.1')
   return server
 }

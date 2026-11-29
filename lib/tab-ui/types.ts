@@ -156,6 +156,11 @@ export type TabServices = {
 
   // Session keys (the real library in the app and in the fixture).
   keyStore(): SessionKeyStore
+  /**
+   * The time limit of the device key step, in ms (`lib/tab-ui/key-step.ts`).
+   * Unset in the app; tests and the fixture shorten it.
+   */
+  keyStepLimitMs?: number
   signingDeps(readerAddress: string): SignTabTipDeps
   /** Server time offset is unknown; this is the device clock. */
   now(): number
