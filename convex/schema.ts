@@ -1,10 +1,10 @@
-import { tipXlmPresetValidator } from './lib/articleTipExpectation'
 import { defineSchema, defineTable } from 'convex/server'
 import { v } from 'convex/values'
 import { authTables } from '@convex-dev/auth/server'
 import { nftChainFields, nftTransferChainFields } from './lib/chain/nftSchema'
 import { chainTables, tabTables, tipChainFields } from './lib/chain/schema'
 import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
+import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
@@ -12,6 +12,9 @@ import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
 import { tokensTables } from './schema/tokens'
 import { writeTables } from './schema/write'
+
+/** The XLM presets that v1 tip intents recorded (`amountXlm`). */
+const tipXlmPresetValidator = v.union(v.literal(1), v.literal(2), v.literal(5))
 
 export default defineSchema({
   ...authTables,
@@ -895,6 +898,7 @@ export default defineSchema({
   ...tabTables,
   ...passagesTables,
   ...passkeyTables,
+  ...confirmationTables,
   ...countsTables,
   ...sponsorTables,
   ...practiceTables,

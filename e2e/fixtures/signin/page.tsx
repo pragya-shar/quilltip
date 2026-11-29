@@ -16,6 +16,7 @@ import { useConvexAuth } from './fakeAuth'
 import './afterSteps'
 import { SignOutButton } from './SignOutButton'
 import { TipStandIn } from './TipStandIn'
+import { ConfirmStandIn } from './ConfirmStandIn'
 
 // Sign in inside the real application shell, with Convex Auth replaced by
 // ./fakeAuth (the server resolves both auth imports there). What
@@ -36,6 +37,7 @@ function useReading(): BalanceReading {
 const query = new URLSearchParams(location.search)
 const pages: Record<string, () => React.ReactNode> = {
   '/article': () => <TipStandIn />,
+  '/confirm': () => <ConfirmStandIn />,
   '/signin': () => (
     <div className="qt-page qt-signin-page">
       <SignInPage

@@ -290,7 +290,18 @@ export const tabTables = {
      * account accepts no tab tip until a reconciliation against the
      * contract clears it.
      */
-    orderFence: v.optional(v.object({ since: v.number(), reason: v.string() })),
+    orderFence: v.optional(
+      v.object({
+        since: v.number(),
+        reason: v.string(),
+        /**
+         * Automatic reconciliations started for this fence
+         * (`chain/tabReconcile:reconcileFenced`), and when the last began.
+         */
+        autoTries: v.optional(v.number()),
+        autoAt: v.optional(v.number()),
+      })
+    ),
     /**
      * The newest Tab event id handled for this account (its high-water
      * mark). An older event handled after it is out of chain order and
@@ -323,7 +334,12 @@ export const tabTables = {
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
     .index('by_reconcile_required', ['reconcileRequired.since'])
-    .index('by_order_fence', ['orderFence.since']),
+    .index('by_order_fence', ['orderFence.since'])
+    .index('by_epoch_order_fence', [
+      'network',
+      'chainEpoch',
+      'orderFence.since',
+    ]),
 
   tabSessionKeys: defineTable({
     network: chainNetworkValidator,
@@ -838,6 +854,13 @@ export const chainTables = {
     // Chain order within a state: a re-dispatch takes pending events oldest
     // first.
     .index('by_handled', ['handled', 'eventId'])
+    // A reconciliation's unhandled events: one epoch and contract.
+    .index('by_handled_contract', [
+      'handled',
+      'chainEpoch',
+      'contractId',
+      'eventId',
+    ])
     .index('by_client_ref', ['clientRef']),
 
   chainCursor: defineTable({

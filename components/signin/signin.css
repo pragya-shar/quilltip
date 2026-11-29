@@ -190,3 +190,17 @@
     margin-inline-end: calc(-1 * var(--qt-space-2));
   }
 }
+
+@layer surfaces {
+  /* The confirm sheet (sheets/ConfirmYou.tsx). */
+  .qt-confirm__email {
+    overflow-wrap: anywhere;
+  }
+  .qt-confirm__other {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--qt-space-2);
+    color: var(--qt-ink-2);
+  }
+}
