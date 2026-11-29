@@ -33,6 +33,9 @@ const EXIT_MS = 220
 
 let entries: readonly SheetEntry[] = []
 let nextKey = 1
+/** How many SheetHosts are mounted (one, in the shell; none on pages
+ * outside it): a sheet opened with no host is never drawn. */
+let hosts = 0
 const listeners = new Set<Listener>()
 const emit = () => listeners.forEach((listener) => listener())
 
@@ -100,4 +103,13 @@ export const sheetStack = {
   },
   isOpen: (id: SheetId) =>
     entries.some((entry) => entry.id === id && entry.open),
+  /** Whether a SheetHost is mounted to draw what opens. */
+  hasHost: () => hosts > 0,
+  /** Called by SheetHost while mounted; returns the unmount. */
+  attachHost() {
+    hosts += 1
+    return () => {
+      hosts -= 1
+    }
+  },
 }

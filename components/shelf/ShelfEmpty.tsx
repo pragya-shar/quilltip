@@ -8,7 +8,7 @@ export function ShelfEmpty() {
     <EmptyState
       icon={ShelfIcon}
       title="Your shelf fills itself."
-      body="Anything you start reading waits here at your sentence, with no account needed. Lines you keep and tip land here too."
+      body="Anything you start reading waits here at your sentence. Lines you keep and tip land here too."
       action={
         <Button href="/" variant="secondary">
           Find something to read

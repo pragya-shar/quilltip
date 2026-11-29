@@ -19,14 +19,18 @@
  * user and the session.
  *
  * A challenge is used once: the first attempt marks it used, whatever the
- * outcome. Convex runs each mutation as a serializable transaction, so a
- * credential id can belong to one user only.
+ * outcome, and a registration answer is never accepted twice. When the answer
+ * to a registration is lost, the browser signs in with the passkey it just
+ * made (`beginSignIn({ credentialId })`), which needs a real assertion; it
+ * never registers again for that attempt. Convex runs each mutation as a
+ * serializable transaction, so a credential id can belong to one user only.
  *
  * Making a passkey is closed unless the deployment sets
  * `PASSKEY_REGISTRATION=open` (`registrationOpen`): creating an account and
  * adding a passkey to an account alike. Every step that begins or completes
  * one checks it before it writes anything. Signing in with a passkey already
- * made does not.
+ * made does not. The sponsor's key and the account caps are also checked
+ * before the ceremony, so a device is not left with a passkey for nothing.
  */
 import {
   getAuthSessionId,
@@ -50,7 +54,13 @@ import {
   type MutationCtx,
 } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
-import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
+import {
+  CALLER_WINDOW_MS,
+  REGISTRATIONS_PER_CALLER,
+  openGate,
+} from './lib/passkey/callerGate'
+import { WALLET_LINKED } from './passkeyAccountStore'
 import { readChainEnv } from './lib/chain/env'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
@@ -81,6 +91,7 @@ import {
 } from './lib/passkey/webauthn'
 import { accountAddress, newAccountSalt } from './lib/passkey/account'
 import {
+  isCredentialId,
   issueSignInChallenge,
   openSignInChallenge,
 } from './lib/passkey/signInChallenge'
@@ -89,19 +100,33 @@ import {
   isPasskeyCode,
   type PasskeyCode,
 } from './lib/passkey/messages'
-import { FRESH_SESSION_MAX_AGE_MS } from './lib/freshSession'
+import {
+  FRESH_SESSION_MAX_AGE_MS,
+  hasFreshSession,
+  isSessionFresh,
+} from './lib/freshSession'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** Convex Auth's Password provider id (`convex/auth.ts`). */
 const PASSWORD_PROVIDER = 'password'
 /** A session older than this must sign in again before it adds a passkey. */
 export const ADD_PASSKEY_SESSION_MAX_AGE_MS = FRESH_SESSION_MAX_AGE_MS
-/** Challenges issued to everyone, signed out included, per window. */
+/** Registration challenges issued to everyone together, per window. */
 export const CHALLENGES_PER_WINDOW = 600
 export const CHALLENGE_WINDOW_MS = 10 * 60_000
+/**
+ * Challenges to add a passkey, per signed-in person and window: nobody
+ * else's traffic can block an add, and one person cannot fill the
+ * registration window.
+ */
+export const ADDS_PER_USER = 10
 /** New passkey accounts, all callers together (each one costs a deploy fee). */
 export const ACCOUNTS_PER_HOUR = 120
 export const ACCOUNTS_PER_DAY = 1000
+const ACCOUNT_CAPS = [
+  ['passkey-accounts:hour', ACCOUNTS_PER_HOUR, 60 * 60_000],
+  ['passkey-accounts:day', ACCOUNTS_PER_DAY, 24 * 60 * 60_000],
+] as const
 
 type Purpose = Doc<'passkeyChallenges'>['purpose']
 type ErrorData = { code: string; message: string }
@@ -168,6 +193,9 @@ async function newReaderHandle(ctx: MutationCtx): Promise<string> {
   return `q${crypto.randomUUID().replaceAll('-', '').slice(0, 19)}`
 }
 
+const ADD_LIMIT_PREFIX = 'passkey-add:'
+const CALLER_LIMIT_PREFIX = 'passkey-register:'
+
 async function issue(
   ctx: MutationCtx,
   purpose: Purpose,
@@ -183,12 +211,20 @@ async function issue(
   if (!originAllowed(cfg, origin)) {
     fail('ORIGIN_NOT_ALLOWED', 'Passkeys are not allowed on this page.')
   }
-  const limit = await consumeFixedWindow(
-    ctx,
-    'passkey-challenge:all',
-    CHALLENGES_PER_WINDOW,
-    CHALLENGE_WINDOW_MS
-  )
+  const limit =
+    purpose === 'add' && extra.userId
+      ? await consumeFixedWindow(
+          ctx,
+          `${ADD_LIMIT_PREFIX}${extra.userId}`,
+          ADDS_PER_USER,
+          CHALLENGE_WINDOW_MS
+        )
+      : await consumeFixedWindow(
+          ctx,
+          'passkey-challenge:all',
+          CHALLENGES_PER_WINDOW,
+          CHALLENGE_WINDOW_MS
+        )
   if (!limit.ok) fail('RATE_LIMITED', 'Too many tries. Wait a minute.')
   const now = Date.now()
   const challenge = newChallenge()
@@ -249,9 +285,18 @@ const creationOptionsValidator = v.object({
   ),
 })
 
-/** Before the tap, signed out: a challenge to create a passkey account. */
+/**
+ * Before the tap, signed out: a challenge to create a passkey account.
+ * Hosted, the site's route asks for it (`app/api/passkey/registration`)
+ * with a signed caller key, counted per caller (`lib/passkey/callerGate`).
+ */
 export const beginRegistration = mutation({
-  args: { origin: v.string() },
+  args: {
+    origin: v.string(),
+    gate: v.optional(
+      v.object({ caller: v.string(), at: v.number(), mac: v.string() })
+    ),
+  },
   returns: v.object({
     challengeId: v.id('passkeyChallenges'),
     expiresAt: v.number(),
@@ -259,9 +304,38 @@ export const beginRegistration = mutation({
   }),
   handler: async (ctx, args) => {
     registrationOpen()
-    // Before the ceremony: with no sponsor key no account can be made, so
-    // the device must not be left with a passkey for nothing.
+    // Before the ceremony: when no account can be made, the device must not
+    // be left with a passkey for nothing.
     accountDeployer()
+    for (const [key, max, ms] of ACCOUNT_CAPS) {
+      if (!(await peekFixedWindow(ctx, key, max, ms)).ok) {
+        fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
+      }
+    }
+    // One caller cannot fill the shared window or the caps for everyone.
+    const opened = await openGate(
+      process.env,
+      args.gate,
+      config().rpId === 'localhost',
+      Date.now()
+    )
+    if (!opened.ok) {
+      fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
+    }
+    if (opened.caller) {
+      const mine = await consumeFixedWindow(
+        ctx,
+        `${CALLER_LIMIT_PREFIX}${opened.caller}`,
+        REGISTRATIONS_PER_CALLER,
+        CALLER_WINDOW_MS
+      )
+      if (!mine.ok) {
+        fail(
+          'PASSKEY_BUSY_NETWORK',
+          'Too many new accounts from this network right now.'
+        )
+      }
+    }
     const userHandle = newUserHandle()
     const username = await newReaderHandle(ctx)
     const { cfg, challengeId, challenge, expiresAt } = await issue(
@@ -271,14 +345,30 @@ export const beginRegistration = mutation({
       { userHandle, username }
     )
     // The passkey is saved under the handle the account will have.
-    const options = creationOptions(cfg, challenge, userHandle, username, [])
+    // The account gets the handle; the passkey is saved as "Quilltip".
+    const options = creationOptions(
+      cfg,
+      challenge,
+      userHandle,
+      PASSKEY_USER_NAME,
+      []
+    )
     return { challengeId, expiresAt, options }
   },
 })
 
 /** Before the tap: a challenge to sign in with any passkey for this site. */
 export const beginSignIn = mutation({
-  args: { origin: v.string() },
+  args: {
+    origin: v.string(),
+    /**
+     * Only this passkey (the one just made, when an account's opening had no
+     * answer): the sheet offers it alone, and no other passkey signs in with
+     * this challenge. Nothing is looked up, so it tells nothing about who
+     * holds it.
+     */
+    credentialId: v.optional(v.string()),
+  },
   returns: v.object({
     /** A signed token, not a stored row: nothing is written until it is used. */
     challengeId: v.string(),
@@ -297,13 +387,18 @@ export const beginSignIn = mutation({
     if (!originAllowed(cfg, args.origin)) {
       fail('ORIGIN_NOT_ALLOWED', 'Passkeys are not allowed on this page.')
     }
+    const only = args.credentialId ?? null
+    if (only !== null && !isCredentialId(only)) {
+      fail('PASSKEY_INVALID', 'Unknown passkey step.')
+    }
     let issued
     try {
       issued = await issueSignInChallenge(
         process.env,
         new URL(args.origin).origin,
         cfg.rpId,
-        Date.now()
+        Date.now(),
+        only
       )
     } catch (error) {
       if (error instanceof PasskeyConfigError) {
@@ -320,23 +415,29 @@ export const beginSignIn = mutation({
         rpId: cfg.rpId,
         timeout: WEBAUTHN_TIMEOUT_MS,
         userVerification: 'required' as const,
-        allowCredentials: [],
+        allowCredentials: only ? [{ id: only, type: 'public-key' }] : [],
       },
     }
   },
 })
 
 /**
- * The passkey name for a signed-in person: their handle, as You shows it.
- * Never their email. An email account that never chose a handle has only
- * the hex kind, which is not a name: its passkey is saved as "Quilltip".
+ * The name a passkey is saved under, in the system sheet and the password
+ * manager. A new account's first passkey, made before any handle exists:
+ * "Quilltip". Never a generated handle, an id or an email.
  */
-function passkeyName(user: Doc<'users'>): string {
-  if (!user.username) return 'Quilltip'
-  if (isGeneratedHandle(user.username) && !isReaderHandle(user.username)) {
-    return 'Quilltip'
-  }
-  return user.username
+export const PASSKEY_USER_NAME = 'Quilltip'
+
+/**
+ * A passkey added to an account that has a handle the person chose:
+ * "{handle} on Quilltip", so two passkeys for one site read apart in the
+ * chooser. A generated handle is not a name: then "Quilltip".
+ */
+export function addedPasskeyName(user: Doc<'users'>): string {
+  const handle = user.username
+  return handle && !isGeneratedHandle(handle)
+    ? `${handle} on ${PASSKEY_USER_NAME}`
+    : PASSKEY_USER_NAME
 }
 
 /** Signed in, with a fresh session: a challenge to add a passkey. */
@@ -352,11 +453,9 @@ export const beginAddPasskey = mutation({
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
-    const session = await ctx.db.get(sessionId)
-    if (
-      !session ||
-      Date.now() - session._creationTime > ADD_PASSKEY_SESSION_MAX_AGE_MS
-    ) {
+    // Fresh: signed in, or confirmed with the password, in the last ten
+    // minutes, on this session (lib/freshSession.ts).
+    if (!(await hasFreshSession(ctx, userId))) {
       fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
     }
     const user = await ctx.db.get(userId)
@@ -367,6 +466,11 @@ export const beginAddPasskey = mutation({
       .first()
     if (existing) {
       fail('PASSKEY_EXISTS', 'This account already has a passkey.')
+    }
+    // Before the ceremony, as attachPasskey will need it: the sponsor's key
+    // when the passkey will get a payment account.
+    if (!isStellarAddressVerified(user, readChainEnv().passphrase)) {
+      accountDeployer()
     }
     const userHandle = newUserHandle()
     const { cfg, challengeId, challenge, expiresAt } = await issue(
@@ -379,7 +483,7 @@ export const beginAddPasskey = mutation({
       cfg,
       challenge,
       userHandle,
-      passkeyName(user),
+      addedPasskeyName(user),
       []
     )
     return { challengeId, expiresAt, options }
@@ -568,11 +672,10 @@ export const createAccount = internalMutation({
   handler: async (ctx, args) => {
     registrationOpen()
     checkSalt(args.salt)
+    // A credential id already known, under any key, is never registered
+    // again: that would be its owner's account.
     await refuseKnownCredential(ctx, args.verified.credentialId)
-    for (const [key, max, ms] of [
-      ['passkey-accounts:hour', ACCOUNTS_PER_HOUR, 60 * 60_000],
-      ['passkey-accounts:day', ACCOUNTS_PER_DAY, 24 * 60 * 60_000],
-    ] as const) {
+    for (const [key, max, ms] of ACCOUNT_CAPS) {
       const limit = await consumeFixedWindow(ctx, key, max, ms)
       if (!limit.ok) {
         fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
@@ -753,6 +856,10 @@ export async function authorizePasskey(
         challengeId,
         Date.now()
       )
+      // A challenge for one passkey signs in with that one only.
+      if (issued.credentialId !== null && response.id !== issued.credentialId) {
+        fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
+      }
       const stored = await ctx.runQuery(internal.passkeys.credentialForSignIn, {
         credentialId: response.id,
       })
@@ -850,11 +957,7 @@ export const addPasskey = action({
 export const addProof = internalQuery({
   args: { userId: v.id('users'), sessionId: v.id('authSessions') },
   handler: async (ctx, args) => {
-    const session = await ctx.db.get(args.sessionId)
-    const sessionFresh =
-      !!session &&
-      session.userId === args.userId &&
-      Date.now() - session._creationTime <= ADD_PASSKEY_SESSION_MAX_AGE_MS
+    const sessionFresh = await isSessionFresh(ctx, args.userId, args.sessionId)
     const password = await ctx.db
       .query('authAccounts')
       .withIndex('userIdAndProvider', (q) =>
@@ -931,20 +1034,24 @@ export const myPasskey = query({
             creationLedger: a.creationLedger,
           }
         : null
+    // A wallet linked before the deploy made this passkey sign-in only
+    // (passkeyAccountStore WALLET_LINKED): there is no account to retry.
+    const signInOnly = a?.stage === 'conflict' && a.error === WALLET_LINKED
     return {
       backedUp: row.backedUp,
-      account: a
-        ? {
-            contractId: a.stage === 'deployed' ? a.contractId : null,
-            stage:
-              a.stage === 'deployed'
-                ? ('ready' as const)
-                : a.stage === 'failed' || a.stage === 'conflict'
-                  ? ('failed' as const)
-                  : ('setting-up' as const),
-            birth,
-          }
-        : null,
+      account:
+        a && !signInOnly
+          ? {
+              contractId: a.stage === 'deployed' ? a.contractId : null,
+              stage:
+                a.stage === 'deployed'
+                  ? ('ready' as const)
+                  : a.stage === 'failed' || a.stage === 'conflict'
+                    ? ('failed' as const)
+                    : ('setting-up' as const),
+              birth,
+            }
+          : null,
     }
   },
 })
@@ -970,5 +1077,38 @@ export const pruneChallenges = internalMutation({
       await ctx.scheduler.runAfter(0, internal.passkeys.pruneChallenges, {})
     }
     return old.length
+  },
+})
+
+/**
+ * Removes per-caller and per-person passkey limit rows whose window ended
+ * more than a day ago (cron). Each row holds a keyed hash or a user id,
+ * never an address.
+ */
+export const pruneLimits = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    let removed = 0
+    let full = false
+    for (const prefix of [CALLER_LIMIT_PREFIX, ADD_LIMIT_PREFIX]) {
+      // Old rows only, a page at a time; a full page runs again, so rows
+      // still in use ahead of old ones never hide them for ever.
+      const rows = await ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) =>
+          q.gte('key', prefix).lt('key', prefix + '\uffff')
+        )
+        .filter((q) => q.lt(q.field('windowStart'), cutoff))
+        .take(PRUNE_PAGE)
+      for (const row of rows) {
+        await ctx.db.delete(row._id)
+        removed++
+      }
+      if (rows.length === PRUNE_PAGE) full = true
+    }
+    if (full) await ctx.scheduler.runAfter(0, internal.passkeys.pruneLimits, {})
+    return removed
   },
 })

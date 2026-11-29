@@ -7,7 +7,8 @@
  * (HMAC-SHA256 with a key derived from its Convex Auth signing key):
  * `base64url(payload) "." base64url(mac)`, where the payload names the
  * purpose, the origin and relying party it was issued for, its expiry and a
- * nonce. The authenticator signs sha256 of the token. A row is written only
+ * nonce, and optionally the one credential it is for (a sign-in with the
+ * passkey just made). The authenticator signs sha256 of the token. A row is written only
  * when a sign-in with it succeeds, keyed by the nonce, until it expires, so
  * the same assertion cannot be used twice.
  */
@@ -26,6 +27,13 @@ type Payload = {
   e: number
   /** 16 random bytes, base64url. */
   n: string
+  /** The one credential this sign-in is for, when it names one. */
+  c?: string
+}
+
+/** A WebAuthn credential id: 16 to 1023 bytes, base64url. */
+export function isCredentialId(id: string): boolean {
+  return isoBase64URL.isBase64URL(id) && id.length >= 22 && id.length <= 1364
 }
 
 export type OpenedSignInChallenge = {
@@ -35,6 +43,8 @@ export type OpenedSignInChallenge = {
   nonce: string
   /** What the authenticator signed: base64url(sha256(token)). */
   challenge: string
+  /** The one credential it is for, or null for any passkey of this site. */
+  credentialId: string | null
 }
 
 const enc = new TextEncoder()
@@ -67,7 +77,8 @@ export async function issueSignInChallenge(
   env: Record<string, string | undefined>,
   origin: string,
   rpId: string,
-  now: number
+  now: number,
+  credentialId: string | null = null
 ): Promise<{ token: string; challenge: string; expiresAt: number }> {
   const nonce = new Uint8Array(16)
   crypto.getRandomValues(nonce)
@@ -78,6 +89,7 @@ export async function issueSignInChallenge(
     r: rpId,
     e: now + CHALLENGE_TTL_MS,
     n: isoBase64URL.fromBuffer(nonce),
+    ...(credentialId ? { c: credentialId } : {}),
   }
   const body = isoBase64URL.fromUTF8String(JSON.stringify(payload))
   const mac = await crypto.subtle.sign(
@@ -109,7 +121,7 @@ export async function openSignInChallenge(
     parts.length !== 2 ||
     !isoBase64URL.isBase64URL(parts[0]!) ||
     !isoBase64URL.isBase64URL(parts[1]!) ||
-    token.length > 600
+    token.length > 2600
   ) {
     throw notFound()
   }
@@ -133,7 +145,9 @@ export async function openSignInChallenge(
     typeof payload.o !== 'string' ||
     typeof payload.r !== 'string' ||
     typeof payload.n !== 'string' ||
-    !Number.isFinite(payload.e)
+    !Number.isFinite(payload.e) ||
+    (payload.c !== undefined &&
+      (typeof payload.c !== 'string' || !isCredentialId(payload.c)))
   ) {
     throw notFound()
   }
@@ -149,5 +163,6 @@ export async function openSignInChallenge(
     expiresAt: payload.e,
     nonce: payload.n,
     challenge: await challengeOf(token),
+    credentialId: payload.c ?? null,
   }
 }

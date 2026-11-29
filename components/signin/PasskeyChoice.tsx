@@ -28,6 +28,9 @@ export function passkeySignInFailure(
         'This browser cannot use passkeys, so you are not signed in. Use your email, or open Quilltip in Safari or Chrome.'
       )
     case 'offline':
+    // Only creating a passkey ends 'unknown'; a sign-in that lost its
+    // answer is told as a network failure.
+    case 'unknown':
       return fail('PASSKEY_OFFLINE', AUTH_MESSAGES.network)
     case 'refused':
       switch (failure.code) {

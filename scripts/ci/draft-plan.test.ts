@@ -5,12 +5,22 @@
  * `ci-full` label runs everything; a push and a ready pull request get
  * exactly the plan they got before drafts were told apart.
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer, type IncomingHttpHeaders } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { draftPlan, fullPlan, modeFor, outputs, type RunEvent } from './plan'
+import {
+  draftNow,
+  draftPlan,
+  fetchPullDraft,
+  fullPlan,
+  modeFor,
+  outputs,
+  type RunEvent,
+} from './plan'
 
 const root = path.join(__dirname, '../..')
 const bun = process.env.npm_execpath?.includes('bun')
@@ -147,6 +157,199 @@ describe('the workflow command, against the planner as it was', () => {
   }, 60_000)
 })
 
+describe('the draft state, read when the run plans', () => {
+  it('the API decides when it answers', async () => {
+    expect(await draftNow(true, async () => false)).toEqual({
+      draft: false,
+      source: 'api',
+    })
+    expect(await draftNow(false, async () => true)).toEqual({
+      draft: true,
+      source: 'api',
+    })
+  })
+
+  it('the event decides when the API does not answer', async () => {
+    const fails = async (): Promise<boolean> => {
+      throw new Error('no answer')
+    }
+    expect(await draftNow(true, fails)).toEqual({
+      draft: true,
+      source: 'event',
+    })
+    expect(await draftNow(false, fails)).toEqual({
+      draft: false,
+      source: 'event',
+    })
+  })
+
+  it('refuses a malformed repository, number or token before any request', async () => {
+    const ok = {
+      apiUrl: 'http://127.0.0.1:9',
+      repo: 'o/r',
+      pull: '7',
+      token: 't',
+    }
+    for (const bad of [
+      { repo: 'o/r/../x' },
+      { repo: 'o' },
+      { pull: '7; rm' },
+      { pull: '0' },
+      { pull: '' },
+      { token: '' },
+    ])
+      await expect(fetchPullDraft({ ...ok, ...bad })).rejects.toThrow()
+  })
+})
+
+/** A stand-in for the GitHub API: one answer, and the requests it got. */
+async function fakeApi(status: number, body: unknown) {
+  const seen: { url?: string; headers: IncomingHttpHeaders }[] = []
+  const server = createServer((request, response) => {
+    seen.push({ url: request.url, headers: request.headers })
+    response.writeHead(status, { 'content-type': 'application/json' })
+    response.end(JSON.stringify(body))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  return {
+    url: `http://127.0.0.1:${port}`,
+    seen,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
+}
+
+/** The planner as the workflow runs it, while this process serves the API. */
+function cliAsync(
+  args: string[],
+  env: Record<string, string>
+): Promise<{ stdout: string; outputs: string }> {
+  const dir = mkdtempSync(path.join(tmpdir(), 'draft-api-'))
+  const out = path.join(dir, 'out')
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      bun!,
+      ['scripts/ci/plan.ts', '--github', '--outputs-only', ...args],
+      {
+        cwd: root,
+        env: { ...process.env, GITHUB_OUTPUT: out, ...env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    )
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (c: Buffer) => (stdout += c.toString()))
+    child.stderr.on('data', (c: Buffer) => (stderr += c.toString()))
+    child.on('error', reject)
+    child.on('exit', (code) => {
+      try {
+        expect(code, stderr).toBe(0)
+        resolve({ stdout, outputs: readFileSync(out, 'utf8') })
+      } catch (error) {
+        reject(error)
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  })
+}
+
+describe('the workflow command, with the draft state from the API', () => {
+  const range = ['--base', 'HEAD~1', '--head', 'HEAD']
+  const prEvent = (draft: boolean) => [
+    '--event',
+    'pull_request',
+    '--draft',
+    String(draft),
+    '--full-label',
+    'false',
+    '--attempt',
+    '1',
+    '--pull',
+    '7',
+  ]
+  const apiEnv = (url: string) => ({
+    GITHUB_API_URL: url,
+    GITHUB_REPOSITORY: 'owner/repo',
+    GH_TOKEN: 'test-token',
+  })
+
+  it('payload says draft, API says ready: the plan of the changes, and draft=false', async () => {
+    const api = await fakeApi(200, { number: 7, draft: false })
+    try {
+      const run = await cliAsync([...prEvent(true), ...range], apiEnv(api.url))
+      expect(run.outputs).toBe(`${cli(range).outputs}draft=false\n`)
+      expect(run.stdout).toContain('Draft: no (from the API).')
+      expect(run.stdout).not.toContain('a draft pull request')
+      expect(api.seen).toHaveLength(1)
+      expect(api.seen[0]!.url).toBe('/repos/owner/repo/pulls/7')
+      expect(api.seen[0]!.headers.authorization).toBe('Bearer test-token')
+    } finally {
+      await api.close()
+    }
+  }, 180_000)
+
+  it('payload says ready, API says draft: the draft set, and draft=true', async () => {
+    const api = await fakeApi(200, { number: 7, draft: true })
+    try {
+      const run = await cliAsync([...prEvent(false), ...range], apiEnv(api.url))
+      expect(run.outputs).toBe(
+        'app=false\ncontracts=false\ncontracts_integration=false\nfixtures=[]\ndraft=true\n'
+      )
+      expect(run.stdout).toContain('Draft: yes (from the API).')
+    } finally {
+      await api.close()
+    }
+  }, 60_000)
+
+  it('the API fails: the event decides, so a draft payload still gets the draft set', async () => {
+    for (const [status, body] of [
+      [500, { message: 'error' }],
+      [200, { number: 7 }],
+    ] as const) {
+      const api = await fakeApi(status, body)
+      try {
+        const run = await cliAsync(
+          [...prEvent(true), ...range],
+          apiEnv(api.url)
+        )
+        expect(run.outputs).toBe(
+          'app=false\ncontracts=false\ncontracts_integration=false\nfixtures=[]\ndraft=true\n'
+        )
+        expect(run.stdout).toContain('Draft: yes (from the event).')
+      } finally {
+        await api.close()
+      }
+    }
+  }, 60_000)
+
+  it('a push reads nothing and writes no draft output', async () => {
+    const api = await fakeApi(200, { draft: true })
+    try {
+      const run = await cliAsync(
+        [
+          '--event',
+          'push',
+          '--draft',
+          'false',
+          '--full-label',
+          'false',
+          '--attempt',
+          '1',
+          '--pull',
+          '',
+          ...range,
+        ],
+        apiEnv(api.url)
+      )
+      expect(run.outputs).toBe(cli(['--full', '--reason', 'push']).outputs)
+      expect(api.seen).toHaveLength(0)
+    } finally {
+      await api.close()
+    }
+  }, 60_000)
+})
+
 describe('ci.yml', () => {
   const ci = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8')
 
@@ -157,12 +360,23 @@ describe('ci.yml', () => {
     expect(ci).toContain(
       '--event "$EVENT_NAME" --draft "$DRAFT" --full-label "$FULL_LABEL" \\'
     )
+    expect(ci).toContain('--pull "$PULL" --base HEAD^1 --head HEAD')
+  })
+
+  it('reads the draft state with the job token, and hands it to Required', () => {
+    const changes = ci.slice(ci.indexOf('  changes:'), ci.indexOf('  quality:'))
+    expect(changes).toMatch(
+      /permissions:\n\s+contents: read\n(\s+#.*\n)*\s+pull-requests: read\n/
+    )
+    expect(changes).toContain('draft: ${{ steps.plan.outputs.draft }}')
+    expect(changes).toContain('PULL: ${{ github.event.pull_request.number }}')
+    expect(changes).toContain('GH_TOKEN: ${{ github.token }}')
   })
 
   it('fails Required on every draft run', () => {
     const required = ci.slice(ci.indexOf('  required:'))
     expect(required).toContain(
-      "DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}"
+      "DRAFT: ${{ github.event_name == 'pull_request' && (needs.changes.outputs.draft == 'true' || (needs.changes.outputs.draft == '' && github.event.pull_request.draft == true)) }}"
     )
     expect(required).toMatch(
       /if \[ "\$DRAFT" = "true" \]; then\n\s+echo "[^"]+"\n\s+failed=1\n\s+fi/

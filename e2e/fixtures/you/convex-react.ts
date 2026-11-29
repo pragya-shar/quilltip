@@ -39,3 +39,15 @@ export function useMutation(ref: Ref) {
 }
 
 export const useConvex = () => ({})
+
+// The shell's sheets include the confirm sheet, which calls an action; the
+// You fixture has no action to answer, so it answers nothing.
+export function useAction(ref: Ref) {
+  const name = getFunctionName(ref)
+  return useCallback(
+    async (_args: Record<string, unknown>) => {
+      throw new Error(`The You fixture has no action ${name}`)
+    },
+    [name]
+  )
+}

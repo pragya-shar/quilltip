@@ -181,6 +181,143 @@ lag alert.
    `TabSettled` no source has keeps its reserve; correct it with
    [Stale settlement reserves](#stale-settlement-reserves).
 
+## Read-only operations on the live deployment
+
+`bun scripts/live-read.ts` runs a short, fixed list of read-only Convex
+functions on the live deployment, outside a maintenance window. It replaces
+the dashboard for the daily reconciliation dry run.
+
+| Function                            | Arguments                                                  | Used in                                                                 |
+| ----------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}`                                  | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
+| `chain/config:getChainConfig`       | none                                                       | Cutover stages 1 and 3                                                  |
+| `earningsTotalsBackfill:progress`   | none                                                       | Cutover stage 5A and section 9                                          |
+| `articleImageHosts:countImageHosts` | none                                                       | Cutover stage 1, step 4                                                 |
+| `auth:planEmailKeys`                | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
+
+Every other function, argument or value is refused. The tool never sends
+`apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).
+It rebuilds the arguments it sends from the checked values.
+
+It runs only when all of these hold:
+
+- `QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL` is exactly
+  `upbeat-mockingbird-579`, given on the command line, never in a `.env`
+  file;
+- `CONVEX_DEPLOY_KEY` is a development deploy key for that deployment, and
+  no other Convex target is set (`CONVEX_DEPLOYMENT`, a URL for another
+  deployment, `CONVEX_SELF_HOSTED_URL` and similar);
+- `QUILLTIP_LIVE_WINDOW_APPROVAL` is not set;
+- the checkout is clean and the command runs from it;
+- the Stellar settings are TESTNET. Mainnet is refused as always.
+
+Each `run` builds the Convex CLI as a window run does: it exports the
+checkout's HEAD commit from git's objects into a private folder under
+`~/.quilltip/live-read/builds/`, checks it against the commit, installs the
+dependencies there with `bun install --frozen-lockfile --ignore-scripts`, and
+runs `convex run` there with system Node and an environment that holds only
+`CONVEX_DEPLOY_KEY`. It never pushes code. The first run after HEAD changes
+downloads the packages (about 10 seconds); the package caches of other
+commits are removed. Every check and run appends a line to
+`~/.quilltip/live-window.log`.
+
+The deploy key can run any function. The tool limits what it sends, not what
+the key allows. Use a development deploy key that the owner keeps for these
+runs in the password manager. Give the key and the approval on the command
+line of each run, as below, never with `export` and never in a file: then no
+other command in the shell receives them. The tool refuses either one in a
+`.env` file in the checkout, because Bun loads those files on its own.
+
+```bash
+unset CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY QUILLTIP_LIVE_WINDOW_APPROVAL QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL CONVEX_DEPLOY_KEY
+export QUILLTIP_NETWORK_GUARD_OPT_IN=testnet NEXT_PUBLIC_STELLAR_NETWORK=TESTNET
+read -rs LIVE_READ_KEY # a shell variable only: not exported
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts check
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'
+unset LIVE_READ_KEY
+```
+
+A `run` takes the same per-deployment lock as the window tool
+([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+while a window or another read run holds it, the run is refused with the
+holder's details. Use `run --take-over-lock <function> …` only for a lock
+from another host whose run you know has ended. The lock cannot see a run on
+another machine.
+
+`check` lists the functions, or checks one command with
+`check <function> '<json>'`, and sends nothing. Run the tool with Bun
+directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,
+`/bin`, `/usr/local/bin` or `/opt/homebrew/bin`.
+
+There is no read-only function for the settler's last run yet. Check it in the
+dashboard's cron jobs list (`settle due tab vouchers`).
+
+## Email lookup key step
+
+Every sign-in flow finds a password account by its exact stored address, or
+else by its lookup key: the address with spaces at either end dropped and
+the letters A to Z in lower case, nothing else. The stored address and the
+user's email stay as entered, and mail goes only there. A new account gets
+its key at sign-up. Accounts stored before keys are found by a capped scan
+of the accounts without a key (1,000), so sign-in, sign-up and reset are
+correct before, during and after this step; the step only makes those reads
+fewer. It writes the key and nothing else, so the release that carries the
+key can be deployed ahead of it, and a code rollback leaves every address as
+it was. A rollback deploy must keep the `authAccounts` schema with
+`emailKey` and its index: keys exist from the first sign-up after the deploy,
+and Convex refuses a schema that stored documents do not match. Deploy the
+earlier functions with that schema (a rollback commit prepared with the
+release).
+
+1. Deploy the release that carries the key.
+2. Run the dry run, page by page, with the
+   [read-only tool](#read-only-operations-on-the-live-deployment). Pass
+   `continueCursor` back as `cursor` until `isDone`:
+
+   ```bash
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}' > <private folder>/email-keys-0001.json
+   ```
+
+   **The output holds email addresses.** It goes into the private folder
+   only, never into an issue, a pull request, a commit or a shared chat.
+   Number each page with four digits so the shell reads the files in page order.
+   Each row has `accountId`, `storedId`, `key`, `keyed` and `sharesKey`.
+
+3. Choose the accounts to key, offline, from the saved pages:
+
+   ```bash
+   bun scripts/email-keys-plan.ts <private folder>/email-keys-*.json
+   ```
+
+   It prints counts and account ids only, never an address. An account is
+   listed only when it has no key and no other account, keyed or not, has
+   its key. Two accounts not yet keyed that differ only by case both show
+   `sharesKey: false` in the dry run, so do not choose from that field
+   alone. The helper groups all pages by key, and every account in a group
+   of two or more is left for review. It prints account IDs only after it verifies every
+   cursor from the first page through the final page. If any page is missing
+   or out of order, it exits with 1. Supply the complete set in order.
+
+4. For each listed id, a window operation with exactly that id
+   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+
+   ```bash
+   bun scripts/live-window.ts run convex-run auth:applyEmailKey '{"accountId":"<accountId>"}'
+   ```
+
+   It writes the key and nothing else, and answers `keyed`. `shared`
+   should not occur for a listed id; if it does, stop and review.
+   `already-keyed`, `not-password` and `missing` write nothing, and running
+   it again answers `already-keyed`. Signed-in people stay signed in.
+
+5. Run the dry run and the helper again into new files. Check: `To key: 0`,
+   and `keyed` equals the accounts less those in shared keys. The shared
+   keys are for the owner to decide by hand; each address in a group still
+   opens with its exact spelling.
+
 ## Stale settlement reserves
 
 A tab settlement moves the paid amount from the reader's `outstanding` to
@@ -229,21 +366,31 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    that no handler records, do not block it. If a range was missed, backfill it first
    ([Indexer behind retention](#indexer-behind-retention)): the backfilled
    event releases the reserve the normal way.
-2. Dry run for the reader. It writes nothing:
+2. Dry run for the reader. It writes nothing and schedules nothing:
 
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
    ```
 
+   On the live deployment, run it with
+   [the read-only tool](#read-only-operations-on-the-live-deployment):
+   `npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'`.
+
    The result shows the ledger it read at, the account figures before and
    after, and for each pair the stored and on-chain paid amounts and the
-   amount it would mark as indexed. Add `"keyId"` and `"writer"` to limit
-   it to one pair.
+   amount it would mark as indexed. On other deployments, add `"keyId"` and
+   `"writer"` to limit it to one pair; the read-only tool accepts only
+   `reader`.
 
-   One call makes at most 50 contract reads. For a reader with more keys
-   and pairs it returns `continuing`, and the read goes on in scheduled
-   calls from the same snapshot. The result of the last call is in the
-   Convex function logs, on the line `tabReconcile.run result`.
+   One call makes at most 50 contract reads and starts none after 5
+   minutes. For a reader with more keys
+   and pairs it returns `continuing` with a `resume` value. Call it again
+   with the same arguments plus that value, and repeat until another status
+   comes back; each call goes on from the same snapshot:
+
+   ```bash
+   bunx convex run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'
+   ```
 
    The RPC reads the contract only at the newest ledger, and the indexer
    applies the newest ledger once a minute. So the call that finishes the
@@ -255,8 +402,22 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 3. Apply, with a note for the record:
 
    ```bash
-   bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'
+   bunx convex run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'
    ```
+
+   `runApply` runs the applying reconciliation and, while it answers
+   `continuing`, goes on by itself through the scheduler. The result of the
+   last call is in the Convex function logs, on the line
+   `tabReconcile.run result`. `run` with `"apply":true` applies too, but
+   like the dry run it never schedules: for a reader with more keys and
+   pairs, call it again with each `resume`.
+
+   On the live deployment an apply is a window operation, with a new window
+   approval
+   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+   `bun scripts/live-window.ts run convex-run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'`.
+   The window accepts exactly these three arguments: `apply` must be `true`
+   and the note is printable ASCII, up to 500 characters.
 
    It applies the contract's balance as the account's balance at the end of
    the ledger it read, and marks each pair's `[0, paid]` as indexed.
@@ -264,17 +425,25 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 4. Run it again: it returns `nothing_to_do`. Check that the account no
    longer appears in the list.
 
+On a Tab deployed before the grant views (`gift`, `is_granted_key`) the
+read takes the reader's gift as 0 and marks no key, but only when the RPC
+names the missing function for that Tab in its diagnostic events, `config`
+answers, the other grant view is missing too, and `gift` is still missing at
+a ledger at or after the closing read. Anything else stops the read; a node
+behind the closing read starts the reads again. No call carries that
+decision into the next one.
+
 It refuses, and writes nothing, when it cannot prove the release:
 
-| Refusal            | Meaning and next step                                                                                                                                                                                                                        |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                       |
-| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                     |
-| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                                                                |
-| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again. |
-| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                    |
-| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                             |
-| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                  |
+| Refusal            | Meaning and next step                                                                                                                                                                                                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                                                                    |
+| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                                                                  |
+| `EVENTS_UNHANDLED` | A Tab event for this reader is `error` (at any ledger), or `pending` at or before that ledger, or more than 5,000 events of this Tab and chain epoch are `pending` or `error`. Return `error` rows first ([Handler errors](#handler-errors)), then dispatch (`chain/indexer:redispatch`). |
+| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again.                                              |
+| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                                                                 |
+| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                                                                          |
+| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                                                               |
 
 ### Reconciliation required
 
@@ -313,12 +482,13 @@ The tab mirror is exact only when a reader's Tab events are handled in
 chain order. When they may not be, the account is fenced (`orderFence`) and
 the indexer logs `CHAIN_TAB_ORDER_FENCE` with the reason:
 
-| Reason              | What set it                                                                                                                                                                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backfill`          | `chain/indexer:ingestBackfill` (the backfill script) handled events of this reader. The script prints the readers it fenced.                                                       |
-| `out_of_order`      | An event of this reader was handled for the first time after a newer one (`tabAccounts.lastEventId`): a re-dispatch of an event stored before its handler, or a replay over a gap. |
-| `handler_error`     | A handler threw on an event of this reader (`CHAIN_INDEXER_HANDLER_ERROR`). The event is stored as `error`; later events of the reader still apply.                                |
-| `grant_without_key` | A `SessionGranted` was handled before the `KeyRegistered` of its key.                                                                                                              |
+| Reason              | What set it                                                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backfill`          | `chain/indexer:ingestBackfill` (the backfill script) handled events of this reader. The script prints the readers it fenced.                                                                  |
+| `out_of_order`      | An event of this reader was handled for the first time after a newer one (`tabAccounts.lastEventId`): a re-dispatch of an event stored before its handler, or a replay over a gap.            |
+| `handler_error`     | A handler threw on an event of this reader (`CHAIN_INDEXER_HANDLER_ERROR`). The event is stored as `error`; later events of the reader still apply.                                           |
+| `grant_without_key` | A `SessionGranted` was handled before the `KeyRegistered` of its key.                                                                                                                         |
+| `undecodable`       | A Tab event of this reader could not be decoded (its topics could). It is stored as `undecodable` and `error`; a reconciliation refuses while it stands. Find the cause before anything else. |
 
 A fenced reader sees the tab tip refused with `TAB_RECONCILE_PENDING` ("The
 tab balance is being checked against Stellar. Tip from your wallet for
@@ -336,9 +506,10 @@ step. It only advances an account's position from its own stored events for
 the configured Tab and chain epoch, and preserves the position from a later
 reconciliation. It can resume after an interruption. Before enabling practice
 grants, check the current Tab contract's event rows for `handled: "error"`
-in the current network and chain epoch. Resolve outstanding handler errors
-and reconcile the affected accounts. A zero-update seed does not check for
-those errors.
+in the current network and chain epoch (`chain/indexer:returnErrors '{}'`
+lists them). Resolve outstanding handler errors
+([Handler errors](#handler-errors)) and reconcile the affected accounts. A
+zero-update seed does not check for those errors.
 
 `/ops/chain` and `chain/tabReconcile:listReconcileRequired` list fenced
 readers under "Waiting for a reconciliation", with the reason. Only a
@@ -346,7 +517,75 @@ reconciliation lifts the fence (step 3 of the correction above, with
 `apply`): it sets the contract's balance and gift and reads the granted mark
 of every key the server holds unmarked. It refuses `CHANGED` while the
 account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
-an event of the reader is `pending` or `error`.
+an event of the reader is `error`, or `pending` at or before the ledger it
+read. A `handler_error` fence therefore stays until the `error` event is
+dispatched again ([Handler errors](#handler-errors)).
+
+The cron `reconcile fenced tab accounts` (every 5 minutes,
+`chain/tabReconcile:reconcileFenced`) runs only while
+`TAB_FENCE_AUTO_RECONCILE` is exactly `on`. Unset, or any other value, it
+starts nothing, so a deploy turns nothing on by itself. While on, it starts
+that reconciliation (`chain/tabReconcile:runApply`) for up to 5 fenced
+readers of the current network and chain epoch a call, oldest fence first
+among the first 1,000. Each fence gets 6 tries: the first at once, the next
+after 10 minutes, then 20, 40, 80 and 160 minutes. A refused try writes
+nothing and leaves the fence. The last call of each automatic try (the one
+that does not answer `continuing`) writes its result on the
+`tabReconcile.run result` line, and so does a call refused
+`RESUME_MISMATCH`. The list shows the tries started (`autoTries`). When the
+sixth try fails, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY` and the reader
+waits for an operator: find the refusal on the result line, fix its cause
+and run the correction by hand. When 1,000 fences of the epoch are waiting
+and none is due, the log has `CHAIN_TAB_FENCE_AUTO_SCAN_FULL`. Accounts
+marked `reconcileRequired` alone are not reconciled automatically.
+
+Before a rollback to code from before this cron, in this order (older
+code refuses `orderFence.autoTries` and `orderFence.autoAt` when its schema
+is pushed, and the cron writes them again while it is on):
+
+1. Unset `TAB_FENCE_AUTO_RECONCILE` (any value but `on` stops the cron).
+2. Clear the two fields on every fenced account (below). The fences stay.
+3. Roll back.
+
+```bash
+bunx convex run chain/tabReconcile:clearAutoTries '{}'
+bunx convex run chain/tabReconcile:clearAutoTries '{"apply":true}'
+```
+
+Each call handles one page of 500 fenced accounts: repeat with
+`"cursor":"<continueCursor>"` until `isDone`, then run the dry run again
+and check `withFields` is 0 on every page.
+
+### Handler errors
+
+A handler that throws stores its event as `error` (`CHAIN_INDEXER_HANDLER_ERROR`
+in the logs) and fences the reader. The handler may have written part of
+its changes, so only a reconciliation repairs the account. After the
+handler is fixed and deployed:
+
+1. List the rows. It writes nothing:
+
+   ```bash
+   bunx convex run chain/indexer:returnErrors '{}'
+   ```
+
+2. Return them to `pending`, all of them or the ones named:
+
+   ```bash
+   bunx convex run chain/indexer:returnErrors '{"apply":true}'
+   bunx convex run chain/indexer:returnErrors '{"eventIds":["…"],"apply":true}'
+   ```
+
+   Each Tab row's reader is fenced (`handler_error`), also for an error
+   stored before the fence on handler errors existed. A reader already fenced
+   keeps its fence and gets its 6 automatic tries back. Events stored as
+   `undecodable` are listed under `undecodable` and stay `error`: no handler
+   can read them, so they need a code fix first.
+
+3. Dispatch them again: `bunx convex run chain/indexer:redispatch '{}'`. A
+   row that throws again goes back to `error`.
+4. Once no row of the reader is `pending` or `error`, the next automatic try
+   reconciles it, or run the correction by hand.
 
 ## Collected earnings
 
@@ -430,7 +669,8 @@ bunx convex run chain/tabOutside:listOpen '{}'
    (`/ops/chain` lists it). Note the function (`settle_own` or `settle`) and
    the event's `key_id`, `cumulative`, `paid_after`, `gross` and `by_writer`.
 2. Read the contract state for the reader with the reconciliation dry run,
-   which writes nothing:
+   which writes nothing and schedules nothing (repeat it with each `resume`
+   while it answers `continuing`):
 
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
