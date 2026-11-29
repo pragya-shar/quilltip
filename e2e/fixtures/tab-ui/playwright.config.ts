@@ -21,7 +21,8 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testMatch: /(tab-ui(-keys|-waiting)?|tab-tip-dialog)\.spec\.ts/,
+      testMatch:
+        /(tab-ui(-keys|-protected-keys|-waiting)?|tab-tip-dialog)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
     {

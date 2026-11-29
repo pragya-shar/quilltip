@@ -8,6 +8,9 @@ const DUPLICATE_ACCOUNT =
 
 // Only an email in use is limited, so this copy also sends its holder to
 // log in.
+const LOOKUP_UNAVAILABLE =
+  'We couldn’t check this email right now. Try again in a few minutes.'
+
 const TOO_MANY_TRIES =
   'Too many tries with this email. If it’s yours, log in or reset your password.'
 
@@ -32,6 +35,10 @@ export function parseRegisterSignInError(
   if (error instanceof ConvexError) {
     if (error.data === 'EMAIL_IN_USE') {
       return { message: DUPLICATE_ACCOUNT, field: 'email' }
+    }
+    if (error.data === 'ACCOUNT_LOOKUP_UNAVAILABLE') {
+      // The server could not check the address; it says nothing about it.
+      return { message: LOOKUP_UNAVAILABLE }
     }
     if (error.data === 'SIGN_UP_RATE_LIMITED') {
       return { message: TOO_MANY_TRIES, field: 'email' }
