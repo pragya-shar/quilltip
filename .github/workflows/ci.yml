@@ -31,9 +31,13 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # The pull request's draft state, read when the run plans.
+      pull-requests: read
     # The filtered plan when it succeeded; otherwise the full plan, written
-    # first, before anything is installed.
+    # first, before anything is installed. `draft` is the draft state the
+    # plan used (set on pull requests only); Required reads the same value.
     outputs:
+      draft: ${{ steps.plan.outputs.draft }}
       app: ${{ steps.plan.outputs.app || steps.full.outputs.app }}
       contracts: ${{ steps.plan.outputs.contracts || steps.full.outputs.contracts }}
       contracts_integration: ${{ steps.plan.outputs.contracts_integration || steps.full.outputs.contracts_integration }}
@@ -63,6 +67,10 @@ jobs:
       # pull request runs only the jobs no plan turns off. Otherwise the
       # changed files decide (scripts/ci/plan.ts, modeFor). A planning
       # failure or timeout leaves the full plan in place.
+      # Whether the pull request is a draft is read from the API now, not
+      # from the event: a push and a "ready" mark seconds apart start two
+      # runs, and the one that survives may carry the older state
+      # (draftNow). If the API cannot answer, the event decides.
       - name: Plan the jobs this change reaches
         id: plan
         continue-on-error: true
@@ -70,12 +78,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          PULL: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           bun scripts/ci/plan.ts --github \
             --event "$EVENT_NAME" --draft "$DRAFT" --full-label "$FULL_LABEL" \
-            --attempt "$RUN_ATTEMPT" --base HEAD^1 --head HEAD
+            --attempt "$RUN_ATTEMPT" --pull "$PULL" --base HEAD^1 --head HEAD
 
       - name: Report a failed plan
         if: steps.plan.outcome == 'failure'
@@ -810,7 +820,9 @@ jobs:
           E2E_FIXTURES_RESULT: ${{ needs.e2e-fixtures.result }}
           E2E_AUTH_RESULT: ${{ needs.e2e-auth.result }}
           E2E_AUTH_WEBKIT_RESULT: ${{ needs.e2e-auth-webkit.result }}
-          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+          # The draft state the plan used; the event's only when the plan
+          # wrote none (it failed).
+          DRAFT: ${{ github.event_name == 'pull_request' && (needs.changes.outputs.draft == 'true' || (needs.changes.outputs.draft == '' && github.event.pull_request.draft == true)) }}
         run: |
           failed=0
 

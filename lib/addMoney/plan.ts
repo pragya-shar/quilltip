@@ -96,6 +96,8 @@ export function tipButtonWords(
     case 'unchecked':
     case 'pending':
     case 'storage-unavailable':
+    // No protected key can be kept here: no set-up is offered.
+    case 'unprotected':
       return null
     case 'expired':
       return 'Renew to tip'

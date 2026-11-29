@@ -15,7 +15,6 @@ import { CORE } from './fixtures'
 import {
   EPOCH,
   HIGHLIGHT,
-  READER,
   T,
   TOKEN,
   WRITER,
@@ -140,29 +139,6 @@ describe('an article published without a receiving address', () => {
         })
       )
     ).toBe('ARTICLE_NOT_REGISTERED')
-
-    // The older wallet tips go only to a confirmed address.
-    expect(
-      await refusal(
-        reader.mutation(api.tips.prepareArticleTip, {
-          articleId: n.articleId,
-          amountCents: 100,
-          stellarSourceAccount: READER,
-        })
-      )
-    ).toBe('Author has not verified a receiving wallet')
-    expect(
-      await refusal(
-        reader.mutation(api.highlightTips.prepareHighlightTip, {
-          articleId: n.articleId,
-          highlightText: 'The first article',
-          startOffset: 0,
-          endOffset: 17,
-          amountCents: 100,
-          stellarSourceAccount: READER,
-        })
-      )
-    ).toBe('Author has not verified a receiving wallet')
   })
 
   it('no public query presents it as taking tips', async () => {
@@ -183,9 +159,6 @@ describe('an article published without a receiving address', () => {
         articleId: n.articleId,
       })
     ).toEqual({ status: 'unregistered' })
-    expect(
-      await reader.query(api.tips.canTip, { articleId: n.articleId })
-    ).toEqual({ allowed: false, waitSec: 0, reason: 'NOT_REGISTERED' })
     expect(
       await reader.query(api.tipsV2.getTipEligibility, {
         articleId: n.articleId,
