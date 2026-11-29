@@ -253,6 +253,60 @@ test.describe('the main path: one prompt', () => {
     expect(await prompts(page)).toEqual(['create'])
   })
 
+  test("the bar's account slot stays empty from the press until Sent, then shows the figure", async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?openMs=2500&giftMs=500')
+    const slot = page.locator('.qt-navbar [data-session-switch]')
+    // The link the slot shows now, its box and its words.
+    const shown = () =>
+      slot.evaluate((el) => {
+        const link = [...el.querySelectorAll('a')].find(
+          (a) => getComputedStyle(a).display !== 'none'
+        )!
+        const box = link.getBoundingClientRect()
+        link.focus()
+        return {
+          width: Math.round(box.width),
+          x: box.x + box.width / 2,
+          y: box.y + box.height / 2,
+          text: link.innerText.trim(),
+          focusable: document.activeElement === link,
+        }
+      })
+    const before = await shown()
+    expect(before.text).toBe('Sign in')
+    await pressTip(page)
+    await createPasskey(page)
+    await expect(slot).toHaveAttribute('data-figure-held', 'true')
+    const during = await shown()
+    expect({
+      width: Math.abs(during.width - before.width) <= 1,
+      text: during.text,
+      focusable: during.focusable,
+    }).toEqual({ width: true, text: '', focusable: false })
+    // A press on the empty slot does nothing.
+    const url = page.url()
+    await page.touchscreen.tap(during.x, during.y)
+    expect(page.url()).toBe(url)
+    await expect(page.locator('[data-fixture="sign-in"]')).toHaveCount(0)
+    // Then the figure at once: no "Balance" frame between.
+    const seen = new Set<string>()
+    for (let i = 0; i < 100; i++) {
+      const now = (await shown()).text
+      seen.add(now)
+      if (now.includes('$')) break
+      await page.waitForTimeout(100)
+    }
+    await expect(tipButton(page)).toContainText(/Sent|Tip/)
+    expect([...seen].filter((text) => /Balance|Sign in/.test(text))).toEqual([])
+    expect([...seen].some((text) => text.includes('$4.00'))).toBe(true)
+    await expect(slot).not.toHaveAttribute('data-figure-held')
+  })
+
   test('a long wait says so, the reader keeps reading, and the first tip keeps its line', async ({
     page,
     context,

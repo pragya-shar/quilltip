@@ -22,7 +22,11 @@ describe('the first tip in a first load', () => {
       expect(staticImports(path)).toEqual([])
     })
 
-  for (const path of ['shell/liveBalance.ts', 'components/read/TipBar.tsx'])
+  for (const path of [
+    'shell/liveBalance.ts',
+    'shell/BalanceItem.tsx',
+    'components/read/TipBar.tsx',
+  ])
     it(`${path} imports none of the first tip`, () => {
       expect(
         staticImports(path).filter((from) => FIRST_TIP.test(from))
