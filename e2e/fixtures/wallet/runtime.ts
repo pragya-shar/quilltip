@@ -433,6 +433,25 @@ export function useQuery(ref: unknown, args?: unknown) {
   return params.get('tips') === '1' ? TIPS[name] : undefined
 }
 
+/**
+ * `useQueries` from convex/react: the tab services read the writer's waiting
+ * tab tips with it (#740). Nothing on these pages lists them, so each page
+ * asked for answers as an empty page and any other read as loading, the way
+ * `useQuery` answers a read it does not stand in for. It never throws.
+ */
+export function useQueries(
+  queries: Record<string, { query: unknown; args: unknown }>
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(queries).map(([key, { query }]) => [
+      key,
+      String(query) === 'tabActivity.getMyWaitingTabTips'
+        ? { tips: [], next: null }
+        : undefined,
+    ])
+  )
+}
+
 // Signed in unless `?auth=out`; the spec signs out and in again through
 // `window.__fixtureAuth`, as the header menu and the sign-in page would.
 let signedIn = params.get('auth') !== 'out'
