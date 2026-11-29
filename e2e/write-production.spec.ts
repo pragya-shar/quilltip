@@ -9,7 +9,9 @@ test('the desk without scripts says Write needs JavaScript', async ({
 }) => {
   const response = await page.goto('/write')
   expect(response?.status()).toBe(200)
-  await expect(page.getByText('Write needs JavaScript.')).toBeVisible()
+  const notice = page.locator('noscript p')
+  await expect(notice).toBeVisible()
+  await expect(notice).toContainText('Write needs JavaScript.')
   await expect(
     page.getByRole('link', { name: 'Read on Quilltip' })
   ).toHaveAttribute('href', '/')
@@ -24,7 +26,9 @@ test('the editor without scripts says so too, and is not indexed', async ({
 }) => {
   const response = await page.goto('/write/new')
   expect(response?.status()).toBe(200)
-  await expect(page.getByText('Write needs JavaScript.')).toBeVisible()
+  const notice = page.locator('noscript p')
+  await expect(notice).toBeVisible()
+  await expect(notice).toContainText('Write needs JavaScript.')
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
     'content',
     /noindex/
