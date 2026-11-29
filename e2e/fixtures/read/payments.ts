@@ -196,12 +196,12 @@ async function tip(target: TipTarget) {
   }
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
   // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
-  // a signed tip with no answer, which may yet be accepted.
+  // a code the table has no row for, which proves nothing either way.
   if (!ok)
     return set({
       phase: {
         phase: 'failed',
-        code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'UNCONFIRMED',
+        code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
         amount,
       },
     })

@@ -679,7 +679,7 @@ test('a failed tip says nothing was charged and takes focus', async ({
   ).toHaveAccessibleName('Try again: tip $1')
 })
 
-test('a tip not known yet is being checked: no Try again, no "not charged", lines still free', async ({
+test('a failure with a code of no known meaning is being checked: no Try again, no "not charged", lines still free', async ({
   page,
 }) => {
   await open(page, '&pay=failed-unknown')
