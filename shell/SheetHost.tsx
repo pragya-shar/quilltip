@@ -36,6 +36,8 @@ export function SheetHost() {
   const wide = useWide()
   // Mounted once with the shell: from now on, pages arrive by navigation.
   useEffect(() => firstPage.markShown(), [])
+  // What opens a sheet can tell whether anything will draw it.
+  useEffect(() => sheetStack.attachHost(), [])
   // From the first page on, so the press that opens the first sheet is
   // known (Safari focuses no pressed control: the sheet's opener).
   useEffect(() => watchInputModality(), [])

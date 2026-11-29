@@ -30,6 +30,7 @@ import type * as chain_tabOutside from "../chain/tabOutside.js";
 import type * as chain_tabReadiness from "../chain/tabReadiness.js";
 import type * as chain_tabReconcile from "../chain/tabReconcile.js";
 import type * as chain_tabStateWatch from "../chain/tabStateWatch.js";
+import type * as confirm from "../confirm.js";
 import type * as counts from "../counts.js";
 import type * as crons from "../crons.js";
 import type * as earnings from "../earnings.js";
@@ -110,6 +111,7 @@ import type * as lib_passkey_signInChallenge from "../lib/passkey/signInChalleng
 import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
 import type * as lib_readingRoomIndex from "../lib/readingRoomIndex.js";
+import type * as lib_signInAgain from "../lib/signInAgain.js";
 import type * as lib_sponsor_clientError from "../lib/sponsor/clientError.js";
 import type * as lib_sponsor_policy from "../lib/sponsor/policy.js";
 import type * as lib_sponsor_run from "../lib/sponsor/run.js";
@@ -142,6 +144,7 @@ import type * as permanentStorage from "../permanentStorage.js";
 import type * as publicRoutes from "../publicRoutes.js";
 import type * as publishing from "../publishing.js";
 import type * as readingRoomIndex from "../readingRoomIndex.js";
+import type * as schema_confirmations from "../schema/confirmations.js";
 import type * as schema_counts from "../schema/counts.js";
 import type * as schema_passages from "../schema/passages.js";
 import type * as schema_passkeys from "../schema/passkeys.js";
@@ -202,6 +205,7 @@ declare const fullApi: ApiFromModules<{
   "chain/tabReadiness": typeof chain_tabReadiness;
   "chain/tabReconcile": typeof chain_tabReconcile;
   "chain/tabStateWatch": typeof chain_tabStateWatch;
+  confirm: typeof confirm;
   counts: typeof counts;
   crons: typeof crons;
   earnings: typeof earnings;
@@ -282,6 +286,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passkey/webauthn": typeof lib_passkey_webauthn;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
   "lib/readingRoomIndex": typeof lib_readingRoomIndex;
+  "lib/signInAgain": typeof lib_signInAgain;
   "lib/sponsor/clientError": typeof lib_sponsor_clientError;
   "lib/sponsor/policy": typeof lib_sponsor_policy;
   "lib/sponsor/run": typeof lib_sponsor_run;
@@ -314,6 +319,7 @@ declare const fullApi: ApiFromModules<{
   publicRoutes: typeof publicRoutes;
   publishing: typeof publishing;
   readingRoomIndex: typeof readingRoomIndex;
+  "schema/confirmations": typeof schema_confirmations;
   "schema/counts": typeof schema_counts;
   "schema/passages": typeof schema_passages;
   "schema/passkeys": typeof schema_passkeys;

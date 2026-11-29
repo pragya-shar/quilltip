@@ -1769,6 +1769,83 @@ describe('add a passkey to an email account', () => {
     ).toBe('SIGN_IN_AGAIN')
   })
 
+  describe('a session confirmed with the password (convex/confirm.ts)', () => {
+    async function signInAgain(t: T) {
+      const result = (await t.action(api.auth.signIn, {
+        provider: 'password',
+        params: {
+          email: 'reader@example.test',
+          password: PASSWORD,
+          flow: 'signIn',
+        },
+      })) as { tokens: { token: string } }
+      return subject(result.tokens.token)
+    }
+    const proof = (t: T, who: { userId: string; sessionId: string }) =>
+      t.query(internal.passkeys.addProof, {
+        userId: who.userId as Id<'users'>,
+        sessionId: who.sessionId as Id<'authSessions'>,
+      })
+
+    it('may add a passkey: the challenge is answered, and the proof reads fresh', async () => {
+      const t = newTest()
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+      const who = await emailAccount(t)
+      vi.setSystemTime(
+        (await sessionBorn(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1
+      )
+      const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
+      expect((await proof(t, who)).sessionFresh).toBe(false)
+      expect(
+        await as.action(api.confirm.confirmPassword, { password: PASSWORD })
+      ).toEqual({ fresh: true })
+      const { begun } = await add(t, who)
+      expect(begun.challengeId).toBeTruthy()
+      expect((await proof(t, who)).sessionFresh).toBe(true)
+    })
+
+    it("another session's confirmation does not count", async () => {
+      const t = newTest()
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+      const who = await emailAccount(t)
+      const other = await signInAgain(t)
+      vi.setSystemTime(
+        Math.max(await sessionBorn(t, who), await sessionBorn(t, other)) +
+          ADD_PASSKEY_SESSION_MAX_AGE_MS +
+          1
+      )
+      await t
+        .withIdentity({ subject: `${other.userId}|${other.sessionId}` })
+        .action(api.confirm.confirmPassword, { password: PASSWORD })
+      const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
+      expect(
+        await errorCode(
+          as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+        )
+      ).toBe('SIGN_IN_AGAIN')
+      expect((await proof(t, who)).sessionFresh).toBe(false)
+      expect((await proof(t, other)).sessionFresh).toBe(true)
+    })
+
+    it('a confirmation older than ten minutes does not count', async () => {
+      const t = newTest()
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+      const who = await emailAccount(t)
+      const confirmedAt =
+        (await sessionBorn(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1
+      vi.setSystemTime(confirmedAt)
+      const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
+      await as.action(api.confirm.confirmPassword, { password: PASSWORD })
+      vi.setSystemTime(confirmedAt + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
+      expect(
+        await errorCode(
+          as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+        )
+      ).toBe('SIGN_IN_AGAIN')
+      expect((await proof(t, who)).sessionFresh).toBe(false)
+    })
+  })
+
   it("refuses another session's or another account's challenge", async () => {
     const t = newTest()
     const who = await emailAccount(t)
