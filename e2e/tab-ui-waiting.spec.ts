@@ -373,7 +373,7 @@ for (const width of [375, 1440]) {
   })
 }
 
-for (const width of [320, 375, 1440]) {
+for (const width of [320, 375, 768, 1440]) {
   test(`a failed read offers Try again: focus stays on it while the read still fails, and the status says how each try ended (#740, ${width} px)`, async ({
     page,
   }) => {

@@ -50,7 +50,10 @@ function backend(initial: Tip[], pendingNet = '1') {
     tips: initial,
     pendingNet,
     reads: [] as string[],
-    fails: false,
+    /** Every page fails (kept, as a Convex query keeps its error), or only page 1. */
+    fails: false as boolean | 'first',
+    /** The reads have not answered yet. */
+    pending: false,
   }
   // As a Convex query: a failed read keeps its error until the reads are
   // dropped (no pages asked) and asked again.
@@ -98,13 +101,20 @@ function backend(initial: Tip[], pendingNet = '1') {
         failed = false
         return []
       }
+      if (world.pending) return pages.map(() => undefined)
+      if (world.fails === 'first')
+        return pages.map((p, i) =>
+          i === 0 ? new Error('read failed') : page(p)
+        )
       if (world.fails) failed = true
       if (failed) return pages.map(() => new Error('read failed'))
       return pages.map(page)
     },
   } as unknown as TabServices
   const change = (
-    patch: Partial<Pick<typeof world, 'tips' | 'pendingNet' | 'fails'>>
+    patch: Partial<
+      Pick<typeof world, 'tips' | 'pendingNet' | 'fails' | 'pending'>
+    >
   ) => {
     Object.assign(world, patch)
     version += 1
@@ -360,6 +370,119 @@ describe('the writer’s waiting tab tips (#740)', () => {
     expect(button(COLLECT.retry)).toBeUndefined()
     expect(status()).toBe(COLLECT.shown(3))
     expect(document.activeElement).toBe(toggle())
+  })
+
+  it('while a retry waits for its answer, Try again stays inactive with focus, and a second press asks nothing', async () => {
+    const b = backend([tip(0), tip(1), tip(2)])
+    b.world.fails = true
+    show(b)
+    click(toggle())
+    await settle()
+    const again = button(COLLECT.retry)!
+    expect(again.getAttribute('aria-disabled')).toBeNull()
+    act(() => again.focus())
+    b.world.pending = true
+    click(again)
+    await settle()
+    const asked = b.world.reads.filter((r) => r === '').length
+    expect(asked).toBe(1)
+    expect(button(COLLECT.retry)?.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button(COLLECT.retry))
+    click(button(COLLECT.retry))
+    await settle()
+    expect(b.world.reads.filter((r) => r === '').length).toBe(asked)
+    expect(button(COLLECT.retry)?.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button(COLLECT.retry))
+    // The answer comes: the rows show and the status says so.
+    b.change({ pending: false, fails: false })
+    await act(async () => new Promise((r) => setTimeout(r, 80)))
+    expect(rowIds()).toEqual(['r0', 'r1', 'r2'])
+    expect(status()).toBe(COLLECT.shown(3))
+  })
+
+  it('a repeated result clears the status line first, so it is said again', async () => {
+    const b = backend([tip(0)])
+    b.world.fails = true
+    show(b)
+    click(toggle())
+    await settle()
+    click(button(COLLECT.retry))
+    await act(async () => new Promise((r) => setTimeout(r, 80)))
+    expect(status()).toBe(COLLECT.waitingError)
+    click(button(COLLECT.retry))
+    await settle()
+    expect(status()).toBe('')
+    await act(async () => new Promise((r) => setTimeout(r, 80)))
+    expect(status()).toBe(COLLECT.waitingError)
+  })
+
+  it('the status timer goes with the list', async () => {
+    const b = backend([tip(0)])
+    b.world.fails = true
+    show(b)
+    click(toggle())
+    await settle()
+    const timers: unknown[] = []
+    const setTimer = vi.spyOn(globalThis, 'setTimeout')
+    const clearTimer = vi.spyOn(globalThis, 'clearTimeout')
+    try {
+      click(button(COLLECT.retry))
+      await settle()
+      setTimer.mock.calls.forEach((call, i) => {
+        if (call[1] === 50) timers.push(setTimer.mock.results[i]!.value)
+      })
+      expect(timers).toHaveLength(1)
+      act(() => root.unmount())
+      expect(clearTimer.mock.calls.map((c) => c[0])).toContain(timers[0])
+    } finally {
+      setTimer.mockRestore()
+      clearTimer.mockRestore()
+      root = createRoot(container)
+    }
+  })
+
+  it('says nothing of tips further back for one empty page before the bound, or while a read fails', async () => {
+    const b = backend([
+      ...Array.from({ length: 20 }, (_, i) => tip(i, { inactive: true })),
+      tip(20),
+      tip(21),
+    ])
+    const seen: boolean[] = []
+    // A line shown for one render is gone when the callback runs, but it is
+    // among the removed nodes, with its text.
+    const watch = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of [...record.addedNodes, ...record.removedNodes])
+          seen.push(node.textContent?.includes(COLLECT.furtherBack) ?? false)
+    })
+    watch.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    show(b)
+    click(toggle())
+    await settle()
+    watch.disconnect()
+    expect(rowIds()).toEqual(['r20', 'r21'])
+    expect(seen).not.toContain(true)
+
+    // At the bound, then page 1 fails: the error, and no further-back line.
+    const empties = (MAX_EMPTY_PAGES + 2) * 20
+    const far = backend([
+      ...Array.from({ length: empties }, (_, i) => tip(i, { inactive: true })),
+      tip(empties),
+    ])
+    act(() => root.unmount())
+    root = createRoot(container)
+    show(far)
+    click(toggle())
+    await settle()
+    expect(container.textContent).toContain(COLLECT.furtherBack)
+    far.change({ fails: 'first' })
+    await settle()
+    expect(container.textContent).toContain(COLLECT.waitingError)
+    expect(container.textContent).not.toContain(COLLECT.furtherBack)
   })
 
   it('without native scroll anchoring, keeps the first visible row in place when a tip above it settles', async () => {
