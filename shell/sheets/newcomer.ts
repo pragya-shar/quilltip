@@ -1,4 +1,4 @@
-import { firstName } from '@/system/money/tip'
+import { firstName } from '@/system/money/firstName'
 import type { SheetDeclarations } from './types'
 
 type Props = { intent?: unknown } | null | undefined
