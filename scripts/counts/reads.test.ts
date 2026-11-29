@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
-import { MAX_PAID_LINES_PAGE } from '../../convex/passages'
+import { MAX_PAID_LINES_PAGE, paidLinesPageSize } from '../../convex/passages'
 import {
   SENTENCES,
   addTip,
@@ -371,6 +371,88 @@ describe('passages.paidLines', () => {
     }
     expect(all).toHaveLength(count)
     expect(new Set(all.map((l) => l.passageId)).size).toBe(count)
+  })
+})
+
+describe('passages.paidLines read bound', () => {
+  /** Copies the first article under another slug: the same text and lines. */
+  const copyArticle = (w: World, slug: string) =>
+    w.t.run(async (ctx) => {
+      const { _id, _creationTime, ...rest } = (await ctx.db.get(
+        w.articles[0]!
+      ))!
+      return ctx.db.insert('articles', { ...rest, slug, title: slug })
+    })
+  const page = (
+    w: World,
+    opts: { numItems: number; cursor: string | null; endCursor?: string }
+  ) => w.t.query(api.passages.paidLines, { paginationOpts: opts })
+  const keyOf = (l: { articleId: string; passageId: string }) =>
+    `${l.articleId}:${l.passageId}`
+
+  test('the page size is a whole number from 1 to the limit', () => {
+    expect(
+      [500, 9, 8.9, 8, 3.7, 1, 0.5, 0, -1, Infinity, -Infinity, NaN].map(
+        paidLinesPageSize
+      )
+    ).toEqual([8, 8, 8, 8, 3, 1, 1, 1, 1, 8, 1, 1])
+  })
+
+  test('a range the caller names cannot lift the limit, and its two halves hold every line once', async () => {
+    const w = await world()
+    const articleIds = [
+      ...w.articles,
+      await copyArticle(w, 'third'),
+      await copyArticle(w, 'fourth'),
+    ]
+    for (const articleId of articleIds)
+      for (let s = 0; s < SENTENCES.length; s++) {
+        await tipLine(w, w.readers[0]!, s, articleId)
+        await tipLine(w, w.readers[1]!, s, articleId)
+      }
+    const total = articleIds.length * SENTENCES.length
+    expect(total).toBeGreaterThan(MAX_PAID_LINES_PAGE)
+    await publish(w)
+    const first = await page(w, { numItems: 8, cursor: null })
+    const second = await page(w, { numItems: 8, cursor: first.continueCursor })
+    // One call over the whole range of both pages.
+    const wide = await page(w, {
+      numItems: 1,
+      cursor: null,
+      endCursor: second.continueCursor,
+    })
+    expect(wide.page).toHaveLength(MAX_PAID_LINES_PAGE)
+    expect(wide.pageStatus).toBe('SplitRequired')
+    expect(wide.splitCursor).toEqual(expect.any(String))
+    const halves = [
+      await page(w, {
+        numItems: 1,
+        cursor: null,
+        endCursor: wide.splitCursor!,
+      }),
+      await page(w, {
+        numItems: 1,
+        cursor: wide.splitCursor!,
+        endCursor: wide.continueCursor,
+      }),
+    ]
+    for (const half of halves)
+      expect(half.page.length).toBeLessThan(MAX_PAID_LINES_PAGE)
+    expect(halves.flatMap((h) => h.page.map(keyOf)).sort()).toEqual(
+      wide.page.map(keyOf).sort()
+    )
+    // After the cut page, the rest: every line once.
+    const seen = wide.page.map(keyOf)
+    let cursor = wide.continueCursor
+    for (let done = false; !done; ) {
+      const next = await page(w, { numItems: 8, cursor })
+      expect(next.page.length).toBeLessThanOrEqual(MAX_PAID_LINES_PAGE)
+      seen.push(...next.page.map(keyOf))
+      cursor = next.continueCursor
+      done = next.isDone
+    }
+    expect(seen).toHaveLength(total)
+    expect(new Set(seen).size).toBe(total)
   })
 })
 
