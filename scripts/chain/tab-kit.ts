@@ -238,6 +238,26 @@ export const ev = {
     tabEvent('claimed', [recipient], [['amount', i128(amount)]], o),
 }
 
+/**
+ * A dry `chain/tabReconcile:run` to its end, as an operator runs it: called
+ * again with each `continuing` answer's `resume`.
+ */
+export async function dryRunToEnd(
+  t: T,
+  args: { reader: string; keyId?: number; writer?: string }
+) {
+  let r = await t.action(internal.chain.tabReconcile.run, args)
+  const answers = [r]
+  while (r.status === 'continuing') {
+    r = await t.action(internal.chain.tabReconcile.run, {
+      ...args,
+      resume: r.resume,
+    })
+    answers.push(r)
+  }
+  return answers
+}
+
 export async function ingest(t: T, ...events: RawRpcEvent[]) {
   return t.mutation(internal.chain.indexer.ingestBackfill, {
     inChainOrder: true,

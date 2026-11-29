@@ -36,6 +36,7 @@ import {
   WRITER,
   XLM,
   account,
+  dryRunToEnd,
   errorCode,
   ev,
   i128,
@@ -59,8 +60,12 @@ const Z = BigInt(0)
 const START = LEDGER + 1000
 import missingView from './fixtures/tab-missing-view-testnet.json'
 
-/** The testnet RPC's answer for `gift` on the Tab from before grants. */
-const MISSING = missingView.gift.error
+/**
+ * The testnet RPC's answer for `gift` on the Tab from before grants,
+ * verbatim (`fixtures/tab-missing-view-testnet.json`, read-only, with the
+ * request, the whole response and the text the view call throws).
+ */
+const MISSING = missingView.gift.response.result.error
 /** The same refusal from a host that adds diagnostics. */
 const MISSING_WITH_DIAGNOSTICS =
   'HostError: Error(WasmVm, MissingValue): trying to invoke non-existent contract function'
@@ -773,7 +778,12 @@ describe('a Tab contract without the grant views', () => {
     }
   )
 
-  it('matches the testnet answer and the diagnostic text, and nothing else', () => {
+  it('matches the testnet answers and the diagnostic text, and nothing else', () => {
+    for (const view of [missingView.gift, missingView.is_granted_key]) {
+      expect(isMissingFunction(new Error(view.readViewThrows!))).toBe(true)
+      expect(view.response.result.error).toBe(MISSING)
+    }
+    expect(missingView.config.readViewThrows).toBeNull()
     expect(isMissingFunction(new Error(`gift: ${MISSING}`))).toBe(true)
     expect(
       isMissingFunction(new Error(`gift: ${MISSING_WITH_DIAGNOSTICS}`))
@@ -809,10 +819,9 @@ describe('a reconciliation that fails part way', () => {
     })
     const results = resultLines()
     chainAt(BigInt((await account(t)).confirmedBalance), { failAt: 75 })
-    await t.action(internal.chain.tabReconcile.run, { reader: READER })
-    await t
-      .finishAllScheduledFunctions(() => vi.runAllTimers())
-      .catch(() => undefined)
+    await expect(dryRunToEnd(t, { reader: READER })).rejects.toThrow(
+      /503|simulateTransaction/
+    )
     const lines = results()
     expect(lines).toHaveLength(1)
     expect(lines[0]).toMatchObject({ reader: READER, invocation: 2 })
@@ -839,12 +848,7 @@ describe('a run limited to one pair', () => {
       ledger: (n) => START + (n >= 63 ? 10 : 0),
     })
     const results = resultLines()
-    await t.action(internal.chain.tabReconcile.run, {
-      reader: READER,
-      keyId: 0,
-      writer: WRITER,
-    })
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    await dryRunToEnd(t, { reader: READER, keyId: 0, writer: WRITER })
     const [last] = results()
     expect(last.invocation).toBeGreaterThan(1)
     expect(last.result.pairs.map((p: { keyId: number }) => p.keyId)).toEqual([
