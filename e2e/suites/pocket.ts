@@ -21,5 +21,8 @@ export const suites: readonly FixtureSuite[] = [
     spec: 'e2e/add-money.spec.ts',
     config: 'e2e/fixtures/add-money/playwright.config.ts',
     env: { ADD_MONEY_FIXTURES: '1' },
+    // About five minutes on its own: with the other surfaces it passed the
+    // surfaces shard's time.
+    shard: 'add-money',
   },
 ]

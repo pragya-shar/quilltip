@@ -4,7 +4,7 @@
  * (`scripts/ci/fixture-shards.test.ts`). `scripts/ci/plan.ts` turns this list
  * into the job's matrix, keeping only the shards that a change can affect.
  */
-import { SURFACES_GROUP } from '../fixture-suites'
+import { SURFACES_GROUP, surfacesGroup } from '../fixture-suites'
 
 export type Shard = {
   /** The job name says `Playwright (fixtures, <shard>)`. */
@@ -23,7 +23,7 @@ export type Shard = {
 export function shardProblems(
   shards: readonly Shard[],
   suites: readonly { name: string; server: string }[],
-  surfaces: readonly { name: string }[],
+  surfaces: readonly { name: string; shard?: string }[],
   exists: (file: string) => boolean
 ): string[] {
   const problems: string[] = []
@@ -31,7 +31,7 @@ export function shardProblems(
   for (const shard of shards) {
     for (const name of shard.suites.split(',').map((n) => n.trim())) {
       if (name === SURFACES_GROUP) {
-        for (const s of surfaces) named.add(s.name)
+        for (const s of surfacesGroup(surfaces)) named.add(s.name)
         continue
       }
       named.add(name)
@@ -53,6 +53,20 @@ export function shardProblems(
     if (kept.length === 0) {
       problems.push(
         `Shard "${shard.shard}" has no suite left: remove it from scripts/ci/shards.ts.`
+      )
+    }
+  }
+  for (const suite of surfaces) {
+    if (
+      suite.shard &&
+      !shards.some(
+        (s) =>
+          s.shard === suite.shard &&
+          s.suites.split(',').some((n) => n.trim() === suite.name)
+      )
+    ) {
+      problems.push(
+        `Suite "${suite.name}" names shard "${suite.shard}", which does not list it: add a shard "${suite.shard}" with suite "${suite.name}" to scripts/ci/shards.ts.`
       )
     }
   }
@@ -97,6 +111,10 @@ export const SHARDS: readonly Shard[] = [
   // real touch and keys, in Chromium and WebKit.
   { shard: 'system', suites: 'system', browsers: 'chromium webkit' },
   // Every rebuilt surface's suite (e2e/suites/, one file per package), in
-  // Chromium and WebKit. A package adds its file, never a shard.
+  // Chromium and WebKit. A package adds its file; a suite gets a shard of
+  // its own only when it is too long to share this shard's time.
   { shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium webkit' },
+  // Add money, quick tips and turning them off: three phone widths in
+  // Chromium and WebKit, about five minutes.
+  { shard: 'add-money', suites: 'add-money', browsers: 'chromium webkit' },
 ]

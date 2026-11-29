@@ -2,7 +2,12 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { FIXTURES, SURFACES_GROUP, selectFixtures } from '../fixture-suites'
+import {
+  FIXTURES,
+  SURFACES_GROUP,
+  selectFixtures,
+  surfacesGroup,
+} from '../fixture-suites'
 import { SURFACE_SUITES } from '../../e2e/suites'
 import { SHARDS, shardProblems } from './shards'
 
@@ -18,7 +23,9 @@ function shardSuites(): string[][] {
       .split(',')
       .map((name) => name.trim())
       .flatMap((name) =>
-        name === SURFACES_GROUP ? SURFACE_SUITES.map((s) => s.name) : [name]
+        name === SURFACES_GROUP
+          ? surfacesGroup(SURFACE_SUITES).map((s) => s.name)
+          : [name]
       )
   )
 }
@@ -184,6 +191,37 @@ describe('Forcing the full plan', () => {
 describe('suites from e2e/suites/', () => {
   it('run in the one surfaces shard', () => {
     expect(SHARDS.filter((s) => s.suites === SURFACES_GROUP)).toHaveLength(1)
+  })
+
+  it('run in a shard of their own when they name one, and only there', () => {
+    const own = SURFACE_SUITES.filter((s) => s.shard)
+    expect(own.map((s) => s.name)).toEqual(['add-money'])
+    for (const suite of own) {
+      const lists = shardSuites()
+        .map((names, i) => ({ shard: SHARDS[i]!.shard, names }))
+        .filter((s) => s.names.includes(suite.name))
+      expect(lists.map((s) => s.shard)).toEqual([suite.shard])
+    }
+    const extra = {
+      name: 'long',
+      server: 'e2e/fixtures/long/server.mjs',
+      port: 4299,
+      spec: 'e2e/long.spec.ts',
+      env: {},
+      shard: 'long',
+    }
+    expect(selectFixtures(['--suite', '@surfaces'], [extra])).toEqual([])
+    expect(
+      shardProblems(
+        [{ shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium' }],
+        [extra],
+        [extra],
+        () => true
+      )
+    ).toEqual([
+      'Suite "long" names shard "long", which does not list it: add a shard "long" with suite "long" to scripts/ci/shards.ts.',
+      'Suite "long" is in no shard: add it to a shard in scripts/ci/shards.ts.',
+    ])
   })
 
   it('keep names and ports unique across every suite', () => {

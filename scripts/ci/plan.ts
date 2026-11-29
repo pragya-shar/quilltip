@@ -30,7 +30,12 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SURFACE_SUITES } from '../../e2e/suites'
-import { FIXTURES, SURFACES_GROUP, type Fixture } from '../fixture-suites'
+import {
+  FIXTURES,
+  SURFACES_GROUP,
+  surfacesGroup,
+  type Fixture,
+} from '../fixture-suites'
 import { SHARDS, shardProblems, type Shard } from './shards'
 import {
   STRING_INPUTS,
@@ -306,7 +311,9 @@ export function shardSuiteNames(
     .split(',')
     .map((name) => name.trim())
     .flatMap((name) =>
-      name === SURFACES_GROUP ? surfaces.map((s) => s.name) : [name]
+      name === SURFACES_GROUP
+        ? surfacesGroup(surfaces).map((s) => s.name)
+        : [name]
     )
     .filter((name) => allSuites.some((s) => s.name === name))
 }
