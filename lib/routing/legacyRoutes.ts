@@ -161,7 +161,7 @@ export function linkPrefetch(
 /**
  * The `prefetch` value for a link from the shell: false when a legacy page
  * serves `href` or the route check stands in front of it, otherwise
- * undefined (Next.js's default). AppLink adds the prefetch on intent.
+ * undefined (Next.js's default).
  */
 export function prefetchFor(href: string, tree: LegacyRouteTree = TREE) {
   return linkPrefetch(href, tree) === 'default' ? undefined : false

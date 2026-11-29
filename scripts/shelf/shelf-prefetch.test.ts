@@ -100,6 +100,7 @@ test('a rendered Shelf links its articles through next/link, never a full page l
     '/priya/notes-on-a-borrowed-kitchen',
     '/noor/ras-al-hadd?highlight=keptfixture0001',
   ])
-  // The new app's article view: next/link, prefetched on intent only.
+  // The new app's article view: next/link, never prefetched (each
+  // prefetch would run the route check and read the article).
   for (const link of pages) expect(link.prefetch, link.href).toBe('false')
 })

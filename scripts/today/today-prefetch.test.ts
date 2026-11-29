@@ -134,7 +134,7 @@ test('a rendered Today links the writer page with a plain link and articles thro
   // The writer's page is the old layout's: a plain link, no prefetch.
   expect(by('/tomas')?.prefetch).toBe('none')
   // Read more and the article in More to read are the new app's article
-  // view: next/link, so no full page load, prefetched on intent only.
+  // view: next/link, so no full page load, and never prefetched.
   for (const href of ['/tomas/what-the-ledger-kept#s-7-0', '/ama/noon'])
     expect(by(href)?.prefetch, href).toBe('false')
 })
