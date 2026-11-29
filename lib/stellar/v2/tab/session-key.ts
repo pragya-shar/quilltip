@@ -127,8 +127,10 @@ export type SessionKeyStoreOptions = TabDbOptions & {
 export type GenerateOptions = {
   /**
    * Stops `generate` between steps: no further attempt starts and no key is
-   * stored once it aborts. It rejects with the signal's reason. The key
-   * step's time limit aborts it, so a late attempt cannot start a new one.
+   * stored once it aborts. It rejects with the signal's reason. A caller
+   * with a time limit aborts it at the limit, so a late attempt cannot start
+   * a new one. No caller passes one yet: the key step's limit (#700) is to
+   * pass it once both changes are in.
    */
   signal?: AbortSignal
 }
