@@ -20,6 +20,8 @@ import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { useBalanceReading } from '@/shell/balance'
+import { firstTip as firstTipStore } from '@/shell/firstTip'
+import { openFirstTip, useFirstTip } from '@/shell/firstTipBar'
 import { useEarlyPress } from '@/hooks/read/useEarlyPress'
 // The store only (a first load may hold it): the session a press is made in.
 import { paymentsStore } from '@/lib/payments/store'
@@ -242,6 +244,13 @@ export function TipBar({
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
   const auth = reading.auth
+  // A newcomer's first tip on this article: taken at a signed-out press,
+  // its account and practice money opening, then handed to this bar.
+  const newcomer = useFirstTip(article.id)
+  const newcomerHeld =
+    newcomer.phase === 'opening' ||
+    newcomer.phase === 'ready' ||
+    newcomer.phase === 'handed'
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -267,6 +276,7 @@ export function TipBar({
   // While a tip is taken, held, queued or sending, the line cannot change:
   // the press captured it, and the mark and the receipt use that capture.
   const busy =
+    newcomerHeld ||
     taken ||
     state.phase === 'holding' ||
     state.phase === 'sending' ||
@@ -401,6 +411,9 @@ export function TipBar({
                 passage: linePassage,
               })
             : null
+      // A newcomer's tip: the first-tip sheet (a passkey, then this tip),
+      // when that path is on; else sign-in, as before.
+      if (kind === 'tip' && intent && openFirstTip(intent)) return
       if (openSignIn(intent ?? undefined)) return
       if (intent) {
         saveIntent(intent)
@@ -536,8 +549,32 @@ export function TipBar({
                   busy: true,
                 }
               : state
+  // While a first tip opens, the bar shows it as taken, not sent: its
+  // amount, "Sending", and the wait's words, in both of the bar's places.
+  const newcomerOpening =
+    newcomer.phase === 'opening' ? (
+      <TipControl
+        state={{
+          phase: 'other',
+          words: 'Sending',
+          amount: newcomer.amount,
+          busy: true,
+          detail: newcomer.detail,
+        }}
+        amount={newcomer.amount}
+        amounts={[]}
+        onAmountChange={() => {}}
+        onTip={() => {}}
+        recipient={article.writer.name}
+        recipientFirstName={article.writer.firstName}
+        target={newcomer.passage ? 'passage' : 'article'}
+        allowOther={false}
+      />
+    ) : null
   let held: React.ReactNode
-  if (tip.unavailable === 'own-article') {
+  if (newcomerOpening) {
+    held = newcomerOpening
+  } else if (tip.unavailable === 'own-article') {
     // In the bar's place, so the bar keeps its size.
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
@@ -638,7 +675,7 @@ export function TipBar({
   const control = (
     <div className="qt-read__switch" data-session-switch="">
       <div className="qt-read__when" data-when="signed-out">
-        {notTippable ? notTippableLine : signInLink}
+        {notTippable ? notTippableLine : (newcomerOpening ?? signInLink)}
       </div>
       <div className="qt-read__when" data-when="held">
         {held}
@@ -679,6 +716,48 @@ export function TipBar({
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, tip.ready, aligned, sendable])
+  // A newcomer's first tip, ready: sent once through this controller, for
+  // exactly the line and amount its press stated, then settled on Sent or
+  // a refusal. Not taken when the store has let it go (`handed` false).
+  const newcomerSent = useRef<{ id: string; note: string | null } | null>(null)
+  useEffect(() => {
+    if (newcomer.phase !== 'ready' || signedOut) return
+    if (!live || !tip.ready) return
+    if (newcomerSent.current?.id === newcomer.id) return
+    const line = newcomer.passage
+    const sameAsShown = line
+      ? passage?.startOffset === line.startOffset &&
+        passage?.endOffset === line.endOffset
+      : passage === null
+    if (!sameAsShown) {
+      firstTipStore.dropped(newcomer.id)
+      return
+    }
+    // The controller's amount first; this runs again once it is set.
+    if (tip.amount?.cents !== newcomer.amount.cents) {
+      tip.setAmount(newcomer.amount.cents)
+      return
+    }
+    if (!aligned || !sendable) return
+    if (!firstTipStore.handed(newcomer.id)) return
+    newcomerSent.current = { id: newcomer.id, note: newcomer.note ?? null }
+    setHandedOver(true)
+    send(passage)
+    // `send` and `tip.setAmount` read the current controller.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newcomer, live, tip.ready, tip.amount, aligned, sendable, signedOut])
+  useEffect(() => {
+    const handed = newcomerSent.current
+    if (!handed) return
+    // Settled on Sent or a confirmed refusal. An outcome still being
+    // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
+    const refused = state.phase === 'failed' && !checking
+    if (state.phase !== 'sent' && !refused) return
+    firstTipStore.settled(handed.id)
+    if (state.phase === 'sent' && handed.note) setSaid(handed.note)
+    newcomerSent.current = null
+  }, [state.phase, checking])
+
   // Another user or session in this browser while a press waits: dropped.
   const session = useSyncExternalStore(
     paymentsStore.subscribe,
