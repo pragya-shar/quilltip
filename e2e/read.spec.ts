@@ -2474,7 +2474,8 @@ test('a funded reader with no line chosen copies the article address', async ({
     .getByRole('button', { name: 'Tip Tomás $1' })
   await press(page, tip)
   const sheet = page.getByRole('dialog', { name: 'Tip Tomás $1' })
-  await expect(sheet).toContainText('to Tomás Reyes')
+  // The title names the writer; the sheet does not say it twice.
+  await expect(sheet).not.toContainText('to Tomás Reyes')
   await press(
     page,
     sheet.getByRole('button', { name: 'Copy link to this article' })

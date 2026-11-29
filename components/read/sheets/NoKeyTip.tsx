@@ -23,14 +23,18 @@ export default function NoKeyTip({
     <Choices
       lead={
         <>
+          {/* The title names the writer for a tip on the article; for a
+              line, the line leads and the writer follows it. */}
           {props.line ? (
-            <Prose variant="line" className="qt-nokey__line">
-              <p>
-                <PassageMark state="chosen">{props.line}</PassageMark>
-              </p>
-            </Prose>
+            <>
+              <Prose variant="line" className="qt-nokey__line">
+                <p>
+                  <PassageMark state="chosen">{props.line}</PassageMark>
+                </p>
+              </Prose>
+              <p className="qt-nokey__to">to {props.writerName}</p>
+            </>
           ) : null}
-          <p className="qt-nokey__to">to {props.writerName}</p>
         </>
       }
       note="This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser."
