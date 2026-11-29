@@ -1,14 +1,17 @@
 /**
  * What the confirm sheet says when confirming fails. The person stays
- * signed in, so nothing here says otherwise; every failure says nothing
- * changed. Codes only, as the server sends them (convex/auth.ts).
+ * signed in, so nothing here says otherwise. Codes only, as the server
+ * sends them (convex/confirm.ts). A network failure does not say "Nothing
+ * changed": the server may have confirmed before the reply was lost.
  */
 export const CONFIRM_MESSAGES = {
   wrongPassword: 'That password does not match.',
-  tooMany: 'Too many tries. Wait an hour, then try again. Nothing changed.',
-  network:
-    'We could not reach Quilltip. Check your connection and try again. Nothing changed.',
-  generic: 'That did not work. Try again in a moment. Nothing changed.',
+  tooMany:
+    'Too many tries. Wait a few minutes, then try again. Nothing changed.',
+  network: 'We could not reach Quilltip. Check your connection and try again.',
+  generic: 'That did not work. Try again in a moment.',
+  signedOut: 'You are signed out. Nothing changed.',
+  noPassword: 'This account has no password to confirm with. Nothing changed.',
 } as const
 
 export type ConfirmFailure = {
@@ -31,6 +34,10 @@ export function confirmFailure(error: unknown, online = true): ConfirmFailure {
     return { field: 'password', message: CONFIRM_MESSAGES.wrongPassword }
   if (code === 'TOO_MANY_ATTEMPTS')
     return { field: null, message: CONFIRM_MESSAGES.tooMany }
+  if (code === 'NOT_SIGNED_IN')
+    return { field: null, message: CONFIRM_MESSAGES.signedOut }
+  if (code === 'NO_PASSWORD')
+    return { field: null, message: CONFIRM_MESSAGES.noPassword }
   const text = error instanceof Error ? error.message.toLowerCase() : ''
   if (
     !online ||

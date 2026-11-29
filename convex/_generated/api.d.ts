@@ -114,6 +114,7 @@ import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
 import type * as lib_rateLimit from "../lib/rateLimit.js";
 import type * as lib_readingRoomIndex from "../lib/readingRoomIndex.js";
+import type * as lib_signInAgain from "../lib/signInAgain.js";
 import type * as lib_sponsor_clientError from "../lib/sponsor/clientError.js";
 import type * as lib_sponsor_policy from "../lib/sponsor/policy.js";
 import type * as lib_sponsor_run from "../lib/sponsor/run.js";
@@ -296,6 +297,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
   "lib/rateLimit": typeof lib_rateLimit;
   "lib/readingRoomIndex": typeof lib_readingRoomIndex;
+  "lib/signInAgain": typeof lib_signInAgain;
   "lib/sponsor/clientError": typeof lib_sponsor_clientError;
   "lib/sponsor/policy": typeof lib_sponsor_policy;
   "lib/sponsor/run": typeof lib_sponsor_run;

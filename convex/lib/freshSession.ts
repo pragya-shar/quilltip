@@ -20,7 +20,7 @@ import type { QueryCtx } from '../_generated/server'
 export const FRESH_SESSION_MAX_AGE_MS = 10 * 60_000
 
 /** The code an older session gets, the same for every account kind. */
-export const SIGN_IN_AGAIN = 'SIGN_IN_AGAIN'
+export { SIGN_IN_AGAIN } from './signInAgain'
 
 /**
  * True when the caller's session belongs to `userId` and was made within

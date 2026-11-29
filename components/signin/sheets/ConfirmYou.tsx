@@ -2,28 +2,40 @@
 
 import '../signin.css'
 import { useRef, useState, type FormEvent } from 'react'
-import { useQuery } from 'convex/react'
+import { useAction, useConvex, useQuery } from 'convex/react'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { api } from '@/convex/_generated/api'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
 import type { SheetBodyProps } from '@/shell/sheets/types'
-import { markConfirmed } from '@/shell/confirmYou'
+import {
+  beginConfirm,
+  endConfirm,
+  type ConfirmYouProps,
+} from '@/shell/confirmYou'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
-import { confirmFailure } from './confirmFailure'
+import { CONFIRM_MESSAGES, confirmFailure } from './confirmFailure'
 
 /**
  * "Confirm it's you" (shell/confirmYou.ts): the signed-in email, shown as
- * fixed text, and its password. Confirming signs in to the same account
- * again: Convex Auth makes a new session and ends the one held, so a change
- * that needs a fresh session can go ahead. Nothing else changes and nothing
- * is saved; the screen under the sheet waits for the person's own press.
- * Closing the sheet any other way changes nothing.
+ * fixed text, and its password. Confirming asks the server to check the
+ * password against the caller's own account (convex/confirm.ts, never by
+ * the email shown) and mark the session held fresh; it counts as
+ * confirmed only once the server then says the session is fresh. That
+ * answer ends the call even if the sheet was closed meanwhile. Nothing else
+ * changes and nothing is saved; the screen under the sheet waits for the
+ * person's own press. Closing the sheet any other way changes nothing.
  */
-export default function ConfirmYouBody({ close }: SheetBodyProps<unknown>) {
-  const { signIn, signOut } = useAuthActions()
+export default function ConfirmYouBody({
+  props,
+  close,
+}: SheetBodyProps<ConfirmYouProps | undefined>) {
+  const call = props?.call ?? 0
+  const { signOut } = useAuthActions()
   const user = useQuery(api.users.getCurrentUser, {})
+  const confirmPassword = useAction(api.confirm.confirmPassword)
+  const convex = useConvex()
   const email = typeof user?.email === 'string' ? user.email.trim() : ''
   const password = useRef<HTMLInputElement>(null)
   const running = useRef(false)
@@ -44,10 +56,14 @@ export default function ConfirmYouBody({ close }: SheetBodyProps<unknown>) {
     setPending(true)
     setError(null)
     setNotice(null)
+    beginConfirm(call)
+    let fresh = false
+    let mine = false
     try {
-      await signIn('password', { email, password: secret, flow: 'signIn' })
-      markConfirmed()
-      close()
+      await confirmPassword({ password: secret })
+      // The server's own answer for the token this client holds.
+      fresh = await convex.query(api.confirm.sessionIsFresh, {})
+      if (!fresh) setNotice(CONFIRM_MESSAGES.generic)
     } catch (caught) {
       const failure = confirmFailure(
         caught,
@@ -60,17 +76,23 @@ export default function ConfirmYouBody({ close }: SheetBodyProps<unknown>) {
     } finally {
       running.current = false
       setPending(false)
+      mine = endConfirm(call, fresh)
     }
+    if (fresh && mine) close()
   }
 
   if (user === undefined)
     return <div className="qt-signin-sheet" aria-busy="true" />
-  if (user === null || !email)
+  if (user === null)
     return (
       <div className="qt-signin-sheet">
-        <Notice tone="failure">
-          This account has no password to confirm with. Nothing changed.
-        </Notice>
+        <Notice tone="failure">{CONFIRM_MESSAGES.signedOut}</Notice>
+      </div>
+    )
+  if (!email)
+    return (
+      <div className="qt-signin-sheet">
+        <Notice tone="failure">{CONFIRM_MESSAGES.noPassword}</Notice>
       </div>
     )
 
