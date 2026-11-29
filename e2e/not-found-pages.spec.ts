@@ -128,6 +128,26 @@ for (const width of [375, 768, 1440])
     console.log(`writer page links at ${width}px: ${JSON.stringify(order)}`)
   })
 
+test('an unknown one-segment address with a dot ends on "Writer not found · Quilltip" (#793)', async ({
+  page,
+}) => {
+  // A dot keeps the proxy from checking the address (it reads as a file), so
+  // the writer page asks the backend itself and answers "missing". The tab
+  // title fell back to the site default after load.
+  const response = await page.goto('/unknown-page.html')
+  expect(response?.status()).toBe(404)
+  const main = page.getByRole('main')
+  await expect(
+    main.getByRole('heading', { level: 1, name: 'No writer by that name.' })
+  ).toBeVisible()
+  await page.waitForLoadState('networkidle')
+  // Still the writer's once hydration and late metadata settle.
+  await page.waitForTimeout(2_000)
+  await expect(page).toHaveTitle('Writer not found · Quilltip')
+  expect(await titleElements(page)).toEqual(['Writer not found · Quilltip'])
+  expect(await noindex(page)).toContain('noindex')
+})
+
 test('an unknown article under a real writer: 404, "Page not found · Quilltip", one h1', async ({
   page,
 }) => {

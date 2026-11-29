@@ -19,6 +19,7 @@ import {
   toMetaDescription,
 } from '@/lib/seo/siteMetadata'
 import { shownAvatar } from '@/lib/profile/shownAvatar'
+import { WRITER_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
 
 interface ProfilePageProps {
   params: Promise<{
@@ -27,14 +28,23 @@ interface ProfilePageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }
 
+const WRITER_NOT_FOUND_METADATA: Metadata = {
+  title: WRITER_NOT_FOUND_TITLE,
+  robots: { index: false },
+}
+
 export async function generateMetadata({
   params,
 }: ProfilePageProps): Promise<Metadata> {
   const { username } = await params
-  if (await proxyAnsweredMissing()) return {}
+  // An unknown writer gets the not-found screen's own title and noindex here
+  // too, not the site defaults: when the page reads the profile itself (the
+  // proxy does not check an address with a dot), this metadata can reach the
+  // browser after the not-found page's, and its title would win (#793).
+  if (await proxyAnsweredMissing()) return WRITER_NOT_FOUND_METADATA
   const profile = await getPublicProfile(username)
-  // Unknown writer (null) or backend unreachable (undefined): site defaults.
-  // The page renders not-found.tsx; proxy.ts sets the 404 status.
+  if (profile === null) return WRITER_NOT_FOUND_METADATA
+  // Backend unreachable: site defaults; the page shows its own notice.
   if (!profile) return {}
 
   const displayName = profile.name || profile.username
