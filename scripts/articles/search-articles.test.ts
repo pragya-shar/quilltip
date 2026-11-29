@@ -2,11 +2,11 @@
 // Runs under vitest (`bun run test:reader`): convex-test loads the
 // functions through `import.meta.glob`.
 import { convexTest } from 'convex-test'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import { syncReadingRoomWriter } from '../../convex/lib/readingRoomIndex'
 import {
   SEARCH_LIMIT,
@@ -124,7 +124,7 @@ async function writer(
   ctx: MutationCtx,
   username: string,
   name?: string,
-  publishes: boolean | 'placeholder' = true
+  publishes: boolean | 'placeholder' | 'unindexed' = true
 ) {
   const id = await ctx.db.insert('users', {
     email: `${username}@example.test`,
@@ -290,4 +290,27 @@ test('fifty one-letter words still answer', async () => {
   await expect(t.query(api.search.find, { q })).resolves.toMatchObject({
     writers: [],
   })
+})
+
+test('restarting the index rebuilds it, and a name is then found without its accents', async () => {
+  vi.useFakeTimers()
+  try {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      // Published, but not yet in the index, which says it is complete.
+      await writer(ctx, 'rc', 'Renée Côté', 'unindexed')
+      await complete(ctx)
+    })
+    expect((await t.query(api.search.find, { q: 'cote' })).writers).toEqual([])
+    await t.mutation(internal.readingRoomIndex.restartBackfill, {})
+    expect((await t.query(api.search.find, { q: 'cote' })).incomplete).toBe(
+      true
+    )
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
+    const found = await t.query(api.search.find, { q: 'cote' })
+    expect(found.incomplete).toBe(false)
+    expect(found.writers).toMatchObject([{ username: 'rc' }])
+  } finally {
+    vi.useRealTimers()
+  }
 })
