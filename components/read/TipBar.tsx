@@ -551,14 +551,9 @@ export function TipBar({
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
     held = notTippableLine
-  } else if (
-    closed &&
-    !busy &&
-    state.phase !== 'sending' &&
-    state.phase !== 'sent'
-  ) {
-    // Not on its way: idle, or a refusal or a stop that would offer
-    // Try again. A tip on its way keeps its own phase to the end.
+  } else if (closed && !busy) {
+    // Not on its way (`busy` covers sending and sent): idle, or a refusal
+    // or a stop that would offer Try again.
     // Fail closed: nothing that moves money while the article is unknown.
     held = (
       <p className="qt-read__dock-line" role="status">
