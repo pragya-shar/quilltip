@@ -252,6 +252,52 @@
   .qt-today__more {
     margin-block-start: var(--qt-space-14);
   }
+
+  /* Two columns when the page itself has room for both: the opening at a
+   * full reading measure and More to read as a 360 px column beside it.
+   * The page's width, not the screen's, decides: with the desktop rail a
+   * 1024 px screen leaves too little room, and the opening keeps its
+   * measure in one column. The end line and the testnet note stay under
+   * the opening; a long list adds its height to the last row. */
+  .qt-page.qt-today[data-width='read'] {
+    max-width: 70rem;
+    container-type: inline-size;
+  }
+  .qt-today__layout {
+    max-width: calc(var(--qt-measure) + 2 * var(--qt-gutter-read));
+    margin-inline: auto;
+  }
+  @container (min-width: 60rem) {
+    .qt-today__layout {
+      display: grid;
+      grid-template-columns: minmax(0, 42.5rem) 22.5rem;
+      grid-template-areas:
+        'main more'
+        'end more'
+        'note more';
+      grid-template-rows: auto auto 1fr;
+      align-content: start;
+      justify-content: center;
+      column-gap: calc(var(--qt-space-8) + var(--qt-space-4));
+      max-width: none;
+    }
+    .qt-today__main {
+      grid-area: main;
+      min-width: 0;
+    }
+    .qt-today__more {
+      grid-area: more;
+      align-self: start;
+      margin-block-start: var(--qt-space-6);
+    }
+    .qt-today__end {
+      grid-area: end;
+    }
+    .qt-today__testnet {
+      grid-area: note;
+      align-self: start;
+    }
+  }
   .qt-today__more > .qt-heading {
     margin: 0 var(--qt-space-1) var(--qt-space-2);
     color: var(--qt-ink-2);
