@@ -2,6 +2,7 @@ import { cronJobs } from 'convex/server'
 import { internal } from './_generated/api'
 import { SETTLE_CRON_MINUTES } from './lib/chain/settleSchedule'
 import { SWEEP_RUNS_PER_DAY } from './shares'
+import { TAB_STATE_WATCH_MINUTES } from './chain/tabStateWatch'
 
 const crons = cronJobs()
 
@@ -56,6 +57,14 @@ crons.interval(
   {}
 )
 
+// Forget per-caller and per-person passkey limits a day after their window.
+crons.interval(
+  'prune passkey limits',
+  { hours: 6 },
+  internal.passkeys.pruneLimits,
+  {}
+)
+
 // Restart passkey account deploys whose attempt died while it held the row.
 crons.interval(
   'sweep stuck passkey deploys',
@@ -105,6 +114,14 @@ crons.interval(
   'refresh chain config',
   { hours: 1 },
   internal.chain.config.refreshChainConfig
+)
+
+// Logs an alert while tab tips are stopped because the Tab state above has
+// not been read for too long, and a warning before that (writes nothing).
+crons.interval(
+  'watch tab state age',
+  { minutes: TAB_STATE_WATCH_MINUTES },
+  internal.chain.tabStateWatch.check
 )
 
 // Payments v2: settle due tab vouchers (section 3.8) under the settler lease.

@@ -406,13 +406,12 @@ test('signing out from the dashboard lands on sign in and stays', async ({
     )
     localStorage.setItem('@StellarWalletsKit/selectedModuleId', 'freighter')
   })
-  // The wallet kit may add keys of its own once it loads.
-  expect(await walletKeys(page)).toEqual(
-    expect.arrayContaining([
-      '@StellarWalletsKit/selectedModuleId',
-      'quilltip:wallet:v1:k17returnpathreader',
-    ])
-  )
+  // The wallet kit may start at any moment: it adds keys of its own and
+  // drops a chosen wallet that is not installed (no wallet in CI). Only
+  // Quilltip's own record must be there before sign-out.
+  await expect
+    .poll(() => walletKeys(page))
+    .toEqual(expect.arrayContaining(['quilltip:wallet:v1:k17returnpathreader']))
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await page
     .getByRole('dialog', { name: 'Find your way' })
@@ -489,10 +488,21 @@ async function watchSignOutFlow(page: Page, blocked: () => boolean) {
 }
 
 test.describe('Sign out on You never does nothing', () => {
-  test('with its code blocked, the press says so, Try again asks again, and it signs out on this device', async ({
+  test('with its code blocked, the press says so, Try again asks again, and it still signs out with the server', async ({
     page,
   }) => {
     await watchSignOutFlow(page, () => true)
+    // Whether the page asked the server to end the session.
+    let askedServer = false
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        if (
+          typeof payload === 'string' &&
+          payload.includes('"udfPath":"auth:signOut"')
+        )
+          askedServer = true
+      })
+    )
     await page.goto(loginUrl('/you'))
     await signIn(page)
     await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
@@ -503,6 +513,32 @@ test.describe('Sign out on You never does nothing', () => {
       timeout: 5_000,
     })
     await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    // The server answered: signed out everywhere, so nothing says "here only".
+    expect(askedServer).toBe(true)
+    await expect(signInButton(page)).toBeVisible()
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+  })
+
+  test('with its code blocked and the server held, it signs out on this device past the limit', async ({
+    page,
+  }) => {
+    await watchSignOutFlow(page, () => true)
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page.getByText('Sign-out did not load.')).toBeVisible({
       timeout: 5_000,
     })
@@ -882,6 +918,28 @@ test('someone signed in who opens sign-in goes straight back', async ({
   // Replaced: Back goes to the page before, not to the sign-in page.
   await page.goBack()
   await expect(page).toHaveURL('/shelf')
+})
+
+test('a return path that resolves to another site goes home instead', async ({
+  page,
+}) => {
+  await page.goto(loginUrl('/shelf'))
+  await signIn(page)
+  await page.waitForURL((url) => url.pathname === '/shelf')
+  const origin = new URL(page.url()).origin
+  // Each resolves, once the browser removes its dot segments, to
+  // "//evil.example": signed in, /signin would leave at once.
+  for (const returnTo of [
+    '/..//evil.example/x',
+    '/%2e%2e//evil.example/x',
+    '/a/..//evil.example',
+  ]) {
+    await page.goto(loginUrl(returnTo))
+    await page.waitForURL((url) => url.pathname === '/', {
+      timeout: PROMPT_MS,
+    })
+    expect(new URL(page.url()).origin, returnTo).toBe(origin)
+  }
 })
 
 test('a sign-in in another tab is picked up without a reload', async ({

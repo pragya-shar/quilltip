@@ -13,8 +13,14 @@ vi.mock('@simplewebauthn/browser', () => ({
   WebAuthnError: class WebAuthnError extends Error {},
 }))
 
-const { createCeremony, failureOf, RENEW_BEFORE_MS, BEGIN_TIMEOUT_MS } =
-  await import('../../lib/passkey/ceremony')
+const {
+  createCeremony,
+  failureOf,
+  RENEW_BEFORE_MS,
+  BEGIN_TIMEOUT_MS,
+  RESEND_MARGIN_MS,
+  USE_MARGIN_MS,
+} = await import('../../lib/passkey/ceremony')
 
 let now = 1_000_000
 let issued = 0
@@ -52,6 +58,91 @@ const ceremony = (kind: 'register' | 'signIn' = 'register') =>
   createCeremony(kind, { begin, signIn, now: () => now })
 
 describe('passkey ceremony', () => {
+  describe('creating, when the answer is lost', () => {
+    const lost = () =>
+      Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
+
+    it('sends the same answer again on the next tap, with no second passkey', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      const first = await c.run()
+      expect(first).toMatchObject({ ok: false })
+      expect(c.hasUnsent()).toBe(true)
+      const again = await c.run()
+      expect(again).toEqual({ ok: true, credentialId: 'x' })
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      expect(signIn.mock.calls.map((call) => call[1])).toEqual([
+        {
+          flow: 'register',
+          challengeId: 'c1',
+          response: '{"id":"x","rawId":"x"}',
+        },
+        {
+          flow: 'register',
+          challengeId: 'c1',
+          response: '{"id":"x","rawId":"x"}',
+        },
+      ])
+      expect(c.hasUnsent()).toBe(false)
+      c.dispose()
+    })
+
+    it('makes a new passkey once the challenge is about to end', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      await c.run()
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      now += 5 * 60_000 - RESEND_MARGIN_MS
+      expect(c.hasUnsent()).toBe(false)
+      // The challenge fetched after the run has ended too: a tap fetches.
+      expect(c.run()).toBeNull()
+      await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
+      await c.run()
+      expect(startRegistration).toHaveBeenCalledTimes(2)
+      c.dispose()
+    })
+
+    it('keeps nothing after a server refusal or a cancel', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(
+        Object.assign(new Error('x'), {
+          data: { code: 'ACCOUNTS_PAUSED', message: 'x' },
+        })
+      )
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'refused', code: 'ACCOUNTS_PAUSED' },
+        credentialId: 'x',
+      })
+      expect(c.hasUnsent()).toBe(false)
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      startRegistration.mockRejectedValueOnce(
+        Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      )
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'cancelled' },
+      })
+      expect(c.hasUnsent()).toBe(false)
+      c.dispose()
+    })
+
+    it('never resends a sign-in answer', async () => {
+      const c = ceremony('signIn')
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      await c.run()
+      expect(c.hasUnsent()).toBe(false)
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      await c.run()
+      expect(startAuthentication).toHaveBeenCalledTimes(2)
+      c.dispose()
+    })
+  })
+
   it('opens the system sheet inside the tap when a challenge is held', async () => {
     const c = ceremony()
     await c.prepare()
@@ -61,7 +152,7 @@ describe('passkey ceremony', () => {
     expect(startRegistration.mock.calls[0]![0]).toEqual({
       optionsJSON: { challenge: 'ch1' },
     })
-    expect(await run).toEqual({ ok: true })
+    expect(await run).toEqual({ ok: true, credentialId: 'x' })
     expect(signIn).toHaveBeenCalledWith('passkey', {
       flow: 'register',
       challengeId: 'c1',
@@ -128,13 +219,56 @@ describe('passkey ceremony', () => {
     expect(begin).toHaveBeenCalledTimes(1)
   })
 
-  it('says whether a fresh challenge is held', async () => {
+  it('says whether a usable challenge is held', async () => {
     const c = ceremony()
     expect(c.hasFresh()).toBe(false)
     await c.prepare()
     expect(c.hasFresh()).toBe(true)
+    // Due for renewal, still usable for a tap.
     now += 5 * 60_000 - RENEW_BEFORE_MS + 1
+    expect(c.hasFresh()).toBe(true)
+    now = now - (5 * 60_000 - RENEW_BEFORE_MS + 1) + 5 * 60_000 - USE_MARGIN_MS
     expect(c.hasFresh()).toBe(false)
+    c.dispose()
+  })
+
+  it('a tap while the renewal is on its way uses the old challenge', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const c = ceremony()
+      await c.prepare()
+      let answer!: (p: unknown) => void
+      begin.mockImplementationOnce(
+        () => new Promise((r) => (answer = r)) as never
+      )
+      // The renewal timer fires; its answer has not come.
+      now += 5 * 60_000 - RENEW_BEFORE_MS
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - RENEW_BEFORE_MS)
+      expect(begin).toHaveBeenCalledTimes(2)
+      expect(c.hasFresh()).toBe(true)
+      const run = c.run()
+      expect(run).not.toBeNull()
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      expect(startRegistration.mock.calls[0]![0]).toEqual({
+        optionsJSON: { challenge: 'ch1' },
+      })
+      answer({ challengeId: 'c9', expiresAt: now + 5 * 60_000, options: {} })
+      await run
+      c.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('with no usable challenge a tap starts nothing, returns null and fetches one', async () => {
+    const c = ceremony()
+    expect(c.run()).toBeNull()
+    expect(startRegistration).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
+    expect(begin).toHaveBeenCalledTimes(1)
+    const run = c.run()
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    await run
     c.dispose()
   })
 
@@ -174,6 +308,9 @@ describe('passkey ceremony', () => {
       now += 5 * 60_000 - RENEW_BEFORE_MS
       await vi.advanceTimersByTimeAsync(5 * 60_000)
       expect(onStale).toHaveBeenCalledTimes(1)
+      // The old challenge serves a tap until its last seconds, then not.
+      expect(c.hasFresh()).toBe(true)
+      now += RENEW_BEFORE_MS - USE_MARGIN_MS
       expect(c.hasFresh()).toBe(false)
       c.dispose()
     } finally {
@@ -193,14 +330,17 @@ describe('passkey ceremony', () => {
     c.dispose()
   })
 
-  it('fetches first when the held challenge is about to end', async () => {
+  it('never opens the sheet after an await when the held challenge is about to end', async () => {
     const c = ceremony()
     await c.prepare()
-    now += 5 * 60_000 - RENEW_BEFORE_MS + 1
-    const run = c.run()
+    now += 5 * 60_000 - USE_MARGIN_MS
+    expect(c.run()).toBeNull()
+    await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
+    expect(begin).toHaveBeenCalledTimes(2)
     expect(startRegistration).not.toHaveBeenCalled()
-    await run
+    const run = c.run()
     expect(startRegistration).toHaveBeenCalledTimes(1)
+    await run
     expect(signIn.mock.calls[0]![1]).toMatchObject({ challengeId: 'c2' })
     c.dispose()
   })
@@ -235,32 +375,44 @@ describe('passkey ceremony', () => {
 })
 
 describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
-  it('fetches the challenge through Convex and marks the session signed in only on success', async () => {
+  it('creating: fetches the challenge through the site route and marks the session signed in only on success', async () => {
     const { createPasskeyFlow } = await import('../../lib/passkey/flow')
     const { signInSession } = await import('../../lib/auth/session')
     const { api } = await import('../../convex/_generated/api')
     signInSession.settle()
     // The flow keeps real time: a challenge good for five minutes from now.
-    const mutation = vi.fn(async (_fn: unknown, _args: { origin: string }) => ({
-      challengeId: `f${++issued}`,
-      expiresAt: Date.now() + 5 * 60_000,
-      options: { challenge: `fch${issued}` },
+    const mutation = vi.fn()
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => ({
+      json: async () => ({
+        ok: true,
+        begun: {
+          challengeId: `f${++issued}`,
+          expiresAt: Date.now() + 5 * 60_000,
+          options: { challenge: `fch${issued}` },
+        },
+      }),
     }))
+    vi.stubGlobal('fetch', fetch)
     const flow = createPasskeyFlow('register', {
       convex: { mutation },
       signIn,
     })
     await flow.prepare()
-    expect(mutation).toHaveBeenCalledWith(api.passkeys.beginRegistration, {
-      origin: 'http://localhost:4505',
+    expect(fetch).toHaveBeenCalledWith('/api/passkey/registration', {
+      method: 'POST',
+      credentials: 'same-origin',
     })
+    expect(mutation).not.toHaveBeenCalled()
+    void api
     const run = flow.run()
     expect(startRegistration).toHaveBeenCalledTimes(1)
     expect(flow.run()).toBeNull()
-    expect(await run).toEqual({ ok: true })
+    expect(await run).toEqual({ ok: true, credentialId: 'x' })
     expect(signInSession.confirmingSince()).not.toBeNull()
 
     signInSession.settle()
+    // A tap needs a held challenge: wait for the one fetched after the run.
+    await vi.waitFor(() => expect(flow.hasFresh()).toBe(true))
     startRegistration.mockRejectedValueOnce(
       Object.assign(new Error('x'), { name: 'NotAllowedError' })
     )
@@ -271,6 +423,55 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
     expect(signInSession.confirmingSince()).toBeNull()
     // Let the next challenge fetched after the run land before cleanup.
     await flow.prepare()
+    flow.dispose()
+  })
+
+  it('creating: a refusal from the route reads as the server refusal it is', async () => {
+    const { beginRegistrationHere } = await import('../../lib/passkey/flow')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        json: async () => ({ ok: false, code: 'PASSKEY_UNAVAILABLE' }),
+      }))
+    )
+    const error = await beginRegistrationHere('x').catch((e: unknown) => e)
+    expect(failureOf(error)).toEqual({
+      kind: 'refused',
+      code: 'PASSKEY_UNAVAILABLE',
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        json: async () => {
+          throw new Error('not JSON')
+        },
+      }))
+    )
+    const broken = await beginRegistrationHere('x').catch((e: unknown) => e)
+    expect(failureOf(broken)).toEqual({
+      kind: 'refused',
+      code: 'PASSKEY_FAILED',
+    })
+  })
+
+  it('signing in with the passkey just made asks for that passkey only', async () => {
+    const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+    const { api } = await import('../../convex/_generated/api')
+    const mutation = vi.fn(async () => ({
+      challengeId: 's1',
+      expiresAt: Date.now() + 5 * 60_000,
+      options: { challenge: 'sch1' },
+    }))
+    const flow = createPasskeyFlow('signIn', {
+      convex: { mutation },
+      signIn,
+      credentialId: 'made-1',
+    })
+    await flow.prepare()
+    expect(mutation).toHaveBeenCalledWith(api.passkeys.beginSignIn, {
+      origin: 'http://localhost:4505',
+      credentialId: 'made-1',
+    })
     flow.dispose()
   })
 })

@@ -34,6 +34,7 @@ import type { SessionKeyStore } from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, keyPlan, localKeyIds } from '@/lib/tab-ui/key-plan'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
+import { tabTipsStopAt } from '@/lib/payments/tab-state'
 import {
   readTabLimits,
   readWalletFunds,
@@ -388,10 +389,14 @@ function useLiveReading(
   const serverKeys = tab === undefined ? undefined : (tab?.keys ?? [])
   const device = useDevice(deps, convex, address, serverKeys, ledger)
   const quote = session?.prices.find((p) => p.token === 'xlm') ?? null
-  // The price converts nothing past the age a tip's price may have.
-  const now = useNowAfter(
-    quote && session ? quote.at + session.priceMaxAgeMs : null
-  )
+  // The price converts nothing past the age a tip's price may have, and no
+  // top-up is accepted once the Tab state is too old (`tabTipsStopAt`):
+  // wake at the next of the two still ahead.
+  const wakes = [
+    quote && session ? quote.at + session.priceMaxAgeMs : Infinity,
+    session ? tabTipsStopAt(session.settlement, Date.now()) : Infinity,
+  ].filter((at) => at > Date.now())
+  const now = useNowAfter(wakes.length > 0 ? Math.min(...wakes) : null)
   return useMemo(() => {
     if (session === undefined || tab === undefined) return undefined
     if (session === null)
