@@ -32,7 +32,6 @@ const body = (count: number, sentences = 3, tag = '') => ({
 /** Day 1000 since the epoch, at 07:00 UTC: the start of the 07:00 window. */
 const NOW = 1000 * 24 * 60 * 60 * 1000 + 7 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
-const MINUTE = 60 * 1000
 
 // Tips run on the balance contract of the shared test vectors.
 const EPOCH = 'testnet-today'
@@ -151,5 +150,22 @@ describe('a writer whose newest article the reader finished offers an older one'
       ([, id]) => id === result.opening?.articleId
     )?.[0]
     expect(name).toBe('w1Old')
+  })
+
+  test('an unfinished article from this hour takes the place of a finished one from before it', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await t.run(async (ctx) => {
+      const w = await writer(ctx, 'hour', 'Hour')
+      return {
+        before: await article(ctx, w, 'hour', 'before', NOW - 24 * HOUR),
+        // Inside this hour's window: read in the second pass.
+        now: await article(ctx, w, 'hour', 'now', NOW + 10 * 60 * 1000),
+      }
+    })
+    const result = await t.query(api.today.opening, {
+      at: NOW + 20 * 60 * 1000,
+      exclude: [ids.before],
+    })
+    expect(result.opening!.articleId).toBe(ids.now)
   })
 })
