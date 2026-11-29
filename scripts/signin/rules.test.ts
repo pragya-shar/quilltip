@@ -395,6 +395,10 @@ describe('errors are plain and specific', () => {
       field: 'password',
       message: AUTH_MESSAGES.weakPassword,
     })
+    expect(authFailure({ data: 'INVALID_EMAIL' }, 'create')).toEqual({
+      field: 'email',
+      message: AUTH_MESSAGES.invalidEmail,
+    })
   })
 
   it('says plainly that nothing was sent, and on sign-up that no account was made', () => {
