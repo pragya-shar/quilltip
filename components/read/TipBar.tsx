@@ -38,7 +38,9 @@ import type {
 import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenLine } from './LineEngine'
+import type { BandHold } from './bandHold'
 import type { LiveTipValue } from './LiveTip'
+import { NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
@@ -92,6 +94,14 @@ type TipBarProps = {
   onArrivalDone?: () => void
   /** A resumed tip intent's ceiling, in cents, after sign-in. */
   resumeCeiling?: number | null
+  /** Holds the band under a drawn line (the engine's `holdBand`); `ms`
+   * is the expected wait. */
+  holdBand?: (span: ChosenLine, options?: { ms?: number }) => BandHold | null
+  /**
+   * The article's state is not known now (its live read failed): no new
+   * tip is offered. A tip already on its way keeps its own phase.
+   */
+  closed?: boolean
 }
 
 /** The Pocket's quick-tips sheet (shell/sheets/pocket.ts): set up or
@@ -208,6 +218,8 @@ export function TipBar({
   arrivalArmed = false,
   onArrivalDone = () => {},
   resumeCeiling = null,
+  holdBand = () => null,
+  closed = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
@@ -258,6 +270,10 @@ export function TipBar({
   }, [handedOver])
   const taken = early.pending || handedOver
 
+  // A press on the set-up while the key check runs: acted on once the
+  // check answers (the set-up, or the choices if this browser cannot).
+  const [waitingKey, setWaitingKey] = useState(false)
+
   // A signed-out visitor sees the default amount from public data.
   const offer = tip.signedOut
   const signedOut =
@@ -292,6 +308,9 @@ export function TipBar({
     const now = Date.now()
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
+    // Nothing new while the article's state is unknown (a "Try again"
+    // after a refusal included).
+    if (closed) return
     // A double press is not two tips. (The second tap of a double tap that
     // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
@@ -316,6 +335,27 @@ export function TipBar({
     if (state.phase === 'sending' && !lineOf.current.has(state.requestId))
       lineOf.current.set(state.requestId, pressed.current?.passage ?? null)
   }, [state])
+  // The band under the line while its tip is taken, held or sending: one
+  // hold for the whole wait, flooded when the tip is accepted, released
+  // when it is not. Before the report below, so the flood starts on the
+  // marks the reader saw, before the line is redrawn as tipped.
+  const band = useRef<BandHold | null>(null)
+  const bandLine = locks ? (pressed.current?.passage ?? passage) : null
+  useEffect(() => {
+    if (state.phase === 'sent') {
+      band.current?.flood()
+      band.current = null
+      return
+    }
+    if (!bandLine) {
+      band.current?.release()
+      band.current = null
+      return
+    }
+    band.current ??= holdBand(bandLine)
+  }, [state.phase, bandLine, holdBand])
+  useEffect(() => () => band.current?.release(), [])
+
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
   const [peek, setPeek] = useState<ReceiptProps | null>(null)
@@ -526,12 +566,54 @@ export function TipBar({
                   busy: true,
                 }
               : state
+  // The device state's amount: the tip's, else the default, else the
+  // server's offer.
+  const deviceAmount =
+    tip.amount ??
+    balance?.limits?.defaultTip ??
+    firstPaint.offer?.amount ??
+    null
+  /** The choices for a browser that cannot hold a protected key. */
+  const openNoKeyChoices = () => {
+    const available = balance?.available?.cents ?? 0
+    const props: NoKeyTipProps = {
+      amount: deviceAmount ? short(deviceAmount) : null,
+      writerName: article.writer.name,
+      writerFirstName: article.writer.firstName,
+      line: passage?.text ?? null,
+      articleHref: article.href,
+      anchor: passage?.anchor ?? null,
+      funded: deviceAmount !== null && available >= deviceAmount.cents,
+    }
+    sheetStack.open(NO_KEY_TIP_SHEET, props)
+  }
+  const keyHold = live?.keyHold
+  useEffect(() => {
+    if (!waitingKey || keyHold === 'checking') return
+    setWaitingKey(false)
+    // Only while the bar still offers it: the reader may have moved on.
+    if (tip.unavailable !== 'device') return
+    if (keyHold === 'no') openNoKeyChoices()
+    else setUpToTip(deviceAmount)
+    // Once, when the answer comes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingKey, keyHold])
+
   let held: React.ReactNode
   if (tip.unavailable === 'own-article') {
     // In the bar's place, so the bar keeps its size.
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
     held = notTippableLine
+  } else if (closed && !busy) {
+    // Not on its way (`busy` covers sending and sent): idle, or a refusal
+    // or a stop that would offer Try again.
+    // Fail closed: nothing that moves money while the article is unknown.
+    held = (
+      <p className="qt-read__dock-line" role="status">
+        Tipping is not available now.
+      </p>
+    )
   } else if (signedOut) {
     held = signInLink
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
@@ -558,22 +640,33 @@ export function TipBar({
       </p>
     )
   } else if (tip.unavailable === 'device') {
-    // A balance, and this device is not set up to tip from it: one press
-    // that leads to the set-up, never a control that cannot be pressed.
-    const amount =
-      tip.amount ??
-      balance?.limits?.defaultTip ??
-      firstPaint.offer?.amount ??
-      null
+    // A balance, and this device is not set up to tip from it: one press,
+    // never a control that cannot be pressed. It leads to the set-up, or,
+    // on a browser that cannot hold a protected key (`keyHold` 'no'), to
+    // the choices (the line's address, Keep reading): a set-up cannot
+    // finish there. Neither sends. A press while the check runs waits for
+    // its answer (`waitingKey`), so it never goes to a set-up that cannot
+    // finish; the words change only when the answer is "no".
+    const amount = deviceAmount
+    const cannot = live?.keyHold === 'no'
     held = (
       <Button
         variant="primary"
         icon={TipIcon}
         block
+        loading={waitingKey}
         {...warmSheet(QUICK_TIPS_SHEET)}
-        onClick={() => setUpToTip(amount)}
+        onClick={() => {
+          if (live?.keyHold === 'checking') setWaitingKey(true)
+          else if (cannot) openNoKeyChoices()
+          else setUpToTip(amount)
+        }}
       >
-        {`${balance?.deviceKind === 'expired' ? 'Renew to tip' : 'Set up to tip'}${amount ? ` ${short(amount).display}` : ''}`}
+        {cannot
+          ? amount
+            ? `${label} ${short(amount).display}`
+            : label
+          : `${balance?.deviceKind === 'expired' ? 'Renew to tip' : 'Set up to tip'}${amount ? ` ${short(amount).display}` : ''}`}
       </Button>
     )
   } else if (tip.unavailable === 'no-balance' || tip.blocked === 'balance') {
@@ -643,6 +736,7 @@ export function TipBar({
   const sendable =
     !signedOut &&
     !notTippable &&
+    !closed &&
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&
@@ -806,7 +900,12 @@ export function TipBar({
         </p>
       ) : null}
       {/* data-live: the money layer has reported (tests read it). */}
-      <div className="qt-read__dock-row" data-live={live ? '' : undefined}>
+      <div
+        className="qt-read__dock-row"
+        data-live={live ? '' : undefined}
+        // The key check's answer, for tests: checking, yes, no or unknown.
+        data-key-hold={live?.keyHold}
+      >
         <div
           ref={controlBox}
           className="qt-read__control"

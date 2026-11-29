@@ -31,7 +31,7 @@ const cachedOpening = unstable_cache(
     publicQuery(PUBLIC_READ_FILL_MS, api.today.opening, {
       at: minute * MINUTE_MS,
     }),
-  ['today-opening-v2'],
+  ['today-opening-v3'],
   { revalidate: REUSE_SECONDS }
 )
 

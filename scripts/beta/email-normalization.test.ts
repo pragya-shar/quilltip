@@ -22,6 +22,7 @@ import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { deliveryEmail, emailKey } from '../../convex/lib/email'
 import { EMAIL_KEY_PLAN_PAGE, UNKEYED_SCAN_CAP } from '../../convex/auth'
+import { authTables } from '@convex-dev/auth/server'
 import { Scrypt } from 'lucia'
 
 // Each sign-up and sign-in hashes a password (scrypt): more than the
@@ -255,6 +256,23 @@ describe('the lookup key and the delivery address', () => {
         email: ' Old.Box@Example.test ',
       },
     ])
+  })
+
+  test('reset mail trims an older stored address and keeps its original case', async () => {
+    const t = newTest()
+    const email = '  Old.Reader@Example.test '
+    const { accountId } = await storedBeforeKeys(t, email)
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.get(accountId))!
+      await ctx.db.patch(accountId, { providerAccountId: email })
+      await ctx.db.patch(account.userId, { email })
+    })
+
+    await askReset(t, 'old.reader@example.test')
+    expect(sent.map((message) => message.to)).toEqual([
+      ['Old.Reader@Example.test'],
+    ])
+    expect(await stored(t)).toEqual([{ id: email, email, key: null }])
   })
 
   test('a reset under another spelling never writes what was typed', async () => {
@@ -602,6 +620,28 @@ describe('no new signal: every kind of address gets the base answer and work', (
 })
 
 describe("the key on the auth library's table", () => {
+  test('the table keeps every field and index the library defines', () => {
+    // convex/schema.ts copies the library's authAccounts and adds the key.
+    // A library upgrade that adds or changes a field or an index must reach
+    // the copy too, or the library's own reads and writes fail.
+    type Table = {
+      ' indexes'(): { indexDescriptor: string; fields: string[] }[]
+      validator: { fields: object }
+    }
+    const ours: Table = schema.tables.authAccounts
+    const library: Table = authTables.authAccounts
+    const indexes = (table: Table) =>
+      table[' indexes']().map(
+        (i) => `${i.indexDescriptor}(${i.fields.join(',')})`
+      )
+    expect(indexes(ours)).toEqual(expect.arrayContaining(indexes(library)))
+    const fields = (table: Table) =>
+      table.validator.fields as Record<string, unknown>
+    for (const [name, validator] of Object.entries(fields(library)))
+      expect(JSON.stringify(fields(ours)[name])).toBe(JSON.stringify(validator))
+    expect(indexes(ours)).toContain('providerAndEmailKey(provider,emailKey)')
+  })
+
   const keyed = (t: T, key: string) =>
     t.run(async (ctx) =>
       (
@@ -866,6 +906,38 @@ describe('finding a user by email for the test-account flag', () => {
     expect((await flag('pair@example.test')).userId).toBe(userOfAnswer(lower))
     expect((await flag('Pair@Example.test')).userId).toBe(upper.userId)
   })
+
+  test(`beyond ${UNKEYED_SCAN_CAP} unkeyed accounts, a spelling that needs the scan is refused for that reason`, async () => {
+    const t = newTest()
+    const made = await storedBeforeKeys(t, 'Flag.Reader@Example.test')
+    await t.run(async (ctx) => {
+      for (let i = 0; i < UNKEYED_SCAN_CAP; i++) {
+        const userId = await ctx.db.insert('users', {
+          email: `flagfiller${i}@example.test`,
+          username: `flagfiller_${i}`,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        await ctx.db.insert('authAccounts', {
+          userId,
+          provider: 'password',
+          providerAccountId: `flagfiller${i}@example.test`,
+        })
+      }
+    })
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const flag = (email: string) =>
+      t.mutation(internal.testAccounts.setTestAccount, {
+        email,
+        isTestAccount: true,
+      })
+    await expect(flag('flag.reader@example.test')).rejects.toThrow(
+      'Too many accounts have no lookup key'
+    )
+    alert.mockRestore()
+    // The exact address needs no scan.
+    expect((await flag('Flag.Reader@Example.test')).userId).toBe(made.userId)
+  }, 120_000)
 })
 
 describe('one key for every count', () => {
@@ -939,5 +1011,94 @@ describe('the dry run pages', () => {
     expect(await planRows(t, 10 * EMAIL_KEY_PLAN_PAGE)).toHaveLength(
       EMAIL_KEY_PLAN_PAGE + 1
     )
+  })
+
+  test('each page names the cursor it was read from, so the helper can check the chain', async () => {
+    const t = newTest()
+    for (const email of ['one@example.test', 'two@example.test'])
+      await signUp(t, email)
+    const page = (cursor: string | null) =>
+      t.query(internal.auth.planEmailKeys, {
+        paginationOpts: { numItems: 1, cursor },
+      })
+    const first = await page(null)
+    expect(first.startCursor).toBeNull()
+    const second = await page(first.continueCursor)
+    expect(second.startCursor).toBe(first.continueCursor)
+  })
+})
+
+describe('a reset mail queued across a deploy or a rollback', () => {
+  // Earlier code queued and accepted `{ to: v.string(), code: v.string() }`,
+  // with `to` the exact stored id. A job whose arguments fail validation
+  // prints them, the code among them, to the deployment's log; so both sides
+  // queue and accept one shape. Dummy addresses and codes only.
+  test('a reset queues { to, code } with the stored id: the shape earlier code accepts', async () => {
+    const t = newTest()
+    await signUp(t, 'Queued.Reader@Example.test')
+    await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: { email: 'queued.reader@EXAMPLE.test', flow: 'reset' },
+    })
+    const jobs = await t.run((ctx) =>
+      ctx.db.system.query('_scheduled_functions').collect()
+    )
+    const queued = jobs.filter((job) => job.name.includes('sendResetEmail'))
+    expect(queued).toHaveLength(1)
+    const args = queued[0]!.args[0] as Record<string, unknown>
+    expect(Object.keys(args).sort()).toEqual(['code', 'to'])
+    expect(args.to).toBe('Queued.Reader@Example.test')
+    expect(typeof args.code).toBe('string')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await t.finishInProgressScheduledFunctions()
+    expect(sent.map((m) => m.to)).toEqual([['Queued.Reader@Example.test']])
+  })
+
+  test('a job queued by earlier code, or by the previous release, mails only the stored address; no code or address in a log line', async () => {
+    const t = newTest()
+    const old = await storedBeforeKeys(t, 'Queue.Old@Example.test')
+    // An older account whose email was stored with spaces at either end.
+    await t.run((ctx) =>
+      ctx.db.patch(old.userId as Id<'users'>, {
+        email: ' Queue.Old@Example.test ',
+      })
+    )
+    const CODE = '24681357'
+    const lines: string[] = []
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+      (method) =>
+        vi
+          .spyOn(console, method)
+          .mockImplementation((...parts: unknown[]) =>
+            lines.push(JSON.stringify(parts))
+          )
+    )
+    const run = (args: { to?: string; accountId?: string; code: string }) =>
+      t.action(internal.passwordReset.sendResetEmail, args)
+    try {
+      // Queued by earlier code (the stored id as `to`).
+      await run({ to: 'Queue.Old@Example.test', code: CODE })
+      // Queued by the previous release of this line.
+      await run({ accountId: 'Queue.Old@Example.test', code: CODE })
+      // Not an exact stored id, or no id: nothing is sent.
+      await run({ to: 'queue.old@example.test', code: CODE })
+      await run({ code: CODE })
+      // The mail provider refuses: logged without the code or the address.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('{}', { status: 500 }))
+      )
+      await run({ to: 'Queue.Old@Example.test', code: CODE })
+    } finally {
+      spies.forEach((spy) => spy.mockRestore())
+    }
+    expect(sent.map((m) => m.to)).toEqual([
+      ['Queue.Old@Example.test'],
+      ['Queue.Old@Example.test'],
+    ])
+    expect(sent.every((m) => m.text.includes(CODE))).toBe(true)
+    expect(lines.some((line) => line.includes('email not sent'))).toBe(true)
+    expect(lines.filter((line) => line.includes(CODE))).toEqual([])
+    expect(lines.filter((line) => /queue\.old/i.test(line))).toEqual([])
   })
 })

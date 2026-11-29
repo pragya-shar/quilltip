@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   formatMoney,
   tipTargetOf,
@@ -13,6 +13,7 @@ import {
   type TipTarget,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { keyHoldOf, type DeviceCause, type KeyHold } from './protectedKey'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -28,6 +29,12 @@ export type LiveTipValue = {
    * codes loads with this code, not with the page. Null when not failed.
    */
   outcome: TipOutcome | null
+  /**
+   * Whether this browser can hold a protected quick-tip key
+   * (`protectedKey.ts`). `no` turns the set-up into the choices sheet: a
+   * set-up cannot finish here.
+   */
+  keyHold: KeyHold
 }
 
 export type LiveTipProps = {
@@ -81,9 +88,37 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const tip = useTip(target, meta, `read:${targetKey(target)}`)
   const outcome =
     tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
+  // Checked only where it decides something: a reader this device is not
+  // set up for. A key that works here needs no check.
+  const deviceKind = balance.deviceKind ?? null
+  // The layer's reason, when it gives one (`deviceCause`, a newer field).
+  const deviceCause = (balance as { deviceCause?: DeviceCause }).deviceCause
+  const needsCheck = !balance.deviceReady && deviceKind !== null
+  // The answer for the device kind it was checked for: a new kind (a key
+  // made, a store that opened) is checked again, and reads as checking
+  // until it answers.
+  const [checked, setChecked] = useState<{
+    kind: string
+    hold: KeyHold
+  } | null>(null)
+  useEffect(() => {
+    if (!needsCheck || deviceKind === null) return
+    let current = true
+    void keyHoldOf(deviceKind, undefined, deviceCause).then((hold) => {
+      if (current) setChecked({ kind: deviceKind, hold })
+    })
+    return () => {
+      current = false
+    }
+  }, [needsCheck, deviceKind, deviceCause])
+  const shownHold: KeyHold = !needsCheck
+    ? 'unknown'
+    : checked?.kind === deviceKind
+      ? checked.hold
+      : 'checking'
   useEffect(
-    () => onLive({ tip, balance, short, outcome }),
-    [tip, balance, outcome, onLive]
+    () => onLive({ tip, balance, short, outcome, keyHold: shownHold }),
+    [tip, balance, outcome, shownHold, onLive]
   )
   useEffect(() => () => onLive(null), [onLive])
   return null

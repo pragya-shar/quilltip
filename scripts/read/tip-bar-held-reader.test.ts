@@ -102,6 +102,7 @@ const live = (tip: TipController): LiveTipValue => ({
   balance: { status: 'ready', limits: null } as never,
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
+  keyHold: 'unknown',
 })
 
 let root: Root

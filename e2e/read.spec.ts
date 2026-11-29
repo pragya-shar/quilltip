@@ -2385,16 +2385,23 @@ test('back from sign-in, a reader who scrolled before the lines arrived stays wh
   await expect
     .poll(() => page.evaluate(() => window.scrollY))
     .toBeGreaterThan(before)
-  // The browser's own PageDown scroll has ended (not only paused).
+  // The browser's own PageDown scroll has ended, not only paused: the
+  // position is its target, a page further on, and it holds.
   await scrollQuiet(page)
   const after = await page.evaluate(() => window.scrollY)
+  const viewport = page.viewportSize()!.height
+  expect(after - before).toBeGreaterThan(viewport / 2)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(after)
   await page.evaluate(() => window.mountReadFixtureLines!())
   // The line is chosen again once both auth and the controls are ready.
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate,
     { timeout: 5000 }
   )
-  await settled(page)
+  // The return chose the line and moved nothing: the reader is still at
+  // the PageDown target, once every scroll has ended.
+  await scrollQuiet(page)
   expect(
     Math.abs((await page.evaluate(() => window.scrollY)) - after)
   ).toBeLessThanOrEqual(2)
@@ -2532,4 +2539,285 @@ test('a tipped line chosen again shows its chosen tick, not the check', async ({
     1
   )
   await expect(check).toBeHidden()
+})
+
+// A reader with money, on a browser that cannot hold a protected quick-tip
+// key: the tip button keeps its words and opens choices; nothing is sent.
+
+/** Records what the page copies, in both engines (no clipboard grant). */
+async function recordCopies(page: Page) {
+  await page.addInitScript(() => {
+    const copied: string[] = []
+    Object.defineProperty(window, '__copied', { value: copied })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied.push(text)
+        },
+      },
+    })
+  })
+}
+
+/** A browser whose key store cannot open (a private window without
+ * storage): every IndexedDB open fails. */
+async function blockKeyStore(page: Page) {
+  await page.addInitScript(() => {
+    IDBFactory.prototype.open = function () {
+      throw new DOMException('No storage here', 'InvalidStateError')
+    }
+  })
+}
+
+const copies = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)
+
+test('a funded reader on a browser without key storage gets choices, not a set-up', async ({
+  page,
+}) => {
+  await recordCopies(page)
+  await blockKeyStore(page)
+  await open(page, '&pay=no-key')
+  await tapLine(page, 'person next to')
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock.getByRole('button', { name: /^Set up/ })).toHaveCount(0)
+  const tip = dock.getByRole('button', { name: 'Tip this line $1' })
+  await expect(tip).toBeEnabled()
+  const lineTop = () =>
+    page.evaluate(
+      () =>
+        document
+          .querySelector('mark.qt-mark[data-state="chosen"]')!
+          .getBoundingClientRect().top
+    )
+  const before = { y: await page.evaluate(() => window.scrollY) }
+  const top = await lineTop()
+  await press(page, tip)
+
+  const sheet = page.getByRole('dialog', { name: 'Tip this line $1' })
+  await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText(LINES.gate)
+  await expect(sheet).toContainText('to Tomás Reyes')
+  await expect(sheet).toContainText(
+    'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
+  )
+  // Never a wallet prompt, quick tips, a lost balance or the testnet line.
+  await expect(sheet).not.toContainText(
+    /wallet|quick tips|lost|locked|testnet/i
+  )
+
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
+  const toast = page.getByRole('status').filter({ hasText: 'Link copied' })
+  await expect(toast).toContainText('It opens on this line.')
+  const [href = ''] = await copies(page)
+  const url = new URL(href)
+  expect(url.origin).toBe(new URL(page.url()).origin)
+  expect(url.pathname).toBe(ARTICLE_PATH)
+  expect(url.hash).toMatch(/^#s-\d+-\d+$/)
+
+  await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
+  await expect(sheet).toBeHidden()
+  await settled(page)
+  // The same passage, the line still chosen, nothing scrolled or sent.
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  expect(await page.evaluate(() => window.scrollY)).toBe(before.y)
+  expect(Math.abs((await lineTop()) - top)).toBeLessThanOrEqual(1)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('an engine that fails the key check twice gets the same choices', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const subtle = crypto.subtle
+    const generateKey = subtle.generateKey.bind(subtle)
+    subtle.generateKey = ((algorithm: AlgorithmIdentifier, ...rest: never[]) =>
+      (typeof algorithm === 'string' ? algorithm : algorithm.name) === 'Ed25519'
+        ? Promise.reject(new DOMException('No Ed25519', 'NotSupportedError'))
+        : (generateKey as (...a: unknown[]) => Promise<unknown>)(
+            algorithm,
+            ...rest
+          )) as typeof subtle.generateKey
+  })
+  await open(page, '&pay=device')
+  await tapLine(page, 'person next to')
+  const tip = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Tip this line $1' })
+  await press(page, tip)
+  await expect(
+    page.getByRole('dialog', { name: 'Tip this line $1' })
+  ).toContainText('This browser cannot tip from your balance.')
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('an engine that passes the key check keeps the set-up', async ({
+  page,
+}) => {
+  await open(page, '&pay=device')
+  await tapLine(page, 'person next to')
+  // Settled: the answer is in, and the words stayed.
+  await expect(page.locator('.qt-read__dock-row')).toHaveAttribute(
+    'data-key-hold',
+    'yes'
+  )
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Set up to tip $1' })
+  ).toBeVisible()
+})
+
+test('a funded reader with no line chosen copies the article address', async ({
+  page,
+}) => {
+  await recordCopies(page)
+  await blockKeyStore(page)
+  await open(page, '&pay=no-key')
+  const tip = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Tip Tomás $1' })
+  await press(page, tip)
+  const sheet = page.getByRole('dialog', { name: 'Tip Tomás $1' })
+  // The title names the writer; the sheet does not say it twice.
+  await expect(sheet).not.toContainText('to Tomás Reyes')
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this article' })
+  )
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Link copied' })
+  ).toContainText('It opens on this article.')
+  const [href = ''] = await copies(page)
+  expect(new URL(href).hash).toBe('')
+  expect(new URL(href).pathname).toBe(ARTICLE_PATH)
+})
+
+// The band under the line while its tip is on its way (the engine's
+// holdBand): drawn behind the text, never moving it, flooded on Sent.
+
+test('a line being tipped holds a band that floods on Sent, and the text never moves', async ({
+  page,
+}) => {
+  await open(page)
+  await page.request.post(`/api/hold?run=${run}`)
+  await tapLine(page, 'person next to')
+  const mark = page.locator('mark.qt-mark[data-state="chosen"]')
+  const box = await mark.boundingBox()
+  await press(page, tipButton(page))
+  const status = page.locator('.qt-read__dock .qt-tip__button')
+  await expect(status).toContainText('Sending')
+  const band = page.locator('#read-body > .qt-line-motion')
+  await expect(band).toHaveCount(1)
+  await expect(band).toHaveAttribute('aria-hidden', 'true')
+  // One bar per line box of the mark, and the text where it was.
+  const lines = await mark.evaluate((m) => m.getClientRects().length)
+  await expect(band.locator('.qt-line-motion__bar')).toHaveCount(lines)
+  expect(await mark.boundingBox()).toEqual(box)
+  await expect(band).not.toHaveAttribute('data-flood', '')
+  await page.request.post(`/api/release?run=${run}`)
+  await expect(status).toContainText('Sent')
+  // The flood, then the band leaves the line to its own tipped fill.
+  await expect(band).toHaveCount(0, { timeout: 3000 })
+  await expect(page.locator('mark.qt-mark[data-state="mine"]')).toHaveText(
+    LINES.gate
+  )
+})
+
+test('a refused tip releases the band without a flood', async ({ page }) => {
+  await open(page, '&pay=failed')
+  await page.request.post(`/api/hold?run=${run}`)
+  await tapLine(page, 'person next to')
+  // Every band drawn, and whether it flooded.
+  await page.evaluate(() => {
+    const seen = { drawn: 0, flooded: 0 }
+    Object.defineProperty(window, '__bands', { value: seen })
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const node of r.addedNodes)
+          if (node instanceof HTMLElement && node.matches('.qt-line-motion')) {
+            seen.drawn += 1
+            new MutationObserver(() => {
+              if (node.hasAttribute('data-flood')) seen.flooded += 1
+            }).observe(node, { attributes: true })
+          }
+    }).observe(document.getElementById('read-body')!, { childList: true })
+  })
+  await press(page, tipButton(page))
+  await expect(page.locator('#read-body > .qt-line-motion')).toHaveCount(1)
+  await page.request.post(`/api/release?run=${run}`)
+  await expect(page.locator('.qt-read__dock')).toContainText(/Try again/)
+  const bands = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __bands: { drawn: number; flooded: number } })
+          .__bands
+    )
+  expect((await bands()).drawn).toBeGreaterThanOrEqual(1)
+  await expect(page.locator('#read-body > .qt-line-motion')).toHaveCount(0)
+  expect((await bands()).flooded).toBe(0)
+})
+
+test('one storage error on a browser that can hold a key keeps the set-up', async ({
+  page,
+}) => {
+  // The money layer read its key store as unavailable once; the store
+  // opens here, so this browser is not told it cannot tip.
+  await open(page, '&pay=no-key')
+  await tapLine(page, 'person next to')
+  await expect(page.locator('.qt-read__dock-row')).toHaveAttribute(
+    'data-key-hold',
+    'yes'
+  )
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Set up to tip $1' })
+  ).toBeVisible()
+})
+
+// The article's live reads are optional: a read that fails leaves the text
+// on the page. The version read failing closes tipping, since nothing is
+// known of the article; the kept-lines read failing marks no kept lines.
+
+test('a failed version read keeps the article on the page and closes tipping', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await open(page, '&doc=throw')
+  await page.waitForTimeout(400)
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await expect(page.getByText('This article is not here')).toHaveCount(0)
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Tipping is not available now.')
+  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  // Lines can still be chosen and read.
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  expect((await server(page)).requests).toBe(0)
+  // The failure stays inside the island: nothing reaches the page.
+  expect(errors.filter((m) => !m.includes('[fixture]'))).toEqual([])
+})
+
+test('a failed kept-lines read keeps the article and tipping', async ({
+  page,
+}) => {
+  await open(page, '&kept=throw')
+  await page.waitForTimeout(400)
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveCount(0)
 })

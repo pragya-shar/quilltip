@@ -93,6 +93,7 @@ const live = (tip: TipController): LiveTipValue => ({
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
   // As LiveTip works it out.
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
+  keyHold: 'unknown',
 })
 
 let root: Root
@@ -504,5 +505,110 @@ describe('rule 4: the button names its amount', () => {
     render({ live: null })
     expect(text()).toContain('Tip Tomás')
     expect(text()).toContain('$1')
+  })
+})
+
+describe('a balance and this device not set up: the key check decides', () => {
+  const deviceLive = (keyHold: LiveTipValue['keyHold']): LiveTipValue => ({
+    ...live(controller({ unavailable: 'device' })),
+    balance: {
+      status: 'ready',
+      limits: null,
+      available: money(500),
+    } as never,
+    keyHold,
+  })
+  const held = () =>
+    host.querySelector<HTMLButtonElement>('[data-when="held"] button')!
+  let opened: string[]
+  let assigned: string[]
+  beforeEach(async () => {
+    opened = []
+    assigned = []
+    const { sheetStack } = await import('@/shell/sheetStack')
+    vi.spyOn(sheetStack, 'open').mockImplementation(((id: string) => {
+      opened.push(id)
+    }) as never)
+    vi.spyOn(window.location, 'assign').mockImplementation((href) => {
+      assigned.push(String(href))
+    })
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('while the check runs, the set-up words stay and a press waits for the answer', async () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    act(() => held().click())
+    expect(opened).toEqual([])
+    expect(assigned).toEqual([])
+    // The answer: cannot. The waiting press opens the choices.
+    render({ live: deviceLive('no') })
+    expect(opened).toEqual(['read-no-key-tip'])
+  })
+
+  it('"yes": the set-up', async () => {
+    render({ live: deviceLive('yes'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    // The set-up opens in place, on this page.
+    act(() => held().click())
+    expect(opened).toEqual(['quick-tips'])
+    expect(assigned).toEqual([])
+  })
+
+  it('"no": the tip words, and the press opens the choices, never a set-up', async () => {
+    render({ live: deviceLive('no'), passage: LINE })
+    expect(held().textContent).toBe('Tip this line $1')
+    act(() => held().click())
+    expect(opened).toEqual(['read-no-key-tip'])
+    expect(assigned).toEqual([])
+  })
+
+  it('"unknown" (not checked): the set-up, never the choices', () => {
+    render({ live: deviceLive('unknown'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    act(() => held().click())
+    expect(opened).toEqual(['quick-tips'])
+  })
+})
+
+describe('the article state unknown (a failed live read): no new tip', () => {
+  it('after a refusal, no Try again and no send', () => {
+    const tip = controller({
+      state: { phase: 'failed', code: 'TAB_DAILY_LIMIT', amount: money(100) },
+    })
+    render({ live: live(tip), closed: true })
+    const held = host.querySelector('[data-when="held"]') as HTMLElement
+    expect(held.textContent).toContain('Tipping is not available now.')
+    expect(held.querySelector('button')).toBeNull()
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('a tip on its way keeps its own phase to the end', () => {
+    const sending = controller({
+      state: { phase: 'sending', requestId: 'r1', amount: money(100) },
+    })
+    render({ live: live(sending), closed: true })
+    expect(text()).toContain('Sending')
+    render({
+      live: live(
+        controller({
+          state: { phase: 'sent', requestId: 'r1', amount: money(100) },
+        })
+      ),
+      closed: true,
+    })
+    expect(text()).toContain('Sent')
+  })
+
+  it('a press that reaches the bar while closed sends nothing', () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    const button = host.querySelector<HTMLElement>(
+      '[data-when="held"] .qt-tip__button'
+    )!
+    // Closed between the paint and the press.
+    render({ live: live(tip), closed: true })
+    act(() => button.click())
+    expect(tip.tip).not.toHaveBeenCalled()
   })
 })

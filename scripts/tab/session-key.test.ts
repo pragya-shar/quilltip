@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ed25519 } from '@noble/curves/ed25519'
 
 import {
+  DAY_LEDGERS,
   TabClientError,
   closeTabDb,
   createLocalLedger,
@@ -13,7 +14,13 @@ import {
   type ServerSessionKey,
 } from '../../lib/stellar/v2/tab'
 import { bytesToHex } from '../../lib/stellar/v2/tab/bytes'
-import { SCOPE, WRITER_G, freshDb } from './helpers'
+import {
+  SCOPE,
+  SESSION_SEED as SEED,
+  WRITER_G,
+  freshDb,
+  plantKey,
+} from './helpers'
 
 const message = new TextEncoder().encode('quilltip')
 
@@ -53,49 +60,54 @@ describe('generate', () => {
     expect(JSON.stringify(key)).not.toMatch(/seed|privateKey/)
   })
 
-  it('falls back to @noble/curves, flagged extractable, without WebCrypto Ed25519', async () => {
+  it('makes no key without WebCrypto Ed25519: PROTECTED_KEY_UNSUPPORTED (#764)', async () => {
     const fake = cryptoWithoutEd25519()
     expect(await supportsWebCryptoEd25519(fake)).toBe(false)
     const store = createSessionKeyStore({ ...freshDb(), crypto: fake })
-    const key = await store.generate(SCOPE)
-    expect(key.info.backend).toBe('noble')
-    expect(key.info.extractable).toBe(true)
-    expect(verifies(await key.sign(message), key.publicKey())).toBe(true)
+    await expect(store.generate(SCOPE)).rejects.toMatchObject({
+      code: 'PROTECTED_KEY_UNSUPPORTED',
+    })
+    expect(await store.list(SCOPE)).toEqual([])
   })
 
-  it('falls back when the engine cannot store a CryptoKey in IndexedDB', async () => {
-    let calls = 0
-    const subtle = new Proxy(crypto.subtle, {
-      get(target, prop) {
-        if (prop === 'generateKey')
-          return async (...args: Parameters<SubtleCrypto['generateKey']>) => {
-            calls += 1
-            const pair = (await target.generateKey(...args)) as CryptoKeyPair
-            // The support probe (call 1) gets a real key. Later keys carry a
-            // function, which IndexedDB refuses with DataCloneError, like an
-            // engine that cannot clone a CryptoKey.
-            if (calls === 1) return pair
-            return {
-              privateKey: { sign: () => undefined },
-              publicKey: pair.publicKey,
-            }
-          }
-        const value = Reflect.get(target, prop)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
+  it('an in-page key made before the protected-only rule keeps working until it expires or is revoked (#764)', async () => {
+    const db = freshDb()
+    const publicKey = await plantKey(db, SCOPE, SEED, 'noble', [4])
+    // A store as the app makes it: no forceFallback, WebCrypto supported.
+    const store = createSessionKeyStore(db)
+    const key = await store.get(SCOPE, 4)
+    expect(key?.info).toMatchObject({
+      publicKey,
+      backend: 'noble',
+      extractable: true,
+      keyIds: [4],
     })
-    const fake = {
-      subtle,
-      getRandomValues: crypto.getRandomValues.bind(crypto),
-    } as unknown as Crypto
-    const store = createSessionKeyStore({ ...freshDb(), crypto: fake })
-    const key = await store.generate(SCOPE)
-    expect(calls).toBe(2)
-    expect(key.info.backend).toBe('noble')
-    expect(key.info.extractable).toBe(true)
-    expect((await store.list(SCOPE)).length).toBe(1)
-    expect(verifies(await key.sign(message), key.publicKey())).toBe(true)
+    expect(verifies(await key!.sign(message), key!.publicKey())).toBe(true)
+    const serverKey = {
+      keyId: 4,
+      publicKey,
+      validUntilLedger: 1_000_000,
+      revoked: false,
+    }
+    expect(await store.status(SCOPE, serverKey, 1_000)).toBe('ready')
+    // A new key is protected, and the old key stays, untouched.
+    const next = await store.generate(SCOPE)
+    expect(next.info.backend).toBe('webcrypto')
+    expect((await store.list(SCOPE)).map((k) => k.info.backend)).toEqual([
+      'noble',
+      'webcrypto',
+    ])
+    // It stops by expiry or revocation, as every key does.
+    expect(
+      await store.status(SCOPE, { ...serverKey, revoked: true }, 1_000)
+    ).toBe('revoked')
+    expect(await store.status(SCOPE, serverKey, 1_000_000 - DAY_LEDGERS)).toBe(
+      'expired'
+    )
   })
+
+  // IndexedDB refusing the CryptoKey, and failed WebCrypto attempts:
+  // session-key-attempts.test.ts (#764).
 
   it('forceFallback skips WebCrypto', async () => {
     const store = createSessionKeyStore({ ...freshDb(), forceFallback: true })
@@ -130,7 +142,17 @@ describe('generate', () => {
     await expect(noCrypto.generate(SCOPE)).rejects.toBeInstanceOf(
       TabClientError
     )
+    // No `subtle` is a definite answer: no protected key here.
     await expect(noCrypto.generate(SCOPE)).rejects.toMatchObject({
+      code: 'PROTECTED_KEY_UNSUPPORTED',
+    })
+    // The in-page key (test fixtures only) still needs a random source.
+    const noRandom = createSessionKeyStore({
+      ...freshDb(),
+      crypto: {} as Crypto,
+      forceFallback: true,
+    })
+    await expect(noRandom.generate(SCOPE)).rejects.toMatchObject({
       code: 'CRYPTO_UNAVAILABLE',
     })
   })

@@ -39,6 +39,8 @@ export type Scenario =
   | 'device'
   /** Tips paused: the backend's state is too old to accept a tip. */
   | 'paused'
+  /** A balance, on a browser whose key storage cannot open. */
+  | 'no-key'
 
 const params = new URLSearchParams(location.search)
 export const scenario = (params.get('pay') ?? 'ready') as Scenario
@@ -155,6 +157,8 @@ function unavailable(): UnavailableReason | null {
       return state.setUp ? null : 'device'
     case 'paused':
       return 'settlement-off'
+    case 'no-key':
+      return 'device'
     case 'not-tippable':
       return 'not-tippable'
     default:
@@ -195,9 +199,11 @@ async function tip(target: TipTarget) {
   set({ phase: { phase: 'sending', requestId, amount } })
   let ok: boolean
   try {
+    // A refusal comes back from the server too: one round trip (held by
+    // `/api/hold` like an answer), so "Sending" shows first, as it does.
     ok =
       scenario === 'failed' || scenario === 'failed-unknown'
-        ? false
+        ? await fetch(`/api/wait?run=${run}`).then(() => false)
         : await post(entry)
   } catch {
     // No answer (a reload, a lost connection): the outcome is unknown, so
@@ -242,6 +248,26 @@ function controller(target: TipTarget): TipController {
   }
 }
 
+/** The device as the layer reads it: `device` is not set up (`?key=` picks
+ * why: `none` by default); `no-key` cannot open key storage. */
+function deviceOf(): Partial<
+  Pick<BalanceView, 'device' | 'deviceReady' | 'deviceKind'>
+> {
+  if (scenario === 'no-key')
+    return {
+      device: 'unavailable',
+      deviceReady: false,
+      deviceKind: 'storage-unavailable',
+    }
+  if (scenario === 'device')
+    return {
+      device: 'needs-setup',
+      deviceReady: false,
+      deviceKind: (params.get('key') ?? 'none') as BalanceView['deviceKind'],
+    }
+  return {}
+}
+
 function balanceView(s: typeof state): BalanceView {
   if (scenario === 'signed-out' || scenario === 'loading') return base.balance
   if (scenario === 'unavailable') return base.balance
@@ -252,9 +278,11 @@ function balanceView(s: typeof state): BalanceView {
       available: money(0),
       amounts: [],
       limits: null,
+      ...deviceOf(),
     }
   return {
     ...base.balance,
+    ...deviceOf(),
     available: scenario === 'no-price' ? null : convertedMoney(s.available),
     price: scenario === 'no-price' ? null : base.balance.price,
     noAmountReason:

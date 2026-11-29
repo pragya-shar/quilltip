@@ -163,6 +163,11 @@ Bun.serve({
         requests: state.requests,
         accepted: [...state.accepted.values()],
       })
+    // A refusal waits as an answer does: through a hold, never counted.
+    if (url.pathname === '/api/wait') {
+      if (state.hold) await state.hold.promise
+      return json({ ok: true })
+    }
     if (url.pathname === '/api/hold') {
       let release
       const promise = new Promise((resolve) => (release = resolve))

@@ -20,6 +20,7 @@ const report = (state: {
     short: (m: unknown) => m,
     // As LiveTip works it out.
     outcome: state.phase === 'failed' ? tipOutcome(state.code!) : null,
+    keyHold: 'unknown',
   }) as never as LiveTipValue
 
 let api: ReturnType<typeof useHeldTip>
