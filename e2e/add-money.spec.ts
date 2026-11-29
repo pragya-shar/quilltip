@@ -98,11 +98,16 @@ test.describe('from a tip, a first deposit (A)', () => {
     await press(
       s.getByRole('button', { name: 'Add $10 and set up quick tips' })
     )
-    await expect(s).toContainText(/Added \$10\.00\./)
-    await expect(s).toContainText(/Quick tips are on for this device until/)
-    await press(s.getByRole('button', { name: 'Back to your tip' }))
+    // Confirmed in the balance, with the key listed: the sheet closes over
+    // the same line by itself, and says so in a polite toast.
     await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText(
+      /Quick tips are on until \w{3} \d{1,2} \w{3}, \d{2}:\d{2}\. Nothing was sent\./
+    )
     await expect(tipButton(page)).toHaveText('Tip this line $1')
+    await expect(tipButton(page)).toBeFocused()
     await expect(page.locator('[data-chosen]')).toHaveCount(1)
     const after = await log(page)
     expect(after.signed).toEqual(['open_session'])
@@ -126,9 +131,11 @@ test.describe('from a tip, a first deposit (A)', () => {
       s.getByRole('button', { name: 'Also set up quick tips' })
     ).toBeVisible()
     await press(s.getByRole('button', { name: 'Add $10', exact: true }))
-    await expect(s).toContainText(/Added \$10\.00\./)
-    await expect(s).not.toContainText('Quick tips are on')
-    await press(s.getByRole('button', { name: 'Back to your tip' }))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const toast = page.getByRole('status')
+    await expect(toast).toContainText('$10.00 added')
+    await expect(toast).toContainText('Nothing was sent.')
+    await expect(toast).not.toContainText('Ready to tip')
     await expect(tipButton(page)).toHaveText('Set up to tip $1')
     expect((await log(page)).signed).toEqual(['deposit'])
   })

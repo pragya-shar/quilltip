@@ -46,6 +46,7 @@ import {
   networkName,
   signingLine,
   smallestUnitLine,
+  addedToast,
 } from '@/lib/addMoney/words'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
@@ -361,6 +362,28 @@ export function AddMoneyFlow({
       })
     }
   }, [step, reading, services])
+  // From a tip, once the balance reads this deposit back (and the device's
+  // key is listed, when one was set up), the sheet closes over the same
+  // line, still chosen, nothing sent; focus returns to the tip button. A
+  // deposit not yet confirmed keeps the sheet open on its waiting state.
+  useEffect(() => {
+    if (entry !== 'tip' || step.at !== 'added' || !reading) return
+    if (reading.available === step.before) return
+    const keyOn =
+      step.publicKey !== null &&
+      reading.keys.some((k) => k.publicKey?.toLowerCase() === step.publicKey)
+    if (step.publicKey !== null && !keyOn) return
+    left.current = true
+    close()
+    showToast({
+      ...addedToast(
+        formatMoney(step.request.cents),
+        keyOn ? step.until : null,
+        keyOn || reading.device === 'ready'
+      ),
+      tone: 'done',
+    })
+  }, [entry, step, reading, close])
   useEffect(() => {
     if (step.at !== 'adding' || step.slow) return
     const timer = setTimeout(

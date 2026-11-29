@@ -52,6 +52,27 @@ export const MONEY_ONLY_LINE =
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
+/**
+ * The toast when money added from a tip is in the balance and the sheet
+ * closes over the tip. `amount` is the figure as shown ("≈" when it is
+ * converted); `quickTipsUntil` when quick tips were set up with it.
+ */
+export function addedToast(
+  amount: string,
+  quickTipsUntil: string | null,
+  /** This device can tip now (it needs no set-up first). */
+  canTip: boolean
+): { title: string; description: string } {
+  return {
+    title: `${amount} added`,
+    description: quickTipsUntil
+      ? `Quick tips are on until ${quickTipsUntil}. Nothing was sent.`
+      : canTip
+        ? 'Ready to tip. Nothing was sent.'
+        : 'Nothing was sent.',
+  }
+}
+
 /** The toast when quick tips are on and the sheet closes over the tip. */
 export function quickTipsOnToast(until: string): {
   title: string
