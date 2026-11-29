@@ -2459,3 +2459,51 @@ test('marking any line never re-wraps its paragraph, at any phone width', async 
   }
   expect(changed).toEqual([])
 })
+
+test('the receipt peek takes the place of the balance row: the dock keeps its height', async ({
+  page,
+}) => {
+  // On a phone the balance is the dock's first row; wider, it is not in
+  // the dock.
+  test.skip(touch(page) === false, 'Phone widths')
+  await open(page)
+  const dock = page.locator('.qt-read__dock')
+  const height = () =>
+    dock.evaluate((d) => Math.round(d.getBoundingClientRect().height))
+  await tapLine(page, 'kept a ledger')
+  await settled(page)
+  // The bar as it is once a tip is sent and the line let go: the balance
+  // row first. Its height is the one the peek must keep.
+  await press(page, tipButton(page))
+  await expect(
+    page.getByText('You tipped Tomás', { exact: true })
+  ).toBeVisible()
+  const withPeek = await height()
+  await expect(page.getByText('You tipped Tomás', { exact: true })).toBeHidden({
+    timeout: 8000,
+  })
+  expect(await height()).toBe(withPeek)
+  // The balance row is back, with the figure after the tip.
+  await expect(dock).toContainText('$17.40')
+})
+
+test('a tipped line chosen again shows its chosen tick, not the check', async ({
+  page,
+}) => {
+  await open(page)
+  await tapLine(page, 'kept a ledger')
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  // The glyph: the check's own box takes no size.
+  const check = page.locator('#read-body .qt-mark__check > *').first()
+  await expect(check).toBeVisible()
+  // Lines are free again once Sent has given way to the idle bar.
+  await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
+  await tapLine(page, 'kept a ledger')
+  await expect(page.locator('mark.qt-mark[data-state~="chosen"]')).toHaveCount(
+    1
+  )
+  await expect(check).toBeHidden()
+})

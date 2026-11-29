@@ -750,25 +750,6 @@ export function TipBar({
           onDone={onArrivalDone}
         />
       ) : null}
-      {peek ? (
-        // The receipt peek: a quiet row, not an announcement. The tip
-        // control's own "Sent $1" (with focus) is the one announcement.
-        <div className="qt-read__peek">
-          <span className="qt-read__peek-tick" aria-hidden="true">
-            <Icon icon={DoneIcon} size={16} />
-          </span>
-          <span className="qt-read__peek-words">
-            {`You tipped ${article.writer.firstName}`}
-          </span>
-          <button
-            type="button"
-            className="qt-read__chip"
-            onClick={() => sheetStack.open(RECEIPT_SHEET, peek)}
-          >
-            Receipt
-          </button>
-        </div>
-      ) : null}
       {passage && !locks ? (
         <div className="qt-read__line-actions">
           <KeepButton
@@ -785,9 +766,31 @@ export function TipBar({
           {showsMoney ? <BalanceCaption available={available} compact /> : null}
         </div>
       ) : null}
-      {showsMoney && !passage ? (
+      {!(passage && !locks) && (peek || showsMoney) ? (
         // The dock's first row: the balance, the way to the balance sheet.
-        <BalanceCaption available={available} />
+        // For its 6 s the receipt peek takes the balance's place in the
+        // same cell, a cross-fade of the row's contents, so the dock keeps
+        // its height; the balance returns with its new figure.
+        <div className="qt-read__row-one" data-peek={peek ? '' : undefined}>
+          {showsMoney ? <BalanceCaption available={available} /> : null}
+          {peek ? (
+            <div className="qt-read__peek" data-row="peek">
+              <span className="qt-read__peek-tick" aria-hidden="true">
+                <Icon icon={DoneIcon} size={16} />
+              </span>
+              <span className="qt-read__peek-words">
+                {`You tipped ${article.writer.firstName}`}
+              </span>
+              <button
+                type="button"
+                className="qt-read__chip"
+                onClick={() => sheetStack.open(RECEIPT_SHEET, peek)}
+              >
+                Receipt
+              </button>
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {checking && !signedOut ? (
         // The one quiet way to see the tip being checked (signed in: the

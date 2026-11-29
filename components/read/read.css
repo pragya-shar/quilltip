@@ -109,6 +109,16 @@
   .qt-read__prose .qt-mark__check {
     position: static;
   }
+  /* While a tipped line is chosen again, its chosen tick holds the margin:
+   * the check gives way (the mark may hold the chosen line, or the chosen
+   * line the mark). */
+  .qt-read__prose .qt-mark[data-state~='chosen'] .qt-mark__check,
+  .qt-read__prose
+    .qt-mark:has(.qt-mark[data-state~='chosen'])
+    + .qt-mark__check,
+  .qt-read__prose .qt-mark[data-state~='chosen'] + .qt-mark__check {
+    visibility: hidden;
+  }
   .qt-read__prose .qt-mark__check > * {
     inset-inline-start: calc(-1 * var(--qt-gutter-read) + var(--qt-space-2));
     inset-block-end: auto;
@@ -318,6 +328,36 @@
     box-shadow: 0 -1px 0 var(--qt-line);
   }
   /* The receipt peek after a tip: a quiet row above the bar. */
+  /* The dock's first row: the balance and, for 6 s after a tip, the
+   * receipt peek in the same cell, so the row keeps its height. */
+  .qt-read__row-one {
+    display: grid;
+    align-items: center;
+  }
+  .qt-read__row-one > * {
+    grid-area: 1 / 1;
+    transition: opacity 150ms var(--qt-ease-out);
+  }
+  .qt-read__row-one[data-peek] > :not([data-row='peek']) {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .qt-read__row-one > [data-row='peek'] {
+    animation: qt-read-in 150ms var(--qt-ease-out);
+  }
+  @keyframes qt-read-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .qt-read__row-one > * {
+      transition: none;
+    }
+    .qt-read__row-one > [data-row='peek'] {
+      animation: none;
+    }
+  }
   .qt-read__peek {
     display: flex;
     align-items: center;
