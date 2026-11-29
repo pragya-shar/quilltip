@@ -590,6 +590,32 @@ A corrected secret counts at the next read, with no deploy: secrets are read
 from the environment each time. Role holders, acceptor keys and the pause
 state come from the hourly config refresh; run it after a chain change.
 
+The reads above answer from the stored state and do not look at the clock.
+Opening a tab and topping up also refuse when the Tab's state was last read
+whole more than 135 minutes ago (two hourly refreshes and a quarter of an
+hour), so a state stops counting if the refresh has stopped. Then `tabReady`
+can still read `true` while the server answers `TAB_NOT_READY`: compare
+`refreshedAt` from `chain/tabReadiness:read` with the time now, and run the
+refresh. Tab tips do not apply this clock limit yet.
+
+When the clock limit alone refuses, the server logs one line per refused
+operation with the code `TAB_NOT_READY_STATE_STALE`, the time of the last
+whole read (`tabStateReadAt`), `refreshedAt`, the age and the limit in
+milliseconds. It holds no secret. If you see it:
+
+1. Run the refresh and read its `errors`:
+   `bunx convex run chain/config:refreshChainConfig '{}'`.
+2. Read `bunx convex run chain/tabReadiness:read '{}'`: `refreshedAt` is now
+   recent when the refresh stored a result.
+3. If the line comes back, check that the hourly `refresh chain config` cron
+   is listed and running (Convex dashboard, **Schedules**), and that the RPC
+   endpoint answers.
+
+Two refreshes can overlap, the hourly one and one run by hand. They are
+ordered by when each began its reads: one that began earlier never replaces
+one that began later, whichever is stored last. `refreshedAt` is that
+beginning.
+
 Do not switch `CHAIN_V2_ENABLED` on to "try" a fix: while readiness is false
 the switch turns on no tab feature, and wallet tips are already available.
 

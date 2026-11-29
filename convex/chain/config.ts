@@ -84,13 +84,24 @@ export const storeChainConfig = internalMutation({
       nft: v.optional(v.boolean()),
     }),
     lastError: v.optional(v.string()),
+    /**
+     * When the refresh began its reads. Stored as `refreshedAt`, so rows are
+     * ordered by when their values were read, not by when they arrived.
+     * Without it the store time is used.
+     */
+    startedAt: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const existing = await ctx.db
       .query('chainConfig')
       .withIndex('by_network', (q) => q.eq('network', args.network))
       .first()
-    const row = { ...args, refreshedAt: Date.now() }
+    const { startedAt, ...values } = args
+    const row = { ...values, refreshedAt: startedAt ?? Date.now() }
+    // Two refreshes can overlap (the hourly one and one started by hand),
+    // and the one that began first can arrive last. Its values are older in
+    // every part, so it never replaces the stored one.
+    if (existing && row.refreshedAt < existing.refreshedAt) return
     if (!existing) {
       await ctx.db.insert('chainConfig', row)
     } else if (
@@ -171,6 +182,9 @@ export const refreshChainConfig = internalAction({
   handler: async (ctx) => {
     const chain = readChainEnv()
     if (!chain.coreContractId) return { refreshed: false }
+    // Every value below is read at or after this moment. The store orders
+    // refreshes by it, and it is the time the Tab's state counts as read.
+    const startedAt = Date.now()
     const rpc = createBackendRpcClient()
     const errors: string[] = []
     const attempt = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
@@ -245,12 +259,13 @@ export const refreshChainConfig = internalAction({
           readTabAcceptorKeys(rpc, chain, chain.tabContractId!)
         )
       : undefined
-    // Every part of the Tab's state that readiness uses was read now.
+    // Every part of the Tab's state that readiness uses was read in this
+    // refresh: it counts as read when the refresh began.
     const tabStateReadAt =
       tabAcceptorKeys !== undefined &&
       tabSettlers !== undefined &&
       paused.tab !== undefined
-        ? Date.now()
+        ? startedAt
         : undefined
     // Acceptance refuses on a mismatch (tabs.submitTip); this makes it visible.
     if (tabAcceptorKeys) {
@@ -303,6 +318,7 @@ export const refreshChainConfig = internalAction({
         lastError: errors.length ? errors.join('; ').slice(0, 500) : undefined,
       }),
       paused: defined(paused),
+      startedAt,
     })
     if (chain.v2Enabled) {
       // One line per cause, with its own code; never a secret or a key.

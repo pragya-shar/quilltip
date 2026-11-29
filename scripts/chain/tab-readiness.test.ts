@@ -23,6 +23,9 @@ import {
   acceptorKeyOf,
   readinessLogCode,
   TAB_STATE_MAX_AGE_MS,
+  TAB_STATE_MAX_SILENCE_MS,
+  TAB_STATE_STALE_LOG_CODE,
+  evaluateTabReadiness,
   settlerAddressOf,
   type TabReadinessCause,
 } from '../../convex/lib/chain/tabReadiness'
@@ -619,5 +622,403 @@ describe('tab tip readiness (#692)', () => {
       'TAB_NOT_READY_ACCEPTOR_NOT_LISTED',
     ])
     expectNoSecret(errors.mock.calls.flat().map(String).join('\n'))
+  })
+})
+
+describe('two refreshes that overlap', () => {
+  const MIN = 60_000
+  /** A complete refresh as the store sees it, begun at `startedAt`. */
+  const refresh = (
+    t: T,
+    startedAt: number,
+    o: { paused?: boolean; settler?: string; tab?: boolean } = {}
+  ) =>
+    t.mutation(internal.chain.config.storeChainConfig, {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabContractId: TAB,
+      tokenContractId: TOKEN,
+      ...(o.tab === false
+        ? { lastError: 'simulateTransaction failed' }
+        : {
+            tabAcceptorKeys: [ACCEPTOR_PUBLIC],
+            tabSettlers: [o.settler ?? SETTLER.publicKey()],
+            tabStateReadAt: startedAt,
+          }),
+      paused: o.tab === false ? {} : { core: false, tab: o.paused ?? false },
+      startedAt,
+    })
+  const row = (t: T) =>
+    t.run(async (ctx) => (await ctx.db.query('chainConfig').first())!)
+  const causes = async (t: T) =>
+    (await t.query(internal.chain.tabReadiness.read, {})).causes
+
+  it('an older refresh that arrives after a newer one does not replace it', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    // The newer refresh read the Tab after it was paused; it arrives first.
+    await refresh(t, T0 + 10 * MIN, { paused: true })
+    expect(await causes(t)).toEqual(['paused'])
+    // The older one read it before the pause and arrives second.
+    await refresh(t, T0 + 5 * MIN, { paused: false })
+    const kept = await row(t)
+    expect(kept.paused.tab).toBe(true)
+    expect(kept.refreshedAt).toBe(T0 + 10 * MIN)
+    expect(kept.tabStateReadAt).toBe(T0 + 10 * MIN)
+    expect(await causes(t)).toEqual(['paused'])
+  })
+
+  it('an older refresh does not bring back a settler that was removed since', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await refresh(t, T0 + 10 * MIN, { settler: OTHER.publicKey() })
+    expect(await causes(t)).toEqual(['settler_not_listed'])
+    await refresh(t, T0 + 5 * MIN)
+    expect((await row(t)).tabSettlers).toEqual([OTHER.publicKey()])
+    expect(await causes(t)).toEqual(['settler_not_listed'])
+  })
+
+  it('an older refresh whose reads failed does not move the refresh time back or leave its error', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await refresh(t, T0 + 10 * MIN)
+    await refresh(t, T0 + 5 * MIN, { tab: false })
+    const kept = await row(t)
+    expect(kept.refreshedAt).toBe(T0 + 10 * MIN)
+    expect(kept.lastError ?? null).toBeNull()
+  })
+
+  it('a refresh that began at the same moment or later is stored', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await refresh(t, T0 + 10 * MIN)
+    for (const later of [T0 + 10 * MIN, T0 + 10 * MIN + 1, T0 + 70 * MIN]) {
+      await refresh(t, later, { paused: true })
+      expect((await row(t)).refreshedAt).toBe(later)
+      expect((await row(t)).paused.tab).toBe(true)
+      await refresh(t, later, { paused: false })
+      expect((await row(t)).paused.tab).toBe(false)
+    }
+  })
+
+  it('an older refresh of an earlier contract set does not replace the present one', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    // TOKEN stands in for a new Tab's contract address.
+    await t.mutation(internal.chain.config.storeChainConfig, {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabContractId: TOKEN,
+      tokenContractId: TOKEN,
+      tabAcceptorKeys: [ACCEPTOR_PUBLIC],
+      tabSettlers: [SETTLER.publicKey()],
+      tabStateReadAt: T0 + 10 * MIN,
+      paused: { core: false, tab: false },
+      startedAt: T0 + 10 * MIN,
+    })
+    await refresh(t, T0 + 5 * MIN)
+    expect((await row(t)).tabContractId).toBe(TOKEN)
+  })
+
+  it('the refresh itself stores the time it began, however long its reads take', async () => {
+    const t = convexTest(schema, modules)
+    vi.stubEnv('CORE_CONTRACT_ID', CORE)
+    const u32 = (n: number) => nativeToScVal(n, { type: 'u32' })
+    const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' })
+    let calls = 0
+    let paused = false
+    const fetch = fakeRpcFetch((method, params) => {
+      if (method !== 'simulateTransaction') throw new Error(method)
+      // Each read takes a second of the clock.
+      calls++
+      vi.setSystemTime(Date.now() + 1_000)
+      const bytes = Buffer.from(
+        (params as { transaction: string }).transaction,
+        'base64'
+      )
+      const fn = [
+        'get_role_member_count',
+        'get_role_member',
+        'config',
+        'paused',
+        'fee_bps',
+        'min_tip',
+      ].find((name) => bytes.includes(Buffer.from(name)))
+      const retval =
+        fn === 'get_role_member_count'
+          ? u32(1)
+          : fn === 'get_role_member'
+            ? new Address(SETTLER.publicKey()).toScVal()
+            : fn === 'config'
+              ? xdr.ScVal.scvMap([
+                  new xdr.ScMapEntry({
+                    key: xdr.ScVal.scvSymbol('acceptor_keys'),
+                    val: xdr.ScVal.scvVec([
+                      xdr.ScVal.scvBytes(Buffer.from(ACCEPTOR_PUBLIC, 'hex')),
+                    ]),
+                  }),
+                ])
+              : fn === 'paused'
+                ? xdr.ScVal.scvBool(paused)
+                : fn === 'fee_bps'
+                  ? u32(250)
+                  : i128(BigInt(1_000_000))
+      return {
+        latestLedger: LEDGER,
+        results: [{ xdr: retval.toXdr('base64') }],
+      }
+    })
+    vi.stubGlobal('fetch', fetch)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const began = T0 + 30 * MIN
+    vi.setSystemTime(began)
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    expect(calls).toBeGreaterThan(3)
+    expect(Date.now()).toBeGreaterThan(began + 3_000)
+    const stored = await row(t)
+    expect(stored.refreshedAt).toBe(began)
+    expect(stored.tabStateReadAt).toBe(began)
+    // A refresh begun by hand a little later saw the pause. It is stored
+    // before a slower hourly one that began earlier and saw no pause.
+    paused = true
+    const second = began + 60 * MIN
+    vi.setSystemTime(second)
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    expect((await row(t)).paused.tab).toBe(true)
+    await refresh(t, second - 30_000, { paused: false })
+    expect((await row(t)).paused.tab).toBe(true)
+    expect((await row(t)).refreshedAt).toBe(second)
+  })
+})
+
+describe('a Tab state that is no longer refreshed', () => {
+  const MIN = 60_000
+  const config = (over: Record<string, unknown> = {}) =>
+    ({
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabContractId: TAB,
+      tokenContractId: TOKEN,
+      tabAcceptorKeys: [ACCEPTOR_PUBLIC],
+      tabSettlers: [SETTLER.publicKey()],
+      tabStateReadAt: T0,
+      paused: { core: false, tab: false },
+      refreshedAt: T0,
+      ...over,
+    }) as never
+
+  it('counts for two refreshes and a quarter of an hour by the clock, for an operation that gives the time', () => {
+    expect(TAB_STATE_MAX_SILENCE_MS).toBe(135 * MIN)
+    const at = (minutes: number) =>
+      evaluateTabReadiness(process.env, config(), T0 + minutes * MIN)
+    expect(at(0)).toEqual({ ready: true, causes: [] })
+    expect(at(60).ready).toBe(true)
+    expect(at(120).ready).toBe(true)
+    expect(at(135).ready).toBe(true)
+    // The boundary: 1 ms inside the limit, at it, and 1 ms past it.
+    const edge = (ms: number) =>
+      evaluateTabReadiness(
+        process.env,
+        config(),
+        T0 + TAB_STATE_MAX_SILENCE_MS + ms
+      ).ready
+    expect([edge(-1), edge(0), edge(1)]).toEqual([true, true, false])
+    expect(
+      evaluateTabReadiness(process.env, config(), T0 + 135 * MIN + 1)
+    ).toEqual({ ready: false, causes: ['config_missing'] })
+    expect(at(7 * 24 * 60)).toEqual({
+      ready: false,
+      causes: ['config_missing'],
+    })
+  })
+
+  it('a read gives no time, and its answer does not move with the clock', () => {
+    for (const minutes of [0, 136, 7 * 24 * 60]) {
+      vi.setSystemTime(T0 + minutes * MIN)
+      expect(evaluateTabReadiness(process.env, config())).toEqual({
+        ready: true,
+        causes: [],
+      })
+    }
+  })
+
+  it('the clock limit adds to the stored-time limit, and never replaces it', () => {
+    // Read too long before the last refresh: missing, whatever the clock.
+    const stale = config({
+      tabStateReadAt: T0 - TAB_STATE_MAX_AGE_MS - 1,
+      refreshedAt: T0,
+    })
+    expect(evaluateTabReadiness(process.env, stale, T0).ready).toBe(false)
+    expect(evaluateTabReadiness(process.env, stale).ready).toBe(false)
+    // One failed hourly refresh is still tolerated by both limits.
+    const oneFailed = config({ tabStateReadAt: T0, refreshedAt: T0 + 60 * MIN })
+    expect(
+      evaluateTabReadiness(process.env, oneFailed, T0 + 119 * MIN).ready
+    ).toBe(true)
+    // The clock runs from the last whole read, not from the last refresh:
+    // a failed refresh an hour later does not buy the state another hour.
+    expect(
+      evaluateTabReadiness(process.env, oneFailed, T0 + 135 * MIN).ready
+    ).toBe(true)
+    expect(
+      evaluateTabReadiness(process.env, oneFailed, T0 + 136 * MIN)
+    ).toEqual({ ready: false, causes: ['config_missing'] })
+    // Never read whole: missing with or without the clock.
+    const never = config({ tabStateReadAt: undefined })
+    expect(evaluateTabReadiness(process.env, never, T0).ready).toBe(false)
+  })
+
+  it('a top-up is refused once refreshes have stopped, while the reads still say ready; a refresh brings it back', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(async (ctx) => {
+      await insertTabAccount(ctx, {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        userId: s.readerId,
+        readerAddress: READER.publicKey(),
+        tabContractId: TAB,
+        now: T0,
+      })
+    })
+    const topUp = () =>
+      errorCode(
+        as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
+          amount: '10000000',
+        })
+      )
+    const reads = async () =>
+      (await t.query(api.chain.config.getChainConfig, {})).tabReady
+    // The state was read at T0 and no refresh has been stored since.
+    vi.setSystemTime(T0 + 135 * MIN)
+    expect(await topUp()).toBe('no error')
+    vi.setSystemTime(T0 + 135 * MIN + 1)
+    expect(await topUp()).toBe('TAB_NOT_READY')
+    expect(await reads()).toBe(true)
+    vi.setSystemTime(T0 + 7 * 24 * 60 * MIN)
+    expect(await topUp()).toBe('TAB_NOT_READY')
+    // A refresh that reads the Tab whole makes it ready again.
+    await t.mutation(internal.chain.config.storeChainConfig, {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabContractId: TAB,
+      tokenContractId: TOKEN,
+      tabAcceptorKeys: [ACCEPTOR_PUBLIC],
+      tabSettlers: [SETTLER.publicKey()],
+      tabStateReadAt: Date.now(),
+      paused: { core: false, tab: false },
+      startedAt: Date.now(),
+    })
+    expect(await topUp()).toBe('no error')
+  })
+
+  it('one missed hourly refresh still reads ready, for reads and for a top-up', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(async (ctx) => {
+      await insertTabAccount(ctx, {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        userId: s.readerId,
+        readerAddress: READER.publicKey(),
+        tabContractId: TAB,
+        now: T0,
+      })
+    })
+    const topUp = () =>
+      errorCode(
+        as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
+          amount: '10000000',
+        })
+      )
+    const reads = async () =>
+      (await t.query(api.chain.config.getChainConfig, {})).tabReady
+    // The refresh an hour after the last whole read fails on the Tab.
+    await t.mutation(internal.chain.config.storeChainConfig, {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      tabContractId: TAB,
+      tokenContractId: TOKEN,
+      lastError: 'simulateTransaction failed',
+      paused: {},
+      startedAt: T0 + 60 * MIN,
+    })
+    // Up to the next hourly refresh, and a little past it, all is ready.
+    for (const minutes of [61, 119, 120, 134]) {
+      vi.setSystemTime(T0 + minutes * MIN)
+      expect(await reads(), `${minutes} min`).toBe(true)
+      expect(await topUp(), `${minutes} min`).toBe('no error')
+    }
+  })
+
+  it('logs one line with a fixed code when the clock limit alone refuses, and none otherwise', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(async (ctx) => {
+      await insertTabAccount(ctx, {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        userId: s.readerId,
+        readerAddress: READER.publicKey(),
+        tabContractId: TAB,
+        now: T0,
+      })
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const stale = () =>
+      errors.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes(TAB_STATE_STALE_LOG_CODE))
+    const topUp = () =>
+      errorCode(
+        as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
+          amount: '10000000',
+        })
+      )
+    // Ready: nothing logged.
+    expect(await topUp()).toBe('no error')
+    expect(stale()).toEqual([])
+    // Refused for another cause, with a recent state: nothing logged.
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await topUp()).toBe('TAB_NOT_READY')
+    expect(stale()).toEqual([])
+    vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+    // Refused by the clock alone: one line, with the times and no secret.
+    vi.setSystemTime(T0 + 136 * MIN)
+    expect(await topUp()).toBe('TAB_NOT_READY')
+    expect(stale()).toHaveLength(1)
+    expect(JSON.parse(stale()[0]!)).toEqual({
+      code: 'TAB_NOT_READY_STATE_STALE',
+      tabStateReadAt: T0,
+      refreshedAt: T0,
+      ageMs: 136 * MIN,
+      limitMs: 135 * MIN,
+    })
+    expectNoSecret(errors.mock.calls.flat().map(String).join('\n'))
+    // Stale and refused for another cause too: the other cause is the
+    // reason, and the reads already show it.
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await topUp()).toBe('TAB_NOT_READY')
+    expect(stale()).toHaveLength(1)
+  })
+
+  it('opening a tab is refused the same way', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const open = () =>
+      errorCode(
+        as(t, s.readerId).mutation(api.tabs.prepareOpen, {
+          amount: '10000000',
+          publicKey: 'ab'.repeat(32),
+          validUntil: LEDGER + 1000,
+          spendLimit: '10000000',
+          extractable: false,
+        })
+      )
+    // While the state is recent, readiness does not refuse it.
+    vi.setSystemTime(T0 + 135 * MIN)
+    expect(await open()).not.toBe('TAB_NOT_READY')
+    vi.setSystemTime(T0 + 136 * MIN)
+    expect(await open()).toBe('TAB_NOT_READY')
   })
 })
