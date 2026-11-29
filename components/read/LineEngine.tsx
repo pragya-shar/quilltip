@@ -584,8 +584,8 @@ export function LineEngine({
       // Back from sign-in or a set-up: at the place on the screen the
       // reader left it, else just clear of the bar.
       const top = takeReturnTop(location.pathname)
-      if (top === null) keepInViewSoon(chosen)
-      else placeAtSoon(chosen, top)
+      if (top !== null) placeAtSoon(chosen, top)
+      else if (!readerMoved) keepInViewSoon(chosen)
       return chosen
     },
     [choose]
