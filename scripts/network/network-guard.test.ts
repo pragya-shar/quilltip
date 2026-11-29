@@ -3,6 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
+import { StrKey } from '@stellar/stellar-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -1598,14 +1599,14 @@ describe('window approval: every runbook command', () => {
       CHAIN_V2_ENABLED: 'value',
       CHAIN_V1_PREPARES_ENABLED: 'value',
       SETTLEMENT_ENABLED: 'value',
-      CHAIN_EPOCH: 'name',
-      CORE_CONTRACT_ID: 'name',
-      TAB_CONTRACT_ID: 'name',
-      NFT_CONTRACT_ID: 'name',
-      TOKEN_CONTRACT_ID: 'name',
-      INDEXER_START_LEDGER: 'name',
-      TAB_DAILY_LIMIT: 'name',
-      TAB_TIP_MAX: 'name',
+      CHAIN_EPOCH: 'epoch',
+      CORE_CONTRACT_ID: 'contract-id',
+      TAB_CONTRACT_ID: 'contract-id',
+      NFT_CONTRACT_ID: 'contract-id',
+      TOKEN_CONTRACT_ID: 'contract-id',
+      INDEXER_START_LEDGER: 'ledger-number',
+      TAB_DAILY_LIMIT: 'amount-limit',
+      TAB_TIP_MAX: 'amount-limit',
       OPS_USER_IDS: 'name',
       EARNINGS_TOTALS_REBUILD_ENABLED: 'value',
       INTERNAL_ACCOUNT_EMAIL_DOMAINS: 'name',
@@ -1654,6 +1655,53 @@ describe('window approval: every runbook command', () => {
         'future-form' as unknown as EnvCheck['logForm']
       )
     ).toBe('env-set OPS_USER_IDS')
+  })
+
+  it('never gives a secret a value form (#859)', () => {
+    // The tab secrets stay in the dashboard. If either is ever listed here,
+    // it must log its name only; so must anything that looks secret.
+    for (const name of ['TAB_SETTLER_SECRET', 'TAB_ACCEPTOR_SECRET']) {
+      expect(LIVE_WINDOW_ENV_SET[name]?.logForm ?? 'name', name).toBe('name')
+    }
+    for (const [name, check] of Object.entries(LIVE_WINDOW_ENV_SET)) {
+      if (/SECRET|PASSWORD|PRIVATE|_KEY$/.test(name)) {
+        expect(check.logForm, name).toBe('name')
+      }
+    }
+  })
+
+  it('logs a public env value only in its strict shape (#859)', () => {
+    const contract = StrKey.encodeContract(Buffer.alloc(32, 7))
+    const account = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 7))
+    const badChecksum = `${contract.slice(0, -1)}${contract.endsWith('A') ? 'B' : 'A'}`
+    const cases: Array<[EnvCheck['logForm'], string, boolean]> = [
+      ['contract-id', contract, true],
+      ['contract-id', badChecksum, false],
+      ['contract-id', `CMARKER${'A'.repeat(49)}`, false],
+      ['contract-id', account, false],
+      ['contract-id', contract.toLowerCase(), false],
+      ['ledger-number', '4123456', true],
+      ['ledger-number', '0', false],
+      ['ledger-number', '007', false],
+      ['ledger-number', '+7', false],
+      ['ledger-number', '-7', false],
+      ['ledger-number', '1e5', false],
+      ['ledger-number', ' 7', false],
+      ['ledger-number', '7.0', false],
+      ['ledger-number', '1'.repeat(20), false],
+      ['amount-limit', '5000', true],
+      ['amount-limit', '05000', false],
+      ['amount-limit', '5,000', false],
+      ['epoch', 'testnet-2026-12-15', true],
+      ['epoch', 'mainnet-2026', false],
+      ['epoch', 'testnet-Upper', false],
+      ['epoch', `testnet-${'a'.repeat(41)}`, false],
+    ]
+    for (const [form, value, logged] of cases) {
+      expect(envSetDetail('VAR', value, form), `${form} ${value}`).toBe(
+        logged ? `env-set VAR=${value}` : 'env-set VAR'
+      )
+    }
   })
 
   it('logs an integer only when its range is small (#859)', () => {
@@ -3229,9 +3277,8 @@ describe('window CLI', () => {
 
     it.each([
       ['STELLAR_RPC_URL', 'https://soroban-testnet.stellar.org'],
-      ['CHAIN_EPOCH', 'testnet-markerepoch'],
+      // Accepted by today's check, but its checksum is wrong: name only.
       ['CORE_CONTRACT_ID', `CMARKER${'A'.repeat(49)}`],
-      ['INDEXER_START_LEDGER', String(MARK_LEDGER)],
       ['OPS_USER_IDS', 'markeruserid1,markeruserid2'],
       ['INTERNAL_ACCOUNT_EMAIL_DOMAINS', 'marker-domain.example'],
     ])('env-set %s logs the name only', (name, value) => {
@@ -3253,6 +3300,15 @@ describe('window CLI', () => {
       ['SETTLEMENT_ENABLED', 'true'],
       ['EARNINGS_TOTALS_REBUILD_ENABLED', 'false'],
       ['NETWORK_PASSPHRASE', TESTNET_PASSPHRASE],
+      // Public chain data and money limits, in their strict shape.
+      ['CHAIN_EPOCH', 'testnet-2026-12-15'],
+      ['CORE_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 1))],
+      ['TAB_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 2))],
+      ['NFT_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 3))],
+      ['TOKEN_CONTRACT_ID', StrKey.encodeContract(Buffer.alloc(32, 4))],
+      ['INDEXER_START_LEDGER', '4123456'],
+      ['TAB_DAILY_LIMIT', '5000'],
+      ['TAB_TIP_MAX', '1000'],
     ])('env-set %s logs the value of a closed check', (name, value) => {
       const detail = `env-set ${name}=${value}`
       const runs = everySink(['env-set', name, value])

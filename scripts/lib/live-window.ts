@@ -379,12 +379,16 @@ function crc16Xmodem(bytes: Uint8Array): number {
 }
 
 /**
- * True for a Stellar account address (`G…`): 56 base32 characters that
- * decode to the account version byte, 32 key bytes and a matching CRC16
- * checksum (SEP-23). Decoded here, so the guard loads no package code.
+ * True for a Stellar strkey of one kind: 56 base32 characters that decode
+ * to that kind's version byte, 32 key bytes and a matching CRC16 checksum
+ * (SEP-23). Decoded here, so the guard loads no package code.
  */
-export function isStellarAccountAddress(value: string): boolean {
-  if (!/^G[A-Z2-7]{55}$/.test(value)) return false
+function isStellarStrkey(
+  value: string,
+  prefix: 'G' | 'C',
+  versionByte: number
+): boolean {
+  if (value[0] !== prefix || !/^[A-Z2-7]{56}$/.test(value)) return false
   const bytes: number[] = []
   let buffer = 0
   let bits = 0
@@ -398,10 +402,20 @@ export function isStellarAccountAddress(value: string): boolean {
   }
   // 56 characters are 280 bits: 35 bytes and no bits left over.
   if (bytes.length !== 35 || (buffer & ((1 << bits) - 1)) !== 0) return false
-  if (bytes[0] !== 6 << 3) return false
+  if (bytes[0] !== versionByte) return false
   const body = Uint8Array.from(bytes.slice(0, 33))
   const checksum = (bytes[33] as number) | ((bytes[34] as number) << 8)
   return crc16Xmodem(body) === checksum
+}
+
+/** A Stellar account address (`G…`, version byte 6 << 3). */
+export function isStellarAccountAddress(value: string): boolean {
+  return isStellarStrkey(value, 'G', 6 << 3)
+}
+
+/** A Stellar contract address (`C…`, version byte 2 << 3). */
+export function isStellarContractId(value: string): boolean {
+  return isStellarStrkey(value, 'C', 2 << 3)
 }
 
 /**
@@ -593,11 +607,22 @@ export function envSetDetail(
   value: string,
   form: EnvCheck['logForm']
 ): string {
+  const withValue = `env-set ${variable}=${value}`
+  const nameOnly = `env-set ${variable}`
+  // The kinds below log the value only in its strict shape, exactly as
+  // checked; anything else the check accepts logs the name only.
   switch (form) {
     case 'value':
-      return `env-set ${variable}=${value}`
+      return withValue
+    case 'ledger-number':
+    case 'amount-limit':
+      return CANONICAL_INTEGER.test(value) ? withValue : nameOnly
+    case 'contract-id':
+      return isStellarContractId(value) ? withValue : nameOnly
+    case 'epoch':
+      return EPOCH.test(value) ? withValue : nameOnly
     case 'name':
-      return `env-set ${variable}`
+      return nameOnly
     default: {
       const unknownForm: never = form
       void unknownForm
@@ -668,13 +693,33 @@ function matches(pattern: RegExp, description: string) {
 }
 
 /**
- * A variable check and how its value appears in the request detail. `value`
- * only when the check accepts a fixed set (a switch, one exact value); every
- * other variable logs its name only. The type requires the form, so a new
- * variable cannot be listed without one.
+ * A variable check and how its value appears in the request detail. The
+ * type requires the form, so a new variable cannot be listed without one.
+ * - `value`: the check accepts a fixed set (a switch, one exact value).
+ * - `ledger-number`, `amount-limit`, `contract-id`, `epoch`: public chain
+ *   data or a money limit, logged only in its strict shape (envSetDetail).
+ * - `name`: everything else, including anything personal or secret.
  */
 export type EnvCheck = ((value: string) => string | null) & {
-  readonly logForm: 'value' | 'name'
+  readonly logForm:
+    | 'value'
+    | 'ledger-number'
+    | 'amount-limit'
+    | 'contract-id'
+    | 'epoch'
+    | 'name'
+}
+
+/** Canonical decimal: no sign, no leading zero, no space, no exponent. */
+const CANONICAL_INTEGER = /^[1-9]\d{0,18}$/
+const EPOCH = /^testnet-[a-z0-9-]{1,40}$/
+
+/** A public value of one kind; the check that accepts it is unchanged. */
+function envPublic(
+  check: (value: string) => string | null,
+  logForm: 'ledger-number' | 'amount-limit' | 'contract-id' | 'epoch'
+): EnvCheck {
+  return Object.assign((v: string) => check(v), { logForm })
 }
 
 /** true or false: the value is logged (`env-set SETTLEMENT_ENABLED=true`). */
@@ -710,22 +755,37 @@ export const LIVE_WINDOW_ENV_SET: Readonly<Record<string, EnvCheck>> = {
   CHAIN_V2_ENABLED: envSwitch(),
   CHAIN_V1_PREPARES_ENABLED: envSwitch(),
   SETTLEMENT_ENABLED: envSwitch(),
-  CHAIN_EPOCH: envOpen(
-    matches(/^testnet-[a-z0-9-]{1,40}$/, 'must start with "testnet-"')
+  CHAIN_EPOCH: envPublic(matches(EPOCH, 'must start with "testnet-"'), 'epoch'),
+  // Today's check takes C and 55 base32 characters without a checksum;
+  // the value is logged only when the checksum is valid too.
+  CORE_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
   ),
-  CORE_CONTRACT_ID: envOpen(matches(CONTRACT_ID, 'must be a contract address')),
-  TAB_CONTRACT_ID: envOpen(matches(CONTRACT_ID, 'must be a contract address')),
-  NFT_CONTRACT_ID: envOpen(matches(CONTRACT_ID, 'must be a contract address')),
-  TOKEN_CONTRACT_ID: envOpen(
-    matches(CONTRACT_ID, 'must be a contract address')
+  TAB_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
   ),
-  INDEXER_START_LEDGER: envOpen(
-    matches(POSITIVE_INTEGER, 'must be a ledger number')
+  NFT_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
   ),
-  TAB_DAILY_LIMIT: envOpen(
-    matches(POSITIVE_INTEGER, 'must be a positive integer')
+  TOKEN_CONTRACT_ID: envPublic(
+    matches(CONTRACT_ID, 'must be a contract address'),
+    'contract-id'
   ),
-  TAB_TIP_MAX: envOpen(matches(POSITIVE_INTEGER, 'must be a positive integer')),
+  INDEXER_START_LEDGER: envPublic(
+    matches(POSITIVE_INTEGER, 'must be a ledger number'),
+    'ledger-number'
+  ),
+  TAB_DAILY_LIMIT: envPublic(
+    matches(POSITIVE_INTEGER, 'must be a positive integer'),
+    'amount-limit'
+  ),
+  TAB_TIP_MAX: envPublic(
+    matches(POSITIVE_INTEGER, 'must be a positive integer'),
+    'amount-limit'
+  ),
   OPS_USER_IDS: envOpen(
     matches(
       /^[a-z0-9]{1,64}(,[a-z0-9]{1,64}){0,49}$/,
