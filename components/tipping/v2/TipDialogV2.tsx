@@ -118,6 +118,8 @@ export function TipDialogV2({
   const ids = { custom: useId(), error: useId(), note: useId(), hint: useId() }
   const customRef = useRef<HTMLInputElement>(null)
   const sendRef = useRef<HTMLButtonElement>(null)
+  /** The wallet tip's actions: its send, or the gate's next step. */
+  const walletActionsRef = useRef<HTMLDivElement>(null)
   /** The reader acted in the gate; focus "Send tip" once it opens. */
   const gateActed = useRef(false)
 
@@ -620,6 +622,12 @@ export function TipDialogV2({
             onPhaseChange={onTabPhase}
             onInvalidAmount={onTabInvalidAmount}
             onDone={onDone}
+            // Focus only: the amount and passage stay, no wallet prompt.
+            onTipFromWallet={() =>
+              walletActionsRef.current
+                ?.querySelector<HTMLElement>('button, a[href]')
+                ?.focus()
+            }
           />
 
           {tabOwns ? null : (
@@ -660,7 +668,7 @@ export function TipDialogV2({
                 </details>
               ) : null}
 
-              <div className="tip-actions">
+              <div ref={walletActionsRef} className="tip-actions">
                 <WalletGate
                   state={gate}
                   // With the tab ready, its send is the one primary action.
