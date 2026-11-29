@@ -16,6 +16,7 @@ import {
   isPublishBlockedArticleTitle,
 } from '../../../convex/lib/articleTitle.ts'
 import { documentShapeProblem } from '../../../convex/lib/write/document.ts'
+import { sameExtras, shownExtras } from '../../../lib/drafts/publishExtras.ts'
 import { FIXTURE_CORE, PASSPHRASE, WRITER } from './fake-stellar.ts'
 
 let counter = 0
@@ -371,14 +372,17 @@ const mutations = {
   'write:publish': (
     s,
     user,
-    { id, baseUpdatedAt, permanentCopy, removeCover, removeTags }
+    { id, baseUpdatedAt, permanentCopy, removeCover, removeTags, shown }
   ) => {
     if (!user || !s.users.has(user)) refuse('not-signed-in')
     const u = s.users.get(user)
     const a = s.articles.get(articleArg(id))
     if (!a || a.authorId !== user) refuse('draft-not-found')
     if (a.published) refuse('already-published')
-    if (baseUpdatedAt !== a.updatedAt)
+    // As write.publish: a cover or tags other than the sheet showed is a
+    // change.
+    const extras = shownExtras(a)
+    if (baseUpdatedAt !== a.updatedAt || !shown || !sameExtras(extras, shown))
       refuse('draft-changed', { updatedAt: a.updatedAt })
     const bytes = new TextEncoder().encode(
       JSON.stringify(a.content ?? null)
@@ -397,8 +401,9 @@ const mutations = {
     a.authorUsername = u.username
     // As write.publish: tags and the cover are kept unless the writer
     // removed them on the sheet.
-    if (removeTags === true) a.tags = []
-    if (removeCover === true) delete a.coverImage
+    a.tags = removeTags === true ? [] : extras.tags
+    if (removeCover === true || !extras.cover) delete a.coverImage
+    else a.coverImage = extras.cover
     // A permanent copy only when asked for and this deployment stores one.
     if (permanentCopy === true && s.permanentStorage)
       a.arweaveStatus = 'pending'

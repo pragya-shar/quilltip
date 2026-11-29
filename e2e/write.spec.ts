@@ -661,11 +661,20 @@ test.describe('the desk', () => {
     context,
     page,
   }) => {
+    // Signed out, the empty desk says sign-in waits until Publish.
+    await page.goto('/write')
+    await expect(page.locator('.qt-write-desk__empty-body')).toHaveText(
+      'Readers tip the exact line that got them. You keep 97.5% of every tip. No setup: you sign in when you publish.'
+    )
     await signIn(context, 'u1')
     await page.goto('/write')
     await expect(
       page.getByText('Write something worth a dollar.')
     ).toBeVisible()
+    // Signed in, it says nothing about signing in.
+    await expect(page.locator('.qt-write-desk__empty-body')).toHaveText(
+      'Readers tip the exact line that got them. You keep 97.5% of every tip.'
+    )
     // Tips are testnet here, and the desk says so beside them.
     await expect(
       page.getByText(
@@ -693,6 +702,36 @@ test.describe('the desk', () => {
         timeout: 10_000,
       })
       .toBe(0)
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+  })
+
+  test('signed in, a list the account has not answered or could not read is never shown as an empty desk', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    // Not answered yet: the desk is loading.
+    await control('/__delay?name=write:deskDrafts&ms=4000')
+    await page.goto('/write')
+    await expect(page.getByLabel('Loading your drafts')).toBeVisible()
+    await expect(page.getByText('Write something worth a dollar.')).toHaveCount(
+      0
+    )
+    await control('/__delay?name=write:deskDrafts&ms=0')
+    // Could not be read: said, with Try again.
+    await control('/__fail?name=write:deskDrafts&on=1')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Your writing could not be loaded.')
+    ).toBeVisible()
+    await expect(page.getByText('Write something worth a dollar.')).toHaveCount(
+      0
+    )
+    await expect(page.getByText(/sign in when you publish/)).toHaveCount(0)
+    await control('/__fail?name=write:deskDrafts&on=0')
+    await page.getByRole('button', { name: 'Try again' }).click()
     await expect(
       page.getByText('Write something worth a dollar.')
     ).toBeVisible()
@@ -1659,12 +1698,14 @@ test.describe('publishing', () => {
       )
     })
 
-  test('many tags: two lines at most, and Remove tags removes them all', async ({
+  test('many tags: the first six, the rest behind a count the writer opens, and only tags shown are published', async ({
     context,
     page,
   }) => {
     await signIn(context, 'u1')
     const many = Array.from({ length: 40 }, (_, i) => `Tag number ${i + 1}`)
+    // A blank tag is not a tag: not shown, not published.
+    const stored = [...many.slice(0, 3), '  ', ...many.slice(3)]
     const seeded = await fetch(
       `${BASE}/__seed?run=${encodeURIComponent(run)}`,
       {
@@ -1673,7 +1714,7 @@ test.describe('publishing', () => {
           title: 'The shelf',
           authorId: 'u1',
           authorUsername: 'kim',
-          tags: many,
+          tags: stored,
           content: {
             type: 'doc',
             content: [
@@ -1693,20 +1734,19 @@ test.describe('publishing', () => {
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     const list = sheet.locator('.qt-write-publish__tags-list')
     await expect(list).toBeVisible()
-    const lines = await list.evaluate((el) => {
-      const height = el.getBoundingClientRect().height
-      const lineHeight = parseFloat(getComputedStyle(el).lineHeight)
-      return Math.round(height / lineHeight)
-    })
-    expect(lines).toBeLessThanOrEqual(2)
-    await press(page, sheet.getByRole('button', { name: 'Remove tags' }))
-    await expect(list).toHaveCount(0)
+    await expect(list).toHaveText(`${many.slice(0, 6).join(', ')} and 34 more`)
+    await press(page, sheet.getByRole('button', { name: 'Show all 40 tags' }))
+    // Every tag, whole: nothing is cut off.
+    await expect(list).toHaveText(many.join(', '))
+    expect(
+      await list.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)
+    ).toBe(true)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     const published = (await account()).articles.find((a) => a._id === id) as
       | (Article & { tags?: string[] })
       | undefined
-    expect(published?.tags).toEqual([])
+    expect(published?.tags).toEqual(many)
   })
 
   test('a cover the article page would not draw: no picture, the line says so, and Remove stays', async ({

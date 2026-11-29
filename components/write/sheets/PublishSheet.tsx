@@ -20,6 +20,9 @@ import {
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { TipsStep } from './TipsStep'
 
+/** The tags shown before "and N more". */
+const TAGS_SHOWN = 6
+
 /**
  * The Publish sheet. For a first article without a name or a link, both
  * are asked for and saved first. The line card shows the line people see
@@ -34,6 +37,9 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   // same check as a typed one; saved only by Publish).
   const [linkTyped, setLinkTyped] = useState(false)
   const [tried, setTried] = useState(false)
+  // Every tag that is published is shown: past the first few, behind a
+  // count the writer opens.
+  const [allTags, setAllTags] = useState(false)
   // A second tap never presses what a result put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(
     [
@@ -180,7 +186,24 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
           <span className="qt-write-publish__cover-label">
             Tags
             <span className="qt-write-publish__tags-list">
-              {publish.tags.join(', ')}
+              {(allTags
+                ? publish.tags
+                : publish.tags.slice(0, TAGS_SHOWN)
+              ).join(', ')}
+              {!allTags && publish.tags.length > TAGS_SHOWN ? (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    className="qt-write-publish__tags-more"
+                    aria-expanded={false}
+                    aria-label={`Show all ${publish.tags.length} tags`}
+                    onClick={() => setAllTags(true)}
+                  >
+                    and {publish.tags.length - TAGS_SHOWN} more
+                  </button>
+                </>
+              ) : null}
             </span>
           </span>
           <Button

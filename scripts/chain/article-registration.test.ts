@@ -351,6 +351,7 @@ describe('an article published before its writer confirmed an address', () => {
     )
     const base = (await t.run((ctx) => ctx.db.get(s.articleId)))!.updatedAt
     await as(t, s.authorId).mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: s.articleId,
       baseUpdatedAt: base,
     })

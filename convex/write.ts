@@ -8,8 +8,9 @@
  *   so one device can never silently replace another's words; with `clientId` a repeated create
  *   returns the draft it already made. It never touches the excerpt, tags,
  *   cover image or writer notes; `publish` sets the excerpt from the words
- *   and keeps the tags and the cover image, unless `removeTags` or
- *   `removeCover` is set (the writer's choice on the Publish sheet).
+ *   and keeps the tags and the cover image the Publish sheet showed
+ *   (`shown`; a draft that holds others is `draft-changed`), unless
+ *   `removeTags` or `removeCover` is set (the writer's choice there).
  * - `publish` requires the `updatedAt` the writer last saw, so the text
  *   published is the text on their screen; it refuses a document that is too
  *   large, stores the document's reading form (`publishedDocument`), and
@@ -65,6 +66,7 @@ import { permanentStorageEnabled } from './permanentStorage'
 import { chainOrNull, registrationOf } from './publishing'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
+import { sameExtras, shownExtras } from '../lib/drafts/publishExtras'
 import { isArticleLocked } from '../lib/articles/publishedLock'
 
 /**
@@ -346,6 +348,12 @@ export const publish = mutation({
     removeCover: v.optional(v.boolean()),
     /** The writer pressed Remove on the draft's tags. */
     removeTags: v.optional(v.boolean()),
+    /** The cover and tags the Publish sheet showed (before any Remove), in
+     * their shown form (lib/drafts/publishExtras.ts). */
+    shown: v.object({
+      cover: v.union(v.string(), v.null()),
+      tags: v.array(v.string()),
+    }),
   },
   returns: v.object({
     id: v.id('articles'),
@@ -358,7 +366,14 @@ export const publish = mutation({
     const userId = await requireUser(ctx)
     const article = await ownArticle(ctx, userId, args.id)
     if (article.published) throw new ConvexError({ code: 'already-published' })
-    if (args.baseUpdatedAt !== article.updatedAt) {
+    // Nothing is published that the writer was not shown: a cover or tags
+    // changed elsewhere since the sheet showed them is a change, as words
+    // are (its time stays the draft's own, so asking again does not pass).
+    const extras = shownExtras(article)
+    if (
+      args.baseUpdatedAt !== article.updatedAt ||
+      !sameExtras(extras, args.shown)
+    ) {
       throw new ConvexError({
         code: 'draft-changed',
         updatedAt: article.updatedAt,
@@ -407,16 +422,17 @@ export const publish = mutation({
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
     // The excerpt comes from the words. Tags and a cover image are the
-    // writer's: kept, unless they removed them on the Publish sheet.
     const excerpt = firstLineOf(content) || undefined
-    const tags = args.removeTags ? [] : (article.tags ?? [])
+    // writer's: kept as shown (a blank tag is dropped), unless they
+    // removed them on the Publish sheet.
+    const tags = args.removeTags ? [] : extras.tags
     await ctx.db.patch(article._id, {
       published: true,
       publishedAt: updatedAt,
       content,
       excerpt,
       tags,
-      ...(args.removeCover ? { coverImage: undefined } : {}),
+      coverImage: args.removeCover ? undefined : (extras.cover ?? undefined),
       readTime: estimateArticleReadingMinutes(content),
       searchContent: buildSearchContent(article.title, excerpt, {
         tags,

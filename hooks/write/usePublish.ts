@@ -34,6 +34,7 @@ import { tipsBeforePublishing } from '@/lib/drafts/tipsRegistrar'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
+import { shownExtras } from '@/lib/drafts/publishExtras'
 
 export type PublishProps = {
   session: DraftSession
@@ -49,6 +50,12 @@ function plainError(error: unknown): string {
     return `${error.data} Nothing was published.`
   return 'Publishing did not work. Nothing was published. Try again.'
 }
+
+const OFFLINE_WORDS =
+  'You are offline, so nothing was published. Publish again when you are back online.'
+/** A retry that ended because the writer left the sheet, or went offline. */
+const LEFT = Symbol('left')
+const OFFLINE = Symbol('offline')
 
 export function usePublish({ session, shareLineLost }: PublishProps) {
   const router = useRouter()
@@ -112,13 +119,20 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
     api.articles.getArticleById,
     serverId ? { id: serverId as Id<'articles'> } : 'skip'
   ) as { coverImage?: string; tags?: string[] } | null | undefined
+  // What the sheet shows of them; the press sends it, and the account
+  // publishes them only if the draft still holds exactly this.
+  const shown = shownExtras(row ?? {})
   const [coverRemoved, setCoverRemoved] = useState(false)
-  const cover = coverRemoved ? null : row?.coverImage?.trim() || null
+  const cover = coverRemoved ? null : shown.cover
   const [tagsRemoved, setTagsRemoved] = useState(false)
-  const tags = tagsRemoved
-    ? []
-    : (row?.tags ?? []).map((tag) => tag.trim()).filter(Boolean)
-  const loading = user === undefined || link === undefined || !tipsWords
+  const tags = tagsRemoved ? [] : shown.tags
+  // Publish is offered once the draft's own record is here: nothing it
+  // holds is published unseen.
+  const loading =
+    user === undefined ||
+    link === undefined ||
+    !tipsWords ||
+    (!!serverId && row === undefined)
   const line = session.record.shareLine?.text ?? firstFullSentence(doc)
 
   /** Publishes; `profile` when the first-article form was shown. */
@@ -148,23 +162,26 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
           }
           username = saved.username
         }
+        const online = () =>
+          (
+            convex as {
+              connectionState?: () => { isWebSocketConnected: boolean }
+            }
+          ).connectionState?.().isWebSocketConnected ?? true
         // The account must hold exactly what the writer sees, within a
         // few seconds; and the writer must still be here.
         const outcome = await publishWhenSaved({
           session,
           stillOpen: () => open.current,
-          online: () =>
-            (
-              convex as {
-                connectionState?: () => { isWebSocketConnected: boolean }
-              }
-            ).connectionState?.().isWebSocketConnected ?? true,
+          online,
           publish: async (id, base) => {
+            const seenExtras = shown
             const send = (at: number) =>
               publishDraft({
                 id: id as Id<'articles'>,
                 baseUpdatedAt: at,
                 permanentCopy: false,
+                shown: seenExtras,
                 ...(coverRemoved ? { removeCover: true } : {}),
                 ...(tagsRemoved ? { removeTags: true } : {}),
               })
@@ -185,15 +202,17 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
               if (refusal?.code !== 'draft-changed') throw error
               const moved = await retryBase(session, refusal.updatedAt, seen)
               if (moved === null) throw error
+              // The second ask is held to the first one's rules: the writer
+              // is still on the sheet, and online.
+              if (!open.current) throw LEFT
+              if (!online()) throw OFFLINE
               return send(moved)
             }
           },
         })
         if (outcome.kind === 'left') return
         if (outcome.kind === 'offline') {
-          setFailure(
-            'You are offline, so nothing was published. Publish again when you are back online.'
-          )
+          setFailure(OFFLINE_WORDS)
           return
         }
         if (outcome.kind === 'not-saved') {
@@ -216,6 +235,11 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
           path: buildArticlePublicPath(username, result.slug),
         })
       } catch (error) {
+        if (error === LEFT) return
+        if (error === OFFLINE) {
+          setFailure(OFFLINE_WORDS)
+          return
+        }
         if (refusalCode(error)?.code === 'already-published') {
           // Published already (from another tab or device): say so and
           // offer the way to it.
@@ -243,6 +267,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
       convex,
       coverRemoved,
       line,
+      shown,
       tagsRemoved,
       publishDraft,
       session,

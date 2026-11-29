@@ -103,7 +103,11 @@ async function makeDrafts(client: Client, n: number, prefix = 'Draft') {
 async function publish(client: Client, id: Id<'articles'>) {
   vi.advanceTimersByTime(1)
   const base = await getUpdatedAt(client, id)
-  return client.mutation(api.write.publish, { id, baseUpdatedAt: base })
+  return client.mutation(api.write.publish, {
+    shown: { cover: null, tags: [] },
+    id,
+    baseUpdatedAt: base,
+  })
 }
 
 let tRef: World['t']
@@ -897,7 +901,11 @@ describe('writes that are not edits leave a draft as the writer left it', () => 
     const base = (await draftPages(w.writer)).items[0]!.updatedAt
     vi.advanceTimersByTime(1)
     await expect(
-      w.writer.mutation(api.write.publish, { id, baseUpdatedAt: base })
+      w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id,
+        baseUpdatedAt: base,
+      })
     ).resolves.toMatchObject({ id })
   })
 
