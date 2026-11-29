@@ -18,7 +18,8 @@ export type Shard = {
 /**
  * What is wrong with a shard list, one sentence per problem: a shard that
  * names a suite `scripts/fixture-suites.ts` does not define, a suite whose
- * server file is gone, a shard left with no suite, a suite in no shard.
+ * server file is gone, a shard left with no suite, a suite that names a
+ * shard of its own which does not list it, a suite in no shard.
  */
 export function shardProblems(
   shards: readonly Shard[],
