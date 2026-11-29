@@ -181,13 +181,120 @@ fn l5_no_granted_key_gets_a_spend_limit_above_the_key_cap() {
         try_gift(&f, &funder, &reader, 1),
         TabError::GrantKeyCapExceeded
     );
-    // A new key is capped at the whole gift: refused once the gift is above
-    // `key_cap`, taken at it.
+    // A new key is capped at the whole gift and at `key_cap`: with the gift
+    // above `key_cap` it is taken, capped at `key_cap`.
     let k = signing_key("limits-new-key");
-    assert!(try_gift_key(&f, &funder, &reader, 0, new_key(&f, &k, DAY)).is_ok());
+    let a = try_gift_key(&f, &funder, &reader, 0, new_key(&f, &k, DAY))
+        .expect("new key")
+        .expect("id");
+    assert_eq!(
+        f.client().session_key(&reader, &a).unwrap().spend_limit,
+        GIFT
+    );
     let k2 = signing_key("limits-new-key-2");
-    let r = try_gift_key(&f, &funder, &reader, GIFT, new_key(&f, &k2, DAY));
-    assert_tab_err!(r, TabError::GrantKeyCapExceeded);
+    let b = try_gift_key(&f, &funder, &reader, GIFT, new_key(&f, &k2, DAY))
+        .expect("new key with a gift")
+        .expect("id");
+    assert_eq!(f.client().gift(&reader), 2 * GIFT);
+    assert_eq!(
+        f.client().session_key(&reader, &b).unwrap().spend_limit,
+        GIFT
+    );
+}
+
+#[test]
+fn l5_a_first_grant_above_the_key_cap_is_refused_whatever_its_spend_limit() {
+    let f = Fixture::new();
+    let funder = grantor_only(&f);
+    f.set_grant_limits(100 * GIFT, 100 * GIFT, GIFT);
+    let (_, over) = first(&f, &funder, GIFT + 1, GIFT);
+    assert_tab_err!(over, TabError::GrantKeyCapExceeded);
+    let (_, at) = first(&f, &funder, GIFT, GIFT);
+    assert!(at.is_ok());
+}
+
+#[test]
+fn l7_a_lowered_key_cap_never_strands_a_gift() {
+    let f = Fixture::new();
+    let funder = grantor_only(&f);
+    f.set_grant_limits(100 * GIFT, 100 * GIFT, GIFT);
+    let reader = Address::generate(&f.e);
+    let key = signing_key("limits-strand");
+    try_grant(&f, &funder, &reader, GIFT, &key, until(&f), GIFT)
+        .expect("grant")
+        .expect("id");
+    // The admin lowers `key_cap` below the gift; the first key ends.
+    f.set_grant_limits(100 * GIFT, 100 * GIFT, GIFT / 2);
+    f.advance(2 * DAY);
+    // A new key for the gift is taken, capped at `key_cap`, and spends it.
+    let k = signing_key("limits-strand-new");
+    let id = try_gift_key(&f, &funder, &reader, 0, new_key(&f, &k, DAY))
+        .expect("new key")
+        .expect("id");
+    assert_eq!(
+        f.client().session_key(&reader, &id).unwrap().spend_limit,
+        GIFT / 2
+    );
+    let writer = Address::generate(&f.e);
+    assert_eq!(tip(&f, &reader, &writer, id, &k, GIFT / 2).gross, GIFT / 2);
+    // The rest of the gift gets the next key.
+    let k2 = signing_key("limits-strand-next");
+    let id2 = try_gift_key(&f, &funder, &reader, 0, new_key(&f, &k2, DAY))
+        .expect("next key")
+        .expect("id");
+    assert_eq!(
+        tip(&f, &reader, &writer, id2, &k2, GIFT / 2).gross,
+        GIFT / 2
+    );
+    assert_eq!(f.client().gift(&reader), 0);
+}
+
+#[test]
+fn l3_many_ledgers_within_one_grant_day_share_one_budget() {
+    let f = Fixture::new();
+    let funder = grantor_only(&f);
+    f.set_grant_limits(GIFT, 10 * GIFT, 10 * GIFT);
+    set_time(&f, 7 * GRANT_DAY_SECONDS + 10);
+    let (_, a) = first(&f, &funder, GIFT, GIFT);
+    assert!(a.is_ok());
+    // Many ledgers later, the same UTC day: the day's budget is spent.
+    f.advance(5_000);
+    set_time(&f, 8 * GRANT_DAY_SECONDS - 1);
+    let (_, b) = first(&f, &funder, MIN_DEPOSIT, MIN_DEPOSIT);
+    assert_tab_err!(b, TabError::GrantDailyCapReached);
+}
+
+#[test]
+fn the_day_and_the_reader_total_are_kept_where_they_last() {
+    use crate::storage::TabKey;
+    use soroban_sdk::testutils::storage::Persistent as _;
+    let f = Fixture::new();
+    let funder = grantor_only(&f);
+    f.set_grant_limits(10 * GIFT, GIFT, 10 * GIFT);
+    let (reader, a) = first(&f, &funder, GIFT, GIFT);
+    assert!(a.is_ok());
+    f.e.as_contract(&f.tab, || {
+        let s = f.e.storage();
+        assert!(s.instance().has(&TabKey::GrantDay));
+        assert!(s.instance().has(&TabKey::GrantLimits));
+        assert!(s.persistent().has(&TabKey::GrantedTotal(reader.clone())));
+        assert!(!s.temporary().has(&TabKey::GrantDay));
+        assert!(!s.temporary().has(&TabKey::GrantedTotal(reader.clone())));
+    });
+    // A reader's total keeps its value past its time to live.
+    let key = TabKey::GrantedTotal(reader.clone());
+    let ttl =
+        f.e.as_contract(&f.tab, || f.e.storage().persistent().get_ttl(&key));
+    f.advance(ttl - 1);
+    // Keeps the instance live; the reader's total is not touched.
+    f.set_grant_limits(10 * GIFT, GIFT, 10 * GIFT);
+    f.advance(2);
+    assert_eq!(f.client().granted_total(&reader), GIFT);
+    let k = signing_key("limits-ttl-new");
+    assert_tab_err!(
+        try_gift_key(&f, &funder, &reader, MIN_DEPOSIT, new_key(&f, &k, DAY)),
+        TabError::GrantReaderCapReached
+    );
 }
 
 #[test]
@@ -251,6 +358,10 @@ enum Op {
     Gift(usize, i128),
     /// Seconds forward.
     Wait(u64),
+    /// A new granted key for reader `n`, with `amount` (0: re-keying).
+    NewKey(usize, i128),
+    /// Ledgers forward, in the same grant day.
+    Ledgers(u32),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -258,6 +369,9 @@ fn op() -> impl Strategy<Value = Op> {
         (MIN_DEPOSIT..=3 * XLM).prop_map(Op::First),
         (0usize..4, MIN_DEPOSIT..=3 * XLM).prop_map(|(r, a)| Op::Gift(r, a)),
         (0u64..=GRANT_DAY_SECONDS / 2).prop_map(Op::Wait),
+        (0usize..4, prop_oneof![Just(0i128), MIN_DEPOSIT..=3 * XLM])
+            .prop_map(|(r, a)| Op::NewKey(r, a)),
+        (1u32..=2 * DAY).prop_map(Op::Ledgers),
     ]
 }
 
@@ -304,6 +418,20 @@ proptest! {
                     now += s;
                     set_time(&f, now);
                 }
+                Op::NewKey(n, amount) => {
+                    if let Some(reader) = readers.get(n % readers.len().max(1)).cloned() {
+                        let idx = n % readers.len();
+                        let k = signing_key(&std::format!("prop-limits-new-{i}"));
+                        if matches!(
+                            try_gift_key(&f, &funder, &reader, amount, new_key(&f, &k, DAY)),
+                            Ok(Ok(_))
+                        ) {
+                            *by_day.entry(day).or_default() += amount;
+                            totals[idx] += amount;
+                        }
+                    }
+                }
+                Op::Ledgers(l) => f.advance(l),
             }
             for given in by_day.values() {
                 prop_assert!(*given <= daily);

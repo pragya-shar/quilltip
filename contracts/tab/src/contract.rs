@@ -480,6 +480,9 @@ impl QuillTipTab {
         if spend_limit > amount {
             err(e, TabError::GrantCapAboveAmount);
         }
+        // The whole gift is capped too: a gift above `key_cap` could never
+        // be keyed again once its key ended.
+        check_key_cap(e, &limits, amount);
         check_key_cap(e, &limits, spend_limit);
         check_key_args(e, &public_key, valid_until, spend_limit);
         check_grant_life(e, valid_until);
@@ -515,7 +518,7 @@ impl QuillTipTab {
     ///   not past its `valid_until`) gets its cap raised by `amount`, so the
     ///   reader keeps tipping with no new approval.
     /// - `GiftKey::New(public_key, valid_until)`: registers a new granted
-    ///   key, capped at the whole gift after the call, for a reader granted
+    ///   key, capped at the whole gift after the call and at `key_cap`, for a reader granted
     ///   before (`grant_session`). `amount` may be 0 when a gift is unspent:
     ///   a new phone, or a key that ended, with no transfer.
     /// - With `amount > 0`, refused while a withdrawal is pending, so a gift
@@ -582,10 +585,6 @@ impl QuillTipTab {
             storage::set_gift(e, &reader, gift_after);
             gift_after
         };
-        if raised.is_none() {
-            // A new granted key is capped at the whole gift.
-            check_key_cap(e, &limits, gift_after);
-        }
         let key_id = match (key, raised) {
             (_, Some((id, mut k))) => {
                 k.spend_limit = checked_add(e, k.spend_limit, amount);
@@ -606,14 +605,17 @@ impl QuillTipTab {
                 id
             }
             (GiftKey::New(public_key, valid_until), None) => {
-                let id = do_register_key(e, &reader, public_key, valid_until, gift_after);
+                // Capped at the whole gift and at `key_cap`, so a lowered
+                // `key_cap` never leaves a gift with no key that can spend it.
+                let spend_limit = gift_after.min(limits.key_cap);
+                let id = do_register_key(e, &reader, public_key, valid_until, spend_limit);
                 storage::set_granted(e, &reader, id);
                 SessionGranted {
                     funder,
                     reader,
                     key_id: id,
                     amount,
-                    spend_limit: gift_after,
+                    spend_limit,
                     gift_after,
                 }
                 .publish(e);
@@ -823,9 +825,11 @@ impl QuillTipTab {
     }
 
     /// Sets the grant limits. Admin only: a grantor cannot raise them. Each
-    /// must be positive. The limits are read only by `grant_session` and
-    /// `grant_gift`: no setting can stop a granted key's tips from settling,
-    /// a withdrawal or a revocation.
+    /// must be positive. The event is emitted on every call. The limits are
+    /// read only by `grant_session` and `grant_gift`: no setting can stop a
+    /// granted key's tips from settling, a withdrawal or a revocation, and a
+    /// new key for an existing gift is capped at `min(gift, key_cap)`, so a
+    /// lowered `key_cap` never strands a gift.
     #[only_admin]
     pub fn set_grant_limits(e: &Env, daily_cap: i128, reader_cap: i128, key_cap: i128) {
         if daily_cap <= 0 || reader_cap <= 0 || key_cap <= 0 {
