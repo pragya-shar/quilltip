@@ -20,8 +20,7 @@ import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { useBalanceReading } from '@/shell/balance'
-// The state and the switch only: the first tip's rules load with it.
-import { firstTipState, useFirstTip } from '@/shell/firstTipState'
+import type { FirstTipState } from '@/shell/firstTipState'
 import { useEarlyPress } from '@/hooks/read/useEarlyPress'
 // The store only (a first load may hold it): the session a press is made in.
 import { paymentsStore } from '@/lib/payments/store'
@@ -54,10 +53,9 @@ const LiveArrivalSlot = dynamic(
 const FirstTipHandoff = dynamic(() => import('./FirstTipHandoff'), {
   ssr: false,
 })
-const FirstTipOpening = dynamic(
-  () => import('./FirstTipHandoff').then((module) => module.FirstTipOpening),
-  { ssr: false }
-)
+/** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey). */
+const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+const NO_FIRST_TIP: FirstTipState = { phase: 'idle' }
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -255,7 +253,10 @@ export function TipBar({
   const auth = reading.auth
   // A newcomer's first tip on this article: taken at a signed-out press,
   // its account and practice money opening, then handed to this bar.
-  const newcomer = useFirstTip(article.id)
+  // The store's state arrives through the hand-off, mounted from the press,
+  // so none of the first tip is in this page's first load.
+  const [newcomer, setNewcomer] = useState(NO_FIRST_TIP)
+  const [firstTipOn, setFirstTipOn] = useState(false)
   const newcomerHeld =
     newcomer.phase === 'opening' ||
     newcomer.phase === 'ready' ||
@@ -430,13 +431,12 @@ export function TipBar({
       }
       // A newcomer's tip: the first-tip sheet (a passkey, then this tip),
       // when that path is on; else sign-in, as before.
-      if (kind === 'tip' && intent && firstTipState.enabled()) {
+      if (FIRST_TIP && kind === 'tip' && intent) {
         void import('@/shell/firstTipBar')
           .then((m) => m.openFirstTip(intent))
           .then((opened) => {
-            if (!opened) return toSignIn()
-            // The bar's view of the wait, ready before the sheet closes.
-            void import('./FirstTipHandoff')
+            if (opened) setFirstTipOn(true)
+            else toSignIn()
           }, toSignIn)
         return
       }
@@ -575,12 +575,22 @@ export function TipBar({
   // The view loads with the first tip (the sheet opens long before).
   const newcomerOpening =
     newcomer.phase === 'opening' ? (
-      <FirstTipOpening
+      <TipControl
+        state={{
+          phase: 'other',
+          words: 'Sending',
+          amount: newcomer.amount,
+          busy: true,
+          detail: newcomer.detail,
+        }}
         amount={newcomer.amount}
-        detail={newcomer.detail}
-        passage={newcomer.passage !== null}
+        amounts={[]}
+        onAmountChange={() => {}}
+        onTip={() => {}}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
+        target={newcomer.passage ? 'passage' : 'article'}
+        allowOther={false}
       />
     ) : null
   let held: React.ReactNode
@@ -789,9 +799,10 @@ export function TipBar({
           {TESTNET_SENTENCE}
         </p>
       ) : null}
-      {newcomer.phase !== 'idle' ? (
+      {firstTipOn ? (
         <FirstTipHandoff
-          newcomer={newcomer}
+          articleId={article.id}
+          onState={setNewcomer}
           ready={!signedOut && !!live && tip.ready}
           passage={passage}
           amountCents={tip.amount?.cents ?? null}

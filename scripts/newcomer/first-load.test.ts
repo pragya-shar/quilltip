@@ -2,32 +2,34 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 /**
- * Every page's first load may hold the first tip's state and switch
- * (shell/firstTipState.ts), never its rules (shell/firstTip.ts) or what the
- * bar calls (shell/firstTipBar.ts), the title rule or the bar's hand-off
- * (components/read/FirstTipHandoff.tsx): those load when a first tip starts.
- * This holds with the path switched on, not only in a build with it off.
+ * None of the first tip is in a page's first load, with the path switched
+ * on as well as off: only its sheet's declaration (a title from props) and
+ * the balance's hold point (shell/figureHold.ts, which the first tip's
+ * store plugs into when it loads). The tip bar takes types only, and loads
+ * the rest from the press.
  */
 const staticImports = (path: string): string[] =>
   [...readFileSync(path, 'utf8').matchAll(/^import[^;]*?from '([^']+)'/gm)]
     .filter((m) => !/^import type /.test(m[0]))
     .map((m) => m[1] ?? '')
 
-const RULES = /(^|\/)(firstTip(Bar)?|FirstTipHandoff|newcomer\/title)$/
+const FIRST_TIP =
+  /(^|\/)(firstTip(Bar|State)?|FirstTipHandoff|newcomer\/title)$/
 
 describe('the first tip in a first load', () => {
-  it('the state module imports only React and types', () => {
-    expect(staticImports('shell/firstTipState.ts')).toEqual(['react'])
-  })
-
-  it('the sheet declaration imports only types: its title comes in props', () => {
-    expect(staticImports('shell/sheets/newcomer.ts')).toEqual([])
-  })
+  for (const path of ['shell/figureHold.ts', 'shell/sheets/newcomer.ts'])
+    it(`${path} imports nothing`, () => {
+      expect(staticImports(path)).toEqual([])
+    })
 
   for (const path of ['shell/liveBalance.ts', 'components/read/TipBar.tsx'])
-    it(`${path} imports the state module, not the first tip's rules`, () => {
-      const imports = staticImports(path)
-      expect(imports.filter((from) => RULES.test(from))).toEqual([])
-      expect(imports.some((from) => /firstTipState$/.test(from))).toBe(true)
+    it(`${path} imports none of the first tip`, () => {
+      expect(
+        staticImports(path).filter((from) => FIRST_TIP.test(from))
+      ).toEqual([])
     })
+
+  it('the balance reads the hold point', () => {
+    expect(staticImports('shell/liveBalance.ts')).toContain('./figureHold')
+  })
 })

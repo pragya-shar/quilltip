@@ -4,8 +4,12 @@ import {
   firstTipUnderWay,
   type FirstTipState,
 } from './firstTipState'
+import { figureHold } from './figureHold'
 
 export { firstTipUnderWay, type FirstTipState }
+
+// The balance figures wait while a first tip is on its way.
+figureHold.plug(firstTipUnderWay, firstTipState.subscribe)
 
 /**
  * A newcomer's first tip: a signed-out press on "Tip this line $1" that

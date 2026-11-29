@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { useConvexAuth } from 'convex/react'
 import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import type { BalanceReading } from './balance'
-import { firstTipState, firstTipUnderWay } from './firstTipState'
+import { figureHold } from './figureHold'
 
 const noFirstTip = () => false
 
@@ -32,11 +32,11 @@ export function useLiveBalance(): BalanceReading {
   // A newcomer's first tip is on its way: its account and practice money
   // arrive before the tip is accepted, and no figure moves before that.
   // The store ends the hold on acceptance, a refusal, a drop, sign-out
-  // and its own time limits (shell/firstTip.ts). Only the state module is
-  // in a first load (shell/firstTipState.ts).
+  // and its own time limits (shell/firstTip.ts, which plugs in the hold
+  // when it loads: none of it is in a first load).
   const holding = useSyncExternalStore(
-    firstTipState.subscribe,
-    firstTipUnderWay,
+    figureHold.subscribe,
+    figureHold.held,
     noFirstTip
   )
   // Payments failed (no code, or no session answer): the item says

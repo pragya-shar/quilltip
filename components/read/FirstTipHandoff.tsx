@@ -1,16 +1,13 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import {
-  TipControl,
-  type TipControlProps,
-} from '@/system/components/TipControl'
-import type { FirstTipState } from '@/shell/firstTipState'
+import { useFirstTip, type FirstTipState } from '@/shell/firstTipState'
 import type { ChosenLine } from './LineEngine'
 
 type Props = {
-  /** The store's first tip for this article (never idle here). */
-  newcomer: FirstTipState
+  articleId: string
+  /** Tells the bar the store's first tip for this article, as it changes. */
+  onState: (state: FirstTipState) => void
   /** The bar's controller can send for the signed-in reader now. */
   ready: boolean
   /** The line the bar shows as chosen. */
@@ -31,14 +28,16 @@ type Props = {
 }
 
 /**
- * A newcomer's first tip, handed to the tip bar: loaded only once a first
- * tip exists on this article, so none of it is in the page's first load.
+ * A newcomer's first tip, handed to the tip bar: mounted from the press
+ * that opened the first-tip sheet, so none of it is in the page's first
+ * load. It tells the bar the store's state (the bar draws "Sending").
  * Ready: sent once through the bar's controller, for exactly the line and
  * amount its press stated, then settled on Sent or a confirmed refusal.
  * Not taken when the store has let it go (`handed` false). Draws nothing.
  */
 export default function FirstTipHandoff({
-  newcomer,
+  articleId,
+  onState,
   ready,
   passage,
   amountCents,
@@ -50,6 +49,8 @@ export default function FirstTipHandoff({
   checking,
   onSaid,
 }: Props) {
+  const newcomer = useFirstTip(articleId)
+  useEffect(() => onState(newcomer), [newcomer, onState])
   const sent = useRef<{ id: string; note: string | null } | null>(null)
   useEffect(() => {
     if (newcomer.phase !== 'ready' || !ready) return
@@ -96,33 +97,4 @@ export default function FirstTipHandoff({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, checking])
   return null
-}
-
-/** The bar while a first tip's account opens: taken, not sent. */
-export function FirstTipOpening({
-  amount,
-  detail,
-  passage,
-  recipient,
-  recipientFirstName,
-}: {
-  amount: NonNullable<TipControlProps['amount']>
-  detail: string
-  passage: boolean
-  recipient: string
-  recipientFirstName?: string
-}) {
-  return (
-    <TipControl
-      state={{ phase: 'other', words: 'Sending', amount, busy: true, detail }}
-      amount={amount}
-      amounts={[]}
-      onAmountChange={() => {}}
-      onTip={() => {}}
-      recipient={recipient}
-      recipientFirstName={recipientFirstName}
-      target={passage ? 'passage' : 'article'}
-      allowOther={false}
-    />
-  )
 }
