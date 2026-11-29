@@ -1140,6 +1140,84 @@ export const run = internalAction({
   },
 })
 
+/** Automatic reconciliations of one fence before it is left to an operator. */
+export const AUTO_TRIES = 6
+/** The wait after the first automatic try; it doubles after each later one. */
+export const AUTO_BACKOFF_MS = 10 * 60 * 1000
+/** Readers one `reconcileFenced` call starts. */
+export const AUTO_PER_CALL = 5
+/** Fenced accounts one call looks at, oldest fence first. */
+const AUTO_SCAN = 200
+
+type OrderFence = NonNullable<Doc<'tabAccounts'>['orderFence']>
+
+/** Whether an automatic reconciliation of this fence is due at `now`. */
+export function autoReconcileDue(fence: OrderFence, now: number): boolean {
+  const tries = fence.autoTries ?? 0
+  if (tries >= AUTO_TRIES) return false
+  if (tries === 0) return true
+  return now - (fence.autoAt ?? 0) >= AUTO_BACKOFF_MS * 2 ** (tries - 1)
+}
+
+/**
+ * Cron: starts `run` with `apply` for fenced readers of the current network
+ * and chain epoch, at most `AUTO_PER_CALL` a call, each fence at most
+ * `AUTO_TRIES` times with a doubling wait. A reconciliation refuses what it
+ * cannot prove and then writes nothing, so a try that is refused (an event
+ * of the reader still `pending` or `error`, an account that moved) only
+ * leaves the fence. The try is counted on the fence before `run` starts.
+ * `chain/indexer:returnErrors` gives a fence its tries back. Accounts marked
+ * `reconcileRequired` alone are left to an operator.
+ * `TAB_FENCE_AUTO_RECONCILE=off` stops it.
+ */
+export const reconcileFenced = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    if (process.env.TAB_FENCE_AUTO_RECONCILE?.trim() === 'off') {
+      return { off: true, started: [] as string[] }
+    }
+    const fenced = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_order_fence', (q) => q.gt('orderFence.since', 0))
+      .take(AUTO_SCAN)
+    const started: string[] = []
+    if (fenced.length === 0) return { off: false, started }
+    const chain = readChainEnv()
+    const now = Date.now()
+    for (const account of fenced) {
+      if (started.length >= AUTO_PER_CALL) break
+      const fence = account.orderFence
+      if (!fence || !autoReconcileDue(fence, now)) continue
+      if (
+        account.network !== chain.network ||
+        account.chainEpoch !== chain.chainEpoch
+      ) {
+        continue
+      }
+      const tries = (fence.autoTries ?? 0) + 1
+      await ctx.db.patch(account._id, {
+        orderFence: { ...fence, autoTries: tries, autoAt: now },
+      })
+      if (tries === AUTO_TRIES) {
+        console.error(
+          JSON.stringify({
+            code: 'CHAIN_TAB_FENCE_AUTO_LAST_TRY',
+            tabAccountId: String(account._id),
+            reason: fence.reason,
+          })
+        )
+      }
+      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
+        reader: account.readerAddress,
+        apply: true,
+        note: `automatic, order fence ${fence.reason}, try ${tries}`,
+      })
+      started.push(account.readerAddress)
+    }
+    return { off: false, started }
+  },
+})
+
 async function staleReserves(
   ctx: QueryCtx,
   olderThanMs: number,
@@ -1206,6 +1284,8 @@ async function reconcileRequired(ctx: QueryCtx, limit: number) {
       ledger: account.reconcileRequired?.ledger ?? null,
       /** Why the account is fenced (`orderFence.reason`), or null. */
       fence: account.orderFence?.reason ?? null,
+      /** Automatic reconciliations started for the fence (`reconcileFenced`). */
+      autoTries: account.orderFence?.autoTries ?? 0,
       since: Math.min(
         account.reconcileRequired?.since ?? Infinity,
         account.orderFence?.since ?? Infinity

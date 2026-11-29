@@ -290,7 +290,18 @@ export const tabTables = {
      * account accepts no tab tip until a reconciliation against the
      * contract clears it.
      */
-    orderFence: v.optional(v.object({ since: v.number(), reason: v.string() })),
+    orderFence: v.optional(
+      v.object({
+        since: v.number(),
+        reason: v.string(),
+        /**
+         * Automatic reconciliations started for this fence
+         * (`chain/tabReconcile:reconcileFenced`), and when the last began.
+         */
+        autoTries: v.optional(v.number()),
+        autoAt: v.optional(v.number()),
+      })
+    ),
     /**
      * The newest Tab event id handled for this account (its high-water
      * mark). An older event handled after it is out of chain order and

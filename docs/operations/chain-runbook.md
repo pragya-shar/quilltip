@@ -270,7 +270,7 @@ It refuses, and writes nothing, when it cannot prove the release:
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                       |
 | `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                     |
-| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                                                                |
+| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Return `error` rows first ([Handler errors](#handler-errors)), then dispatch (`chain/indexer:redispatch`).                                                     |
 | `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again. |
 | `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                    |
 | `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                             |
@@ -336,9 +336,10 @@ step. It only advances an account's position from its own stored events for
 the configured Tab and chain epoch, and preserves the position from a later
 reconciliation. It can resume after an interruption. Before enabling practice
 grants, check the current Tab contract's event rows for `handled: "error"`
-in the current network and chain epoch. Resolve outstanding handler errors
-and reconcile the affected accounts. A zero-update seed does not check for
-those errors.
+in the current network and chain epoch (`chain/indexer:returnErrors '{}'`
+lists them). Resolve outstanding handler errors
+([Handler errors](#handler-errors)) and reconcile the affected accounts. A
+zero-update seed does not check for those errors.
 
 `/ops/chain` and `chain/tabReconcile:listReconcileRequired` list fenced
 readers under "Waiting for a reconciliation", with the reason. Only a
@@ -347,6 +348,47 @@ reconciliation lifts the fence (step 3 of the correction above, with
 of every key the server holds unmarked. It refuses `CHANGED` while the
 account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
 an event of the reader is `pending` or `error`.
+
+The cron `reconcile fenced tab accounts` (every 5 minutes,
+`chain/tabReconcile:reconcileFenced`) starts that reconciliation, with
+`apply`, for up to 5 fenced readers of the current network and chain epoch a
+call. Each fence gets 6 tries: the first at once, the next after 10 minutes,
+then 20, 40, 80 and 160 minutes. A refused try writes nothing and
+leaves the fence. The list shows the tries started (`autoTries`). After the
+last, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY` and the reader waits for
+an operator: find the refusal on the `tabReconcile.run result` line, fix its
+cause and run the correction by hand. Accounts marked `reconcileRequired`
+alone are not reconciled automatically. `TAB_FENCE_AUTO_RECONCILE=off`
+stops the cron.
+
+### Handler errors
+
+A handler that throws stores its event as `error` (`CHAIN_INDEXER_HANDLER_ERROR`
+in the logs) and fences the reader. The handler may have written part of
+its changes, so only a reconciliation repairs the account. After the
+handler is fixed and deployed:
+
+1. List the rows. It writes nothing:
+
+   ```bash
+   bunx convex run chain/indexer:returnErrors '{}'
+   ```
+
+2. Return them to `pending`, all of them or the ones named:
+
+   ```bash
+   bunx convex run chain/indexer:returnErrors '{"apply":true}'
+   bunx convex run chain/indexer:returnErrors '{"eventIds":["…"],"apply":true}'
+   ```
+
+   Each Tab row's reader is fenced (`handler_error`), also for an error
+   stored before the fence on handler errors existed. A reader already fenced
+   keeps its fence and gets its 6 automatic tries back.
+
+3. Dispatch them again: `bunx convex run chain/indexer:redispatch '{}'`. A
+   row that throws again goes back to `error`.
+4. Once no row of the reader is `pending` or `error`, the next automatic try
+   reconciles it, or run the correction by hand.
 
 ## Collected earnings
 

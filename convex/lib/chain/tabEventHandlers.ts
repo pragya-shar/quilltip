@@ -913,6 +913,32 @@ export async function fenceEventAccount(
   return reader
 }
 
+/**
+ * Before an `error` row of a Tab event is dispatched again: its account is
+ * fenced (`handler_error`), also when the error is older than the fence on
+ * handler errors. An account already fenced keeps its fence and gets its
+ * automatic reconciliation tries back (`autoTries`), since the retry may be
+ * what lets a reconciliation finish. Returns the reader, or null when there
+ * is no such account.
+ */
+export async function fenceForRetry(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  now: number
+): Promise<string | null> {
+  const reader = accountReader(doc)
+  if (!reader) return null
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  if (!account) return null
+  if (account.orderFence) {
+    const { since, reason } = account.orderFence
+    await ctx.db.patch(account._id, { orderFence: { since, reason } })
+  } else {
+    await fence(ctx, account, 'handler_error', now)
+  }
+  return reader
+}
+
 /** The reader a Tab event names: second topic, third for grant events. */
 export function eventReader(doc: Doc<'chainEvents'>): string | null {
   const grant = doc.type === 'session_granted' || doc.type === 'gift_granted'

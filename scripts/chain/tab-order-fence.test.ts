@@ -6,13 +6,20 @@
  * constant cost and never for another reader's events; a key registered
  * after the snapshot keeps the fence; a Tab without the grant views reads
  * as no gift and no marks; a reconciliation that fails part way says so;
- * a run limited to one pair stays limited; fenced readers are listed.
+ * a run limited to one pair stays limited; fenced readers are listed;
+ * error rows go back to pending under a fence; fenced readers are
+ * reconciled automatically, a bounded number of times.
  */
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
-import { endOfLedgerEventId } from '../../convex/chain/tabReconcile'
+import {
+  AUTO_BACKOFF_MS,
+  AUTO_TRIES,
+  autoReconcileDue,
+  endOfLedgerEventId,
+} from '../../convex/chain/tabReconcile'
 import { internal } from '../../convex/_generated/api'
 import {
   EVENT_HANDLERS,
@@ -744,5 +751,253 @@ describe('fenced readers are listed', () => {
         ledger: null,
       }),
     ])
+  })
+})
+
+/** Fences the account with `reason` and the cursor far ahead. */
+async function fencedAt(t: T, reason: string, fence: object = {}) {
+  await t.run(async (ctx) => {
+    const a = (await ctx.db.query('tabAccounts').first())!
+    await ctx.db.patch(a._id, {
+      orderFence: { since: Date.now(), reason, ...fence },
+    })
+    const cursor = (await ctx.db.query('chainCursor').first())!
+    await ctx.db.patch(cursor._id, { lastLedger: START + 5000 })
+  })
+}
+
+const errorRows = (t: T) =>
+  t.run(async (ctx) =>
+    (await ctx.db.query('chainEvents').collect()).filter(
+      (e) => e.handled === 'error'
+    )
+  )
+
+describe('error rows go back to pending', () => {
+  it('a dry run lists them and changes nothing; apply returns them under the fence, and a re-dispatch handles them', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    const [row] = await errorRows(t)
+    expect(row).toBeDefined()
+    const dry = await t.mutation(internal.chain.indexer.returnErrors, {})
+    expect(dry).toEqual({
+      apply: false,
+      rows: [
+        expect.objectContaining({
+          eventId: row!.eventId,
+          type: 'deposited',
+          role: 'tab',
+          reader: READER,
+        }),
+      ],
+      fenced: [],
+    })
+    expect(await errorRows(t)).toHaveLength(1)
+    const applied = await t.mutation(internal.chain.indexer.returnErrors, {
+      eventIds: [row!.eventId],
+      apply: true,
+    })
+    expect(applied).toMatchObject({ apply: true, fenced: [READER] })
+    expect(applied.rows).toHaveLength(1)
+    expect(await errorRows(t)).toHaveLength(0)
+    expect(
+      await t.mutation(internal.chain.indexer.redispatch, {})
+    ).toMatchObject({ checked: 1, resolved: 1 })
+    expect((await account(t)).confirmedBalance).toBe((GIFT + XLM).toString())
+    // Only a reconciliation lifts the fence.
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'handler_error',
+    })
+  })
+
+  it('fences the account of an error stored before the fence on handler errors, and gives a fence its automatic tries back', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    // As stored before the fence: the error row, no fence.
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, { orderFence: undefined })
+    })
+    await t.mutation(internal.chain.indexer.returnErrors, { apply: true })
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'handler_error',
+    })
+    // A fence whose automatic tries ran out gets them back.
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM + XLM)))
+    )
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, {
+        orderFence: {
+          since: 1,
+          reason: 'backfill',
+          autoTries: AUTO_TRIES,
+          autoAt: Date.now(),
+        },
+      })
+    })
+    await t.mutation(internal.chain.indexer.returnErrors, { apply: true })
+    expect((await account(t)).orderFence).toEqual({
+      since: 1,
+      reason: 'backfill',
+    })
+  })
+
+  it('leaves rows of another chain epoch and of contracts outside the roles', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    const [row] = await errorRows(t)
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...base } = row!
+      void _creationTime
+      await ctx.db.patch(_id, { chainEpoch: 'an-older-epoch' })
+      await ctx.db.insert('chainEvents', {
+        ...base,
+        eventId: `${base.eventId}-other`,
+        contractId: Keypair.random().publicKey(),
+      })
+    })
+    const r = await t.mutation(internal.chain.indexer.returnErrors, {
+      apply: true,
+    })
+    expect(r.rows).toEqual([])
+    expect(await errorRows(t)).toHaveLength(2)
+  })
+})
+
+describe('fenced readers are reconciled automatically', () => {
+  it('starts an applying reconciliation that lifts the fence, and then starts nothing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await fencedAt(t, 'backfill')
+    chainAt(BigInt((await account(t)).confirmedBalance))
+    const first = await t.mutation(
+      internal.chain.tabReconcile.reconcileFenced,
+      {}
+    )
+    expect(first).toEqual({ off: false, started: [READER] })
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'backfill',
+      autoTries: 1,
+    })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect((await account(t)).orderFence).toBeUndefined()
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toEqual({ off: false, started: [] })
+  })
+
+  it('a refused try writes nothing and keeps the fence; the next waits for its backoff', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    await fencedAt(t, 'handler_error')
+    const before = await account(t)
+    chainAt(BigInt(before.confirmedBalance), { gift: () => GIFT })
+    await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const after = await account(t)
+    // EVENTS_UNHANDLED: the error row blocks it.
+    expect(after.orderFence).toMatchObject({
+      reason: 'handler_error',
+      autoTries: 1,
+    })
+    expect(after.confirmedBalance).toBe(before.confirmedBalance)
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [] })
+  })
+
+  it('stops after its tries, leaves another epoch, and is off with TAB_FENCE_AUTO_RECONCILE=off', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await fencedAt(t, 'backfill', { autoTries: AUTO_TRIES, autoAt: 0 })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [] })
+    await fencedAt(t, 'backfill')
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, { chainEpoch: 'an-older-epoch' })
+    })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [] })
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, { chainEpoch: EPOCH })
+    })
+    vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', 'off')
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toEqual({ off: true, started: [] })
+    expect((await account(t)).orderFence?.autoTries).toBeUndefined()
+  })
+
+  it('waits 10 minutes after the first try, doubling after each later one', () => {
+    const fence = (autoTries: number, autoAt = 0) => ({
+      since: 0,
+      reason: 'backfill',
+      autoTries,
+      autoAt,
+    })
+    expect(autoReconcileDue({ since: 0, reason: 'backfill' }, 0)).toBe(true)
+    expect(autoReconcileDue(fence(1), AUTO_BACKOFF_MS - 1)).toBe(false)
+    expect(autoReconcileDue(fence(1), AUTO_BACKOFF_MS)).toBe(true)
+    expect(autoReconcileDue(fence(2), 2 * AUTO_BACKOFF_MS - 1)).toBe(false)
+    expect(autoReconcileDue(fence(2), 2 * AUTO_BACKOFF_MS)).toBe(true)
+    expect(autoReconcileDue(fence(AUTO_TRIES), Number.MAX_SAFE_INTEGER)).toBe(
+      false
+    )
+  })
+})
+
+describe('a reconciliation under a later recorded position', () => {
+  it('keeps the later position: the mark is the larger of the two', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    const L = START + 10
+    const later = endOfLedgerEventId(L + 5)
+    await fencedAt(t, 'backfill')
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, { lastEventId: later })
+    })
+    const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    const a = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap.tabAccountId,
+      digest: snap.digest,
+      pairs: snap.pairs,
+      chain: {
+        ledger: L,
+        balance: a.confirmedBalance,
+        gift: '0',
+        granted: [],
+        marksRead: snap.unmarkedKeyIds,
+        paid: snap.pairs.map((p) => ({ ...p, paid: '0' })),
+      },
+      apply: true,
+    })
+    expect(r.status).toBe('applied')
+    expect(later > endOfLedgerEventId(L)).toBe(true)
+    expect((await account(t)).lastEventId).toBe(later)
+    expect((await account(t)).orderFence).toBeUndefined()
   })
 })

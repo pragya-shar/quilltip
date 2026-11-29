@@ -23,7 +23,9 @@ import { NFT_EVENT_HANDLERS } from './nftEventHandlers'
 import {
   TAB_EVENT_HANDLERS,
   afterTabEvent,
+  accountReader,
   fenceEventAccount,
+  fenceForRetry,
   handledAfter,
 } from './tabEventHandlers'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
@@ -316,6 +318,82 @@ export async function redispatchPending(
     }
   }
   return { checked: pending.length, resolved }
+}
+
+export type ErrorRow = {
+  eventId: string
+  type: string
+  role: ContractRole
+  ledger: number
+  /** The reader whose tab account the event changes, or null. */
+  reader: string | null
+}
+
+/**
+ * Returns `error` rows of the configured contracts to `pending`, oldest
+ * first, so `redispatchPending` dispatches them again after a handler fix.
+ * `eventIds` names the rows; without it the oldest `limit` are taken. Rows
+ * of another network or chain epoch, and of contracts outside `roles`, are
+ * left. Without `apply` it is a dry run that lists the rows.
+ *
+ * Each Tab row's account is fenced (`fenceForRetry`) in the same mutation:
+ * the handler's earlier partial writes may stand, so the mirror is repaired
+ * only by a reconciliation, which can run once no row of the reader is
+ * `pending` or `error`.
+ */
+export async function returnErrorRows(
+  ctx: MutationCtx,
+  args: {
+    roles: ContractRoles
+    network: 'TESTNET' | 'MAINNET'
+    chainEpoch: string
+    eventIds?: string[]
+    limit: number
+    apply: boolean
+    now: number
+  }
+): Promise<{ apply: boolean; rows: ErrorRow[]; fenced: string[] }> {
+  const docs: Doc<'chainEvents'>[] = []
+  if (args.eventIds) {
+    for (const eventId of args.eventIds.slice(0, args.limit)) {
+      const rows = await ctx.db
+        .query('chainEvents')
+        .withIndex('by_event_id', (q) => q.eq('eventId', eventId))
+        .collect()
+      docs.push(...rows.filter((row) => row.handled === 'error'))
+    }
+    docs.sort((x, y) => (x.eventId < y.eventId ? -1 : 1))
+  } else {
+    docs.push(
+      ...(await ctx.db
+        .query('chainEvents')
+        .withIndex('by_handled', (q) => q.eq('handled', 'error'))
+        .take(args.limit))
+    )
+  }
+  const rows: ErrorRow[] = []
+  const fenced = new Set<string>()
+  for (const doc of docs) {
+    if (doc.network !== args.network || doc.chainEpoch !== args.chainEpoch) {
+      continue
+    }
+    const role = roleOf(doc.contractId, args.roles)
+    if (!role) continue
+    rows.push({
+      eventId: doc.eventId,
+      type: doc.type,
+      role,
+      ledger: doc.ledger,
+      reader: role === 'tab' ? accountReader(doc) : null,
+    })
+    if (!args.apply) continue
+    await ctx.db.patch(doc._id, { handled: 'pending' })
+    if (role === 'tab') {
+      const reader = await fenceForRetry(ctx, doc, args.now)
+      if (reader) fenced.add(reader)
+    }
+  }
+  return { apply: args.apply, rows, fenced: [...fenced] }
 }
 
 export type CursorUpdate = {

@@ -164,6 +164,16 @@ crons.interval(
   {}
 )
 
+// Fenced tab accounts (events possibly handled out of chain order):
+// reconcile them against the contract (convex/chain/tabReconcile.ts
+// reconcileFenced), a few a call, each fence a bounded number of times.
+crons.interval(
+  'reconcile fenced tab accounts',
+  { minutes: 5 },
+  internal.chain.tabReconcile.reconcileFenced,
+  {}
+)
+
 // Practice money: close grants from the network's answer (convex/practice.ts
 // reconcile). It runs while grants are off too, so no grant stays open.
 crons.interval(
