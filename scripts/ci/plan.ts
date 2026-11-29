@@ -323,7 +323,6 @@ export function shardSuiteNames(
     .filter((name) => allSuites.some((s) => s.name === name))
 }
 
-/** The plan with every job and every shard on. */
 /** The run the workflow is planning, as GitHub describes it. */
 export type RunEvent = {
   /** `github.event_name`: `push`, `pull_request`, ... */
@@ -377,6 +376,7 @@ export function draftPlan(reason: string): Plan {
   }
 }
 
+/** The plan with every job and every shard on. */
 export function fullPlan(reason: string): Plan {
   return {
     app: run(reason),

@@ -22,8 +22,9 @@ permissions: {}
 jobs:
   # Which jobs this change can affect (scripts/ci/plan.ts,
   # docs/workflow/ci-pipeline.md). Pull requests run what their changed files
-  # reach; pushes to main and the overhaul branches run everything. Required
-  # fails when this job does not succeed.
+  # reach, drafts only the jobs no plan turns off; pushes to main and the
+  # overhaul branches run everything. Required fails when this job does not
+  # succeed.
   changes:
     name: What changed
     runs-on: ubuntu-latest
@@ -770,7 +771,8 @@ jobs:
           retention-days: 3
 
   # Passes when every job passed, or was skipped because What changed found
-  # nothing it could affect. Fails when What changed itself did not pass.
+  # nothing it could affect. Fails when What changed itself did not pass, and
+  # on every draft pull request.
   required:
     name: Required
     runs-on: ubuntu-latest

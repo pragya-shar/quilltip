@@ -169,3 +169,70 @@ describe('ci.yml', () => {
     )
   })
 })
+
+describe("Required's script, run", () => {
+  const ci = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8')
+  const required = ci.slice(ci.indexOf('\n  required:'))
+  const lines = required.split('\n')
+  const start = lines.findIndex((l) => l.trim() === 'run: |')
+  const indent = lines[start]!.indexOf('run:') + 2
+  const body: string[] = []
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() !== '' && line.search(/\S/) < indent) break
+    body.push(line.slice(indent))
+  }
+  const passed = {
+    CHANGES_RESULT: 'success',
+    QUALITY_RESULT: 'success',
+    AUDIT_RESULT: 'success',
+    PRODUCTION_RESULT: 'success',
+    PERF_BUDGET_RESULT: 'success',
+    FONT_FALLBACKS_RESULT: 'success',
+    E2E_AUTH_RESULT: 'success',
+    E2E_AUTH_WEBKIT_RESULT: 'success',
+    CONTRACTS_RESULT: 'success',
+    CONTRACTS_INTEGRATION_RESULT: 'success',
+    E2E_FIXTURES_RESULT: 'success',
+    PLAN_APP: 'true',
+    PLAN_CONTRACTS: 'true',
+    PLAN_CONTRACTS_INTEGRATION: 'true',
+    PLAN_FIXTURES: '[{"shard":"a"}]',
+  }
+  // What a draft's run reports: the planned jobs skipped by the plan.
+  const draftRun = {
+    ...passed,
+    PRODUCTION_RESULT: 'skipped',
+    PERF_BUDGET_RESULT: 'skipped',
+    FONT_FALLBACKS_RESULT: 'skipped',
+    E2E_AUTH_RESULT: 'skipped',
+    E2E_AUTH_WEBKIT_RESULT: 'skipped',
+    CONTRACTS_RESULT: 'skipped',
+    CONTRACTS_INTEGRATION_RESULT: 'skipped',
+    E2E_FIXTURES_RESULT: 'skipped',
+    PLAN_APP: 'false',
+    PLAN_CONTRACTS: 'false',
+    PLAN_CONTRACTS_INTEGRATION: 'false',
+    PLAN_FIXTURES: '[]',
+  }
+  const run = (env: Record<string, string>) =>
+    spawnSync('bash', ['-c', body.join('\n')], {
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    })
+
+  it('passes a ready pull request whose jobs passed', () => {
+    expect(run({ ...passed, DRAFT: 'false' }).status).toBe(0)
+  })
+
+  it('passes a ready pull request whose plan skipped jobs', () => {
+    expect(run({ ...draftRun, DRAFT: 'false' }).status).toBe(0)
+  })
+
+  it('fails a draft, whatever ran', () => {
+    for (const env of [draftRun, passed]) {
+      const result = run({ ...env, DRAFT: 'true' })
+      expect(result.status).toBe(1)
+      expect(result.stdout).toContain('A draft pull request')
+    }
+  })
+})
