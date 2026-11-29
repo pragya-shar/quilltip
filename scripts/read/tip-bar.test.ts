@@ -504,3 +504,67 @@ describe('rule 4: the button names its amount', () => {
     expect(text()).toContain('$1')
   })
 })
+
+describe('a balance and this device not set up: the key check decides', () => {
+  const deviceLive = (keyHold: LiveTipValue['keyHold']): LiveTipValue => ({
+    ...live(controller({ unavailable: 'device' })),
+    balance: {
+      status: 'ready',
+      limits: null,
+      available: money(500),
+    } as never,
+    keyHold,
+  })
+  const held = () =>
+    host.querySelector<HTMLButtonElement>('[data-when="held"] button')!
+  let opened: string[]
+  let assigned: string[]
+  beforeEach(async () => {
+    opened = []
+    assigned = []
+    const { sheetStack } = await import('@/shell/sheetStack')
+    vi.spyOn(sheetStack, 'open').mockImplementation(((id: string) => {
+      opened.push(id)
+    }) as never)
+    vi.spyOn(window.location, 'assign').mockImplementation((href) => {
+      assigned.push(String(href))
+    })
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('while the check runs, the set-up words stay and a press waits for the answer', async () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    act(() => held().click())
+    expect(opened).toEqual([])
+    expect(assigned).toEqual([])
+    // The answer: cannot. The waiting press opens the choices.
+    render({ live: deviceLive('no') })
+    expect(opened).toEqual(['read-no-key-tip'])
+  })
+
+  it('"yes": the set-up', async () => {
+    render({ live: deviceLive('yes'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    // The set-up loads the intent code first: real time.
+    vi.useRealTimers()
+    act(() => held().click())
+    await vi.waitFor(() => expect(assigned).toHaveLength(1))
+    expect(opened).toEqual([])
+  })
+
+  it('"no": the tip words, and the press opens the choices, never a set-up', async () => {
+    render({ live: deviceLive('no'), passage: LINE })
+    expect(held().textContent).toBe('Tip this line $1')
+    act(() => held().click())
+    expect(opened).toEqual(['read-no-key-tip'])
+    expect(assigned).toEqual([])
+  })
+
+  it('"unknown" (not checked): the set-up, never the choices', () => {
+    render({ live: deviceLive('unknown'), passage: LINE })
+    expect(held().textContent).toBe('Set up to tip $1')
+    act(() => held().click())
+    expect(opened).toEqual([])
+  })
+})

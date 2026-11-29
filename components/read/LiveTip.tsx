@@ -13,7 +13,7 @@ import {
   type TipTarget,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
-import { keyHoldOf, type KeyHold } from './protectedKey'
+import { keyHoldOf, type DeviceCause, type KeyHold } from './protectedKey'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -91,19 +91,31 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // Checked only where it decides something: a reader this device is not
   // set up for. A key that works here needs no check.
   const deviceKind = balance.deviceKind ?? null
+  // The layer's reason, when it gives one (`deviceCause`, a newer field).
+  const deviceCause = (balance as { deviceCause?: DeviceCause }).deviceCause
   const needsCheck = !balance.deviceReady && deviceKind !== null
-  const [keyHold, setKeyHold] = useState<KeyHold>('unknown')
+  // The answer for the device kind it was checked for: a new kind (a key
+  // made, a store that opened) is checked again, and reads as checking
+  // until it answers.
+  const [checked, setChecked] = useState<{
+    kind: string
+    hold: KeyHold
+  } | null>(null)
   useEffect(() => {
-    if (!needsCheck) return
+    if (!needsCheck || deviceKind === null) return
     let current = true
-    void keyHoldOf(deviceKind).then((hold) => {
-      if (current) setKeyHold(hold)
+    void keyHoldOf(deviceKind, undefined, deviceCause).then((hold) => {
+      if (current) setChecked({ kind: deviceKind, hold })
     })
     return () => {
       current = false
     }
-  }, [needsCheck, deviceKind])
-  const shownHold: KeyHold = needsCheck ? keyHold : 'unknown'
+  }, [needsCheck, deviceKind, deviceCause])
+  const shownHold: KeyHold = !needsCheck
+    ? 'unknown'
+    : checked?.kind === deviceKind
+      ? checked.hold
+      : 'checking'
   useEffect(
     () => onLive({ tip, balance, short, outcome, keyHold: shownHold }),
     [tip, balance, outcome, shownHold, onLive]

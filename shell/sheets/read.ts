@@ -13,10 +13,12 @@ export const sheets: SheetDeclarations = {
   // (components/read/noKeyTip.ts names the id and its props; the title is
   // the button's own words.)
   'read-no-key-tip': {
-    title: (props: NoKeyTipProps) =>
-      props.line
-        ? `Tip this line ${props.amount.display}`
-        : `Tip ${props.writerFirstName} ${props.amount.display}`,
+    title: (props: NoKeyTipProps) => {
+      const words = props.line
+        ? 'Tip this line'
+        : `Tip ${props.writerFirstName}`
+      return props.amount ? `${words} ${props.amount.display}` : words
+    },
     load: () => import('@/components/read/sheets/NoKeyTip'),
   },
 }

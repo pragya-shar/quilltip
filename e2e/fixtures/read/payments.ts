@@ -39,8 +39,6 @@ export type Scenario =
   | 'device'
   /** A balance, on a browser whose key storage cannot open. */
   | 'no-key'
-  /** No balance, on a browser whose key storage cannot open. */
-  | 'no-key-empty'
 
 const params = new URLSearchParams(location.search)
 export const scenario = (params.get('pay') ?? 'ready') as Scenario
@@ -144,7 +142,6 @@ function unavailable(): UnavailableReason | null {
     case 'signed-out':
       return 'signed-out'
     case 'no-balance':
-    case 'no-key-empty':
       return 'no-balance'
     case 'unavailable':
       return 'not-loaded'
@@ -241,11 +238,11 @@ function controller(target: TipTarget): TipController {
 }
 
 /** The device as the layer reads it: `device` is not set up (`?key=` picks
- * why: `none` by default); `no-key*` cannot open key storage. */
+ * why: `none` by default); `no-key` cannot open key storage. */
 function deviceOf(): Partial<
   Pick<BalanceView, 'device' | 'deviceReady' | 'deviceKind'>
 > {
-  if (scenario === 'no-key' || scenario === 'no-key-empty')
+  if (scenario === 'no-key')
     return {
       device: 'unavailable',
       deviceReady: false,
@@ -263,7 +260,7 @@ function deviceOf(): Partial<
 function balanceView(s: typeof state): BalanceView {
   if (scenario === 'signed-out' || scenario === 'loading') return base.balance
   if (scenario === 'unavailable') return base.balance
-  if (scenario === 'no-balance' || scenario === 'no-key-empty')
+  if (scenario === 'no-balance')
     return {
       ...base.balance,
       status: 'none',
