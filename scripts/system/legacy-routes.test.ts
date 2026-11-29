@@ -155,7 +155,7 @@ describe('links to pages behind the route check', () => {
     writer: false,
   }
 
-  it('prefetch on intent only; the shell places as usual; legacy never', () => {
+  it('never prefetch, even on intent; the shell places as usual; legacy never', () => {
     for (const href of [
       '/tomas',
       '/tomas/ledger',
@@ -163,7 +163,7 @@ describe('links to pages behind the route check', () => {
       '/apiary',
       '/API/x',
     ])
-      expect(linkPrefetch(href, shellWriter), href).toBe('intent')
+      expect(linkPrefetch(href, shellWriter), href).toBe('never')
     for (const href of ['/', '/shelf', '/pocket', '/write', '/system/reading'])
       expect(linkPrefetch(href, { ...shellWriter, segments: [] }), href).toBe(
         'default'

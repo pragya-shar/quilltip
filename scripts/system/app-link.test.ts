@@ -2,7 +2,7 @@
 /**
  * The shell's AppLink (system/components/AppLink.tsx): a plain link, with
  * the caller's handlers, to a page a legacy layout serves; next/link with
- * the intent rule for the shell's own places and pages behind the route
+ * the shell's prefetch rule for its own places and pages behind the route
  * check it serves; next/link when `replace` is set or the href cannot be
  * read.
  */
@@ -118,9 +118,17 @@ it("an article under a writer's handle is the shell's own page: next/link, no fu
   ]) {
     const a = draw(createElement(AppLink, { href }, 'Read more'))
     expect(a.hasAttribute('data-next-link'), href).toBe(true)
-    // Behind the proxy's route check: prefetched on intent only.
+    // Behind the proxy's route check: never prefetched, not even when the
+    // pointer passes over it or it takes focus.
     expect(a.getAttribute('data-prefetch'), href).toBe('false')
+    act(() => {
+      a.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+      a.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      a.focus()
+    })
+    act(() => a.blur())
   }
+  expect(prefetch).not.toHaveBeenCalled()
 })
 
 it("the shell's own places stay next/link, prefetched as Next.js does", () => {

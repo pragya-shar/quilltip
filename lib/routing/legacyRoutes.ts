@@ -138,14 +138,15 @@ export function crossesRootLayout(href: string): boolean {
  * How a link from the shell prefetches its target (system/components/AppLink):
  * - `never`: a legacy page. Crossing root layouts is a full page load, and a
  *   prefetch would only pull the legacy layout's fonts and scripts here.
- * - `intent`: a page behind the proxy's route check (a writer's page or an
- *   article). A prefetch runs that check like a full load, so a list of
- *   them in view would cost one backend check each: prefetch only when the
- *   reader points at, touches or focuses the link.
+ * - `never` too: a page behind the proxy's route check (a writer's page or
+ *   an article). A prefetch runs that check and reads the page like a full
+ *   load, so a list of them under the pointer would cost a read each: the
+ *   click is one client navigation, one route check and one read
+ *   (scripts/perf/prefetch-reads.ts).
  * - `default`: the shell's own places (Today, Shelf, Write, the balance),
  *   prefetched as Next.js does.
  */
-export type PrefetchPolicy = 'never' | 'intent' | 'default'
+export type PrefetchPolicy = 'never' | 'default'
 
 export function linkPrefetch(
   href: string,
@@ -154,7 +155,7 @@ export function linkPrefetch(
   if (servedByLegacy(href, tree)) return 'never'
   if (!href.startsWith('/') || href.startsWith('//')) return 'default'
   const pathname = href.split(/[?#]/)[0] ?? '/'
-  return publicContentPath(pathname) ? 'intent' : 'default'
+  return publicContentPath(pathname) ? 'never' : 'default'
 }
 
 /**
