@@ -71,6 +71,11 @@ export type PasskeySignerOptions = {
 export const MAX_SIGNATURE_LEDGERS = 120
 /** A ledger reading older than this is not used for a signature's expiry. */
 export const MAX_LEDGER_AGE_MS = 30_000
+/**
+ * The page's reading and the server's clock may differ by this many ledgers
+ * (about a minute); further apart, one of them is wrong and nothing is signed.
+ */
+export const MAX_CLOCK_DISAGREEMENT = 12
 /** The default context rule every passkey account has. */
 const DEFAULT_RULE = 0
 
@@ -78,6 +83,7 @@ export type PasskeyApprovalCode =
   | EntryRefusal
   | 'ENTRY_SHAPE'
   | 'LEDGER_UNKNOWN'
+  | 'LEDGER_DISAGREES'
   | 'PASSKEY_CANCELLED'
   | 'PASSKEY_FAILED'
 
@@ -119,10 +125,11 @@ function approve(
     refused('ENTRY_SHAPE')
   }
   const toSign = req.payload.entries[0]!
-  // The expiry's bound comes from the page's own ledger reading, never from
-  // the server's clock: a server that could set it could keep one approval
-  // valid for months. The server's suggested expiry is used only when it is
-  // within that bound (lower only shortens the approval); above it, refused.
+  // The expiry's bound needs the page's own ledger reading and the server's
+  // clock to agree, and takes the lower of the two: a server, or one RPC
+  // answer, that could set it alone could keep one approval valid for months.
+  // The server's suggested expiry is used only when it is within that bound
+  // (lower only shortens the approval); above it, refused.
   const now = (o.now ?? Date.now)()
   const reading = o.ledger()
   if (
@@ -134,7 +141,15 @@ function approve(
   ) {
     refused('LEDGER_UNKNOWN')
   }
-  const maxExpiration = reading.sequence + MAX_SIGNATURE_LEDGERS
+  const server = req.clock.sequence
+  if (
+    !Number.isInteger(server) ||
+    Math.abs(server - reading.sequence) > MAX_CLOCK_DISAGREEMENT
+  ) {
+    refused('LEDGER_DISAGREES')
+  }
+  const maxExpiration =
+    Math.min(reading.sequence, server) + MAX_SIGNATURE_LEDGERS
   const checked = checkEntryToSign(
     toSign.b64,
     o.expected,

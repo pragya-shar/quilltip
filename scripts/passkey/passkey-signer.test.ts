@@ -23,6 +23,7 @@ import {
   MAX_SIGNATURE_LEDGERS,
   PasskeyApprovalRefused,
   compactLowS,
+  MAX_CLOCK_DISAGREEMENT,
   MAX_LEDGER_AGE_MS,
   createPasskeyBalanceSigner,
   type PasskeyChain,
@@ -432,27 +433,47 @@ describe('the passkey BalanceSigner', () => {
     expect(a.get).not.toHaveBeenCalled()
   })
 
-  it("bounds the expiry by the page's own ledger, never the server's clock", async () => {
+  it("signs only while the page's ledger and the server's clock agree", async () => {
     const a = await authenticator()
     const b64 = preparedEntry().toXDR('base64')
     // A backend that sets its clock far ahead to keep an approval for months.
     const far = 4_294_000_000
-    const ahead = await signer(a)
+    for (const sequence of [
+      far,
+      SEQ + MAX_CLOCK_DISAGREEMENT + 1,
+      SEQ - MAX_CLOCK_DISAGREEMENT - 1,
+    ]) {
+      const r = await signer(a)
+        .approve({
+          ...request([{ b64, expiration: EXPIRY }]),
+          clock: { sequence, closedAt: 0 },
+        })
+        .catch((e) => e)
+      expect(r).toBeInstanceOf(PasskeyApprovalRefused)
+      expect((r as PasskeyApprovalRefused).code).toBe('LEDGER_DISAGREES')
+    }
+    // And one RPC answer far ahead cannot extend it alone either.
+    const pinned = await signer(a, {
+      ledger: () => ({ sequence: far, readAt: Date.now() }),
+    })
+      .approve(request([{ b64, expiration: far + 100 }]))
+      .catch((e) => e)
+    expect((pinned as PasskeyApprovalRefused).code).toBe('LEDGER_DISAGREES')
+    expect(a.get).not.toHaveBeenCalled()
+  })
+
+  it('bounds the expiry by the lower of the two clocks', async () => {
+    const a = await authenticator()
+    const b64 = preparedEntry().toXDR('base64')
+    const behind = SEQ - 10
+    const over = await signer(a)
       .approve({
-        ...request([{ b64, expiration: far + 100 }]),
-        clock: { sequence: far, closedAt: 0 },
+        ...request([{ b64, expiration: behind + MAX_SIGNATURE_LEDGERS + 1 }]),
+        clock: { sequence: behind, closedAt: 0 },
       })
       .catch((e) => e)
-    expect(ahead).toBeInstanceOf(PasskeyApprovalRefused)
-    expect((ahead as PasskeyApprovalRefused).code).toBe('ENTRY_EXPIRY')
+    expect((over as PasskeyApprovalRefused).code).toBe('ENTRY_EXPIRY')
     expect(a.get).not.toHaveBeenCalled()
-    // The server's clock is ignored either way: an expiry inside the page's
-    // own bound is signed even when the server's clock says otherwise.
-    const out = await signer(a).approve({
-      ...request([{ b64 }]),
-      clock: { sequence: far, closedAt: 0 },
-    })
-    expect(out.kind).toBe('auth')
   })
 
   it('opens no prompt without a fresh ledger reading of its own', async () => {
@@ -460,7 +481,9 @@ describe('the passkey BalanceSigner', () => {
     const b64 = preparedEntry().toXDR('base64')
     for (const ledger of [
       () => null,
-      () => ({ sequence: SEQ, readAt: Date.now() - MAX_LEDGER_AGE_MS - 1 }),
+      // One ms past the limit.
+      () => ({ sequence: SEQ, readAt: Date.now() - (MAX_LEDGER_AGE_MS + 1) }),
+      () => ({ sequence: SEQ, readAt: Date.now() - 30_001 }),
       () => ({ sequence: 0, readAt: Date.now() }),
       () => ({ sequence: SEQ, readAt: Date.now() + 60_000 }),
     ]) {
