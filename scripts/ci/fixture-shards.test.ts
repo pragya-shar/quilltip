@@ -2,13 +2,9 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import {
-  FIXTURES,
-  SURFACES_GROUP,
-  selectFixtures,
-  surfacesGroup,
-} from '../fixture-suites'
+import { FIXTURES, SURFACES_GROUP, selectFixtures } from '../fixture-suites'
 import { SURFACE_SUITES } from '../../e2e/suites'
+import { shardSuiteNames } from './plan'
 import { SHARDS, shardProblems } from './shards'
 
 const workflow = readFileSync(
@@ -16,18 +12,12 @@ const workflow = readFileSync(
   'utf8'
 )
 
-/** The suites of each shard in scripts/ci/shards.ts, one entry per shard. */
+/**
+ * The suites of each shard in scripts/ci/shards.ts, one entry per shard, as
+ * the planner gives them to CI.
+ */
 function shardSuites(): string[][] {
-  return SHARDS.map((shard) =>
-    shard.suites
-      .split(',')
-      .map((name) => name.trim())
-      .flatMap((name) =>
-        name === SURFACES_GROUP
-          ? surfacesGroup(SURFACE_SUITES).map((s) => s.name)
-          : [name]
-      )
-  )
+  return SHARDS.map((shard) => shardSuiteNames(shard))
 }
 
 describe('concurrency', () => {
@@ -221,6 +211,30 @@ describe('suites from e2e/suites/', () => {
     ).toEqual([
       'Suite "long" names shard "long", which does not list it: add a shard "long" with suite "long" to scripts/ci/shards.ts.',
       'Suite "long" is in no shard: add it to a shard in scripts/ci/shards.ts.',
+    ])
+  })
+
+  it('are a problem when they name one shard and another shard lists them', () => {
+    const extra = {
+      name: 'long',
+      server: 'e2e/fixtures/long/server.mjs',
+      port: 4299,
+      spec: 'e2e/long.spec.ts',
+      env: {},
+      shard: 'x',
+    }
+    expect(
+      shardProblems(
+        [
+          { shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium' },
+          { shard: 'y', suites: 'long', browsers: 'chromium' },
+        ],
+        [extra],
+        [extra],
+        () => true
+      )
+    ).toEqual([
+      'Suite "long" names shard "x", which does not list it: add a shard "x" with suite "long" to scripts/ci/shards.ts.',
     ])
   })
 

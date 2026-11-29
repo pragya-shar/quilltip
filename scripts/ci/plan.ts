@@ -301,7 +301,10 @@ export function decide(changes: readonly Change[], context: Context): Plan {
   return { app, contracts, contractsIntegration, shards: planned }
 }
 
-/** The suites a shard runs; `@surfaces` names every suite from e2e/suites/. */
+/**
+ * The suites a shard runs; `@surfaces` names every suite from e2e/suites/
+ * that has no shard of its own.
+ */
 export function shardSuiteNames(
   shard: Shard,
   allSuites: readonly Fixture[] = FIXTURES,

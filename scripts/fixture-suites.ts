@@ -177,7 +177,8 @@ export const FIXTURES: readonly Fixture[] = [
 
 /**
  * The suites named by `--suite a,b` (or `--suite=a,b`); every suite without
- * it. `@surfaces` names every suite from e2e/suites/ (possibly none).
+ * it. `@surfaces` names every suite from e2e/suites/ that has no shard of
+ * its own (possibly none); a suite with one is named by its name.
  */
 export function selectFixtures(
   argv: readonly string[],
