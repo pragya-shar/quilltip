@@ -480,8 +480,8 @@ impl QuillTipTab {
         if spend_limit > amount {
             err(e, TabError::GrantCapAboveAmount);
         }
-        // The whole gift is capped too: a gift above `key_cap` could never
-        // be keyed again once its key ended.
+        // A first grant above `key_cap` is refused: its key would be capped
+        // below the gift it was granted to spend.
         check_key_cap(e, &limits, amount);
         check_key_cap(e, &limits, spend_limit);
         check_key_args(e, &public_key, valid_until, spend_limit);

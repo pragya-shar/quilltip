@@ -498,6 +498,8 @@ is within 2 days of the end of its settle window.
 
 Grants (section 3.12): 48 `GrantCapAboveAmount`, 49 `GrantAccountInUse`, 50 `GrantKeyNotLive`, 51 `GrantNotStarted`, 52 `GrantNothingToKey`, 53 `GrantLimitsUnset`, 54 `GrantDailyCapReached`, 55 `GrantReaderCapReached`, 56 `GrantKeyCapExceeded`, 57 `InvalidGrantLimits`.
 
+`GrantKeyCapExceeded` (56) has two meanings, told apart by the call that returns it: from `grant_session`, the gift's `amount` (or its `spend_limit`) is above `key_cap`, which is a settings mismatch; from `grant_gift` with `Raise`, the live key is already at `key_cap`, and a `New` key is the way on. A `New` key is never refused with 56: it is capped.
+
 ## 3.11 Resource bounds (measured)
 
 These figures come from feasibility builds under the SDK's mainnet
@@ -548,7 +550,7 @@ The rules every grant follows:
 What the chain enforces and what only the server does:
 
 - **The chain:** everything in G-1 to G-9. A granted key, hostile or stolen, can cost at most the unspent gift of that reader. It can never touch the reader's own money.
-- **A stolen grantor key:** it can register keys on readers who were granted before and fund new gifts from its own balance. Alone it cannot pay anyone, because every settlement needs the settler role or an acceptor signature. With a settler or acceptor key as well, the loss is bounded by the unspent gifts and the treasury's own balance, never a reader's own money. Keep the treasury's balance small: it is the bound. Alone, it can also fill a reader's balance to `max_balance` with a gift on its own key, which blocks that reader's deposits; the admin's `set_limits` lifts the block.
+- **A stolen grantor key:** it can register keys on readers who were granted before and fund new gifts from its own balance. It can also pay the treasury's own balance out directly, in an ordinary payment the Tab never sees. Settling tips needs the settler role or an acceptor signature, so with a settler or acceptor key as well it can also spend unspent gifts through granted keys. The loss is bounded by the treasury's own balance and the unspent gifts, never a reader's own money. Keep the treasury's balance small: it is the bound. Alone, it can also fill a reader's balance to `max_balance` with a gift on its own key, which blocks that reader's deposits; the admin's `set_limits` lifts the block.
 - **The server only:** which device key is granted (the browser's key, from the signed-in request); once a day per account; at most two new keys a day; a per-user window; the daily treasury budget; the treasury balance floor; the kill switch; the reservation per pot. No tips to yourself is a server rule for all money.
 
 Storage:
@@ -586,13 +588,13 @@ The rules, checked in `grant_session` and `grant_gift` before any transfer:
 
 - **L-1: with no limits set, every grant is refused** (`GrantLimitsUnset`). After an in-place upgrade from code without limits, grants stay refused until the admin sets them.
 - **L-2: only the admin sets the limits.** A grantor cannot raise them.
-- **L-3: a daily budget.** A grant day is the ledger's close time in whole days since the Unix epoch, `timestamp / 86_400` (a UTC day). The amounts of all grants on one grant day never add up to more than `daily_cap` (`GrantDailyCapReached`). A new grant day starts at 0, so grants on either side of 00:00 UTC can add up to twice `daily_cap` within minutes.
+- **L-3: a daily budget.** A grant day is the ledger's close time in whole days since the Unix epoch, `timestamp / 86_400` (a UTC day). The amounts of all grants on one grant day never add up to more than `daily_cap` (`GrantDailyCapReached`). A new grant day starts at 0, so grants on either side of 00:00 UTC can add up to twice `daily_cap` within two ledgers.
 - **L-4: a per-reader total.** The amounts granted to one reader, ever, never add up to more than `reader_cap` (`GrantReaderCapReached`).
 - **L-5: a per-key cap.** `grant_session` refuses an `amount` or a `spend_limit` above `key_cap`, and a `Raise` that would take a key above it (`GrantKeyCapExceeded`). A `New` key is capped at `min(gift after the call, key_cap)`: it is never refused for the cap.
 - **L-6: a refused grant changes nothing.** The call fails, so its transfer and its counts are rolled back. A grant with no money (`New` with `amount == 0`) counts nothing.
 - **L-7: only grants read the limits.** No value of the limits can stop a granted key's tips from settling, a withdrawal or a revocation. Because a `New` key is capped rather than refused, a lowered `key_cap` never leaves a gift without a key that can spend it; a gift above `key_cap` takes more than one key. How many keys a reader gets, and re-keying a gift with no money (`New` with `amount == 0`, which counts nothing), are limited by the server only.
 
-Arithmetic is checked (`Overflow`). A refused call cannot publish an event, because a failed invocation's events are discarded with its state; a refusal is visible as its error code in the transaction result. Besides 53 to 57, a grant can also be refused with 31 (`BelowMinimumDeposit`), 32 (`BalanceCapExceeded`), 43 (`Overflow`) or 2000 (the caller lacks the grantor role, checked before the limits).
+Arithmetic is checked (`Overflow`). A refused call cannot publish an event, because a failed invocation's events are discarded with its state; a refusal is visible as its error code in the transaction result. Besides 53 to 57, a grant can be refused with other codes, among them 31 (`BelowMinimumDeposit`), 32 (`BalanceCapExceeded`), 33 (`InvalidKeyExpiry`), 34 (`InvalidKey`), 40 (`WithdrawPending`), 43 (`Overflow`), 48 to 52 (the grant rules above), 1000 (paused) and 2000 (the caller lacks the grantor role, checked before the limits).
 
 Storage: `GrantLimits` and `GrantDay` in instance storage, and `GrantedTotal(Address)`, a persistent `i128` extended when written. They are new `TabKey` variants. `TabConfig` and every earlier entry are unchanged, so no migration is needed (`SCHEMA_VERSION` stays 1).
 

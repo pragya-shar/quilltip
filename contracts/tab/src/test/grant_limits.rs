@@ -195,6 +195,10 @@ fn l5_no_granted_key_gets_a_spend_limit_above_the_key_cap() {
     let b = try_gift_key(&f, &funder, &reader, GIFT, new_key(&f, &k2, DAY))
         .expect("new key with a gift")
         .expect("id");
+    // The event carries the capped value, and the gift after the call.
+    let fields = event_fields(&f, "session_granted");
+    assert_eq!(i128_of(&fields["spend_limit"]), GIFT);
+    assert_eq!(i128_of(&fields["gift_after"]), 2 * GIFT);
     assert_eq!(f.client().gift(&reader), 2 * GIFT);
     assert_eq!(
         f.client().session_key(&reader, &b).unwrap().spend_limit,

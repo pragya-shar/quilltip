@@ -62,7 +62,10 @@ pub enum TabError {
     GrantDailyCapReached = 54,
     /// A grant that would take the reader's grants in all above `reader_cap`.
     GrantReaderCapReached = 55,
-    /// A grant that would give a granted key a `spend_limit` above `key_cap`.
+    /// `key_cap` reached. From `grant_session`: the gift's `amount` or its
+    /// `spend_limit` is above `key_cap` (a settings mismatch). From
+    /// `grant_gift` with `Raise`: the live key is already at `key_cap`, and a
+    /// `New` key is the way on. A `New` key is capped, never refused.
     GrantKeyCapExceeded = 56,
     /// `set_grant_limits` with a limit that is not positive.
     InvalidGrantLimits = 57,
