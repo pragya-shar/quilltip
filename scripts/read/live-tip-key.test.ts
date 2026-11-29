@@ -106,6 +106,9 @@ describe("the bar's key check always answers", () => {
       deviceCause: 'no-lock',
     }
     await mount()
+    // From the first report: never "checking", so never Set up.
+    expect(seen.map((v) => v.keyHold)).not.toContain('checking')
+    expect(seen[0]!.keyHold).toBe('no')
     await settle()
     expect(last().keyHold).toBe('no')
     expect(last().keyCause).toBe('no-lock')

@@ -129,15 +129,24 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     tip.unavailable === 'device' &&
     deviceKind === null &&
     balance.device === 'loading'
-  const shownHold: KeyHold = deviceLoading
-    ? 'checking'
-    : !needsCheck
-      ? 'unknown'
-      : checked?.kind === deviceKind
-        ? checked.hold
-        : 'checking'
-  const keyCause: KeyCause =
-    shownHold === 'no' && checked ? checked.cause : null
+  // No Web Locks, as the layer reads it, is final: the answer is "no" from
+  // the first report, so the bar never says Set up here.
+  const lockMissing =
+    deviceKind === 'storage-unavailable' && deviceCause === 'no-lock'
+  const shownHold: KeyHold = lockMissing
+    ? 'no'
+    : deviceLoading
+      ? 'checking'
+      : !needsCheck
+        ? 'unknown'
+        : checked?.kind === deviceKind
+          ? checked.hold
+          : 'checking'
+  const keyCause: KeyCause = lockMissing
+    ? 'no-lock'
+    : shownHold === 'no' && checked?.kind === deviceKind
+      ? checked.cause
+      : null
   useEffect(
     () =>
       onLive({ tip, balance, short, outcome, keyHold: shownHold, keyCause }),
