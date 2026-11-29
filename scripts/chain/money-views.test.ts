@@ -1898,6 +1898,31 @@ describe('settlement soon after acceptance', () => {
     const held = await as(t, s.readerId).query(api.balance.session, {})
     expect(held!.settlement.expectedWithinMs).toBe(30_000 + 60_000)
   })
+
+  it('states the same figure on the tab reads, so every screen shares one delay rule', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    for (const [setting, expected] of [
+      ['', 75_000],
+      ['20000', 80_000],
+      ['600000', 660_000],
+      ['off', 90_000],
+    ] as const) {
+      vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', setting)
+      const balance = await as(t, s.readerId).query(api.balance.session, {})
+      const tips = await as(t, s.readerId).query(
+        api.tabActivity.getMyTabTips,
+        {}
+      )
+      const earnings = await as(t, s.authorId).query(
+        api.tabActivity.getMyTabEarnings,
+        {}
+      )
+      expect(balance!.settlement.expectedWithinMs, setting).toBe(expected)
+      expect(tips!.settlementExpectedWithinMs, setting).toBe(expected)
+      expect(earnings!.settlementExpectedWithinMs, setting).toBe(expected)
+    }
+  })
 })
 
 describe('spendable between a settlement result and its indexed event', () => {

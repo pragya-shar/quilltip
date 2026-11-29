@@ -377,32 +377,14 @@ test.each(SERVER_REFUSALS)(
   }
 )
 
-test.each(DEPLOYMENTS)(
-  'avatar save: the refusal of a photo that is not an upload reads alone, on a %s deployment',
-  async (deployment) => {
-    const { writer } = await setup()
-    const photo = 'https://outside-host.example/photos/me.png'
-    const refusal = await refusedBy(
-      writer.mutation(api.users.updateProfile, { avatar: photo })
-    )
-    const client = reactClient({
-      errorMessage: serverMessage(deployment, refusal.error),
-      errorData: refusal.errorData,
-    })
-    try {
-      const error = await thrownBy(
-        client.mutation(api.users.updateProfile, { avatar: photo })
-      )
-      expect((error as Error).message).toMatch(
-        /^\[CONVEX M\(users:updateProfile\)\]/
-      )
-      expect(convexErrorMessage(error)).toBe('Profile photos must be uploaded.')
-      expect(convexErrorMessage(error)).toBe(AVATAR_SOURCE_REFUSAL)
-    } finally {
-      await client.close()
-    }
-  }
-)
+test('avatar save: the profile update takes no photo, so a pasted address never reaches storage', async () => {
+  const { writer } = await setup()
+  await expect(
+    writer.mutation(api.users.updateProfile, {
+      avatar: 'https://outside-host.example/photos/me.png',
+    } as never)
+  ).rejects.toThrow(/extra field|validator/i)
+})
 
 const photoFile = () =>
   new File([new Uint8Array([137, 80, 78, 71])], 'photo.png', {
@@ -413,9 +395,9 @@ test.each(DEPLOYMENTS)(
   'photo and image uploads: a refusal reads alone and any other failure reads plainly, on a %s deployment',
   async (deployment) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const { writer } = await setup()
+    // The refusal an upload may meet, as a server function sends it.
     const refusal = await refusedBy(
-      writer.mutation(api.users.updateProfile, { avatar: outside })
+      Promise.reject(new ConvexError(AVATAR_SOURCE_REFUSAL))
     )
     const refusing = reactClient({
       errorMessage: serverMessage(deployment, refusal.error),
