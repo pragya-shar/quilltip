@@ -758,7 +758,20 @@ test('an external link opens in place, and Back returns to the same passage', as
   const before = await page.evaluate(() => window.scrollY)
   expect(before).toBeGreaterThan(400)
   const pages = page.context().pages().length
-  await press(page, link)
+  // An inline link can wrap. The middle of its bounding box can be plain
+  // paragraph text between the two fragments. Press a letter in the link.
+  await settled(page)
+  const point = await pointAt(page, 'Read about the ledger tradition', {
+    scroll: false,
+  })
+  expect(
+    await link.evaluate(
+      (anchor, { x, y }) => anchor.contains(document.elementFromPoint(x, y)),
+      point
+    )
+  ).toBe(true)
+  if (touch(page)) await page.touchscreen.tap(point.x, point.y)
+  else await page.mouse.click(point.x, point.y)
   await page.waitForURL(EXTERNAL)
   expect(page.context().pages()).toHaveLength(pages)
   await page.goBack()
