@@ -4,7 +4,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
@@ -472,7 +475,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
       heldPhase: { phase: 'sending', requestId: 'r1', amount: money(100) },
       onRetryLive: () => void retries.push(1),
     })
-    expect(text()).toContain('Checking your tip $1.00')
+    expect(text()).toContain('Checking your tip $1')
     expect(text()).not.toContain('did not load')
     expect(text()).not.toContain('not charged')
     expect(button()).toBeNull()
@@ -486,7 +489,7 @@ describe('a throw in the lazy code while a tip is on its way', () => {
     expect(retries).toEqual([1])
     // Reloaded, the control is drawn idle: still checking, still no press.
     render({ live: live(controller()), liveFailed: false })
-    expect(text()).toContain('Checking your tip $1.00')
+    expect(text()).toContain('Checking your tip $1')
     expect(button()).toBeNull()
   })
 })

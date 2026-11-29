@@ -19,10 +19,10 @@ export function legacyWriterPageServes(root = process.cwd()): boolean {
 
 /**
  * Whether the legacy article page serves `/{handle}/{slug}`, read the same
- * way. While it does, the proxy answers an outage on that path itself
- * (lib/outage/outageBody.ts); once the shell's page replaces it, that page
- * shows its own unreachable state. The proxy reads
- * QUILLTIP_LEGACY_ARTICLE_PAGE.
+ * way. The proxy answers an outage on that path either way
+ * (lib/outage/outageBody.ts): with the legacy body while it does, and with
+ * the shell's body (503, `Retry-After`, no script) once the shell's page
+ * serves it. The proxy reads QUILLTIP_LEGACY_ARTICLE_PAGE.
  */
 export function legacyArticlePageServes(root = process.cwd()): boolean {
   return existsSync(path.join(root, LEGACY_ARTICLE_PAGE))

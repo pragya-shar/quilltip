@@ -7,7 +7,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const auth = vi.hoisted(() => ({ isAuthenticated: false, isLoading: false }))
 vi.mock('convex/react', () => ({ useConvexAuth: () => auth }))
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import {

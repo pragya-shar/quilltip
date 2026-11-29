@@ -1,0 +1,260 @@
+// @vitest-environment happy-dom
+// The held phase after a throw in the bar's lazy tip code: kept only for
+// the same target and the same reader (from an independent read's tests).
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
+vi.mock('next/dynamic', () => ({ default: () => () => null }))
+vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/shell/Dock', async () => {
+  const { createElement } = await import('react')
+  return {
+    Dock: ({ children }: { children: unknown }) =>
+      createElement('div', { 'data-dock': '' }, children as never),
+  }
+})
+const reading = vi.hoisted(() => ({
+  value: { auth: 'signed-in', available: null, status: 'ready' } as {
+    auth: string
+    available: null
+    status: string
+  },
+}))
+vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
+
+import { TipBar } from '@/components/read/TipBar'
+import type { LiveTipValue } from '@/components/read/LiveTip'
+import type { ChosenLine } from '@/components/read/LineEngine'
+import type { TipController } from '@/hooks/read/payments'
+import { formatMoney } from '@/lib/payments/money'
+import { tipOutcome } from '@/components/read/tipOutcome'
+import { useHeldTip } from '@/components/read/useHeldTip'
+import { paymentsStore } from '@/lib/payments/store'
+
+const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
+const ARTICLE = {
+  id: ARTICLE_ID,
+  slug: 'ledger',
+  title: 'The Ledger',
+  href: '/tomas/ledger',
+  tippable: true,
+  version: {},
+  writer: { name: 'Tomás Reyes', firstName: 'Tomás', username: 'tomas' },
+} as never
+const money = (cents: number) => ({
+  cents,
+  display: formatMoney(cents),
+  short: formatMoney(cents, { short: true }),
+})
+const FIRST = {
+  control: true,
+  known: true,
+  offer: {
+    amount: { cents: 100, display: '$1.00' },
+    short: { cents: 100, display: '$1' },
+  },
+}
+const L1: ChosenLine = {
+  text: 'A line.',
+  startOffset: 10,
+  endOffset: 17,
+  startContainerPath: 'text.10',
+  endContainerPath: 'text.17',
+  anchor: null,
+} as ChosenLine
+const L2: ChosenLine = {
+  text: 'Another line.',
+  startOffset: 30,
+  endOffset: 43,
+  startContainerPath: 'text.30',
+  endContainerPath: 'text.43',
+  anchor: null,
+} as ChosenLine
+const lineTarget = (line: ChosenLine) =>
+  ({ kind: 'passage', articleId: ARTICLE_ID, passage: line }) as never
+
+function controller(over: Partial<TipController> = {}): TipController {
+  return {
+    state: { phase: 'idle' },
+    amount: money(100),
+    blocked: null,
+    amounts: [100, 200, 300, 500].map(money),
+    setAmount: vi.fn(),
+    tip: vi.fn(async () => {}),
+    reset: vi.fn(),
+    ready: true,
+    warming: false,
+    queued: false,
+    missed: false,
+    unavailable: null,
+    signedOut: null,
+    target: lineTarget(L1),
+    ...over,
+  }
+}
+const live = (tip: TipController): LiveTipValue => ({
+  tip,
+  balance: { status: 'ready', limits: null } as never,
+  short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
+  outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
+})
+
+let root: Root
+let host: HTMLElement
+type Props = Parameters<typeof TipBar>[0]
+let props: Props
+let locks: boolean[] = []
+
+function render(over: Partial<Props> = {}) {
+  props = { ...props, ...over }
+  act(() => root.render(createElement(TipBar, props)))
+}
+const held = () =>
+  (host.querySelector('[data-when="held"]') as HTMLElement).textContent ?? ''
+const heldButtons = () =>
+  [...host.querySelectorAll('[data-when="held"] button')].map(
+    (b) => b.textContent ?? ''
+  )
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers()
+  locks = []
+  reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  props = {
+    article: ARTICLE,
+    firstPaint: FIRST as never,
+    live: null,
+    passage: L1,
+    kept: false,
+    keepPending: false,
+    onKeepChange: () => {},
+    onLockChange: (on) => void locks.push(on),
+    onSent: () => {},
+  } as Props
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+})
+
+describe('r601b finding 3 and the held phase', () => {
+  let api: ReturnType<typeof useHeldTip>
+  function Held() {
+    api = useHeldTip(() => {})
+    return null
+  }
+  const heldFrom = (state: TipController['state']) => {
+    const r = createRoot(document.createElement('div'))
+    act(() => r.render(createElement(Held)))
+    act(() => api.onLive(live(controller({ state }))))
+    act(() => api.threw())
+    return r
+  }
+
+  it('H1 a throw while sending: Checking, no Try again, no tip button; lines locked?', () => {
+    const r = heldFrom({
+      phase: 'sending',
+      requestId: 'r1',
+      amount: money(100),
+    })
+    render({ live: null, liveFailed: true, heldPhase: api.phase })
+    expect(held()).toContain('Checking your tip')
+    expect(heldButtons()).toEqual(['Reload tip details'])
+    act(() => r.unmount())
+  })
+
+  it('H2 a throw while sending for line 1, then the reader chooses line 2 and reloads: the bar can tip line 2', () => {
+    const r = heldFrom({
+      phase: 'sending',
+      requestId: 'r1',
+      amount: money(100),
+    })
+    render({ live: null, liveFailed: true, heldPhase: api.phase })
+    // Lines are free after the throw (H1), so the reader chooses line 2.
+    render({ passage: L2 })
+    // Reload tip details: LiveTip mounts for line 2, a new control id; the
+    // engine has no phase for it, so it is idle.
+    const forL2 = controller({ target: lineTarget(L2) })
+    act(() => api.onLive(live(forL2)))
+    render({ live: live(forL2), liveFailed: false, heldPhase: api.phase })
+    act(() => vi.advanceTimersByTime(60_000))
+    render({})
+    expect(held()).not.toContain('Checking your tip')
+    act(() => r.unmount())
+  })
+
+  it('H3 reader A’s tip held through a throw; reader B signed in after: B is not shown A’s tip', () => {
+    act(() => paymentsStore.setSession('userA|s1'))
+    const r = heldFrom({
+      phase: 'sending',
+      requestId: 'rA',
+      amount: money(300),
+    })
+    act(() => paymentsStore.setSession('userB|s2'))
+    // Another account now; the reload gives B's own idle control (the engine
+    // keys phases by pair at the current head).
+    const forB = controller()
+    act(() => api.onLive(live(forB)))
+    render({ live: live(forB), liveFailed: false, heldPhase: api.phase })
+    expect(held()).not.toContain('$3')
+    expect(api.phase).toBeNull()
+    act(() => r.unmount())
+    act(() => paymentsStore.setSession(null))
+  })
+
+  it('H4 the same line and reader, reloaded: the tip is still being checked', () => {
+    act(() => paymentsStore.setSession('userA|s1'))
+    const r = heldFrom({
+      phase: 'sending',
+      requestId: 'r1',
+      amount: money(100),
+    })
+    const again = controller()
+    act(() => api.onLive(live(again)))
+    render({ live: live(again), liveFailed: false, heldPhase: api.phase })
+    expect(held()).toContain('Checking your tip')
+    act(() => r.unmount())
+    act(() => paymentsStore.setSession(null))
+  })
+})
+
+describe('the Keep row and the held line', () => {
+  it('signed out, a sending phase left from another account locks nothing: Keep shows', () => {
+    const tip = controller({
+      state: { phase: 'sending', requestId: 'r1', amount: money(100) },
+      unavailable: 'signed-out',
+    })
+    reading.value = {
+      auth: 'signed-out',
+      available: null,
+      status: 'signed-out',
+    }
+    render({ live: live(tip), passage: L1 })
+    expect(
+      [...host.querySelectorAll('button')].some((b) =>
+        /Keep/.test(b.textContent ?? '')
+      )
+    ).toBe(true)
+  })
+
+  it('the held line states the amount in the short form, as every button does', () => {
+    render({
+      live: null,
+      liveFailed: true,
+      heldPhase: { phase: 'sending', requestId: 'r1', amount: money(300) },
+    })
+    expect(held()).toContain('Checking your tip $3.')
+    expect(held()).not.toContain('$3.00')
+  })
+})

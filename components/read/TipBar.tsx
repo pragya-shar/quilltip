@@ -1,6 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import { useRouter } from 'next/navigation'
 import {
   useEffect,
   useMemo,
@@ -19,9 +20,11 @@ import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
+import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
 import { useEarlyPress } from '@/hooks/read/useEarlyPress'
 // The store only (a first load may hold it): the session a press is made in.
+import { formatMoney } from '@/lib/payments/money'
 import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
@@ -91,6 +94,10 @@ type TipBarProps = {
   resumeCeiling?: number | null
 }
 
+/** The Pocket's quick-tips sheet (shell/sheets/pocket.ts): set up or
+ * renew quick tips on this device, `{ need, verb }`. */
+const QUICK_TIPS_SHEET = 'quick-tips'
+
 /** Presses this close together are one. A press just after a sheet or
  * dialog closes is the shell's to hold (its press guard). */
 const PRESS_GUARD_MS = 400
@@ -104,12 +111,6 @@ const PEEK_MS = 6000
  * moves there.
  */
 const SENT_HOLD_MS = 1600
-
-/**
- * Where quick tips are set up on this device today (the balance page's
- * device keys), until the balance's own set-up sheet is in the base.
- */
-const SET_UP_HREF = '/dashboard/tab#tab-keys-title'
 
 /** A few words for a reader who cannot tip here from the balance. */
 const UNAVAILABLE_WORDS: Partial<Record<UnavailableReason, string>> = {
@@ -211,6 +212,7 @@ export function TipBar({
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
   const early = useEarlyPress<ChosenLine | null>()
+  const router = useRouter()
   // Until the money layer's code has loaded, the server's first paint.
   const firstTip = useMemo(
     () => firstPaintTip(firstPaint, early.missed),
@@ -355,10 +357,9 @@ export function TipBar({
   )
   // A signed-out reader may press: the intent code loads now, after the
   // page, so a press never waits for it.
-  const settingUp = tip.unavailable === 'device'
   useEffect(() => {
-    if (signedOut || settingUp) void intents().catch(() => {})
-  }, [signedOut, settingUp])
+    if (signedOut) void intents().catch(() => {})
+  }, [signedOut])
   const linePassage = passage
     ? {
         text: passage.text,
@@ -406,39 +407,22 @@ export function TipBar({
         saveIntent(intent)
         saveReturnTop(article.href)
       }
-      window.location.assign(href)
+      // The sign-in page is in the app: no page load.
+      router.push(href)
     })
   }
 
   /**
-   * Set up quick tips on this device, carrying the tip the reader meant: the
-   * sign-in contract's tip intent (this line, this amount as a ceiling), kept
-   * for this tab, so the article chooses the line again on return with the
-   * amount ready and sends nothing. The reader is signed in already, so the
-   * intent is marked as held by a signed-in session at once.
+   * Set up quick tips on this device, in place: the Pocket's quick-tips
+   * sheet over the same line, with the tip it is for. It sends nothing;
+   * when it is done ("Back to your tip") the bar offers the tip again and
+   * the next press tips. An approval that ended is renewed instead.
    */
   const setUpToTip = (amount: Money | null) => {
-    void intents()
-      .then(({ tipIntent, saveIntent, markIntentSignedIn }) => {
-        if (!amount) return
-        const intent = tipIntent({
-          path: article.href,
-          articleId: article.id,
-          passage: linePassage,
-          amount: {
-            cents: amount.cents,
-            display: amount.display,
-            short: short(amount).display,
-          },
-          writer: article.writer.name,
-        })
-        if (intent && saveIntent(intent)) {
-          markIntentSignedIn()
-          saveReturnTop(article.href)
-        }
-      })
-      .catch(() => {})
-      .finally(() => window.location.assign(SET_UP_HREF))
+    sheetStack.open(QUICK_TIPS_SHEET, {
+      ...(amount ? { need: amount } : {}),
+      verb: balance?.deviceKind === 'expired' ? 'renew' : 'set-up',
+    })
   }
 
   // After sign-in, once: the resumed tip's amount, within its ceiling.
@@ -547,7 +531,7 @@ export function TipBar({
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
     held = (
       <p className="qt-read__dock-line qt-read__dock-retry" aria-busy="true">
-        {CHECKING_WORDS} {heldPhase.amount.display}.{' '}
+        {CHECKING_WORDS} {formatMoney(heldPhase.amount.cents, { short: true })}.{' '}
         {liveFailed && !live ? (
           // Reloads the bar's code only: never a second tip.
           <button type="button" className="qt-read__chip" onClick={onRetryLive}>
@@ -580,9 +564,10 @@ export function TipBar({
         variant="primary"
         icon={TipIcon}
         block
+        {...warmSheet(QUICK_TIPS_SHEET)}
         onClick={() => setUpToTip(amount)}
       >
-        {amount ? `Set up to tip ${short(amount).display}` : 'Set up to tip'}
+        {`${balance?.deviceKind === 'expired' ? 'Renew to tip' : 'Set up to tip'}${amount ? ` ${short(amount).display}` : ''}`}
       </Button>
     )
   } else if (tip.unavailable === 'no-balance' || tip.blocked === 'balance') {
@@ -767,7 +752,7 @@ export function TipBar({
           </button>
         </div>
       ) : null}
-      {passage && !busy ? (
+      {passage && !locks ? (
         <div className="qt-read__line-actions">
           <KeepButton
             kept={kept}
