@@ -314,6 +314,98 @@ export const isAccountAddress: ArgCheck = (v) =>
 /** Exactly `true`: an apply that must be asked for in so many words. */
 const isTrue: ArgCheck = (v) => (v === true ? null : 'must be true')
 
+/** A plain JSON object with exactly the `required` keys and some `optional`. */
+function plainObject(
+  v: unknown,
+  required: readonly string[],
+  optional: readonly string[] = []
+): v is Record<string, unknown> {
+  if (
+    !v ||
+    typeof v !== 'object' ||
+    Array.isArray(v) ||
+    Object.getPrototypeOf(v) !== Object.prototype
+  )
+    return false
+  const keys = Object.keys(v)
+  return (
+    required.every((k) => keys.includes(k)) &&
+    keys.every((k) => required.includes(k) || optional.includes(k))
+  )
+}
+
+const MAX_RESUME_PAIRS = 10_000
+const isCount = (v: unknown) =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+const isAmount = (v: unknown) =>
+  typeof v === 'string' && /^(0|[1-9][0-9]{0,38})$/.test(v)
+const isContractId = (v: unknown) =>
+  typeof v === 'string' && /^C[A-Z2-7]{55}$/.test(v)
+const isPair = (v: unknown) =>
+  plainObject(v, ['keyId', 'writer']) &&
+  isCount(v.keyId) &&
+  isAccountAddress(v.writer) === null
+const listOf = (v: unknown, item: (x: unknown) => boolean) =>
+  Array.isArray(v) && v.length <= MAX_RESUME_PAIRS && v.every(item)
+
+/**
+ * The `resume` value a `chain/tabReconcile:run` answer of `continuing`
+ * carries (`resumeValidator` in convex/chain/tabReconcile.ts), passed back
+ * unchanged: exact keys, bounded lists, integers, amounts and addresses.
+ * The function checks that it belongs to the same reader and pair limit.
+ */
+export const isReconcileResume: ArgCheck = (v) => {
+  if (
+    !plainObject(v, ['snapshot', 'progress', 'invocation', 'attempt', 'scope'])
+  )
+    return 'must be the resume value of a continuing answer'
+  const { snapshot: snap, progress: p, scope } = v
+  const ok =
+    plainObject(snap, [
+      'tabAccountId',
+      'readerAddress',
+      'tabContractId',
+      'digest',
+      'pairs',
+      'unmarkedKeyIds',
+    ]) &&
+    isDocumentId(snap.tabAccountId) === null &&
+    isAccountAddress(snap.readerAddress) === null &&
+    isContractId(snap.tabContractId) &&
+    typeof snap.digest === 'string' &&
+    /^[\x20-\x7e]{1,200000}$/.test(snap.digest) &&
+    listOf(snap.pairs, isPair) &&
+    listOf(snap.unmarkedKeyIds, isCount) &&
+    plainObject(
+      p,
+      ['marksRead', 'granted', 'start', 'paid', 'pairLedger', 'restarts'],
+      ['grantViews']
+    ) &&
+    isCount(p.marksRead) &&
+    listOf(p.granted, isCount) &&
+    (p.start === null ||
+      (plainObject(p.start, ['ledger', 'balance', 'gift']) &&
+        isCount(p.start.ledger) &&
+        isAmount(p.start.balance) &&
+        isAmount(p.start.gift))) &&
+    listOf(
+      p.paid,
+      (x) =>
+        plainObject(x, ['keyId', 'writer', 'paid']) &&
+        isPair({ keyId: x.keyId, writer: x.writer }) &&
+        isAmount(x.paid)
+    ) &&
+    isCount(p.pairLedger) &&
+    isCount(p.restarts) &&
+    (p.grantViews === undefined || typeof p.grantViews === 'boolean') &&
+    isCount(v.invocation) &&
+    isCount(v.attempt) &&
+    plainObject(scope, [], ['keyId', 'writer']) &&
+    (scope.keyId === undefined || isCount(scope.keyId)) &&
+    (scope.writer === undefined || isAccountAddress(scope.writer) === null)
+  return ok ? null : 'must be the resume value of a continuing answer'
+}
+
 const isEventList: ArgCheck = (v) =>
   Array.isArray(v) &&
   v.length >= 1 &&
@@ -387,6 +479,15 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   'chain/tabReconcile:run': {
     args: { reader: isAccountAddress, apply: isTrue, note: isNote },
     required: ['reader', 'apply', 'note'],
+  },
+  // The same apply for a reader of any size: `runApply` goes on through the
+  // scheduler while the read answers `continuing` (50 contract reads per
+  // call), so one window step finishes it. Its last result is in the
+  // function logs (`tabReconcile.run result`). No `resume` here: the
+  // function passes it on itself.
+  'chain/tabReconcile:runApply': {
+    args: { reader: isAccountAddress, note: isNote },
+    required: ['reader', 'note'],
   },
   // Stage 5A: writers' lifetime totals.
   'earningsTotalsBackfill:dryRun': {

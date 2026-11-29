@@ -87,6 +87,103 @@ function readMessage(
 
 const tabRun = (json: string) => ['chain/tabReconcile:run', json]
 
+/** A `resume` value as a `continuing` answer of `run` gives it. */
+const RESUME = {
+  snapshot: {
+    tabAccountId: 'k57a0z0d7f2b3c4d5e6f7g8h9j0k1m2n',
+    readerAddress: READER,
+    tabContractId: `C${'A'.repeat(55)}`,
+    digest: '{"a":["ACTIVE","100","0","0",null,0],"v":[]}',
+    pairs: [{ keyId: 1, writer: READER_2 }],
+    unmarkedKeyIds: [2],
+  },
+  progress: {
+    marksRead: 1,
+    granted: [],
+    start: { ledger: 100, balance: '100', gift: '0' },
+    paid: [{ keyId: 1, writer: READER_2, paid: '25' }],
+    pairLedger: 100,
+    restarts: 0,
+    grantViews: true,
+  },
+  invocation: 1,
+  attempt: 0,
+  scope: {},
+}
+const withResume = (resume: unknown) =>
+  tabRun(JSON.stringify({ reader: READER, resume }))
+
+describe('read-only path: a dry run that goes on with its resume value', () => {
+  it('allows the resume value of a continuing answer, passed back as it came', () => {
+    const decision = evaluateLiveRead(withResume(RESUME), READ_ENV, READ_FACTS)
+    expect(JSON.parse(decision.request!.argsJson)).toEqual({
+      reader: READER,
+      resume: RESUME,
+    })
+    const first = { ...RESUME, progress: { ...RESUME.progress, start: null } }
+    expect(readCodes(withResume(first))).toEqual([])
+    const { grantViews: _, ...noViews } = RESUME.progress
+    expect(readCodes(withResume({ ...RESUME, progress: noViews }))).toEqual([])
+    expect(
+      readCodes(
+        withResume({ ...RESUME, scope: { keyId: 1, writer: READER_2 } })
+      )
+    ).toEqual([])
+  })
+
+  const snap = (o: Record<string, unknown>) => ({
+    ...RESUME,
+    snapshot: { ...RESUME.snapshot, ...o },
+  })
+  const prog = (o: Record<string, unknown>) => ({
+    ...RESUME,
+    progress: { ...RESUME.progress, ...o },
+  })
+  it.each([
+    ['not an object', 'resume'],
+    ['a list', [RESUME]],
+    ['null', null],
+    ['an extra key', { ...RESUME, apply: true }],
+    ['a missing key', { ...RESUME, scope: undefined }],
+    ['an apply hidden in the snapshot', snap({ apply: true })],
+    ['a reader that is not an account', snap({ readerAddress: 'GABC' })],
+    ['a contract that is not a contract id', snap({ tabContractId: READER })],
+    ['a document id with capitals', snap({ tabAccountId: 'K57A0Z0D7F2B3C4D' })],
+    ['an empty digest', snap({ digest: '' })],
+    ['a digest with a line break', snap({ digest: 'a\nb' })],
+    [
+      'a pair with an extra key',
+      snap({ pairs: [{ keyId: 1, writer: READER_2, x: 1 }] }),
+    ],
+    ['a negative key id', snap({ pairs: [{ keyId: -1, writer: READER_2 }] })],
+    [
+      'too many pairs',
+      snap({ pairs: Array(10_001).fill({ keyId: 1, writer: READER_2 }) }),
+    ],
+    ['a fractional count', prog({ marksRead: 1.5 })],
+    [
+      'an amount with a sign',
+      prog({ paid: [{ keyId: 1, writer: READER_2, paid: '-1' }] }),
+    ],
+    [
+      'an amount as a number',
+      prog({ start: { ledger: 1, balance: 100, gift: '0' } }),
+    ],
+    ['grantViews as a string', prog({ grantViews: 'true' })],
+    ['an unknown scope key', { ...RESUME, scope: { reader: READER } }],
+  ])('refuses %s', (_name, resume) => {
+    expect(readCodes(withResume(resume))).toEqual(['LIVE_READ_OPERATION'])
+  })
+
+  it('still refuses an apply next to a resume value', () => {
+    expect(
+      readCodes(
+        tabRun(JSON.stringify({ reader: READER, resume: RESUME, apply: true }))
+      )
+    ).toEqual(['LIVE_READ_OPERATION'])
+  })
+})
+
 describe('read-only path: every runbook command', () => {
   it.each([
     // Chain runbook, "Stale settlement reserves", step 2 (daily).
@@ -597,7 +694,7 @@ describe('read-only CLI', () => {
     expect(result.spawned).toEqual([])
     expect(result.built).toEqual([])
     expect(result.out).toContain('Dry mode')
-    expect(result.out).toContain('chain/tabReconcile:run {"reader"}')
+    expect(result.out).toContain('chain/tabReconcile:run {"reader", "resume"}')
     expect(result.logged).toEqual([
       {
         event: 'check',
@@ -1106,6 +1203,16 @@ describe('read-only path: the listed functions in the Convex source', () => {
       expect(run.args).toContain(name)
     }
     expect(Object.keys(shape.args)).toEqual(['reader', 'apply', 'note'])
+    const runApply = convexExport('chain/tabReconcile:runApply')
+    const applyShape =
+      LIVE_WINDOW_FUNCTION_SHAPES['chain/tabReconcile:runApply']!
+    expect(Object.keys(applyShape.args)).toEqual(['reader', 'note'])
+    for (const name of Object.keys(applyShape.args))
+      expect(runApply.args).toContain(name)
+    // It applies: run with apply true, and its continuation the same.
+    expect(runApply.body).toMatch(
+      /ctx\.runAction\(\s*internal\.chain\.tabReconcile\.run,\s*\{ \.\.\.args, apply: true \}/
+    )
   })
 
   it('no read-only entry is a mutation, and each records why it writes nothing', () => {

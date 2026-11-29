@@ -44,7 +44,12 @@ import {
   type NetworkGuardRefusal,
   type NetworkGuardResult,
 } from '../../convex/lib/networkGuard'
-import { isAccountAddress, pageOptions, type ArgCheck } from './live-window'
+import {
+  isAccountAddress,
+  isReconcileResume,
+  pageOptions,
+  type ArgCheck,
+} from './live-window'
 import { assertScriptTestnetOnly } from './network-guard'
 
 export { LIVE_BACKEND_APPROVAL_ENV }
@@ -83,7 +88,9 @@ export const LIVE_READ_FUNCTIONS: Readonly<Record<string, ReadOnlyFunction>> = {
   // Chain runbook, "Stale settlement reserves", step 2: the daily dry run.
   'chain/tabReconcile:run': {
     type: 'internalAction',
-    args: { reader: isAccountAddress },
+    // `resume` goes on with a read that answered `continuing`, passed back
+    // as it came; the function refuses one of another reader.
+    args: { reader: isAccountAddress, resume: isReconcileResume },
     required: ['reader'],
     calls: [
       'internal.chain.tabReconcile.snapshot',

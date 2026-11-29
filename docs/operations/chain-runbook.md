@@ -380,7 +380,7 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    after, and for each pair the stored and on-chain paid amounts and the
    amount it would mark as indexed. On other deployments, add `"keyId"` and
    `"writer"` to limit it to one pair; the read-only tool accepts only
-   `reader`.
+   `reader` and `resume`.
 
    One call makes at most 50 contract reads. For a reader with more keys
    and pairs it returns `continuing` with a `resume` value. Call it again
@@ -390,6 +390,12 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'
    ```
+
+   On the live deployment, pass the value back the same way through the
+   read-only tool:
+   `npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'`.
+   It checks the value's shape and refuses anything else, and the function
+   refuses a value of another reader.
 
    The RPC reads the contract only at the newest ledger, and the indexer
    applies the newest ledger once a minute. So the call that finishes the
@@ -414,9 +420,13 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    On the live deployment an apply is a window operation, with a new window
    approval
    ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-   `bun scripts/live-window.ts run convex-run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'`.
-   The window accepts exactly these three arguments: `apply` must be `true`
-   and the note is printable ASCII, up to 500 characters.
+   `bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
+   The window accepts exactly these two arguments, and the note is
+   printable ASCII, up to 500 characters. One window step finishes a reader
+   of any size; read the result line in the function logs. The window also
+   accepts `chain/tabReconcile:run` with `"apply":true` and a note, but for
+   a reader past 50 contract reads that call answers `continuing` and
+   applies nothing, and the window takes no `resume`: use `runApply`.
 
    It applies the contract's balance as the account's balance at the end of
    the ledger it read, and marks each pair's `[0, paid]` as indexed.
