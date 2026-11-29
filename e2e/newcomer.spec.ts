@@ -531,7 +531,7 @@ test.describe('when it stops', () => {
     expect(await prompts(page)).toEqual([])
   })
 
-  test('a browser that cannot keep a key for tips: a wallet or Keep reading, no passkey, the line still chosen', async ({
+  test('a browser that cannot hold a practice key: a wallet or Keep reading, no passkey, the line still chosen', async ({
     page,
     context,
     browserName,
@@ -540,7 +540,7 @@ test.describe('when it stops', () => {
     await open(page, '?keys=no')
     await pressTip(page)
     await expect(sheet(page)).toContainText(
-      'This browser cannot keep a key for tips, so this tip needs a Stellar wallet.'
+      'This browser cannot tip with practice money, so this tip needs a Stellar wallet.'
     )
     await expect(
       sheet(page).locator('.qt-newcomer__actions').getByRole('button')

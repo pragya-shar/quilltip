@@ -95,7 +95,7 @@ export const words = {
   // No practice money before the press.
   noGiftLead: 'Practice money is not available right now,',
   noGiftRest: ' so this tip needs a Stellar wallet.',
-  noKeyLead: 'This browser cannot keep a key for tips,',
+  noKeyLead: 'This browser cannot tip with practice money,',
   useWallet: 'Use a Stellar wallet',
 
   // On the bar while the account opens (the tip is taken, not sent).
