@@ -1149,3 +1149,111 @@ test.describe('the passkey button loads after the page', () => {
     await expect.poll(() => fixture(page)).toEqual({ loads: 2, ceremonies: 1 })
   })
 })
+
+test.describe('confirm it is you, over the screen', () => {
+  const changeButton = (page: Page) =>
+    page.getByRole('button', { name: 'Change where earnings go' })
+  const confirmSheet = (page: Page) => sheet(page, 'Confirm it’s you')
+
+  async function refused(page: Page, query = '') {
+    await page.goto(`/confirm?as-reader${query}`)
+    await press(changeButton(page))
+    await expect(
+      page.getByText('To change where your earnings go, confirm it’s you.')
+    ).toBeVisible()
+    await expect(page.locator('[data-saves]')).toHaveAttribute(
+      'data-saves',
+      '0'
+    )
+  }
+
+  test('the password of the signed-in account confirms; the change waits for its own press', async ({
+    page,
+  }) => {
+    await refused(page)
+    await press(page.getByRole('button', { name: 'Confirm it’s you' }))
+    const dialog = confirmSheet(page)
+    await expect(dialog).toBeVisible()
+    await settled(dialog)
+    // The email is the signed-in one, shown, not a field to change.
+    await expect(dialog).toContainText(`Signed in as ${EMAIL}`)
+    await expect(dialog.getByRole('textbox', { name: 'Email' })).toHaveCount(0)
+    await dialog.getByLabel('Password').fill(PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Confirm', exact: true }))
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText('Confirmed.')).toBeVisible()
+    // Focus is back on the change, and nothing was saved yet.
+    expect((await activeId(page)).text).toBe('Change where earnings go')
+    await expect(page.locator('[data-saves]')).toHaveAttribute(
+      'data-saves',
+      '0'
+    )
+    await press(changeButton(page))
+    await expect(page.locator('[data-saves]')).toHaveAttribute(
+      'data-saves',
+      '1'
+    )
+    expect(
+      await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              signinFixtureState: () => { signIns: number }
+            }
+          ).signinFixtureState().signIns
+      )
+    ).toBe(1)
+  })
+
+  test('a wrong password says so and confirms nothing', async ({ page }) => {
+    await refused(page)
+    await press(page.getByRole('button', { name: 'Confirm it’s you' }))
+    const dialog = confirmSheet(page)
+    await settled(dialog)
+    await dialog.getByLabel('Password').fill('not the password')
+    await press(dialog.getByRole('button', { name: 'Confirm', exact: true }))
+    await expect(dialog).toContainText('That password does not match.')
+    await expect(dialog).toBeVisible()
+  })
+
+  test('closing it changes nothing, and a sheet open under it stays open', async ({
+    page,
+  }) => {
+    await page.goto('/confirm?as-reader&under-pocket')
+    const under = page.getByRole('dialog')
+    await expect(under).toHaveCount(1)
+    const underName = await under.getAttribute('aria-labelledby')
+    await page.evaluate(() =>
+      (
+        window as unknown as { signinFixtureConfirm: () => void }
+      ).signinFixtureConfirm()
+    )
+    const dialog = confirmSheet(page)
+    await expect(dialog).toBeVisible()
+    await settled(dialog)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { signinFixtureConfirmed: string | null })
+              .signinFixtureConfirmed
+        )
+      )
+      .toBe('cancelled')
+    await expect(
+      page.locator(`[role="dialog"][aria-labelledby="${underName}"]`)
+    ).toBeVisible()
+  })
+
+  test('closing it from the screen says nothing changed', async ({ page }) => {
+    await refused(page)
+    await press(page.getByRole('button', { name: 'Confirm it’s you' }))
+    const dialog = confirmSheet(page)
+    await settled(dialog)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText('Nothing changed.')).toBeVisible()
+  })
+})

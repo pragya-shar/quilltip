@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { getFunctionName, type FunctionReference } from 'convex/server'
 import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 
 // Stands in for Convex Auth in the sign-in fixture, behind the same two
@@ -7,6 +8,7 @@ import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 // /signin. One account exists: reader@example.com / Correct1horse.
 //   ?offline     every sign-in fails as a network error
 //   ?slow-confirm  the backend answers the new token after 1.2 s
+//   ?as-reader   the page opens signed in as reader@example.com
 // A successful sign-in resolves first and the session is confirmed a
 // moment later, as with a new token the backend has not answered yet.
 
@@ -17,6 +19,8 @@ type State = {
   authenticated: boolean
   accounts: Record<string, string>
   signIns: number
+  /** The signed-in account's email, as users.getCurrentUser answers it. */
+  email?: string
 }
 
 function read(): State {
@@ -27,9 +31,10 @@ function read(): State {
     // Fall through to a fresh state.
   }
   return {
-    authenticated: false,
+    authenticated: params.has('as-reader'),
     accounts: { 'reader@example.com': 'Correct1horse' },
     signIns: 0,
+    ...(params.has('as-reader') ? { email: 'reader@example.com' } : {}),
   }
 }
 let state = read()
@@ -112,7 +117,13 @@ async function signIn(
   }
   // The token is held; the backend answers it a moment later.
   setTimeout(
-    () => write({ ...state, authenticated: true, signIns: state.signIns + 1 }),
+    () =>
+      write({
+        ...state,
+        authenticated: true,
+        signIns: state.signIns + 1,
+        email,
+      }),
     params.has('slow-confirm') ? 1200 : 300
   )
   return { signingIn: true }
@@ -140,7 +151,15 @@ export function useConvexAuth() {
 export const fixtureAuth = {
   isAuthenticated: () => state.authenticated,
   signIns: () => state.signIns,
+  subscribe(listener: () => void) {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  },
 }
+;(window as unknown as { signinFixtureState: () => State }).signinFixtureState =
+  () => state
 
 // The shell's balance asks for these since the balance page merged. This
 // fixture has no backend: no client, no answers, nothing sent.
@@ -148,8 +167,28 @@ export function useConvex() {
   return null
 }
 
-export function useQuery() {
-  return undefined
+// The signed-in person's own row (users.getCurrentUser), for the confirm
+// sheet; every other query has no answer.
+const currentUser = () =>
+  state.authenticated && state.email
+    ? { _id: 'user-reader', email: state.email }
+    : null
+export function useQuery(fn?: FunctionReference<'query'>) {
+  const wanted = (() => {
+    try {
+      return fn ? getFunctionName(fn) === 'users:getCurrentUser' : false
+    } catch {
+      return false
+    }
+  })()
+  const user = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => (wanted ? JSON.stringify(currentUser()) : 'undefined')
+  )
+  return user === 'undefined' ? undefined : JSON.parse(user)
 }
 
 export function usePaginatedQuery() {
