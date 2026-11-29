@@ -78,6 +78,13 @@ export const MAX_LEDGER_AGE_MS = 30_000
  * prepared (the sponsor keeps a request for minutes): it only lowers the bound.
  */
 export const MAX_CLOCK_DISAGREEMENT = 12
+/**
+ * A signature must stay valid at least this many ledgers past the page's own
+ * reading (about a minute), or it cannot land: the request is prepared again.
+ */
+export const MIN_SIGNATURE_LEDGERS = 12
+/** A request this close to its `maxTime`, or past it, is prepared again. */
+export const MIN_REQUEST_TIME_MS = 10_000
 /** The default context rule every passkey account has. */
 const DEFAULT_RULE = 0
 
@@ -86,6 +93,7 @@ export type PasskeyApprovalCode =
   | 'ENTRY_SHAPE'
   | 'LEDGER_UNKNOWN'
   | 'LEDGER_DISAGREES'
+  | 'REQUEST_STALE'
   | 'PASSKEY_CANCELLED'
   | 'PASSKEY_FAILED'
 
@@ -95,6 +103,16 @@ export class PasskeyApprovalRefused extends Error {
     super(ENTRY_REFUSED_MESSAGE)
     this.name = 'PasskeyApprovalRefused'
   }
+}
+
+/**
+ * True when the request ran out of time before the prompt: the caller
+ * prepares it again and asks nothing of the person. No prompt was opened.
+ */
+export function isStaleRequest(error: unknown): boolean {
+  return (
+    error instanceof PasskeyApprovalRefused && error.code === 'REQUEST_STALE'
+  )
 }
 
 function refused(code: PasskeyApprovalCode): never {
@@ -163,6 +181,16 @@ function approve(
     maxExpiration
   )
   if (!checked.ok) refused(checked.code)
+  // A request that cannot land opens no prompt: a signature that expires
+  // within about a minute of the page's own reading, or a request at or near
+  // the end of its time bounds (the sponsor refuses it after `maxTime`).
+  if (
+    toSign.expiration < reading.sequence + MIN_SIGNATURE_LEDGERS ||
+    !Number.isInteger(req.maxTime) ||
+    now >= req.maxTime * 1000 - MIN_REQUEST_TIME_MS
+  ) {
+    refused('REQUEST_STALE')
+  }
 
   const ruleIds = Array.from({ length: checked.contexts }, () => DEFAULT_RULE)
   const challenge = accountDigest(o.account, ruleIds, checked.digest)

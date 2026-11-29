@@ -199,6 +199,28 @@ describe('createLedgerClock', () => {
     ).rejects.toThrow()
   })
 
+  it('the next answer agrees down to the margin below the refused one, and not further', async () => {
+    const ok = clockOf(B, B + 1_000, B + 1_000 - LEDGER_MARGIN)
+    await ok.at(0)
+    await expect(ok.at(10_000)).rejects.toThrow()
+    expect((await ok.at(20_000)).sequence).toBe(B + 1_000 - LEDGER_MARGIN)
+    const over = clockOf(B, B + 1_000, B + 1_000 - LEDGER_MARGIN - 1)
+    await over.at(0)
+    await expect(over.at(10_000)).rejects.toThrow()
+    await expect(over.at(20_000)).rejects.toThrow()
+    expect(over.clock.current()).toEqual({ sequence: B, readAt: 0 })
+  })
+
+  it('forgets a refused answer once a reading is accepted: two answers are needed again', async () => {
+    const c = clockOf(B, B + 1_000, B + 5, B + 1_005)
+    await c.at(0)
+    await expect(c.at(10_000)).rejects.toThrow()
+    expect((await c.at(20_000)).sequence).toBe(B + 5)
+    // Near the refused answer, but that one was forgotten: refused again.
+    await expect(c.at(30_000)).rejects.toThrow()
+    expect(c.clock.current()).toEqual({ sequence: B + 5, readAt: 20_000 })
+  })
+
   it('faster ledgers after a long gap do not lock the page', async () => {
     // Ledgers every 2.4 s: 66 s later the network is 28 ledgers on, past the
     // 27 the clock allows; the next answer, 10 s on, agrees with that one.

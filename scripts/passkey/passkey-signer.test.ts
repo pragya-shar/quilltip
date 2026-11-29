@@ -25,7 +25,10 @@ import {
   compactLowS,
   MAX_CLOCK_DISAGREEMENT,
   MAX_LEDGER_AGE_MS,
+  MIN_REQUEST_TIME_MS,
+  MIN_SIGNATURE_LEDGERS,
   createPasskeyBalanceSigner,
+  isStaleRequest,
   type PasskeyChain,
   type PasskeySignerOptions,
 } from '../../lib/balance/passkeySigner'
@@ -122,7 +125,8 @@ function request(
     },
     clock: { sequence: SEQ, closedAt: 0 },
     fee: { stroops: '100', paidBy: 'quilltip' },
-    maxTime: 0,
+    // Unix seconds; the sponsor keeps a request for five minutes.
+    maxTime: Math.floor(Date.now() / 1000) + 300,
     payload: {
       kind: 'auth',
       entries: entries.map((e) => ({
@@ -511,6 +515,69 @@ describe('the passkey BalanceSigner', () => {
       .catch((e) => e)
     expect((over as PasskeyApprovalRefused).code).toBe('ENTRY_EXPIRY')
     expect(a.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens no prompt for a signature that would expire within a minute: prepare again', async () => {
+    expect(MIN_SIGNATURE_LEDGERS).toBe(12)
+    const a = await authenticator()
+    const b64 = preparedEntry().toXDR('base64')
+    // An honest request about seven minutes old: its clock and its expiry
+    // are older than the page's reading.
+    const prepared = SEQ - 84
+    const r = await signer(a)
+      .approve({
+        ...request([{ b64, expiration: SEQ + MIN_SIGNATURE_LEDGERS - 1 }]),
+        clock: { sequence: prepared, closedAt: 0 },
+      })
+      .catch((e) => e)
+    expect((r as PasskeyApprovalRefused).code).toBe('REQUEST_STALE')
+    expect(isStaleRequest(r)).toBe(true)
+    expect(a.get).not.toHaveBeenCalled()
+    await signer(a).approve(
+      request([{ b64, expiration: SEQ + MIN_SIGNATURE_LEDGERS }])
+    )
+    expect(a.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens no prompt for a request at or near the end of its time: prepare again', async () => {
+    expect(MIN_REQUEST_TIME_MS).toBe(10_000)
+    const a = await authenticator()
+    const b64 = preparedEntry().toXDR('base64')
+    const now = 1_800_000_000_000
+    const at = {
+      now: () => now,
+      ledger: () => ({ sequence: SEQ, readAt: now }),
+    }
+    const seconds = now / 1000
+    for (const maxTime of [
+      seconds + 10,
+      seconds,
+      seconds - 60,
+      0,
+      -1,
+      seconds + 30.5,
+    ]) {
+      const r = await signer(a, at)
+        .approve({ ...request([{ b64 }]), maxTime })
+        .catch((e) => e)
+      expect((r as PasskeyApprovalRefused).code).toBe('REQUEST_STALE')
+    }
+    expect(a.get).not.toHaveBeenCalled()
+    await signer(a, at).approve({
+      ...request([{ b64 }]),
+      maxTime: seconds + 11,
+    })
+    expect(a.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('names only a stale request as one to prepare again', async () => {
+    const a = await authenticator()
+    const more = preparedEntry(AMOUNT + BigInt(1))
+    const r = await signer(a)
+      .approve(request([{ b64: more.toXDR('base64') }]))
+      .catch((e) => e)
+    expect(isStaleRequest(r)).toBe(false)
+    expect(isStaleRequest(new Error('x'))).toBe(false)
   })
 
   it('bounds the expiry by the lower of the two clocks', async () => {
