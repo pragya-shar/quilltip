@@ -834,7 +834,7 @@ export function canonicalPassage(
   if (!form)
     tipError(
       'HIGHLIGHT_INVALID',
-      'The highlighted passage does not match the article.',
+      'This article is too large to show, so a line in it cannot be tipped.',
       at
     )
   try {

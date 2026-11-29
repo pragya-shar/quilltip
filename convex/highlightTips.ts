@@ -50,6 +50,7 @@ import {
 import { xlmStringToStroops } from './stellarVerify'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { requireV1PreparesEnabled } from './lib/v1Prepares'
+import { readingForm } from './lib/readingForm'
 
 const MAX_OUTSTANDING_HIGHLIGHT_TIP_INTENTS = 5
 const MAX_HIGHLIGHT_CONTAINER_PATH_LENGTH = 256
@@ -135,10 +136,13 @@ export const prepareHighlightTip = mutation({
     if (!tipper) throw new Error('User not found')
     if (!article || !article.published) throw new Error('Article not found')
 
-    const canonicalPassage = resolveCanonicalHighlightPassage(
-      article.content,
-      args
-    )
+    // On the reading form, the document the page cut the line from.
+    const form = readingForm(article.content)
+    if (!form)
+      throw new Error(
+        'This article is too large to show, so a line in it cannot be tipped.'
+      )
+    const canonicalPassage = resolveCanonicalHighlightPassage(form, args)
 
     const author = await ctx.db.get(article.authorId)
     if (!author) throw new Error('Author not found')
@@ -569,10 +573,13 @@ export const create = mutation({
     ])
     if (!tipper) throw new Error('User not found')
     if (!article || !article.published) throw new Error('Article not found')
-    const canonicalPassage = resolveCanonicalHighlightPassage(
-      article.content,
-      args
-    )
+    // On the reading form, the document the page cut the line from.
+    const form = readingForm(article.content)
+    if (!form)
+      throw new Error(
+        'This article is too large to show, so a line in it cannot be tipped.'
+      )
+    const canonicalPassage = resolveCanonicalHighlightPassage(form, args)
     const author = await ctx.db.get(article.authorId)
     // Tips are recorded only against an address the author proved control of.
     const authorAddress = verifiedStellarAddress(author)

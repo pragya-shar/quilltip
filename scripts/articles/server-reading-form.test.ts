@@ -20,7 +20,10 @@ import { readingCanonicalText } from '../../lib/passages/readingText'
 import { sentencesOf } from '../../lib/passages/sentences'
 import { readingCases } from '../../lib/passages/vectors/reading-cases'
 import { renderReadingHtml } from '../../lib/tiptap/renderReadingHtml'
-import { sanitizeReadingDoc } from '../../lib/tiptap/sanitizeReadingDoc'
+import {
+  READING_LIMITS,
+  sanitizeReadingDoc,
+} from '../../lib/tiptap/sanitizeReadingDoc'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 // No CONVEX_CLOUD_URL here: the server's sources are the page's in the
@@ -102,7 +105,7 @@ describe('a line tip resolves to the line the reader chose', () => {
     })
   }
 
-  it('on the stored document itself, the reader cases do not resolve (the defect)', () => {
+  it('on the stored document itself, the reader cases do not resolve', () => {
     let refused = 0
     for (const reading of readingCases) {
       const s = readerSentences(reading.content).at(-1)!
@@ -195,5 +198,87 @@ describe('the storage origin never moves a line', () => {
     const without = readingCanonicalText(content, { storageOrigin: null })
     expect(withOrigin.text).toBe(without.text)
     expect(sentencesOf(withOrigin)).toEqual(sentencesOf(without))
+  })
+})
+
+/** One text node past the reading limit on a text node's characters. */
+const tooLarge = (extra = 1) => ({
+  type: 'doc',
+  content: [
+    {
+      type: 'paragraph',
+      content: [
+        {
+          type: 'text',
+          text: `${'A line. '.repeat(10)}${'a'.repeat(READING_LIMITS.textLength - 80 + extra)}`,
+        },
+      ],
+    },
+  ],
+})
+
+describe('past the reading limits: no reading form, at every site', () => {
+  it('the limit is exact: 50,000 characters read, 50,001 do not', () => {
+    expect(readingForm(tooLarge(0))).not.toBeNull()
+    expect(readingForm(tooLarge(1))).toBeNull()
+  })
+
+  it('only the too-large error is taken as "no reading form"', () => {
+    const broken = {
+      type: 'doc',
+      get content(): unknown {
+        throw new TypeError('not a document')
+      },
+    }
+    expect(() => readingForm(broken)).toThrow(TypeError)
+  })
+
+  it('a share is refused, and an existing link answers null', async () => {
+    const w = await world(tooLarge(0))
+    const as = w.t.withIdentity({ subject: `${w.sharer}|session` })
+    const { code } = await as.mutation(api.shares.create, {
+      articleId: w.articleId,
+      passage: { startOffset: 0, endOffset: 7 },
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(w.articleId, { content: tooLarge(1) } as never)
+    )
+    expect(await w.t.query(api.shares.resolve, { code })).toBeNull()
+    const refused = await as
+      .mutation(api.shares.create, {
+        articleId: w.articleId,
+        passage: { startOffset: 0, endOffset: 7 },
+      })
+      .then(
+        () => null,
+        (error: unknown) => (error as { data?: unknown }).data
+      )
+    expect(refused).toMatchObject({
+      code: 'ARTICLE_TOO_LONG',
+      reason: 'reading-limits',
+    })
+  })
+
+  it('a line tip is refused with its own words', () => {
+    const refused = (() => {
+      try {
+        canonicalPassage(
+          { content: tooLarge(1) } as never,
+          {
+            text: 'A line.',
+            startOffset: 0,
+            endOffset: 7,
+          } as never
+        )
+        return null
+      } catch (error) {
+        return (error as { data?: unknown }).data
+      }
+    })()
+    expect(refused).toMatchObject({
+      code: 'HIGHLIGHT_INVALID',
+      message:
+        'This article is too large to show, so a line in it cannot be tipped.',
+    })
   })
 })

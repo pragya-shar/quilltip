@@ -218,18 +218,30 @@ type Shareable = {
  * a size limit (checked before the sentences are split).
  */
 export function readShareable(content: unknown): Shareable | null {
+  const text = shareableOrWhy(content)
+  return typeof text === 'string' ? null : text
+}
+
+/**
+ * As `readShareable`, with the reason for a refusal: `reading-limits` when
+ * the page cannot show the article at all, `share-limits` when it is past
+ * the limits on what a line can be found in.
+ */
+export function shareableOrWhy(
+  content: unknown
+): Shareable | 'reading-limits' | 'share-limits' {
   // Counted on the reading form, the text the page cuts lines from.
   const form = readingForm(content)
-  if (!form) return null
+  if (!form) return 'reading-limits'
   const canonical = canonicalText(form)
-  if (canonical.text.length > MAX_SHAREABLE_CHARACTERS) return null
+  if (canonical.text.length > MAX_SHAREABLE_CHARACTERS) return 'share-limits'
   // Before any NFC: normalising a long run of combining marks is quadratic.
-  if (hasLongCombiningRun(canonical.text)) return null
+  if (hasLongCombiningRun(canonical.text)) return 'share-limits'
   let breaks = 0
   for (const block of canonical.blocks) breaks += block.gaps.length
-  if (breaks > MAX_SHAREABLE_BREAKS) return null
+  if (breaks > MAX_SHAREABLE_BREAKS) return 'share-limits'
   const sentences = sentencesOf(canonical)
-  if (sentences.length > MAX_SHAREABLE_SENTENCES) return null
+  if (sentences.length > MAX_SHAREABLE_SENTENCES) return 'share-limits'
   return { canonical, sentences, index: passageIndexOf(sentences) }
 }
 
@@ -371,10 +383,20 @@ export const create = mutation({
     if (!isPublic(article)) {
       throw new ConvexError({ code: 'NOT_FOUND' })
     }
-    const text = readShareable(article.content)
-    if (!text) {
+    const text = shareableOrWhy(article.content)
+    if (text === 'reading-limits') {
+      // The page cannot show the article at all.
       throw new ConvexError({
         code: 'ARTICLE_TOO_LONG',
+        reason: 'reading-limits',
+        message:
+          'This article is too large to show, so a line in it cannot be shared.',
+      })
+    }
+    if (text === 'share-limits') {
+      throw new ConvexError({
+        code: 'ARTICLE_TOO_LONG',
+        reason: 'share-limits',
         maxSentences: MAX_SHAREABLE_SENTENCES,
         maxCharacters: MAX_SHAREABLE_CHARACTERS,
         maxBreaks: MAX_SHAREABLE_BREAKS,

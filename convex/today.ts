@@ -80,6 +80,8 @@ export const openingResultValidator = v.object({
 type Candidate = {
   article: Doc<'articles'>
   opening: NonNullable<ReturnType<typeof openingOf>>
+  /** The article's reading form (`readingForm`), the page's document. */
+  form: NonNullable<ReturnType<typeof readingForm>>
   /** The fallback opening: Read more goes to the article's top. */
   top?: boolean
 }
@@ -134,6 +136,9 @@ async function candidates(
       fresh++
       if (article.publishedAt === undefined || !article.published) continue
       if (!article.slug.trim() || !isArticleListingReady(article)) continue
+      // Newest first: once a fallback is held, a later article of a writer
+      // already in `byWriter` can serve neither, so it is not read further.
+      if (byWriter.has(article.authorId) && fallback.newest) continue
       // The reading form: Read more's anchor names the page's own block and
       // sentence. Past the reading limits the page cannot show it.
       const form = readingForm(article.content)
@@ -148,11 +153,11 @@ async function candidates(
           (!fallback.newest ||
             article.publishedAt > fallback.newest.article.publishedAt!)
         )
-          fallback.newest = { article, opening: short }
+          fallback.newest = { article, opening: short, form }
         continue
       }
       if (byWriter.has(article.authorId)) continue
-      const candidate = { article, opening }
+      const candidate = { article, opening, form }
       byWriter.set(article.authorId, candidate)
       if (!opener.found) opener.found = await opener.check(candidate)
     }
@@ -305,7 +310,7 @@ export const opening = query({
     // passes the rule, the newest one it cannot open (one paragraph) opens,
     // and its Read more goes to the article's top.
     const last = fallback.newest ? [{ ...fallback.newest, top: true }] : []
-    for (const { article, opening: text, top } of [...ordered, ...last]) {
+    for (const { article, opening: text, top, form } of [...ordered, ...last]) {
       if (top && opening) break
       if (opening && (more.length === MORE_LIMIT || skip.has(article._id)))
         break
@@ -334,16 +339,14 @@ export const opening = query({
             ? minutesLeft(text.totalWords - text.shownWords)
             : 0,
           peek: text.peek,
-          shorter: shorterOpeningsOf(readingForm(article.content), text).map(
-            (cut) => ({
-              words: cut.words,
-              readMoreHref: top
-                ? href
-                : `${href}#${readAnchor(cut.nextParagraph)}`,
-              minutesLeft: minutesLeft(text.totalWords - cut.words),
-              peek: cut.peek,
-            })
-          ),
+          shorter: shorterOpeningsOf(form, text).map((cut) => ({
+            words: cut.words,
+            readMoreHref: top
+              ? href
+              : `${href}#${readAnchor(cut.nextParagraph)}`,
+            minutesLeft: minutesLeft(text.totalWords - cut.words),
+            peek: cut.peek,
+          })),
         }
       } else {
         more.push({
