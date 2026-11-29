@@ -745,6 +745,17 @@ export function TipBar({
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
+    // This device is not set up: the press was the device button's, so it
+    // gets that button's one end (a wait for the key check, the choices, or
+    // the set-up), never a silent drop.
+    if (tip.unavailable === 'device' && !signedOut && !closed) {
+      paymentsStore.readSession()
+      if (!early.take(paymentsStore.get().session)) return
+      if (live.keyHold === 'checking') setWaitingKey(true)
+      else if (live.keyHold === 'no') openNoKeyChoices()
+      else setUpToTip(deviceAmount)
+      return
+    }
     // Not sendable yet (an answer still settling, or no balance, signed
     // out, paused): the press keeps waiting, never taken in silence. If it
     // stays so past the early-press limit, it is dropped and the bar says

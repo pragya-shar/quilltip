@@ -157,6 +157,54 @@ describe('a tip pressed at the first frame', () => {
     expect(tip.tip).toHaveBeenCalledTimes(1)
   })
 
+  it('the store held another reader before the press: a change of reader after it still drops it', () => {
+    // Another reader's pair was in the store; the press reads this tab's.
+    localStorage.setItem(KEY, token('u2|s2'))
+    act(() => paymentsStore.readSession())
+    localStorage.setItem(KEY, token('u1|s1'))
+    render({ live: null })
+    press()
+    expect(text()).not.toContain('Nothing sent')
+    // Before the hand-over, the token names someone else again.
+    localStorage.setItem(KEY, token('u2|s2'))
+    act(() => paymentsStore.readSession())
+    const tip = controller()
+    render({ live: live(tip) })
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('a press that meets "this device is not set up" gets that button\'s one end', async () => {
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const opened: string[] = []
+    vi.spyOn(sheetStack, 'open').mockImplementation(((id: string) => {
+      opened.push(id)
+      return true
+    }) as never)
+    const assign = vi
+      .spyOn(window.location, 'assign')
+      .mockImplementation(() => {})
+    act(() => paymentsStore.readSession())
+    render({ live: null })
+    press()
+    // The key check still runs: the press waits for it (its own limit).
+    render({
+      live: {
+        ...live(controller({ unavailable: 'device' })),
+        keyHold: 'checking',
+      },
+    })
+    expect(opened).toEqual([])
+    // It answers "cannot": the choices, once.
+    render({
+      live: { ...live(controller({ unavailable: 'device' })), keyHold: 'no' },
+    })
+    act(() => vi.advanceTimersByTime(6000))
+    expect(opened).toEqual(['read-no-key-tip'])
+    expect(assign).not.toHaveBeenCalled()
+    expect(text()).not.toContain('Nothing sent')
+    vi.restoreAllMocks()
+  })
+
   it('waits, and is sent, when the layer is ready before its answers are', () => {
     act(() => paymentsStore.readSession())
     render({ live: null })
