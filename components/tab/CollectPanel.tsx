@@ -12,8 +12,8 @@ import { useDeviceKey } from '@/hooks/tab/useDeviceKey'
 import { useTabOperation } from '@/hooks/tab/useTabOperation'
 import { COLLECT, TAB_SETTLEMENT } from '@/lib/copy/tab'
 import { formatXlm } from '@/lib/payments/format'
-import { isSettlementDelayed } from '@/lib/payments/ui-state'
 import { isPositive } from '@/lib/tab-ui/amounts'
+import { collectIsDelayed } from '@/lib/tab-ui/tab-status'
 import { TabOperationProgress } from './TabOperationProgress'
 import { TabSkeleton } from './TabSkeleton'
 
@@ -103,11 +103,7 @@ export function CollectPanel() {
   }
 
   const nothingYet = earnings.pairs === 0
-  const delayed =
-    earnings.settlementEnabled &&
-    isPositive(earnings.pendingNet) &&
-    (isSettlementDelayed(earnings.oldestUnsettledAt, services.now()) ||
-      earnings.settleWindowEndsSoon)
+  const delayed = collectIsDelayed(earnings, services.now())
   const canCollect = claimable !== null && isPositive(claimable)
   const running = op.view.kind !== 'idle'
 
