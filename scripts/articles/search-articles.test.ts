@@ -239,9 +239,8 @@ test('accents and case do not count in a name', async () => {
     await writer(ctx, 'rc', 'Renée Côté')
     await complete(ctx)
   })
-  // The index keeps accents, so a word is found through a piece without
-  // one ("ren"); the comparison then ignores them.
-  for (const q of ['renee', 'RENÉE', 'renee cote'])
+  // The writer index holds the name with and without accents.
+  for (const q of ['renee', 'RENÉE', 'cote', 'CÔTÉ', 'renee cote'])
     expect((await t.query(api.search.find, { q })).writers, q).toMatchObject([
       { username: 'rc' },
     ])

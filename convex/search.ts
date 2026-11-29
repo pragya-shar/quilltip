@@ -147,8 +147,8 @@ async function publishes(ctx: QueryCtx, id: Id<'users'>, indexed: boolean) {
  * handle has every word of the query (accents and case aside), best match
  * first, at most WRITER_LIMIT. Once the reading index is complete: the
  * writer index (`readingRoomWriters.by_grams`, name and handle) by the
- * first, middle and last 3-character piece of the longest word,
- * WRITER_PIECE_SCAN rows each. Before that: handles that start
+ * first, middle and last 3-character piece of the longest word, as typed
+ * and without accents, WRITER_PIECE_SCAN rows each. Before that: handles that start
  * with the longest word (`users.by_username_lower`), at most WRITER_SCAN,
  * each checked for a listable article. A leading "@" is ignored.
  */
@@ -166,7 +166,10 @@ async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
   if (!longest || terms.length === 0) return []
   const candidates = new Set<Id<'users'>>()
   if (indexed) {
-    for (const piece of piecesOf(longest)) {
+    // The pieces as typed, and without accents: the writer index holds
+    // both once it is rebuilt.
+    const pieces = new Set([...piecesOf(longest), ...piecesOf(folded(longest))])
+    for (const piece of pieces) {
       const rows = await ctx.db
         .query('readingRoomWriters')
         .withSearchIndex('by_grams', (s) => s.search('grams', piece))

@@ -12,7 +12,7 @@ import type { SearchData, SearchFound } from './types'
 /** How long typing must pause before the query is sent, in ms: longer on
  * a touch screen, where keys come slower, so a word is one call, not one
  * per letter. */
-export const SETTLE_MS = { fine: 80, touch: 180 } as const
+export const SETTLE_MS = { fine: 80, touch: 120 } as const
 /** The fewest characters typing sends; Enter sends any query. */
 export const SEARCH_MIN_CHARS = 2
 
