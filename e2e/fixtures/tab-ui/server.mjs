@@ -47,9 +47,12 @@ const css = await postcss([tailwind({ base: root })]).process(
 // the v2 tip fixture standing in for Convex, auth and Stellar RPC, and this
 // fixture's services for the dialog's tab section.
 const tipsRuntime = path.join(root, 'e2e/fixtures/tips-v2/runtime.ts')
+// Split as the app is (#701): the dialog's lazy code is a chunk of its own,
+// so a test can hold it back.
 const dialogBuild = await Bun.build({
   entrypoints: [path.join(import.meta.dirname, 'dialog.tsx')],
   target: 'browser',
+  splitting: true,
   define: { 'process.env.NODE_ENV': '"development"', 'process.env': '{}' },
   plugins: [
     {
@@ -89,17 +92,27 @@ const named = async (outputs) =>
     outputs.map(async (output) => [
       path.basename(output.path),
       await output.text(),
+      output.kind,
     ])
   )
 const pageOutputs = await named(result.outputs)
 const dialogOutputs = await named(dialogBuild.outputs)
-const outputs = new Map([...pageOutputs, ...dialogOutputs])
+const outputs = new Map(
+  [...pageOutputs, ...dialogOutputs].map(([name, text]) => [name, text])
+)
 const pick = (list, ext) =>
-  list.map(([name]) => name).find((name) => name.endsWith(ext))
+  list
+    .filter(([, , kind]) => kind !== 'chunk')
+    .map(([name]) => name)
+    .find((name) => name.endsWith(ext))
 const jsName = pick(pageOutputs, '.js')
 const cssName = pick(pageOutputs, '.css')
 const dialogJs = pick(dialogOutputs, '.js')
-const dialogCss = pick(dialogOutputs, '.css')
+// Every stylesheet of the split build, the lazy chunks' too: the page links
+// them all, as the app's chunks bring theirs.
+const dialogCss = dialogOutputs
+  .map(([name]) => name)
+  .filter((name) => name.endsWith('.css'))
 
 /** One stand-in backend per session; pages of a session share it. */
 const sessions = new Map()
@@ -268,7 +281,7 @@ Bun.serve({
       })
     if (url.pathname === '/dialog')
       return new Response(
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Tip dialog fixtures</title><link rel="stylesheet" href="/base.css">${dialogCss ? `<link rel="stylesheet" href="/${dialogCss}">` : ''}</head><body><div id="root"></div><script type="module" src="/${dialogJs}"></script></body></html>`,
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Tip dialog fixtures</title><link rel="stylesheet" href="/base.css">${dialogCss.map((name) => `<link rel="stylesheet" href="/${name}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${dialogJs}"></script></body></html>`,
         { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
       )
     return new Response(

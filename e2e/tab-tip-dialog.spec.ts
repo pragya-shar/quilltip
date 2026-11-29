@@ -1293,6 +1293,8 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
     maxLine: number
     tabArea: number
     walletSend: number | null
+    /** The wallet tip's heading, which a tab section brings with it. */
+    walletTitle: number
   } | null
 
   /**
@@ -1335,6 +1337,7 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         maxLine: height(form?.querySelector('.tip-v2-tab-max')),
         tabArea: height(tabArea),
         walletSend: walletSend ? at(walletSend) : null,
+        walletTitle: at(form?.querySelector('.tip-wallet-title')),
       }
     }
     const tick = () => {
@@ -1368,6 +1371,19 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
   ] as const) {
     test.describe(`at ${width} px${large ? ' with doubled text' : ''}`, () => {
       test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
+
+      /** The tab section's code, held back as a slow network would. */
+      const slowTabCode = (page: Page) =>
+        page.route(/\/chunk-[^/]+\.js$/, async (route) => {
+          const response = await route.fetch()
+          const body = await response.text()
+          if (
+            body.includes('TabTipDialogSection') &&
+            !body.includes('TipDialogV2')
+          )
+            await new Promise((resolve) => setTimeout(resolve, 1500))
+          await route.fulfill({ response, body })
+        })
 
       const start = async (page: Page, state: string, query = '') => {
         await page.addInitScript(recordFrames)
@@ -1407,6 +1423,22 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
           expect(errors).toEqual([])
         })
       }
+
+      test('tip-ready, the tab code late: one shape from the first paint (#701)', async ({
+        page,
+      }) => {
+        await slowTabCode(page)
+        const { errors, dialog } = await start(page, 'tip-ready')
+        await expect(tabSection(dialog)).toBeVisible({ timeout: 10_000 })
+        await page.waitForTimeout(300)
+        const frames = await formFrames(page)
+        // The form showed before the section's code: its placeholder, and
+        // the wallet's heading, were there first.
+        expect(frames.length).toBeGreaterThan(0)
+        expect(frames[0]!.walletTitle).toBeGreaterThan(0)
+        expect(new Set(frames.map((g) => JSON.stringify(g))).size).toBe(1)
+        expect(errors).toEqual([])
+      })
 
       for (const [state, query] of [
         ['tip-ready', 'myTab=late'],
