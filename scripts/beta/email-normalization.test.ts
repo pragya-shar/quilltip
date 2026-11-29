@@ -223,6 +223,40 @@ describe('the lookup key and the delivery address', () => {
     ).toBe(userOfAnswer(made))
   })
 
+  test('a reset for an account stored with spaces around its address mails the trimmed address', async () => {
+    const t = newTest()
+    const { made, accountId, userId } = await storedBeforeKeys(
+      t,
+      'Old.Box@Example.test'
+    )
+    // Stored as the code before trimmed ids stored it: spaces kept.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(accountId, {
+        providerAccountId: ' Old.Box@Example.test ',
+      })
+      await ctx.db.patch(userId as Id<'users'>, {
+        email: ' Old.Box@Example.test ',
+      })
+    })
+    await askReset(t, 'old.box@example.test')
+    expect(sent.map((m) => m.to)).toEqual([['Old.Box@Example.test']])
+    const reset = await auth(t, {
+      email: 'OLD.BOX@example.test',
+      code: lastCode()!,
+      newPassword: NEW_PASSWORD,
+      flow: 'reset-verification',
+    })
+    expect(userOfAnswer(reset)).toBe(userOfAnswer(made))
+    // Nothing stored changes: only the mail address is trimmed.
+    expect(await stored(t)).toEqual([
+      {
+        id: ' Old.Box@Example.test ',
+        key: null,
+        email: ' Old.Box@Example.test ',
+      },
+    ])
+  })
+
   test('a reset under another spelling never writes what was typed', async () => {
     const t = newTest()
     await signUp(t, 'Typed.Not@Example.test')
