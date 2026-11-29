@@ -489,10 +489,21 @@ async function watchSignOutFlow(page: Page, blocked: () => boolean) {
 }
 
 test.describe('Sign out on You never does nothing', () => {
-  test('with its code blocked, the press says so, Try again asks again, and it signs out on this device', async ({
+  test('with its code blocked, the press says so, Try again asks again, and it still signs out with the server', async ({
     page,
   }) => {
     await watchSignOutFlow(page, () => true)
+    // Whether the page asked the server to end the session.
+    let askedServer = false
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        if (
+          typeof payload === 'string' &&
+          payload.includes('"udfPath":"auth:signOut"')
+        )
+          askedServer = true
+      })
+    )
     await page.goto(loginUrl('/you'))
     await signIn(page)
     await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
@@ -503,6 +514,32 @@ test.describe('Sign out on You never does nothing', () => {
       timeout: 5_000,
     })
     await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    // The server answered: signed out everywhere, so nothing says "here only".
+    expect(askedServer).toBe(true)
+    await expect(signInButton(page)).toBeVisible()
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+  })
+
+  test('with its code blocked and the server held, it signs out on this device past the limit', async ({
+    page,
+  }) => {
+    await watchSignOutFlow(page, () => true)
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page.getByText('Sign-out did not load.')).toBeVisible({
       timeout: 5_000,
     })
