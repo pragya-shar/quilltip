@@ -1,7 +1,7 @@
 'use client'
 
 import type { Id } from '@/convex/_generated/dataModel'
-import { TextLink } from '@/system/components/TextLink'
+import { AppLink } from '@/system/components/AppLink'
 import { useOwnPage } from './useOwnPage'
 
 /** No published articles: nothing more for a reader; Go to Write for the
@@ -12,9 +12,9 @@ export function OwnNothingPublished({ userId }: { userId: Id<'users'> }) {
     <>
       <p className="qt-writer__fine">Nothing published yet.</p>
       {own ? (
-        <TextLink href="/write" variant="standalone">
+        <AppLink href="/write" className="qt-link" data-variant="standalone">
           Go to Write
-        </TextLink>
+        </AppLink>
       ) : null}
     </>
   )

@@ -1,7 +1,7 @@
 'use client'
 
 import type { Id } from '@/convex/_generated/dataModel'
-import { TextLink } from '@/system/components/TextLink'
+import { AppLink } from '@/system/components/AppLink'
 import { ReaderIsland } from '@/components/read/ReaderIsland'
 import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
@@ -32,9 +32,13 @@ export function WriterDock({
       note={
         <>
           Goes to{' '}
-          <TextLink href={article.href}>
+          <AppLink
+            href={article.href}
+            className="qt-link"
+            data-variant="inline"
+          >
             <bdi>{article.title}</bdi>
-          </TextLink>
+          </AppLink>
           , {firstName}’s newest article.
         </>
       }

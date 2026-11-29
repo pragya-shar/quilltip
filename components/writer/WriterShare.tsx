@@ -2,7 +2,6 @@
 
 import { IconButton } from '@/system/components/IconButton'
 import { ShareIcon } from '@/system/icons'
-import { copyText } from '@/system/clipboard'
 import { showToast } from '@/system/toast'
 
 /**
@@ -22,7 +21,13 @@ export function WriterShare({ href }: { href: string }) {
         if ((error as Error | null)?.name === 'AbortError') return
       }
     }
-    if (await copyText(url)) showToast({ title: 'Link copied', tone: 'done' })
+    // The clipboard alone: when the browser refuses it, the toast shows the
+    // link itself, so nothing fails silently.
+    const copied = await navigator.clipboard?.writeText(url).then(
+      () => true,
+      () => false
+    )
+    if (copied) showToast({ title: 'Link copied', tone: 'done' })
     // Refused too: the link itself, to copy by hand.
     else showToast({ title: url })
   }
