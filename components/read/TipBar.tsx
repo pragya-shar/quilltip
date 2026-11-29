@@ -323,6 +323,9 @@ export function TipBar({
       // is ready for this target, and only if it would send the same.
       paymentsStore.readSession()
       const pair = paymentsStore.get().session
+      // The press may be the first to read the token: that is this
+      // session, not another one (the guard below compares with it).
+      sessionAtPress.current = pair
       if (early.record(passage, stated.cents, pair))
         pressed.current = { passage, at: now }
       return
@@ -742,13 +745,15 @@ export function TipBar({
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
+    // Not sendable yet (an answer still settling, or no balance, signed
+    // out, paused): the press keeps waiting, never taken in silence. If it
+    // stays so past the early-press limit, it is dropped and the bar says
+    // nothing was sent, or shows why.
+    if (!sendable) return
     // Only in the session the press was made in (the token is read again).
     paymentsStore.readSession()
     const recorded = early.take(paymentsStore.get().session)
     if (!recorded) return
-    // Not sendable now (no balance, signed out, paused): dropped, and the
-    // bar shows why.
-    if (!sendable) return
     // Another amount or another line by now: nothing is sent, and the bar
     // says so with the amount it states now.
     if (
