@@ -1,5 +1,6 @@
 import { FIRST_TIP_SHEET } from '@/shell/firstTip'
 import { sheetStack } from '@/shell/sheetStack'
+import { firstTipTitle } from './title'
 import { createFlow, type Flow } from './flow'
 import type { NewcomerServices } from './services'
 import { tabLock } from './tabLock'
@@ -37,7 +38,10 @@ export function pageFlow(services: NewcomerServices): Flow {
     lock,
     ui: {
       open: (intent) => {
-        sheetStack.open(FIRST_TIP_SHEET, { intent })
+        sheetStack.open(FIRST_TIP_SHEET, {
+          intent,
+          title: firstTipTitle(intent),
+        })
       },
       close: () => sheetStack.close(FIRST_TIP_SHEET),
     },

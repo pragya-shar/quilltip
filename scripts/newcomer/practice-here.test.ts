@@ -21,6 +21,7 @@ import {
   type GiftKeyResult,
   type NewcomerServices,
 } from '@/components/newcomer/services'
+import { firstTipTitle } from '@/components/newcomer/title'
 
 const intent = tipIntent({
   path: '/tomas/ledger',
@@ -213,6 +214,7 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
       })
       expect(open).toHaveBeenLastCalledWith('first-tip', {
         intent,
+        title: firstTipTitle(intent),
         refused: reason,
       })
     }

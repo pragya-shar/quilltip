@@ -5,6 +5,7 @@ import {
   firstTipUnderWay,
   firstTipWriter,
 } from './firstTip'
+import { firstTipTitle } from '@/components/newcomer/title'
 import { knownSheet, sheetStack } from './sheetStack'
 
 /**
@@ -26,9 +27,10 @@ export function openFirstTip(
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   if (!knownSheet(FIRST_TIP_SHEET)) return false
+  const title = firstTipTitle(intent)
   return sheetStack.open(
     FIRST_TIP_SHEET,
-    options.signedIn ? { intent, signedIn: true } : { intent }
+    options.signedIn ? { intent, title, signedIn: true } : { intent, title }
   )
 }
 

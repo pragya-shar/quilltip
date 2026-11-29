@@ -50,6 +50,11 @@ const LiveArrivalSlot = dynamic(
   { ssr: false }
 )
 
+/** A newcomer's first tip handed to this bar: loaded once one exists. */
+const FirstTipHandoff = dynamic(() => import('./FirstTipHandoff'), {
+  ssr: false,
+})
+
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
 
@@ -726,54 +731,6 @@ export function TipBar({
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, tip.ready, aligned, sendable])
-  // A newcomer's first tip, ready: sent once through this controller, for
-  // exactly the line and amount its press stated, then settled on Sent or
-  // a refusal. Not taken when the store has let it go (`handed` false).
-  const newcomerSent = useRef<{ id: string; note: string | null } | null>(null)
-  useEffect(() => {
-    if (newcomer.phase !== 'ready' || signedOut) return
-    if (!live || !tip.ready) return
-    if (newcomerSent.current?.id === newcomer.id) return
-    const line = newcomer.passage
-    const sameAsShown = line
-      ? passage?.startOffset === line.startOffset &&
-        passage?.endOffset === line.endOffset
-      : passage === null
-    // The first tip's rules are loaded already: they wrote this state.
-    const store = import('@/shell/firstTip').then((m) => m.firstTip)
-    if (!sameAsShown) {
-      void store.then((firstTip) => firstTip.dropped(newcomer.id))
-      return
-    }
-    // The controller's amount first; this runs again once it is set.
-    if (tip.amount?.cents !== newcomer.amount.cents) {
-      tip.setAmount(newcomer.amount.cents)
-      return
-    }
-    if (!aligned || !sendable) return
-    const { id, note } = newcomer
-    void store.then((firstTip) => {
-      // False when the store let it go, or an earlier run took it.
-      if (!firstTip.handed(id)) return
-      newcomerSent.current = { id, note: note ?? null }
-      setHandedOver(true)
-      send(passage)
-    })
-    // `send` and `tip.setAmount` read the current controller.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newcomer, live, tip.ready, tip.amount, aligned, sendable, signedOut])
-  useEffect(() => {
-    const handed = newcomerSent.current
-    if (!handed) return
-    // Settled on Sent or a confirmed refusal. An outcome still being
-    // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
-    const refused = state.phase === 'failed' && !checking
-    if (state.phase !== 'sent' && !refused) return
-    void import('@/shell/firstTip').then((m) => m.firstTip.settled(handed.id))
-    if (state.phase === 'sent' && handed.note) setSaid(handed.note)
-    newcomerSent.current = null
-  }, [state.phase, checking])
-
   // Another user or session in this browser while a press waits: dropped.
   const session = useSyncExternalStore(
     paymentsStore.subscribe,
@@ -834,6 +791,21 @@ export function TipBar({
         >
           {TESTNET_SENTENCE}
         </p>
+      ) : null}
+      {newcomer.phase !== 'idle' ? (
+        <FirstTipHandoff
+          newcomer={newcomer}
+          ready={!signedOut && !!live && tip.ready}
+          passage={passage}
+          amountCents={tip.amount?.cents ?? null}
+          setAmount={tip.setAmount}
+          sendable={aligned && sendable}
+          send={send}
+          onHanded={() => setHandedOver(true)}
+          phase={state.phase}
+          checking={checking}
+          onSaid={setSaid}
+        />
       ) : null}
       {arrivalArmed ? (
         <LiveArrivalSlot

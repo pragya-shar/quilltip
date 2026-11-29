@@ -1,6 +1,7 @@
 import type { AfterSignInStep } from '@/lib/auth/afterSignIn'
 import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { sheetStack } from '@/shell/sheetStack'
+import { firstTipTitle } from './title'
 import { FLOW_LIMIT_MS, PENDING_RETRY_MS, type TipIntent } from './flow'
 import { giftMark } from './giftMark'
 import type {
@@ -152,7 +153,11 @@ export async function tipFromPracticeHere(
         ? answer.reason
         : 'network'
   if (reason !== 'network')
-    sheetStack.open(FIRST_TIP_SHEET, { intent, refused: reason })
+    sheetStack.open(FIRST_TIP_SHEET, {
+      intent,
+      title: firstTipTitle(intent),
+      refused: reason,
+    })
 }
 
 /**

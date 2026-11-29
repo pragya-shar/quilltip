@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
 import { firstTipWriter } from '@/shell/firstTip'
-import { sheets } from '@/shell/sheets/newcomer'
+import { firstTipTitle } from '@/components/newcomer/title'
 import {
   NewcomerError,
   installNewcomerServices,
@@ -311,13 +311,11 @@ describe('true words on every view', () => {
 
 describe('the title, the stylesheet, testnet once', () => {
   const title = (writer: string, passage = false) =>
-    (sheets['first-tip']!.title as (p: unknown) => string)({
-      intent: {
-        kind: 'tip',
-        writer,
-        amount: money(100),
-        ...(passage ? { passage: { text: 'x' } } : {}),
-      },
+    firstTipTitle({
+      kind: 'tip',
+      writer,
+      amount: money(100),
+      ...(passage ? { passage: { text: 'x' } } : {}),
     })
   it('the title names the writer by firstName, or "the writer"', () => {
     expect({
