@@ -1,0 +1,191 @@
+/// <reference types="vite/client" />
+// "Confirm it's you" on the server (convex/confirm.ts): the caller's own
+// password makes the session they hold fresh for ten minutes, that session
+// only; nothing is replaced. convex-test, in memory.
+import { convexTest } from 'convex-test'
+import { ConvexError } from 'convex/values'
+import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
+import schema from '../../convex/schema'
+import { api } from '../../convex/_generated/api'
+import { FRESH_SESSION_MAX_AGE_MS } from '../../convex/lib/freshSession'
+
+vi.setConfig({ testTimeout: 60_000 })
+const modules = import.meta.glob('../../convex/**/*.ts')
+type T = ReturnType<typeof convexTest>
+
+const PASSWORD = 'the right passphrase'
+const T0 = Date.UTC(2026, 10, 29, 12, 0, 0)
+
+beforeAll(async () => {
+  const keys = await generateKeyPair('RS256', { extractable: true })
+  process.env.JWT_PRIVATE_KEY = (await exportPKCS8(keys.privateKey))
+    .trimEnd()
+    .replace(/\n/g, ' ')
+  process.env.JWKS = JSON.stringify({
+    keys: [{ use: 'sig', ...(await exportJWK(keys.publicKey)) }],
+  })
+  process.env.CONVEX_SITE_URL = 'https://backend.example.test'
+  process.env.SITE_URL = 'https://app.example.test'
+})
+afterEach(() => vi.useRealTimers())
+
+const code = (p: Promise<unknown>) =>
+  p.then(
+    () => null,
+    (e: unknown) => (e instanceof ConvexError ? String(e.data) : 'error')
+  )
+
+/** The "<userId>|<sessionId>" a session token names. */
+function subjectOf(token: string): string {
+  const payload = token.split('.')[1] ?? ''
+  const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'))
+  return String((JSON.parse(json) as { sub: string }).sub)
+}
+
+async function account(t: T, email: string, flow: 'signUp' | 'signIn') {
+  const answer = await t.action(api.auth.signIn, {
+    provider: 'password',
+    params: { email, password: PASSWORD, flow },
+  })
+  return t.withIdentity({ subject: subjectOf(answer.tokens!.token) })
+}
+
+const at = (ms: number) => vi.setSystemTime(T0 + ms)
+const sessions = (t: T) =>
+  t.run(async (ctx) => (await ctx.db.query('authSessions').collect()).length)
+
+describe('confirming makes the held session fresh', () => {
+  test('after ten minutes the session is not fresh; the password makes it fresh for ten more, to the ms', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    // The session's own creation time (the test clock moves only when set).
+    const created = await t.run(async (ctx) =>
+      Math.max(
+        ...(await ctx.db.query('authSessions').collect()).map(
+          (row) => row._creationTime
+        )
+      )
+    )
+    vi.setSystemTime(created + FRESH_SESSION_MAX_AGE_MS)
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(true)
+    vi.setSystemTime(created + FRESH_SESSION_MAX_AGE_MS + 1)
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+    const before = await sessions(t)
+    at(20 * 60_000)
+    expect(
+      await kim.action(api.confirm.confirmPassword, { password: PASSWORD })
+    ).toEqual({ confirmed: true })
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(true)
+    // Nothing replaced: the same sessions, the same token works.
+    expect(await sessions(t)).toBe(before)
+    at(20 * 60_000 + FRESH_SESSION_MAX_AGE_MS)
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(true)
+    at(20 * 60_000 + FRESH_SESSION_MAX_AGE_MS + 1)
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+  })
+
+  test('another session of the same person is not made fresh by it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const phone = await account(t, 'kim@example.test', 'signUp')
+    const laptop = await account(t, 'kim@example.test', 'signIn')
+    at(30 * 60_000)
+    await phone.action(api.confirm.confirmPassword, { password: PASSWORD })
+    expect(await phone.query(api.confirm.sessionIsFresh, {})).toBe(true)
+    expect(await laptop.query(api.confirm.sessionIsFresh, {})).toBe(false)
+  })
+})
+
+describe('what confirming refuses', () => {
+  test('a wrong password: one code, and nothing is recorded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    at(30 * 60_000)
+    expect(
+      await code(kim.action(api.confirm.confirmPassword, { password: 'no' }))
+    ).toBe('INVALID_CREDENTIALS')
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+    expect(
+      await t.run(
+        async (ctx) =>
+          (await ctx.db.query('sessionConfirmations').collect()).length
+      )
+    ).toBe(0)
+  })
+
+  test("another person's password checks the caller's own account, so it is refused", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: {
+        email: 'noor@example.test',
+        password: 'a different passphrase',
+        flow: 'signUp',
+      },
+    })
+    at(30 * 60_000)
+    expect(
+      await code(
+        kim.action(api.confirm.confirmPassword, {
+          password: 'a different passphrase',
+        })
+      )
+    ).toBe('INVALID_CREDENTIALS')
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+  })
+
+  test("the library's limit on failed attempts holds", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    at(30 * 60_000)
+    for (let i = 0; i < 10; i++)
+      expect(
+        await code(kim.action(api.confirm.confirmPassword, { password: 'no' }))
+      ).toBe('INVALID_CREDENTIALS')
+    expect(
+      await code(
+        kim.action(api.confirm.confirmPassword, { password: PASSWORD })
+      )
+    ).toBe('TOO_MANY_ATTEMPTS')
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+  })
+
+  test('signed out, or an account without a password', async () => {
+    const t = convexTest(schema, modules)
+    expect(
+      await code(t.action(api.confirm.confirmPassword, { password: PASSWORD }))
+    ).toBe('NOT_SIGNED_IN')
+    expect(await t.query(api.confirm.sessionIsFresh, {})).toBe(false)
+    const subject = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert('users', {
+        username: 'q123',
+        usernameLower: 'q123',
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      const sessionId = await ctx.db.insert('authSessions', {
+        userId,
+        expirationTime: Date.now() + 3_600_000,
+      })
+      return `${userId}|${sessionId}`
+    })
+    expect(
+      await code(
+        t
+          .withIdentity({ subject })
+          .action(api.confirm.confirmPassword, { password: PASSWORD })
+      )
+    ).toBe('NO_PASSWORD')
+  })
+})

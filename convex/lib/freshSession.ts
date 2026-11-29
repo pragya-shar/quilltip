@@ -8,6 +8,9 @@
  *
  * Age is counted from the session row's `_creationTime`: Convex Auth keeps the
  * same session across token refreshes, and every sign-in makes a new one.
+ * A session is also fresh for ten minutes after its person confirmed their
+ * password on it (`convex/confirm.ts`, table `sessionConfirmations`): the
+ * same session and the same user only.
  */
 
 import { getAuthSessionId } from '@convex-dev/auth/server'
@@ -34,9 +37,16 @@ export async function hasFreshSession(
   const sessionId = ctx.db.normalizeId('authSessions', raw)
   if (!sessionId) return false
   const session = await ctx.db.get(sessionId)
-  return (
-    !!session &&
-    session.userId === userId &&
-    now - session._creationTime <= FRESH_SESSION_MAX_AGE_MS
+  if (!session || session.userId !== userId) return false
+  if (now - session._creationTime <= FRESH_SESSION_MAX_AGE_MS) return true
+  const confirmed = await ctx.db
+    .query('sessionConfirmations')
+    .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
+    .take(5)
+  return confirmed.some(
+    (row) =>
+      row.userId === userId &&
+      row.at <= now &&
+      now - row.at <= FRESH_SESSION_MAX_AGE_MS
   )
 }
