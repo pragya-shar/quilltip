@@ -1693,6 +1693,25 @@ describe('the old-code decision is proved at the close and never carried', () =>
     expect((await account(t)).gift).toBe(XLM.toString())
   })
 
+  it('a resumed call asks the grant views again', async () => {
+    const t = convexTest(schema, modules)
+    await keysAndPairs(t, 2, 60)
+    const rpc = chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+    })
+    const first = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    if (first.status !== 'continuing') throw new Error('expected continuing')
+    expect(first.resume.progress.grantViews).toBe(false)
+    const before = rpc.methods.length
+    await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+      resume: first.resume,
+    })
+    expect(rpc.methods[before]).toBe('is_granted_key')
+  })
+
   it('forgets the decision, and the marks it skipped, at a restart or a resume', () => {
     expect(
       forgetCodeDecision({ ...NEW_READ, grantViews: false, marksRead: 5 })
