@@ -1,7 +1,11 @@
 import type { NextConfig } from 'next'
 import bundleAnalyzer from '@next/bundle-analyzer'
+import { imageRemotePatterns } from './lib/security/imageSources'
 import { legacyRouteTree } from './lib/routing/legacyRouteTree'
-import { legacyWriterPageServes } from './lib/routing/legacyWriterPage'
+import {
+  legacyArticlePageServes,
+  legacyWriterPageServes,
+} from './lib/routing/legacyWriterPage'
 import { signInPathFromRoutes } from './lib/routing/signInPath'
 import { walletConnectProjectId } from './lib/stellar/v2/walletconnect-gate'
 
@@ -30,12 +34,15 @@ const nextConfig: NextConfig = {
   // never prefetch (lib/routing/legacyRoutes.ts); where the shell's "Sign in"
   // goes, the shell's sign-in page once it is in the route tree
   // (lib/routing/signInPath.ts); and whether the legacy writer page still
-  // serves /{handle}, so the proxy sends its font preloads only then
+  // serves /{handle}, so the proxy sends its font preloads only then, and
+  // whether the legacy writer and article pages still serve their paths, so
+  // the proxy answers an outage there and leaves the shell's pages their own
   // (lib/routing/legacyWriterPage.ts).
   env: {
     NEXT_PUBLIC_LEGACY_ROUTES: JSON.stringify(legacyRouteTree()),
     NEXT_PUBLIC_SIGN_IN_PATH: signInPathFromRoutes(),
     QUILLTIP_LEGACY_WRITER_PAGE: legacyWriterPageServes() ? '1' : '0',
+    QUILLTIP_LEGACY_ARTICLE_PAGE: legacyArticlePageServes() ? '1' : '0',
   },
   // Put page metadata in <head> for every client, not only Next's built-in bot
   // list, so all crawlers and link previews see article titles and tags. Pages
@@ -62,52 +69,10 @@ const nextConfig: NextConfig = {
     ...(process.env.NODE_ENV === 'development' && {
       dangerouslyAllowLocalIP: true,
     }),
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '*.convex.cloud',
-        port: '',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: '*.convex.site',
-        port: '',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: 'img.youtube.com',
-        port: '',
-        pathname: '/vi/**',
-      },
-      // Local Convex dev server
-      {
-        protocol: 'http',
-        hostname: '127.0.0.1',
-        port: '3210',
-        pathname: '/api/storage/**',
-      },
-      // Temporary: Allow Unsplash for legacy content
-      {
-        protocol: 'https',
-        hostname: 'images.unsplash.com',
-        port: '',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: 'plus.unsplash.com',
-        port: '',
-        pathname: '/**',
-      },
-      {
-        protocol: 'https',
-        hostname: 'arweave.net',
-        port: '',
-        pathname: '/**',
-      },
-    ],
+    // This deployment's own origin and the listed hosts, from the same list
+    // as the page image policy and the article renderers
+    // (lib/security/imageSources.ts).
+    remotePatterns: imageRemotePatterns(process.env.NEXT_PUBLIC_CONVEX_URL),
   },
 }
 

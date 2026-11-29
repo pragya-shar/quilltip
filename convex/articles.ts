@@ -36,11 +36,10 @@ import {
   syncReadingRoomArticle,
 } from './lib/readingRoomIndex'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
+import { storedArticleContent } from './lib/articleContent'
+import { assertPublishableImages, withShownCover } from './lib/articleImages'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import {
-  permanentStorageEnabled,
-  readableArweaveStatus,
-} from './permanentStorage'
+import { permanentStorageEnabled, storageForViewer } from './permanentStorage'
 import {
   ARTICLE_SCHEMA,
   CanonicalArticleError,
@@ -130,10 +129,25 @@ function validateArticleInput(args: {
 }
 
 function assertAuthorCanReceiveTips(user: Doc<'users'>) {
-  // Readers can tip only a wallet the writer proved control of.
+  // Readers can tip only a wallet the writer proved control of. A refusal for
+  // the writer: a ConvexError, so production keeps its text (#633).
   if (!verifiedStellarAddress(user)) {
-    throw new Error(PUBLISH_RECEIVING_WALLET_ERROR)
+    throw new ConvexError(PUBLISH_RECEIVING_WALLET_ERROR)
   }
+}
+
+function publishableReadingContent(content: unknown, coverImage?: string) {
+  const reading = publishedDocument(content)
+  // A refused source has a specific message that survives the Convex client.
+  // Read the original images, before the reader drops any it cannot display.
+  if (reading.ok || reading.code === 'image-not-allowed') {
+    assertPublishableImages({ content, coverImage })
+  }
+  if (!reading.ok) throw new ConvexError(publishRefusalMessage(reading.code))
+  if (!tiptapJsonHasNonEmptyText(reading.content)) {
+    throw new ConvexError('Cannot publish: article body is empty')
+  }
+  return reading.content
 }
 
 const browseViewValidator = v.union(
@@ -176,7 +190,9 @@ async function loadReadingRoomArticle(
     authors.set(article.authorId, await enrichWithUser(ctx, article.authorId))
   }
   return {
-    ...stripWriterNotes(article),
+    ...withShownCover(stripWriterNotes(article)),
+    // Cards are public: only a finished upload (#679).
+    ...storageForViewer(article, false),
     readTime: estimateArticleReadingMinutes(article.content),
     author: authors.get(article.authorId) ?? null,
   }
@@ -380,7 +396,9 @@ export const listArticles = query({
     )
     const enrichedArticles = await Promise.all(
       slice.map(async (article) => ({
-        ...stripWriterNotes(article),
+        ...withShownCover(stripWriterNotes(article)),
+        // Cards are public: only a finished upload (#679).
+        ...storageForViewer(article, false),
         readTime: estimateArticleReadingMinutes(article.content),
         author: writers.has(article.authorId)
           ? (writers.get(article.authorId) ?? null)
@@ -675,6 +693,39 @@ export const getContinueReadingArticle = query({
   },
 })
 
+/**
+ * Whether a published article is still the one a page shows: its id and the
+ * version of its text, or null once it is unpublished, deleted or gone. The
+ * reading view's live check reads only this, so no tip figures, no body and
+ * no author fields reach every reader's page on each change.
+ */
+export const getArticleVersion = query({
+  args: { username: v.string(), slug: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({ _id: v.id('articles'), contentVersion: v.number() })
+  ),
+  handler: async (ctx, args) => {
+    const author = await ctx.db
+      .query('users')
+      .withIndex('by_username', (q) => q.eq('username', args.username))
+      .first()
+    if (!author) return null
+    const article = await ctx.db
+      .query('articles')
+      .withIndex('by_slug', (q) => q.eq('slug', args.slug))
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('authorId'), author._id),
+          q.eq(q.field('published'), true)
+        )
+      )
+      .first()
+    if (!article) return null
+    return { _id: article._id, contentVersion: article.contentVersion ?? 0 }
+  },
+})
+
 // Get article by slug
 export const getArticleBySlug = query({
   args: {
@@ -704,6 +755,10 @@ export const getArticleBySlug = query({
 
     if (!article) return null
 
+    // The writer sees their own upload state; a reader only a finished one.
+    const viewerId = await getAuthUserId(ctx)
+    const isOwner = viewerId === article.authorId
+
     // Note: View count increment would need to be in a mutation
     // For now, we'll skip it in this query
 
@@ -720,8 +775,8 @@ export const getArticleBySlug = query({
     }
 
     return {
-      ...stripWriterNotes(article),
-      arweaveStatus: readableArweaveStatus(article.arweaveStatus),
+      ...withShownCover(stripWriterNotes(article)),
+      ...storageForViewer(article, isOwner),
       author: {
         id: author._id,
         name: author.name,
@@ -800,7 +855,12 @@ export const getArticleById = query({
 
     const author = await ctx.db.get(article.authorId)
     return {
-      ...stripWriterNotes(article),
+      // The author's editor reads the cover as stored; readers do not get
+      // one from another host (#633).
+      ...(isAuthor
+        ? stripWriterNotes(article)
+        : withShownCover(stripWriterNotes(article))),
+      ...storageForViewer(article, isAuthor),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author
         ? {
@@ -904,21 +964,15 @@ export const createArticle = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
-
     // Validate input
     validateArticleInput(args)
 
     // Created published: stored in its reading form, as write.publish
     // stores an article; a draft is stored as sent.
-    let content: unknown = args.content
+    let content = storedArticleContent(args.content)
     if (args.published) {
       assertPublishableArticleTitle(args.title)
-      const reading = publishedDocument(args.content)
-      if (!reading.ok) throw new Error(publishRefusalMessage(reading.code))
-      content = reading.content
-      if (!tiptapJsonHasNonEmptyText(content)) {
-        throw new Error('Cannot publish: article body is empty')
-      }
+      content = publishableReadingContent(content, args.coverImage)
     }
 
     const user = await ctx.db.get(userId)
@@ -997,6 +1051,10 @@ export const updateArticle = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    const content =
+      args.content === undefined
+        ? undefined
+        : storedArticleContent(args.content)
 
     const article = await ctx.db.get(args.id)
     if (!article) throw new Error('Article not found')
@@ -1041,9 +1099,9 @@ export const updateArticle = mutation({
       }
     }
 
-    if (args.content !== undefined) {
-      updates.content = args.content
-      updates.readTime = estimateArticleReadingMinutes(args.content)
+    if (content !== undefined) {
+      updates.content = content
+      updates.readTime = estimateArticleReadingMinutes(content)
     }
 
     if (args.excerpt !== undefined) updates.excerpt = args.excerpt
@@ -1053,7 +1111,7 @@ export const updateArticle = mutation({
     if (
       args.title !== undefined ||
       args.excerpt !== undefined ||
-      args.content !== undefined ||
+      content !== undefined ||
       args.tags !== undefined
     ) {
       updates.searchContent = buildSearchContent(
@@ -1061,7 +1119,7 @@ export const updateArticle = mutation({
         args.excerpt !== undefined ? args.excerpt : article.excerpt,
         {
           tags: args.tags !== undefined ? args.tags : article.tags,
-          content: args.content !== undefined ? args.content : article.content,
+          content: content !== undefined ? content : article.content,
         }
       )
     }
@@ -1173,15 +1231,13 @@ export const publishArticle = mutation({
     // Validate article has required content before publishing
     assertPublishableArticleTitle(article.title)
     if (!article.content) {
-      throw new Error('Cannot publish: content is required')
+      throw new ConvexError('Cannot publish: content is required')
     }
     // Published in its reading form, as write.publish stores it.
-    const reading = publishedDocument(article.content)
-    if (!reading.ok) throw new Error(publishRefusalMessage(reading.code))
-    const content = reading.content
-    if (!tiptapJsonHasNonEmptyText(content)) {
-      throw new Error('Cannot publish: article body is empty')
-    }
+    const content = publishableReadingContent(
+      article.content,
+      article.coverImage
+    )
 
     assertArticleListingReady({
       title: article.title,
@@ -1338,6 +1394,7 @@ export const saveDraft = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    const content = storedArticleContent(args.content)
 
     // Validate input
     validateArticleInput(args)
@@ -1364,8 +1421,8 @@ export const saveDraft = mutation({
         searchContent: string
       } = {
         title: args.title,
-        content: args.content,
-        readTime: estimateArticleReadingMinutes(args.content),
+        content,
+        readTime: estimateArticleReadingMinutes(content),
         excerpt: args.excerpt,
         coverImage: args.coverImage,
         tags: args.tags,
@@ -1374,7 +1431,7 @@ export const saveDraft = mutation({
         updatedAt: nextUpdatedAt(article.updatedAt),
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
-          content: args.content,
+          content,
         }),
       }
 
@@ -1416,7 +1473,7 @@ export const saveDraft = mutation({
       const articleId = await ctx.db.insert('articles', {
         slug: finalSlug,
         title: args.title,
-        content: args.content,
+        content,
         excerpt: args.excerpt,
         coverImage: args.coverImage,
         writerNotes: args.writerNotes,
@@ -1428,17 +1485,20 @@ export const saveDraft = mutation({
         tags: args.tags || [],
         searchContent: buildSearchContent(args.title, args.excerpt, {
           tags: args.tags,
-          content: args.content,
+          content,
         }),
         viewCount: 0,
         highlightCount: 0,
         tipCount: 0,
         totalTipsUsd: 0,
-        readTime: estimateArticleReadingMinutes(args.content),
+        readTime: estimateArticleReadingMinutes(content),
         createdAt: now,
         updatedAt: now,
       })
-      await syncArticleUploadReferences(ctx, articleId, null, args)
+      await syncArticleUploadReferences(ctx, articleId, null, {
+        ...args,
+        content,
+      })
       await syncDeskRow(ctx, articleId)
       return articleId
     }

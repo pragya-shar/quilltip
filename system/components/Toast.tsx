@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DoneIcon, FailIcon, InfoIcon } from '../icons'
+import { rescueFocus } from '../focusRescue'
 import { dismissToast, toastDuration, type ToastItem } from '../toast'
 import { Icon } from './Icon'
 
@@ -11,6 +12,9 @@ const GLYPH = { done: DoneIcon, failure: FailIcon, info: InfoIcon }
  * One toast. It leaves on its own. Every tap passes through the card to
  * what is under it, except on its one action; focus on the action pauses
  * it (keyboard and screen reader), and so does a pointer resting on it.
+ * When it leaves with focus on its action (the action pressed, or a newer
+ * toast pushed it out), focus goes back where it came from
+ * (system/focusRescue.ts).
  */
 export function Toast({ item }: { item: ToastItem }) {
   const [paused, setPaused] = useState(false)
@@ -18,6 +22,12 @@ export function Toast({ item }: { item: ToastItem }) {
   // element would play it again.
   const [entered, setEntered] = useState(false)
   const card = useRef<HTMLDivElement>(null)
+  // Where focus was before it came to the toast.
+  const cameFrom = useRef<Element | null>(null)
+  useLayoutEffect(() => {
+    const node = card.current
+    return () => rescueFocus(node, cameFrom.current)
+  }, [])
   useEffect(() => {
     const node = card.current
     if (!node) return
@@ -47,7 +57,11 @@ export function Toast({ item }: { item: ToastItem }) {
       className="qt-toast"
       data-tone={item.tone}
       data-entered={entered || undefined}
-      onFocus={() => setPaused(true)}
+      onFocus={(event) => {
+        setPaused(true)
+        const from = event.relatedTarget
+        if (from && !event.currentTarget.contains(from)) cameFrom.current = from
+      }}
       onBlur={() => setPaused(false)}
     >
       <span className="qt-toast__glyph" aria-hidden="true">

@@ -17,7 +17,6 @@ import {
 const UNUSED_SCHEMA_ATTRS: Record<string, readonly string[]> = {
   orderedList: ['type'],
   codeBlock: ['language'],
-  link: ['target', 'rel', 'class', 'title'],
 }
 
 const schema = getSchema(getReadingExtensions())

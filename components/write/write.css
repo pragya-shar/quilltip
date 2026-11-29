@@ -577,6 +577,17 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--qt-space-6);
   }
+  /* A video as the reading page sizes it (components/read/read.css): the
+   * column's width, never the player's 640 px, which would make a phone
+   * screen scroll sideways. */
+  .qt-write__read-body iframe {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    aspect-ratio: 16 / 9;
+    height: auto;
+    border: 0;
+  }
   .qt-write__read-title {
     margin: 0;
     font-family: var(--qt-font-read);

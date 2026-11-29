@@ -9,6 +9,7 @@
  * edits rendered HTML afterwards.
  */
 import type { JSONContent } from '@tiptap/core'
+import { isAllowedImageSource } from '../security/imageSources'
 
 /** A placeholder origin that resolves same-site paths; never served. */
 const ORIGIN = 'https://reading.invalid'
@@ -72,13 +73,18 @@ export function deploymentSources(): ReadingSources {
 
 /** Same-site paths that hold the site's own images. */
 const SITE_IMAGE_PATHS = ['/images/']
-/** Paths of uploaded files on the storage origin. */
-const STORAGE_PATH = '/api/storage/'
 
 /** Controls, spaces and backslashes: refused in any address before parsing. */
 const UNSAFE_IN_URL = /[\\\s\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/
 /** Bidirectional controls, stripped from link text. */
 const BIDI_CONTROLS = /[‪-‮⁦-⁩]/g
+/**
+ * C0 controls other than tab and line feed. A browser keeps some of them in
+ * the text it shows and drops others, so the reading text drops them all,
+ * as the passage rule's canonical text does: offsets in the page and in the
+ * stored document then count the same characters.
+ */
+const TEXT_CONTROLS = /[\u0000-\u0008\u000B-\u001F]/g
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -152,9 +158,8 @@ function normalisedLink(out: string | null): string | null {
 }
 
 /**
- * Image sources: the site's own image paths, or an upload on this
- * deployment's file storage. The query and fragment are dropped. Every
- * other host, and data or script addresses, are refused.
+ * Local images and uploads keep their path. An image from a listed host
+ * also keeps its query, which can select the crop or size.
  */
 export function safeImageSrc(
   value: unknown,
@@ -171,15 +176,15 @@ export function safeImageSrc(
       SITE_IMAGE_PATHS.some((path) => url.pathname.startsWith(path))
         ? url.pathname
         : null
-  // Written in full: a protocol-relative address is refused.
-  else
-    out =
-      sources.storageOrigin !== null &&
-      src.startsWith(`${sources.storageOrigin}/`) &&
-      url.origin === sources.storageOrigin &&
-      url.pathname.startsWith(STORAGE_PATH)
-        ? url.origin + url.pathname
-        : null
+  else if (
+    src.startsWith(`${url.origin}/`) &&
+    isAllowedImageSource(src, sources.storageOrigin ?? undefined)
+  ) {
+    const query = url.origin === sources.storageOrigin ? '' : url.search
+    out = url.origin + url.pathname + query
+  } else {
+    out = null
+  }
   // Accepted again unchanged: within the cap once percent-encoded. And a
   // plain path: no encoded slash or backslash and no dot segment once
   // decoded, so `/images/..%2f..%2fapi` never reaches another path.
@@ -205,11 +210,18 @@ function plainPath(pathname: string): boolean {
     .some((segment) => segment === '.' || segment === '..')
 }
 
-/** The only embed address the reading view renders. */
+/** The only embed address the reading view renders: a video id, never one
+ * of the embed paths that are not a video (`NOT_VIDEO_IDS`). */
 export const YOUTUBE_EMBED =
-  /^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}$/
+  /^https:\/\/www\.youtube-nocookie\.com\/embed\/(?!videoseries$|live_stream$)[\w-]{11}$/
 
 const YOUTUBE_ID = /^[\w-]{11}$/
+/**
+ * Words of eleven characters that sit where a video id goes but name no
+ * video: `embed/videoseries?list=…` plays a playlist, `embed/live_stream?
+ * channel=…` a channel's stream. Neither is a video, so neither is embedded.
+ */
+const NOT_VIDEO_IDS = new Set(['videoseries', 'live_stream'])
 const YOUTUBE_HOSTS = new Set([
   'youtube.com',
   'www.youtube.com',
@@ -244,7 +256,7 @@ export function youtubeId(value: unknown): string | null {
     )
       id = second
   }
-  return id && YOUTUBE_ID.test(id) ? id : null
+  return id && YOUTUBE_ID.test(id) && !NOT_VIDEO_IDS.has(id) ? id : null
 }
 
 /** The embed address rebuilt from the video id: nothing else is kept. */
@@ -338,11 +350,16 @@ export const READING_NODE_ALIASES: Readonly<Record<string, ReadingNodeName>> = {
 
 /**
  * Attributes the reading renderer sets itself, never from the author:
- * the anchors of `readAnchors.ts` and the lazy loading of later images.
+ * the anchors of `readAnchors.ts`, the lead-in paragraph's mark (rendered
+ * `dir="auto"`) and the lazy loading of later images.
  */
 export const READING_DERIVED_ATTRS: Readonly<
   Partial<Record<ReadingNodeName, readonly string[]>>
-> = { paragraph: ['anchor'], heading: ['anchor'], resizableImage: ['loading'] }
+> = {
+  paragraph: ['anchor', 'lead'],
+  heading: ['anchor'],
+  resizableImage: ['loading'],
+}
 
 export type ReadingMarkName =
   | 'bold'
@@ -502,7 +519,10 @@ function cleanNode(
       ? cleanMarks(node.marks, walk)
       : undefined
     const linked = marks?.some((mark) => mark.type === 'link')
-    const text = linked ? node.text.replace(BIDI_CONTROLS, '') : node.text
+    // Line ends as the page shows them (CRLF and CR read as LF), and no
+    // other control characters.
+    const plain = node.text.replace(/\r\n?/g, '\n').replace(TEXT_CONTROLS, '')
+    const text = linked ? plain.replace(BIDI_CONTROLS, '') : plain
     if (!text) return null
     return marks ? { type, text, marks } : { type, text }
   }

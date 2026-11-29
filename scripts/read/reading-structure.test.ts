@@ -40,7 +40,9 @@ describe('children per parent', () => {
         content: [p(text('One')), text('Two')],
       },
     ])
-    expect(html).toBe('<p id="s-0-0">a<br>b</p><h2 id="h-two">Two</h2>')
+    expect(html).toBe(
+      '<p id="s-0-0" dir="auto">a<br>b</p><h2 id="h-two">Two</h2>'
+    )
   })
 
   it('keeps code blocks to plain text', () => {
@@ -95,7 +97,7 @@ describe('children per parent', () => {
       { type: 'doc', content: [p(text('nested doc'))] },
       p(text('kept')),
     ])
-    expect(html).toBe('<p id="s-0-0">kept</p>')
+    expect(html).toBe('<p id="s-0-0" dir="auto">kept</p>')
   })
 
   it('reads ordered list starts only as whole numbers', () => {
@@ -137,7 +139,7 @@ describe('malformed documents', () => {
     ]
     for (const mark of marks) {
       expect(render([p(text('a', mark))]), JSON.stringify(mark)).toEqual({
-        html: '<p id="s-0-0">a</p>',
+        html: '<p id="s-0-0" dir="auto">a</p>',
         headings: [],
       })
       expect(
@@ -163,7 +165,7 @@ describe('malformed documents', () => {
       ),
     ])
     expect(html).toBe(
-      '<p id="s-0-0"><a target="_blank" rel="noopener noreferrer nofollow ugc" href="https://a.example/"><strong><em>a</em></strong></a><code>c</code></p>'.replace(
+      '<p id="s-0-0" dir="auto"><a target="_blank" rel="noopener noreferrer nofollow ugc" href="https://a.example/"><strong><em>a</em></strong></a><code>c</code></p>'.replace(
         ' target="_blank"',
         ''
       )
@@ -199,7 +201,7 @@ describe('malformed documents', () => {
     ])
     expect(html).toBe(
       // Empty paragraphs carry no anchor.
-      '<p></p><p></p><p id="s-0-0">ok</p><h2 id="h-h">h</h2>'
+      '<p dir="auto"></p><p></p><p id="s-0-0">ok</p><h2 id="h-h">h</h2>'
     )
   })
 
@@ -215,7 +217,9 @@ describe('malformed documents', () => {
       [{ type: 'heading', attrs: { level: 2 } }],
     ])
       expect(render(content), JSON.stringify(content)).toEqual(UNAVAILABLE)
-    expect(render([p(text('A line.'))]).html).toBe('<p id="s-0-0">A line.</p>')
+    expect(render([p(text('A line.'))]).html).toBe(
+      '<p id="s-0-0" dir="auto">A line.</p>'
+    )
     quiet.mockRestore()
   })
 
@@ -334,11 +338,18 @@ describe('addresses', () => {
     }
   })
 
-  it('takes images only from this deployment’s storage and the site’s image paths', () => {
+  it('accepts site images, deployment storage and listed external sources', () => {
     expect(
       safeImageSrc(`${SOURCES.storageOrigin}/api/storage/a1?t=1#x`, SOURCES)
     ).toBe('https://deploy-1.convex.cloud/api/storage/a1')
     expect(safeImageSrc('/images/a.png?v=1', SOURCES)).toBe('/images/a.png')
+    for (const src of [
+      'https://images.unsplash.com/photo-1?w=800&fit=crop',
+      'https://arweave.net/abc',
+      'https://img.youtube.com/vi/123/thumbnail.jpg',
+    ]) {
+      expect(safeImageSrc(src, SOURCES)).toBe(src)
+    }
     for (const src of [
       'https://deploy-2.convex.cloud/api/storage/a1',
       'https://attacker-123.convex.site/api/storage/a1',
@@ -346,8 +357,8 @@ describe('addresses', () => {
       'http://deploy-1.convex.cloud/api/storage/a1',
       'https://user:pw@deploy-1.convex.cloud/api/storage/a1',
       'https://deploy-1.convex.cloud/api/other',
-      'https://images.unsplash.com/photo-1',
-      'https://arweave.net/abc',
+      'https://img.youtube.com/thumbnail.jpg',
+      'https://unlisted.example/photo-1',
       '/search?q=1',
       '/images/../api/x',
       // Encoded separators and dot segments: refused whatever the server

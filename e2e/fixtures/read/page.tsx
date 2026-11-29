@@ -6,16 +6,14 @@ import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
-import { registerSheet } from '../../../shell/sheetRegistry'
-import { SIGN_IN_SHEET } from '../../../shell/signIn'
 import { ArticleView } from '../../../components/read/ArticleView'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
-import { DemoSignInSheet } from './DemoSignInSheet'
 import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
+import { TIP_ACCEPTED_ATTR, TIP_ACCEPTED_KEY } from '../../../shell/prePaint'
 
 // The article view inside the real application shell, with no backend: the
 // body HTML is rendered by the fixture server with the server renderer and
@@ -35,6 +33,13 @@ const query = new URLSearchParams(location.search)
 // holds a session token: every scenario but a signed-out visitor.
 if (query.get('pay') !== 'signed-out')
   document.documentElement.setAttribute('data-session', 'held')
+// And its device mark: a tip was accepted on this device before.
+try {
+  if (localStorage.getItem(TIP_ACCEPTED_KEY) === '1')
+    document.documentElement.setAttribute(TIP_ACCEPTED_ATTR, '')
+} catch {
+  // Storage blocked: as a device with no tip yet.
+}
 
 /**
  * The money layer's public tip terms as the server read them, for the tip
@@ -47,9 +52,9 @@ const TERMS = {
   quickTipMaxCents: 500,
   defaultTipCents: 100,
   priceUsd: 0.1,
-  // A fresh price: read now, good for an hour.
+  // A price read just now, within the money layer's age limit (30 min).
   priceAt: Date.now(),
-  priceMaxAgeMs: 60 * 60_000,
+  priceMaxAgeMs: 30 * 60 * 1000,
 }
 const LOW_TERMS = { ...TERMS, perTipCents: 64 }
 const termsSetting =
@@ -66,8 +71,8 @@ const tipTerms =
         ? LOW_TERMS
         : TERMS
 
-if (query.get('signin') === 'sheet')
-  registerSheet(SIGN_IN_SHEET, DemoSignInSheet)
+// `?signin=sheet`: the sign-in sheet is the system fixture's stand-in,
+// declared in place of shell/sheets/signin.ts (server.mjs).
 
 const readNext = [
   {

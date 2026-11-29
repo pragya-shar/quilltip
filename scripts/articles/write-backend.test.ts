@@ -288,6 +288,44 @@ describe('write.saveDraft refusals', () => {
 })
 
 describe('write.saveDraft saves', () => {
+  test('a link is stored with its address only', async () => {
+    const w = await setup()
+    const linked = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'a timetable',
+              marks: [
+                {
+                  type: 'link',
+                  attrs: {
+                    href: 'https://example.test/times',
+                    target: '_self',
+                    rel: 'opener',
+                    class: 'x',
+                    onclick: 'steal()',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const { id } = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Links',
+      content: linked,
+    })
+    const stored = (await row(w, id))!.content as typeof linked
+    expect(stored.content[0]!.content[0]!.marks).toEqual([
+      { type: 'link', attrs: { href: 'https://example.test/times' } },
+    ])
+  })
+
   test('the article’s other fields are never cleared', async () => {
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
@@ -654,6 +692,43 @@ describe('write.publish', () => {
     return { id: d.id, updatedAt: (await row(w, d.id))!.updatedAt }
   }
 
+  test('an image from another host is refused, typed, with its text; own storage is not', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', 'https://own-deployment-123.convex.cloud')
+    const w = await setup()
+    const image = (src: string) => ({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'The ferry leaves at seven.' }],
+        },
+        { type: 'image', attrs: { src } },
+      ],
+    })
+    const foreign = await draft(w, image('https://tracker.example/pixel.png'))
+    const data = await errorData(
+      w.writer.mutation(api.write.publish, {
+        id: foreign.id,
+        baseUpdatedAt: foreign.updatedAt,
+        shown: { cover: null, tags: [] },
+      })
+    )
+    expect(data).toMatchObject({ code: 'image-host' })
+    expect(String(data.message)).toContain('tracker.example')
+    expect((await row(w, foreign.id))!.published).toBe(false)
+    const own = await draft(
+      w,
+      image('https://own-deployment-123.convex.cloud/api/storage/5c1e2f0a')
+    )
+    await expect(
+      w.writer.mutation(api.write.publish, {
+        id: own.id,
+        baseUpdatedAt: own.updatedAt,
+        shown: { cover: null, tags: [] },
+      })
+    ).resolves.toMatchObject({ id: own.id })
+  })
+
   test('a stale base is refused and nothing is published', async () => {
     const w = await setup()
     const d = await draft(w)
@@ -895,18 +970,18 @@ describe('what a publish stores', () => {
       title: 'Kept fields',
       content: doc('Visible words.', 'More words.'),
     })
-    // Set by the earlier editor; Write neither shows nor sends them.
+    // The earlier editor saved these values. The Publish sheet shows the cover and tags.
     await w.t.run((ctx) =>
       ctx.db.patch(d.id, {
         excerpt: 'An excerpt the writer cannot see in Write.',
         tags: ['hidden-tag'],
-        coverImage: 'https://elsewhere.example/cover.png',
+        coverImage: 'https://images.unsplash.com/photo-1?w=600',
         updatedAt: d.updatedAt,
       })
     )
     await w.writer.mutation(api.write.publish, {
       shown: {
-        cover: 'https://elsewhere.example/cover.png',
+        cover: 'https://images.unsplash.com/photo-1?w=600',
         tags: ['hidden-tag'],
       },
       id: d.id,
@@ -916,7 +991,9 @@ describe('what a publish stores', () => {
     expect(published.excerpt).toBe('Visible words.')
     // Tags and the cover are the writer's: kept.
     expect(published.tags).toEqual(['hidden-tag'])
-    expect(published.coverImage).toBe('https://elsewhere.example/cover.png')
+    expect(published.coverImage).toBe(
+      'https://images.unsplash.com/photo-1?w=600'
+    )
   })
 
   for (const remove of [false, true])
@@ -1062,10 +1139,13 @@ describe('what a publish stores', () => {
     const pictures = (stored: unknown) =>
       JSON.stringify(stored).match(/resizableImage/g)?.length ?? 0
 
-    test('an uploaded picture is kept through every publish path', async () => {
+    test.each([
+      `${ORIGIN}/api/storage/abc123`,
+      'https://images.unsplash.com/photo-1?w=800&fit=crop',
+    ])('keeps %s through every publish path', async (source) => {
       vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
       const w = await setup()
-      const content = picture(`${ORIGIN}/api/storage/abc123`)
+      const content = picture(source)
       // write.publish
       const d = await w.writer.mutation(api.write.saveDraft, {
         title: 'The Ferry Timetable',
@@ -1077,9 +1157,7 @@ describe('what a publish stores', () => {
         baseUpdatedAt: d.updatedAt,
       })
       expect(pictures((await row(w, d.id))!.content)).toBe(1)
-      expect(JSON.stringify((await row(w, d.id))!.content)).toContain(
-        `${ORIGIN}/api/storage/abc123`
-      )
+      expect(JSON.stringify((await row(w, d.id))!.content)).toContain(source)
       // articles.publishArticle
       const legacy = await w.writer.mutation(api.write.saveDraft, {
         title: 'The Ferry Again',
@@ -1090,6 +1168,9 @@ describe('what a publish stores', () => {
       )
       await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
       expect(pictures((await row(w, legacy.id))!.content)).toBe(1)
+      expect(JSON.stringify((await row(w, legacy.id))!.content)).toContain(
+        source
+      )
       // articles.createArticle, published
       const created = await w.writer.mutation(api.articles.createArticle, {
         title: 'The Ferry Once More',
@@ -1098,6 +1179,7 @@ describe('what a publish stores', () => {
         published: true,
       })
       expect(pictures((await row(w, created))!.content)).toBe(1)
+      expect(JSON.stringify((await row(w, created))!.content)).toContain(source)
     })
 
     test('with no storage origin, a document with pictures is refused, and nothing is stored', async () => {
@@ -1140,12 +1222,14 @@ describe('what a publish stores', () => {
             baseUpdatedAt: d.updatedAt,
           })
         )
-      ).toBe('image-not-allowed')
+      ).toBe('image-host')
       expect((await row(w, d.id))!.published).toBe(false)
       await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
       await expect(
         w.writer.mutation(api.articles.publishArticle, { id: d.id })
-      ).rejects.toThrow(/not stored on Quilltip/)
+      ).rejects.toThrow(
+        /An image from another-deployment\.convex\.cloud cannot be used/
+      )
       await expect(
         w.writer.mutation(api.articles.createArticle, {
           title: 'Another Ferry',
@@ -1153,7 +1237,9 @@ describe('what a publish stores', () => {
           excerpt: 'A crossing.',
           published: true,
         })
-      ).rejects.toThrow(/not stored on Quilltip/)
+      ).rejects.toThrow(
+        /An image from another-deployment\.convex\.cloud cannot be used/
+      )
     })
   })
 

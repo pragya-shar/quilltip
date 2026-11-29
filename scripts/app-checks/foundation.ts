@@ -31,4 +31,28 @@ export const checks: readonly AppCheck[] = [
       'e2e/fixtures/system/crossing.config.ts',
     ],
   },
+  {
+    // An open sheet is one history entry, with the real router: Back
+    // closes it in place. Chromium and WebKit.
+    name: 'sheets and Back',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/system/sheet-back.config.ts',
+    ],
+  },
+  {
+    // No console error and no /_vercel request off Vercel: Today, an
+    // article and the Shelf, Chromium and WebKit.
+    name: 'no console errors',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/system/console.config.ts',
+    ],
+  },
 ]

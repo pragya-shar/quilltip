@@ -1,15 +1,15 @@
 import { cx } from '../cx'
 
+/** The one testnet line. It carries this phrase and no other. */
+export const TESTNET_NOTE =
+  'Quilltip runs on Stellar testnet. Tips are practice money.'
+
 /**
- * The one small testnet line on a screen that shows money or where money
- * enters. Said once per screen, at 12 px, under the figures.
+ * The testnet line, in four places only: the foot of Today, the foot of
+ * Balance, as fine print in the one sheet where money first comes in, and
+ * the empty writer desk.
+ * At 12 px, under the figures.
  */
-export function TestnetNote({
-  children = 'Testnet. Practice money only.',
-  className,
-}: {
-  children?: string
-  className?: string
-}) {
-  return <p className={cx('qt-testnet', className)}>{children}</p>
+export function TestnetNote({ className }: { className?: string }) {
+  return <p className={cx('qt-testnet', className)}>{TESTNET_NOTE}</p>
 }

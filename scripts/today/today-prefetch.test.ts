@@ -2,7 +2,9 @@
 /**
  * Today never prefetches a page the old layout still serves, or a writer or
  * an article behind the route check, on render: its links go through the
- * shell's AppLink (lib/routing/legacyRoutes.ts decides). Here Today is
+ * shell's AppLink (lib/routing/legacyRoutes.ts decides), which draws a plain
+ * link to a page the old layout serves, so a click is one document load and
+ * nothing is prefetched. Here Today is
  * rendered against the real route tree and every link it draws is checked;
  * scripts/system/legacy-routes.test.ts holds every surface to AppLink.
  */
@@ -62,6 +64,14 @@ beforeAll(async () => {
           continues: true,
           peek: 'Three.',
           minutesLeft: 4,
+          shorter: [
+            {
+              words: 0,
+              readMoreHref: '/tomas/what-the-ledger-kept#s-0-0',
+              minutesLeft: 6,
+              peek: 'One.',
+            },
+          ],
         } as never,
       }),
       createElement(MoreToday, {
@@ -81,12 +91,38 @@ beforeAll(async () => {
   )
 })
 
+test('an earlier opening still renders its paragraphs and its continuation link', async () => {
+  const { TodayOpening } = await import('@/components/today/TodayOpening')
+  const html = renderToStaticMarkup(
+    createElement(TodayOpening, {
+      article: {
+        articleId: 'test-article',
+        title: 'Morning at the station',
+        href: '/ada/morning',
+        readMoreHref: '/ada/morning#s-2-0',
+        author: { name: 'Ada', username: 'ada' },
+        publishedAt: Date.UTC(2026, 10, 28),
+        readMinutes: 4,
+        paragraphs: ['The train came early.'],
+        continues: true,
+        peek: 'At the platform',
+        minutesLeft: 3,
+      },
+    })
+  )
+  expect(html).toContain('The train came early.')
+  expect(html).toContain('At the platform')
+  expect(html).toContain('href="/ada/morning#s-2-0"')
+  expect(html).toContain('Read more: Morning at the station')
+  expect(html).not.toContain('data-fits=')
+})
+
 test('the old layout still serves writers and the dashboard, so the rule applies', () => {
   expect(tree.writer).toBe(true)
   expect(tree.segments).toContain('dashboard')
 })
 
-test('a rendered Today prefetches no page the old layout serves', () => {
+test('a rendered Today links each page the old layout serves with a plain link', () => {
   const links = [...markup.matchAll(/<a\b[^>]*>/g)].map((m) => m[0])
   const pages = links
     .map((tag) => ({
@@ -102,5 +138,15 @@ test('a rendered Today prefetches no page the old layout serves', () => {
       '/ama/noon',
     ])
   )
-  for (const link of pages) expect(link.prefetch, link.href).toBe('false')
+  // Not drawn by next/link, so no client navigation and no prefetch.
+  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+})
+
+test('the opening’s Read more is named after its article, in one hidden span', () => {
+  // Screen readers hear "Read more: {title}", like the list's links; the
+  // visible "Read more" is hidden from them, so no space slips in before
+  // the colon.
+  expect(markup).toContain(
+    '<span aria-hidden="true">Read more</span><span class="qt-visually-hidden">Read more: What the ledger kept</span>'
+  )
 })

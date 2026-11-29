@@ -1,33 +1,32 @@
 /**
- * The sign-in package's intent contract (`lib/auth/intent.ts`), as the read
- * view uses it: build intents only with `tipIntent` and `keepIntent`; the
- * store (`saveIntent`) keeps them, and `useResumedIntent` takes one back on
- * its own page after sign-in.
- *
- * The read view's own helper is at the end: the return path that keeps the
- * line's anchor, for the shell's `signInHref` (no script).
+ * The sign-in package's intent contract (`lib/auth/intent`), with the read
+ * view's own helpers: the return path that keeps the line's anchor, for the
+ * shell's `signInHref` (no script), and whether an intent waits for a page.
+ * Build intents only with `tipIntent` and `keepIntent`; `saveIntent` keeps
+ * them for this tab, and `useResumedIntent` (hooks/read) takes one back on
+ * its own page once a sign-in, or a set-up by a reader already signed in,
+ * has marked it (`markIntentSignedIn`).
  */
-export {
-  INTENT_KEY,
-  INTENT_MAX_BYTES,
-  INTENT_TTL_MS,
-  amountWithin,
-  clearIntent,
-  followIntent,
-  keepIntent,
-  markIntentSignedIn,
-  parseIntent,
-  publishIntent,
-  readIntent,
-  saveIntent,
-  takeIntent,
-  tipIntent,
-  type IntentAmount,
-  type IntentPassage,
-  type SignInIntent,
-} from '@/lib/auth/intent'
+import { readIntent } from '@/lib/auth/intent'
 
-/** Where sign-in returns: the article, at the line when there is one. */
+export * from '@/lib/auth/intent'
+
+/** A path without its query or fragment. */
+function pageOf(path: string): string {
+  const cut = path.search(/[?#]/)
+  return cut === -1 ? path : path.slice(0, cut)
+}
+
+/**
+ * Whether an intent waits for the page at `at` (any kind), without taking
+ * it: the page then opens on that line, not on the reader's place.
+ */
+export function intentWaitsFor(at: string, now = Date.now()): boolean {
+  const intent = readIntent(now)
+  return Boolean(intent && pageOf(intent.path) === pageOf(at))
+}
+
+/** The article's path, with the line's anchor when it has one. */
 export function returnPathFor(articleHref: string, anchor: string | null) {
   return anchor ? `${articleHref}#${anchor}` : articleHref
 }

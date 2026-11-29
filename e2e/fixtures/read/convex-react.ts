@@ -9,7 +9,10 @@ const params = new URLSearchParams(location.search)
 const run = params.get('run') ?? 'default'
 const live = params.get('doc') ?? 'current'
 
-const kept = params.get('kept') === '1'
+// `kept=1`: the reader kept the quote's last sentence. `kept=stale`: the
+// row's offsets fall on that sentence, but its text is from an older version.
+const kept = params.get('kept')
+const STALE_TEXT = 'It seldom remembers anyone.'
 
 /** The reader's kept line in the fixture: the quote's last sentence. */
 export const KEPT_LINE = {
@@ -35,15 +38,24 @@ let keptRows: unknown[] | undefined
 export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
-    case 'articles:getArticleBySlug':
+    // The live check reads the article's id and text version only.
+    case 'articles:getArticleVersion':
       return LIVE_ARTICLE
+        ? {
+            _id: LIVE_ARTICLE._id,
+            contentVersion: LIVE_ARTICLE.contentVersion ?? 0,
+          }
+        : null
     case 'users:getCurrentUser':
       return ME
-    case 'highlights:getArticleHighlights':
+    // The reader's own kept lines: the id, offsets and text only.
+    case 'highlights:getMyKeptLines':
       if (!kept) return NO_ROWS
       // Found in the rendered text once it is on the page.
       if (!keptRows && document.getElementById('read-body'))
-        keptRows = [keptRow()]
+        keptRows = [
+          kept === 'stale' ? { ...keptRow(), text: STALE_TEXT } : keptRow(),
+        ]
       return keptRows
     default:
       return undefined
@@ -60,7 +72,8 @@ function keptRow() {
     const at = node.textContent!.indexOf(KEPT_LINE.text)
     if (at >= 0)
       return {
-        ...KEPT_LINE,
+        _id: KEPT_LINE._id,
+        text: KEPT_LINE.text,
         startOffset: seen + at,
         endOffset: seen + at + KEPT_LINE.text.length,
       }
@@ -110,6 +123,6 @@ export const useConvexAuth = () =>
     () => LOADING
   )
 
-/** No backend client in this fixture: what reads one (the balance's live
- * source) sees that it is not wired. */
+// No live Convex client in the read suite: the balance's live source reads
+// this to tell whether one is wired (lib/pocket/liveSource.ts).
 export const useConvex = () => null

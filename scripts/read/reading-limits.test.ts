@@ -77,7 +77,7 @@ describe('reading limits', () => {
       ],
     }
     expect(renderReadingHtml(doc)).toEqual({
-      html: '<p id="s-0-0">linked</p>',
+      html: '<p id="s-0-0" dir="auto">linked</p>',
       headings: [],
     })
   })

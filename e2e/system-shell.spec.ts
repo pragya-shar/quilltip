@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectFocusWraps, expectOpensOnTitle } from './helpers/modalFocus'
 import { signInPathFromRoutes } from '../lib/routing/signInPath'
+import sharp from 'sharp'
 
 // The application shell around the gallery, the sample reading page
 // and the shell's own pages (e2e/fixtures/system): the bar or the rail with
@@ -66,6 +67,95 @@ test('signed out, the balance item reads Sign in', async ({ page }) => {
   await expect(item).toHaveAttribute('href', signInPathFromRoutes())
 })
 
+test('signed out, Sign in is a dark pill, and no line shows beside the bar', async ({
+  page,
+}) => {
+  test.skip(wide(), 'The phone bar')
+  await page.goto('/shelf?balance=signed-out')
+  const item = nav(page).getByRole('link', { name: 'Sign in' })
+  await expect(item).toBeVisible()
+  // The action colours, and the word alone.
+  const look = await item.evaluate((el) => {
+    const probe = document.createElement('span')
+    probe.style.backgroundColor = 'var(--qt-action-bg)'
+    probe.style.color = 'var(--qt-action-ink)'
+    document.body.append(probe)
+    const want = getComputedStyle(probe)
+    const got = getComputedStyle(el)
+    const result = {
+      background: got.backgroundColor === want.backgroundColor,
+      ink: got.color === want.color,
+      icons: el.querySelectorAll('svg').length,
+    }
+    probe.remove()
+    return result
+  })
+  expect(look).toEqual({ background: true, ink: true, icons: 0 })
+
+  // Text runs behind the bar: beside it there is only paper.
+  await page.evaluate(() => {
+    const main = document.querySelector('main')!
+    const block = document.createElement('div')
+    block.style.font = '20px/1.5 serif'
+    block.textContent = 'Every line of this page is ink on paper. '.repeat(400)
+    main.append(block)
+    window.scrollTo(0, 600)
+  })
+  const bar = (await nav(page).locator('ul').boundingBox())!
+  // Clear of the bar's own shadow.
+  const width = Math.floor(bar.x - 32)
+  expect(width).toBeGreaterThan(0)
+  const shot = await page.screenshot({
+    clip: { x: 0, y: bar.y, width, height: bar.height },
+  })
+  const { data, info } = await sharp(shot)
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  let spread = 0
+  for (let at = 0; at < data.length; at += info.channels)
+    for (let c = 0; c < 3; c += 1)
+      spread = Math.max(spread, Math.abs(data[at + c]! - data[c]!))
+  expect(spread).toBeLessThanOrEqual(2)
+})
+
+for (const width of [320, 360, 390]) {
+  test(`with the root font at 200%, the bar stays on screen (${width} px)`, async ({
+    page,
+  }) => {
+    test.skip(wide(), 'The phone bar')
+    await page.setViewportSize({ width, height: 800 })
+    for (const state of ['signed-out', 'converted']) {
+      await page.goto(`/shelf?balance=${state}`)
+      await page.addStyleTag({
+        content: 'html { font-size: 200% !important; }',
+      })
+      const links = nav(page).getByRole('link')
+      await expect(links).toHaveCount(4)
+      // The places keep their names when they drop to icons.
+      for (const name of ['Today', 'Shelf', 'Write'])
+        await expect(nav(page).getByRole('link', { name })).toBeVisible()
+      await expect(
+        nav(page).getByRole('link', {
+          name: state === 'signed-out' ? 'Sign in' : /^Balance/,
+        })
+      ).toBeVisible()
+      // Nothing runs wider than the page (a classic scrollbar takes room
+      // from the page, not from the bar).
+      const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }))
+      expect(scrollWidth, state).toBeLessThanOrEqual(clientWidth)
+      for (const link of await links.all()) {
+        const box = (await link.boundingBox())!
+        expect(box.x, state).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width, state).toBeLessThanOrEqual(width)
+        expect(box.width, state).toBeGreaterThanOrEqual(44)
+      }
+    }
+  })
+}
+
 test('the balance opens the Pocket over the page and gives focus back', async ({
   page,
 }) => {
@@ -79,7 +169,11 @@ test('the balance opens the Pocket over the page and gives focus back', async ({
   await expect(pocket).toBeVisible()
   await expect(pocket.locator('.qt-money')).toContainText('$18.40')
   await expect(pocket.getByText('Ready to tip')).toBeVisible()
-  await expect(pocket.getByText('Testnet. Practice money only.')).toBeVisible()
+  await expect(
+    pocket.getByText(
+      'Quilltip runs on Stellar testnet. Tips are practice money.'
+    )
+  ).toBeVisible()
   await expect(pocket.getByRole('heading', { name: 'Balance' })).toBeFocused()
   expect(
     await page.evaluate(
@@ -394,15 +488,16 @@ test('the pushed header leaves on a scroll down and returns on the reader’s sc
   await wheel(page, -120)
   await expect(header).not.toHaveAttribute('data-hidden', '')
   expect(await textLayout(page), 'showing it').toBe(layout)
-  const height = Math.round((await header.boundingBox())!.height)
+  const height = (await header.boundingBox())!.height
   const vars = await page.evaluate(() => {
     const style = getComputedStyle(document.documentElement)
     return {
-      h: style.getPropertyValue('--qt-pushed-header-h'),
+      h: parseFloat(style.getPropertyValue('--qt-pushed-header-h')),
       padding: parseFloat(style.scrollPaddingTop),
     }
   })
-  expect(vars.h).toBe(`${height}px`)
+  // Its exact height, never rounded.
+  expect(vars.h).toBeCloseTo(height, 2)
   expect(vars.padding).toBeGreaterThanOrEqual(height)
   // Once its slide back has ended.
   await expect
@@ -421,6 +516,28 @@ test('the pushed header carries the title only after 140 px of scroll', async ({
   await wheel(page, -60)
   await expect(title).toHaveAttribute('data-shown', '')
   await expect(title).toBeVisible()
+})
+
+test('nothing in the pushed header is taller than the hit height, with or without the title', async ({
+  page,
+}) => {
+  // The styles count the hit height from the first paint (shell/shell.css);
+  // a taller header would re-aim a landing once its watch runs.
+  const fits = () =>
+    pushedHeader(page).evaluate((node) => ({
+      height: node.getBoundingClientRect().height,
+      room: parseFloat(getComputedStyle(node).minBlockSize),
+    }))
+  await openReading(page)
+  const plain = await fits()
+  expect(plain.height).toBeCloseTo(plain.room, 2)
+  const title = pushedHeader(page).locator('.qt-pushed__title')
+  await page.mouse.move(200, 400)
+  await wheel(page, 400)
+  await wheel(page, -60)
+  await expect(title).toHaveAttribute('data-shown', '')
+  const titled = await fits()
+  expect(titled.height).toBeCloseTo(titled.room, 2)
 })
 
 test('a scroll by script never brings the pushed header back', async ({
@@ -641,6 +758,155 @@ test('a declared sheet opens before its code has loaded, then fills in', async (
   await expect(sheet).toBeHidden()
 })
 
+test('Back closes the Balance sheet and keeps the page where it was', async ({
+  page,
+}) => {
+  test.skip(wide(), 'The Balance is a panel on a desktop')
+  await page.goto('/shelf')
+  await page.evaluate(() => {
+    const main = document.querySelector('main')!
+    const block = document.createElement('div')
+    block.style.height = '3000px'
+    main.append(block)
+    window.scrollTo(0, 449)
+  })
+  const at = () => page.evaluate(() => Math.round(window.scrollY))
+  const start = await at()
+  await press(nav(page).getByRole('link', { name: /^Balance/ }))
+  const sheet = page.getByRole('dialog', { name: 'Balance' })
+  await expect(sheet).toBeVisible()
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(/\/shelf$/)
+  expect(await at()).toBe(start)
+})
+
+test('a sheet closed by its own control leaves no entry for Back', async ({
+  page,
+}) => {
+  test.skip(wide(), 'The Balance is a panel on a desktop')
+  await page.goto('/sheets')
+  await page.goto('/shelf')
+  await press(nav(page).getByRole('link', { name: /^Balance/ }))
+  const sheet = page.getByRole('dialog', { name: 'Balance' })
+  await expect(sheet).toBeVisible()
+  await press(sheet.getByRole('button', { name: 'Close' }))
+  await expect(sheet).toBeHidden()
+  await page.goBack()
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
+test('Back closes a sheet over a sheet, then the one under it', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const outer = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(outer.getByText('Loaded on demand for $3.')).toBeVisible()
+  await press(outer.getByRole('button', { name: 'Open another sheet' }))
+  const inner = page.getByRole('dialog', { name: 'A sheet over a sheet' })
+  await expect(inner.getByText('Loaded on demand.')).toBeVisible()
+  await page.goBack()
+  await expect(inner).toBeHidden()
+  await expect(outer).toBeVisible()
+  await page.goBack()
+  await expect(outer).toBeHidden()
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
+test('a sheet closed by an action that leaves the page: Back returns to the page under it', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  await press(sheet.getByRole('button', { name: 'Go to the Shelf' }))
+  await expect(page).toHaveURL(/\/shelf$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/sheets$/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'Open the lazy sheet' })
+  ).toBeVisible()
+})
+
+test('a sheet opened and closed quickly, again and again, keeps one entry', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await page.goto('/sheets')
+  const length = () => page.evaluate(() => window.history.length)
+  const before = await length()
+  const opener = page.getByRole('button', { name: 'Open the lazy sheet' })
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  const lengths: number[] = []
+  for (let i = 0; i < 3; i += 1) {
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    await expect(sheet).toBeVisible()
+    lengths.push(await length())
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+  }
+  expect(lengths).toEqual([before + 1, before + 1, before + 1])
+  // Closed: one Back leaves the page.
+  await page.goBack()
+  await expect(page).toHaveURL(/\/shelf$/)
+})
+
+test('Forward after a sheet closed by Back reopens nothing', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await page.goForward()
+  // A step with nothing to show: it lands back on the page.
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.qtModal ?? 0))
+    .toBe(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
+test('a page back from the cache with a sheet open closes it, and one Back leaves', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Loaded on demand for $3.')).toBeVisible()
+  // What the browser fires when it restores the page from its cache.
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new PageTransitionEvent('pageshow', { persisted: true })
+    )
+  )
+  await expect(sheet).toBeHidden()
+  await page.goBack()
+  await expect(page).toHaveURL(/\/shelf$/)
+})
+
+test('Back closes a sheet that changed its own steps, not one step', async ({
+  page,
+}) => {
+  await page.goto('/sheets')
+  await press(page.getByRole('button', { name: 'Open the lazy sheet' }))
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet.getByText('Step 1')).toBeVisible()
+  await press(sheet.getByRole('button', { name: 'Next step' }))
+  await press(sheet.getByRole('button', { name: 'Next step' }))
+  await expect(sheet.getByText('Step 3')).toBeVisible()
+  await page.goBack()
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(/\/sheets$/)
+})
+
 test('while a first open waits for its code, the control looks pressed; past the wait the placeholder shows', async ({
   page,
 }) => {
@@ -737,8 +1003,24 @@ test('a sheet whose code fails to load says so and tries again', async ({
   )
   const sheet = page.getByRole('dialog', { name: 'Withdraw' })
   await expect(sheet.getByText('This did not load')).toBeVisible()
-  await press(sheet.getByRole('button', { name: 'Try again' }))
+  await sheet.getByRole('button', { name: 'Try again' }).focus()
+  await page.keyboard.press('Enter')
   await expect(sheet.getByText('Loaded on demand.')).toBeVisible()
+  // Try again went with the notice: focus is on the sheet's title.
+  await expect(sheet.getByRole('heading', { name: 'Withdraw' })).toBeFocused()
+})
+
+test('when auth hides the balance link that has focus, focus moves to the one shown', async ({
+  page,
+}) => {
+  await page.goto('/shelf?balance=signed-out')
+  const signIn = nav(page).getByRole('link', { name: 'Sign in' })
+  await signIn.focus()
+  // Auth answers: the session marker shows the other link.
+  await page.evaluate(() => {
+    document.documentElement.dataset.session = 'held'
+  })
+  await expect(nav(page).getByRole('link', { name: /^Balance/ })).toBeFocused()
 })
 
 test('a converted balance reads about, and every state keeps the slot width', async ({
@@ -761,7 +1043,14 @@ test('a converted balance reads about, and every state keeps the slot width', as
     await page.goto(`/shelf?balance=${state}`)
     const slot = nav(page).locator('.qt-balance-slot:visible')
     await expect(slot).toBeVisible()
-    widths.push(Math.round((await slot.boundingBox())!.width))
+    // Read once it holds still: the item may swap its link as auth answers.
+    let width = 0
+    await expect(async () => {
+      const box = await slot.boundingBox()
+      expect(box).not.toBeNull()
+      width = Math.round(box!.width)
+    }).toPass()
+    widths.push(width)
   }
   expect(new Set(widths).size).toBe(1)
 })

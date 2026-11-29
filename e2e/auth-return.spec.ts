@@ -13,6 +13,14 @@
  */
 import { createSign } from 'crypto'
 import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import {
+  accountRow,
+  addTwoSections,
+  expectCurrentInView,
+  expectKeyboardReachesEveryLink,
+  expectMenuButtonWorks,
+  pageOverflow,
+} from './helpers/accountRow'
 
 import { ConvexHttpClient } from 'convex/browser'
 
@@ -124,11 +132,6 @@ const PROTECTED = [
         name: 'Stats',
         exact: true,
       }),
-  },
-  {
-    path: '/settings',
-    signedIn: (page: Page) =>
-      page.getByRole('heading', { name: 'Profile', exact: true }),
   },
   {
     path: '/write',
@@ -323,25 +326,6 @@ test('a wrong password shows the error on the form', async ({ page }) => {
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
 
-test('a tip resume after sign-in loads the page in full', async ({ page }) => {
-  await slowAuthConfirmation(page)
-  const path = '/dashboard/stats?resumeArticleTip=1'
-  await page.goto(loginUrl(path))
-  await page.evaluate(() => {
-    ;(window as unknown as { __samePage?: boolean }).__samePage = true
-  })
-  await signIn(page)
-  await expect(page).toHaveURL(path)
-  await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // window.location.assign: a new document, not a client-side navigation.
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __samePage?: boolean }).__samePage
-    )
-  ).toBeUndefined()
-  await staysOn(page, path, 1_000)
-})
-
 /** Wallet choices kept in this browser (#562), by storage key. */
 const walletKeys = (page: Page) =>
   page.evaluate(() =>
@@ -353,6 +337,57 @@ const walletKeys = (page: Page) =>
       )
       .sort()
   )
+
+for (const width of [375, 390, 412]) {
+  test(`the account sections row fits a ${width} px screen (#635)`, async ({
+    page,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width, height: 812 })
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    const row = accountRow(page)
+
+    // Each section as it ships: no sideways page scroll, and the current
+    // section's link fully in view on load.
+    const hrefs = await row
+      .getByRole('link')
+      .evaluateAll((links) => links.map((link) => link.getAttribute('href')!))
+    expect(hrefs.length).toBeGreaterThan(0)
+    for (const href of hrefs) {
+      await page.goto(href)
+      await expectCurrentInView(page)
+      expect(await pageOverflow(page), href).toBeLessThanOrEqual(0)
+    }
+
+    // A move between sections inside the app: the row stays mounted and
+    // shows the new current link. A script click, because Playwright's own
+    // click scrolls the link into view first.
+    await page.goto(hrefs[0]!)
+    await expectCurrentInView(page)
+    await row
+      .getByRole('link')
+      .last()
+      .evaluate((link: HTMLElement) => link.click())
+    await expect(page).toHaveURL(hrefs.at(-1)!)
+    await expectCurrentInView(page)
+
+    await expectKeyboardReachesEveryLink(page, browserName)
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0)
+    await expectMenuButtonWorks(page)
+
+    // Two more sections than ship today, added by the test only.
+    await addTwoSections(page)
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0)
+    expect(
+      await row.evaluate((element) => element.scrollWidth > element.clientWidth)
+    ).toBe(true)
+    await expectKeyboardReachesEveryLink(page, browserName)
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0)
+    await expectMenuButtonWorks(page)
+  })
+}
 
 test('signing out from the dashboard lands on sign in and stays', async ({
   page,
@@ -388,6 +423,199 @@ test('signing out from the dashboard lands on sign in and stays', async ({
   await expect(signInButton(page)).toBeVisible()
   // Signed out, the browser keeps no wallet choice.
   await expect.poll(() => walletKeys(page)).toEqual([])
+})
+
+/**
+ * Holds this page's sign-out call (Convex Auth's `auth:signOut` action) on
+ * its way to the backend: for `ms`, or for good ('never', an unreachable
+ * server). A page that leaves in the meantime closes the socket, so a held
+ * call never arrives: the session it was to end stays on the server.
+ */
+async function holdSignOut(page: Page, hold: number | 'never') {
+  await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => {
+      if (
+        typeof message === 'string' &&
+        message.includes('"udfPath":"auth:signOut"')
+      ) {
+        if (hold === 'never') return
+        setTimeout(() => {
+          try {
+            server.send(message)
+          } catch {
+            // The page left and the socket closed: the call never arrives.
+          }
+        }, hold)
+        return
+      }
+      server.send(message)
+    })
+    server.onMessage((message) => ws.send(message))
+  })
+}
+
+/** Convex Auth's stored sign-in keys in this browser. */
+const storedSession = (page: Page) =>
+  page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith('__convexAuth'))
+  )
+
+async function signOutFromMenu(page: Page) {
+  await page.getByRole('button', { name: 'Open navigation menu' }).click()
+  await page
+    .getByRole('dialog', { name: 'Find your way' })
+    .getByRole('button', { name: 'Sign out', exact: true })
+    .click()
+}
+
+/**
+ * Watches the sign-out flow's chunk (shell/signOut/signOutFlow.tsx, the
+ * one that holds "Sign out anyway") and aborts it while `blocked()`.
+ * Returns whether it has arrived.
+ */
+async function watchSignOutFlow(page: Page, blocked: () => boolean) {
+  const seen = { arrived: false }
+  await page.route('**/_next/static/chunks/**', async (route) => {
+    const response = await route.fetch()
+    const body = await response.text()
+    if (body.includes('Sign out anyway')) {
+      if (blocked()) return route.abort()
+      seen.arrived = true
+    }
+    await route.fulfill({ response, body })
+  })
+  return seen
+}
+
+test.describe('Sign out on You never does nothing', () => {
+  test('with its code blocked, the press says so, Try again asks again, and it signs out on this device', async ({
+    page,
+  }) => {
+    await watchSignOutFlow(page, () => true)
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+  })
+
+  test('offline, with its code warmed, the press signs out on this device', async ({
+    page,
+  }) => {
+    const flow = await watchSignOutFlow(page, () => false)
+    // Offline: no request reaches the server. WebKit's offline mode leaves
+    // an open socket up, so the sign-out call is dropped there as well.
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    // Warmed once the page is idle, before any press.
+    await expect.poll(() => flow.arrived, { timeout: 10_000 }).toBe(true)
+    await page.context().setOffline(true)
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    // Past the server's limit (4 s) the stored sign-in is erased and the
+    // page leaves for /signin, which cannot load while offline.
+    await page.waitForTimeout(7_000)
+    await page.context().setOffline(false)
+    await page.goto('/signin')
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await staysOn(page, '/signin', 2_000)
+  })
+})
+
+test.describe('signing out from a legacy page ends the session first', () => {
+  test('with the sign-out held 1 s on its way, lands on the sign-in form and a reload stays signed out', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 1_000)
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await signOutFromMenu(page)
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    // The server answered: no words about this device only.
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+  })
+
+  test('a failed local erase keeps the account visible and sign-out can be retried', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    const original = await page.evaluateHandle(() => {
+      const remove = Storage.prototype.removeItem
+      Storage.prototype.removeItem = function (key: string) {
+        if (key.startsWith('__convexAuth'))
+          throw new Error('Read-only sign-in storage')
+        return remove.call(this, key)
+      }
+      return remove
+    })
+    await signOutFromMenu(page)
+    await expect(
+      page
+        .getByRole('alert')
+        .filter({ hasText: 'Sign-out could not be confirmed on this device.' })
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page).toHaveURL('/dashboard/stats')
+    expect((await storedSession(page)).length).toBeGreaterThan(0)
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+    await page.evaluate((remove) => {
+      Storage.prototype.removeItem = remove
+    }, original)
+    await signOutFromMenu(page)
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+  })
+
+  test('with the server unreachable, signs out on this device and says so', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await signOutFromMenu(page)
+    // Past the server's limit (SIGN_OUT_SERVER_LIMIT_MS, 4 s), never stuck.
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    // Said once.
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+  })
 })
 
 /*
@@ -518,7 +746,8 @@ async function expectRefreshedInOneLoad(page: Page, expired: string) {
   expect(await loadsOf(page)).toBe(1)
   const token = await storedToken(page)
   expect(token).not.toBeNull()
-  expect(token).not.toBe(expired)
+  // A boolean, so a failure prints no token in the job log.
+  expect(token === expired, 'the expired token was replaced').toBe(false)
   expect(claimsOf(token!).exp).toBeGreaterThan(Date.now() / 1000)
 }
 
@@ -679,6 +908,24 @@ test('on the sign-in page, a stored token the backend rejects shows the form', a
   await page.goto(loginUrl('/pocket'))
   await expect(page.getByLabel('Email')).toBeVisible({ timeout: PROMPT_MS })
   await expect(page).toHaveURL(loginUrl('/pocket'))
+})
+
+test('You, signed out, signs in over the page and shows the account', async ({
+  page,
+}) => {
+  await slowAuthConfirmation(page)
+  // The older settings page redirects to You.
+  await page.goto('/settings')
+  await expect(page).toHaveURL('/you')
+  await expect(page.getByText('Sign in to see your account.')).toBeVisible()
+  await page.getByRole('link', { name: 'Sign in' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+  await sheet.getByLabel('Email').fill(account.email)
+  await sheet.getByLabel('Password', { exact: true }).fill(account.password)
+  await sheet.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(sheet).toBeHidden({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible()
+  await staysOn(page, '/you', CONFIRMATION_DELAY_MS + 1_000)
 })
 
 test.describe('no page ever asks "Leave page?"', () => {

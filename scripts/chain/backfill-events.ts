@@ -19,7 +19,9 @@
  * - A dry run by default: it prints what it found and writes the events to a
  *   JSON file. `--submit` writes them through the internal mutation
  *   `chain/indexer:ingestBackfill`. Stored events are skipped and handlers are
- *   idempotent, so a rerun changes nothing.
+ *   idempotent, so a rerun changes nothing. Chunks end only between
+ *   transactions, and every Tab account the events touch is fenced
+ *   (`orderFence`: no tab tip) until a reconciliation against the contract.
  * - `--resume` then points the indexer at the ledger after the range
  *   (`chain/indexer:replayFrom` with `gapBackfilled`).
  */
@@ -43,6 +45,7 @@ import {
 import { loadState } from '../contracts/deploy-v2/state'
 import { ledgerOfCursor } from '../contracts/ops-v2/ledger'
 import { UNSET_CHAIN_EPOCH } from '../../convex/lib/chain/env'
+import { chunksByTransaction } from '../../convex/lib/chain/chunks'
 import {
   NetworkGuardError,
   resolveScriptStellarNetwork,
@@ -481,8 +484,15 @@ export async function main(
   }
   let stored = 0
   let duplicates = 0
-  for (let i = 0; i < kept.length; i += options.chunk) {
-    const part = kept.slice(i, i + options.chunk)
+  const fenced = new Set<string>()
+  // Whole transactions only: a chunk may run past --chunk to the end of its
+  // transaction. Every Tab account these events touch is fenced until a
+  // reconciliation (`chain/tabReconcile:run`): a backfill can hand events to
+  // the handlers out of chain order.
+  let sent = 0
+  for (const part of chunksByTransaction(kept, options.chunk)) {
+    const i = sent
+    sent += part.length
     const result = convex(
       ['run', 'chain/indexer:ingestBackfill', JSON.stringify({ events: part })],
       convexEnv
@@ -495,12 +505,20 @@ export async function main(
     const counts = JSON.parse(result.stdout || '{}') as {
       stored?: number
       duplicates?: number
+      fenced?: string[]
     }
     stored += counts.stored ?? 0
     duplicates += counts.duplicates ?? 0
+    for (const reader of counts.fenced ?? []) fenced.add(reader)
     log(`wrote events ${i + 1} to ${i + part.length}`)
   }
   log(`backfill: ${stored} stored, ${duplicates} already stored`)
+  if (fenced.size > 0) {
+    log(
+      `backfill: ${fenced.size} tab account(s) take no tab tip until a reconciliation (chain/tabReconcile:run with the reader):`
+    )
+    for (const reader of [...fenced].sort()) log(`  ${reader}`)
+  }
 
   if (options.resume) {
     if (toLedger + 1 < health.oldestLedger) {

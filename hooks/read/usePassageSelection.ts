@@ -165,12 +165,25 @@ export function usePassageSelection(
     let index = -1
     const sentences = () => (list ??= lineSentences(root))
     /** The first sentence on screen, where the cursor starts. */
+    // The first sentence on the screen. Sentences are in reading order, so
+    // their bottoms only grow: a binary search, not one measure each.
     const firstInView = (all: Passage[]) => {
-      const found = all.findIndex(
-        (p) =>
-          rangeAt(root, p.startOffset, p.endOffset).getBoundingClientRect()
-            .bottom > 0
-      )
+      let low = 0
+      let high = all.length - 1
+      let found = -1
+      while (low <= high) {
+        const mid = (low + high) >> 1
+        const p = all[mid]!
+        const bottom = rangeAt(
+          root,
+          p.startOffset,
+          p.endOffset
+        ).getBoundingClientRect().bottom
+        if (bottom > 0) {
+          found = mid
+          high = mid - 1
+        } else low = mid + 1
+      }
       return found === -1 ? 0 : found
     }
     const onKeyDown = (event: KeyboardEvent) => {

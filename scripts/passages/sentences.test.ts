@@ -117,7 +117,9 @@ describe('shared vectors', () => {
     }
   })
 
-  test.each(vectors.cases)(
+  // The legacy highlight offsets keep the stored characters; a case whose
+  // stored text holds CR or C0 controls (`highlightOffsetsDiffer`) differs.
+  test.each(vectors.cases.filter((c) => !('highlightOffsetsDiffer' in c)))(
     '$name: offsets are the highlight offsets of convex/lib/tiptapContent',
     (c) => {
       const canonical = canonicalText(c.content)
@@ -273,6 +275,49 @@ describe('rule details', () => {
   test('the whitespace set is JavaScript \\s: U+0085 and U+200B are kept', () => {
     expect(normalizePassageText('a\u0085b\u200Bc\u3000d\u205Fe')).toBe(
       'a\u0085b\u200Bc d e'
+    )
+  })
+
+  test('line ends and controls count as the reading view shows them: CRLF and CR as LF, other C0 dropped', () => {
+    const stored = canonicalText(
+      para('One.\r\nTwo.\rThree.\u0000\tFour.\u0007\nFive.')
+    )
+    expect(stored.text).toBe('One.\nTwo.\nThree.\tFour.\nFive.')
+    // The offsets are the page's: the same as the text written with LF only.
+    const page = canonicalText(para('One.\nTwo.\nThree.\tFour.\nFive.'))
+    expect(stored).toEqual(page)
+    expect(sentencesOf(stored)).toEqual(sentencesOf(page))
+  })
+
+  test('a text node of controls only adds no text and no block', () => {
+    const content = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: '\u0000\u001F' }],
+        },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Kept.' }] },
+      ],
+    }
+    const canonical = canonicalText(content)
+    expect(canonical.text).toBe('Kept.')
+    expect(canonical.blocks).toEqual([{ start: 0, end: 5, gaps: [] }])
+  })
+
+  test('a line stored with CRLF gets the id of the same line with LF', async () => {
+    const id = async (text: string) => {
+      const canonical = canonicalText(para(text))
+      const sentences = sentencesOf(canonical)
+      return identifyRange(
+        'article-1',
+        canonical,
+        sentences,
+        rangeOfSentences(sentences, 1, 1)!
+      )
+    }
+    expect(await id('First.\r\nSecond line.')).toEqual(
+      await id('First.\nSecond line.')
     )
   })
 })

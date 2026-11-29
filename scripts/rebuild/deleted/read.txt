@@ -67,3 +67,9 @@ components/read/unavailable.css
 components/read/readLimit.ts
 components/read/ReceiptSheet.tsx
 lib/tiptap/headings.ts
+e2e/fixtures/passage-touch
+e2e/touch-passage-offer.spec.ts
+e2e/fixtures/tips-v2/server-split.mjs
+e2e/fixtures/tips-v2/playwright.split.config.ts
+e2e/tip-code-load.spec.ts
+components/highlights/highlights.css

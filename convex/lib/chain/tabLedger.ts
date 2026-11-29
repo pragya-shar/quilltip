@@ -18,6 +18,7 @@ import { ConvexError } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
+import { evaluateTabReadiness } from './tabReadiness'
 import {
   creditAuthorEarnings,
   newRowTotalsFields,
@@ -33,6 +34,7 @@ import {
   verifiedStellarAddress,
 } from '../walletVerification'
 import { syncPaidPart, syncReceiptMoney, type PaidPart } from './balanceFigures'
+import { syncTipCountsForReceipt } from '../counts/sync'
 import { requireChainV2Enabled, type ChainEnv } from './env'
 import { BPS_DENOMINATOR, FEE_BPS } from './fees'
 import { highlightIdHex, isHexOfLength, newClientRefHex } from './ids'
@@ -209,6 +211,78 @@ export function tabLimits(
     tipMax: min(guards.tipMax, centsToStroops(tipCents, priceUsd)),
     dailyLimit: min(guards.dailyLimit, centsToStroops(dailyCents, priceUsd)),
   }
+}
+
+/**
+ * The keys a reader's lists show, in key id order: the newest 200 (each
+ * renewal adds one, for the list's history), and the live keys beyond
+ * them: not turned off and not ended at the indexer's latest ledger, read
+ * through their own index so turned-off or ended keys never fill the
+ * slots. Each read is at most 200 rows. Past 200 live keys at once (about
+ * 200 devices, since a renewal retires a device's older key) the live keys
+ * that end soonest are left out, and show once a newer one is turned off.
+ * `ledger` is null when the indexer has no ledger: then no key counts as
+ * ended.
+ */
+export async function listedKeys(
+  ctx: QueryCtx,
+  accountId: Id<'tabAccounts'>,
+  ledger: number | null
+): Promise<Doc<'tabSessionKeys'>[]> {
+  const newest = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
+    .order('desc')
+    .take(200)
+  const live = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_live', (q) =>
+      q
+        .eq('tabAccountId', accountId)
+        .eq('revoked', false)
+        .gt('validUntilLedger', ledger ?? 0)
+    )
+    .order('desc')
+    .take(200)
+  const byId = new Map<number, Doc<'tabSessionKeys'>>()
+  for (const key of [...newest, ...live]) byId.set(key.keyId, key)
+  return [...byId.values()].sort((a, b) => a.keyId - b.keyId)
+}
+
+/** The indexer's latest ledger for this chain, or null (no time read). */
+export async function indexedLedger(
+  ctx: QueryCtx,
+  chain: Pick<ChainEnv, 'network' | 'chainEpoch'>
+): Promise<number | null> {
+  const cursor = await ctx.db
+    .query('chainCursor')
+    .withIndex('by_network', (q) => q.eq('network', chain.network))
+    .first()
+  if (!cursor || cursor.chainEpoch !== chain.chainEpoch) return null
+  return cursor.latestLedger > 0 ? cursor.latestLedger : null
+}
+
+/**
+ * A request priced in dollars (adding money, a device approval's cap) is
+ * prepared only while the cached price is younger than a tip's, by this
+ * server's clock: the client converts with that price, so a wrong browser
+ * clock cannot make an old price convert.
+ */
+export async function requireFreshPrice(
+  ctx: QueryCtx,
+  now: number
+): Promise<void> {
+  const price = await ctx.db.query('xlmPriceCache').first()
+  // A time in the future, or not a number, is no usable price either.
+  if (
+    !price ||
+    !(price.priceUsd > 0) ||
+    !Number.isFinite(price.priceUsd) ||
+    !Number.isFinite(price.fetchedAt) ||
+    price.fetchedAt > now ||
+    !(now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS)
+  )
+    tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
 }
 
 /** The UTC day `YYYY-MM-DD` of a timestamp. */
@@ -418,6 +492,11 @@ export async function checkTabTip(
   if (!config || config.chainEpoch !== chain.chainEpoch || !config.minTip) {
     tabError('CHAIN_CONFIG_MISSING', 'The chain configuration is not loaded.')
   }
+  // Keys, settlement and the Tab's state: the same check the screens read
+  // (`tabReady`), so a tip is not prepared or accepted that cannot settle.
+  if (!evaluateTabReadiness(args.env ?? process.env, config).ready) {
+    tabError('TAB_NOT_READY', 'Quick tips are unavailable right now.')
+  }
   const minTip = BigInt(config.minTip)
   // No limit is ever computed without the tip's price.
   if (
@@ -450,7 +529,7 @@ export async function checkTabTip(
       'This tab is closing and accepts no new tips.'
     )
   }
-  if (account.reconcileRequired) {
+  if (account.reconcileRequired || account.orderFence) {
     tabError(
       'TAB_RECONCILE_PENDING',
       'The tab balance is being checked against Stellar. Tip from your wallet for now.'
@@ -555,6 +634,21 @@ export async function checkTabTip(
   }
   if (big(key.acceptedTotal) + args.amount > big(key.spendLimit)) {
     tabError('TAB_OVER_KEY_LIMIT', "The session key's spend limit is reached.")
+  }
+  // Two pots, as the contract settles them: a granted key spends the gift
+  // only, any other key the reader's own money only. Each tip is held to its
+  // own pot less what that pot already owes, so every accepted tip settles in
+  // full in any order.
+  const pots = await potsOf(ctx, account)
+  if (key.granted) {
+    if (args.amount > pots.gift) {
+      tabError(
+        'TAB_OVER_GIFT',
+        'Your practice money is spent. Add money to keep tipping.'
+      )
+    }
+  } else if (args.amount > pots.own) {
+    tabError('TAB_OVER_BALANCE', 'The tab balance is too low. Top up first.')
   }
 
   return {
@@ -1497,6 +1591,8 @@ async function creditTabPaidRange(
       token: voucher.tokenContractId,
       now: Date.now(),
     })
+    // The paid part counts even if the rest of the tip is never paid.
+    await syncTipCountsForReceipt(ctx, receipt._id)
     if (!row) continue
     await creditTabTipTotals(
       ctx,
@@ -1535,10 +1631,20 @@ export function receiptNet(
 }
 
 /**
- * Brings the running money figures (`balanceFigures.ts`) in step with the
- * receipt's current status. Acceptance and every status change call it.
+ * Brings the running money figures (`balanceFigures.ts`) and the tip counts
+ * (`convex/lib/counts/sync.ts`) in step with the receipt's current status.
+ * Acceptance and every status change call it.
  */
 export async function syncReceiptMoneyFor(
+  ctx: MutationCtx,
+  receiptId: Id<'tabReceipts'>,
+  now: number
+): Promise<void> {
+  await syncReceiptMoneyOnly(ctx, receiptId, now)
+  await syncTipCountsForReceipt(ctx, receiptId, now)
+}
+
+async function syncReceiptMoneyOnly(
   ctx: MutationCtx,
   receiptId: Id<'tabReceipts'>,
   now: number
@@ -1759,6 +1865,65 @@ function unindexedOf(
   return flagNegative(paid - rangesTotal(ranges), 'pair.unindexed', {
     voucherId,
   })
+}
+
+/**
+ * What the account's granted keys (`grant_session`, `grant_gift` with a new
+ * key) still draw on the gift: accepted and unsettled on pairs that can
+ * still settle, plus settled amounts whose event is not indexed yet (the
+ * contract has already lowered its gift; the mirror has not).
+ */
+export async function grantedReserved(
+  ctx: QueryCtx,
+  tabAccountId: Id<'tabAccounts'>
+): Promise<bigint> {
+  let owed = ZERO
+  const keys = ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', tabAccountId))
+  for await (const key of keys) {
+    if (!key.granted) continue
+    const pairs = ctx.db
+      .query('tabVouchers')
+      .withIndex('by_pair', (q) =>
+        q.eq('tabAccountId', tabAccountId).eq('keyId', key.keyId)
+      )
+    for await (const pair of pairs) {
+      if (pair.state === 'ACTIVE') owed += pairOutstanding(pair)
+      owed += pairUnindexed(pair)
+    }
+  }
+  return owed
+}
+
+export type Pots = {
+  /** What a granted key may still take: the gift less what it owes. */
+  gift: bigint
+  /** What any other key may still take: own money less what it owes. */
+  own: bigint
+}
+
+/**
+ * The account's two pots, each less what is reserved against it. The gift
+ * is never counted above the balance. Not clamped: a negative pot accepts
+ * no tip.
+ */
+export async function potsOf(
+  ctx: QueryCtx,
+  account: Pick<
+    Doc<'tabAccounts'>,
+    '_id' | 'gift' | 'confirmedBalance' | 'outstanding' | 'settledUnindexed'
+  >
+): Promise<Pots> {
+  const balance = big(account.confirmedBalance)
+  const stored = big(account.gift ?? '0')
+  const gift = stored < balance ? stored : balance
+  const granted = gift > ZERO ? await grantedReserved(ctx, account._id) : ZERO
+  const reserved = reservedOf(account)
+  return {
+    gift: gift - granted,
+    own: balance - gift - (reserved - granted),
+  }
 }
 
 /**
@@ -1991,6 +2156,10 @@ export async function releaseIncludedReserves(
   for (const voucher of vouchers) {
     if (voucher.paidLedger === undefined) continue
     if (voucher.paidLedger >= balanceLedger) continue
+    // A granted key's settled reserve holds the gift down until its
+    // `TabSettled` is indexed (its gift debit) or a reconciliation reads the
+    // contract's gift: a balance includes the debit, the gift mirror does not.
+    if ((await tabKey(ctx, tabAccountId, voucher.keyId))?.granted) continue
     const amount = await releasePairReserve(ctx, voucher._id, args.now)
     if (amount === ZERO) continue
     released.push({

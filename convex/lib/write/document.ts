@@ -10,6 +10,7 @@
  */
 import type { JSONContent } from '@tiptap/core'
 import { articleReadingText, countWords } from '../../../lib/reading-time'
+import { UNREADABLE_PICTURE_REFUSAL } from '../../../lib/security/imageSourceRefusal'
 import {
   sanitizeReadingDoc,
   type ReadingSources,
@@ -141,8 +142,7 @@ const tooLargeError = (error: unknown) =>
 /** Why a publish stores nothing. */
 export type PublishRefusal =
   | 'document-too-large'
-  /** The document has pictures and this deployment's storage origin is not
-   * readable (a setting fault): publishing would drop them all. */
+  /** Picture publishing requires a configured deployment storage origin. */
   | 'storage-not-configured'
   /** A picture the reading view would not show (another site's, or another
    * deployment's storage): never dropped silently. */
@@ -197,8 +197,7 @@ export function publishedDocument(
   return { ok: true, content: reading }
 }
 
-/** A refused publish in the writer's words (the earlier publish paths,
- * which throw plain errors). */
+/** A refusal message for the article mutations' string-valued Convex errors. */
 export function publishRefusalMessage(code: PublishRefusal): string {
   switch (code) {
     case 'document-too-large':
@@ -206,7 +205,7 @@ export function publishRefusalMessage(code: PublishRefusal): string {
     case 'storage-not-configured':
       return 'Quilltip cannot publish pictures right now: a setting is missing. Your draft is kept. Nothing was published.'
     case 'image-not-allowed':
-      return 'A picture in this article is not stored on Quilltip, so it cannot be published. Remove it, or add it again from your device. Nothing was published.'
+      return UNREADABLE_PICTURE_REFUSAL
   }
 }
 

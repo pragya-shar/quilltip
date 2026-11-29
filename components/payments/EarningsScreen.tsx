@@ -12,6 +12,7 @@ import { formatTokenAmount } from '@/lib/payments/money'
 import type { ActivityView, EarningsView } from '@/lib/payments/types'
 import { ActivityList } from './ActivityList'
 import './balance.css'
+import { TestnetNote } from '@/system/components/TestnetNote'
 
 export function EarningsScreen({
   earnings,
@@ -37,7 +38,7 @@ export function EarningsScreen({
         />
       ) : null}
       <h1 className="qt-figure-label">Ready to withdraw</h1>
-      <p className="qt-testnet">Testnet. Practice money only.</p>
+      <TestnetNote />
       {unavailable ? (
         <p
           className="qt-notice"

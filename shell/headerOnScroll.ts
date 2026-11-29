@@ -21,6 +21,8 @@
  * - Focus inside it shows it, whatever the scroll, at once and with
  *   nothing to scroll into view: the page stays where it was.
  */
+
+import { writeHeaderRoom } from './headerRoom'
 export const DOWN_PX = 8
 /** With no `scrollend` event: how long the page must stay still after a
  * scroll event for the reader's gesture to end. */
@@ -88,7 +90,12 @@ export function createHeaderOnScroll(y = 0) {
       const dy = y - lastY
       if (y <= 0 || y >= max - 1) shown = true
       else if (dy > DOWN_PX && y > height) shown = false
-      else if (dy < 0 && gesture && !selecting) shown = true
+      // Up, from the last scroll event: the same step that ends the wait
+      // for the gesture's own scroll, so a gesture can never end (a scroll
+      // end in the same frame) before its first step up has been judged.
+      // The place counted for hiding may lag a scroll down that eased out
+      // in small steps.
+      else if (step < 0 && gesture && !selecting) shown = true
       if (Math.abs(dy) > DOWN_PX || dy < 0 || y <= 0) lastY = y
       return shown || focused
     },
@@ -177,7 +184,7 @@ export function onPageScrollbar(
 /**
  * Watches the page for `node`, the pushed header: reports when it shows and
  * when it carries the title, and keeps `--qt-pushed-header-h` on <html> at
- * its visible height (0 while hidden). Marks the header `data-watching`,
+ * its visible height (0 while hidden; shell/headerRoom.ts). Marks the header `data-watching`,
  * and `data-scrolling` while a gesture of the reader's lasts. Returns the
  * stop.
  */
@@ -193,10 +200,7 @@ export function watchHeader(
   let pointerDown = false
   const publish = (on: boolean) => {
     report.shown(on)
-    root.style.setProperty(
-      '--qt-pushed-header-h',
-      on ? `${Math.round(node.offsetHeight)}px` : '0px'
-    )
+    writeHeaderRoom(node, on)
   }
   // Where the page was at its last scroll event, and where focus coming
   // into the header found it.

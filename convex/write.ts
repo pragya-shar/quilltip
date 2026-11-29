@@ -7,14 +7,10 @@
  *   `baseUpdatedAt`, and a newer save is never overwritten (`draft-changed`),
  *   so one device can never silently replace another's words; with `clientId` a repeated create
  *   returns the draft it already made. It never touches the excerpt, tags,
- *   cover image or writer notes; `publish` sets the excerpt from the words
- *   and keeps the tags and the cover image the Publish sheet showed
- *   (`shown`; a draft that holds others is `draft-changed`), unless
- *   `removeTags` or `removeCover` is set (the writer's choice there).
- * - `publish` requires the `updatedAt` the writer last saw, so the text
- *   published is the text on their screen; it refuses a document that is too
- *   large, stores the document's reading form (`publishedDocument`), and
- *   makes a permanent copy only when `permanentCopy` is true.
+ *   cover image or writer notes. Saved link marks retain only their address.
+ * - `publish` checks the revision and the tags and cover shown in the sheet.
+ *   It keeps those extras unless the writer removes them, stores the reading
+ *   document, and creates a permanent copy only when requested and enabled.
  *
  * Errors are `ConvexError({ code })`, with the codes named on each function.
  * `articles.saveDraft` and `articles.publishArticle` stay as they are for the
@@ -63,6 +59,9 @@ import {
   wordsOf,
 } from './lib/write/document'
 import { permanentStorageEnabled } from './permanentStorage'
+import { storedArticleContent } from './lib/articleContent'
+import { refusedImageSource } from './lib/articleImages'
+import { imageSourceRefusal } from '../lib/security/imageSourceRefusal'
 import { chainOrNull, registrationOf } from './publishing'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
@@ -208,10 +207,9 @@ export const saveDraft = mutation({
     }
     const shape = documentShapeProblem(args.content)
     if (shape) throw new ConvexError(shape)
-    if (
-      isDocumentTooLarge(args.content) ||
-      sanitizerFindsTooLarge(args.content)
-    ) {
+    // As stored: a link mark keeps only its address (`storedArticleContent`).
+    const content = storedArticleContent(args.content)
+    if (isDocumentTooLarge(content) || sanitizerFindsTooLarge(content)) {
       throw new ConvexError({ code: 'draft-too-large' })
     }
 
@@ -242,11 +240,11 @@ export const saveDraft = mutation({
           : article.slug
       await ctx.db.patch(article._id, {
         title: args.title,
-        content: args.content,
-        readTime: estimateArticleReadingMinutes(args.content),
+        content,
+        readTime: estimateArticleReadingMinutes(content),
         searchContent: buildSearchContent(args.title, article.excerpt, {
           tags: article.tags,
-          content: args.content,
+          content,
         }),
         ...(slug !== article.slug ? { slug } : {}),
         updatedAt,
@@ -292,7 +290,7 @@ export const saveDraft = mutation({
     const id = await ctx.db.insert('articles', {
       slug,
       title: args.title,
-      content: args.content,
+      content,
       published: false,
       authorId: userId,
       authorUsername: user.username,
@@ -300,13 +298,13 @@ export const saveDraft = mutation({
       authorAvatar: user.avatar,
       tags: [],
       searchContent: buildSearchContent(args.title, undefined, {
-        content: args.content,
+        content,
       }),
       viewCount: 0,
       highlightCount: 0,
       tipCount: 0,
       totalTipsUsd: 0,
-      readTime: estimateArticleReadingMinutes(args.content),
+      readTime: estimateArticleReadingMinutes(content),
       createdAt: now,
       updatedAt: now,
     })
@@ -318,7 +316,7 @@ export const saveDraft = mutation({
         createdAt: now,
       })
     }
-    await syncArticleUploadReferences(ctx, id, null, { content: args.content })
+    await syncArticleUploadReferences(ctx, id, null, { content })
     await syncDeskRow(ctx, id)
     return { id, updatedAt: now, created: true }
   },
@@ -383,6 +381,22 @@ export const publish = mutation({
     // stored article gets a node, mark, link or image the reading view
     // would not show. A draft stays as it was sent.
     const reading = publishedDocument(article.content)
+    if (!reading.ok && reading.code !== 'image-not-allowed') {
+      throw new ConvexError({ code: reading.code })
+    }
+    // Images only from this deployment's storage and the listed hosts, as
+    // `articles.publishArticle` requires.
+    const refused = refusedImageSource({
+      content: article.content,
+      coverImage: args.removeCover ? undefined : (extras.cover ?? undefined),
+    })
+    if (refused) {
+      throw new ConvexError({
+        code: 'image-host',
+        message: imageSourceRefusal(refused.src),
+      })
+    }
+
     if (!reading.ok) throw new ConvexError({ code: reading.code })
     const content = reading.content
 
@@ -421,10 +435,8 @@ export const publish = mutation({
       permanentStorageEnabled() &&
       (!article.arweaveStatus || article.arweaveStatus === 'failed')
 
-    // The excerpt comes from the words. Tags and a cover image are the
     const excerpt = firstLineOf(content) || undefined
-    // writer's: kept as shown (a blank tag is dropped), unless they
-    // removed them on the Publish sheet.
+    // Keep the tags and cover shown on the Publish sheet unless removed.
     const tags = args.removeTags ? [] : extras.tags
     await ctx.db.patch(article._id, {
       published: true,

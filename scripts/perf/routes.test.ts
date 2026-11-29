@@ -142,6 +142,9 @@ describe('payments code in a first load', () => {
     )
     for (const { route } of legacy)
       expect(forbiddenModules([shell], route)).toEqual([])
+    // The article view is a shell route too: the payments shell is never
+    // in its first load (its legacy page, which mounted it, is gone).
+    expect(forbiddenModules([shell], '/[username]/[slug]')).toHaveLength(1)
   })
 })
 

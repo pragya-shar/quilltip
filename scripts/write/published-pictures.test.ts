@@ -62,6 +62,15 @@ describe('pictures at publish', () => {
     }
   })
 
+  it('keeps a listed image and its sizing query when publishing an older draft', () => {
+    const src = 'https://images.unsplash.com/photo-test?w=800&fit=crop'
+    const result = publishedDocument(docOf(para, img(src, 'image')), sources)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.content.content?.[1]?.attrs?.src).toBe(src)
+    }
+  })
+
   it('an allowed picture passes in each place the editor can put it', () => {
     const src = `${ORIGIN}/api/storage/abc`
     expect(probe('top level', docOf(para, img(src)))).toBe('ok')

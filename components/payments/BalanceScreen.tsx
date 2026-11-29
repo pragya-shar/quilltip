@@ -11,6 +11,7 @@ import { formatTokenAmount } from '@/lib/payments/money'
 import type { ActivityView, BalanceView } from '@/lib/payments/types'
 import { ActivityList } from './ActivityList'
 import './balance.css'
+import { TestnetNote } from '@/system/components/TestnetNote'
 
 const ADD_MONEY_HREF = '/dashboard/tab'
 
@@ -47,7 +48,7 @@ export function BalanceScreen({
         </>
       ) : null}
       <h1 className="qt-figure-label">Ready to tip</h1>
-      <p className="qt-testnet">Testnet. Practice money only.</p>
+      <TestnetNote />
       {unavailable ? (
         <p
           className="qt-notice"

@@ -154,7 +154,11 @@ export function Menu({ label, items, icon = MoreIcon, className }: MenuProps) {
                 key={item.id}
                 {...common}
                 href={item.href}
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  // The list goes: focus to the button that opened it.
+                  trigger.current?.focus({ preventScroll: true })
+                  setOpen(false)
+                }}
               >
                 {inner}
               </Link>

@@ -607,6 +607,58 @@ describe('dry run and submit', () => {
     expect(calls.map((a) => a[1])).toContain('chain/indexer:replayFrom')
   })
 
+  it('backfill --submit: prints the readers whose tab accounts it fenced', async () => {
+    const event = {
+      type: 'contract',
+      ledger: 450,
+      ledgerClosedAt: '2026-11-29T00:00:00Z',
+      contractId: CONTRACT_IDS.tab,
+      id: '0001932735283200000-0000000000',
+      txHash: 'ab'.repeat(32),
+      topic: ['AAAADwAAAAlkZXBvc2l0ZWQAAAA='],
+      value: 'AAAAAQ==',
+      inSuccessfulContractCall: true,
+    }
+    stubRpc((method, params) => {
+      if (method === 'getNetwork') return { passphrase: LOCAL_PASSPHRASE }
+      if (method === 'getHealth')
+        return { status: 'healthy', latestLedger: 1000, oldestLedger: 1 }
+      if (method === 'getEvents') {
+        const p = params as { pagination?: { cursor?: string } }
+        return p.pagination?.cursor
+          ? { events: [], latestLedger: 1000 }
+          : { events: [event], cursor: event.id, latestLedger: 1000 }
+      }
+      throw new Error(`unexpected RPC ${method}`)
+    })
+    const fenced = ['GBREADERONEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA']
+    const convex: backfill.ConvexCli = (args) => {
+      const ok = (stdout: string) => ({ status: 0, stdout, stderr: '' })
+      if (args[0] === 'env' && args[2] === 'CORE_CONTRACT_ID')
+        return ok(CONTRACT_IDS.core)
+      if (args[0] === 'env' && args[2] === 'CHAIN_EPOCH') return ok('epoch-a')
+      if (args[1] === 'chain/indexer:ingestBackfill')
+        return ok(JSON.stringify({ stored: 1, duplicates: 0, fenced }))
+      return ok('{}')
+    }
+    const lines: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      lines.push(String(line))
+    })
+    const env = { ...LOCAL_ENV, CONVEX_DEPLOYMENT: 'local:local-backfill' }
+    expect(
+      await backfill.main(
+        [...argv(), '--from-ledger', '401', '--to-ledger', '500', '--submit'],
+        env,
+        convex
+      )
+    ).toBe(0)
+    expect(
+      lines.some((l) => l.includes('1 tab account(s) take no tab tip'))
+    ).toBe(true)
+    expect(lines.some((l) => l.endsWith(`  ${fenced[0]}`))).toBe(true)
+  })
+
   it('redeploy: does nothing while the contracts exist', async () => {
     stubRpc((method, params) => {
       if (method === 'getLatestLedger') return { sequence: 5000 }

@@ -43,6 +43,17 @@ export type OutboxEntry = {
   createdAt: number
   meta: TipMeta
   submit?: SignedSubmit
+  /** The user and session in which the reader last pressed Send. */
+  pressedFor?: string
+  /** Kept unsigned through an account switch away: never sent by itself
+   * again, only when its reader presses Send on it. */
+  waiting?: true
+}
+
+/** A signed request can be replayed by its reader. An unsigned request
+ * from an older or unknown session needs a fresh press. */
+export function waitsForReader(entry: OutboxEntry, pair: string): boolean {
+  return !entry.submit && (entry.waiting === true || entry.pressedFor !== pair)
 }
 
 /** Prepared tips expire after 5 minutes on the server; stop just before. */
@@ -53,9 +64,15 @@ type Store = Pick<Storage, 'getItem' | 'setItem'>
 
 export type Outbox = {
   list(userId: string): OutboxEntry[]
-  put(entry: OutboxEntry): void
-  update(requestId: string, patch: Partial<OutboxEntry>): void
-  remove(requestId: string): void
+  /** Sending requires a stored entry. An unsigned draft may be kept in memory. */
+  put(entry: OutboxEntry, requireStorage?: boolean): boolean
+  /**
+   * True only when storage holds the change. A signed submit and its
+   * request ID are never changed in memory alone.
+   */
+  update(requestId: string, patch: Partial<OutboxEntry>): boolean
+  /** False if a reload could still find the entry. */
+  remove(requestId: string): boolean
   subscribe(listener: () => void): () => void
   /** A stable value per change, for `useSyncExternalStore`. */
   version(): number
@@ -82,33 +99,48 @@ function defaultStore(): Store | null {
 }
 
 /**
- * One outbox per page. Storage that is missing or blocked falls back to
- * memory: tips still send, but a reload in the middle cannot resume them.
+ * One outbox per page. Memory keeps the current page responsive when storage
+ * is unavailable. A signed tip needs a durable save before submission.
  */
 export function createOutbox(store: Store | null = defaultStore()): Outbox {
   let memory: OutboxEntry[] = []
   let version = 0
   const listeners = new Set<() => void>()
 
-  const read = (): OutboxEntry[] => {
-    if (!store) return memory
+  const storedEntries = (): OutboxEntry[] | null => {
+    if (!store) return null
     try {
       const raw = store.getItem(KEY)
       const parsed: unknown = raw ? JSON.parse(raw) : []
-      return Array.isArray(parsed) ? parsed.filter(isEntry) : []
+      return Array.isArray(parsed) ? parsed.filter(isEntry) : null
     } catch {
-      return memory
+      return null
     }
   }
-  const write = (entries: OutboxEntry[]) => {
-    memory = entries
-    try {
-      store?.setItem(KEY, JSON.stringify(entries))
-    } catch {
-      // Quota or a blocked store: memory still holds the entries.
+  const change = (
+    edit: (entries: OutboxEntry[]) => OutboxEntry[] | null,
+    requireStorage = false
+  ): boolean => {
+    const stored = storedEntries()
+    if (requireStorage && !stored) return false
+    const before = stored ?? memory
+    const after = edit(before)
+    if (!after) return false
+    if (after === before) return stored !== null
+    let kept = false
+    if (stored && store) {
+      try {
+        store.setItem(KEY, JSON.stringify(after))
+        kept = true
+      } catch {
+        // The store can be readable even when writes are blocked.
+      }
     }
+    if (requireStorage && !kept) return false
+    memory = after
     version++
     for (const listener of listeners) listener()
+    return kept
   }
 
   if (typeof window !== 'undefined') {
@@ -121,21 +153,38 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
   }
 
   return {
-    list: (userId) => read().filter((e) => e.userId === userId),
+    list: (userId) =>
+      (storedEntries() ?? memory).filter((e) => e.userId === userId),
     // One entry per request id; putting it again keeps its signed submit.
-    put: (entry) => {
-      const entries = read()
-      const was = entries.find((e) => e.requestId === entry.requestId)
-      const next =
-        was?.submit && !entry.submit ? { ...entry, submit: was.submit } : entry
-      write([...entries.filter((e) => e.requestId !== entry.requestId), next])
-    },
+    put: (entry, requireStorage) =>
+      change((entries) => {
+        const was = entries.find((e) => e.requestId === entry.requestId)
+        const next =
+          was?.submit && !entry.submit
+            ? { ...entry, submit: was.submit }
+            : entry
+        return [...entries.filter((e) => e.requestId !== entry.requestId), next]
+      }, requireStorage),
     update: (requestId, patch) =>
-      write(
-        read().map((e) => (e.requestId === requestId ? { ...e, ...patch } : e))
+      change(
+        (entries) => {
+          const index = entries.findIndex(
+            (entry) => entry.requestId === requestId
+          )
+          if (index === -1) return null
+          const updated = entries.slice()
+          updated[index] = { ...entries[index]!, ...patch }
+          return updated
+        },
+        Boolean(patch.submit || patch.requestId)
       ),
-    remove: (requestId) =>
-      write(read().filter((e) => e.requestId !== requestId)),
+    remove: (requestId) => {
+      const removed = change((entries) => {
+        const remaining = entries.filter((e) => e.requestId !== requestId)
+        return remaining.length === entries.length ? entries : remaining
+      }, store !== null)
+      return removed || store === null
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)

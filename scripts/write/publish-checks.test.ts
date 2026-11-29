@@ -178,6 +178,9 @@ describe('the account’s publish refusals, in words', () => {
     expect(publishRefusalWords({ code: 'document-not-readable' })).toBe(
       'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
     )
+    expect(
+      publishRefusalWords({ code: 'image-host', message: 'Upload this image.' })
+    ).toBe('Upload this image. Nothing was published.')
     expect(publishRefusalWords({ code: 'something-else' })).toBeNull()
     // Publishing never asks for a receiving address any more.
     expect(publishRefusalWords({ code: 'wallet-not-verified' })).toBeNull()

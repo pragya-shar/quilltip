@@ -50,9 +50,16 @@ export const MIN_PARAGRAPHS = 2
  * fit the first screen, above the bar. */
 export const OPENING_WORDS = 90
 
+/** An article opens Today only with at least this many words after what
+ * the opening shows, so Read more has a real article to give, with lines
+ * to tip. Articles shorter than that stay in More to read. */
+export const MIN_WORDS_AFTER_OPENING = 200
+
 /** Below this many words the opening goes on into the next paragraph, cut
  * at a sentence, so it is never one short line under the fade. */
 export const OPENING_MIN_WORDS = 40
+
+import { canonicalText, sentencesOf } from '../../lib/passages/sentences'
 
 export function windowOf(at: number) {
   const index = Math.floor(at / WINDOW_MS)
@@ -100,32 +107,41 @@ export function countWords(content: unknown): number {
 }
 
 /**
+ * The article's body paragraphs as nodes: top-level paragraphs and the
+ * paragraphs inside top-level quotes, in order, skipping those with no
+ * text. Headings, lists, images, embeds and code are not part of an
+ * opening. The article view counts its paragraph anchors the same way.
+ */
+function bodyParagraphNodes(content: unknown): Node[] {
+  if (!content || typeof content !== 'object') return []
+  const blocks = (content as Node).content
+  if (!Array.isArray(blocks)) return []
+  const nodes: Node[] = []
+  const add = (node: unknown) => {
+    if (node && typeof node === 'object' && clean(textOf(node)))
+      nodes.push(node as Node)
+  }
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue
+    const type = (block as Node).type
+    if (type === 'paragraph') add(block)
+    else if (type === 'blockquote') {
+      const inner = (block as Node).content
+      if (!Array.isArray(inner)) continue
+      for (const child of inner)
+        if ((child as Node)?.type === 'paragraph') add(child)
+    }
+  }
+  return nodes
+}
+
+/**
  * The article's body as plain paragraphs: top-level paragraphs and the
  * paragraphs inside top-level quotes, in order. Headings, lists, images,
  * embeds and code are not part of an opening.
  */
 export function bodyParagraphs(content: unknown): string[] {
-  if (!content || typeof content !== 'object') return []
-  const blocks = (content as Node).content
-  if (!Array.isArray(blocks)) return []
-  const paragraphs: string[] = []
-  for (const block of blocks) {
-    if (!block || typeof block !== 'object') continue
-    const type = (block as Node).type
-    if (type === 'paragraph') {
-      const text = clean(textOf(block))
-      if (text) paragraphs.push(text)
-    } else if (type === 'blockquote') {
-      const inner = (block as Node).content
-      if (!Array.isArray(inner)) continue
-      for (const child of inner) {
-        if ((child as Node)?.type !== 'paragraph') continue
-        const text = clean(textOf(child))
-        if (text) paragraphs.push(text)
-      }
-    }
-  }
-  return paragraphs
+  return bodyParagraphNodes(content).map((node) => clean(textOf(node)))
 }
 
 /**
@@ -140,16 +156,57 @@ export function minutesLeft(remainingWords: number): number {
   return Math.ceil(remainingWords / WORDS_PER_MINUTE)
 }
 
-/** A paragraph cut to at most `max` words: at the last sentence end that
- * keeps at least half of them (or the opening's minimum), else at a word
- * with an ellipsis. */
-function cutToWords(text: string, max: number): string {
+/**
+ * Words up to the end of each sentence of a paragraph, by the shared
+ * sentence rule (`sentencesOf`, the article view's and the passages'): the
+ * paragraph's own text up to the sentence's end, with a space at each hard
+ * break, as Today's paragraph text has one.
+ */
+function wordsThroughSentences(paragraph: Node): number[] {
+  const canonical = canonicalText(paragraph)
+  const gaps = canonical.blocks.flatMap((block) => block.gaps)
+  return sentencesOf(canonical).map(({ end }) => {
+    let text = ''
+    let from = 0
+    for (const gap of gaps) {
+      if (gap >= end) break
+      text += `${canonical.text.slice(from, gap)} `
+      from = gap
+    }
+    return wordCount(clean(text + canonical.text.slice(from, end)))
+  })
+}
+
+/**
+ * A paragraph cut to at most `max` words: after the last whole sentence
+ * that keeps at least half of them (or the opening's minimum), else at a
+ * word with an ellipsis. `sentence` is the index, among the paragraph's
+ * sentences, of the first one not fully shown: where reading continues.
+ */
+function cutParagraph(
+  paragraph: Node,
+  text: string,
+  max: number
+): { text: string; words: number; sentence: number } {
   const words = text.split(' ')
-  const head = words.slice(0, max).join(' ')
-  const sentenceEnd = head.match(/^.*[.!?…](?=\s|$)/u)?.[0]
+  const through = wordsThroughSentences(paragraph)
+  let whole = 0
+  while (whole < through.length && through[whole]! <= max) whole++
+  if (whole === through.length)
+    return { text, words: words.length, sentence: whole }
+  const shown = whole > 0 ? through[whole - 1]! : 0
   const enough = Math.min(max / 2, OPENING_MIN_WORDS)
-  if (sentenceEnd && wordCount(sentenceEnd) >= enough) return sentenceEnd
-  return `${head}…`
+  if (whole > 0 && shown >= enough)
+    return {
+      text: words.slice(0, shown).join(' '),
+      words: shown,
+      sentence: whole,
+    }
+  return {
+    text: `${words.slice(0, max).join(' ')}…`,
+    words: max,
+    sentence: whole,
+  }
 }
 
 /**
@@ -167,12 +224,17 @@ export function openingOf(content: unknown): {
   /** The `bodyParagraphs` index where reading continues: the first
    * paragraph not shown, or the paragraph the opening cut. */
   nextParagraph: number
+  /** In that paragraph, the index of the first sentence not fully shown
+   * (`sentencesOf`): 0 unless the opening cut the paragraph. Not part of
+   * Read more (see `readAnchor`). */
+  nextSentence: number
   /** The first words not shown, from where reading continues (PEEK_WORDS
    * at most): drawn faded under the opening, so the fade never covers text
    * the reader was shown. Empty when the article does not continue. */
   peek: string
 } | null {
-  const all = bodyParagraphs(content)
+  const nodes = bodyParagraphNodes(content)
+  const all = nodes.map((node) => clean(textOf(node)))
   if (all.length < MIN_PARAGRAPHS) return null
   const total = all.reduce((sum, text) => sum + wordCount(text), 0)
   const paragraphs: string[] = []
@@ -184,6 +246,7 @@ export function openingOf(content: unknown): {
     words += count
   }
   let nextParagraph = paragraphs.length
+  let nextSentence = 0
   let cutWords = 0
   // Too little shown (a short first paragraph before a long one, or a
   // first paragraph longer than the whole opening): go on into the next
@@ -191,11 +254,12 @@ export function openingOf(content: unknown): {
   // let Read more continue in that paragraph.
   if (words < OPENING_MIN_WORDS && paragraphs.length < all.length) {
     const next = paragraphs.length
-    const cut = cutToWords(all[next]!, OPENING_WORDS - words)
-    paragraphs.push(cut)
-    cutWords = wordCount(cut.replace(/…$/u, ''))
+    const cut = cutParagraph(nodes[next]!, all[next]!, OPENING_WORDS - words)
+    paragraphs.push(cut.text)
+    cutWords = cut.words
     words += cutWords
     nextParagraph = next
+    nextSentence = cut.sentence
   }
   const continues = words < total
   return {
@@ -204,8 +268,71 @@ export function openingOf(content: unknown): {
     totalWords: total,
     shownWords: words,
     nextParagraph,
+    nextSentence,
     peek: continues ? peekAfter(all, nextParagraph, cutWords) : '',
   }
+}
+
+/**
+ * Word budgets of the shorter openings, in order. A phone too short for
+ * the whole opening shows the longest of them whose Read more clears the
+ * bar (the page measures before its first paint); the last shows only the
+ * title and the byline. Each is the body's first words, cut after a whole
+ * sentence, so each is a part of the whole opening.
+ */
+export const SHORTER_WORDS = [60, 35, 0] as const
+
+export type ShorterOpening = {
+  /** The body's first `words` words are shown. */
+  words: number
+  /** The `bodyParagraphs` index where reading continues. */
+  nextParagraph: number
+  /** The first words not shown (PEEK_WORDS at most). */
+  peek: string
+}
+
+/**
+ * The shorter openings of an article whose opening is `whole`, one per
+ * SHORTER_WORDS budget: whole paragraphs up to the budget and, when that
+ * shows less than half of it, the next paragraph cut after a sentence. A
+ * budget no sentence fits takes the next shorter one's cut, and none
+ * shows more than `whole`, so a page can always shorten to any of them.
+ */
+export function shorterOpeningsOf(
+  content: unknown,
+  whole: { shownWords: number }
+): ShorterOpening[] {
+  const nodes = bodyParagraphNodes(content)
+  const all = nodes.map((node) => clean(textOf(node)))
+  const counts = all.map(wordCount)
+  const cuts = SHORTER_WORDS.map((budget) => {
+    let words = 0
+    let index = 0
+    while (index < all.length && words + counts[index]! <= budget)
+      words += counts[index++]!
+    if (words < budget / 2 && index < all.length) {
+      const cut = cutParagraph(nodes[index]!, all[index]!, budget - words)
+      // Only a cut after a whole sentence: a cut at a word shows an
+      // ellipsis the whole opening does not have.
+      if (!cut.text.endsWith('…') && cut.words < counts[index]!)
+        words += cut.words
+    }
+    return words
+  })
+  // Never more than the whole opening, nor than the budget before.
+  for (let i = 0; i < cuts.length; i++)
+    cuts[i] = Math.min(cuts[i]!, i ? cuts[i - 1]! : whole.shownWords)
+  return cuts.map((words) => {
+    let paragraph = 0
+    let before = 0
+    while (paragraph < all.length && before + counts[paragraph]! <= words)
+      before += counts[paragraph++]!
+    return {
+      words,
+      nextParagraph: Math.min(paragraph, Math.max(all.length - 1, 0)),
+      peek: peekAfter(all, paragraph, words - before),
+    }
+  })
 }
 
 /** Words in the faded line under the opening: about one line at 390 px. */
@@ -232,33 +359,39 @@ function peekAfter(all: string[], index: number, skip: number): string {
 export function fallbackOpeningOf(
   content: unknown
 ): NonNullable<ReturnType<typeof openingOf>> | null {
-  const all = bodyParagraphs(content)
-  if (all.length === 0) return null
+  const nodes = bodyParagraphNodes(content)
+  if (nodes.length === 0) return null
+  const all = nodes.map((node) => clean(textOf(node)))
   const total = all.reduce((sum, text) => sum + wordCount(text), 0)
   const first = all[0]!
-  const text =
-    wordCount(first) <= OPENING_WORDS ? first : cutToWords(first, OPENING_WORDS)
-  const shown = wordCount(text.replace(/…$/u, ''))
-  const continues = shown < total
+  const cut =
+    wordCount(first) <= OPENING_WORDS
+      ? { text: first, words: wordCount(first), sentence: 0 }
+      : cutParagraph(nodes[0]!, first, OPENING_WORDS)
+  const continues = cut.words < total
   return {
-    paragraphs: [text],
+    paragraphs: [cut.text],
     continues,
     totalWords: total,
-    shownWords: shown,
+    shownWords: cut.words,
     nextParagraph: 0,
-    peek: continues ? peekAfter(all, 0, shown) : '',
+    nextSentence: cut.words < wordCount(first) ? cut.sentence : 0,
+    peek: continues ? peekAfter(all, 0, cut.words) : '',
   }
 }
 
 /**
- * Where "Read more" continues: the article view gives every body paragraph
- * `id="s-{p}-0"` in its server HTML, counting paragraphs exactly as
- * `bodyParagraphs` does (`readAnchor(p)` in lib/tiptap/readAnchors, pull
- * request 601). The anchor is positional, so it is built from the content
- * at the time of the read.
+ * Where "Read more" continues: `s-{p}-0`, the start of body paragraph `p`.
+ * The article view gives every body paragraph `id="s-{p}-0"` in its server
+ * HTML, counting paragraphs exactly as `bodyParagraphs` does, so the link
+ * lands there with no script and nothing moves once scripts run. A later
+ * sentence (`s-{p}-{k}`, counted by `sentencesOf`) has no id in that HTML,
+ * so Read more never names one, even when the opening cut paragraph `p`.
+ * The anchor is positional, so it is built from the content at the time of
+ * the read.
  */
-export function readAnchor(paragraph: number): string {
-  return `s-${paragraph}-0`
+export function readAnchor(paragraph: number, sentence = 0): string {
+  return `s-${paragraph}-${sentence}`
 }
 
 /** The first sentence of a paragraph, cut at a word near `max` characters. */

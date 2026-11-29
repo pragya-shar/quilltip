@@ -16,6 +16,7 @@ import {
 } from '@/convex/lib/articleTitle'
 import { tiptapJsonHasNonEmptyText } from '@/convex/lib/tiptapContent'
 import { isGeneratedHandle } from '@/lib/profile/handleRules'
+import { UNREADABLE_PICTURE_REFUSAL } from '@/lib/security/imageSourceRefusal'
 import {
   DocumentTooLarge,
   sanitizeReadingDoc,
@@ -123,7 +124,7 @@ export function publishCheck(input: PublishInput): PublishCheck {
  * are for when the account refuses anyway (a change made elsewhere since).
  */
 export function publishRefusalWords(
-  refusal: { code: string; minLength?: number } | null
+  refusal: { code: string; minLength?: number; message?: string } | null
 ): string | null {
   switch (refusal?.code) {
     case 'not-signed-in':
@@ -138,8 +139,12 @@ export function publishRefusalWords(
       return `${limitReason('size')} Nothing was published.`
     case 'storage-not-configured':
       return 'Quilltip cannot publish pictures right now: a setting is missing. Your draft is kept. Nothing was published.'
+    case 'image-host':
+      return refusal.message
+        ? `${refusal.message} Nothing was published.`
+        : 'Upload the image and try again. Nothing was published.'
     case 'image-not-allowed':
-      return 'A picture in this article is not stored on Quilltip, so it cannot be published. Remove it, or add it again from your device. Nothing was published.'
+      return UNREADABLE_PICTURE_REFUSAL
     case 'document-not-readable':
       return 'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
     case 'title-required':

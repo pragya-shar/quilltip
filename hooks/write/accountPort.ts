@@ -26,6 +26,7 @@ import type { JSONContent } from '@tiptap/core'
  * figures it gives, if it is one. */
 export type Refusal = {
   code: string
+  message?: string
   updatedAt?: number
   minLength?: number
   maxValueDepth?: number
@@ -43,6 +44,9 @@ export function refusalCode(error: unknown): Refusal | null {
     typeof d[key] === 'number' ? { [key]: d[key] as number } : {}
   return {
     code: d.code,
+    ...(d.code === 'image-host' && typeof d.message === 'string'
+      ? { message: d.message }
+      : {}),
     ...number('updatedAt'),
     ...number('minLength'),
     ...number('maxValueDepth'),

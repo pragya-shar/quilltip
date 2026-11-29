@@ -130,6 +130,6 @@ describe('the embed frame', () => {
       },
       SOURCES
     )
-    expect(html).toBe('<p id="s-0-0">After.</p>')
+    expect(html).toBe('<p id="s-0-0" dir="auto">After.</p>')
   })
 })

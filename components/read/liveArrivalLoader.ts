@@ -24,5 +24,4 @@ export type LiveArrivalModule = { default: ComponentType<LiveArrivalProps> }
  * download it. Null until Write ships it: the arrival then does nothing.
  * The Write pull request changes this one line to its `import()`.
  */
-export const loadLiveArrival: null | (() => Promise<LiveArrivalModule>) = () =>
-  import('@/components/write/liveArrival')
+export const loadLiveArrival: null | (() => Promise<LiveArrivalModule>) = null

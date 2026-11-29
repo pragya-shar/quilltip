@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { PushedScreen } from '@/shell/PushedScreen'
+import { EditorPlaceholder } from '@/components/write/EditorPlaceholder'
 import { EditorScreen } from '@/components/write/EditorScreen'
 import { NeedsScript } from '@/components/write/NeedsScript'
 import { isLocalId, isServerId } from '@/lib/drafts/record'
@@ -36,7 +37,9 @@ export default async function DraftPage({
   return (
     <PushedScreen>
       <NeedsScript />
-      <EditorScreen address={address} />
+      <EditorScreen address={address}>
+        <EditorPlaceholder />
+      </EditorScreen>
     </PushedScreen>
   )
 }

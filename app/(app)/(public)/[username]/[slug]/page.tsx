@@ -8,8 +8,12 @@ import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { readNextBudget, readNextFor } from '@/components/read/readNext'
 import { articleTippable, publicTipTerms } from '@/components/read/tipState'
-import { toReadArticle } from '@/components/read/readModel'
-import { getPublishedArticle, movedPublicPath } from '@/lib/seo/publicContent'
+import { readCover, toReadArticle } from '@/components/read/readModel'
+import {
+  getPublishedArticle,
+  movedPublicPath,
+  proxyAnsweredMissing,
+} from '@/lib/seo/publicContent'
 import {
   SITE_NAME,
   toMetaDescription,
@@ -17,10 +21,6 @@ import {
 } from '@/lib/seo/siteMetadata'
 import { readingPlainText } from '@/lib/tiptap/readingPlainText'
 import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
-import {
-  deploymentSources,
-  safeImageSrc,
-} from '@/lib/tiptap/sanitizeReadingDoc'
 
 const reads = (
   searchParams: Record<string, string | string[] | undefined>
@@ -28,6 +28,7 @@ const reads = (
   article: getPublishedArticle,
   moved: (username: string, slug: string) =>
     movedPublicPath(username, slug, searchParams),
+  proxyMissing: proxyAnsweredMissing,
 })
 
 /**
@@ -62,7 +63,8 @@ export async function generateMetadata({
     article.excerpt?.trim() || readingPlainText(article.content)
   )
   const url = articlePath(article.author.username, article.slug)
-  const cover = safeImageSrc(article.coverImage, deploymentSources())
+  // The same cover as the page shows: one from another host counts as none.
+  const cover = readCover(article.coverImage)
   const images = cover ? [{ url: cover }] : undefined
   return {
     title: article.title,

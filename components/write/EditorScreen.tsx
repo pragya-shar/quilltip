@@ -1,19 +1,24 @@
 'use client'
 
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
 import type { DraftAddress } from '@/hooks/write/useDraft'
-import { EditorPlaceholder } from './EditorPlaceholder'
 
 // The editor (Tiptap, the device store) loads after the screen's first
 // paint: none of it is in the route's first load.
 const EditorApp = lazy(() => import('./editor/EditorApp'))
 
-export function EditorScreen({ address }: { address: DraftAddress }) {
+export function EditorScreen({
+  address,
+  children,
+}: {
+  address: DraftAddress
+  children: ReactNode
+}) {
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
-  if (!mounted) return <EditorPlaceholder />
+  if (!mounted) return children
   return (
-    <Suspense fallback={<EditorPlaceholder />}>
+    <Suspense fallback={children}>
       <EditorApp address={address} />
     </Suspense>
   )

@@ -8,6 +8,8 @@
 // parallel do not see each other. No backend, no secrets.
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
+import { READING_INPUT_SCRIPT } from '../../../components/read/readingInput.ts'
 
 const PORT = Number(process.env.READ_FIXTURE_PORT ?? 4220)
 const here = import.meta.dirname
@@ -39,15 +41,21 @@ const result = await Bun.build({
         build.onResolve({ filter: /^next\/link$/ }, () => ({
           path: path.join(system, 'link.tsx'),
         }))
-        // The shell's declared sign-in sheet: the fixture registers its own.
+        // The sign-in package's sheet declarations (the real sheet and its
+        // auth client), replaced by the system fixture's stand-in, as there.
         build.onResolve({ filter: /^\.\/signin$/ }, (args) =>
           args.importer.endsWith(path.join('shell', 'sheets', 'index.ts'))
-            ? { path: path.join(here, 'signinSheets.ts') }
+            ? { path: path.join(system, 'demoSignIn.ts') }
             : undefined
         )
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))
+        build.onResolve({ filter: /^\.\/LineEngine$/ }, (args) =>
+          args.importer.endsWith('/ReaderIsland.tsx')
+            ? { path: path.join(here, 'lineEngine.ts') }
+            : undefined
+        )
         // The tip bar's money layer, delayed or failed by `?tipbar=`.
         build.onResolve({ filter: /\/liveTipLoader$/ }, (args) =>
           args.importer.includes('/e2e/fixtures/')
@@ -73,7 +81,7 @@ const outputs = new Map(
 const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
 const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 
-const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip read fixture</title><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script>window.__READ_BODY__=${JSON.stringify(body)}</script><script type="module" src="/${jsName}"></script></body></html>`
+const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Quilltip read fixture</title><script>${READING_INPUT_SCRIPT}</script><link rel="stylesheet" href="/${cssName}"></head><body><div id="root"></div><script>window.__READ_BODY__=${JSON.stringify(body)}</script><script type="module" src="/${jsName}"></script></body></html>`
 
 // The sentence vectors page (`/vectors`): each case, and the rendered HTML
 // of the cases with one block, for the view's path in the browser.
@@ -120,12 +128,19 @@ const json = (value, status = 200) =>
     headers: { 'Content-Type': 'application/json' },
   })
 
+const sprite = buildIconSprite()
+
 Bun.serve({
   hostname: '127.0.0.1',
   port: PORT,
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    // The icon sprite, as the app serves it (app/icons.svg/route.ts).
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     const state = stateOf(url)
     if (url.pathname === '/api/tips' && request.method === 'POST') {
       const entry = await request.json()

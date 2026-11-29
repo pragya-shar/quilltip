@@ -6,7 +6,8 @@
 // connection is the browser's, and the control comes back with it (as the
 // layer resets on `online`). The writer's page uses it too.
 //
-// `?pay=` picks a scenario. `needs-funds` and `no-price` are blocked before
+// `?pay=` picks a scenario (`device`: a balance, and this device not set up
+// to tip from it). `needs-funds` and `no-price` are blocked before
 // any press, as the layer answers (`blocked: 'balance' | 'price'`, no
 // amount). `not-tippable` answers that the article is not registered.
 import { useSyncExternalStore } from 'react'
@@ -29,11 +30,13 @@ export type Scenario =
   | 'no-balance'
   | 'unavailable'
   | 'failed'
+  | 'failed-unknown'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
   | 'not-tippable'
   | 'loading'
+  | 'device'
 
 const params = new URLSearchParams(location.search)
 export const scenario = (params.get('pay') ?? 'ready') as Scenario
@@ -142,6 +145,8 @@ function unavailable(): UnavailableReason | null {
       return 'not-loaded'
     case 'own-article':
       return 'own-article'
+    case 'device':
+      return 'device'
     case 'not-tippable':
       return 'not-tippable'
     default:
@@ -180,14 +185,26 @@ async function tip(target: TipTarget) {
   set({ phase: { phase: 'sending', requestId, amount } })
   let ok: boolean
   try {
-    ok = scenario === 'failed' ? false : await post(entry)
+    ok =
+      scenario === 'failed' || scenario === 'failed-unknown'
+        ? false
+        : await post(entry)
   } catch {
     // No answer (a reload, a lost connection): the outcome is unknown, so
     // the tip stays in the outbox and stays "Sending".
     return
   }
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
-  if (!ok) return set({ phase: { phase: 'failed', code: 'FIXTURE', amount } })
+  // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
+  // a code the table has no row for, which proves nothing either way.
+  if (!ok)
+    return set({
+      phase: {
+        phase: 'failed',
+        code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
+        amount,
+      },
+    })
   set({
     available: state.available - entry.cents,
     phase: { phase: 'sent', requestId, amount },
@@ -196,6 +213,8 @@ async function tip(target: TipTarget) {
 
 function controller(target: TipTarget): TipController {
   return {
+    // As the engine's: the target this controller sends for.
+    target,
     state: state.phase,
     amount: noAmount ? null : money(state.cents),
     blocked,

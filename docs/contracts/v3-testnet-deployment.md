@@ -116,6 +116,10 @@ On 2026-11-27T16:59:55.161Z, these variables were set on the v3 Convex deploymen
 
 <!-- contract-set:v3:end -->
 
+### Upgrading the Tab to the grant code
+
+Upgrade in place only from the code deployed here (WASM `2773ff1e…`), which has no grant entries. Never upgrade a Tab that ran an earlier build of the grant change, which kept granted marks in temporary storage, to this code: this code reads the marks from persistent storage, so every earlier granted key would read as an ordinary key and its gift could never be tipped or withdrawn. One such Tab exists on testnet, `CBCNPKXOYCF2EBL2QPV2QYWUZ2TKDACHGK6MY7KGJNBCVTGYZTI2WQT3`, deployed to time the grant; leave it as it is.
+
 ## Contract set v3: token allowlist and environment
 
 ### Testnet USDC in the Core allowlist

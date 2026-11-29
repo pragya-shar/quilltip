@@ -72,8 +72,7 @@ describe('the arrival after a first publish', () => {
     ).toBe(false)
   })
 
-  it('loads the Write package’s arrival on demand, not with the page', () => {
-    // A function the slot calls only when the arrival runs.
-    expect(loadLiveArrival).toBeTypeOf('function')
+  it('has no arrival until the Write package ships its loader', () => {
+    expect(loadLiveArrival).toBeNull()
   })
 })

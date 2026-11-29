@@ -11,10 +11,11 @@
 import { getAuthSessionId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import {
+  listedKeys,
   maxCentsWithin,
+  potsOf,
   readerSpendable,
   reservedOf,
   TAB_PRICE_MAX_AGE_MS,
@@ -28,7 +29,7 @@ import {
   minimumTipCents,
   settlementExpectation,
 } from './lib/moneyViews'
-import { verifiedStellarAddress } from './lib/walletVerification'
+import { articleTipPayee } from './lib/articleTips'
 
 /** The tip a single tap sends, in US cents. */
 export const DEFAULT_TIP_CENTS = 100
@@ -124,6 +125,17 @@ export const session = query({
     const spendable = readerSpendable(account)
     const available = spendable > BigInt(0) ? spendable : BigInt(0)
     const availableCents = price ? centsFromBaseUnits(available, price.usd) : 0
+    // Two pots, each less what its own accepted tips still owe: the gift (a
+    // granted key spends it, and nothing else) and own money (every other
+    // key). The same figures the tip check uses.
+    const pots = await potsOf(ctx, account)
+    const pot = (n: bigint) => {
+      const units = n > BigInt(0) ? n : BigInt(0)
+      return {
+        available: units.toString(),
+        availableCents: price ? centsFromBaseUnits(units, price.usd) : 0,
+      }
+    }
     // A running figure kept with each receipt's state, never a scan.
     const pendingCents = account.reservedCents ?? 0
 
@@ -176,10 +188,7 @@ export const session = query({
       limits = null
     }
 
-    const keys = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      .take(200)
+    const keys = await listedKeys(ctx, account._id, ledger?.sequence ?? null)
 
     return {
       ...base,
@@ -194,6 +203,9 @@ export const session = query({
           outstanding: reservedOf(account).toString(),
           available: available.toString(),
           availableCents,
+          /** Unspent gift in `confirmed`; "0" when none. */
+          gift: account.gift ?? '0',
+          pots: { gift: pot(pots.gift), own: pot(pots.own) },
         },
       ],
       availableCents,
@@ -204,6 +216,8 @@ export const session = query({
         publicKey: k.publicKey ?? null,
         validUntilLedger: k.validUntilLedger,
         revoked: k.revoked,
+        /** Registered by a grantor: it spends the gift only. */
+        granted: k.granted === true,
       })),
       recentRequestIds,
       // False while the account exists only because an open was prepared.
@@ -232,33 +246,9 @@ export const tipContext = query({
     if (!article) return no('not-tippable')
     if (me && article.authorId === me.userId) return no('own-article', true)
     const chain = me?.chain ?? readChainEnv()
-    if (!chain.tabContractId) return no('not-tippable')
-    const chainArticle = (
-      await ctx.db
-        .query('chainArticles')
-        .withIndex('by_article', (q) =>
-          q.eq('articleId', args.articleId as Id<'articles'>)
-        )
-        .take(20)
-    ).find((row) => row.chainEpoch === chain.chainEpoch)
-    if (!chainArticle || chainArticle.status !== 'REGISTERED')
-      return no('not-tippable')
-    if (
-      chainArticle.splits.length > 1 ||
-      chainArticle.splits.some(
-        (s) => s.recipient !== chainArticle.authorAddress
-      )
-    )
-      return no('splits')
-    const author = await ctx.db.get(article.authorId)
-    if (
-      !author ||
-      verifiedStellarAddress(author, chain.passphrase) !==
-        chainArticle.authorAddress
-    )
-      return no('not-tippable')
-    if (me?.address && me.address === chainArticle.authorAddress)
-      return no('own-article', true)
+    const tips = await articleTipPayee(ctx, article, chain)
+    if ('refusal' in tips) return no(tips.refusal)
+    if (me?.address && me.address === tips.payee) return no('own-article', true)
     return { tippable: true, reason: null, ownArticle: false }
   },
 })

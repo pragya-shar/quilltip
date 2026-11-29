@@ -13,6 +13,7 @@ import { SignOutWatch } from '../../../shell/SignOutWatch'
 import { DeskBoundary } from '../../../components/write/DeskBoundary'
 import { WriteDesk } from '../../../components/write/WriteDesk'
 import { EditorScreen } from '../../../components/write/EditorScreen'
+import { EditorPlaceholder } from '../../../components/write/EditorPlaceholder'
 import { NeedsScript } from '../../../components/write/NeedsScript'
 import { isLocalId, isServerId } from '../../../lib/drafts/record'
 import type { DraftAddress } from '../../../hooks/write/useDraft'
@@ -66,7 +67,9 @@ function route(pathname: string) {
     return (
       <PushedScreen>
         <NeedsScript />
-        <EditorScreen address={address} />
+        <EditorScreen address={address}>
+          <EditorPlaceholder />
+        </EditorScreen>
       </PushedScreen>
     )
   }

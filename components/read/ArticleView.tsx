@@ -13,7 +13,9 @@ import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
   READ_MARGIN_ID,
+  READ_KEYS_ID,
   READ_TITLE_ID,
+  islandArticle,
   type ReadArticle,
   type ReadNextItem,
 } from './readModel'
@@ -80,7 +82,9 @@ export function ArticleView({
             </p>
           </header>
           <CoverImage src={article.coverImage} />
-          <p id="read-keys" className="qt-visually-hidden">
+          {/* Said only once the keys work: the line engine shows it and
+              points the body at it. Hidden with no script. */}
+          <p id={READ_KEYS_ID} className="qt-visually-hidden" hidden>
             Use the arrow keys to move between sentences, Enter to choose a
             line, and Escape to let it go.
           </p>
@@ -100,8 +104,8 @@ export function ArticleView({
               // and Enter chooses a line (the island adds this).
               // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the body is the keyboard surface for choosing a line
               tabIndex={0}
+              role="region"
               aria-label="Article text"
-              aria-describedby="read-keys"
               dangerouslySetInnerHTML={{ __html: bodyHtml }}
             />
           </div>
@@ -145,7 +149,7 @@ export function ArticleView({
         {/* The tip bar's first paint, from the server: no payments code
             loads with the page. */}
         <ReaderIsland
-          article={article}
+          article={islandArticle(article)}
           tip={tipFirstPaint(article.id, tipTerms)}
         />
       </div>

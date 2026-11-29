@@ -7,6 +7,7 @@ import { Menu } from '../components/Menu'
 import { Notice } from '../components/Notice'
 import { Sheet } from '../components/Sheet'
 import { TestnetNote } from '../components/TestnetNote'
+import { TextLink } from '../components/TextLink'
 import { LinkIcon, SaveImageIcon, ShareIcon } from '../icons'
 import { showToast } from '../toast'
 import { GallerySection } from './GallerySection'
@@ -22,6 +23,12 @@ export function OverlaysSection() {
         <Button variant="secondary" onClick={() => setSheet(true)}>
           Open the sheet
         </Button>
+        {/* A page of the app to go to after the sheet: its back control
+            comes back here (e2e/sheet-back.spec.ts). */}
+        <p>
+          Then open{' '}
+          <TextLink href="/system/reading">the sample reading page</TextLink>.
+        </p>
         <Sheet
           open={sheet}
           onClose={() => setSheet(false)}
@@ -109,6 +116,8 @@ export function OverlaysSection() {
               icon: SaveImageIcon,
               onSelect: () => {},
             },
+            // A link item: the list goes when it is chosen.
+            { id: 'top', label: 'Back to the top', href: '#content' },
             {
               id: 'report',
               label: 'Report this article',
@@ -142,7 +151,7 @@ export function OverlaysSection() {
               showToast({
                 tone: 'failure',
                 title: 'That tip did not go through',
-                description: 'You were not charged.',
+                description: 'The server refused it. You were not charged.',
               })
             }
           >
@@ -158,8 +167,7 @@ export function OverlaysSection() {
       </Specimen>
       <Specimen name="Notice, pending" wide>
         <Notice tone="pending" title="Some tips are taking longer than usual">
-          They stay “On its way” until they arrive. If one cannot complete, it
-          shows here and the reader is not charged.
+          They show as On its way until they arrive or stay with the reader.
         </Notice>
       </Specimen>
       <Specimen name="Notice, failure">

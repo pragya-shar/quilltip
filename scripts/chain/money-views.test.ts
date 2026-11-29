@@ -39,6 +39,7 @@ import {
 import { RECENT_REQUESTS } from '../../convex/balance'
 import { OWN_TIPS_ON_ARTICLE_LIMIT } from '../../convex/activity'
 import {
+  SETTLER,
   ACCEPTOR_PUBLIC,
   EPOCH,
   HIGHLIGHT,
@@ -1784,8 +1785,8 @@ describe('settlement soon after acceptance', () => {
     )
   }
 
-  it('schedules one settler run per window when configured', async () => {
-    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '15000')
+  it('schedules one settler run 15 seconds out by default, one per window', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await tip(t, s, { cents: 10 })
@@ -1808,26 +1809,119 @@ describe('settlement soon after acceptance', () => {
     expect(lease!.expiresAt > Date.now() + 14_000).toBe(true)
   })
 
-  it('schedules nothing when unset, out of range, or settlement is off', async () => {
+  it('uses the delay a deployment sets', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '20000')
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await tip(t, s, { cents: 10 })
-    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '50')
+    const [run] = await scheduled(t)
+    const delay = run!.scheduledTime - Date.now()
+    expect(delay > 19_000 && delay <= 20_001).toBe(true)
+  })
+
+  it('schedules nothing while held, or while settlement is off', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', 'off')
     await tip(t, s, { cents: 10 })
+    expect(await scheduled(t)).toHaveLength(0)
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(
+      await t.mutation(internal.tabSettlement.requestFollowUp, { followUp: 1 })
+    ).toBe(false)
     expect(await scheduled(t)).toHaveLength(0)
   })
 
-  it('reports how long settlement normally takes, for the lag notice', async () => {
+  it('schedules nothing for a refused tip or a repeated submit', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    const slow = await as(t, s.readerId).query(api.balance.session, {})
-    expect(slow!.settlement.expectedWithinMs).toBe(6 * 3_600_000 + 600_000)
-    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '15000')
+    // A tip the server refuses is not accepted, so no run follows it.
+    const refused = await prepare(t, s, { cents: 10 })
+    expect(
+      await errorCode(submit(t, s, refused, { signature: '00'.repeat(64) }))
+    ).not.toBe('no error')
+    expect(await scheduled(t)).toHaveLength(0)
+    const p = await prepare(t, s, { cents: 10 })
+    await submit(t, s, p)
+    expect(await scheduled(t)).toHaveLength(1)
+    // The same submit again returns the same acceptance and schedules nothing,
+    // also after the window.
+    vi.advanceTimersByTime(15_001)
+    await submit(t, s, p)
+    expect(await scheduled(t)).toHaveLength(1)
+  })
+
+  it('schedules nothing while quick tips are not ready', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const prepared = await prepare(t, s, { cents: 10 })
+    // Without the settler key the deployment cannot settle, so it accepts
+    // nothing, and no run is scheduled for a tip it did not accept.
+    vi.stubEnv('TAB_SETTLER_SECRET', '')
+    expect(await errorCode(submit(t, s, prepared))).toBe('TAB_NOT_READY')
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('TAB_NOT_READY')
+    expect(await scheduled(t)).toHaveLength(0)
+    // The same holds while the contract is paused.
+    vi.stubEnv('TAB_SETTLER_SECRET', SETTLER.secret())
+    const setPaused = (tab: boolean) =>
+      t.run(async (ctx) => {
+        const config = (await ctx.db.query('chainConfig').first())!
+        await ctx.db.patch(config._id, { paused: { ...config.paused, tab } })
+      })
+    await setPaused(true)
+    expect(await errorCode(submit(t, s, prepared))).toBe('TAB_NOT_READY')
+    expect(await scheduled(t)).toHaveLength(0)
+    // Ready again: the prepared tip is accepted and its run is scheduled.
+    await setPaused(false)
+    await submit(t, s, prepared)
+    expect(await scheduled(t)).toHaveLength(1)
+  })
+
+  it('reports how long settlement normally takes, for the lag notice', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    // The default: the 15 second window plus a minute for the transaction.
     const fast = await as(t, s.authorId).query(api.earnings.mine, {})
     expect(fast!.settlement).toEqual({
       enabled: true,
       expectedWithinMs: 75_000,
     })
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '20000')
+    const set = await as(t, s.readerId).query(api.balance.session, {})
+    expect(set!.settlement.expectedWithinMs).toBe(80_000)
+    // Held: the fallback's age plus its interval, so a held tip reads as late.
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', 'off')
+    const held = await as(t, s.readerId).query(api.balance.session, {})
+    expect(held!.settlement.expectedWithinMs).toBe(30_000 + 60_000)
+  })
+
+  it('states the same figure on the tab reads, so every screen shares one delay rule', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    for (const [setting, expected] of [
+      ['', 75_000],
+      ['20000', 80_000],
+      ['600000', 660_000],
+      ['off', 90_000],
+    ] as const) {
+      vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', setting)
+      const balance = await as(t, s.readerId).query(api.balance.session, {})
+      const tips = await as(t, s.readerId).query(
+        api.tabActivity.getMyTabTips,
+        {}
+      )
+      const earnings = await as(t, s.authorId).query(
+        api.tabActivity.getMyTabEarnings,
+        {}
+      )
+      expect(balance!.settlement.expectedWithinMs, setting).toBe(expected)
+      expect(tips!.settlementExpectedWithinMs, setting).toBe(expected)
+      expect(earnings!.settlementExpectedWithinMs, setting).toBe(expected)
+    }
   })
 })
 

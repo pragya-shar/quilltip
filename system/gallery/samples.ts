@@ -22,6 +22,19 @@ export const money = {
 
 export { amounts } from './sampleAmounts'
 
+/** Under and around a dollar: one size under $1, the split from $1. */
+export const aroundDollar: readonly MoneyValue[] = [
+  { cents: 0, display: '$0.00' },
+  { cents: 5, display: '$0.05' },
+  { cents: 10, display: '$0.10' },
+  { cents: 68.25, display: '$0.6825' },
+  { cents: 97.5, display: '$0.975' },
+  { cents: 99, display: '$0.99' },
+  { cents: 40, display: '≈ $0.40' },
+  { cents: 100, display: '$1.00' },
+  { cents: 105, display: '$1.05' },
+]
+
 /** Worst cases the components must survive (break-ui). */
 export const worst = {
   longName: 'Maximilian Alexander Featherstonehaugh-Montgomery',

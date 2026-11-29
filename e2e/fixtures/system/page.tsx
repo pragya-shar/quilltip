@@ -12,7 +12,9 @@ import {
   type BalanceReading,
 } from '../../../shell/balance'
 import SampleReadingPage from '../../../app/(app)/(public)/system/reading/page'
-import ShelfPage from '../../../app/(app)/(public)/shelf/page'
+// The Shelf's frame (its heading), without its live sections, which need
+// the account: this fixture tests the shell around a place.
+import { ShelfFrame } from '../../../components/shelf/ShelfFrame'
 import PocketPage from '../../../app/(app)/(signed-in)/pocket/page'
 import { SheetsPage } from './SheetsPage'
 import { setPocketLoader } from '../../../shell/pocket/loadPocket'
@@ -59,7 +61,7 @@ if (new URLSearchParams(location.search).get('pocket') === 'fail') {
 const pages: Record<string, () => React.ReactNode> = {
   '/': () => <Gallery />,
   '/reading': () => <SampleReadingPage />,
-  '/shelf': () => <ShelfPage />,
+  '/shelf': () => <ShelfFrame>{null}</ShelfFrame>,
   '/pocket': () => <PocketPage />,
   '/sheets': () => <SheetsPage />,
 }
