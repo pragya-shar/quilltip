@@ -187,9 +187,8 @@ export const resetDeliveryAddress = internalQuery({
       .unique()
     if (!account) return null
     const user = await ctx.db.get(account.userId)
-    return typeof user?.email === 'string' && user.email.length > 0
-      ? user.email
-      : null
+    if (typeof user?.email !== 'string') return null
+    return deliveryEmail(user.email) || null
   },
 })
 

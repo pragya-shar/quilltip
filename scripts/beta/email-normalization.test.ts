@@ -230,6 +230,23 @@ describe('the lookup key and the delivery address', () => {
     ).toBe(userOfAnswer(made))
   })
 
+  test('reset mail trims an older stored address and keeps its original case', async () => {
+    const t = newTest()
+    const email = '  Old.Reader@Example.test '
+    const { accountId } = await storedBeforeKeys(t, email)
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.get(accountId))!
+      await ctx.db.patch(accountId, { providerAccountId: email })
+      await ctx.db.patch(account.userId, { email })
+    })
+
+    await askReset(t, 'old.reader@example.test')
+    expect(sent.map((message) => message.to)).toEqual([
+      ['Old.Reader@Example.test'],
+    ])
+    expect(await stored(t)).toEqual([{ id: email, email, key: null }])
+  })
+
   test('a reset under another spelling never writes what was typed', async () => {
     const t = newTest()
     await signUp(t, 'Typed.Not@Example.test')

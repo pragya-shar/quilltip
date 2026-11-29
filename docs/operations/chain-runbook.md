@@ -278,11 +278,12 @@ release).
 
    ```bash
    CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
-     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}' > <private folder>/email-keys-1.json
+     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}' > <private folder>/email-keys-0001.json
    ```
 
    **The output holds email addresses.** It goes into the private folder
    only, never into an issue, a pull request, a commit or a shared chat.
+   Number each page with four digits so the shell reads the files in page order.
    Each row has `accountId`, `storedId`, `key`, `keyed` and `sharesKey`.
 
 3. Choose the accounts to key, offline, from the saved pages:
