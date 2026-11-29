@@ -487,9 +487,9 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
   never a fill. Danger means failure
   only, never a negative amount. Money in uses `tone="in"`.
 - One testnet line, one phrase: "Quilltip runs on Stellar testnet. Tips are
-  practice money." `TestnetNote` carries it and nothing else. It sits in
-  four places only: the foot of Today, the foot of Balance, as fine print in
-  the one sheet where money first comes in, and the empty writer desk.
+  practice money." `TestnetNote` carries it and nothing else. Every screen
+  that shows money says it once, and so does the foot of Today, which names
+  tipping. No screen says it twice.
 - Counts say what they count: "132 tips", never "readers" unless the figure
   is a count of distinct readers.
 - A failed tip says "You were not charged." only when the server refused
