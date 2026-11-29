@@ -43,6 +43,13 @@ export type PasskeyFlow = {
   prepare(): Promise<Prepared>
   /** Whether a fresh challenge is held: a tap then opens the sheet at once. */
   hasFresh(): boolean
+  /**
+   * Creating: a passkey was made and its answer may not have reached the
+   * server. The next `run()` sends it again (no system sheet, never a second
+   * passkey). When this is false after such a failure, the challenge ended:
+   * sign in with the passkey just made before offering to create again.
+   */
+  hasUnsent(): boolean
   run(): Promise<PasskeyResult> | null
   dispose(): void
 }
@@ -73,6 +80,7 @@ export function createPasskeyFlow(
   return {
     prepare: () => ceremony.prepare(),
     hasFresh: () => ceremony.hasFresh(),
+    hasUnsent: () => ceremony.hasUnsent(),
     run() {
       const started = ceremony.run()
       if (!started) return null

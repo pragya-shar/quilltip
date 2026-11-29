@@ -13,8 +13,13 @@ vi.mock('@simplewebauthn/browser', () => ({
   WebAuthnError: class WebAuthnError extends Error {},
 }))
 
-const { createCeremony, failureOf, RENEW_BEFORE_MS, BEGIN_TIMEOUT_MS } =
-  await import('../../lib/passkey/ceremony')
+const {
+  createCeremony,
+  failureOf,
+  RENEW_BEFORE_MS,
+  BEGIN_TIMEOUT_MS,
+  RESEND_MARGIN_MS,
+} = await import('../../lib/passkey/ceremony')
 
 let now = 1_000_000
 let issued = 0
@@ -52,6 +57,87 @@ const ceremony = (kind: 'register' | 'signIn' = 'register') =>
   createCeremony(kind, { begin, signIn, now: () => now })
 
 describe('passkey ceremony', () => {
+  describe('creating, when the answer is lost', () => {
+    const lost = () =>
+      Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
+
+    it('sends the same answer again on the next tap, with no second passkey', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      const first = await c.run()
+      expect(first).toMatchObject({ ok: false })
+      expect(c.hasUnsent()).toBe(true)
+      const again = await c.run()
+      expect(again).toEqual({ ok: true })
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      expect(signIn.mock.calls.map((call) => call[1])).toEqual([
+        {
+          flow: 'register',
+          challengeId: 'c1',
+          response: '{"id":"x","rawId":"x"}',
+        },
+        {
+          flow: 'register',
+          challengeId: 'c1',
+          response: '{"id":"x","rawId":"x"}',
+        },
+      ])
+      expect(c.hasUnsent()).toBe(false)
+      c.dispose()
+    })
+
+    it('makes a new passkey once the challenge is about to end', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      await c.run()
+      now += 5 * 60_000 - RESEND_MARGIN_MS
+      expect(c.hasUnsent()).toBe(false)
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      await c.run()
+      expect(startRegistration).toHaveBeenCalledTimes(2)
+      c.dispose()
+    })
+
+    it('keeps nothing after a server refusal or a cancel', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(
+        Object.assign(new Error('x'), {
+          data: { code: 'ACCOUNTS_PAUSED', message: 'x' },
+        })
+      )
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'refused', code: 'ACCOUNTS_PAUSED' },
+      })
+      expect(c.hasUnsent()).toBe(false)
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      startRegistration.mockRejectedValueOnce(
+        Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      )
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'cancelled' },
+      })
+      expect(c.hasUnsent()).toBe(false)
+      c.dispose()
+    })
+
+    it('never resends a sign-in answer', async () => {
+      const c = ceremony('signIn')
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      await c.run()
+      expect(c.hasUnsent()).toBe(false)
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      await c.run()
+      expect(startAuthentication).toHaveBeenCalledTimes(2)
+      c.dispose()
+    })
+  })
+
   it('opens the system sheet inside the tap when a challenge is held', async () => {
     const c = ceremony()
     await c.prepare()

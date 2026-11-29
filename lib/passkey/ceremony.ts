@@ -10,6 +10,11 @@
  *
  * A challenge is used once: after every run, successful or not, a new one
  * is fetched.
+ *
+ * Creating: when the passkey was made but the server's answer never came
+ * (offline, a dropped connection), the next run sends the same answer again
+ * instead of making a second passkey, while its challenge lasts. The server
+ * gives a resend the account the first one made (`convex/passkeys.ts`).
  */
 import {
   startAuthentication,
@@ -66,6 +71,17 @@ export const RENEW_BEFORE_MS = 60_000
 
 /** A challenge request with no answer by then is a failure, not a wait. */
 export const BEGIN_TIMEOUT_MS = 15_000
+
+/** A resend needs this much of its challenge left to reach the server. */
+export const RESEND_MARGIN_MS = 10_000
+
+/**
+ * True when the server may have acted on the answer: no refusal came back
+ * (only a server refusal carries a code).
+ */
+function outcomeUnknown(error: unknown): boolean {
+  return serverCode(error) === null && failureOf(error).kind !== 'cancelled'
+}
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -126,6 +142,8 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   let fetching: Promise<Prepared> | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let running = false
+  /** Creating: an answer the server may not have received yet. */
+  let unsent: { p: Prepared; response: string } | null = null
 
   // After dispose nothing more is fetched or scheduled: a fetch or a run
   // that ends later must not start renewals no screen is waiting for.
@@ -171,6 +189,9 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
         })
   }
 
+  const resendable = (u: typeof unsent): u is NonNullable<typeof unsent> =>
+    u !== null && u.p.expiresAt - now() > RESEND_MARGIN_MS
+
   /**
    * Call from the tap. Returns null when a run is already going.
    */
@@ -180,29 +201,47 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       return Promise.resolve({ ok: false, failure: { kind: 'unsupported' } })
     }
     running = true
-    const ready = fresh(held) ? held : null
-    held = null
-    // With a fresh challenge, WebAuthn starts here, inside the tap.
-    const credential = ready
-      ? start(ready).then((r) => ({ p: ready, r }))
-      : prepare().then((p) => {
-          held = null
-          return start(p).then((r) => ({ p, r }))
-        })
-    return credential
-      .then(({ p, r }) =>
-        deps.signIn('passkey', {
+    let answer: Promise<{ p: Prepared; response: string }>
+    if (kind === 'register' && resendable(unsent)) {
+      // The passkey exists: send its answer again, with no system sheet.
+      answer = Promise.resolve(unsent)
+    } else {
+      unsent = null
+      const ready = fresh(held) ? held : null
+      held = null
+      // With a fresh challenge, WebAuthn starts here, inside the tap.
+      const credential = ready
+        ? start(ready).then((r) => ({ p: ready, r }))
+        : prepare().then((p) => {
+            held = null
+            return start(p).then((r) => ({ p, r }))
+          })
+      answer = credential.then(({ p, r }) => ({
+        p,
+        response: JSON.stringify(r),
+      }))
+    }
+    let sent: { p: Prepared; response: string } | null = null
+    return answer
+      .then((a) => {
+        sent = a
+        return deps.signIn('passkey', {
           flow: kind,
-          challengeId: p.challengeId,
-          response: JSON.stringify(r),
+          challengeId: a.p.challengeId,
+          response: a.response,
         })
-      )
+      })
       .then(
-        (): PasskeyResult => ({ ok: true }),
-        (error: unknown): PasskeyResult => ({
-          ok: false,
-          failure: failureOf(error),
-        })
+        (): PasskeyResult => {
+          unsent = null
+          return { ok: true }
+        },
+        (error: unknown): PasskeyResult => {
+          // Kept only when the passkey was made and the outcome is unknown.
+          unsent =
+            kind === 'register' && sent && outcomeUnknown(error) ? sent : null
+          return { ok: false, failure: failureOf(error) }
+        }
       )
       .finally(() => {
         running = false
@@ -221,6 +260,11 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     run,
     dispose,
     isRunning: () => running,
+    /**
+     * Creating: whether a passkey was made whose answer may not have reached
+     * the server. The next run resends it, with no system sheet.
+     */
+    hasUnsent: () => !disposed && resendable(unsent),
     /** Whether a fresh challenge is held, so a tap starts WebAuthn at once. */
     hasFresh: () => !disposed && fresh(held),
   }

@@ -50,6 +50,7 @@ const flow = {
     })
   },
   hasFresh: () => held,
+  hasUnsent: () => false,
   run() {
     // A challenge is used once.
     held = false

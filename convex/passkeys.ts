@@ -19,14 +19,18 @@
  * user and the session.
  *
  * A challenge is used once: the first attempt marks it used, whatever the
- * outcome. Convex runs each mutation as a serializable transaction, so a
- * credential id can belong to one user only.
+ * outcome. The one exception is a registration's resend: the same answer
+ * (same credential, same key) may come again until the challenge ends, and
+ * gets the account the first one made, so a lost answer or a retry never
+ * makes a second account. Convex runs each mutation as a serializable
+ * transaction, so a credential id can belong to one user only.
  *
  * Making a passkey is closed unless the deployment sets
  * `PASSKEY_REGISTRATION=open` (`registrationOpen`): creating an account and
  * adding a passkey to an account alike. Every step that begins or completes
  * one checks it before it writes anything. Signing in with a passkey already
- * made does not.
+ * made does not. The sponsor's key and the account caps are also checked
+ * before the ceremony, so a device is not left with a passkey for nothing.
  */
 import {
   getAuthSessionId,
@@ -50,7 +54,7 @@ import {
   type MutationCtx,
 } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
-import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
 import { readChainEnv } from './lib/chain/env'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
@@ -101,6 +105,10 @@ export const CHALLENGE_WINDOW_MS = 10 * 60_000
 /** New passkey accounts, all callers together (each one costs a deploy fee). */
 export const ACCOUNTS_PER_HOUR = 120
 export const ACCOUNTS_PER_DAY = 1000
+const ACCOUNT_CAPS = [
+  ['passkey-accounts:hour', ACCOUNTS_PER_HOUR, 60 * 60_000],
+  ['passkey-accounts:day', ACCOUNTS_PER_DAY, 24 * 60 * 60_000],
+] as const
 
 type Purpose = Doc<'passkeyChallenges'>['purpose']
 type ErrorData = { code: string; message: string }
@@ -258,9 +266,14 @@ export const beginRegistration = mutation({
   }),
   handler: async (ctx, args) => {
     registrationOpen()
-    // Before the ceremony: with no sponsor key no account can be made, so
-    // the device must not be left with a passkey for nothing.
+    // Before the ceremony: when no account can be made, the device must not
+    // be left with a passkey for nothing.
     accountDeployer()
+    for (const [key, max, ms] of ACCOUNT_CAPS) {
+      if (!(await peekFixedWindow(ctx, key, max, ms)).ok) {
+        fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
+      }
+    }
     const userHandle = newUserHandle()
     const username = await newReaderHandle(ctx)
     const { cfg, challengeId, challenge, expiresAt } = await issue(
@@ -367,6 +380,11 @@ export const beginAddPasskey = mutation({
     if (existing) {
       fail('PASSKEY_EXISTS', 'This account already has a passkey.')
     }
+    // Before the ceremony, as attachPasskey will need it: the sponsor's key
+    // when the passkey will get a payment account.
+    if (!isStellarAddressVerified(user, readChainEnv().passphrase)) {
+      accountDeployer()
+    }
     const userHandle = newUserHandle()
     const { cfg, challengeId, challenge, expiresAt } = await issue(
       ctx,
@@ -400,6 +418,8 @@ export const consumeChallenge = internalMutation({
     ),
     userId: v.optional(v.id('users')),
     sessionId: v.optional(v.id('authSessions')),
+    /** Registration: the credential id the answer carries. */
+    credentialId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const id = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
@@ -414,16 +434,31 @@ export const consumeChallenge = internalMutation({
       // Another account's or another session's request reads as missing.
       return notFound()
     }
-    if (row.usedAt !== undefined) {
+    const now = Date.now()
+    // A registration's answer may come again (a retry after a lost answer):
+    // the same credential, until the challenge ends. createAccount then
+    // gives it the account the first one made.
+    const resend =
+      args.purpose === 'register' &&
+      !!args.credentialId &&
+      row.credentialId === args.credentialId
+    if (row.usedAt !== undefined && !resend) {
       fail('CHALLENGE_USED', 'Start again: that request was already used.')
     }
-    const now = Date.now()
-    await ctx.db.patch(row._id, { usedAt: now })
+    if (row.usedAt === undefined) {
+      await ctx.db.patch(row._id, {
+        usedAt: now,
+        ...(args.purpose === 'register' && args.credentialId
+          ? { credentialId: args.credentialId }
+          : {}),
+      })
+    }
     if (now > row.expiresAt) {
       await ctx.db.patch(row._id, { outcome: 'expired' })
       fail('CHALLENGE_EXPIRED', 'Start again: that request has ended.')
     }
     return {
+      challengeId: row._id,
       challenge: row.challenge,
       origin: row.origin,
       rpId: row.rpId,
@@ -505,7 +540,8 @@ async function insertCredential(
   verified: VerifiedRegistration,
   userHandle: string,
   rpId: string,
-  salt: string | null
+  salt: string | null,
+  registrationChallengeId?: Id<'passkeyChallenges'>
 ) {
   const now = Date.now()
   const network = readChainEnv().passphrase
@@ -528,6 +564,7 @@ async function insertCredential(
     backupEligible: verified.backupEligible,
     backedUp: verified.backedUp,
     aaguid: verified.aaguid,
+    ...(registrationChallengeId ? { registrationChallengeId } : {}),
     account: salt
       ? {
           contractId: accountAddress(salt, network, deployer),
@@ -557,16 +594,29 @@ export const createAccount = internalMutation({
     username: v.union(v.string(), v.null()),
     rpId: v.string(),
     salt: saltValidator,
+    /** The registration challenge: a resend of its answer is a replay. */
+    challengeId: v.id('passkeyChallenges'),
   },
   returns: v.id('users'),
   handler: async (ctx, args) => {
     registrationOpen()
     checkSalt(args.salt)
+    // A resend of the answer that made an account gets that account.
+    const made = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_credential', (q) =>
+        q.eq('credentialId', args.verified.credentialId)
+      )
+      .first()
+    if (
+      made &&
+      made.registrationChallengeId === args.challengeId &&
+      made.publicKey === args.verified.publicKey
+    ) {
+      return made.userId
+    }
     await refuseKnownCredential(ctx, args.verified.credentialId)
-    for (const [key, max, ms] of [
-      ['passkey-accounts:hour', ACCOUNTS_PER_HOUR, 60 * 60_000],
-      ['passkey-accounts:day', ACCOUNTS_PER_DAY, 24 * 60 * 60_000],
-    ] as const) {
+    for (const [key, max, ms] of ACCOUNT_CAPS) {
       const limit = await consumeFixedWindow(ctx, key, max, ms)
       if (!limit.ok) {
         fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
@@ -593,7 +643,8 @@ export const createAccount = internalMutation({
       args.verified,
       args.userHandle,
       args.rpId,
-      args.salt
+      args.salt,
+      args.challengeId
     )
     // convex/auth.ts's after-create steps match by email; this account has
     // none, so there is nothing to run.
@@ -727,7 +778,9 @@ export async function authorizePasskey(
       const issued = await ctx.runMutation(internal.passkeys.consumeChallenge, {
         challengeId,
         purpose: 'register',
+        credentialId: typeof response.id === 'string' ? response.id : '',
       })
+      // Checked again on a resend: only the same answer gets the account.
       const verified = await checkRegistration(response, issued)
       const userId = await ctx.runMutation(internal.passkeys.createAccount, {
         verified,
@@ -735,6 +788,7 @@ export async function authorizePasskey(
         username: issued.username,
         rpId: issued.rpId,
         salt: newAccountSalt(),
+        challengeId: issued.challengeId,
       })
       return { userId }
     }
