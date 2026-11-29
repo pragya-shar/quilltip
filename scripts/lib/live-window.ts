@@ -598,9 +598,10 @@ function loggedArg(form: LogForm, value: unknown): unknown {
 }
 
 /**
- * The request detail of env-set. Every env log form is listed; a new form
- * fails to compile here, and at run time an unknown form logs the name
- * only, never the value.
+ * The request detail of env-set: the value for `value`, the value in its
+ * strict shape for a public kind (else the name), the name for `name`.
+ * Every env log form is listed; a new form fails to compile here, and at
+ * run time an unknown form logs the name only, never the value.
  */
 export function envSetDetail(
   variable: string,
