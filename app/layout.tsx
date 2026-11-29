@@ -12,7 +12,7 @@ import { EARLY_MENU_SCRIPT } from '@/lib/navigation/earlyMenuScript'
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_ORIGIN),
-  title: `${SITE_NAME} - Decentralized Publishing Platform`,
+  title: SITE_NAME,
   description: SITE_META_DESCRIPTION,
 }
 
