@@ -431,6 +431,26 @@ describe('the real shell and engine', () => {
     }
   })
 
+  it('carry no amount A chose into B’s session', async () => {
+    await readyA()
+    await act(async () => paymentsStore.get().tips.control!.setAmount(200))
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().tips.control?.amount?.cents).toBe(200)
+    )
+    // Another tab signs in as B; the engine stays mounted and answers for B.
+    await otherTabSignsIn(B)
+    await serverAnswersFor(B)
+    await vi.waitFor(
+      () => {
+        expect(paymentsStore.get().owner).toBe(B)
+        expect(paymentsStore.get().tips.control?.ready).toBe(true)
+      },
+      { timeout: 4000 }
+    )
+    // B starts from the default, $1, not from A's $2.
+    expect(paymentsStore.get().tips.control?.amount?.cents).toBe(100)
+  })
+
   it('leave a held controller idle, not sending, when it is pressed under another pair', async () => {
     const held = await readyA()
     writeToken(B)
