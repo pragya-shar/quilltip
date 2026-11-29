@@ -15,6 +15,9 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 
 const WIDTHS = [375, 768, 1440]
 const UNSENT = ['Unsent prepared tip', 'Unsent expired tip']
+const SLOW =
+  'Tip history is taking longer than usual. Your wallet settings are still available.'
+const DEADLINE_MS = 15_000
 
 async function open(page: Page, state: string, width: number) {
   const errors: string[] = []
@@ -53,12 +56,13 @@ async function times(page: Page): Promise<number[]> {
 /** Page and section overflow, and animations still running. */
 async function layout(page: Page) {
   return page.evaluate(() => {
-    const section = document.querySelector('.account-tip-history')!
+    // No section while a notice stands in for the history.
+    const section = document.querySelector('.account-tip-history')
     return {
       page:
         document.documentElement.scrollWidth -
         document.documentElement.clientWidth,
-      section: section.scrollWidth - section.clientWidth,
+      section: section ? section.scrollWidth - section.clientWidth : 0,
       animations: document
         .getAnimations()
         .filter((a) => a.playState === 'running').length,
@@ -226,28 +230,230 @@ test('tip history: no tips', async ({ page }) => {
   expect(errors).toEqual([])
 })
 
-test('tip history: while the reads have not answered, it says it is loading, and stays so', async ({
-  page,
-}) => {
-  const errors = await open(page, 'loading', 768)
-  await expect(history(page).getByRole('status')).toHaveText(
-    'Loading your tips…'
+/**
+ * Records, from before the page's own code runs, every alert added and every
+ * row text added, so a notice announced twice or a row shown for one frame
+ * is caught.
+ */
+async function record(page: Page) {
+  await page.addInitScript(() => {
+    const seen = { alerts: [] as string[], rows: [] as string[] }
+    ;(window as unknown as { __seen: typeof seen }).__seen = seen
+    new MutationObserver((mutations) => {
+      for (const m of mutations)
+        for (const node of m.addedNodes) {
+          if (!(node instanceof Element)) continue
+          for (const el of [node, ...node.querySelectorAll('*')]) {
+            if (el.getAttribute('role') === 'alert')
+              seen.alerts.push(el.textContent ?? '')
+            if (el.matches('li.account-tip-row'))
+              seen.rows.push(el.textContent ?? '')
+          }
+        }
+    }).observe(document, { childList: true, subtree: true })
+  })
+}
+const seen = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __seen: { alerts: string[]; rows: string[] } })
+        .__seen
   )
-  // An unreachable backend never answers: nothing else is shown later.
-  await page.waitForTimeout(1500)
-  await expect(history(page).getByRole('status')).toHaveText(
-    'Loading your tips…'
+const control = (page: Page, action: 'answer' | 'fail' | 'switchAccount') =>
+  page.evaluate(
+    (a) =>
+      (window as unknown as { __history: Record<string, () => void> })
+        .__history[a]!(),
+    action
   )
-  await expect(rows(page)).toHaveCount(0)
-  expect(errors).toEqual([])
-})
+const subscriptions = (page: Page, name: string) =>
+  page.evaluate(
+    (n) =>
+      (
+        window as unknown as {
+          __history: {
+            subscriptions: Record<
+              string,
+              { subscribed: number; unsubscribed: number }
+            >
+          }
+        }
+      ).__history.subscriptions[n],
+    name
+  )
+const activeId = (page: Page) =>
+  page.evaluate(() => ({
+    id: document.activeElement?.id ?? '',
+    text: document.activeElement?.textContent?.trim() ?? '',
+  }))
 
-test('tip history: a failed read shows the history notice with Try again', async ({
-  page,
-}) => {
-  await open(page, 'error', 768)
-  const alert = page.getByRole('alert')
-  await expect(alert).toContainText('Tip history couldn’t load.')
-  await expect(alert.getByRole('button', { name: 'Try again' })).toBeVisible()
-  await expect(history(page)).toHaveCount(0)
-})
+async function openSlow(page: Page, width: number, query = '') {
+  await record(page)
+  await page.clock.install()
+  return open(page, `slow${query}`, width)
+}
+
+for (const width of WIDTHS) {
+  test(`tip history: a read with no answer shows the slow notice at 15 s, once, with no rows (#830, ${width} px)`, async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    const errors = await openSlow(page, width)
+    const status = history(page).getByRole('status')
+    await expect(status).toHaveText('Loading your tips…')
+    await page.clock.fastForward(DEADLINE_MS - 100)
+    await expect(status).toHaveText('Loading your tips…')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.clock.fastForward(200)
+    const alert = page.getByRole('alert')
+    await expect(alert).toHaveText(`${SLOW}Try again`)
+    await expect(history(page)).toHaveCount(0)
+    const tree = await alert.ariaSnapshot()
+    console.log(
+      `aria tree, slow notice, ${testInfo.project.name}, ${width} px:\n${tree}`
+    )
+    expect(tree).toContain(`paragraph: ${SLOW}`)
+    expect(tree).toContain('button "Try again"')
+    // The keyboard reaches Try again (WebKit: Option+Tab, as Safari does).
+    await page.locator('body').focus()
+    await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+    expect(await activeId(page)).toMatchObject({ text: 'Try again' })
+    // No notice loop: a read that never answers is not announced again.
+    await page.clock.fastForward(4 * DEADLINE_MS)
+    expect((await seen(page)).alerts).toEqual([`${SLOW}Try again`])
+    expect((await seen(page)).rows).toEqual([])
+    expect(await layout(page)).toEqual({ page: 0, section: 0, animations: 0 })
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: a late answer replaces the notice and leaves focus and scroll where they were (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await openSlow(page, width)
+    await page.clock.fastForward(DEADLINE_MS)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    // Focus elsewhere, scrolled: the answer moves neither.
+    await page.getByTestId('fixture-state').evaluate((el) => {
+      el.setAttribute('tabindex', '-1')
+      ;(el as HTMLElement).focus()
+    })
+    await page.evaluate(() => window.scrollTo(0, 40))
+    const scrollY = await page.evaluate(() => window.scrollY)
+    await control(page, 'answer')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollY)
+    expect(await activeId(page)).toMatchObject({
+      text: /^Fixture: tip history/,
+    })
+    expect((await seen(page)).alerts).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: focus on Try again when the answer comes goes to the heading (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await openSlow(page, width)
+    await page.clock.fastForward(DEADLINE_MS)
+    await page.getByRole('button', { name: 'Try again' }).focus()
+    const scrollY = await page.evaluate(() => window.scrollY)
+    await control(page, 'answer')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    expect(await activeId(page)).toEqual({
+      id: 'tip-history-title',
+      text: 'Tip history',
+    })
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollY)
+    expect((await seen(page)).alerts).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: Try again subscribes the reads anew and the new subscription answers (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await openSlow(page, width, '&answer=retry')
+    await page.clock.fastForward(DEADLINE_MS)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    expect(await subscriptions(page, 'tips.getUserReceivedTips')).toEqual({
+      subscribed: 1,
+      unsubscribed: 0,
+    })
+    await page.getByRole('button', { name: 'Try again' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    // A screen reader meets one heading, then the list: no second status.
+    const tree = await history(page).ariaSnapshot()
+    expect(tree.match(/heading "Tip history"/g)).toHaveLength(1)
+    expect(tree).not.toContain('status')
+    for (const name of [
+      'tips.getUserSentTips',
+      'tips.getUserReceivedTips',
+      'highlightTips.getByTipper',
+      'highlightTips.getByAuthor',
+      'tabs.getMyTab',
+    ])
+      expect(await subscriptions(page, name)).toEqual({
+        subscribed: 2,
+        unsubscribed: 1,
+      })
+    expect(await activeId(page)).toEqual({
+      id: 'tip-history-title',
+      text: 'Tip history',
+    })
+    await page.clock.fastForward(2 * DEADLINE_MS)
+    expect((await seen(page)).alerts).toHaveLength(1)
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: after an account switch no row of the previous account shows, not for one frame (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    await record(page)
+    const errors = await open(page, 'full', width)
+    await expect(footer(page)).toContainText('20 of 26 tips')
+    const before = (await seen(page)).rows.length
+    await control(page, 'switchAccount')
+    await expect(footer(page)).toContainText('1 of 1 tips')
+    await expect(rows(page)).toHaveText([
+      /To Grace Hopper.*A second account’s pick/,
+    ])
+    const after = (await seen(page)).rows.slice(before)
+    expect(after).toHaveLength(1)
+    expect(after[0]).toContain('A second account’s pick')
+    expect(errors).toEqual([])
+  })
+
+  test(`tip history: a failed read is announced once and its Try again is reached by keyboard (#830, ${width} px)`, async ({
+    page,
+    browserName,
+  }) => {
+    await record(page)
+    await open(page, 'error', width)
+    const alert = page.getByRole('alert')
+    await expect(alert).toHaveText(
+      'Tip history couldn’t load. Your wallet settings are still available.Try again'
+    )
+    await expect(history(page)).toHaveCount(0)
+    await page.locator('body').focus()
+    await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
+    expect(await activeId(page)).toMatchObject({ text: 'Try again' })
+    expect((await seen(page)).alerts).toHaveLength(1)
+  })
+
+  test(`tip history: a slow read that then fails turns the slow notice into the failure notice (#830, ${width} px)`, async ({
+    page,
+  }) => {
+    await openSlow(page, width)
+    await page.clock.fastForward(DEADLINE_MS)
+    await expect(page.getByRole('alert')).toHaveText(`${SLOW}Try again`)
+    await control(page, 'fail')
+    await expect(page.getByRole('alert')).toContainText(
+      'Tip history couldn’t load.'
+    )
+    await expect(page.getByRole('alert')).toHaveCount(1)
+    expect((await seen(page)).alerts).toEqual([
+      `${SLOW}Try again`,
+      'Tip history couldn’t load. Your wallet settings are still available.Try again',
+    ])
+  })
+}

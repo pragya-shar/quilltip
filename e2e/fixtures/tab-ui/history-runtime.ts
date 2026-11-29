@@ -13,13 +13,24 @@
  * - `empty`: no tips.
  * - `loading`: the reads never answer, as with an unreachable backend.
  * - `error`: the received read fails.
+ * - `slow`: the `full` data, but the received articles read has not answered
+ *   (#830). `window.__history.answer()` answers it, `fail()` fails it. With
+ *   `&answer=retry` it answers only a second subscription: what "Try again"
+ *   gets when it really asks again.
+ * `window.__history.switchAccount()` signs in as another account; each read
+ * first returns the previous account's cached rows for one render, as a
+ * Convex cache can, then the new account's own.
+ * `window.__history.subscriptions` counts each read's subscriptions.
  * Nothing is sent to a network.
  */
+import { useEffect, useSyncExternalStore } from 'react'
 import type { TipActivitySources } from '../../../lib/account/tipActivity'
 
 const USER = 'qa-user'
+const OTHER = 'qa-other'
 const params = new URLSearchParams(location.search)
 const state = params.get('state') ?? 'full'
+const answerOnRetry = params.get('answer') === 'retry'
 
 /** `api.a.b` is a reference whose string form is "a.b". */
 function reference(path: string): unknown {
@@ -215,20 +226,41 @@ const receivedPassages: Row[] = [
   }),
 ]
 
-const DATA: Record<keyof TipActivitySources, Row[]> =
+type Sources = Record<keyof TipActivitySources, Row[]>
+const NONE: Sources = {
+  sentArticles: [],
+  receivedArticles: [],
+  sentPassages: [],
+  receivedPassages: [],
+}
+const DATA: Sources =
   state === 'empty'
-    ? {
-        sentArticles: [],
-        receivedArticles: [],
-        sentPassages: [],
-        receivedPassages: [],
-      }
+    ? NONE
     : {
         sentArticles: sent,
         receivedArticles: received,
         sentPassages,
         receivedPassages,
       }
+/** The other account's history: one tip it sent, none from the first. */
+const OTHER_DATA: Sources = {
+  ...NONE,
+  sentArticles: [
+    v2({
+      _id: 'other-sent',
+      tipperId: OTHER,
+      authorId: 'grace',
+      authorName: 'Grace Hopper',
+      tipperName: 'QA Other',
+      status: 'CONFIRMED',
+      channel: 'direct',
+      createdAt: at(1),
+      amountCents: 15,
+      stellarAmountXlm: '1.5',
+      ...source('A second account’s pick', 'second-pick', 'grace'),
+    }),
+  ],
+}
 const READS: Record<string, keyof TipActivitySources> = {
   'tips.getUserSentTips': 'sentArticles',
   'tips.getUserReceivedTips': 'receivedArticles',
@@ -236,9 +268,80 @@ const READS: Record<string, keyof TipActivitySources> = {
   'highlightTips.getByAuthor': 'receivedPassages',
 }
 
+/** What the page can change; every change re-renders the reads. */
+const store = {
+  version: 0,
+  user: USER,
+  /** The slow read: pending, answered or failed. */
+  slow: (state === 'slow' ? 'pending' : 'answered') as
+    | 'pending'
+    | 'answered'
+    | 'failed',
+  /** Reads that still return the previous account's rows once. */
+  stale: new Set<string>(),
+  subscriptions: {} as Record<
+    string,
+    { subscribed: number; unsubscribed: number }
+  >,
+}
+const listeners = new Set<() => void>()
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+const changed = () => {
+  store.version += 1
+  listeners.forEach((listener) => listener())
+}
+;(window as unknown as { __history: unknown }).__history = {
+  answer: () => {
+    store.slow = 'answered'
+    changed()
+  },
+  fail: () => {
+    store.slow = 'failed'
+    changed()
+  },
+  switchAccount: () => {
+    store.user = OTHER
+    store.stale = new Set([...Object.keys(READS), 'tabs.getMyTab'])
+    changed()
+  },
+  subscriptions: store.subscriptions,
+}
+
+const dataOf = (user: string) => (user === USER ? DATA : OTHER_DATA)
+
 export function useQuery(ref: unknown, args?: unknown) {
   const name = String(ref)
-  if (args === 'skip') return undefined
+  useSyncExternalStore(subscribe, () => store.version)
+  const skip = args === 'skip'
+  // A subscription per mount, as Convex counts them.
+  useEffect(() => {
+    if (skip) return
+    const count = (store.subscriptions[name] ??= {
+      subscribed: 0,
+      unsubscribed: 0,
+    })
+    count.subscribed += 1
+    if (
+      answerOnRetry &&
+      name === 'tips.getUserReceivedTips' &&
+      count.subscribed > 1 &&
+      store.slow === 'pending'
+    ) {
+      store.slow = 'answered'
+      queueMicrotask(changed)
+    }
+    return () => {
+      count.unsubscribed += 1
+    }
+  }, [name, skip])
+  if (skip) return undefined
+  // The previous account's cached rows, for one render after a switch.
+  const stale = store.stale.delete(name)
+  if (stale) queueMicrotask(changed)
+  const user = stale ? USER : store.user
   // The reader has no tab, so the history does not wait for one.
   if (name === 'tabs.getMyTab') return null
   const read = READS[name]
@@ -247,12 +350,19 @@ export function useQuery(ref: unknown, args?: unknown) {
   // convex/react throws a failed query's error during render.
   if (state === 'error' && read === 'receivedArticles')
     throw new Error('[CONVEX Q(tips:getUserReceivedTips)] Server Error')
-  return DATA[read]
+  if (read === 'receivedArticles' && store.slow === 'pending') return undefined
+  if (read === 'receivedArticles' && store.slow === 'failed')
+    throw new Error('[CONVEX Q(tips:getUserReceivedTips)] Server Error')
+  return dataOf(user)[read]
 }
 
 export function useAuth() {
+  const user = useSyncExternalStore(subscribe, () => store.user)
   return {
-    user: { _id: USER, username: 'qa', name: 'QA Reader' },
+    user:
+      user === USER
+        ? { _id: USER, username: 'qa', name: 'QA Reader' }
+        : { _id: OTHER, username: 'qa-other', name: 'QA Other' },
     isAuthenticated: true,
     isLoading: false,
   }
