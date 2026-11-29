@@ -3884,9 +3884,9 @@ function countingDb(ctx: QueryCtx, count: { reads: number }): QueryCtx {
 describe('the writer’s tab tips waiting to settle (#740)', () => {
   type Cursor = { acceptedAt: number; creationTime: number }
   /**
-   * The release owner's rule (#740): a row says nothing about the reader (no
-   * name, address, key id or receipt sequence). Every row of every page read
-   * here has exactly these fields; a new one fails until it is judged safe.
+   * A waiting row has exactly these fields; none identifies the reader (no
+   * name, address, key id or receipt sequence) (#740). Every row of every
+   * page read here is checked; a new field fails until it is judged safe.
    */
   const ROW_FIELDS = [
     'acceptedAt',
