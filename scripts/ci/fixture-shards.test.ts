@@ -161,21 +161,32 @@ describe('Forcing the full plan', () => {
     }).stdout.trim()
   const pr = {
     EVENT_NAME: 'pull_request',
+    DRAFT: 'false',
     FULL_LABEL: 'false',
     RUN_ATTEMPT: '1',
   }
 
-  it('reads the ci-full label from the pull request', () => {
+  it('reads the ci-full label and the draft flag from the pull request', () => {
     expect(step).toContain(
       "FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}"
     )
+    expect(step).toContain(
+      'DRAFT: ${{ github.event.pull_request.draft == true }}'
+    )
   })
 
-  it('plans everything for the label, a re-run of every job and a push', () => {
-    expect(plan(pr)).toContain('--base HEAD^1 --head HEAD')
-    expect(plan({ ...pr, FULL_LABEL: 'true' })).toContain('--full')
-    expect(plan({ ...pr, RUN_ATTEMPT: '2' })).toContain('--full')
-    expect(plan({ ...pr, EVENT_NAME: 'push' })).toContain('--full')
+  it('hands the event, the draft flag, the label and the attempt to the planner', () => {
+    // The choice itself is `modeFor` (scripts/ci/draft-plan.test.ts).
+    const command = (env: Record<string, string>) =>
+      `scripts/ci/plan.ts --github --event ${env.EVENT_NAME} --draft ${env.DRAFT} --full-label ${env.FULL_LABEL} --attempt ${env.RUN_ATTEMPT} --base HEAD^1 --head HEAD`
+    for (const env of [
+      pr,
+      { ...pr, FULL_LABEL: 'true' },
+      { ...pr, RUN_ATTEMPT: '2' },
+      { ...pr, EVENT_NAME: 'push', DRAFT: 'false' },
+      { ...pr, DRAFT: 'true' },
+    ])
+      expect(plan(env)).toBe(command(env))
   })
 })
 
