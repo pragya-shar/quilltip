@@ -36,9 +36,6 @@
     background: var(--qt-sunk);
     box-shadow: inset 0 0 0 1px var(--qt-line);
   }
-  .qt-shelf__more {
-    margin: var(--qt-space-2) 0 0;
-  }
   .qt-shelf > .qt-heading {
     margin: 0 0 var(--qt-space-6);
     /* At the right, room for the way to You. */
@@ -216,5 +213,8 @@
   .qt-shelf__more {
     margin: var(--qt-space-3) 0 0;
     text-align: center;
+  }
+  .qt-shelf__testnet {
+    margin: var(--qt-space-3) var(--qt-space-1) 0;
   }
 }

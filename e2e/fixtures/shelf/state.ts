@@ -58,6 +58,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       amount: { cents: 300, display: '$3.00' },
       status: 'sent',
       at: NOW - 60 * 60 * 1000,
+      note: null,
     },
     {
       id: 'tipfixture0002',
@@ -67,6 +68,8 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       amount: { cents: 100, display: '$1.00' },
       status: 'not-paid',
       at: NOW - 3 * 24 * 60 * 60 * 1000,
+      // The money layer's sentence for an expired tip with nothing paid.
+      note: 'Did not complete. $1.00 is back in your balance.',
     },
     {
       id: 'tipfixture0003',
@@ -79,6 +82,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       amount: { cents: 100, display: '$1.00' },
       status: 'on-chain',
       at: NOW - 5 * 24 * 60 * 60 * 1000,
+      note: null,
     },
     {
       id: 'tipfixture0004',
@@ -88,6 +92,7 @@ export function fixtureTips(state: ShelfState): ShelfTip[] {
       amount: { cents: 100, display: '$1.00' },
       status: 'on-chain',
       at: NOW - 8 * 24 * 60 * 60 * 1000,
+      note: null,
     },
   ]
 }

@@ -247,7 +247,13 @@ test.describe('with script', () => {
     const whole = tips(page).getByRole('button', {
       name: /The whole article: Against the infinite scroll/,
     })
-    await expect(whole).toContainText('This tip could not complete.')
+    // The money layer's own sentence, and the testnet line once.
+    await expect(whole).toContainText(
+      'Did not complete. $1.00 is back in your balance.'
+    )
+    await expect(
+      tips(page).getByText('Testnet. Practice money only.')
+    ).toHaveCount(1)
     await first.click()
     const receipt = page.getByRole('dialog', { name: 'Receipt' })
     await expect(receipt).toBeVisible()

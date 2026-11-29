@@ -25,6 +25,9 @@ export type ShelfTip = {
   amount: Money
   status: 'sending' | 'sent' | 'on-chain' | 'not-paid'
   at: number
+  /** The money layer's own sentence for a tip not paid in full (waiting
+   * for the balance, paid in part, back in the balance); null otherwise. */
+  note: string | null
 }
 
 /** The reader's tips: a page of the money layer's reader activity. */

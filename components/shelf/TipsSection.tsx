@@ -1,5 +1,6 @@
 'use client'
 
+import { TestnetNote } from '@/system/components/TestnetNote'
 import { directionOf } from '@/lib/text/direction'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
@@ -80,16 +81,15 @@ export function TipsSection({
                     <span className="qt-visually-hidden">, </span>
                     {dayLabel(tip.at, now)}
                   </span>
-                  {tip.status === 'not-paid' ? (
-                    <span className="qt-shelf__note">
-                      This tip could not complete. The money went back to your
-                      balance.
-                    </span>
+                  {tip.note ? (
+                    <span className="qt-shelf__note">{tip.note}</span>
                   ) : null}
                 </button>
               </li>
             ))}
           </ul>
+          {/* Amounts on screen: once, that they are practice money. */}
+          <TestnetNote className="qt-shelf__testnet" />
           <p className="qt-shelf__more">
             <Button variant="quiet" onClick={() => sheetStack.open('pocket')}>
               All in Balance
