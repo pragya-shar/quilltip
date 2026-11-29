@@ -10,6 +10,7 @@ import {
   landingOf,
   shareDescription,
   sharePath,
+  type SharedLanding,
 } from '@/lib/share/landing'
 import { readShare } from '@/lib/share/readShare'
 import {
@@ -39,21 +40,54 @@ const reads = {
   proxyMissing: proxyAnsweredMissing,
 }
 
+type Loaded =
+  | { kind: 'missing' }
+  | { kind: 'unreachable' }
+  | {
+      kind: 'found'
+      landing: SharedLanding
+      article: PublishedArticle
+      startedAt: number
+    }
+
+type PublishedArticle = NonNullable<
+  Awaited<ReturnType<typeof getPublishedArticle>>
+>
+
 /**
  * The share and its article, under one read limit for both (1.5 s, as the
  * article page): the share first, the article in what is left.
  */
-async function load(code: string) {
+async function load(code: string): Promise<Loaded> {
   const startedAt = Date.now()
   const share = await readShare(code)
-  if (share.kind !== 'found') return { share, startedAt } as const
+  if (share.kind !== 'found') return share
   const landing = landingOf(code, share.resolved)
   const parts = articleParts(share.resolved.article.href)
-  if (!landing || !parts) return { share: { kind: 'missing' }, startedAt } as const
+  if (!landing || !parts) return { kind: 'missing' }
   const left = READ_LIMIT_MS - (Date.now() - startedAt)
-  if (left <= 0) return { share: { kind: 'unreachable' }, startedAt } as const
+  if (left <= 0) return { kind: 'unreachable' }
   const article = await loadArticle(parts.username, parts.slug, reads, left)
-  return { share, landing, article, startedAt } as const
+  if (article.kind === 'found')
+    return { kind: 'found', landing, article: article.article, startedAt }
+  return article.kind === 'unreachable'
+    ? { kind: 'unreachable' }
+    : { kind: 'missing' }
+}
+
+/** The article's unreachable state, with Try again on this address. */
+function unreachable(code: string) {
+  return (
+    <PushedScreen>
+      <div className="qt-page" data-width="read">
+        <PushedHeader fallbackHref="/" backLabel="Back to Today" />
+        <ReadingUnavailable
+          what="This article"
+          retryHref={retryHrefFor(sharePath(code), {})}
+        />
+      </div>
+    </PushedScreen>
+  )
 }
 
 export async function generateMetadata({
@@ -61,20 +95,15 @@ export async function generateMetadata({
 }: SharePageProps): Promise<Metadata> {
   const { code } = await params
   const loaded = await load(code)
-  if (loaded.share.kind === 'unreachable')
-    return { title: 'Article unavailable', robots: { index: false } }
-  if (
-    loaded.share.kind !== 'found' ||
-    !('article' in loaded) ||
-    loaded.article.kind !== 'found'
-  )
+  if (loaded.kind !== 'found')
     return {
-      title: loaded.article?.kind === 'unreachable'
-        ? 'Article unavailable'
-        : 'Page not found',
+      title:
+        loaded.kind === 'unreachable'
+          ? 'Article unavailable'
+          : 'Page not found',
       robots: { index: false },
     }
-  const article = loaded.article.article
+  const article = loaded.article
   const authorName = article.author.name || article.author.username
   const description = shareDescription(
     loaded.landing,
@@ -112,20 +141,6 @@ export async function generateMetadata({
   }
 }
 
-function Unreachable({ code }: { code: string }) {
-  return (
-    <PushedScreen>
-      <div className="qt-page" data-width="read">
-        <PushedHeader fallbackHref="/" backLabel="Back to Today" />
-        <ReadingUnavailable
-          what="This article"
-          retryHref={retryHrefFor(sharePath(code), {})}
-        />
-      </div>
-    </PushedScreen>
-  )
-}
-
 /**
  * A shared line: the article view, server-rendered, with the shared line
  * chosen before paint (`shared`), or, when the line changed, the article
@@ -136,14 +151,12 @@ function Unreachable({ code }: { code: string }) {
 export default async function SharePage({ params }: SharePageProps) {
   const { code } = await params
   const loaded = await load(code)
-  if (loaded.share.kind === 'unreachable') return <Unreachable code={code} />
-  if (loaded.share.kind !== 'found' || !('article' in loaded)) notFound()
-  if (loaded.article.kind === 'unreachable') return <Unreachable code={code} />
-  if (loaded.article.kind !== 'found') notFound()
-  const article = loaded.article.article
+  if (loaded.kind === 'unreachable') return unreachable(code)
+  if (loaded.kind === 'missing') notFound()
+  const article = loaded.article
 
   const { html } = renderReadingHtml(article.content)
-  if (html === undefined) return <Unreachable code={code} />
+  if (html === undefined) return unreachable(code)
   const left = readNextBudget(Date.now() - loaded.startedAt)
   const [readNext, tippable, tipTerms] = await Promise.all([
     readNextFor(article._id, left),

@@ -5,6 +5,7 @@ import { copyText } from '../clipboard'
 import { showToast } from '../toast'
 import { Button } from './Button'
 import { TextField } from './TextField'
+import { useLateFlag } from './useLateFlag'
 
 export const COPY_LINK_TOAST = {
   title: 'Link copied',
@@ -21,7 +22,8 @@ export const LINK_COPIED_MS = 2000
 
 type CopyLinkChoiceProps = {
   /** The absolute address to copy. Null while it is being made: the
-   * button shows as busy and a press does nothing. */
+   * button ignores presses at once and shows a spinner after
+   * `SPINNER_AFTER_MS`. */
   href: string | null
   primary?: boolean
   /** How a copy is confirmed: a toast (default), or the button's own
@@ -51,6 +53,7 @@ export function CopyLinkChoice({
   const [busy, setBusy] = useState(false)
   const [copiedAt, setCopiedAt] = useState<number | null>(null)
   const field = useRef<HTMLInputElement>(null)
+  const waitShown = useLateFlag(href === null)
   // The sheet can close while the browser copies: after that, nothing here
   // changes. A copy that worked still says so, since the toast outlives the
   // sheet. A second press during a copy is ignored before any re-render.
@@ -108,7 +111,8 @@ export function CopyLinkChoice({
       <Button
         variant={primary ? 'primary' : 'secondary'}
         block
-        loading={busy || href === null}
+        loading={busy || waitShown}
+        unavailable={href === null}
         onClick={() => void copy()}
       >
         {copiedAt !== null ? LINK_COPIED : children}
