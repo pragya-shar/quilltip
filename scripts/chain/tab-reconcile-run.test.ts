@@ -25,7 +25,7 @@ import {
   voucherRow,
   withTabEnv,
 } from './tab-kit'
-import { answerView, type FakeTab } from './tab-views'
+import { answerView, viewData, type FakeTab } from './tab-views'
 
 withTabEnv()
 
@@ -80,12 +80,16 @@ function chainAt(balance: bigint, o: Partial<FakeTab> = {}) {
     if (method !== 'simulateTransaction') {
       throw new Error(`unexpected RPC ${method}`)
     }
-    const { ledger, value } = answerView(
-      tab,
-      (params as { transaction: string }).transaction,
-      n++
-    )
-    return { latestLedger: ledger, results: [{ xdr: value.toXDR('base64') }] }
+    const {
+      method: view,
+      ledger,
+      value,
+    } = answerView(tab, (params as { transaction: string }).transaction, n++)
+    return {
+      latestLedger: ledger,
+      results: [{ xdr: value.toXDR('base64') }],
+      ...viewData(view),
+    }
   })
   vi.stubGlobal('fetch', fetch)
   return { calls: () => n }
