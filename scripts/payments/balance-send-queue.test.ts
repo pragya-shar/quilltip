@@ -600,6 +600,22 @@ describe('a tip is never sent unsaved', () => {
     }
   }
 
+  it('requires durable storage for the signed submit', () => {
+    const outbox = createOutbox(null)
+    const tip = entry(A)
+    outbox.put(tip)
+    expect(outbox.update(tip.requestId, { submit: SIGNED })).toBe(false)
+  })
+
+  it('reports an unsuccessful save when the entry has already been removed', () => {
+    const outbox = createOutbox(memoryStore())
+    const tip = entry(A)
+    outbox.put(tip)
+    outbox.remove(tip.requestId)
+    expect(outbox.update(tip.requestId, { submit: SIGNED })).toBe(false)
+    expect(outbox.list(A.userId)).toEqual([])
+  })
+
   it('makes no submit when storage refuses the signed tip, and says it was not sent', async () => {
     const data = new Map<string, string>()
     const outbox = createOutbox({

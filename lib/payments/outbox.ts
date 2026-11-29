@@ -89,8 +89,8 @@ function defaultStore(): Store | null {
 }
 
 /**
- * One outbox per page. Storage that is missing or blocked falls back to
- * memory: tips still send, but a reload in the middle cannot resume them.
+ * One outbox per page. Memory keeps the current page responsive when storage
+ * is unavailable. A signed tip needs a durable save before submission.
  */
 export function createOutbox(store: Store | null = defaultStore()): Outbox {
   let memory: OutboxEntry[] = []
@@ -107,10 +107,10 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
       return memory
     }
   }
-  /** True when storage holds the entries (or there is no storage). */
+  /** True only when storage holds the entries. */
   const write = (entries: OutboxEntry[]): boolean => {
     memory = entries
-    let kept = true
+    let kept = store !== null
     try {
       store?.setItem(KEY, JSON.stringify(entries))
     } catch {
@@ -141,10 +141,14 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
         was?.submit && !entry.submit ? { ...entry, submit: was.submit } : entry
       write([...entries.filter((e) => e.requestId !== entry.requestId), next])
     },
-    update: (requestId, patch) =>
-      write(
-        read().map((e) => (e.requestId === requestId ? { ...e, ...patch } : e))
-      ),
+    update: (requestId, patch) => {
+      const entries = read()
+      const index = entries.findIndex((entry) => entry.requestId === requestId)
+      if (index === -1) return false
+      const updated = entries.slice()
+      updated[index] = { ...entries[index]!, ...patch }
+      return write(updated)
+    },
     remove: (requestId) => {
       write(read().filter((e) => e.requestId !== requestId))
     },
