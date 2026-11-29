@@ -915,7 +915,7 @@ describe('the opening is an article a reader can tip', () => {
     expect(result.opening!.articleId).toBe(ids[0])
   })
 
-  test('an article with tips on opens even when the reader finished it, over articles with tips off', async () => {
+  test('an article the reader finished does not open over unfinished ones with tips off', async () => {
     const t = convexTest(schema, modules)
     // Only w1's article has tips on, and the reader has finished it.
     const ids = await three(t, [false, true, false])
@@ -923,7 +923,8 @@ describe('the opening is an article a reader can tip', () => {
       at: NOW,
       exclude: [ids[1]!],
     })
-    expect(result.opening!.articleId).toBe(ids[1])
+    // The newest unfinished article opens (w0's, a day before NOW).
+    expect(result.opening!.articleId).toBe(ids[0])
   })
 
   /** Two writers: `a` and `b`, a day and two days old, with these bodies. */

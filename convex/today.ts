@@ -75,7 +75,8 @@ type Candidate = {
  * One candidate per writer (their newest eligible article) among the
  * articles published in [from, before), newest first, added to `byWriter`
  * (a writer already there keeps their place). Pages are read until `wanted`
- * writers are found or `pages` pages were read; returns the pages read.
+ * writers are found and `opener.found` holds (a candidate that may open
+ * Today was seen), or `pages` pages were read; returns the pages read.
  * Both passes of a call share CANDIDATE_PAGES, so a call reads at most
  * CANDIDATE_PAGE × CANDIDATE_PAGES (200) article documents.
  *
@@ -91,7 +92,8 @@ async function candidates(
   wanted: number,
   byWriter: Map<string, Candidate>,
   pages: number,
-  fallback: { newest: Candidate | null }
+  fallback: { newest: Candidate | null },
+  opener: { found: boolean; check: (c: Candidate) => Promise<boolean> }
 ): Promise<number> {
   const seen = new Set<string>()
   let bound = { time: range.before, inclusive: false }
@@ -133,10 +135,12 @@ async function candidates(
         continue
       }
       if (byWriter.has(article.authorId)) continue
-      byWriter.set(article.authorId, { article, opening })
+      const candidate = { article, opening }
+      byWriter.set(article.authorId, candidate)
+      if (!opener.found) opener.found = await opener.check(candidate)
     }
     if (docs.length < CANDIDATE_PAGE) break
-    if (byWriter.size >= wanted) break
+    if (byWriter.size >= wanted && opener.found) break
     const oldest = docs[docs.length - 1]!.publishedAt
     if (oldest === undefined) break
     bound = { time: oldest, inclusive: fresh > 0 }
@@ -152,8 +156,17 @@ async function candidates(
  * convex/lib/todayOpening.ts.
  *
  * `at` is the moment (ms) the caller renders for. `exclude` lists article
- * ids the reader opened or finished (from their browser's cookies); they
- * are skipped while another candidate exists.
+ * ids the reader opened or finished (from their browser's cookies). Such an
+ * article opens Today only when no other candidate is left, and it is not
+ * listed in More to read.
+ *
+ * The opening: among the articles not excluded, the first in the hour's
+ * order that a reader can tip and read on in (tips on, a writer who can
+ * receive, at least MIN_WORDS_AFTER_OPENING words after the opening), else
+ * the newest of them; only when every candidate is excluded, the first
+ * excluded one that qualifies, else the newest. The read goes on, within
+ * CANDIDATE_PAGES (at most 200 articles), until a candidate not excluded
+ * qualifies.
  */
 export const opening = query({
   args: {
@@ -169,6 +182,39 @@ export const opening = query({
     // Enough writers for the opening and the list, plus some skipped ones
     // (at most 20 count toward the read; the rest only reorder).
     const wanted = 1 + MORE_LIMIT + Math.min(skip.size, SKIP_READ_LIMIT)
+    // An article may open Today when a reader can tip it and read on in it:
+    // its tips are on and its writer can receive (`articleTipPayee`), and
+    // at least MIN_WORDS_AFTER_OPENING words follow its opening (counted
+    // from the document this read already loaded).
+    const chain = readChainEnv()
+    const writers = new Map<string, Doc<'users'> | null>()
+    const writerOf = async (id: Doc<'articles'>['authorId']) => {
+      if (!writers.has(id)) writers.set(id, await ctx.db.get(id))
+      return writers.get(id)!
+    }
+    const verdicts = new Map<string, boolean>()
+    const eligible = async ({ article, opening: text }: Candidate) => {
+      const known = verdicts.get(article._id)
+      if (known !== undefined) return known
+      let ok = text.totalWords - text.shownWords >= MIN_WORDS_AFTER_OPENING
+      if (ok) {
+        const writer = await writerOf(article.authorId)
+        ok =
+          !!writer?.username.trim() &&
+          'payee' in (await articleTipPayee(ctx, article, chain, writer))
+      }
+      verdicts.set(article._id, ok)
+      return ok
+    }
+    // The read goes on, within its pages, until an article the reader has
+    // not finished may open Today, so one is not hidden behind recent
+    // articles that cannot.
+    const opener = {
+      found: false,
+      check: (c: Candidate) =>
+        skip.has(c.article._id) ? Promise.resolve(false) : eligible(c),
+    }
+
     // Articles published before this hour began come first, in the hour's
     // order, so the opening holds for the hour once one exists.
     const before = new Map<string, Candidate>()
@@ -179,7 +225,8 @@ export const opening = query({
       wanted,
       before,
       CANDIDATE_PAGES,
-      fallback
+      fallback,
+      opener
     )
     const compare = compareForWindow(window.index)
     const ranked = [...before.values()].sort((a, b) =>
@@ -188,7 +235,7 @@ export const opening = query({
     // Too few: the hour's own articles, up to `at`, follow, newest first, so
     // Today is never empty while an eligible article is published. In an
     // hour with no older article, the newest opens Today.
-    if (before.size < wanted && used < CANDIDATE_PAGES) {
+    if ((before.size < wanted || !opener.found) && used < CANDIDATE_PAGES) {
       const today = new Map(before)
       await candidates(
         ctx,
@@ -196,7 +243,8 @@ export const opening = query({
         wanted,
         today,
         CANDIDATE_PAGES - used,
-        fallback
+        fallback,
+        opener
       )
       for (const [writer, candidate] of today)
         if (!before.has(writer)) ranked.push(candidate)
@@ -207,42 +255,32 @@ export const opening = query({
       ...ranked.filter(({ article }) => skip.has(article._id)),
     ]
 
-    // The opening is an article a reader can tip and read on in: the first
-    // in this order whose tips are on, whose writer can receive
-    // (`articleTipPayee`) and which has at least MIN_WORDS_AFTER_OPENING
-    // words after its opening (counted from the document this read already
-    // loaded). With none, the newest opens. Today draws no tip control
-    // either way: the article page reads the article's own state when it
-    // opens. Every other article keeps its place in More to read.
-    const chain = readChainEnv()
-    const writers = new Map<string, Doc<'users'> | null>()
-    const writerOf = async (id: Doc<'articles'>['authorId']) => {
-      if (!writers.has(id)) writers.set(id, await ctx.db.get(id))
-      return writers.get(id)!
-    }
-    let pick = -1
-    for (let i = 0; i < ordered.length && pick < 0; i++) {
-      const { article, opening: text } = ordered[i]!
-      if (text.totalWords - text.shownWords < MIN_WORDS_AFTER_OPENING) continue
-      const writer = await writerOf(article.authorId)
-      if (!writer?.username.trim()) continue
-      if ('payee' in (await articleTipPayee(ctx, article, chain, writer)))
-        pick = i
-    }
-    if (pick < 0) {
-      // The newest, among the articles not skipped while there are any.
-      const fresh = ordered.filter(({ article }) => !skip.has(article._id))
-      const pool = fresh.length ? fresh : ordered
-      const newest = pool.reduce<Candidate | null>(
+    // The opening: among the articles the reader has not finished, the
+    // first in this order that may open Today, else the newest of them.
+    // A finished article opens only when no other is left: then the first
+    // finished one that may open, else the newest. Today draws no tip
+    // control either way: the article page reads the article's own state
+    // when it opens. Every other article keeps its place in More to read.
+    const newestOf = (pool: Candidate[]) =>
+      pool.reduce<Candidate | null>(
         (best, c) =>
           !best || c.article.publishedAt! > best.article.publishedAt!
             ? c
             : best,
         null
       )
-      pick = newest ? ordered.indexOf(newest) : -1
+    const firstEligible = async (pool: Candidate[]) => {
+      for (const c of pool) if (await eligible(c)) return c
+      return null
     }
-    if (pick > 0) ordered.unshift(...ordered.splice(pick, 1))
+    const unfinished = ordered.filter(({ article }) => !skip.has(article._id))
+    const finished = ordered.filter(({ article }) => skip.has(article._id))
+    const chosen =
+      (await firstEligible(unfinished)) ??
+      newestOf(unfinished) ??
+      (await firstEligible(finished)) ??
+      newestOf(finished)
+    if (chosen) ordered.unshift(...ordered.splice(ordered.indexOf(chosen), 1))
 
     let opening: (typeof openingValidator)['type'] | null = null
     const more: (typeof moreValidator)['type'][] = []
