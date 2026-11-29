@@ -2335,3 +2335,43 @@ test('with a balance and this device not set up, one press leads to the set-up a
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   expect((await server(page)).requests).toBe(0)
 })
+
+// The article's live reads are optional: a read that fails leaves the text
+// on the page. The version read failing closes tipping, since nothing is
+// known of the article; the kept-lines read failing marks no kept lines.
+
+test('a failed version read keeps the article on the page and closes tipping', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await open(page, '&doc=throw')
+  await page.waitForTimeout(400)
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await expect(page.getByText('This article is not here')).toHaveCount(0)
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Tipping is not available now.')
+  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  // Lines can still be chosen and read.
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await expect(dock.getByRole('button', { name: /^Tip/ })).toHaveCount(0)
+  expect((await server(page)).requests).toBe(0)
+  // The failure stays inside the island: nothing reaches the page.
+  expect(errors.filter((m) => !m.includes('[fixture]'))).toEqual([])
+})
+
+test('a failed kept-lines read keeps the article and tipping', async ({
+  page,
+}) => {
+  await open(page, '&kept=throw')
+  await page.waitForTimeout(400)
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveCount(0)
+})

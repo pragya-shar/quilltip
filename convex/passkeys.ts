@@ -100,12 +100,13 @@ import {
   isPasskeyCode,
   type PasskeyCode,
 } from './lib/passkey/messages'
+import { FRESH_SESSION_MAX_AGE_MS } from './lib/freshSession'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** Convex Auth's Password provider id (`convex/auth.ts`). */
 const PASSWORD_PROVIDER = 'password'
 /** A session older than this must sign in again before it adds a passkey. */
-export const ADD_PASSKEY_SESSION_MAX_AGE_MS = 10 * 60_000
+export const ADD_PASSKEY_SESSION_MAX_AGE_MS = FRESH_SESSION_MAX_AGE_MS
 /** Registration challenges issued to everyone together, per window. */
 export const CHALLENGES_PER_WINDOW = 600
 export const CHALLENGE_WINDOW_MS = 10 * 60_000
@@ -568,6 +569,11 @@ const verifiedValidator = v.object({
  * deployment sets `PASSKEY_REGISTRATION=open`, exactly. Closed, every step
  * that begins or completes a registration, or adds a passkey to an account,
  * refuses with `PASSKEY_UNAVAILABLE` before it writes anything.
+ *
+ * Closing it stops new passkeys only. The deploy of an account whose
+ * passkey was made while it was open goes on (`passkeyDeploy`, retries and
+ * the sweep): that person already holds the passkey and its address, and
+ * stopping the deploy would leave an account that signs in but never opens.
  */
 export function registrationOpen(
   env: Record<string, string | undefined> = process.env
