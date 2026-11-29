@@ -16,6 +16,7 @@ export {
   sessionKeyStatus,
   supportsWebCryptoEd25519,
   tabKeyState,
+  type GenerateOptions,
   type KeyStatus,
   type LocalSessionKeyInfo,
   type ServerSessionKey,

@@ -20,11 +20,22 @@ export type TabClientErrorCode =
 
 export class TabClientError extends Error {
   readonly code: TabClientErrorCode
+  /**
+   * Plain facts for a report, such as each failed attempt's step and error
+   * name. Never key material.
+   */
+  readonly detail: readonly string[]
 
-  constructor(code: TabClientErrorCode, message: string, cause?: unknown) {
+  constructor(
+    code: TabClientErrorCode,
+    message: string,
+    cause?: unknown,
+    detail: readonly string[] = []
+  ) {
     super(message, cause === undefined ? undefined : { cause })
     this.name = 'TabClientError'
     this.code = code
+    this.detail = detail
   }
 }
 

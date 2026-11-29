@@ -234,7 +234,10 @@ vouchers this browser signed can be promoted, so this adds no exposure.
   failure is a failed attempt: `generate` tries again, up to
   `WEBCRYPTO_ATTEMPTS`, then rejects with `CRYPTO_UNAVAILABLE` and stores no
   key. `supportsWebCryptoEd25519` caches only an answer, never a failed check,
-  which it rejects with `CRYPTO_UNAVAILABLE` (#764).
+  which it rejects with `CRYPTO_UNAVAILABLE` (#764). The error's `detail`
+  lists each failed attempt's step and error name, never key material.
+  `generate(scope, { signal })` stops between steps once the signal aborts:
+  no further attempt starts and no key is stored.
 - **Eviction.** Clearing site data, or Safari's 7-day eviction without a visit,
   removes the key and the ledger together. The tab shows `missing`; the reader
   registers a new key. Funds are not affected.

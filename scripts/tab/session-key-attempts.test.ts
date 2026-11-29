@@ -5,22 +5,24 @@
  * any other failure is retried a bounded number of times, then the key step
  * fails with no key.
  *
- * This file is its own module context: the page's cached answer starts empty
- * here, and only the tests that pass `globalThis.crypto` touch it.
+ * Every test here passes a `Crypto` that is not `globalThis.crypto`, so none
+ * of them reads or fills the page's cached answer, and they pass in any
+ * order. The cache has its own file: session-key-cache.test.ts.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   TabClientError,
   WEBCRYPTO_ATTEMPTS,
+  WEBCRYPTO_RETRY_PAUSE_MS,
   createSessionKeyStore,
   supportsWebCryptoEd25519,
   type SessionKey,
   type SessionKeyStore,
+  type SessionKeyStoreOptions,
 } from '../../lib/stellar/v2/tab'
 import { SCOPE, freshDb } from './helpers'
 
-/** The real method, captured before any test spies on it. */
 const realGenerateKey = crypto.subtle.generateKey.bind(crypto.subtle)
 
 type Method = 'generateKey' | 'sign' | 'verify' | 'exportKey'
@@ -28,7 +30,7 @@ type Method = 'generateKey' | 'sign' | 'verify' | 'exportKey'
 type Override = (call: number, args: unknown[]) => Promise<unknown> | undefined
 
 /** A `Crypto` that is not `globalThis.crypto`, so nothing is cached. */
-function fakeCrypto(overrides: Partial<Record<Method, Override>>) {
+function fakeCrypto(overrides: Partial<Record<Method, Override>> = {}) {
   const calls: Record<Method, number> = {
     generateKey: 0,
     sign: 0,
@@ -41,11 +43,10 @@ function fakeCrypto(overrides: Partial<Record<Method, Override>>) {
       if (typeof value !== 'function') return value
       const real = value.bind(target) as (...args: unknown[]) => unknown
       const name = prop as Method
-      const override = overrides[name]
       if (!(name in calls)) return real
       return (...args: unknown[]) => {
         calls[name] += 1
-        return override?.(calls[name], args) ?? real(...args)
+        return overrides[name]?.(calls[name], args) ?? real(...args)
       }
     },
   })
@@ -61,24 +62,63 @@ function fakeCrypto(overrides: Partial<Record<Method, Override>>) {
 const fail = (name: string) => () =>
   Promise.reject(new DOMException('stand-in failure', name))
 
+/** A key pair whose private half IndexedDB cannot clone (it holds a function). */
+const unclonable: Override = (_call, args) =>
+  realGenerateKey(...(args as Parameters<SubtleCrypto['generateKey']>)).then(
+    (pair) => ({
+      privateKey: { sign: () => undefined },
+      publicKey: (pair as CryptoKeyPair).publicKey,
+    })
+  )
+
+/** generateKey calls 2n are the key of attempt n when every check passes. */
+const unclonableOn =
+  (...calls: number[]): Override =>
+  (call, args) =>
+    calls.includes(call) ? unclonable(call, args) : undefined
+
+/**
+ * No real waiting: records each pause and resolves at once. A third pause
+ * means a fourth attempt, so it rejects: an unbounded retry fails the test
+ * instead of spinning.
+ */
+function fakeSleep() {
+  const pauses: number[] = []
+  return {
+    pauses,
+    sleep: (ms: number) => {
+      pauses.push(ms)
+      return pauses.length > 2
+        ? Promise.reject(new Error('a fourth attempt started'))
+        : Promise.resolve()
+    },
+  }
+}
+
+function storeWith(cryptoImpl: Crypto, extra: SessionKeyStoreOptions = {}) {
+  const db = freshDb()
+  const { sleep } = fakeSleep()
+  const options = { ...db, crypto: cryptoImpl, sleep, ...extra }
+  return {
+    store: createSessionKeyStore(options),
+    reopen: () => createSessionKeyStore(options),
+  }
+}
+
 /** Every way to read the backend: the handle, a list, and a reloaded store. */
 async function backendsOf(
   store: SessionKeyStore,
   key: SessionKey,
   reopen: () => SessionKeyStore
 ) {
-  const listed = (await store.list(SCOPE)).map((k) => k.info)
-  const reloaded = (await reopen().list(SCOPE)).map((k) => k.info)
+  const pick = (k: { backend: string; extractable: boolean }) => ({
+    backend: k.backend,
+    extractable: k.extractable,
+  })
   return {
-    handle: { backend: key.info.backend, extractable: key.info.extractable },
-    listed: listed.map((k) => ({
-      backend: k.backend,
-      extractable: k.extractable,
-    })),
-    reloaded: reloaded.map((k) => ({
-      backend: k.backend,
-      extractable: k.extractable,
-    })),
+    handle: pick(key.info),
+    listed: (await store.list(SCOPE)).map((k) => pick(k.info)),
+    reloaded: (await reopen().list(SCOPE)).map((k) => pick(k.info)),
   }
 }
 
@@ -91,17 +131,17 @@ const everywhere = (info: typeof WEBCRYPTO | typeof NOBLE) => ({
 })
 
 async function generateWith(cryptoImpl: Crypto) {
-  const db = freshDb()
-  const store = createSessionKeyStore({ ...db, crypto: cryptoImpl })
+  const { store, reopen } = storeWith(cryptoImpl)
   const key = await store.generate(SCOPE)
-  return backendsOf(store, key, () =>
-    createSessionKeyStore({ ...db, crypto: cryptoImpl })
-  )
+  return backendsOf(store, key, reopen)
 }
 
-/** Generates expecting the bounded retry to fail; returns what is stored. */
-async function failedGenerate(cryptoImpl: Crypto) {
-  const store = createSessionKeyStore({ ...freshDb(), crypto: cryptoImpl })
+/** Generates expecting a failure; returns the error and what is stored. */
+async function failedGenerate(
+  cryptoImpl: Crypto,
+  extra: SessionKeyStoreOptions = {}
+) {
+  const { store } = storeWith(cryptoImpl, extra)
   const error = await store.generate(SCOPE).then(
     () => null,
     (e: unknown) => e
@@ -109,7 +149,20 @@ async function failedGenerate(cryptoImpl: Crypto) {
   return { error, stored: await store.list(SCOPE) }
 }
 
-afterEach(() => vi.restoreAllMocks())
+function errorNameOf(error: unknown): string | undefined {
+  const inner = error instanceof TabClientError ? error.cause : error
+  return (inner as { name?: string } | undefined)?.name
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+it('the numbers: 3 attempts, pauses of 100 then 200 ms', () => {
+  expect(WEBCRYPTO_ATTEMPTS).toBe(3)
+  expect(WEBCRYPTO_RETRY_PAUSE_MS).toBe(100)
+})
 
 describe('a definite "not supported" selects the fallback', () => {
   it('no subtle (an insecure context)', async () => {
@@ -138,17 +191,26 @@ describe('any other failure is a failed attempt, never the fallback', () => {
     for (const name of ['OperationError', 'UnknownError', 'TypeError']) {
       it(`${name} from ${step} on every attempt: no key, CRYPTO_UNAVAILABLE`, async () => {
         const { crypto: fake, calls } = fakeCrypto({ [step]: fail(name) })
-        await expect(supportsWebCryptoEd25519(fake)).rejects.toMatchObject({
+        const check = await supportsWebCryptoEd25519(fake).then(
+          () => null,
+          (e: unknown) => e
+        )
+        expect(check).toMatchObject({
           code: 'CRYPTO_UNAVAILABLE',
+          detail: [`check.${step}: ${name}`],
         })
         calls[step] = 0
         const { error, stored } = await failedGenerate(fake)
         expect(error).toBeInstanceOf(TabClientError)
-        expect(error).toMatchObject({ code: 'CRYPTO_UNAVAILABLE' })
+        expect(error).toMatchObject({
+          code: 'CRYPTO_UNAVAILABLE',
+          // The report's facts: attempt, step, error name. No key material.
+          detail: [1, 2, 3].map((n) => `${n} check.${step}: ${name}`),
+        })
         expect(((error as Error).cause as Error).name).toBe(name)
         expect(stored).toEqual([])
         // The bounded retry: one check per attempt, then it stops.
-        expect(calls[step]).toBe(WEBCRYPTO_ATTEMPTS)
+        expect(calls[step]).toBe(3)
       })
     }
   }
@@ -161,11 +223,11 @@ describe('any other failure is a failed attempt, never the fallback', () => {
           'verify',
         ]),
     })
-    await expect(supportsWebCryptoEd25519(fake)).rejects.toMatchObject({
-      code: 'CRYPTO_UNAVAILABLE',
-    })
     const { error, stored } = await failedGenerate(fake)
-    expect(error).toMatchObject({ code: 'CRYPTO_UNAVAILABLE' })
+    expect(error).toMatchObject({
+      code: 'CRYPTO_UNAVAILABLE',
+      detail: [1, 2, 3].map((n) => `${n} check.extractable: Error`),
+    })
     expect(stored).toEqual([])
   })
 
@@ -173,11 +235,28 @@ describe('any other failure is a failed attempt, never the fallback', () => {
     const { crypto: fake } = fakeCrypto({
       verify: () => Promise.resolve(false),
     })
-    await expect(supportsWebCryptoEd25519(fake)).rejects.toMatchObject({
+    const { error, stored } = await failedGenerate(fake)
+    expect(error).toMatchObject({
       code: 'CRYPTO_UNAVAILABLE',
+      detail: [1, 2, 3].map((n) => `${n} check.verify: Error`),
     })
-    const { error } = await failedGenerate(fake)
-    expect(error).toMatchObject({ code: 'CRYPTO_UNAVAILABLE' })
+    expect(stored).toEqual([])
+  })
+
+  it('a storage failure other than DataCloneError is thrown at once: one attempt, no key', async () => {
+    const { crypto: fake, calls } = fakeCrypto()
+    const add = vi
+      .spyOn(IDBObjectStore.prototype, 'add')
+      .mockImplementationOnce(() => {
+        throw new DOMException('stand-in failure', 'QuotaExceededError')
+      })
+    const { error, stored } = await failedGenerate(fake)
+    expect(error).toBeTruthy()
+    expect(errorNameOf(error)).toBe('QuotaExceededError')
+    // One check and one key: no second attempt, no fallback key.
+    expect(calls.generateKey).toBe(2)
+    expect(add).toHaveBeenCalledTimes(1)
+    expect(stored).toEqual([])
   })
 })
 
@@ -200,82 +279,129 @@ describe('a failed attempt is retried', () => {
     expect(calls.exportKey).toBe(2)
   })
 
-  it('a failed attempt on the last try still ends with no key', async () => {
+  it('a failure on every try ends with no key; the next call is a new step', async () => {
     const { crypto: fake, calls } = fakeCrypto({
-      sign: (call) =>
-        call <= WEBCRYPTO_ATTEMPTS ? fail('OperationError')() : undefined,
+      sign: (call) => (call <= 3 ? fail('OperationError')() : undefined),
     })
     const { error, stored } = await failedGenerate(fake)
     expect(error).toMatchObject({ code: 'CRYPTO_UNAVAILABLE' })
     expect(stored).toEqual([])
-    expect(calls.sign).toBe(WEBCRYPTO_ATTEMPTS)
-    // The next call is a new step and succeeds.
+    expect(calls.sign).toBe(3)
     expect(await generateWith(fake)).toEqual(everywhere(WEBCRYPTO))
   })
-})
 
-describe('the page cache keeps only an answer', () => {
-  it('a failed check of globalThis.crypto is not cached; a later answer is', async () => {
-    const generateKey = vi.spyOn(globalThis.crypto.subtle, 'generateKey')
-    generateKey.mockImplementationOnce(fail('OperationError'))
-    await expect(supportsWebCryptoEd25519()).rejects.toMatchObject({
-      code: 'CRYPTO_UNAVAILABLE',
+  it('pauses between attempts on the fake clock: 100 ms, then 200 ms', async () => {
+    const { crypto: fake } = fakeCrypto({ sign: fail('OperationError') })
+    const { pauses, sleep } = fakeSleep()
+    await failedGenerate(fake, { sleep })
+    expect(pauses).toEqual([100, 200])
+  })
+
+  it('the default pause: no second attempt before 100 ms, no third before another 200 ms', async () => {
+    // Only setTimeout is faked: the checks fail before IndexedDB is used.
+    // A stand-in pair resolves at once, so only the clock decides when the
+    // next attempt starts (Node's real generateKey finishes on a thread).
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    const { crypto: fake, calls } = fakeCrypto({
+      generateKey: () =>
+        Promise.resolve({ privateKey: { extractable: false }, publicKey: {} }),
+      sign: fail('OperationError'),
     })
-    expect(generateKey).toHaveBeenCalledTimes(1)
-    // Not cached: the next call checks again and gets the answer.
-    expect(await supportsWebCryptoEd25519()).toBe(true)
-    expect(generateKey).toHaveBeenCalledTimes(2)
-    // The answer is cached: no further check.
-    expect(await supportsWebCryptoEd25519()).toBe(true)
-    expect(generateKey).toHaveBeenCalledTimes(2)
+    const store = createSessionKeyStore({ ...freshDb(), crypto: fake })
+    const result = store.generate(SCOPE).then(
+      () => null,
+      (e: unknown) => e
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls.sign).toBe(1)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(calls.sign).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls.sign).toBe(2)
+    await vi.advanceTimersByTimeAsync(199)
+    expect(calls.sign).toBe(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls.sign).toBe(3)
+    expect(await result).toMatchObject({ code: 'CRYPTO_UNAVAILABLE' })
   })
 })
 
 describe('IndexedDB refusing the CryptoKey', () => {
-  /** A key whose private half IndexedDB cannot clone (it holds a function). */
-  const unclonable = (_call: number, args: unknown[]) =>
-    realGenerateKey(...(args as Parameters<SubtleCrypto['generateKey']>)).then(
-      (pair) => ({
-        privateKey: { sign: () => undefined },
-        publicKey: (pair as CryptoKeyPair).publicKey,
-      })
-    )
-
   it('once: retried, and the second attempt stores the WebCrypto key', async () => {
-    // The page's answer is settled ("supported"), so every generateKey call
-    // below makes a key, with no check in between.
-    expect(await supportsWebCryptoEd25519()).toBe(true)
-    const generateKey = vi.spyOn(globalThis.crypto.subtle, 'generateKey')
-    generateKey.mockImplementationOnce(
-      (...args) =>
-        unclonable(1, args) as unknown as ReturnType<
-          SubtleCrypto['generateKey']
-        >
-    )
-    const db = freshDb()
-    const store = createSessionKeyStore(db)
-    const key = await store.generate(SCOPE)
-    expect(generateKey).toHaveBeenCalledTimes(2)
-    expect(
-      await backendsOf(store, key, () => createSessionKeyStore(db))
-    ).toEqual(everywhere(WEBCRYPTO))
+    const { crypto: fake, calls } = fakeCrypto({
+      generateKey: unclonableOn(2),
+    })
+    expect(await generateWith(fake)).toEqual(everywhere(WEBCRYPTO))
+    expect(calls.generateKey).toBe(4)
   })
 
   it('twice: the fallback, as for an engine that cannot store a CryptoKey', async () => {
-    expect(await supportsWebCryptoEd25519()).toBe(true)
-    const generateKey = vi.spyOn(globalThis.crypto.subtle, 'generateKey')
-    generateKey.mockImplementation(
-      (...args) =>
-        unclonable(1, args) as unknown as ReturnType<
-          SubtleCrypto['generateKey']
-        >
-    )
-    const db = freshDb()
-    const store = createSessionKeyStore(db)
-    const key = await store.generate(SCOPE)
-    expect(generateKey).toHaveBeenCalledTimes(2)
-    expect(
-      await backendsOf(store, key, () => createSessionKeyStore(db))
-    ).toEqual(everywhere(NOBLE))
+    const { crypto: fake, calls } = fakeCrypto({
+      generateKey: unclonableOn(2, 4),
+    })
+    expect(await generateWith(fake)).toEqual(everywhere(NOBLE))
+    expect(calls.generateKey).toBe(4)
+  })
+
+  it('a refusal uses an attempt: one refusal, then failed checks, is no key after 3 attempts', async () => {
+    const { crypto: fake, calls } = fakeCrypto({
+      generateKey: unclonableOn(2),
+      // Attempt 1's check passes; attempts 2 and 3 fail theirs.
+      sign: (call) => (call >= 2 ? fail('OperationError')() : undefined),
+    })
+    const { error, stored } = await failedGenerate(fake)
+    expect(error).toMatchObject({
+      code: 'CRYPTO_UNAVAILABLE',
+      detail: [
+        '1 store: DataCloneError',
+        '2 check.sign: OperationError',
+        '3 check.sign: OperationError',
+      ],
+    })
+    expect(stored).toEqual([])
+    expect(calls.sign).toBe(3)
+  })
+})
+
+describe('the abort signal stops the attempts', () => {
+  it('aborted during a failed attempt: no further attempt starts', async () => {
+    const controller = new AbortController()
+    const reason = new Error('the key step ran out of time')
+    const { crypto: fake, calls } = fakeCrypto({
+      sign: () => {
+        controller.abort(reason)
+        return fail('OperationError')()
+      },
+    })
+    const { store } = storeWith(fake)
+    await expect(
+      store.generate(SCOPE, { signal: controller.signal })
+    ).rejects.toBe(reason)
+    expect(calls.sign).toBe(1)
+    expect(await store.list(SCOPE)).toEqual([])
+  })
+
+  it('aborted while the key is made: nothing is stored', async () => {
+    const controller = new AbortController()
+    const { crypto: fake } = fakeCrypto({
+      exportKey: () => {
+        controller.abort()
+        return undefined
+      },
+    })
+    const { store } = storeWith(fake)
+    await expect(
+      store.generate(SCOPE, { signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await store.list(SCOPE)).toEqual([])
+  })
+
+  it('already aborted: nothing runs', async () => {
+    const { crypto: fake, calls } = fakeCrypto()
+    const { store } = storeWith(fake)
+    await expect(
+      store.generate(SCOPE, { signal: AbortSignal.abort() })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(calls.generateKey).toBe(0)
   })
 })
