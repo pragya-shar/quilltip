@@ -5,6 +5,7 @@ import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { listenOnFreePort } from './listen-on-free-port'
+import { waitUntilGone } from './port-state'
 import { guessPort, PortTakenError, withGuessedPort } from './production-app'
 
 /**
@@ -117,23 +118,8 @@ async function runCheckOn(
   return { check, stderr: () => stderr, stdout: () => stdout, exited }
 }
 
-/**
- * Waits until the port refuses connections: the stopped check left no server
- * on it. No deadline of its own; the test's timeout bounds the wait.
- */
-async function expectGone(port: number) {
-  for (;;) {
-    const state = await fetch(`http://127.0.0.1:${port}/login`, {
-      signal: AbortSignal.timeout(500),
-    }).then(
-      () => 'answers',
-      (error: { cause?: { code?: string } }) =>
-        error.cause?.code === 'ECONNREFUSED' ? 'refused' : 'no answer'
-    )
-    if (state === 'refused') return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-}
+/** The stopped check left no server on its port (port-state.ts). */
+const expectGone = waitUntilGone
 
 test('a port that accepts connections but never answers stops the check', async () => {
   // The check resets its connections when its requests time out.

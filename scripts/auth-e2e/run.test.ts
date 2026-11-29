@@ -6,6 +6,7 @@ import { createServer as createTcpServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { listenOnFreePort } from '../perf/listen-on-free-port'
+import { waitUntilGone } from '../perf/port-state'
 import { runSuite, startApp } from './run'
 
 /**
@@ -62,20 +63,8 @@ function start(port?: number, mode = 'ours') {
   return app
 }
 
-async function expectGone(port: number) {
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
-    const answers = await fetch(`http://127.0.0.1:${port}/`, {
-      signal: AbortSignal.timeout(500),
-    }).then(
-      () => true,
-      () => false
-    )
-    if (!answers) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  throw new Error(`Port ${port} still answers after the run stopped`)
-}
+/** The stopped run left no server on its port (../perf/port-state.ts). */
+const expectGone = waitUntilGone
 
 test('a port that accepts connections but never answers stops the run', async () => {
   // The check resets its connections when its requests time out.

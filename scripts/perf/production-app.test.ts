@@ -7,6 +7,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { lookup } from 'dns/promises'
 import { listenOnFreePort } from './listen-on-free-port'
+import { waitUntilGone } from './port-state'
 import {
   GUESS_PORT_RANGE,
   guessPort,
@@ -114,23 +115,10 @@ async function start(
   }
 }
 
-/**
- * Waits until the port refuses connections: a stopped check leaves no server
- * holding it. No deadline of its own; the test's timeout bounds the wait.
- */
+/** A stopped check leaves no server holding its port (port-state.ts). */
 async function expectGone(port: number) {
   expect(port).toBeGreaterThan(0)
-  for (;;) {
-    const state = await fetch(`http://127.0.0.1:${port}/login`, {
-      signal: AbortSignal.timeout(500),
-    }).then(
-      () => 'answers',
-      (error: { cause?: { code?: string } }) =>
-        error.cause?.code === 'ECONNREFUSED' ? 'refused' : 'no answer'
-    )
-    if (state === 'refused') return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
+  await waitUntilGone(port)
 }
 
 /** A port that a server holds on `host`; connections to it are closed. */
