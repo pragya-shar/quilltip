@@ -267,8 +267,25 @@
     background: var(--qt-paper);
   }
   .qt-write__status {
+    position: relative;
     flex: 1;
     min-width: 0;
+  }
+  /* The widest short status, unseen: measured by EditorStatus. */
+  .qt-write__status-sizer {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  /* Set as the status is (.qt-write__status-text). */
+  .qt-write__status-word {
+    position: absolute;
+    width: max-content;
+    white-space: nowrap;
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
   }
   .qt-write__status-text {
     display: block;
@@ -307,6 +324,19 @@
       clip-path: inset(50%);
       white-space: nowrap;
     }
+  }
+  /* The same where the device's face is wider than the bar has room for
+   * beside the names (EditorStatus measures it). */
+  .qt-write__top[data-compact] .qt-write__actions .qt-write__chip {
+    padding-inline: var(--qt-space-3);
+  }
+  .qt-write__top[data-compact] .qt-write__actions .qt-write__chip-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .qt-write__chip {
     display: inline-flex;
