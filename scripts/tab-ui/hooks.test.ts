@@ -363,7 +363,7 @@ describe('useTabOperation', () => {
     expect(out.op!.applied).toBe(true)
   })
 
-  it('when the device key cannot be made: no key, nothing sent, "Not sent" with Try again (#764)', async () => {
+  it('when the device key cannot be made: no key, nothing sent, the key state with Try again (#764)', async () => {
     const world = newWorld(openTab())
     // Every WebCrypto check fails: the bounded attempts end in
     // CRYPTO_UNAVAILABLE, with no fallback key.
@@ -393,7 +393,7 @@ describe('useTabOperation', () => {
     })
     expect(out.op!.view).toMatchObject({
       kind: 'progress',
-      failure: { title: 'Not sent', detail: 'Nothing was sent.' },
+      failure: FAILURE_COPY.keyTimedOut,
     })
     expect(world.calls).toEqual([])
     const scope = { tabContractId: TAB, readerAddress: READER }
@@ -401,8 +401,12 @@ describe('useTabOperation', () => {
     // What the reader sees: the heading, the sentence and one action.
     const screen = container.querySelector('.pay-progress')
     expect(screen?.getAttribute('data-phase')).toBe('failed')
-    expect(screen?.querySelector('h3')?.textContent).toBe('Not sent')
-    expect(screen?.textContent).toContain('Nothing was sent.')
+    expect(screen?.querySelector('h3')?.textContent).toBe(
+      'Quick tips could not be set up on this device'
+    )
+    expect(screen?.textContent).toContain(
+      'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.'
+    )
     expect(
       [...(screen?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
     ).toEqual(['Try again'])
