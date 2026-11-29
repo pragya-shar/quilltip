@@ -14,8 +14,8 @@ export const routes: PerfRoutes = {
     {
       route: '/search',
       access: 'public',
-      budgetKb: 187.6,
-      account: { baseKb: 186.6, measuredAt: '4cfe02ca' },
+      budgetKb: 186.7,
+      account: { baseKb: 185.7, measuredAt: '9a66cdab' },
     },
   ],
   // Its first response with no script is checked on a production build
