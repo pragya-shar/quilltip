@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { keygenRetryLines } from '../../e2e/fixtures/tab-ui/keygen-report'
+import { keygenLines } from '../../e2e/fixtures/tab-ui/keygen-report'
 import {
   KEYGEN_ATTEMPTS,
   makeReadyKeys,
@@ -140,7 +140,7 @@ describe('the fixture’s ready keys when the engine rejects a key generation', 
       expect(steps).toEqual([
         'fixture keygen attempt 1 failed (OperationError), retried',
       ])
-      expect(keygenRetryLines(steps, 'webkit')).toEqual([
+      expect(keygenLines(steps, 'webkit')).toEqual([
         'FIXTURE-KEYGEN-RETRIED engine=webkit attempt=1 error=OperationError',
       ])
     } finally {
@@ -163,8 +163,12 @@ describe('the fixture’s ready keys when the engine rejects a key generation', 
         'fixture keygen attempt 2 failed (OperationError), retried',
         'fixture keygen failed 3 times (OperationError, OperationError, OperationError)',
       ])
-      // Two retried attempts in the report; the last failure ends the start.
-      expect(keygenRetryLines(steps, 'webkit')).toHaveLength(2)
+      // Two retried attempts and the failed start: every rejection is counted.
+      expect(keygenLines(steps, 'webkit')).toEqual([
+        'FIXTURE-KEYGEN-RETRIED engine=webkit attempt=1 error=OperationError',
+        'FIXTURE-KEYGEN-RETRIED engine=webkit attempt=2 error=OperationError',
+        'FIXTURE-KEYGEN-FAILED engine=webkit errors=OperationError,OperationError,OperationError',
+      ])
     } finally {
       spy.mockRestore()
     }
