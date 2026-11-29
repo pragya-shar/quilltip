@@ -82,7 +82,7 @@ import {
   ev,
   eventId,
   i128,
-  ingest,
+  ingestAnyOrder as ingest,
   modules,
   prepare,
   receiptStatuses,
@@ -456,6 +456,12 @@ describe('rejections', () => {
     await t.run(async (ctx) => {
       const p = await ctx.db.query('xlmPriceCache').first()
       await ctx.db.patch(p!._id, { fetchedAt: Date.now() })
+      // A day on, the hourly refresh has read the Tab's state again.
+      const config = await ctx.db.query('chainConfig').first()
+      await ctx.db.patch(config!._id, {
+        tabStateReadAt: Date.now(),
+        refreshedAt: Date.now(),
+      })
     })
     await tip(t, s, { cents: 10, keyId: 1 })
   })
