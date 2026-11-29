@@ -1455,6 +1455,7 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
           await expect(tabSection(dialog)).toBeVisible({ timeout: 10_000 })
           await page.waitForTimeout(500)
           const frames = await formFrames(page)
+          expect(frames.length).toBeGreaterThan(0)
           const shapes = [...new Set(frames.map((g) => JSON.stringify(g)))].map(
             (k) => JSON.parse(k) as NonNullable<Geometry>
           )

@@ -1,8 +1,8 @@
-import { TestnetLabel } from '@/components/payments/TestnetLabel'
-import { XlmAmount } from '@/components/payments/XlmAmount'
 import { Button } from '@/components/ui/button'
 import { TAB_TIP, TAB_TIP_DIALOG } from '@/lib/copy/tab'
 import { formatCents } from '@/lib/tip/v2/amount'
+import { NoTabLineWords } from './NoTabLineWords'
+import { TabFreeWords } from './TabFreeWords'
 import { Unseen } from './Unseen'
 
 /**
@@ -34,15 +34,7 @@ export function TabTipDialogSkeleton(
           <h3 className="tip-tab-title">
             <Unseen>{TAB_TIP_DIALOG.heading}</Unseen>
           </h3>
-          <span className="tip-tab-free">
-            <Unseen>
-              {props.free !== null ? <XlmAmount amount={props.free} /> : null}{' '}
-              {TAB_TIP_DIALOG.free}
-            </Unseen>
-            <Unseen>
-              <TestnetLabel />
-            </Unseen>
-          </span>
+          <TabFreeWords free={props.free} unseen />
         </div>
         <p className="tip-hint">
           <Unseen>{TAB_TIP.noPrompt}</Unseen>
@@ -60,7 +52,9 @@ export function TabTipDialogSkeleton(
   return (
     <p className="tip-tab-line tip-tab-loading" role="status">
       <span className="sr-only">{TAB_TIP_DIALOG.loading}</span>
-      <span aria-hidden="true" />
+      <span aria-hidden="true">
+        <NoTabLineWords />
+      </span>
     </p>
   )
 }
