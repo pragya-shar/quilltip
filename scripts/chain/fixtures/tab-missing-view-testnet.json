@@ -1,0 +1,6 @@
+{
+  "source": "Stellar testnet RPC simulateTransaction, read-only, 2026-11-29: the error field of a simulation of gift (and of is_granted_key) on the v3 Tab CB2OJSZTDGEA2GPQ5TXXEWBVBDY4SS3XN4B46OTSNQHZNXFF4RBHTLFK, whose code (2773ff1e) predates the grant views. config answered on the same Tab.",
+  "contract": "CB2OJSZTDGEA2GPQ5TXXEWBVBDY4SS3XN4B46OTSNQHZNXFF4RBHTLFK",
+  "gift": { "error": "HostError: Error(WasmVm, MissingValue)" },
+  "is_granted_key": { "error": "HostError: Error(WasmVm, MissingValue)" }
+}

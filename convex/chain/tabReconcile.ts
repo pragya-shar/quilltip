@@ -265,15 +265,58 @@ const readProgressValidator = v.object({
   grantViews: v.optional(v.boolean()),
 })
 
-/** A view call to a function the deployed contract does not have. */
+/**
+ * A view call that the host refused because the contract's code has no
+ * function of that name. The testnet RPC answers a simulation of `gift` on
+ * the Tab from before the grant work with exactly
+ * `HostError: Error(WasmVm, MissingValue)`; a host with diagnostics adds
+ * "trying to invoke non-existent contract function". A missing storage
+ * entry is `Error(Storage, MissingValue)` and does not match.
+ */
 export function isMissingFunction(error: unknown): boolean {
   const text = error instanceof Error ? error.message : String(error)
-  return /non-existent contract function/i.test(text)
+  return (
+    /Error\(WasmVm, MissingValue\)/.test(text) ||
+    /non-existent contract function/i.test(text)
+  )
 }
 
 /**
- * A grant view (`gift`, `is_granted_key`), or null when the contract has
- * none: `p.grantViews` records the answer for the rest of the read.
+ * Whether the contract is the Tab from before the grant work, after one
+ * grant view was refused as missing: `config` answers (the contract and
+ * its code are there) and the other grant view is refused as missing too.
+ * Anything else is a fault and the read stops, so a fault is never read as
+ * no gift.
+ */
+async function isPreGrantTab(
+  view: View,
+  missing: 'gift' | 'is_granted_key',
+  readerArg: xdr.ScVal
+): Promise<boolean> {
+  try {
+    await view('config', [])
+  } catch {
+    return false
+  }
+  try {
+    if (missing === 'gift') {
+      await view('is_granted_key', [
+        readerArg,
+        nativeToScVal(0, { type: 'u32' }),
+      ])
+    } else {
+      await view('gift', [readerArg])
+    }
+    return false
+  } catch (error) {
+    return isMissingFunction(error)
+  }
+}
+
+/**
+ * A grant view (`gift`, `is_granted_key`), or null when the contract is the
+ * Tab from before the grant work (`isPreGrantTab`, checked once per read):
+ * `p.grantViews` records the answer for the rest of the read.
  */
 async function grantView(
   view: View,
@@ -287,7 +330,11 @@ async function grantView(
     p.grantViews = true
     return read
   } catch (error) {
-    if (p.grantViews === undefined && isMissingFunction(error)) {
+    if (
+      p.grantViews === undefined &&
+      isMissingFunction(error) &&
+      (await isPreGrantTab(view, method, args[0]!))
+    ) {
       p.grantViews = false
       return null
     }
@@ -520,6 +567,9 @@ function namesReader(
   )
 }
 
+/** `pending` or `error` events one reconciliation reads, per state. */
+export const UNHANDLED_SCAN = 5000
+
 const refuse = (
   reason: Extract<ReconcileResult, { status: 'refused' }>['reason'],
   detail: string
@@ -595,18 +645,30 @@ export const reconcile = internalMutation({
         `The indexer has not applied ledger ${L} (cursor ${cursor?.lastLedger ?? 'none'}).`
       )
     }
+    // A `pending` event at or before L is missing from the state the read
+    // is compared with. An `error` event of the reader blocks at any ledger:
+    // part of its writes may stand, and lifting the fence would let tips go
+    // on against a mirror that lacks it. A full page that names no such
+    // event refuses too, since an event past the page could.
     for (const handled of ['pending', 'error'] as const) {
       const rows = await ctx.db
         .query('chainEvents')
         .withIndex('by_handled', (q) => q.eq('handled', handled))
-        .take(1000)
+        .take(UNHANDLED_SCAN)
       const blocking = rows.find(
-        (row) => row.ledger <= L && namesReader(row, account)
+        (row) =>
+          (handled === 'error' || row.ledger <= L) && namesReader(row, account)
       )
       if (blocking) {
         return refuse(
           'EVENTS_UNHANDLED',
           `Event ${blocking.eventId} (${blocking.type}) is ${handled}; dispatch it first.`
+        )
+      }
+      if (rows.length === UNHANDLED_SCAN) {
+        return refuse(
+          'EVENTS_UNHANDLED',
+          `More than ${UNHANDLED_SCAN} events are ${handled}; resolve them first.`
         )
       }
     }

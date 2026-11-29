@@ -270,7 +270,7 @@ It refuses, and writes nothing, when it cannot prove the release:
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                       |
 | `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                     |
-| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                                                                |
+| `EVENTS_UNHANDLED` | A Tab event for this reader is `error` (at any ledger), or `pending` at or before that ledger, or more than 5,000 events are `pending` or `error` in all. Dispatch it first (`chain/indexer:redispatch`).                                    |
 | `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again. |
 | `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                    |
 | `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                             |
@@ -346,7 +346,8 @@ reconciliation lifts the fence (step 3 of the correction above, with
 `apply`): it sets the contract's balance and gift and reads the granted mark
 of every key the server holds unmarked. It refuses `CHANGED` while the
 account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
-an event of the reader is `pending` or `error`.
+an event of the reader is `error`, or `pending` at or before the ledger it
+read.
 
 ## Collected earnings
 

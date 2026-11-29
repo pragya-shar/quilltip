@@ -12,7 +12,11 @@ import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
 import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
-import { endOfLedgerEventId } from '../../convex/chain/tabReconcile'
+import {
+  UNHANDLED_SCAN,
+  endOfLedgerEventId,
+  isMissingFunction,
+} from '../../convex/chain/tabReconcile'
 import { internal } from '../../convex/_generated/api'
 import {
   EVENT_HANDLERS,
@@ -53,7 +57,12 @@ const FUNDER = Keypair.random().publicKey()
 const GIFT = BigInt(5) * XLM
 const Z = BigInt(0)
 const START = LEDGER + 1000
-const MISSING =
+import missingView from './fixtures/tab-missing-view-testnet.json'
+
+/** The testnet RPC's answer for `gift` on the Tab from before grants. */
+const MISSING = missingView.gift.error
+/** The same refusal from a host that adds diagnostics. */
+const MISSING_WITH_DIAGNOSTICS =
   'HostError: Error(WasmVm, MissingValue): trying to invoke non-existent contract function'
 
 const sessionGranted = (
@@ -439,6 +448,24 @@ describe("an account's high-water mark", () => {
     )
   })
 
+  it('the operator backfill fences an older event also when the caller says the events are in chain order', async () => {
+    const t = convexTest(schema, modules)
+    const s = await opened(t, GIFT)
+    const older = ev.deposited(READER, XLM, GIFT + GIFT + XLM, {
+      ledger: LEDGER - 5,
+    })
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      events: [older],
+      inChainOrder: true,
+    })
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'out_of_order',
+    })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 2 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+
   it('in chain order the live ingest path fences nothing and raises the mark', async () => {
     const t = convexTest(schema, modules)
     await opened(t, Z)
@@ -570,7 +597,16 @@ async function keysAndPairs(t: T, keys: number, pairs: number) {
 
 function chainAt(
   balance: bigint,
-  o: Partial<FakeTab> & { failAt?: number; noGrantViews?: boolean } = {}
+  o: Partial<FakeTab> & {
+    failAt?: number
+    noGrantViews?: boolean
+    /** The error text of a missing grant view. */
+    missingText?: string
+    /** Only these views are missing (default both grant views). */
+    missingViews?: string[]
+    /** `config` fails too (no such contract, or a node fault). */
+    configFails?: string
+  } = {}
 ) {
   const tab: FakeTab = {
     ledger: (n) => START + Math.floor(n / 25),
@@ -600,9 +636,12 @@ function chainAt(
       methods.push(view.method)
       if (
         o.noGrantViews &&
-        (view.method === 'gift' || view.method === 'is_granted_key')
+        (o.missingViews ?? ['gift', 'is_granted_key']).includes(view.method)
       ) {
-        return { latestLedger: view.ledger, error: MISSING }
+        return { latestLedger: view.ledger, error: o.missingText ?? MISSING }
+      }
+      if (o.configFails && view.method === 'config') {
+        return { latestLedger: view.ledger, error: o.configFails }
       }
       return {
         latestLedger: view.ledger,
@@ -640,9 +679,13 @@ describe('a Tab contract without the grant views', () => {
     })
     expect(r.status).not.toBe('refused')
     expect(['nothing_to_do', 'dry_run']).toContain(r.status)
-    // The mark of key 0 finds the views missing; no gift view is called.
+    // The mark of key 0 finds the view missing; `config` answers and `gift`
+    // is missing too, so the contract is the Tab from before grants. No
+    // grant view is called again.
     expect(rpc.methods).toEqual([
       'is_granted_key',
+      'config',
+      'gift',
       'account',
       'paid',
       'account',
@@ -665,9 +708,94 @@ describe('a Tab contract without the grant views', () => {
       reader: READER,
     })
     expect(r.status).not.toBe('refused')
-    expect(rpc.methods).toEqual(['account', 'gift', 'paid', 'account'])
+    expect(rpc.methods).toEqual([
+      'account',
+      'gift',
+      'config',
+      'is_granted_key',
+      'paid',
+      'account',
+    ])
+  })
+
+  it('reads the same with the text of a host that adds diagnostics', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+      missingText: MISSING_WITH_DIAGNOSTICS,
+    })
+    const r = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(['nothing_to_do', 'dry_run']).toContain(r.status)
+  })
+
+  it.each([
+    [
+      'one grant view missing, the other answering (code with the views)',
+      { missingViews: ['is_granted_key'] },
+    ],
+    [
+      '`config` failing too (no such contract, or a node fault)',
+      { configFails: 'HostError: Error(Storage, MissingValue)' },
+    ],
+    [
+      'a missing storage entry, not a missing function',
+      { missingText: 'HostError: Error(Storage, MissingValue)' },
+    ],
+  ])(
+    'never reads a fault as no gift: %s stops the read and keeps the fence',
+    async (_name, missing) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10, keyId: 0 })
+      await far(t)
+      await t.run(async (ctx) => {
+        const a = (await ctx.db.query('tabAccounts').first())!
+        await ctx.db.patch(a._id, {
+          orderFence: { since: Date.now(), reason: 'backfill' },
+        })
+      })
+      chainAt(BigInt((await account(t)).confirmedBalance), {
+        noGrantViews: true,
+        ...missing,
+      })
+      await expect(
+        t.action(internal.chain.tabReconcile.run, {
+          reader: READER,
+          apply: true,
+        })
+      ).rejects.toThrow(/MissingValue/)
+      expect((await account(t)).orderFence).toBeDefined()
+    }
+  )
+
+  it('matches the testnet answer and the diagnostic text, and nothing else', () => {
+    expect(isMissingFunction(new Error(`gift: ${MISSING}`))).toBe(true)
+    expect(
+      isMissingFunction(new Error(`gift: ${MISSING_WITH_DIAGNOSTICS}`))
+    ).toBe(true)
+    expect(
+      isMissingFunction(
+        new Error('gift: HostError: Error(Storage, MissingValue)')
+      )
+    ).toBe(false)
+    expect(
+      isMissingFunction(new Error('gift: HostError: Error(Contract, #44)'))
+    ).toBe(false)
   })
 })
+
+/** The cursor far ahead of every read. */
+async function far(t: T) {
+  await t.run(async (ctx) => {
+    const cursor = (await ctx.db.query('chainCursor').first())!
+    await ctx.db.patch(cursor._id, { lastLedger: START + 5000 })
+  })
+}
 
 describe('a reconciliation that fails part way', () => {
   it('an RPC error writes a result line with the error, and a fence stays', async () => {
@@ -744,5 +872,105 @@ describe('fenced readers are listed', () => {
         ledger: null,
       }),
     ])
+  })
+})
+
+describe('events the reconciliation cannot prove', () => {
+  it('an error event of the reader after the read keeps the fence, and a key granted on chain stays out of tips', async () => {
+    const t = convexTest(schema, modules)
+    const s = await opened(t, GIFT)
+    await ingest(
+      t,
+      ...tx(
+        ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT, { ledger: LEDGER + 2 })
+      )
+    )
+    const L = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: L + 10 })
+    })
+    const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    // While the read waits for the indexer: key 1 granted at L+3, and its
+    // handler throws.
+    await whileThrowing('session_granted', () =>
+      ingest(t, ...tx(sessionGranted(1, Z, GIFT, { ledger: L + 3 })))
+    )
+    const a = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap.tabAccountId,
+      digest: snap.digest,
+      pairs: snap.pairs,
+      chain: {
+        ledger: L,
+        balance: a.confirmedBalance,
+        gift: a.gift ?? '0',
+        granted: [],
+        marksRead: snap.unmarkedKeyIds,
+        paid: snap.pairs.map((p) => ({ ...p, paid: '0' })),
+      },
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'handler_error',
+    })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 1 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+
+  it("a full page of error events that are not the reader's refuses: the reader's own may lie past it", async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, GIFT)
+    const outside = Keypair.random().publicKey()
+    const other = Keypair.random().publicKey()
+    await t.run(async (ctx) => {
+      for (let i = 0; i < UNHANDLED_SCAN; i++) {
+        await ctx.db.insert('chainEvents', {
+          network: 'TESTNET',
+          chainEpoch: EPOCH,
+          eventId: `0000000000${String(i).padStart(6, '0')}`,
+          contractId: outside,
+          ledger: 1,
+          ledgerCloseTime: 0,
+          txHash: 'e'.repeat(64),
+          type: 'deposited',
+          topics: ['deposited', other],
+          data: {},
+          handled: 'error',
+        })
+      }
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: LEDGER + 100 })
+    })
+    await whileThrowing('deposited', () =>
+      ingest(
+        t,
+        ...tx(ev.deposited(READER, XLM, GIFT + XLM, { ledger: LEDGER + 3 }))
+      )
+    )
+    const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    const a = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap.tabAccountId,
+      digest: snap.digest,
+      pairs: snap.pairs,
+      chain: {
+        ledger: LEDGER + 50,
+        balance: a.confirmedBalance,
+        gift: a.gift ?? '0',
+        granted: [],
+        marksRead: snap.unmarkedKeyIds,
+        paid: snap.pairs.map((p) => ({ ...p, paid: '0' })),
+      },
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
+    expect((await account(t)).orderFence).toBeDefined()
   })
 })
