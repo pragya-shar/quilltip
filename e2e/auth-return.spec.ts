@@ -519,6 +519,9 @@ test.describe('Sign out on You never does nothing', () => {
     page,
   }) => {
     const flow = await watchSignOutFlow(page, () => false)
+    // Offline: no request reaches the server. WebKit's offline mode leaves
+    // an open socket up, so the sign-out call is dropped there as well.
+    await holdSignOut(page, 'never')
     await page.goto(loginUrl('/you'))
     await signIn(page)
     await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
