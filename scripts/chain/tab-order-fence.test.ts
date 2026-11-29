@@ -19,6 +19,7 @@ import {
   AUTO_SCAN,
   AUTO_TRIES,
   READ_TIME_MS,
+  RECONCILE_ATTEMPTS,
   UNHANDLED_SCAN,
   autoReconcileDue,
   endOfLedgerEventId,
@@ -622,6 +623,8 @@ function chainAt(
     upgradedAt?: number
     /** Milliseconds the clock moves at each call. */
     clockStep?: number
+    /** With `noGrantViews`: the views are missing only from this call on. */
+    missingFrom?: number
   } = {}
 ) {
   const tab: FakeTab = {
@@ -655,6 +658,7 @@ function chainAt(
       if (
         o.noGrantViews &&
         (o.upgradedAt === undefined || call < o.upgradedAt) &&
+        (o.missingFrom === undefined || call >= o.missingFrom) &&
         (o.missingViews ?? ['gift', 'is_granted_key']).includes(view.method)
       ) {
         return { latestLedger: view.ledger, error: o.missingText ?? MISSING }
@@ -1409,5 +1413,157 @@ describe('a gift that moves after the snapshot', () => {
       apply: true,
     })
     expect(r).toMatchObject({ status: 'refused', reason: 'CHANGED' })
+  })
+})
+
+describe('a resumed read', () => {
+  it('is refused for another reader or another pair limit', async () => {
+    const t = convexTest(schema, modules)
+    await keysAndPairs(t, 60, 2)
+    chainAt(BigInt((await account(t)).confirmedBalance))
+    const first = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    if (first.status !== 'continuing') throw new Error('expected continuing')
+    for (const args of [
+      { reader: Keypair.random().publicKey() },
+      { reader: READER, keyId: 0, writer: WRITER },
+    ]) {
+      expect(
+        await t.action(internal.chain.tabReconcile.run, {
+          ...args,
+          resume: first.resume,
+        })
+      ).toMatchObject({ status: 'refused', reason: 'RESUME_MISMATCH' })
+    }
+    expect(
+      (
+        await t.action(internal.chain.tabReconcile.run, {
+          reader: READER,
+          resume: first.resume,
+        })
+      ).status
+    ).not.toBe('refused')
+  })
+
+  it('reads from the snapshot it carries: a change since then is refused', async () => {
+    const t = convexTest(schema, modules)
+    const s = await keysAndPairs(t, 60, 2)
+    chainAt(BigInt((await account(t)).confirmedBalance))
+    let r = await t.action(internal.chain.tabReconcile.run, { reader: READER })
+    if (r.status !== 'continuing') throw new Error('expected continuing')
+    // The account moves after the snapshot, and only one attempt is left.
+    await tip(t, s, { cents: 10, keyId: 0 })
+    let resume = { ...r.resume, attempt: RECONCILE_ATTEMPTS - 1 }
+    for (;;) {
+      r = await t.action(internal.chain.tabReconcile.run, {
+        reader: READER,
+        resume,
+      })
+      if (r.status !== 'continuing') break
+      resume = r.resume
+    }
+    expect(r).toMatchObject({ status: 'refused', reason: 'CHANGED' })
+  })
+
+  it('an applying run (runApply) keeps its pair limit on every continuation', async () => {
+    const t = convexTest(schema, modules)
+    await keysAndPairs(t, 60, 2)
+    chainAt(BigInt((await account(t)).confirmedBalance))
+    const results = resultLines()
+    await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+      keyId: 0,
+      writer: WRITER,
+    })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const [last] = results()
+    expect(last.invocation).toBeGreaterThan(1)
+    expect(last.result.status).not.toBe('refused')
+    expect(last.result.pairs.map((p: { keyId: number }) => p.keyId)).toEqual([
+      0,
+    ])
+  })
+})
+
+describe('the old-code rule in either order and once answered', () => {
+  it('gift missing first: is_granted_key answering stops the read', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    await t.run(async (ctx) => {
+      const key = (await ctx.db.query('tabSessionKeys').first())!
+      await ctx.db.patch(key._id, { granted: true })
+    })
+    chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+      missingViews: ['gift'],
+    })
+    await expect(
+      t.action(internal.chain.tabReconcile.run, { reader: READER })
+    ).rejects.toThrow(/MissingValue/)
+  })
+
+  it('a view missing after the views answered stops the read', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    // Call 0, the mark of key 0, answers; from call 1 on the views are missing.
+    chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+      missingFrom: 1,
+    })
+    await expect(
+      t.action(internal.chain.tabReconcile.run, { reader: READER })
+    ).rejects.toThrow(/MissingValue/)
+  })
+})
+
+describe('a full page of pending events', () => {
+  it("that are not the reader's refuses: the reader's own may lie past it", async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, GIFT)
+    const outside = Keypair.random().publicKey()
+    const other = Keypair.random().publicKey()
+    await t.run(async (ctx) => {
+      for (let i = 0; i < UNHANDLED_SCAN; i++) {
+        await ctx.db.insert('chainEvents', {
+          network: 'TESTNET',
+          chainEpoch: EPOCH,
+          eventId: `0000000000${String(i).padStart(6, '0')}`,
+          contractId: outside,
+          ledger: 1,
+          ledgerCloseTime: 0,
+          txHash: 'e'.repeat(64),
+          type: 'deposited',
+          topics: ['deposited', other],
+          data: {},
+          handled: 'pending',
+        })
+      }
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: LEDGER + 100 })
+    })
+    const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    const a = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap.tabAccountId,
+      digest: snap.digest,
+      pairs: snap.pairs,
+      chain: {
+        ledger: LEDGER + 50,
+        balance: a.confirmedBalance,
+        gift: a.gift ?? '0',
+        granted: [],
+        marksRead: snap.unmarkedKeyIds,
+        paid: snap.pairs.map((p) => ({ ...p, paid: '0' })),
+      },
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
   })
 })

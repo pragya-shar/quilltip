@@ -361,7 +361,8 @@ reconciliation lifts the fence (step 3 of the correction above, with
 of every key the server holds unmarked. It refuses `CHANGED` while the
 account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
 an event of the reader is `error`, or `pending` at or before the ledger it
-read.
+read. A `handler_error` fence therefore stays until the `error` event is
+dispatched again ([Handler errors](#handler-errors)).
 
 The cron `reconcile fenced tab accounts` (every 5 minutes,
 `chain/tabReconcile:reconcileFenced`) starts that reconciliation

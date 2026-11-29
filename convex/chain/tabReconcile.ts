@@ -559,6 +559,7 @@ export type ReconcileResult =
         | 'MISSING_READ'
         | 'MISMATCH_PAID'
         | 'BALANCE_MISMATCH'
+        | 'RESUME_MISMATCH'
       detail: string
     }
   | {
@@ -1003,6 +1004,8 @@ type Resume = {
   invocation: number
   /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
   attempt: number
+  /** The pair limit of the run it continues; a call must repeat it. */
+  scope: { keyId?: number; writer?: string }
 }
 
 const resumeValidator = v.object({
@@ -1017,6 +1020,10 @@ const resumeValidator = v.object({
   progress: readProgressValidator,
   invocation: v.number(),
   attempt: v.number(),
+  scope: v.object({
+    keyId: v.optional(v.number()),
+    writer: v.optional(v.string()),
+  }),
 })
 
 export type ReconcileSteps = {
@@ -1122,6 +1129,19 @@ export const run = internalAction({
   handler: async (ctx, args): Promise<ReconcileResult> => {
     const startedAt = Date.now()
     const resume = args.resume
+    // A resume continues one read: the same reader and the same pair limit.
+    if (
+      resume &&
+      (resume.snapshot.readerAddress !== args.reader ||
+        resume.scope.keyId !== args.keyId ||
+        resume.scope.writer !== args.writer)
+    ) {
+      return {
+        status: 'refused',
+        reason: 'RESUME_MISMATCH',
+        detail: 'The resume value belongs to another reader or pair limit.',
+      }
+    }
     const invocation = (resume?.invocation ?? 0) + 1
     let chain: ChainEnv
     let rpc: RpcClient
@@ -1152,7 +1172,16 @@ export const run = internalAction({
       invocation,
       marksRead: progress.marksRead,
       pairsRead: progress.paid.length,
-      resume: { snapshot: snap, progress, invocation, attempt },
+      resume: {
+        snapshot: snap,
+        progress,
+        invocation,
+        attempt,
+        scope: {
+          ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+          ...(args.writer !== undefined ? { writer: args.writer } : {}),
+        },
+      },
     })
     let result: ReconcileResult
     try {
