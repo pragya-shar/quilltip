@@ -2355,6 +2355,16 @@ async function recordCopies(page: Page) {
   })
 }
 
+/** A browser whose key store cannot open (a private window without
+ * storage): every IndexedDB open fails. */
+async function blockKeyStore(page: Page) {
+  await page.addInitScript(() => {
+    IDBFactory.prototype.open = function () {
+      throw new DOMException('No storage here', 'InvalidStateError')
+    }
+  })
+}
+
 const copies = (page: Page) =>
   page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)
 
@@ -2362,6 +2372,7 @@ test('a funded reader on a browser without key storage gets choices, not a set-u
   page,
 }) => {
   await recordCopies(page)
+  await blockKeyStore(page)
   await open(page, '&pay=no-key')
   await tapLine(page, 'person next to')
   const dock = page.locator('.qt-read__dock')
@@ -2462,6 +2473,7 @@ test('a funded reader with no line chosen copies the article address', async ({
   page,
 }) => {
   await recordCopies(page)
+  await blockKeyStore(page)
   await open(page, '&pay=no-key')
   const tip = page
     .locator('.qt-read__dock')
@@ -2480,4 +2492,22 @@ test('a funded reader with no line chosen copies the article address', async ({
   const [href = ''] = await copies(page)
   expect(new URL(href).hash).toBe('')
   expect(new URL(href).pathname).toBe(ARTICLE_PATH)
+})
+
+test('one storage error on a browser that can hold a key keeps the set-up', async ({
+  page,
+}) => {
+  // The money layer read its key store as unavailable once; the store
+  // opens here, so this browser is not told it cannot tip.
+  await open(page, '&pay=no-key')
+  await tapLine(page, 'person next to')
+  await expect(page.locator('.qt-read__dock-row')).toHaveAttribute(
+    'data-key-hold',
+    'yes'
+  )
+  await expect(
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Set up to tip $1' })
+  ).toBeVisible()
 })
