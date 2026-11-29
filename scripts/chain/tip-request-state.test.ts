@@ -23,6 +23,7 @@ import {
   seed,
   submit,
   withTabEnv,
+  type T,
 } from './tab-kit'
 
 withTabEnv()
@@ -112,15 +113,8 @@ describe('checkTipRequests', () => {
 })
 
 describe('checkTipRequests, its edges', () => {
-  const rowOf = async (t: ReturnType<typeof convexTest>, requestId: string) =>
-    t.run(async (ctx) =>
-      ctx.db
-        .query('tips')
-        .withIndex('by_request', (q) => q.eq('requestId', requestId))
-        .first()
-    )
   const stateOf = async (
-    t: ReturnType<typeof convexTest>,
+    t: T,
     s: Awaited<ReturnType<typeof seed>>,
     requestId: string
   ) =>
@@ -134,7 +128,12 @@ describe('checkTipRequests, its edges', () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await prepare(t, s, { requestId: 'voided-1' })
-    const row = await rowOf(t, 'voided-1')
+    const row = await t.run(async (ctx) =>
+      ctx.db
+        .query('tips')
+        .withIndex('by_request', (q) => q.eq('requestId', 'voided-1'))
+        .first()
+    )
     await t.run((ctx) => ctx.db.patch(row!._id, { status: 'EXPIRED' }))
     expect((await stateOf(t, s, 'voided-1'))?.state).toBe('closed')
   })

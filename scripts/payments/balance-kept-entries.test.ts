@@ -254,7 +254,6 @@ describe('reconciliation of entries kept by an earlier version', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    const jobs = JSON.stringify(fake.checks)
     // Accepted under pressed-1: the entry must not end as a refusal. It is
     // either kept (not known) or ended as sent.
     expect(outbox().map((e) => e.requestId)).toEqual(['fresh-1'])

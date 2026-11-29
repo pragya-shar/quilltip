@@ -135,7 +135,9 @@ describe('a voucher that may have left is never marked waiting', () => {
 
   it('when an earlier page saved it, and the guard stops its resend', async () => {
     const outbox = createOutbox(memoryStore())
-    const earlier = tip({ submit: signed('p-pressed-1').submit as never })
+    const earlier = tip({
+      submit: (signed('p-pressed-1') as unknown as { submit: never }).submit,
+    })
     outbox.put(earlier, true)
     const allowed = { value: true }
     let calls = 0

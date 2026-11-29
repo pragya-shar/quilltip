@@ -158,7 +158,7 @@ describe('a remount whose session answer is not cached', () => {
     )
     await act(async () => paymentsStore.get().tips.control!.tip())
     await vi.waitFor(() => expect(fake.sends).toHaveLength(1))
-    const before = paymentsStore.get().tips.control?.state.phase
+    expect(paymentsStore.get().tips.control?.state.phase).toBe('sending')
     // One payments query throws: the boundary catches it, and the engine is
     // unmounted until the shell's retry. Nothing else holds the session
     // query, so its answer is gone when the engine mounts again.

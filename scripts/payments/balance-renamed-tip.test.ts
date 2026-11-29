@@ -243,9 +243,7 @@ describe('a tip renamed by a fresh prepare, its answer lost', () => {
         expect(paymentsStore.get().tips.control?.state.phase).toBe('checking'),
       { timeout: 3000 }
     )
-    const pressed = (
-      paymentsStore.get().tips.control!.state as { requestId: string }
-    ).requestId
+    expect(paymentsStore.get().tips.control!.state).toHaveProperty('requestId')
     // The server accepted the voucher of the new request id.
     fake.accepted.set('renamed-1', {
       requestId: 'renamed-1',
