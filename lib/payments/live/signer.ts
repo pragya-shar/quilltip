@@ -159,9 +159,17 @@ export function createSigner(readerAddress: string): Signer {
   }
 }
 
-/** Whether a failed key-store read means this browser has no storage. */
+/**
+ * Whether a failed key-store read means this browser has no storage. The
+ * tab database wraps what the browser threw (`TabClientError`, with the
+ * browser's error as its cause), so the causes are read too.
+ */
 export function storageRefused(error: unknown): boolean {
   if (typeof globalThis.indexedDB === 'undefined') return true
-  const name = (error as { name?: unknown } | null)?.name
-  return name === 'SecurityError'
+  let current = error
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if ((current as { name?: unknown }).name === 'SecurityError') return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
 }
