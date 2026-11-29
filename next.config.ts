@@ -30,7 +30,7 @@ const nextConfig: NextConfig = {
     // (50 KB), removing a few legacy pages split the code every page shares
     // into one more file: +0.9 KB gzip on every route. At 80 KB every
     // measured route's first load is smaller, the in-app moves fetch no
-    // more, and the build's client JS grows by about 6% (later-loaded
+    // more, and the build's client JS grows by about 8% (later-loaded
     // files a few KB larger). An experimental Turbopack option, measured on
     // Next.js 16.4.6 (figures in the pull request that set it): measure
     // again at a Next.js upgrade.
