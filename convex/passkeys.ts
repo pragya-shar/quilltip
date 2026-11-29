@@ -83,12 +83,13 @@ import {
   isPasskeyCode,
   type PasskeyCode,
 } from './lib/passkey/messages'
+import { FRESH_SESSION_MAX_AGE_MS } from './lib/freshSession'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** Convex Auth's Password provider id (`convex/auth.ts`). */
 const PASSWORD_PROVIDER = 'password'
 /** A session older than this must sign in again before it adds a passkey. */
-export const ADD_PASSKEY_SESSION_MAX_AGE_MS = 10 * 60_000
+export const ADD_PASSKEY_SESSION_MAX_AGE_MS = FRESH_SESSION_MAX_AGE_MS
 /** Challenges issued to everyone, signed out included, per window. */
 export const CHALLENGES_PER_WINDOW = 600
 export const CHALLENGE_WINDOW_MS = 10 * 60_000
