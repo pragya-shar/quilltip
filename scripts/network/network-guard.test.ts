@@ -48,6 +48,7 @@ import {
   isAllowedUntrackedPath,
   LIVE_WINDOW_ENV_SET,
   liveWindowLogPath,
+  integer,
   liveWindowWarning,
   oneOf,
   parseLiveWindowApproval,
@@ -1560,6 +1561,65 @@ describe('window approval: every runbook command', () => {
     expect(decision.guard.liveWindowApproved).toBe(true)
   })
 
+  it('logs a public chain number only for ledger arguments (#859)', () => {
+    // Extend this list only for an argument that is a ledger number.
+    const ALLOWED = ['chain/indexer:replayFrom.fromLedger']
+    const chainNumbers = [
+      ...Object.entries(LIVE_WINDOW_FUNCTION_SHAPES).map(
+        ([fn, shape]) => [fn, shape.args] as const
+      ),
+      ...Object.entries(LIVE_READ_FUNCTIONS).map(
+        ([fn, entry]) => [fn, entry.args] as const
+      ),
+    ].flatMap(([fn, args]) =>
+      Object.entries(args)
+        .filter(([, check]) => check.logForm.kind === 'chain-number')
+        .map(([name]) => `${fn}.${name}`)
+    )
+    expect(chainNumbers).toEqual(ALLOWED)
+  })
+
+  it('gives every env-set variable a log form: the value for a switch only (#859)', () => {
+    expect(
+      Object.fromEntries(
+        Object.entries(LIVE_WINDOW_ENV_SET).map(([name, check]) => [
+          name,
+          check.logForm,
+        ])
+      )
+    ).toEqual({
+      NETWORK_PASSPHRASE: 'value',
+      STELLAR_RPC_URL: 'name',
+      CHAIN_V2_ENABLED: 'value',
+      CHAIN_V1_PREPARES_ENABLED: 'value',
+      SETTLEMENT_ENABLED: 'value',
+      CHAIN_EPOCH: 'name',
+      CORE_CONTRACT_ID: 'name',
+      TAB_CONTRACT_ID: 'name',
+      NFT_CONTRACT_ID: 'name',
+      TOKEN_CONTRACT_ID: 'name',
+      INDEXER_START_LEDGER: 'name',
+      TAB_DAILY_LIMIT: 'name',
+      TAB_TIP_MAX: 'name',
+      OPS_USER_IDS: 'name',
+      EARNINGS_TOTALS_REBUILD_ENABLED: 'value',
+      INTERNAL_ACCOUNT_EMAIL_DOMAINS: 'name',
+    })
+  })
+
+  it('logs an integer only when its range is small (#859)', () => {
+    expect(integer(1, 500).logForm).toEqual({ kind: 'value' })
+    expect(integer(1, 1000).logForm).toEqual({ kind: 'value' })
+    expect(integer(1, 1001).logForm).toEqual({
+      kind: 'placeholder',
+      text: '<number>',
+    })
+    expect(integer(1, 2 ** 32 - 1).logForm).toEqual({
+      kind: 'placeholder',
+      text: '<number>',
+    })
+  })
+
   it('logs a choice list only when it is small (#859)', () => {
     const choices = (n: number) =>
       Array.from({ length: n }, (_, i) => `choice${i}`)
@@ -1623,7 +1683,7 @@ describe('window approval: every runbook command', () => {
       'earningsTotalsBackfill:retryFailed': { id: shown('<id>') },
       'earningsTotalsBackfill:reset': { mode: value },
       'chain/indexer:replayFrom': {
-        fromLedger: shown('<number>'),
+        fromLedger: { kind: 'chain-number' },
         gapBackfilled: value,
       },
       'chain/indexer:ingestBackfill': { events: shown('<events>') },
@@ -2677,13 +2737,12 @@ describe('window CLI', () => {
     for (const text of [
       LIVE,
       RELEASE,
-      'env-set CHAIN_V2_ENABLED',
+      // A switch logs its value (#859).
+      'env-set CHAIN_V2_ENABLED=true',
       '2026-12-15T05:00:00.000Z',
     ]) {
       expect(result.out).toContain(text)
     }
-    // The variable's name only, never its value (#859).
-    expect(result.out).not.toContain('CHAIN_V2_ENABLED=')
     expect(result.logged.map((e) => e.event)).toEqual([
       'allowed',
       'built',
@@ -3061,8 +3120,9 @@ describe('window CLI', () => {
       ],
       [
         'chain/indexer:replayFrom',
-        `{"gapBackfilled":true,"fromLedger":${MARK_LEDGER}}`,
-        '{"fromLedger":"<number>","gapBackfilled":true}',
+        // A ledger number is public chain data: logged.
+        '{"gapBackfilled":true,"fromLedger":4123456}',
+        '{"fromLedger":4123456,"gapBackfilled":true}',
       ],
       [
         'chain/indexer:ingestBackfill',
@@ -3120,7 +3180,6 @@ describe('window CLI', () => {
 
     it.each([
       ['STELLAR_RPC_URL', 'https://soroban-testnet.stellar.org'],
-      ['NETWORK_PASSPHRASE', TESTNET_PASSPHRASE],
       ['CHAIN_EPOCH', 'testnet-markerepoch'],
       ['CORE_CONTRACT_ID', `CMARKER${'A'.repeat(49)}`],
       ['INDEXER_START_LEDGER', String(MARK_LEDGER)],
@@ -3137,6 +3196,29 @@ describe('window CLI', () => {
       }
       expect(runs.check.out).toContain(`Operation allowed: env-set ${name}\n`)
       expect(runs.run.spawned).toEqual([['env', 'set', name, value]])
+    })
+
+    it.each([
+      ['CHAIN_V2_ENABLED', 'false'],
+      ['CHAIN_V1_PREPARES_ENABLED', 'true'],
+      ['SETTLEMENT_ENABLED', 'true'],
+      ['EARNINGS_TOTALS_REBUILD_ENABLED', 'false'],
+      ['NETWORK_PASSPHRASE', TESTNET_PASSPHRASE],
+    ])('env-set %s logs the value of a closed check', (name, value) => {
+      const detail = `env-set ${name}=${value}`
+      const runs = everySink(['env-set', name, value])
+      for (const [label, result] of Object.entries(runs)) {
+        for (const entry of result.logged) {
+          expect([detail, `env-set ${name}`], label).toContain(entry.operation)
+        }
+      }
+      expect(runs.check.out).toContain(`Operation allowed: ${detail}\n`)
+      expect(runs.run.out).toContain(`Operation:  ${detail}`)
+      expect(runs.run.logged.map((e) => [e.event, e.operation])).toEqual([
+        ['allowed', detail],
+        ['built', detail],
+        ['finished', detail],
+      ])
     })
 
     it('export logs the base name, never the folder', () => {
