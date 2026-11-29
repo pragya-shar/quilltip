@@ -2378,6 +2378,11 @@ test.describe('publishing', () => {
     expect(await face()).toBe(before)
     await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
+    // Faces switch only at a change of page with no sheet on screen, a
+    // closing one included (it stays drawn while it slides away).
+    await expect(
+      page.locator('dialog[open], dialog[data-closing]')
+    ).toHaveCount(0)
     // A real change of page upgrades the face, as everywhere else.
     await moveTo(page, '/write')
     await expect.poll(lead).toBe('Literata Fixture Next')
