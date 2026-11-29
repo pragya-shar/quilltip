@@ -32,6 +32,8 @@ export const AUTH_MESSAGES = {
   tooManyCreate:
     'Too many tries with this email. If it is yours, sign in or reset your password.',
   weakPassword: 'Use at least 8 characters.',
+  invalidEmail:
+    'No account was made. Enter one email address, with no spaces, commas or angle brackets.',
   accountExists:
     'You already have an account with this email. Enter its password to sign in.',
   tooMany:
@@ -92,6 +94,8 @@ export function authFailure(
       }
     if (code === 'INVALID_PASSWORD')
       return { field: 'password', message: AUTH_MESSAGES.weakPassword }
+    if (code === 'INVALID_EMAIL')
+      return { field: 'email', message: AUTH_MESSAGES.invalidEmail }
     return { field: null, message: AUTH_MESSAGES.genericCreate }
   }
   // Signing in: one code for an unknown email and a wrong password.

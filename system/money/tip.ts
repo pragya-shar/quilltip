@@ -1,6 +1,7 @@
-import { tipOutcome } from './tipOutcome'
-export { TIP_OUTCOMES, tipOutcome, type TipOutcome } from './tipOutcome'
 import type { MoneyValue } from './figure'
+import type { TipOutcome } from './tipOutcome'
+// The outcome table and `phaseAfterFailure` are in ./tipOutcome, which this
+// file never imports: the table stays out of a page's first load.
 import { firstName } from './firstName'
 
 /**
@@ -48,15 +49,19 @@ export type TipControlPhase =
    * button ("Tip $1 again", `onTipAgain`).
    */
   | { phase: 'unconfirmed'; amount: MoneyValue }
-  /** Refused, confirmed by the server, or stopped before anything was
-   * sent: nothing was paid. */
-  | { phase: 'failed'; amount: MoneyValue }
+  /**
+   * A failure. With a `code` (the money layer's `failed` phase passed as
+   * is), the control draws it by the code's outcome (`phaseShown`): only a
+   * confirmed refusal says nothing was paid; any other code is `checking`.
+   * Without a code, the caller has already decided it is a refusal.
+   */
+  | { phase: 'failed'; amount: MoneyValue; code?: string }
   /** Sent, and its answer lost: it may have been accepted. The page
    * reconciles it with the same request; nothing new is sent meanwhile. */
   | {
       phase: 'checking'
       amount: MoneyValue
-      /** The request being reconciled: the same one ends it. */
+      /** The request the tip was sent with, when known. */
       requestId?: string
     }
   | { phase: 'offline'; amount: MoneyValue }
@@ -261,19 +266,26 @@ export function phaseAfterReceipt(
       }
 }
 
-/** The control's phase after a failure with `code`. */
-export function phaseAfterFailure(
-  code: string,
-  amount: MoneyValue,
-  requestId?: string
+/**
+ * The phase the control draws: a `failed` phase that carries a code is
+ * drawn by that code's outcome, so `state` can be the money layer's phase
+ * as is and never says "not charged" for a tip that may have been accepted.
+ * `outcomeOf` is `tipOutcome` (system/money/tipOutcome.ts), passed in so
+ * the table stays out of a page's first load; until it is given, a coded
+ * failure is not known, and reads as checking. Every other phase is drawn
+ * as given.
+ */
+export function phaseShown(
+  state: TipControlPhase,
+  outcomeOf: ((code: string) => TipOutcome) | null
 ): TipControlPhase {
-  const outcome = tipOutcome(code)
-  const request = requestId === undefined ? {} : { requestId }
-  return outcome === 'sent'
-    ? { phase: 'sent', amount, ...request }
-    : outcome === 'unknown'
-      ? { phase: 'checking', amount, ...request }
-      : { phase: 'failed', amount }
+  if (state.phase !== 'failed' || state.code === undefined) return state
+  const outcome = outcomeOf ? outcomeOf(state.code) : 'unknown'
+  return outcome === 'refused'
+    ? { phase: 'failed', amount: state.amount }
+    : outcome === 'sent'
+      ? { phase: 'sent', amount: state.amount }
+      : { phase: 'checking', amount: state.amount }
 }
 
 /** Said once when the reader cancels a hold. */
