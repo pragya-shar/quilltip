@@ -12,6 +12,8 @@ import {
   asStep,
   createLiveServices,
   readDevice,
+  readerKeysLock,
+  sentKeyLock,
   type LiveDeps,
 } from '@/lib/addMoney/live/services'
 import { StepError, type PreparedRequest } from '@/lib/addMoney/services'
@@ -20,7 +22,7 @@ import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import { noteSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { ADD_MONEY_REFUSAL_CODES, refusalWords } from '@/lib/addMoney/refusals'
 import type { LockManagerLike } from '@/lib/browser/crossTabLock'
-import { browser } from './stand-ins'
+import { browser, freeze } from './stand-ins'
 
 const PASSPHRASE = 'Test SDF Network ; September 2015'
 const TAB = StrKey.encodeContract(Buffer.alloc(32, 7))
@@ -64,6 +66,8 @@ function harness(
     storage?: Storage
     /** This page's locks; null for a browser without them. */
     locks?: LockManagerLike | null
+    /** Ends the wait for the reader's lock. */
+    lockWait?: AbortSignal
     /** The envelope's hash, which differs per request. */
     hash?: string
   } = {}
@@ -130,6 +134,7 @@ function harness(
     keys: () => store,
     storage: () => storage,
     locks: () => locks,
+    lockWait: () => o.lockWait ?? new AbortController().signal,
     now: () => NOW,
     wait: async () => {},
   }
@@ -802,12 +807,34 @@ describe('two pages race to send one device key', () => {
     const r = racing({ pollA: 'FAILED' })
     const { pa, sa } = await bothApproved(r)
     const hash = await r.a.services.submit(sa, pa)
-    expect(r.pages[0].holding()).toContain(
-      `quilltip:tab-key-sent:${TAB}|${pa.key!.publicKey.toLowerCase()}`
-    )
+    expect(r.pages[0].holding()).toContain(sentKeyLock(TAB, pa.key!.publicKey))
     await r.a.services.poll(hash, pa.maxTime, new AbortController().signal)
     await new Promise((done) => setTimeout(done, 0))
     expect(r.pages[0].holding()).toEqual([])
+  })
+})
+
+describe('a page that froze inside the reader’s lock', () => {
+  it('stops the wait, sends nothing and says to try again', async () => {
+    const b = browser()
+    const [frozen, here] = [b.open(), b.open()]
+    const ended = new AbortController()
+    const h = harness({
+      storage: here.storage,
+      locks: here.locks,
+      lockWait: ended.signal,
+    })
+    const p = await h.services.prepare(addWithKey, READER)
+    const signed = await h.services.approve(p, READER)
+    freeze(frozen, readerKeysLock(TAB, READER))
+    const submit = h.services.submit(signed, p)
+    ended.abort()
+    await expect(submit).rejects.toMatchObject({
+      failure: { kind: 'refused', message: expect.stringMatching(/Try again/) },
+    })
+    expect(h.sent).toEqual([])
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+    expect(here.holding()).toEqual([])
   })
 })
 

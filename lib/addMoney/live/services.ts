@@ -69,6 +69,7 @@ import {
 } from '../keyRequests'
 import { retireAfterBind } from '../retire'
 import {
+  crossTabLockName,
   crossTabLocks,
   holdCrossTabLock,
   releaseCrossTabLock,
@@ -121,6 +122,8 @@ export type LiveDeps = {
    * cannot be reserved across pages, so this browser adds money only.
    */
   locks(): LockManagerLike | null
+  /** Ends a wait for the reader's lock: another page froze inside it. */
+  lockWait(): AbortSignal
   now(): number
   /** Waits before a send is tried again. */
   wait(ms: number): Promise<void>
@@ -212,6 +215,7 @@ export function liveDeps(): LiveDeps {
     keys: deviceKeyStore,
     storage: safeLocalStorage,
     locks: crossTabLocks,
+    lockWait: () => AbortSignal.timeout(READER_LOCK_WAIT_MS),
     now: () => Date.now(),
     wait: (ms) => new Promise((r) => setTimeout(r, ms)),
   }
@@ -477,16 +481,22 @@ function useLiveReading(
 
 const ALREADY_SENT =
   'This device’s approval was already sent from another page. Try again for a new request.'
+const TRY_AGAIN =
+  'Another page of Quilltip is busy with quick tips. Nothing was sent. Try again.'
 const CANNOT_KEEP =
   'This browser cannot keep quick tips. Add money only, or use another browser.'
 
 /** Held by the page that sent a key's request, while that page is open. */
 export const sentKeyLock = (tab: string, publicKey: string) =>
-  `quilltip:tab-key-sent:${tab}|${publicKey.toLowerCase()}`
+  crossTabLockName('tab-key-sent', tab, publicKey.toLowerCase())
 
 /** Serializes the reader's notes of sent keys across pages. */
 export const readerKeysLock = (tab: string, reader: string) =>
-  `quilltip:tab-key:${tab}|${reader}`
+  crossTabLockName('tab-key', tab, reader)
+
+/** The reader's lock is held for a few reads and writes: a longer wait is a
+ * frozen page, and this request is refused rather than kept waiting. */
+const READER_LOCK_WAIT_MS = 5_000
 
 /**
  * Reserves the device key for this request, or refuses it. Two records
@@ -527,8 +537,15 @@ async function reserveKey(
       if (result !== 'reserved') releaseCrossTabLock(name, locks)
       return result
     },
-    { locks }
+    { locks, signal: deps.lockWait() }
   )
+  // `lost`: the notes may be half written; nothing is sent, which never
+  // sends a key twice.
+  if (
+    !outcome.ran &&
+    (outcome.reason === 'aborted' || outcome.reason === 'lost')
+  )
+    throw new StepError({ kind: 'refused', message: TRY_AGAIN })
   if (!outcome.ran || outcome.value === 'cannot-keep')
     throw new StepError({ kind: 'refused', message: CANNOT_KEEP })
   if (outcome.value === 'sent-elsewhere')
