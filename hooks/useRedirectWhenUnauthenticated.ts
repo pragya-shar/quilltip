@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useSignOutFrom } from '@/components/providers/AuthContext'
+import { useSignOutFrom } from '@/components/providers/AuthSessionProvider'
 import { buildLoginHref, getCurrentReturnPath } from '@/lib/auth/safeReturnPath'
 
 export function useRedirectWhenUnauthenticated(

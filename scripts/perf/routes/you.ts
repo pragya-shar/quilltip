@@ -1,12 +1,13 @@
 import type { PerfRoutes } from './types'
 
 /**
- * You (`/you`), a signed-in route: first-load JavaScript at its first CI
- * measurement (187.3 KB gzip, on the shell of overhaul/v3 6b2de1af) plus
- * about 2 KB; CLS at most 0.05. Its sheets load only when they open.
+ * You (`/you`), a signed-in route: first-load JavaScript at its
+ * measurement plus about 2 KB (186.0 KB gzip on overhaul/v3 a91dcf03, with
+ * the sign-out flow and its dialog loaded after the page); CLS at most
+ * 0.05. Its sheets and the sign-out flow load only when needed.
  */
 export const routes: PerfRoutes = {
-  firstLoad: [{ route: '/you', budgetKb: 190, access: 'signed-in' }],
+  firstLoad: [{ route: '/you', budgetKb: 188, access: 'signed-in' }],
   pageLoad: [
     {
       name: 'you',
