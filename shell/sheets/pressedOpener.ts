@@ -15,10 +15,27 @@ export function sheetOpener(): Element | null {
     : (document.activeElement as Element | null)
 }
 
+/** How many holds each opener has: the shell holds it while the sheet
+ * layer loads, then the sheet while its body loads. */
+const holds = new WeakMap<Element, number>()
+
 /** Marks the control as opening a sheet (drawn as pressed) until the
- * returned function is called. */
+ * returned function is called. Holds overlap: the mark goes when the last
+ * one lets go, so one wait handing over to the next never drops it. */
 export function holdPressedLook(element: Element | null): () => void {
   if (!element || element === document.body) return () => {}
-  element.setAttribute('data-opening', '')
-  return () => element.removeAttribute('data-opening')
+  const count = holds.get(element) ?? 0
+  holds.set(element, count + 1)
+  if (count === 0) element.setAttribute('data-opening', '')
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const left = (holds.get(element) ?? 1) - 1
+    if (left > 0) holds.set(element, left)
+    else {
+      holds.delete(element)
+      element.removeAttribute('data-opening')
+    }
+  }
 }
