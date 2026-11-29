@@ -304,6 +304,17 @@
     font-size: var(--qt-text-ui-s);
     line-height: var(--qt-lh-ui-s);
   }
+  /* A word in the note that opens a place ("Balance"): text, underlined. */
+  .qt-tip__note-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+    cursor: pointer;
+  }
 
   /* Amount tray */
   .qt-tray {

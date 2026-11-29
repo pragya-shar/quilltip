@@ -216,7 +216,7 @@ export function tipNote(state: TipControlPhase): string | null {
 
 /** The note for a tip whose outcome could not be confirmed here. */
 export const TIP_UNCONFIRMED_WORDS =
-  'We could not confirm this tip. Your Balance lists every tip that went through.'
+  'This tip could not be confirmed here. Balance lists every tip that went through.'
 
 /** The tip the reader chose, by identity: what a receipt must match. */
 export type TipIntent = { cents: number; writer: string; target: string }

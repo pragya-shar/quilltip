@@ -332,7 +332,23 @@ export function TipControl({
     >
       {noteText ? (
         <p className="qt-tip__note" id={noteId} ref={note} tabIndex={-1}>
-          {noteText}
+          {state.phase === 'unconfirmed' && onOpenBalance ? (
+            // "Balance" opens it, so the reader can check before tipping
+            // again.
+            <>
+              This tip could not be confirmed here.{' '}
+              <button
+                type="button"
+                className="qt-tip__note-link"
+                onClick={onOpenBalance}
+              >
+                Balance
+              </button>{' '}
+              lists every tip that went through.
+            </>
+          ) : (
+            noteText
+          )}
         </p>
       ) : null}
       {trayOpen ? (

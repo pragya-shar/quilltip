@@ -4,8 +4,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
 import {
+  TIP_UNCONFIRMED_WORDS,
+  buttonAmount,
   phaseAfterFailure,
   phaseAfterReceipt,
+  pressHoldAfter,
+  tipNote,
   type TipControlPhase,
 } from '@/system/money/tip'
 ;(
@@ -41,6 +45,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+let balanceOpened = 0
 const render = (state: TipControlPhase) =>
   act(() =>
     root.render(
@@ -51,6 +56,9 @@ const render = (state: TipControlPhase) =>
         onAmountChange: () => {},
         onTip: () => {
           sent++
+        },
+        onOpenBalance: () => {
+          balanceOpened++
         },
         recipient: 'Jo Bell',
       })
@@ -127,6 +135,38 @@ describe('a tip that is not known', () => {
     render({ phase: 'idle' })
     expect(allText()).not.toMatch(/not charged|back in your balance/)
     // The tap that was on its way does nothing; a fresh one tips.
+    act(() => button().click())
+    expect(sent).toBe(0)
+    act(() => vi.advanceTimersByTime(600))
+    act(() => button().click())
+    expect(sent).toBe(1)
+  })
+})
+
+describe('a tip that could not be confirmed here', () => {
+  const unconfirmed: TipControlPhase = { phase: 'unconfirmed', amount: three }
+
+  it('has its note and the usual amount, with no word about money', () => {
+    expect(tipNote(unconfirmed)).toBe(TIP_UNCONFIRMED_WORDS)
+    expect(TIP_UNCONFIRMED_WORDS).not.toMatch(/charged|Sent|back in your/)
+    expect(buttonAmount(unconfirmed, two)).toBe(two)
+    expect(pressHoldAfter('unconfirmed')).toBe(500)
+  })
+
+  it('says so, opens Balance from the note, and a new tip takes a fresh press after the hold', () => {
+    balanceOpened = 0
+    render({ phase: 'checking', amount: three })
+    render(unconfirmed)
+    const note = host.querySelector('.qt-tip__note') as HTMLElement
+    expect(note.textContent).toBe(TIP_UNCONFIRMED_WORDS)
+    expect(document.activeElement).toBe(note)
+    expect(allText()).not.toMatch(/not charged|Sent/)
+    act(() => (note.querySelector('button') as HTMLElement).click())
+    expect(balanceOpened).toBe(1)
+    const button = () =>
+      [...host.querySelectorAll('button')].find((b) =>
+        /^Tip Jo/.test(b.textContent ?? '')
+      )!
     act(() => button().click())
     expect(sent).toBe(0)
     act(() => vi.advanceTimersByTime(600))
