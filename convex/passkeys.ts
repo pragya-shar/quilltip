@@ -21,6 +21,12 @@
  * A challenge is used once: the first attempt marks it used, whatever the
  * outcome. Convex runs each mutation as a serializable transaction, so a
  * credential id can belong to one user only.
+ *
+ * Making a passkey is closed unless the deployment sets
+ * `PASSKEY_REGISTRATION=open` (`registrationOpen`): creating an account and
+ * adding a passkey to an account alike. Every step that begins or completes
+ * one checks it before it writes anything. Signing in with a passkey already
+ * made does not.
  */
 import {
   getAuthSessionId,
@@ -252,6 +258,7 @@ export const beginRegistration = mutation({
     options: creationOptionsValidator,
   }),
   handler: async (ctx, args) => {
+    registrationOpen()
     // Before the ceremony: with no sponsor key no account can be made, so
     // the device must not be left with a passkey for nothing.
     accountDeployer()
@@ -341,6 +348,7 @@ export const beginAddPasskey = mutation({
     options: creationOptionsValidator,
   }),
   handler: async (ctx, args) => {
+    registrationOpen()
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
@@ -438,6 +446,25 @@ const verifiedValidator = v.object({
 })
 
 /**
+ * The switch for making passkeys here, closed by default: open only when the
+ * deployment sets `PASSKEY_REGISTRATION=open`, exactly. Closed, every step
+ * that begins or completes a registration, or adds a passkey to an account,
+ * refuses with `PASSKEY_UNAVAILABLE` before it writes anything.
+ *
+ * Closing it stops new passkeys only. The deploy of an account whose
+ * passkey was made while it was open goes on (`passkeyDeploy`, retries and
+ * the sweep): that person already holds the passkey and its address, and
+ * stopping the deploy would leave an account that signs in but never opens.
+ */
+export function registrationOpen(
+  env: Record<string, string | undefined> = process.env
+) {
+  if (env.PASSKEY_REGISTRATION !== 'open') {
+    fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
+  }
+}
+
+/**
  * The sponsor's public key: the deployer of new passkey accounts, so part of
  * their address. Without it no account can be made here.
  */
@@ -477,6 +504,7 @@ async function refuseKnownCredential(ctx: MutationCtx, credentialId: string) {
   }
 }
 
+/** Callers check `registrationOpen()` first (createAccount, attachPasskey). */
 async function insertCredential(
   ctx: MutationCtx,
   userId: Id<'users'>,
@@ -538,6 +566,7 @@ export const createAccount = internalMutation({
   },
   returns: v.id('users'),
   handler: async (ctx, args) => {
+    registrationOpen()
     checkSalt(args.salt)
     await refuseKnownCredential(ctx, args.verified.credentialId)
     for (const [key, max, ms] of [
@@ -593,6 +622,7 @@ export const attachPasskey = internalMutation({
   },
   returns: v.object({ withAccount: v.boolean() }),
   handler: async (ctx, args) => {
+    registrationOpen()
     checkSalt(args.salt)
     const user = await ctx.db.get(args.userId)
     if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
@@ -697,6 +727,8 @@ export async function authorizePasskey(
   try {
     const challengeId = String(params.challengeId ?? '')
     if (params.flow === 'register') {
+      // Before the challenge is used up: a closed switch writes nothing.
+      registrationOpen()
       const response = parseResponse<RegistrationResponseJSON>(params.response)
       const issued = await ctx.runMutation(internal.passkeys.consumeChallenge, {
         challengeId,
@@ -769,6 +801,9 @@ export const addPasskey = action({
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
     try {
+      // Before the password check and the challenge: a closed switch writes
+      // nothing.
+      registrationOpen()
       // At the moment of adding, not only when it started: the session still
       // exists and is young, and the person proves a credential the account
       // already has. A stolen token alone cannot plant a key.

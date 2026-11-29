@@ -6,6 +6,7 @@
  * and only while it is younger than the age a tip's price may have
  * (`priceMaxAgeMs`): an older price converts nothing.
  */
+import { acceptsTabTipsAt, type TabStateTerms } from '@/lib/payments/tab-state'
 import { depositStroops } from './amounts'
 import type { DeviceKey, Operation, Reading } from './services'
 import type { DeviceKind } from './plan'
@@ -18,7 +19,7 @@ export type SessionShape = {
   prices: { token: string; usd: number; at: number }[]
   /** A price older than this is not used (the tip's rule). */
   priceMaxAgeMs?: number
-  settlement: { enabled: boolean }
+  settlement: TabStateTerms
   ledger: { sequence: number; closedAt: number } | null
 }
 
@@ -45,7 +46,9 @@ export function readingFromSession(
     available: session.tokens[0]?.available ?? '0',
     priceUsd: usable ? quote.usd : null,
     priceAt: quote?.at ?? null,
-    accepting: session.settlement.enabled,
+    // The server's rule by this clock: off, not ready, or a Tab state too
+    // old (`acceptsTabTipsAt`) accepts no top-up.
+    accepting: acceptsTabTipsAt(session.settlement, now),
     keys: input.keys,
     device: input.address ? input.device : null,
     deviceKeyId: input.deviceKeyId,
