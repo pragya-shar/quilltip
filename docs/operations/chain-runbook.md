@@ -366,7 +366,7 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    that no handler records, do not block it. If a range was missed, backfill it first
    ([Indexer behind retention](#indexer-behind-retention)): the backfilled
    event releases the reserve the normal way.
-2. Dry run for the reader. It writes nothing:
+2. Dry run for the reader. It writes nothing and schedules nothing:
 
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
@@ -383,9 +383,13 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    `reader`.
 
    One call makes at most 50 contract reads. For a reader with more keys
-   and pairs it returns `continuing`, and the read goes on in scheduled
-   calls from the same snapshot. The result of the last call is in the
-   Convex function logs, on the line `tabReconcile.run result`.
+   and pairs it returns `continuing` with a `resume` value. Call it again
+   with the same arguments plus that value, and repeat until another status
+   comes back; each call goes on from the same snapshot:
+
+   ```bash
+   bunx convex run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'
+   ```
 
    The RPC reads the contract only at the newest ledger, and the indexer
    applies the newest ledger once a minute. So the call that finishes the
@@ -397,8 +401,15 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 3. Apply, with a note for the record:
 
    ```bash
-   bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'
+   bunx convex run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'
    ```
+
+   `runApply` runs the applying reconciliation and, while it answers
+   `continuing`, goes on by itself through the scheduler. The result of the
+   last call is in the Convex function logs, on the line
+   `tabReconcile.run result`. `run` with `"apply":true` applies too, but
+   like the dry run it never schedules: for a reader with more keys and
+   pairs, call it again with each `resume`.
 
    On the live deployment an apply is a window operation, with a new window
    approval
@@ -415,15 +426,15 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 
 It refuses, and writes nothing, when it cannot prove the release:
 
-| Refusal            | Meaning and next step                                                                                                                                                                                                                        |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                       |
-| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                     |
-| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                                                                |
-| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again. |
-| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                    |
-| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                             |
-| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                  |
+| Refusal            | Meaning and next step                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                                                                                                                                                                        |
+| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                                                                                                                                                                      |
+| `EVENTS_UNHANDLED` | A Tab event for this reader is `error` (at any ledger), or `pending` at or before that ledger, or more than 5,000 events are `pending` or `error` in all. Dispatch a `pending` event first (`chain/indexer:redispatch`). No function returns an `error` event to `pending` yet, so a reader with one stays fenced until the event row is corrected by hand (see [Order fence](#order-fence)). |
+| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again.                                                                                                                                                  |
+| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                                                                                                                                                                     |
+| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                                                                                                                                                                              |
+| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                                                                                                                                                                   |
 
 ### Reconciliation required
 
@@ -495,7 +506,12 @@ reconciliation lifts the fence (step 3 of the correction above, with
 `apply`): it sets the contract's balance and gift and reads the granted mark
 of every key the server holds unmarked. It refuses `CHANGED` while the
 account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
-an event of the reader is `pending` or `error`.
+an event of the reader is `error`, or `pending` at or before the ledger it
+read. A `handler_error` fence therefore stays until the `error` event row is
+dispatched again, and no function does that yet: correct the row by hand
+(dashboard, `chainEvents.handled` from `error` to `pending`), after the
+handler is fixed, then run `chain/indexer:redispatch` and the correction
+above.
 
 ## Collected earnings
 
@@ -579,7 +595,8 @@ bunx convex run chain/tabOutside:listOpen '{}'
    (`/ops/chain` lists it). Note the function (`settle_own` or `settle`) and
    the event's `key_id`, `cumulative`, `paid_after`, `gross` and `by_writer`.
 2. Read the contract state for the reader with the reconciliation dry run,
-   which writes nothing:
+   which writes nothing and schedules nothing (repeat it with each `resume`
+   while it answers `continuing`):
 
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
