@@ -15,6 +15,7 @@ export type TipOutcome = 'sent' | 'refused' | 'unknown'
  */
 const REFUSED_BY_SERVER = [
   'TAB_OVER_BALANCE',
+  'TAB_OVER_GIFT',
   'TAB_OVER_KEY_LIMIT',
   'TAB_RECEIPT_CAP',
   'TAB_DAILY_LIMIT',
