@@ -1665,3 +1665,128 @@ test('icons draw from one sprite, and nothing moves while it arrives', async ({
   expect(new Set(sprites.map((u) => new URL(u).search)).size).toBe(1)
   expect(new URL(sprites[0]!).search).toMatch(/^\?v=[0-9a-f]{10}$/)
 })
+
+// The choices sheet (Choices, Choice, CopyLinkChoice). The clipboard is a
+// stand-in, so no test reads or writes the machine's real clipboard.
+async function stubClipboard(page: Page, copies: boolean) {
+  await page.addInitScript((works) => {
+    const copied: string[] = []
+    ;(window as unknown as { __copied: string[] }).__copied = copied
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: (text: string) =>
+          works
+            ? (copied.push(text), Promise.resolve())
+            : Promise.reject(new DOMException('denied', 'NotAllowedError')),
+      },
+    })
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: () => false,
+    })
+  }, copies)
+}
+
+async function openChoices(page: Page) {
+  const opener = page.getByRole('button', { name: 'Open the choices' })
+  await press(page, opener)
+  const sheet = page.getByRole('dialog', { name: 'Tip this line $1' })
+  await expect(sheet).toBeVisible()
+  await sheet.evaluate((el) =>
+    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
+  )
+  return { opener, sheet }
+}
+
+test('choices: the note, the choices in order, then Keep reading', async ({
+  page,
+}) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await expect(sheet.locator('.qt-choices button')).toHaveText([
+    'Copy link to this line',
+    'Tip $1 from your wallet',
+    'Keep reading',
+  ])
+  const wallet = sheet.getByRole('button', { name: 'Tip $1 from your wallet' })
+  await expect(wallet).toHaveAccessibleDescription(
+    'This spends $1 from your Stellar wallet, not from your Quilltip balance.'
+  )
+  // The cost is said before its button.
+  const cost = await sheet.locator('.qt-choice__cost').boundingBox()
+  const button = await wallet.boundingBox()
+  expect(cost!.y + cost!.height).toBeLessThanOrEqual(button!.y)
+  expect(await auditTextContrast(page)).toEqual([])
+  expect(await auditHitAreas(page)).toEqual([])
+})
+
+test('choices: Copy link copies the address and says so', async ({ page }) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
+  await expect(page.getByText('Link copied')).toBeVisible()
+  await expect(page.getByText('It opens on this line.')).toBeVisible()
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copied: string[] }).__copied
+  )
+  expect(copied).toEqual([new URL('/system/reading#s-p-1', page.url()).href])
+  await expect(sheet.getByRole('textbox')).toHaveCount(0)
+})
+
+test('choices: a refused copy shows the link, selected, for a copy by hand', async ({
+  page,
+}, info) => {
+  await stubClipboard(page, false)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
+  const field = sheet.getByRole('textbox', { name: 'Copy this link' })
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue(/\/system\/reading#s-p-1$/)
+  await expect(field).not.toBeEditable()
+  const selected = await field.evaluate((el: HTMLInputElement) => [
+    el.selectionStart,
+    el.selectionEnd,
+    el.value.length,
+  ])
+  expect(selected).toEqual([0, selected[2], selected[2]])
+  await expect(page.getByText('Link copied')).toHaveCount(0)
+  // The field stays inside the sheet at phone widths.
+  if (info.project.name.endsWith('-390')) {
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 800 })
+      const box = await field.boundingBox()
+      const sheetBox = await sheet.boundingBox()
+      expect(box!.x).toBeGreaterThanOrEqual(sheetBox!.x)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(
+        sheetBox!.x + sheetBox!.width + 0.5
+      )
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+    }
+  }
+})
+
+test('choices: Keep reading closes the sheet onto its opener', async ({
+  page,
+}) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { opener, sheet } = await openChoices(page)
+  await sheet.getByRole('button', { name: 'Keep reading' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(sheet).toBeHidden()
+  await expect(opener).toBeFocused()
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copied: string[] }).__copied
+  )
+  expect(copied).toEqual([])
+})

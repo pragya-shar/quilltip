@@ -743,6 +743,35 @@ test('offline: a note over the top edge, and the text stays where it is', async 
   await expect(page.getByText('Offline. Reading still works.')).toHaveCount(0)
 })
 
+// Today is a size container on every width (the side column follows the
+// page's width). Inline-size containment does not make it the containing
+// block of a fixed element, so the offline note stays at the top of the
+// screen while the page scrolls under it.
+for (const width of [390, 1280, 1440]) {
+  test(`offline at ${width}: the note stays at the top edge while the page scrolls`, async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto('/')
+    const before = await titleTop(page)
+    await context.setOffline(true)
+    const note = page
+      .getByRole('status')
+      .filter({ hasText: 'Offline. Reading still works.' })
+    await expect(note).toBeVisible()
+    expect(await titleTop(page)).toBe(before)
+    const top = async () => (await note.boundingBox())!.y
+    const at = await top()
+    expect(at).toBeLessThanOrEqual(1)
+    await page.evaluate(() => scrollBy(0, 1000))
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(900)
+    expect(await top()).toBe(at)
+    await expect(note).toBeInViewport()
+    await context.setOffline(false)
+  })
+}
+
 test('stored text goes into the page as text, never as markup', async ({
   page,
 }) => {
