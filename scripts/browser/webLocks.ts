@@ -1,7 +1,7 @@
 /**
  * A stand-in for a browser's Web Locks (`navigator.locks`) for unit tests:
- * exclusive locks by name, `ifAvailable`, released when the callback ends
- * or throws. One manager stands for every tab of one browser.
+ * exclusive locks by name, `ifAvailable`, `signal` for a wait, the callback
+ * started in a later task, released when the callback ends or throws. One manager stands for every tab of one browser.
  * happy-dom's `navigator.locks` is null, so suites that run browser code
  * there install this one (`installWebLocks`).
  */
@@ -19,16 +19,31 @@ export function createWebLocks() {
     held,
     async request(
       name: string,
-      options: { ifAvailable?: boolean },
+      options: { ifAvailable?: boolean; signal?: AbortSignal },
       callback: Callback
     ): Promise<unknown> {
+      if (options.signal?.aborted)
+        throw new DOMException('aborted', 'AbortError')
       if (held.has(name)) {
-        if (options.ifAvailable) return callback(null)
-        await new Promise<void>((resolve) =>
-          waiting.set(name, [...(waiting.get(name) ?? []), resolve])
-        )
+        if (options.ifAvailable) {
+          await Promise.resolve()
+          return callback(null)
+        }
+        await new Promise<void>((resolve, reject) => {
+          const wake = () => resolve()
+          waiting.set(name, [...(waiting.get(name) ?? []), wake])
+          options.signal?.addEventListener('abort', () => {
+            waiting.set(
+              name,
+              (waiting.get(name) ?? []).filter((w) => w !== wake)
+            )
+            reject(new DOMException('aborted', 'AbortError'))
+          })
+        })
       } else held.add(name)
       try {
+        // As Web Locks do, the callback starts in a later task.
+        await new Promise((r) => setTimeout(r, 0))
         return await callback({ name })
       } finally {
         release(name)
