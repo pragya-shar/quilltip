@@ -472,6 +472,21 @@ export function useTabOperation(ctx: TabOperationContext) {
         }
       }
     } catch (error) {
+      // This browser cannot hold a protected key: no key, and no retry
+      // here (#764). Nothing was prepared or signed.
+      if (
+        isTabClientError(error) &&
+        error.code === 'PROTECTED_KEY_UNSUPPORTED'
+      ) {
+        ctxRef.current.device.markUnprotected()
+        setRunning(null)
+        setStopped({
+          kind: 'refusal',
+          flow: request.flow,
+          refusal: { kind: 'key-unprotected' },
+        })
+        return
+      }
       // The key step ran out of time or made no key after its attempts
       // (#764), key storage failed, or an unexpected error came before
       // anything was signed.

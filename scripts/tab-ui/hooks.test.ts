@@ -413,15 +413,117 @@ describe('useTabOperation', () => {
   })
 })
 
+describe('a browser that cannot hold a protected key (#764)', () => {
+  it('a check that answers after the key step marked the page does not undo the mark', async () => {
+    const world = newWorld(openTab())
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+    })
+    const services = makeServices(world, store)
+    // The page's check answers "yes", but only after the key step.
+    let answer: (value: boolean) => void = () => {}
+    services.protectedKeySupport = () =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve
+      })
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.view !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.device!.protection).toBe('unsupported')
+    await act(async () => {
+      answer(true)
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(out.device!.protection).toBe('unsupported')
+    expect(out.device!.view).toEqual({ kind: 'unprotected' })
+  })
+
+  it('with no key here, the device view is unprotected', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    services.protectedKeySupport = async () => false
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(
+      () =>
+        out.device?.view !== undefined && out.device.protection !== undefined
+    )
+    expect(out.device!.protection).toBe('unsupported')
+    expect(out.device!.view).toEqual({ kind: 'unprotected' })
+  })
+
+  it('a check that gives no answer changes nothing: quick tips stay offered', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    let checks = 0
+    services.protectedKeySupport = async () => {
+      checks += 1
+      throw new Error('stand-in: the check did not finish')
+    }
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.view !== undefined && checks > 0)
+    expect(out.device!.protection).toBeUndefined()
+    expect(out.device!.view).toEqual({ kind: 'none' })
+  })
+
+  it('PROTECTED_KEY_UNSUPPORTED from the key step stops the operation: no key, nothing sent, no Try again', async () => {
+    const world = newWorld(openTab())
+    // No `subtle`: generate's definite answer is "no protected key here".
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+    })
+    const services = makeServices(world, store)
+    // The page's own check said yes, as a check that cannot see storage may.
+    services.protectedKeySupport = async () => true
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationScreen, { services, world, out }))
+    await until(() => out.device?.protection === 'supported')
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.op!.view).toEqual({
+      kind: 'refusal',
+      flow: 'tab-new-key',
+      refusal: { kind: 'key-unprotected' },
+    })
+    expect(world.calls).toEqual([])
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    expect(await store.list(scope)).toEqual([])
+    // The page now knows: the device view follows, and stays.
+    await until(() => out.device?.view?.kind === 'unprotected')
+    expect(out.device!.protection).toBe('unsupported')
+    // What the reader sees: the explanation and no action.
+    const text = container.textContent ?? ''
+    expect(text).toContain('Quick tips are off in this browser')
+    expect(text).toContain(
+      'This browser can’t keep a quick-tip key safe, so quick tips are off here. You can still tip from your wallet.'
+    )
+    expect(
+      [...container.querySelectorAll('button')].map((b) => b.textContent)
+    ).toEqual([])
+  })
+})
+
 /** OperationProbe that also renders the operation's screen. */
 function OperationScreen(props: {
   services: TabServices
   world: World
-  out: { op?: Op }
+  out: { op?: Op; device?: DeviceKey }
 }) {
   const { services, out } = props
   const tab = services.useMyTab()
   const device = useDeviceKey(services, tab, null, READER)
+  out.device = device
   const op = useTabOperation({
     surface: 'reader',
     services,

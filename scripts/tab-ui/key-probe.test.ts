@@ -49,3 +49,56 @@ it('a support probe that never settles stops the step at the limit; the retry ru
     [key.info.publicKey, next.info.publicKey].sort()
   )
 })
+
+it('at the limit the key attempts stop: a check that fails after the limit starts no new attempt (#764)', async () => {
+  let signs = 0
+  let generateKeys = 0
+  // The first check's sign settles, as a failure, only after the limit.
+  const subtle = new Proxy(crypto.subtle, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop)
+      if (typeof value !== 'function') return value
+      if (prop === 'sign')
+        return (...args: Parameters<SubtleCrypto['sign']>) => {
+          signs += 1
+          return signs === 1
+            ? new Promise((_, reject) =>
+                setTimeout(
+                  () => reject(new DOMException('late', 'OperationError')),
+                  300
+                )
+              )
+            : target.sign(...args)
+        }
+      if (prop === 'generateKey')
+        return (...args: Parameters<SubtleCrypto['generateKey']>) => {
+          generateKeys += 1
+          return target.generateKey(...args)
+        }
+      return value.bind(target)
+    },
+  })
+  const store = createSessionKeyStore({
+    indexedDB: new IDBFactory(),
+    dbName: 'key-probe-abort',
+    crypto: {
+      subtle,
+      getRandomValues: crypto.getRandomValues.bind(crypto),
+    } as unknown as Crypto,
+    sleep: async () => {},
+  })
+  await expect(
+    deviceKeyWithinLimit({
+      store,
+      scope: SCOPE,
+      localKeys: [],
+      refresh: async () => {},
+      limitMs: 100,
+    })
+  ).rejects.toBeInstanceOf(KeyStepTimeout)
+  // Past the late failure: without the stop, attempt 2 would start here.
+  await new Promise((r) => setTimeout(r, 500))
+  expect(signs).toBe(1)
+  expect(generateKeys).toBe(1)
+  expect(await store.list(SCOPE)).toEqual([])
+})
