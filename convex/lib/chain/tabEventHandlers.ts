@@ -652,9 +652,9 @@ export async function giftDebitsAfter(
  *   `giftEventId`, so an applied row or a pending one (a key marked later)
  *   at or before it changes no gift.
  * - A settlement event handled again after its row is gone is recorded
- *   again. That happens only on a re-dispatch, and a re-dispatch after a
- *   later event of the reader fences the account until a reconciliation
- *   (`laterEventHandled`).
+ *   again. That happens only on a re-dispatch, and an event handled for
+ *   the first time after a newer one of the reader fences the account until
+ *   a reconciliation (`handledAfter`, the account's `lastEventId`).
  *
  * At most `DEBIT_PRUNE_BATCH` per call, within the mutation's delete
  * budget; rows left over go with a later gift event or reconciliation.
