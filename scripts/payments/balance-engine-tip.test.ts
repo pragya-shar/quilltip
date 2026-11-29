@@ -24,6 +24,7 @@ import { paymentsStore } from '../../lib/payments/store'
 import type { TipController, TipTarget } from '../../lib/payments/types'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
+import { freshWebLocks } from './freshLocks'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -227,7 +228,7 @@ afterEach(async () => {
   forgetEngineMemory()
   // A new browser for the next test: no lock left held by a send that
   // never ends.
-  installWebLocks(true)
+  freshWebLocks()
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))

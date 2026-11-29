@@ -27,6 +27,7 @@ import type { TipPhase, TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
+import { freshWebLocks } from './freshLocks'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -285,7 +286,7 @@ afterEach(async () => {
   forgetEngineMemory()
   // A new browser for the next test: no lock left held by a send that
   // never ends.
-  installWebLocks(true)
+  freshWebLocks()
   vi.useRealTimers()
   await act(async () => root?.unmount())
   root = null
