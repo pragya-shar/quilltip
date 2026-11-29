@@ -136,7 +136,8 @@ describe('video embeds (#615)', () => {
       'lib/tiptap/readExtensions.ts',
       'lib/tiptap/youtubeEmbed.ts',
       'lib/articles/youtubeVideo.ts',
-      'components/articles/HighlightableArticle.tsx',
+      'lib/tiptap/readingExtensions.ts',
+      'lib/tiptap/renderReadingHtml.ts',
     ]) {
       const source = readFileSync(join(root, file), 'utf8')
       expect(source, file).not.toMatch(

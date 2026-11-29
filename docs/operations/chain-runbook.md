@@ -557,7 +557,9 @@ the set, and the contract instances are gone. The indexer stops with
 Opening a tab, topping up and tab tips are offered only while the
 deployment is ready for them (`convex/lib/chain/tabReadiness.ts`). While it
 is not, readers see "Quick tips are unavailable right now" before they try,
-and the server refuses those operations with `TAB_NOT_READY`. Closing a tab,
+and the server refuses those operations with `TAB_NOT_READY`. There is one
+case where a reader learns it only after trying: the clock limit below.
+Closing a tab,
 withdrawing and revoking a key are never refused for readiness. Wallet tips
 (direct, passage and batch) do not depend on it.
 
@@ -589,6 +591,43 @@ secret or says what a secret contains.
 A corrected secret counts at the next read, with no deploy: secrets are read
 from the environment each time. Role holders, acceptor keys and the pause
 state come from the hourly config refresh; run it after a chain change.
+
+The reads above answer from the stored state and do not look at the clock.
+Opening a tab and topping up also refuse when the Tab's state was last read
+whole more than 135 minutes ago (two hourly refreshes and a quarter of an
+hour), so a state stops counting if the refresh has stopped. Then `tabReady`
+can still read `true`, and the screens still offer opening a tab and a
+top-up, while the server answers `TAB_NOT_READY`. To see it, compare
+`tabStateReadAt` from `chain/tabReadiness:read` with the time now: the limit
+counts from that time, the last whole read of the Tab. `refreshedAt` can be
+later, because a refresh whose Tab reads failed still moves it. Then run the
+refresh. Tab tips do not apply this clock limit yet.
+
+When the clock limit alone refuses, the server logs one line per refused
+operation with the code `TAB_NOT_READY_STATE_STALE`, the time of the last
+whole read (`tabStateReadAt`), `refreshedAt`, the age and the limit in
+milliseconds. It holds no secret. If you see it:
+
+1. Run the refresh and read its result:
+   `bunx convex run chain/config:refreshChainConfig '{}'`. `errors` lists the
+   reads that failed. `stored` is `false` when another refresh that began
+   later was stored first; then run it again.
+2. Read `bunx convex run chain/tabReadiness:read '{}'`: `tabStateReadAt` is
+   now recent when the refresh read the Tab whole and was stored.
+3. If the line comes back, check that the hourly `refresh chain config` cron
+   is listed and running (Convex dashboard, **Schedules**), and that the RPC
+   endpoint answers.
+
+Two refreshes can overlap, the hourly one and one run by hand. They are
+ordered by when each began its reads: one that began earlier never replaces
+one that began later, whichever is stored last. `refreshedAt` is that
+beginning. One part of the earlier one can still count. If it read the Tab
+whole, and the stored row's Tab state is older than that read (the later
+refresh failed its Tab reads), its Tab state is combined into the row on the
+careful side: paused if either says so, and only the acceptor keys and
+settler role holders that both list. The refresh then reports
+`stored: false, tabStateMerged: true`. If that leaves tab tips not ready by
+mistake, the next refresh that reads the Tab whole corrects it.
 
 Do not switch `CHAIN_V2_ENABLED` on to "try" a fix: while readiness is false
 the switch turns on no tab feature, and wallet tips are already available.

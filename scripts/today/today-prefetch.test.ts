@@ -64,6 +64,14 @@ beforeAll(async () => {
           continues: true,
           peek: 'Three.',
           minutesLeft: 4,
+          shorter: [
+            {
+              words: 0,
+              readMoreHref: '/tomas/what-the-ledger-kept#s-0-0',
+              minutesLeft: 6,
+              peek: 'One.',
+            },
+          ],
         } as never,
       }),
       createElement(MoreToday, {
@@ -106,4 +114,13 @@ test('a rendered Today links each page the old layout serves with a plain link',
   )
   // Not drawn by next/link, so no client navigation and no prefetch.
   for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+})
+
+test('the opening’s Read more is named after its article, in one hidden span', () => {
+  // Screen readers hear "Read more: {title}", like the list's links; the
+  // visible "Read more" is hidden from them, so no space slips in before
+  // the colon.
+  expect(markup).toContain(
+    '<span aria-hidden="true">Read more</span><span class="qt-visually-hidden">Read more: What the ledger kept</span>'
+  )
 })

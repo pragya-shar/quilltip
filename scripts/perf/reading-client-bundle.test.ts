@@ -7,10 +7,11 @@ import { describe, expect, it } from 'vitest'
  * client component's imports as a bundler does, with packages left out, and
  * fails if any of them enters a client bundle.
  */
+/** Each client entry, with one of its own modules the walk must see. */
 const CLIENT_ENTRIES = [
-  'components/articles/ArticlePageClient.tsx',
-  'components/profile/ProfilePageClient.tsx',
-]
+  ['components/read/ReaderIsland.tsx', 'hooks/read/useArticleView.ts'],
+  ['components/profile/ProfilePageClient.tsx', 'hooks/convex/useArticles.ts'],
+] as const
 const SERVER_ONLY = [
   'components/articles/ReadingUnavailable.tsx',
   'lib/outage/unavailableCopy.ts',
@@ -42,11 +43,11 @@ async function clientInputs(entry: string): Promise<string[]> {
 describe('reading pages keep the fallback out of the client bundle', () => {
   it.each(CLIENT_ENTRIES)(
     '%s',
-    async (entry) => {
+    async (entry, own) => {
       const inputs = await clientInputs(entry)
       // The walk saw the page's own modules, so an absence below means
       // something.
-      expect(inputs).toContain('hooks/convex/useArticles.ts')
+      expect(inputs).toContain(own)
       for (const file of SERVER_ONLY) expect(inputs, file).not.toContain(file)
     },
     30_000

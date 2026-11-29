@@ -1,7 +1,25 @@
 import type { SignOutCleanup, SignOutWarning } from './types'
 
 /** What the read package clears on sign-out. Owned by that package. */
-export const cleanups: readonly SignOutCleanup[] = []
+export const cleanups: readonly SignOutCleanup[] = [
+  {
+    // Reading places belong to this browser, not the account: the next
+    // person on it must not inherit them (the store and both cookies).
+    name: 'reading places',
+    run: () =>
+      import('@/hooks/read/readingPlace').then((m) => m.clearReadingPlaces()),
+  },
+  {
+    // A tip or keep kept across sign-in or a set-up names a line and an
+    // amount, not an account: the next person in this tab must not get it.
+    name: 'kept tip and keep',
+    run: () =>
+      Promise.all([
+        import('@/components/read/signInIntent').then((m) => m.clearIntent()),
+        import('@/components/read/returnLine').then((m) => m.clearReturnTop()),
+      ]).then(() => {}),
+  },
+]
 
 /** What the read package warns of before sign-out. Owned by that package. */
 export const warnings: readonly SignOutWarning[] = []

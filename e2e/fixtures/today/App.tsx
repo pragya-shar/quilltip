@@ -37,6 +37,14 @@ export function FixtureApp({ state }: { state: FixtureState }) {
       ? { auth: 'signed-in', places, draft: state.draft }
       : { auth: 'signed-out', places, draft: null }
   }
+  // An arrival from inside the app: Today is added after hydration.
+  const [arrived, setArrived] = useState(state.arrive === 'load')
+  useEffect(() => {
+    if (arrived) return
+    if (state.stale)
+      document.documentElement.setAttribute('data-today-fit', state.stale)
+    setArrived(true)
+  }, [arrived, state.stale])
   const balance: BalanceReading =
     state.auth === 'signed-in'
       ? {
@@ -56,7 +64,7 @@ export function FixtureApp({ state }: { state: FixtureState }) {
             </>
           }
         >
-          <TodayView data={todayData(state)} />
+          {arrived ? <TodayView data={todayData(state)} /> : null}
         </AppShell>
       </TodayRowsSourceContext.Provider>
     </BalanceSourceContext.Provider>

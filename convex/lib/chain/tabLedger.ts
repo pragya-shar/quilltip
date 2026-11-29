@@ -213,6 +213,78 @@ export function tabLimits(
   }
 }
 
+/**
+ * The keys a reader's lists show, in key id order: the newest 200 (each
+ * renewal adds one, for the list's history), and the live keys beyond
+ * them: not turned off and not ended at the indexer's latest ledger, read
+ * through their own index so turned-off or ended keys never fill the
+ * slots. Each read is at most 200 rows. Past 200 live keys at once (about
+ * 200 devices, since a renewal retires a device's older key) the live keys
+ * that end soonest are left out, and show once a newer one is turned off.
+ * `ledger` is null when the indexer has no ledger: then no key counts as
+ * ended.
+ */
+export async function listedKeys(
+  ctx: QueryCtx,
+  accountId: Id<'tabAccounts'>,
+  ledger: number | null
+): Promise<Doc<'tabSessionKeys'>[]> {
+  const newest = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
+    .order('desc')
+    .take(200)
+  const live = await ctx.db
+    .query('tabSessionKeys')
+    .withIndex('by_account_live', (q) =>
+      q
+        .eq('tabAccountId', accountId)
+        .eq('revoked', false)
+        .gt('validUntilLedger', ledger ?? 0)
+    )
+    .order('desc')
+    .take(200)
+  const byId = new Map<number, Doc<'tabSessionKeys'>>()
+  for (const key of [...newest, ...live]) byId.set(key.keyId, key)
+  return [...byId.values()].sort((a, b) => a.keyId - b.keyId)
+}
+
+/** The indexer's latest ledger for this chain, or null (no time read). */
+export async function indexedLedger(
+  ctx: QueryCtx,
+  chain: Pick<ChainEnv, 'network' | 'chainEpoch'>
+): Promise<number | null> {
+  const cursor = await ctx.db
+    .query('chainCursor')
+    .withIndex('by_network', (q) => q.eq('network', chain.network))
+    .first()
+  if (!cursor || cursor.chainEpoch !== chain.chainEpoch) return null
+  return cursor.latestLedger > 0 ? cursor.latestLedger : null
+}
+
+/**
+ * A request priced in dollars (adding money, a device approval's cap) is
+ * prepared only while the cached price is younger than a tip's, by this
+ * server's clock: the client converts with that price, so a wrong browser
+ * clock cannot make an old price convert.
+ */
+export async function requireFreshPrice(
+  ctx: QueryCtx,
+  now: number
+): Promise<void> {
+  const price = await ctx.db.query('xlmPriceCache').first()
+  // A time in the future, or not a number, is no usable price either.
+  if (
+    !price ||
+    !(price.priceUsd > 0) ||
+    !Number.isFinite(price.priceUsd) ||
+    !Number.isFinite(price.fetchedAt) ||
+    price.fetchedAt > now ||
+    !(now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS)
+  )
+    tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
+}
+
 /** The UTC day `YYYY-MM-DD` of a timestamp. */
 export function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
