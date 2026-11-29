@@ -57,6 +57,7 @@ describe('rule 1: how a press is identified', () => {
   it('a lost submit response resends the same signed voucher, never a new one', async () => {
     const submits: unknown[] = []
     let calls = 0
+    let saved: unknown
     const outcome = await sendBalanceTip(
       {
         requestId: 'r1',
@@ -75,6 +76,7 @@ describe('rule 1: how a press is identified', () => {
           async () => ({ kind: 'ok', submit: { signature: 'sig-1' } }) as never
         ),
         submitTip: vi.fn(async (args) => {
+          expect(args).toBe(saved)
           submits.push(args)
           if (calls++ === 0) throw new Error('network')
           return {
@@ -86,7 +88,10 @@ describe('rule 1: how a press is identified', () => {
         }),
         commit: vi.fn(async () => {}),
         newRequestId: () => 'r-new',
-        saveSubmit: () => {},
+        saveSubmit: (_requestId, signed) => {
+          saved = signed
+          return true
+        },
         renameRequest: () => {},
         sleep: async () => {},
       }
