@@ -14,7 +14,8 @@
  *   instead of offering to start again.
  * - A new key is generated before the prepare, and a pending key is reused
  *   after a declined or failed wallet step (README: keep it and retry with
- *   the same public key).
+ *   the same public key). That key step has a time limit
+ *   (`lib/tab-ui/key-step.ts`, #700).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -34,13 +35,14 @@ import {
 } from '@/lib/payments/ui-state'
 import { FAILURE_COPY } from '@/lib/copy/payment-states'
 import { POLL_GRACE_SECONDS } from '@/lib/stellar/v2/tx'
-import type { SessionKey } from '@/lib/stellar/v2/tab'
 import {
   readPendingOperation,
   writePendingOperation,
   type PendingOperation,
 } from '@/lib/tab-ui/device-memory'
-import { keyPlan, pendingLocalKey } from '@/lib/tab-ui/key-plan'
+import { keyPlan } from '@/lib/tab-ui/key-plan'
+import { isTabClientError } from '@/lib/stellar/v2/tab'
+import { KeyStepTimeout, deviceKeyWithinLimit } from '@/lib/tab-ui/key-step'
 import { addUnits } from '@/lib/tab-ui/amounts'
 import { runTabOperation } from '@/lib/tab-ui/operation-flow'
 import type {
@@ -311,13 +313,15 @@ export function useTabOperation(ctx: TabOperationContext) {
             })
             return
           }
-          const store = services.keyStore()
-          const reuse = pendingLocalKey(device.localKeys ?? [])
-          let key: SessionKey | null = reuse
-            ? await store.getByPublicKey(scope, reuse.publicKey)
-            : null
-          key ??= await store.generate(scope)
-          await device.refresh()
+          // At the limit this attempt stops here, before anything is
+          // prepared or signed (#700).
+          const key = await deviceKeyWithinLimit({
+            store: services.keyStore(),
+            scope,
+            localKeys: device.localKeys ?? [],
+            refresh: device.refresh,
+            limitMs: services.keyStepLimitMs,
+          })
           const latest = await services.latestLedger()
           const balanceAfter =
             request.flow === 'tab-open'
@@ -477,13 +481,34 @@ export function useTabOperation(ctx: TabOperationContext) {
           }
         }
       }
-    } catch {
-      // Key storage or an unexpected error before anything was signed.
+    } catch (error) {
+      // This browser cannot hold a protected key: no key, and no retry
+      // here (#764). Nothing was prepared or signed.
+      if (
+        isTabClientError(error) &&
+        error.code === 'PROTECTED_KEY_UNSUPPORTED'
+      ) {
+        ctxRef.current.device.markUnprotected()
+        setRunning(null)
+        setStopped({
+          kind: 'refusal',
+          flow: request.flow,
+          refusal: { kind: 'key-unprotected' },
+        })
+        return
+      }
+      // The key step ran out of time or made no key after its attempts
+      // (#764), key storage failed, or an unexpected error came before
+      // anything was signed.
       setRunning({
         ...base,
         step: null,
         poll: 'FAILED',
-        failure: FAILURE_COPY.notSent,
+        failure:
+          error instanceof KeyStepTimeout ||
+          (isTabClientError(error) && error.code === 'CRYPTO_UNAVAILABLE')
+            ? FAILURE_COPY.keyTimedOut
+            : FAILURE_COPY.notSent,
       })
     } finally {
       busy.current = false

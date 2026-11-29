@@ -158,6 +158,18 @@ export type TabServices = {
   keyStore(): SessionKeyStore
   /** Whether this browser has Web Locks; without them no key is made. */
   locksSupported(): boolean
+  /**
+   * The time limit of the device key step, in ms (`lib/tab-ui/key-step.ts`).
+   * Unset in the app; tests and the fixture shorten it.
+   */
+  keyStepLimitMs?: number
+  /**
+   * Whether this browser can make and keep a protected (non-extractable)
+   * key (#764). True or false is an answer; a rejection means "not known
+   * yet". Unset in the app: the library's `supportsWebCryptoEd25519`. The
+   * fixture sets it to show the states of a browser without one.
+   */
+  protectedKeySupport?: () => Promise<boolean>
   signingDeps(readerAddress: string): SignTabTipDeps
   /** Server time offset is unknown; this is the device clock. */
   now(): number

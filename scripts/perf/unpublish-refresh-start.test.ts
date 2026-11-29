@@ -4,7 +4,9 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'fs'
 import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { perfPort } from './production-app'
+import { listenOnFreePort } from './listen-on-free-port'
+import { waitUntilGone } from './port-state'
+import { guessPort, PortTakenError, withGuessedPort } from './production-app'
 
 /**
  * perf:unpublish-refresh (unpublish-refresh.ts) starts its app through
@@ -13,7 +15,12 @@ import { perfPort } from './production-app'
  * a small server under a shell, so the server is a grandchild, as
  * next-server is. The stand-in answers /login with the build id, asks the
  * fixture backend when probed, and never answers an article, so the check is
- * still running when it gets SIGINT.
+ * still running when it gets SIGINT. Like `next start`, it binds PORT (0 for
+ * a port it picks) and prints the "- Local:" line.
+ *
+ * The check's fixture backend must be given its port (PERF_CONVEX_PORT)
+ * before it starts, as a build is: that port is a guess, and a run whose
+ * backend finds it taken starts again on another guess.
  */
 
 const work = mkdtempSync(join(tmpdir(), 'unpublish-start-'))
@@ -25,15 +32,18 @@ writeFileSync(
   STAND_IN,
   `import { createServer } from 'http'
 const { PORT, PERF_CONVEX_PORT, STAND_IN_MODE, STAND_IN_BUILD } = process.env
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   if (req.url === '/login') return res.end('<html>' + STAND_IN_BUILD + '</html>')
   if (req.url === '/perf-backend-probe') {
     if (STAND_IN_MODE !== 'no-backend')
       await fetch('http://127.0.0.1:' + PERF_CONVEX_PORT + '/').catch(() => {})
     return res.end('')
   }
-  process.stderr.write('ARTICLE port=' + PORT + '\\n')
-}).listen(Number(PORT))
+  process.stderr.write('ARTICLE port=' + server.address().port + '\\n')
+})
+server.listen(Number(PORT), () =>
+  console.log('- Local:         http://localhost:' + server.address().port)
+)
 `
 )
 const bin = join(work, 'bin')
@@ -54,14 +64,26 @@ afterEach(() => {
 interface Run {
   check: ChildProcess
   stderr: () => string
+  stdout: () => string
   exited: Promise<number | null>
 }
 
-async function runCheck(env: Record<string, string>): Promise<Run> {
+/** Starts the check, once its fixture backend listens on a guessed port. */
+function runCheck(
+  env: Record<string, string>,
+  guess?: () => Promise<number>
+): Promise<Run> {
+  return withGuessedPort((port) => runCheckOn(port, env), { guess })
+}
+
+async function runCheckOn(
+  backendPort: number,
+  env: Record<string, string>
+): Promise<Run> {
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
-    PERF_CONVEX_PORT: String(await perfPort('UNSET_PORT_FOR_TEST')),
+    PERF_CONVEX_PORT: String(backendPort),
     STAND_IN_BUILD: BUILD_ID,
     ...env,
   }
@@ -74,56 +96,42 @@ async function runCheck(env: Record<string, string>): Promise<Run> {
   })
   cleanups.push(() => check.kill('SIGKILL'))
   let stderr = ''
+  let stdout = ''
   check.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
-  check.stdout!.resume()
   const exited = new Promise<number | null>((resolve) =>
     check.once('exit', (code) => resolve(code))
   )
-  return { check, stderr: () => stderr, exited }
-}
-
-/** The run's exit code, or a failure when it does not end within `ms`. */
-async function endsWithin(run: Run, ms: number) {
-  let timer: NodeJS.Timeout | undefined
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`The check still runs after ${ms} ms`)),
-      ms
+  await new Promise<void>((resolve, reject) => {
+    check.stdout!.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString()
+      if (
+        stdout.includes(`Fixture backend listening on 127.0.0.1:${backendPort}`)
+      )
+        resolve()
+    })
+    void exited.then(() =>
+      // A taken port prints busyPortMessage (fixture-backend.ts).
+      stderr.includes(`The fixture backend's port ${backendPort} is in use`)
+        ? reject(new PortTakenError(backendPort))
+        : resolve()
     )
   })
-  try {
-    return await Promise.race([run.exited, late])
-  } finally {
-    clearTimeout(timer)
-  }
+  return { check, stderr: () => stderr, stdout: () => stdout, exited }
 }
 
-async function expectGone(port: number) {
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
-    const answers = await fetch(`http://127.0.0.1:${port}/login`, {
-      signal: AbortSignal.timeout(500),
-    }).then(
-      () => true,
-      () => false
-    )
-    if (!answers) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  throw new Error(`Port ${port} still answers after the check stopped`)
-}
+/** The stopped check left no server on its port (port-state.ts). */
+const expectGone = waitUntilGone
 
 test('a port that accepts connections but never answers stops the check', async () => {
   // The check resets its connections when its requests time out.
   const silent = createServer((socket) => socket.on('error', () => {}))
-  const port = await perfPort('UNSET_PORT_FOR_TEST')
   // On every interface, as a server holding the port would be.
-  await new Promise<void>((resolve) => silent.listen(port, resolve))
+  const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
   const run = await runCheck({ PERF_APP_PORT: String(port) })
   // Each request to the starting app is bounded by 2 s.
-  expect(await endsWithin(run, 10_000)).not.toBe(0)
-  expect(run.stderr()).toContain('next start exited')
+  expect(await run.exited).not.toBe(0)
+  expect(run.stderr()).toContain(`Port ${port} is taken`)
 }, 20_000)
 
 test('an interrupted check leaves no server, and uses a free port', async () => {
@@ -140,12 +148,28 @@ test('an interrupted check leaves no server, and uses a free port', async () => 
   // Not a fixed port that another check could hold.
   expect(port).not.toBe(3199)
   run.check.kill('SIGINT')
-  expect(await endsWithin(run, 5000)).toBe(130)
+  expect(await run.exited).toBe(130)
   await expectGone(port)
 }, 30_000)
 
 test('the check stops when the app does not query its fixture backend', async () => {
   const run = await runCheck({ STAND_IN_MODE: 'no-backend' })
-  expect(await endsWithin(run, 15_000)).not.toBe(0)
+  expect(await run.exited).not.toBe(0)
   expect(run.stderr()).toContain('did not query the fixture backend')
 }, 20_000)
+
+test("a fixture backend port taken at the backend's bind is guessed again", async () => {
+  // The backend listens on 127.0.0.1; a server holds the first guess there.
+  const holder = createServer((socket) => socket.destroy())
+  const held = await listenOnFreePort(holder, '127.0.0.1')
+  cleanups.push(() => holder.close())
+  const guesses = [held, await guessPort()]
+  const second = guesses[1]
+  const run = await runCheck({}, async () => guesses.shift()!)
+  expect(guesses).toEqual([])
+  expect(run.stdout()).toContain(
+    `Fixture backend listening on 127.0.0.1:${second}`
+  )
+  run.check.kill('SIGINT')
+  await run.exited
+}, 30_000)

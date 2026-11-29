@@ -4,7 +4,6 @@
 @import '../components/error/failure.css';
 
 /* Import resizable image styles */
-@import '../components/editor/extensions/ResizableImageStyles.css';
 @import 'tw-animate-css';
 @import './shared-ui.css';
 @import './font-fallbacks.css';

@@ -7,7 +7,8 @@ import {
 } from '@/components/payments'
 import type { TabRefusal } from '@/lib/payments/failures'
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
-import { TAB_ACTIONS, TAB_TIP } from '@/lib/copy/tab'
+import { NoticeActionButton } from '@/components/payments/NoticeActionButton'
+import { TAB_ACTIONS, TAB_KEY_PROTECTION, TAB_TIP } from '@/lib/copy/tab'
 
 /**
  * A quick tip that was sent and not accepted: the server's refusal, or why
@@ -85,6 +86,29 @@ export function TabTipOutcomeNotice({
           announce
           headingLevel={headingLevel}
         />
+      )
+    }
+    if (refusal.kind === 'key-unprotected') {
+      return (
+        <>
+          <PaymentNotice
+            kind="refused"
+            copy={{
+              title: TAB_KEY_PROTECTION.offTitle,
+              detail: TAB_KEY_PROTECTION.offDetail,
+            }}
+            announce
+            headingLevel={headingLevel}
+          />
+          {walletAction ? (
+            <div className="tab-actions">
+              <NoticeActionButton
+                action={walletAction}
+                label={walletAction.label}
+              />
+            </div>
+          ) : null}
+        </>
       )
     }
     return (
