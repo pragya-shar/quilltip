@@ -375,25 +375,35 @@ describe('passkey ceremony', () => {
 })
 
 describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
-  it('fetches the challenge through Convex and marks the session signed in only on success', async () => {
+  it('creating: fetches the challenge through the site route and marks the session signed in only on success', async () => {
     const { createPasskeyFlow } = await import('../../lib/passkey/flow')
     const { signInSession } = await import('../../lib/auth/session')
     const { api } = await import('../../convex/_generated/api')
     signInSession.settle()
     // The flow keeps real time: a challenge good for five minutes from now.
-    const mutation = vi.fn(async (_fn: unknown, _args: { origin: string }) => ({
-      challengeId: `f${++issued}`,
-      expiresAt: Date.now() + 5 * 60_000,
-      options: { challenge: `fch${issued}` },
+    const mutation = vi.fn()
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => ({
+      json: async () => ({
+        ok: true,
+        begun: {
+          challengeId: `f${++issued}`,
+          expiresAt: Date.now() + 5 * 60_000,
+          options: { challenge: `fch${issued}` },
+        },
+      }),
     }))
+    vi.stubGlobal('fetch', fetch)
     const flow = createPasskeyFlow('register', {
       convex: { mutation },
       signIn,
     })
     await flow.prepare()
-    expect(mutation).toHaveBeenCalledWith(api.passkeys.beginRegistration, {
-      origin: 'http://localhost:4505',
+    expect(fetch).toHaveBeenCalledWith('/api/passkey/registration', {
+      method: 'POST',
+      credentials: 'same-origin',
     })
+    expect(mutation).not.toHaveBeenCalled()
+    void api
     const run = flow.run()
     expect(startRegistration).toHaveBeenCalledTimes(1)
     expect(flow.run()).toBeNull()
@@ -411,6 +421,55 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
     expect(signInSession.confirmingSince()).toBeNull()
     // Let the next challenge fetched after the run land before cleanup.
     await flow.prepare()
+    flow.dispose()
+  })
+
+  it('creating: a refusal from the route reads as the server refusal it is', async () => {
+    const { beginRegistrationHere } = await import('../../lib/passkey/flow')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        json: async () => ({ ok: false, code: 'PASSKEY_UNAVAILABLE' }),
+      }))
+    )
+    const error = await beginRegistrationHere('x').catch((e: unknown) => e)
+    expect(failureOf(error)).toEqual({
+      kind: 'refused',
+      code: 'PASSKEY_UNAVAILABLE',
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        json: async () => {
+          throw new Error('not JSON')
+        },
+      }))
+    )
+    const broken = await beginRegistrationHere('x').catch((e: unknown) => e)
+    expect(failureOf(broken)).toEqual({
+      kind: 'refused',
+      code: 'PASSKEY_FAILED',
+    })
+  })
+
+  it('signing in with the passkey just made asks for that passkey only', async () => {
+    const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+    const { api } = await import('../../convex/_generated/api')
+    const mutation = vi.fn(async () => ({
+      challengeId: 's1',
+      expiresAt: Date.now() + 5 * 60_000,
+      options: { challenge: 'sch1' },
+    }))
+    const flow = createPasskeyFlow('signIn', {
+      convex: { mutation },
+      signIn,
+      credentialId: 'made-1',
+    })
+    await flow.prepare()
+    expect(mutation).toHaveBeenCalledWith(api.passkeys.beginSignIn, {
+      origin: 'http://localhost:4505',
+      credentialId: 'made-1',
+    })
     flow.dispose()
   })
 })

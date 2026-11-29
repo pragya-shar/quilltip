@@ -63,6 +63,12 @@ export function createPasskeyFlow(
     /** Told when the held challenge is gone and its renewal failed. */
     onStale?: () => void
     /**
+     * Creating: how the challenge is fetched. By default through the site's
+     * route (`/api/passkey/registration`), which adds the caller key the
+     * per-caller limit counts.
+     */
+    beginRegistration?: (origin: string) => Promise<Prepared>
+    /**
      * Signing in: only this passkey (the one a creating run just made, when
      * its outcome was not known: `PasskeyResult.credentialId`).
      */
@@ -73,14 +79,14 @@ export function createPasskeyFlow(
     // Async, so a client that throws makes a rejected fetch (retried by
     // the tap), never an exception in the caller's mount.
     begin: async (origin) =>
-      (await deps.convex.mutation(
-        kind === 'register'
-          ? api.passkeys.beginRegistration
-          : api.passkeys.beginSignIn,
-        kind === 'signIn' && deps.credentialId
-          ? { origin, credentialId: deps.credentialId }
-          : { origin }
-      )) as Prepared,
+      kind === 'register'
+        ? (deps.beginRegistration ?? beginRegistrationHere)(origin)
+        : ((await deps.convex.mutation(
+            api.passkeys.beginSignIn,
+            deps.credentialId
+              ? { origin, credentialId: deps.credentialId }
+              : { origin }
+          )) as Prepared),
     signIn: deps.signIn,
     onStale: deps.onStale,
   })
@@ -98,4 +104,25 @@ export function createPasskeyFlow(
     },
     dispose: () => ceremony.dispose(),
   }
+}
+
+/**
+ * The registration challenge through the site's own route. A refusal comes
+ * back with its code, shaped as a server refusal (`data.code`), so the
+ * screen names it as it names any other.
+ */
+export async function beginRegistrationHere(
+  _origin: string
+): Promise<Prepared> {
+  const res = await fetch('/api/passkey/registration', {
+    method: 'POST',
+    credentials: 'same-origin',
+  })
+  const body = (await res.json().catch(() => null)) as
+    | { ok: true; begun: Prepared }
+    | { ok: false; code: string }
+    | null
+  if (body?.ok) return body.begun
+  const code = body && !body.ok ? body.code : 'PASSKEY_FAILED'
+  throw Object.assign(new Error(code), { data: { code, message: code } })
 }

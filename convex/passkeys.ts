@@ -55,6 +55,11 @@ import {
 } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
+import {
+  CALLER_WINDOW_MS,
+  REGISTRATIONS_PER_CALLER,
+  openGate,
+} from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
 import { readChainEnv } from './lib/chain/env'
 import { isStellarAddressVerified } from './lib/walletVerification'
@@ -101,9 +106,15 @@ export const PASSKEY_PROVIDER = 'passkey'
 const PASSWORD_PROVIDER = 'password'
 /** A session older than this must sign in again before it adds a passkey. */
 export const ADD_PASSKEY_SESSION_MAX_AGE_MS = 10 * 60_000
-/** Challenges issued to everyone, signed out included, per window. */
+/** Registration challenges issued to everyone together, per window. */
 export const CHALLENGES_PER_WINDOW = 600
 export const CHALLENGE_WINDOW_MS = 10 * 60_000
+/**
+ * Challenges to add a passkey, per signed-in person and window: nobody
+ * else's traffic can block an add, and one person cannot fill the
+ * registration window.
+ */
+export const ADDS_PER_USER = 10
 /** New passkey accounts, all callers together (each one costs a deploy fee). */
 export const ACCOUNTS_PER_HOUR = 120
 export const ACCOUNTS_PER_DAY = 1000
@@ -177,6 +188,9 @@ async function newReaderHandle(ctx: MutationCtx): Promise<string> {
   return `q${crypto.randomUUID().replaceAll('-', '').slice(0, 19)}`
 }
 
+const ADD_LIMIT_PREFIX = 'passkey-add:'
+const CALLER_LIMIT_PREFIX = 'passkey-register:'
+
 async function issue(
   ctx: MutationCtx,
   purpose: Purpose,
@@ -192,12 +206,20 @@ async function issue(
   if (!originAllowed(cfg, origin)) {
     fail('ORIGIN_NOT_ALLOWED', 'Passkeys are not allowed on this page.')
   }
-  const limit = await consumeFixedWindow(
-    ctx,
-    'passkey-challenge:all',
-    CHALLENGES_PER_WINDOW,
-    CHALLENGE_WINDOW_MS
-  )
+  const limit =
+    purpose === 'add' && extra.userId
+      ? await consumeFixedWindow(
+          ctx,
+          `${ADD_LIMIT_PREFIX}${extra.userId}`,
+          ADDS_PER_USER,
+          CHALLENGE_WINDOW_MS
+        )
+      : await consumeFixedWindow(
+          ctx,
+          'passkey-challenge:all',
+          CHALLENGES_PER_WINDOW,
+          CHALLENGE_WINDOW_MS
+        )
   if (!limit.ok) fail('RATE_LIMITED', 'Too many tries. Wait a minute.')
   const now = Date.now()
   const challenge = newChallenge()
@@ -258,9 +280,18 @@ const creationOptionsValidator = v.object({
   ),
 })
 
-/** Before the tap, signed out: a challenge to create a passkey account. */
+/**
+ * Before the tap, signed out: a challenge to create a passkey account.
+ * Hosted, the site's route asks for it (`app/api/passkey/registration`)
+ * with a signed caller key, counted per caller (`lib/passkey/callerGate`).
+ */
 export const beginRegistration = mutation({
-  args: { origin: v.string() },
+  args: {
+    origin: v.string(),
+    gate: v.optional(
+      v.object({ caller: v.string(), at: v.number(), mac: v.string() })
+    ),
+  },
   returns: v.object({
     challengeId: v.id('passkeyChallenges'),
     expiresAt: v.number(),
@@ -275,6 +306,25 @@ export const beginRegistration = mutation({
       if (!(await peekFixedWindow(ctx, key, max, ms)).ok) {
         fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
       }
+    }
+    // One caller cannot fill the shared window or the caps for everyone.
+    const opened = await openGate(
+      process.env,
+      args.gate,
+      config().rpId === 'localhost',
+      Date.now()
+    )
+    if (!opened.ok) {
+      fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
+    }
+    if (opened.caller) {
+      const mine = await consumeFixedWindow(
+        ctx,
+        `${CALLER_LIMIT_PREFIX}${opened.caller}`,
+        REGISTRATIONS_PER_CALLER,
+        CALLER_WINDOW_MS
+      )
+      if (!mine.ok) fail('RATE_LIMITED', 'Too many tries. Wait a minute.')
     }
     const userHandle = newUserHandle()
     const username = await newReaderHandle(ctx)
@@ -1042,5 +1092,34 @@ export const pruneChallenges = internalMutation({
       await ctx.scheduler.runAfter(0, internal.passkeys.pruneChallenges, {})
     }
     return old.length
+  },
+})
+
+/**
+ * Removes per-caller and per-person passkey limit rows whose window ended
+ * more than a day ago (cron). Each row holds a keyed hash or a user id,
+ * never an address.
+ */
+export const pruneLimits = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    let removed = 0
+    for (const prefix of [CALLER_LIMIT_PREFIX, ADD_LIMIT_PREFIX]) {
+      const rows = await ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) =>
+          q.gte('key', prefix).lt('key', prefix + '\uffff')
+        )
+        .take(PRUNE_PAGE)
+      for (const row of rows) {
+        if (row.windowStart < cutoff) {
+          await ctx.db.delete(row._id)
+          removed++
+        }
+      }
+    }
+    return removed
   },
 })
