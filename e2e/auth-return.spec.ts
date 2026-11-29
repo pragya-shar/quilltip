@@ -133,10 +133,6 @@ const PROTECTED = [
         exact: true,
       }),
   },
-  {
-    path: '/write',
-    signedIn: (page: Page) => page.getByPlaceholder('Give it a title'),
-  },
 ]
 
 for (const route of PROTECTED) {
@@ -152,6 +148,42 @@ for (const route of PROTECTED) {
     await expect(route.signedIn(page)).toBeVisible()
   })
 }
+
+/** The desk once its rows are read; signed out it names sign-in at Publish. */
+async function deskSettled(page: Page) {
+  await expect(
+    page.getByRole('heading', { name: 'Write', exact: true })
+  ).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(page.getByLabel('Loading your drafts')).toHaveCount(0, {
+    timeout: 15_000,
+  })
+  await expect(
+    page.getByRole('link', { name: 'New article' }).first()
+  ).toBeVisible()
+}
+
+test('a signed-out writer opens /write and stays on the desk', async ({
+  page,
+}) => {
+  await page.goto('/write')
+  await deskSettled(page)
+  await expect(page.getByText('you sign in when you publish')).toBeVisible()
+  await staysOn(page, '/write', 1_000)
+})
+
+test('a sign-in that returns to /write reaches the desk and stays', async ({
+  page,
+}) => {
+  await slowAuthConfirmation(page)
+  await page.goto(loginUrl('/write'))
+  await signIn(page)
+  await expect(page).toHaveURL('/write', { timeout: 15_000 })
+  await deskSettled(page)
+  await staysOn(page, '/write', CONFIRMATION_DELAY_MS + 1_000)
+  await expect(page.getByText('you sign in when you publish')).toHaveCount(0)
+})
 
 test('a signed-out reader is sent to sign in and sees no dashboard', async ({
   page,
