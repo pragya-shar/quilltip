@@ -24,7 +24,9 @@ test('with no script the form is a plain GET to the results', async ({
   page,
 }) => {
   await page.goto('/search')
-  const field = page.getByRole('searchbox', { name: 'Search articles' })
+  const field = page.getByRole('searchbox', {
+    name: 'Search writers and articles',
+  })
   await field.fill('lamp')
   await field.press('Enter')
   await expect(page).toHaveURL(/\/search\?q=lamp$/)

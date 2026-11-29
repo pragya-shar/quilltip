@@ -1,0 +1,113 @@
+import { directionOf } from '@/lib/text/direction'
+import { AppLink } from '@/system/components/AppLink'
+import { Avatar } from '@/system/components/Avatar'
+import { Heading } from '@/system/components/Heading'
+import type { SearchFound } from './types'
+
+/**
+ * What a query found: writers first (at most three), then articles. A
+ * section heading shows only when both kinds are there; with one kind the
+ * rows speak for themselves. Stored text is React text, isolated and set in
+ * its own direction.
+ */
+export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
+  const { writers, articles } = found
+  if (writers.length === 0 && articles.length === 0)
+    return (
+      <div className="qt-search__none">
+        <Heading level={2} variant="title">
+          Nothing for “<bdi>{q}</bdi>”.
+        </Heading>
+        <p>Try a writer’s name, or a word from a title.</p>
+      </div>
+    )
+  const both = writers.length > 0 && articles.length > 0
+  return (
+    <>
+      {writers.length > 0 ? (
+        <section
+          aria-labelledby="search-writers"
+          className="qt-search__section"
+        >
+          <Heading
+            level={2}
+            variant="section"
+            id="search-writers"
+            className={both ? undefined : 'qt-visually-hidden'}
+          >
+            Writers
+          </Heading>
+          <ul className="qt-search__list">
+            {writers.map((writer) => (
+              <li
+                key={writer.username}
+                className="qt-search__item qt-search__writer"
+              >
+                <Avatar name={writer.name} size={42} decorative />
+                <span className="qt-search__who">
+                  <AppLink
+                    href={writer.href}
+                    className="qt-search__link qt-search__name"
+                    dir={directionOf(writer.name)}
+                  >
+                    {writer.name}
+                  </AppLink>
+                  <span className="qt-search__handle">
+                    @<bdi>{writer.username}</bdi>
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {articles.length > 0 ? (
+        <section
+          aria-labelledby="search-articles"
+          className="qt-search__section"
+        >
+          <Heading
+            level={2}
+            variant="section"
+            id="search-articles"
+            className={both ? undefined : 'qt-visually-hidden'}
+          >
+            Articles
+          </Heading>
+          <ul className="qt-search__list">
+            {articles.map((result) => (
+              <li key={result.articleId} className="qt-search__item">
+                <Heading level={3} variant="title" className="qt-search__title">
+                  <AppLink
+                    href={result.href}
+                    className="qt-search__link"
+                    dir={directionOf(result.title)}
+                  >
+                    {result.title}
+                  </AppLink>
+                </Heading>
+                {result.first ? (
+                  <p
+                    className="qt-search__first"
+                    dir={directionOf(result.first)}
+                  >
+                    {result.first}
+                  </p>
+                ) : null}
+                <p className="qt-search__meta">
+                  <Avatar name={result.writer.name} size={24} decorative />
+                  <span>
+                    <bdi>{result.writer.name}</bdi>
+                    <span aria-hidden="true"> · </span>
+                    <span className="qt-visually-hidden">, </span>
+                    {result.readMinutes} min
+                  </span>
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </>
+  )
+}

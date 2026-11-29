@@ -1,17 +1,7 @@
 import { fetchQuery } from 'convex/nextjs'
-import type { FunctionReturnType } from 'convex/server'
 import { api } from '@/convex/_generated/api'
 import { withinReadLimit } from '@/shell/public/boundedRead'
-
-export type SearchResult = FunctionReturnType<
-  typeof api.search.articles
->[number]
-
-/** What the search page renders from. */
-export type SearchData =
-  | { status: 'empty' }
-  | { status: 'ready'; q: string; results: SearchResult[] }
-  | { status: 'unreachable'; q: string }
+import type { SearchData } from './types'
 
 /**
  * The results for a normalized query, within the public read limit
@@ -21,10 +11,8 @@ export type SearchData =
 export async function readSearch(q: string): Promise<SearchData> {
   if (!q) return { status: 'empty' }
   try {
-    const results = await withinReadLimit(
-      fetchQuery(api.search.articles, { q })
-    )
-    return { status: 'ready', q, results }
+    const found = await withinReadLimit(fetchQuery(api.search.find, { q }))
+    return { status: 'ready', q, found }
   } catch (error) {
     console.error('Search read failed', error)
     return { status: 'unreachable', q }

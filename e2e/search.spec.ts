@@ -2,11 +2,13 @@ import { expect, test, type Page } from '@playwright/test'
 
 // Search (`/search?q=…`) on its fixture server: the real components,
 // rendered on the server and hydrated in the real shell. Fixture results:
-// "lamp" finds two articles, "zebra" none; `backend=down` fails the read.
+// "lamp" finds two articles, "noo" two writers, "al" a writer and an
+// article, "zebra" nothing; `backend=down` fails the server read,
+// `live=down` every live read, and `latency` delays each live answer (ms).
 
 const noScript = (name: string) => name.endsWith('-no-script')
 const field = (page: Page) =>
-  page.getByRole('searchbox', { name: 'Search articles' })
+  page.getByRole('searchbox', { name: 'Search writers and articles' })
 const results = (page: Page) =>
   page.getByRole('region', { name: 'Articles' }).getByRole('listitem')
 
@@ -42,14 +44,12 @@ test.describe('with script', () => {
     test.skip(noScript(info.project.name), 'Runs with JavaScript on')
   })
 
-  test('empty: the field, a hint, and no placeholder lists', async ({
+  test('empty: the field, focused, a hint, and no placeholder lists', async ({
     page,
   }) => {
     await page.goto('/search')
-    await expect(field(page)).toBeVisible()
-    await expect(
-      page.getByText('Search articles by a word from the title or the text.')
-    ).toBeVisible()
+    await expect(field(page)).toBeFocused()
+    await expect(page.getByText('Find a writer or an article.')).toBeVisible()
     await expect(page.getByRole('region', { name: 'Articles' })).toHaveCount(0)
     await expect(
       page.getByRole('link', { name: 'Back to Today' })
@@ -65,29 +65,99 @@ test.describe('with script', () => {
         ? 'Alt+Tab'
         : 'Tab'
     await page.goto('/search')
-    // Skip link, back link, then the field: reached by Tab alone.
-    for (let i = 0; i < 5; i++) {
-      await page.keyboard.press(tab)
-      if (await field(page).evaluate((el) => el === document.activeElement))
-        break
-    }
     await expect(field(page)).toBeFocused()
     await page.keyboard.type('light')
     await page.keyboard.press('Enter')
     await expect(page).toHaveURL(/\/search\?q=light$/)
+    await expect(field(page)).not.toBeFocused()
     await expect(field(page)).toHaveValue('light')
     await expect(results(page)).toHaveCount(1)
     await field(page).focus()
     await page.keyboard.press(tab)
-    await expect(page.getByRole('link', { name: 'Clear search' })).toBeFocused()
-    await page.keyboard.press(tab)
-    await expect(page.getByRole('button', { name: 'Search' })).toBeFocused()
+    await expect(
+      page.getByRole('button', { name: 'Clear search' })
+    ).toBeFocused()
     await page.keyboard.press(tab)
     await expect(
       page.getByRole('link', {
         name: 'The last keeper of the Ras al-Hadd light',
       })
     ).toBeFocused()
+  })
+
+  test('results follow the field as it is typed, with no page load', async ({
+    page,
+  }) => {
+    await page.goto('/search')
+    await page.evaluate(() => ((window as { __same?: number }).__same = 1))
+    await field(page).pressSequentially('noo', { delay: 30 })
+    const writers = page.getByRole('region', { name: 'Writers' })
+    await expect(writers.getByRole('link')).toHaveText([
+      'Noor Haddad',
+      'Noah Brooks',
+    ])
+    await expect(writers.getByRole('link').first()).toHaveAttribute(
+      'href',
+      '/noor'
+    )
+    await expect(page).toHaveURL(/\/search\?q=noo$/)
+    expect(
+      await page.evaluate(() => (window as { __same?: number }).__same)
+    ).toBe(1)
+    await expect(page.getByRole('status')).toHaveText('2 writers')
+  })
+
+  test('the last results stay until the next ones arrive', async ({ page }) => {
+    await page.goto('/search?q=light&latency=700')
+    await expect(results(page)).toHaveCount(1)
+    await field(page).fill('lamp')
+    // Still the earlier result, marked busy, never an empty page between.
+    await expect(page.locator('.qt-search__results')).toHaveAttribute(
+      'aria-busy',
+      'true'
+    )
+    await expect(results(page)).toHaveCount(1)
+    await expect(results(page)).toHaveCount(2)
+    await expect(page.locator('.qt-search__results')).not.toHaveAttribute(
+      'aria-busy',
+      'true'
+    )
+  })
+
+  test('writers come first; headings show only when both kinds are found', async ({
+    page,
+  }) => {
+    await page.goto('/search?q=al')
+    const headings = page.getByRole('heading', { level: 2 })
+    await expect(headings).toHaveText(['Writers', 'Articles'])
+    await expect(headings.first()).not.toHaveClass(/qt-visually-hidden/)
+    await page.goto('/search?q=noo')
+    await expect(page.getByRole('region', { name: 'Writers' })).toHaveCount(1)
+    // One kind alone: the region keeps its name, its heading is not drawn.
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Writers' })
+    ).toHaveClass(/qt-visually-hidden/)
+  })
+
+  test('Clear search empties the field and keeps the keyboard', async ({
+    page,
+  }) => {
+    await page.goto('/search?q=lamp')
+    await page.getByRole('button', { name: 'Clear search' }).click()
+    await expect(field(page)).toHaveValue('')
+    await expect(field(page)).toBeFocused()
+    await expect(page.getByText('Find a writer or an article.')).toBeVisible()
+    await expect(page).toHaveURL(/\/search$/)
+  })
+
+  test('a live read that fails says so; the page stays', async ({ page }) => {
+    await page.goto('/search?q=noo&live=down')
+    await expect(
+      page.getByRole('heading', {
+        name: 'Search could not be loaded right now.',
+      })
+    ).toBeVisible()
+    await expect(field(page)).toHaveValue('noo')
   })
 
   test('a tap anywhere on a result opens the article', async ({ page }) => {

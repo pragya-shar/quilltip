@@ -52,25 +52,31 @@ beforeAll(async () => {
       data: {
         status: 'ready',
         q: 'lamp',
-        results: [
-          {
-            articleId: 'k57d0z3h2q8n4m6r9t1v5w7x2y3z4a6b',
-            title: 'The lamp on Orchard Street',
-            href: '/tomas/the-lamp-on-orchard-street',
-            first: 'The lamp came on at six.',
-            writer: { name: 'Tomás Reyes', username: 'tomas' },
-            readMinutes: 4,
-          },
-        ],
+        found: {
+          writers: [{ name: 'Tomás Reyes', username: 'tomas', href: '/tomas' }],
+          articles: [
+            {
+              articleId: 'k57d0z3h2q8n4m6r9t1v5w7x2y3z4a6b',
+              title: 'The lamp on Orchard Street',
+              href: '/tomas/the-lamp-on-orchard-street',
+              first: 'The lamp came on at six.',
+              writer: { name: 'Tomás Reyes', username: 'tomas' },
+              readMinutes: 4,
+            },
+          ],
+        },
       } as never,
     })
   )
 })
 
-test('a results page prefetches no article', () => {
-  const article = [...markup.matchAll(/<a\b[^>]*>/g)]
-    .map((m) => m[0])
-    .find((tag) => tag.includes('href="/tomas/the-lamp-on-orchard-street"'))
-  expect(article).toBeDefined()
-  expect(article).toContain('data-prefetch="false"')
+test('a results page prefetches no article and no writer page', () => {
+  const link = (href: string) =>
+    [...markup.matchAll(/<a\b[^>]*>/g)]
+      .map((m) => m[0])
+      .find((tag) => tag.includes(`href="${href}"`))
+  for (const href of ['/tomas/the-lamp-on-orchard-street', '/tomas']) {
+    expect(link(href)).toBeDefined()
+    expect(link(href)).toContain('data-prefetch="false"')
+  }
 })

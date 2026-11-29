@@ -41,18 +41,6 @@
   .qt-search__field input::-webkit-search-cancel-button {
     display: none;
   }
-  .qt-search__submit {
-    flex-shrink: 0;
-    min-height: var(--qt-hit);
-    padding-inline: var(--qt-space-3);
-    border: 0;
-    border-radius: var(--qt-radius-pill);
-    background: none;
-    color: var(--qt-ink);
-    font: inherit;
-    font-weight: var(--qt-weight-ui-strong);
-    cursor: pointer;
-  }
   .qt-search__hint,
   .qt-search__none p {
     margin: 0;
@@ -66,6 +54,9 @@
   .qt-search__none > .qt-heading {
     margin: 0 0 var(--qt-space-2);
     overflow-wrap: anywhere;
+  }
+  .qt-search__section + .qt-search__section {
+    margin-block-start: var(--qt-space-6);
   }
   .qt-search section > .qt-heading {
     margin: 0 var(--qt-space-1) var(--qt-space-2);
@@ -156,5 +147,34 @@
     font-size: var(--qt-text-ui-s);
     color: var(--qt-ink-3);
     overflow-wrap: anywhere;
+  }
+
+  /* A writer: picture, name, handle on one row; a tap anywhere opens
+   * their page. */
+  .qt-search__writer {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+    padding-block: var(--qt-space-3);
+  }
+  .qt-search__who {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .qt-search__name {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-search__name[dir='rtl'] {
+    max-height: 1lh;
+  }
+  .qt-search__handle {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

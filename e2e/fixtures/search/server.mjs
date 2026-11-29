@@ -25,8 +25,19 @@ const plugins = [
       build.onResolve({ filter: /^next\/form$/ }, () => ({
         path: path.join(here, 'form.tsx'),
       }))
+      // The live search: fixture answers in place of the Convex query.
+      build.onResolve(
+        { filter: /\/components\/search\/find$|^\.\/find$/ },
+        (args) =>
+          args.importer.includes('components/search')
+            ? { path: path.join(here, 'find.ts') }
+            : undefined
+      )
       build.onResolve({ filter: /^next\/link$/ }, () => ({
         path: path.join(root, 'e2e/fixtures/system/link.tsx'),
+      }))
+      build.onResolve({ filter: /^@\/lib\/addMoney\/live\/services$/ }, () => ({
+        path: path.join(root, 'e2e/fixtures/system/no-add-money.ts'),
       }))
     },
   },

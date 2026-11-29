@@ -9,7 +9,7 @@ type ArticleRow = Doc<'readingRoomArticles'>
 
 // Encode substrings as plain alphanumeric tokens, so punctuation, case and
 // scripts without word breaks keep the same matching rules as String.includes.
-function token(chars: string[]) {
+export function token(chars: string[]) {
   return (
     chars
       .map((char) => char.charCodeAt(0).toString(16).padStart(4, '0'))

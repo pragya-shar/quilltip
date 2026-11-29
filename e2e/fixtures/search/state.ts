@@ -1,4 +1,9 @@
-import type { SearchData, SearchResult } from '../../../components/search/data'
+import type {
+  SearchArticle as SearchResult,
+  SearchData,
+  SearchFound,
+  SearchWriter,
+} from '../../../components/search/types'
 import { normalizeQuery } from '../../../components/search/query'
 
 /** The fixture's articles: a query matches a word in the title or first sentence. */
@@ -46,6 +51,32 @@ const ARTICLES: SearchResult[] = [
   },
 ]
 
+const writer = (name: string, username: string): SearchWriter => ({
+  name,
+  username,
+  href: `/${username}`,
+})
+
+/** The fixture's writers: a query matches a word in the name or handle. */
+const WRITERS: SearchWriter[] = [
+  writer('Noor Haddad', 'noor'),
+  writer('Noah Brooks', 'nbrooks'),
+  writer('Fixture Writer', 'fixture-writer'),
+  writer('رنا', 'rana'),
+  writer('Aleksandra Wiśniewska-Kowalczyk', 'aleksandra'),
+]
+
+/** What a normalized query finds: every word must appear. */
+export function findFixture(q: string): SearchFound {
+  const words = q.toLowerCase().split(' ').filter(Boolean)
+  const has = (text: string) =>
+    words.every((w) => text.toLowerCase().includes(w))
+  return {
+    writers: WRITERS.filter((w) => has(`${w.name} ${w.username}`)).slice(0, 3),
+    articles: ARTICLES.filter((a) => has(`${a.title} ${a.first}`)),
+  }
+}
+
 /**
  * One fixture page from its query string: `q` (normalized as the page does)
  * and `backend`: up (default) or down (the read fails).
@@ -55,9 +86,5 @@ export function searchData(search: string): SearchData {
   const q = normalizeQuery(params.get('q') ?? '')
   if (!q) return { status: 'empty' }
   if (params.get('backend') === 'down') return { status: 'unreachable', q }
-  const words = q.toLowerCase().split(' ')
-  const results = ARTICLES.filter((a) =>
-    words.every((w) => `${a.title} ${a.first}`.toLowerCase().includes(w))
-  )
-  return { status: 'ready', q, results }
+  return { status: 'ready', q, found: findFixture(q) }
 }
