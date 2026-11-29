@@ -962,3 +962,63 @@ test.describe('fit and contrast', () => {
     ).toBeLessThanOrEqual(overflow.width)
   })
 })
+
+// The passkey button's code loads after the page. The fixture's stand-in
+// (fixtures/signin/passkeyFlow.ts) holds that load at a gate or fails it
+// once; a run counts one ceremony.
+test.describe('the passkey button loads after the page', () => {
+  const passkey = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in with a passkey' })
+  const fixture = (page: Page) =>
+    page.evaluate(() => {
+      const f = (
+        window as unknown as {
+          passkeyFixture: { loads: number; ceremonies: number }
+        }
+      ).passkeyFixture
+      return { loads: f.loads, ceremonies: f.ceremonies }
+    })
+
+  test('busy while it loads, the email form works meanwhile, and one ready press opens one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-load=gate')
+    await expect(passkey(page)).toHaveAttribute('data-loading', 'true')
+    await expect(passkey(page)).toHaveAttribute('aria-busy', 'true')
+    // The email form is usable while the passkey code loads.
+    await page.getByLabel('Email').fill(EMAIL)
+    await expect(page.getByLabel('Email')).toHaveValue(EMAIL)
+    // A press while busy lands (forced past the busy state, as a finger
+    // would) and is ignored: no ceremony.
+    if (hasTouch()) await passkey(page).tap({ force: true })
+    else await passkey(page).click({ force: true })
+    expect(await fixture(page)).toEqual({ loads: 1, ceremonies: 0 })
+    await page.evaluate(() =>
+      (
+        window as unknown as { passkeyFixture: { release: () => void } }
+      ).passkeyFixture.release()
+    )
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await press(passkey(page))
+    await expect.poll(() => fixture(page)).toEqual({ loads: 1, ceremonies: 1 })
+  })
+
+  test('a failed load says so, a press loads it again, and the next press opens one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-load=fail-once')
+    const note = page.getByText(
+      'Passkeys did not load. Tap to try again, or use your email.'
+    )
+    await expect(note).toBeVisible()
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await expect(page.getByLabel('Email')).toBeEditable()
+    // The press after a failure loads again; it opens no ceremony itself.
+    await press(passkey(page))
+    await expect(note).toBeHidden()
+    await expect.poll(() => fixture(page)).toEqual({ loads: 2, ceremonies: 0 })
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await press(passkey(page))
+    await expect.poll(() => fixture(page)).toEqual({ loads: 2, ceremonies: 1 })
+  })
+})
