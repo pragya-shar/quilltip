@@ -193,7 +193,53 @@ export const LIVE_WINDOW_OPERATIONS = [
 export type LiveWindowOperation = (typeof LIVE_WINDOW_OPERATIONS)[number]
 
 /** One argument check: null when the value is allowed, else the reason. */
-export type ArgCheck = (value: unknown) => string | null
+/**
+ * The text a log line shows in place of an open value. Fixed words: no
+ * length, shape or part of the value.
+ */
+export type Placeholder =
+  | '<id>'
+  | '<address>'
+  | '<note>'
+  | '<cursor>'
+  | '<page>'
+  | '<events>'
+  | '<number>'
+
+/**
+ * How an argument appears in the request detail (run log, warning, check
+ * output). `value` only for a closed check: true or false, a fixed choice
+ * list, or an integer with a small range. Every other check is open and
+ * shows its placeholder.
+ */
+export type LogForm =
+  | { readonly kind: 'value' }
+  | { readonly kind: 'placeholder'; readonly text: Placeholder }
+
+/**
+ * One argument check: null when the value is allowed, else the reason. The
+ * log form is part of the type, so a check without one does not compile.
+ */
+export type ArgCheck = ((value: unknown) => string | null) & {
+  readonly logForm: LogForm
+}
+
+type Check = (value: unknown) => string | null
+
+/** Only the closed constructors below call this. */
+function closed(check: Check): ArgCheck {
+  return Object.assign(check, { logForm: { kind: 'value' } as const })
+}
+
+function open(check: Check, text: Placeholder): ArgCheck {
+  return Object.assign(check, {
+    logForm: { kind: 'placeholder', text } as const,
+  })
+}
+
+/** Largest choice list and integer range a log line may show as a value. */
+const MAX_LOGGED_CHOICES = 16
+const MAX_LOGGED_RANGE = 1000
 
 type FunctionShape = {
   /** Arguments the function may take, each with a value check. */
@@ -202,55 +248,72 @@ type FunctionShape = {
   required?: readonly string[]
   /** Extra rule across arguments, for example a note with every apply. */
   rule?: (args: Readonly<Record<string, unknown>>) => string | null
-  /**
-   * Log-safe stand-in for the JSON arguments in the request detail (window
-   * log, warning, check output). Only for a function whose arguments name a
-   * person; every other function shows its arguments as given.
-   */
-  detail?: (args: Readonly<Record<string, unknown>>) => string
 }
 
-const isBoolean: ArgCheck = (v) =>
+const isBoolean: ArgCheck = closed((v) =>
   typeof v === 'boolean' ? null : 'must be true or false'
+)
 
-const isCursor: ArgCheck = (v) =>
-  v === null || (typeof v === 'string' && /^[\x21-\x7e]{1,2048}$/.test(v))
-    ? null
-    : 'must be a page cursor or null'
+const isCursor: ArgCheck = open(
+  (v) =>
+    v === null || (typeof v === 'string' && /^[\x21-\x7e]{1,2048}$/.test(v))
+      ? null
+      : 'must be a page cursor or null',
+  '<cursor>'
+)
 
+/** A fixed choice list: closed, so the chosen value is logged. */
 function oneOf(...values: readonly string[]): ArgCheck {
-  return (v) =>
+  if (values.length < 1 || values.length > MAX_LOGGED_CHOICES) {
+    throw new Error(`oneOf takes 1 to ${MAX_LOGGED_CHOICES} values.`)
+  }
+  return closed((v) =>
     typeof v === 'string' && values.includes(v)
       ? null
       : `must be one of ${values.join(', ')}`
+  )
 }
 
+/**
+ * An integer. Logged as a value only when its range is at most
+ * MAX_LOGGED_RANGE wide, too small to carry an identifier. The integer
+ * arguments today: `limit` of chain/indexer:redispatch (1 to 500) and of
+ * earningsTotalsBackfill:dryRun (1 to 50), logged; `fromLedger` of
+ * chain/indexer:replayFrom (1 to 2^32 - 1), shown as <number>.
+ */
 function integer(min: number, max: number): ArgCheck {
-  return (v) =>
+  const check: Check = (v) =>
     typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max
       ? null
       : `must be an integer from ${min} to ${max}`
+  return max - min < MAX_LOGGED_RANGE ? closed(check) : open(check, '<number>')
 }
 
 /** A Convex document ID (lower-case letters and digits). */
-const isDocumentId: ArgCheck = (v) =>
-  typeof v === 'string' && /^[a-z0-9]{16,64}$/.test(v)
-    ? null
-    : 'must be a document ID'
+const isDocumentId: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' && /^[a-z0-9]{16,64}$/.test(v)
+      ? null
+      : 'must be a document ID',
+  '<id>'
+)
 
 /**
  * An email address: printable ASCII without spaces, one "@" between a
  * local part and a domain with a dot, at most 254 characters. Only
  * testAccounts:setTestAccount takes one; the refusal never echoes it.
  */
-const isEmailAddress: ArgCheck = (v) =>
-  typeof v === 'string' &&
-  v.length <= 254 &&
-  /^[\x21-\x3f\x41-\x7e]+@[\x21-\x2d\x2f-\x3f\x41-\x7e]+(\.[\x21-\x2d\x2f-\x3f\x41-\x7e]+)+$/.test(
-    v
-  )
-    ? null
-    : 'must be an email address'
+const isEmailAddress: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' &&
+    v.length <= 254 &&
+    /^[\x21-\x3f\x41-\x7e]+@[\x21-\x2d\x2f-\x3f\x41-\x7e]+(\.[\x21-\x2d\x2f-\x3f\x41-\x7e]+)+$/.test(
+      v
+    )
+      ? null
+      : 'must be an email address',
+  '<address>'
+)
 
 /**
  * Convex pagination options with exactly `numItems` (1 to `max`) and
@@ -259,7 +322,7 @@ const isEmailAddress: ArgCheck = (v) =>
  */
 export function pageOptions(max: number): ArgCheck {
   const count = integer(1, max)
-  return (v) => {
+  return open((v) => {
     if (
       !v ||
       typeof v !== 'object' ||
@@ -274,13 +337,16 @@ export function pageOptions(max: number): ArgCheck {
     }
     const o = v as { numItems: unknown; cursor: unknown }
     return count(o.numItems) ?? isCursor(o.cursor)
-  }
+  }, '<page>')
 }
 
-export const isNote: ArgCheck = (v) =>
-  typeof v === 'string' && /^[\x20-\x7e]{1,500}$/.test(v)
-    ? null
-    : 'must be a printable note of up to 500 characters'
+export const isNote: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' && /^[\x20-\x7e]{1,500}$/.test(v)
+      ? null
+      : 'must be a printable note of up to 500 characters',
+  '<note>'
+)
 
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 
@@ -326,21 +392,27 @@ export function isStellarAccountAddress(value: string): boolean {
  * A Stellar account address. Muxed (`M…`), contract (`C…`) and secret
  * (`S…`) keys, lower case and a wrong checksum are refused.
  */
-export const isAccountAddress: ArgCheck = (v) =>
-  typeof v === 'string' && isStellarAccountAddress(v)
-    ? null
-    : 'must be a Stellar account address (G…)'
+export const isAccountAddress: ArgCheck = open(
+  (v) =>
+    typeof v === 'string' && isStellarAccountAddress(v)
+      ? null
+      : 'must be a Stellar account address (G…)',
+  '<address>'
+)
 
 /** Exactly `true`: an apply that must be asked for in so many words. */
-const isTrue: ArgCheck = (v) => (v === true ? null : 'must be true')
+const isTrue: ArgCheck = closed((v) => (v === true ? null : 'must be true'))
 
-const isEventList: ArgCheck = (v) =>
-  Array.isArray(v) &&
-  v.length >= 1 &&
-  v.length <= 1000 &&
-  v.every((e) => e !== null && typeof e === 'object' && !Array.isArray(e))
-    ? null
-    : 'must be a list of 1 to 1000 event objects'
+const isEventList: ArgCheck = open(
+  (v) =>
+    Array.isArray(v) &&
+    v.length >= 1 &&
+    v.length <= 1000 &&
+    v.every((e) => e !== null && typeof e === 'object' && !Array.isArray(e))
+      ? null
+      : 'must be a list of 1 to 1000 event objects',
+  '<events>'
+)
 
 const NO_ARGS: FunctionShape = { args: {} }
 
@@ -435,7 +507,7 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   },
   // QA: set the server-side test flag on one account, by user ID or by
   // address. Setting only: the flag must be literally true, so this tool
-  // cannot clear it. The detail names the key, never the ID or address.
+  // cannot clear it.
   'testAccounts:setTestAccount': {
     args: {
       userId: isDocumentId,
@@ -447,10 +519,6 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
       (a.userId === undefined) === (a.email === undefined)
         ? 'needs exactly one of userId and email'
         : null,
-    detail: (a) =>
-      a.userId !== undefined
-        ? '{"userId":"<id>","isTestAccount":true}'
-        : '{"email":"<address>","isTestAccount":true}',
   },
 }
 
@@ -458,6 +526,24 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
 export const LIVE_WINDOW_FUNCTIONS: readonly string[] = Object.keys(
   LIVE_WINDOW_FUNCTION_SHAPES
 )
+
+/**
+ * Log-safe form of checked arguments: the keys in the order of the shape,
+ * with the value of a closed check and the placeholder of an open one.
+ * Call it only after the arguments passed their checks.
+ */
+export function logSafeArgs(
+  shape: Readonly<Record<string, ArgCheck>>,
+  args: Readonly<Record<string, unknown>>
+): string {
+  const shown: Record<string, unknown> = {}
+  for (const [name, check] of Object.entries(shape)) {
+    if (!Object.hasOwn(args, name)) continue
+    shown[name] =
+      check.logForm.kind === 'value' ? args[name] : check.logForm.text
+  }
+  return JSON.stringify(shown)
+}
 
 /**
  * Check JSON arguments against a function's shape. Returns the reason for a
@@ -472,8 +558,9 @@ export function functionArgsRefusal(
   for (const name of Object.keys(args)) {
     const check = Object.hasOwn(shape.args, name) ? shape.args[name] : undefined
     if (!check) {
+      // The name is not echoed: an unknown key can itself be a value.
       const allowed = Object.keys(shape.args)
-      return `argument ${/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? `"${name}"` : '<name>'} is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'})`
+      return `argument <name> is not allowed for ${fn} (allowed: ${allowed.length ? allowed.join(', ') : 'none'})`
     }
     const reason = check(args[name])
     if (reason) return `argument "${name}" of ${fn} ${reason}`
@@ -570,7 +657,11 @@ export type LiveWindowRequest = {
   operation: LiveWindowOperation
   /** Convex CLI arguments, or null for a dashboard step (pause, resume). */
   convexArgs: string[] | null
-  /** Log-safe description: no credential, no secret value. */
+  /**
+   * Log-safe description: the operation, a variable name or file base name,
+   * and for convex-run the argument keys with closed values only
+   * (logSafeArgs). No credential, path or open value.
+   */
   detail: string
   /** export and import: the archive path. */
   file?: string
@@ -661,7 +752,8 @@ export function parseLiveWindowRequest(
         request: {
           operation,
           convexArgs,
-          detail: `${operation} ${file}`,
+          // The base name only: the folder can name a person.
+          detail: `${operation} ${path.basename(file)}`,
           file,
         },
       }
@@ -682,7 +774,7 @@ export function parseLiveWindowRequest(
         request: {
           operation,
           convexArgs: ['env', 'set', variable, value],
-          detail: `env-set ${variable}=${value}`,
+          detail: `env-set ${variable}`,
         },
       }
     }
@@ -733,16 +825,14 @@ export function parseLiveWindowRequest(
         JSON.parse(argsJson) as Record<string, unknown>
       )
       if (shapeRefusal) return refuse(`convex-run: ${shapeRefusal}.`)
-      const safeArgs = LIVE_WINDOW_FUNCTION_SHAPES[fn]?.detail
       return {
         request: {
           operation,
           convexArgs: ['run', fn, argsJson],
-          detail: `convex-run ${fn} ${
-            safeArgs
-              ? safeArgs(JSON.parse(argsJson) as Record<string, unknown>)
-              : argsJson
-          }`,
+          detail: `convex-run ${fn} ${logSafeArgs(
+            LIVE_WINDOW_FUNCTION_SHAPES[fn]?.args ?? {},
+            JSON.parse(argsJson) as Record<string, unknown>
+          )}`,
         },
       }
     }

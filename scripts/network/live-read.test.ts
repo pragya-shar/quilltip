@@ -728,6 +728,81 @@ describe('read-only CLI', () => {
     expect(cli(['run']).code).toBe(2)
     expect(cli(['exec', 'chain/config:getChainConfig']).code).toBe(2)
   })
+
+  describe('run log: no open value in any output (#859)', () => {
+    const MARK_CURSOR = 'MARKERCURSOR'
+
+    function rendered(result: ReturnType<typeof cli>): string {
+      return [
+        result.out,
+        ...result.logged.map((entry) => JSON.stringify(entry)),
+        ...result.locked,
+      ].join('\n')
+    }
+
+    function expectNoMarker(text: string, label: string) {
+      expect(text.toLowerCase(), label).not.toContain('marker')
+      expect(text, label).not.toContain(READER)
+    }
+
+    it.each([
+      [
+        'chain/tabReconcile:run',
+        `{"reader":"${READER}"}`,
+        '{"reader":"<address>"}',
+      ],
+      [
+        'auth:planEmailKeys',
+        `{"paginationOpts":{"cursor":"${MARK_CURSOR}","numItems":200}}`,
+        '{"paginationOpts":"<page>"}',
+      ],
+      ['chain/config:getChainConfig', undefined, '{}'],
+      ['earningsTotalsBackfill:progress', '{}', '{}'],
+      ['articleImageHosts:countImageHosts', undefined, '{}'],
+    ])('read %s %s', (fn, json, shown) => {
+      const argv = json === undefined ? [fn] : [fn, json]
+      const detail = `read ${fn} ${shown}`
+      const runs = {
+        check: cli(['check', ...argv]),
+        run: cli(['run', ...argv]),
+        busy: cli(['run', ...argv], { lock: 'busy' }),
+        takeover: cli(['run', '--take-over-lock', ...argv], {
+          lock: 'takeover',
+        }),
+        buildFails: cli(['run', ...argv], { buildFails: true }),
+      }
+      for (const [name, result] of Object.entries(runs)) {
+        expectNoMarker(rendered(result), name)
+      }
+      expect(runs.check.out).toContain(`Operation allowed: ${detail}`)
+      expect(runs.run.logged.map((e) => [e.event, e.operation])).toEqual([
+        ['allowed', detail],
+        ['built', detail],
+        ['finished', detail],
+      ])
+      expect(runs.run.out).toContain(`Operation:  ${detail}`)
+      // Only the Convex call carries the arguments.
+      expect(runs.run.spawned[0]?.[1]).toBe(fn)
+    })
+
+    it('covers every listed function', () => {
+      expect(LIVE_READ_FUNCTION_NAMES).toHaveLength(5)
+    })
+
+    it.each([
+      `{"reader":"${READER}","markeridzz00000000000000000000zz":1}`,
+      `{"reader":"${READER}","marker-mail@example.test":true}`,
+      `{"reader":"MARKER"}`,
+    ])('a refused read echoes no key or value: %s', (json) => {
+      for (const command of ['check', 'run']) {
+        const result = cli([command, 'chain/tabReconcile:run', json])
+        expect(result.code).toBe(1)
+        expect(result.spawned).toEqual([])
+        expectNoMarker(rendered(result), command)
+        expect(rendered(result)).not.toContain('example.test')
+      }
+    })
+  })
 })
 
 describe('read-only path: helpers', () => {
