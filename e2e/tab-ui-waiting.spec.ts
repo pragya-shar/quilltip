@@ -5,6 +5,10 @@ import path from 'node:path'
 import { COLLECT } from '../lib/copy/tab'
 import { formatXlm } from '../lib/payments/format'
 import { expectFixtureReady } from './fixtures/tab-ui/ready'
+import { forwardKeygenLines } from './fixtures/keygen-console'
+
+// Counts the fixtures' retried Ed25519 support checks (#658).
+test.beforeEach(({ context }) => forwardKeygenLines(context))
 
 /**
  * The writer's tab tips waiting to settle (#740) on the collect panel, in
