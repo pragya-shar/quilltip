@@ -68,8 +68,8 @@ function harness(
   const store =
     o.store ??
     createSessionKeyStore({
+      // A protected key: an in-page pending key is never reused (#764).
       indexedDB: new IDBFactory(),
-      forceFallback: true,
     })
   const envelopeHash = o.hash ?? 'aa'.repeat(32)
   const calls: Calls = []
@@ -615,8 +615,8 @@ describe('retiring keeps the newest key by the order sent', () => {
 describe('two pages of one browser, both at the wallet at once', () => {
   function tabs(o: { pollB?: 'FAILED' } = {}) {
     const store = createSessionKeyStore({
+      // A protected key: an in-page pending key is never reused (#764).
       indexedDB: new IDBFactory(),
-      forceFallback: true,
     })
     const storage = memoryStorage()
     return {

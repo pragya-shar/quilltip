@@ -65,6 +65,9 @@ export type DeviceKind =
   | 'stopped'
   | 'storage-unavailable'
   | 'unchecked'
+  /** This browser cannot make or keep a protected key and holds no usable
+   * key (`withKeyProtection`, lib/tab-ui/key-plan.ts). */
+  | 'unprotected'
 
 export type UnavailableReason =
   | 'signed-out'
