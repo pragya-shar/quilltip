@@ -15,7 +15,9 @@
  * that act on it, in a sheet whose buttons live in its body), the whole
  * block is brought into view if it fits, with what room is left around it.
  * A block taller than the body is shown from the field down, so as much of
- * what acts on the field shows under it as fits. Known limit: a field
+ * what acts on the field shows under it as fits. "The field" is the whole
+ * field (`fieldOf`: its label, the control, its hint and error), so a label
+ * is never cut off above its input. Known limit: a field
  * taller than the body itself (a long textarea) is scrolled to its bottom,
  * so its top leaves the view; no sheet has one today.
  */
@@ -50,6 +52,12 @@ export function keepInViewDelta(
   return 0
 }
 
+/** The whole field a focused control belongs to (TextField's `.qt-field`:
+ * label, control, hint, error), else the control itself. */
+export function fieldOf(control: HTMLElement): HTMLElement {
+  return control.closest<HTMLElement>('.qt-field') ?? control
+}
+
 function revealFocused(dialog: HTMLDialogElement) {
   const field = document.activeElement
   if (!(field instanceof HTMLElement) || !dialog.contains(field)) return
@@ -58,7 +66,7 @@ function revealFocused(dialog: HTMLDialogElement) {
   const keep = field.closest<HTMLElement>('[data-sheet-keep]')
   body.scrollTop += keepInViewDelta(
     body.getBoundingClientRect(),
-    field.getBoundingClientRect(),
+    fieldOf(field).getBoundingClientRect(),
     keep?.getBoundingClientRect() ?? null
   )
 }

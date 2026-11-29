@@ -201,7 +201,7 @@ New modules:
 | `convex/chain/indexer.ts`             | Internal `pollEvents` (cron, every minute, under a lease), `handleEvent` per type, `getIndexerStatus` (query, restricted to `OPS_USER_IDS`)                                                                                                                  |
 | `convex/tipsV2.ts`                    | `prepareDirectTip`, `prepareHighlightTip`, `prepareBatch`, `recordSubmitted`, `getTipStatus`                                                                                                                                                                 |
 | `convex/tabs.ts`                      | `getMyTab`, `prepareOpen`, `prepareDeposit`, `prepareRegisterKey`, `prepareRevokeKey`, `prepareWithdrawStart`, `prepareWithdraw`, `prepareTip`, `submitTip`, `getWriterPending`, `getLatestVouchersForWriter` (countersigned, for download and `settle_own`) |
-| `convex/tabSettler.ts` (`"use node"`) | Internal `settleDue` (cron, every 10 minutes, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                                                              |
+| `convex/tabSettler.ts` (`"use node"`) | Internal `settleDue` (scheduled 15 s after an acceptance, and a cron every minute, under a lease, only when `SETTLEMENT_ENABLED=true`), the settler balance alert, and `SettlementSubmitter` (`localKey`, `relayer`)                                         |
 | `convex/nftsV2.ts`                    | `getMintEligibility` (live from Core), `prepareMint`, `prepareTransfer`, and the metadata query for `/api/nft/[id]`                                                                                                                                          |
 
 **Guard rules for server code:**
@@ -229,7 +229,7 @@ New modules:
 - **`convex/arweave.ts`.** Uploads `canonicalArticleBytes` as the body. The
   upload time moves to a tag.
 - **`convex/crons.ts`.** Adds `pollEvents` (1 min), `recheckPending` (2 min),
-  `settleDue` (10 min) and `refreshChainConfig` (1 h).
+  `settleDue` (1 min) and `refreshChainConfig` (1 h).
 
 **Removed after cutover** ([section 8.6](08-testing-and-deployment.md#86-removal-after-cutover)):
 

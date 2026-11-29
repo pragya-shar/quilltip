@@ -340,7 +340,7 @@ Set `resultPlace` to where the result shows later, for example "your tab".
 | Failed                                | Not completed (or the client's failure title)       | Quilltip recorded no payment for this request. (or the client's failure detail)                                                                                          | Try again           | danger  | assertive |
 | Declined                              | Request declined in your wallet                     | Nothing was signed or sent.                                                                                                                                              | Try again           | warning | assertive |
 | Expired                               | This request timed out                              | Stellar testnet did not include it in time, so nothing was paid. Try again to start a new request.                                                                       | Try again           | warning | assertive |
-| Tab tip accepted                      | Tip sent from your tab                              | Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old. Your tab balance already counts it.       | none                | info    | polite    |
+| Tab tip accepted                      | Tip sent from your tab                              | Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.                                                                     | none                | info    | polite    |
 | Tab tip shortfall                     | Waiting for the tab balance                         | This tip is recorded, but the tab ran short. It settles after the next top-up.                                                                                           | none                | warning | polite    |
 | Tab tip unpaid, reader                | Not paid                                            | This tip was not settled before its quick-tip key ran out, so it was not paid. The amount is back in your tab balance.                                                   | none                | danger  | polite    |
 | Tab tip unpaid, writer                | Not paid                                            | This tip was not settled in time, so it will not be paid.                                                                                                                | none                | danger  | polite    |
@@ -499,10 +499,11 @@ When to show:
   `TAB_KEY_REVOKED`. **Session key missing** is for a key this browser had
   and lost, or the Tab contract's `KeyNotFound`.
 - **Settlement delayed:** `isSettlementDelayed(oldestAcceptedAt, now)`, true
-  when the oldest accepted, unsettled tab tip is older than 8 hours. A small
-  pair is due at 6 hours and the settler runs every 10 minutes
+  when the oldest accepted, unsettled tab tip is older than 8 hours. The
+  threshold was set when a small pair was due at 6 hours. A tip now settles
+  about a minute after it is accepted
   ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)),
-  so 8 hours leaves room for two runs and the transaction.
+  so on these screens the notice comes hours after a settlement is late.
 - **Withdrawal pending:** the date comes from
   `formatDay(estimateLedgerTime(withdrawUnlockLedger, latest))`; ledger times
   vary, so the copy says "around".
@@ -624,10 +625,12 @@ Notes:
   line.
 - **Secondary:** the cents quote, when the caller has one, after the testnet
   label: "Worth about {usd} if this were real XLM", for example
-  "Worth about $0.12 if this were real XLM", or
-  "Worth under $0.01 if this were real XLM". It says what the same amount
-  would be worth as real XLM; it is not the price, and the testnet amount
-  has no value.
+  "Worth about $5 if this were real XLM", "Worth about $12.50 if this were
+  real XLM", or "Worth under $0.01 if this were real XLM". It says what the
+  same amount would be worth as real XLM; it is not the price, and the
+  testnet amount has no value. `{usd}` is in the send buttons' form
+  (`formatCents`): whole dollars carry no cents, so one amount reads the
+  same across one screen (#676).
 - **Estimates:** before prepare returns, the XLM figure is a conversion from
   the chosen cents. Pass `estimate`: every figure reads "About …". One
   summary rounds as a whole, through `estimateSummary`: every figure at the
@@ -663,6 +666,8 @@ Notes:
 - Every amount and every transaction link carries `TestnetLabel` ("Stellar
   testnet"): `AmountSummary` always, a result with a summary or a link, the
   checking step with a link, and notices that show an amount.
+  A `refused` notice whose copy states an XLM amount (the tab's daily and
+  device limits) passes `showsAmount`, so it carries the label too (#676).
   `TestnetLabel detail` adds "Practice funds only" where a reader first meets
   an amount: the first tip dialog step, and every estimate in
   `AmountSummary` (the dialog and the basket once an amount is chosen).

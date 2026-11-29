@@ -250,11 +250,13 @@ test('the first open draws the sheet with its form in the same frame', async ({
 test.describe('above a keyboard', () => {
   // The visible height left by a phone keyboard: 390 x 844 and 360 x 640
   // less the keyboard. The real keyboard (iOS Safari) is not run here.
+  // Where the whole block fits the body (390 x 508), the second way in is
+  // in view too; where it does not (360 x 380), it may need a scroll.
   for (const size of [
-    { width: 390, height: 508 },
-    { width: 360, height: 380 },
+    { width: 390, height: 508, secondInView: true },
+    { width: 360, height: 380, secondInView: false },
   ])
-    test(`the password, its button and the other way in fit at ${size.width} x ${size.height}`, async ({
+    test(`the password with its label and its button fit at ${size.width} x ${size.height}`, async ({
       page,
     }) => {
       test.skip(!hasTouch(), 'phone widths')
@@ -301,10 +303,19 @@ test.describe('above a keyboard', () => {
             })
           )
       )
+      // The focused field with its label, and the button that acts on it.
+      // When the block is taller than the body (360 x 380), the second way
+      // in may need a scroll: a field never loses its label for it.
+      const field = password.locator(
+        'xpath=ancestor::*[contains(@class, "qt-field")][1]'
+      )
       for (const target of [
+        field,
         password,
         dialog.getByRole('button', { name: 'Create account' }),
-        dialog.getByRole('button', { name: 'I have an account' }),
+        ...(size.secondInView
+          ? [dialog.getByRole('button', { name: 'I have an account' })]
+          : []),
       ]) {
         const box = (await target.boundingBox())!
         expect(
@@ -313,6 +324,10 @@ test.describe('above a keyboard', () => {
         ).toBeGreaterThanOrEqual(0)
         expect(box.y + box.height).toBeLessThanOrEqual(size.height)
       }
+      // The label is inside the sheet's body, not under its header.
+      const body = (await dialog.locator('.qt-modal__body').boundingBox())!
+      const label = (await field.boundingBox())!
+      expect(label.y, 'the Password label').toBeGreaterThanOrEqual(body.y)
     })
 })
 

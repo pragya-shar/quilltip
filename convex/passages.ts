@@ -48,7 +48,7 @@ type Readable = NonNullable<ReturnType<typeof readShareable>>
 type ArticleEntry = { article: Doc<'articles'>; text: Readable } | null
 
 /** Published articles' text, read once per call and at most a fixed number. */
-function articleReader(ctx: QueryCtx) {
+export function articleReader(ctx: QueryCtx) {
   const cache = new Map<Id<'articles'>, ArticleEntry>()
   return {
     /** Undefined when the read budget is spent before this article. */
@@ -68,7 +68,7 @@ function articleReader(ctx: QueryCtx) {
 }
 
 /** Where a stats row's line is in the current text, or null (see header). */
-function currentLine(stats: Doc<'passageTipSnapshots'>, text: Readable) {
+export function currentLine(stats: { quote: string | null }, text: Readable) {
   if (stats.quote === null) return null
   const found = findPassage(text.index, stats.quote, 2)
   if (found.length !== 1) return null
