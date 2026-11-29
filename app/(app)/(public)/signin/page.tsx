@@ -3,6 +3,7 @@ import { headers } from 'next/headers'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { SignInPage } from '@/components/signin/SignInPage'
+import { goBackPlan } from '@/components/signin/goBack'
 import { returnPathFrom } from '@/lib/auth/returnPath'
 import { EarlySubmitScript } from '@/components/auth/EarlySubmitScript'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
@@ -42,7 +43,11 @@ export default async function SignInRoute({
         {/* Holds a press made before the page script runs (the form is
             server HTML and can be sent before it is live). */}
         <EarlySubmitScript nonce={nonce} />
-        <SignInPage returnTo={returnTo} initialMode={mode}>
+        <SignInPage
+          returnTo={returnTo}
+          plan={goBackPlan(returnTo)}
+          initialMode={mode}
+        >
           <noscript>
             <style>{NO_SCRIPT_STYLE}</style>
             <div className="qt-signin-page__noscript">
