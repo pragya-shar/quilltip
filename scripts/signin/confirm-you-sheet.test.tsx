@@ -9,8 +9,7 @@ import { getFunctionName } from 'convex/server'
 
 const backend = vi.hoisted(() => ({
   user: undefined as unknown,
-  confirm: vi.fn(async (_args: { password: string }) => ({ confirmed: true })),
-  fresh: vi.fn(async () => true),
+  confirm: vi.fn(async (_args: { password: string }) => ({ fresh: true })),
 }))
 const calls = vi.hoisted(() => ({
   begin: vi.fn(),
@@ -25,7 +24,6 @@ vi.mock('convex/react', () => ({
       ? backend.user
       : undefined,
   useAction: () => backend.confirm,
-  useConvex: () => ({ query: () => backend.fresh() }),
 }))
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signOut: vi.fn(), signIn: vi.fn() }),
@@ -51,9 +49,7 @@ const close = vi.fn()
 beforeEach(() => {
   backend.user = { _id: 'user-kim', email: ' kim@example.test ' }
   backend.confirm.mockReset()
-  backend.confirm.mockImplementation(async () => ({ confirmed: true }))
-  backend.fresh.mockReset()
-  backend.fresh.mockImplementation(async () => true)
+  backend.confirm.mockImplementation(async () => ({ fresh: true }))
   calls.begin.mockReset()
   calls.end.mockReset()
   calls.end.mockImplementation(() => true)
@@ -102,7 +98,7 @@ describe('the confirm sheet', () => {
     ).toBe('quiet')
   })
 
-  it('sends the password only (the server finds the account), and is confirmed once the server says the session is fresh', async () => {
+  it('sends the password only (the server finds the account), and is confirmed only when the server answers that the session is fresh', async () => {
     draw()
     await submit('the right passphrase')
     expect(backend.confirm).toHaveBeenCalledTimes(1)
@@ -110,13 +106,12 @@ describe('the confirm sheet', () => {
       password: 'the right passphrase',
     })
     expect(calls.begin).toHaveBeenCalledWith(7)
-    expect(backend.fresh).toHaveBeenCalledTimes(1)
     expect(calls.end).toHaveBeenCalledWith(7, true)
     expect(close).toHaveBeenCalledTimes(1)
   })
 
   it('a password accepted but a session not fresh is no confirm', async () => {
-    backend.fresh.mockImplementation(async () => false)
+    backend.confirm.mockImplementation(async () => ({ fresh: false }))
     draw()
     await submit('the right passphrase')
     expect(calls.end).toHaveBeenCalledWith(7, false)
@@ -152,7 +147,7 @@ describe('the confirm sheet', () => {
     backend.confirm.mockImplementation(
       () =>
         new Promise((resolve) => {
-          release = () => resolve({ confirmed: true })
+          release = () => resolve({ fresh: true })
         })
     )
     draw()

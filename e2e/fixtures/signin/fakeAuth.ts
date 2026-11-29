@@ -179,7 +179,7 @@ async function confirmPassword({ password }: { password: string }) {
       data: 'INVALID_CREDENTIALS',
     })
   write({ ...state, confirmed: true })
-  return { confirmed: true }
+  return { fresh: fixtureAuth.isFresh() }
 }
 const nameOf = (fn: unknown) => {
   try {
@@ -190,14 +190,7 @@ const nameOf = (fn: unknown) => {
 }
 
 export function useConvex() {
-  return {
-    url: 'http://127.0.0.1/fixture',
-    async query(fn: unknown) {
-      if (nameOf(fn) === 'confirm:sessionIsFresh') return fixtureAuth.isFresh()
-      if (nameOf(fn) === 'users:getCurrentUser') return currentUser()
-      return undefined
-    },
-  }
+  return null
 }
 
 // The signed-in person's own row (users.getCurrentUser), for the confirm

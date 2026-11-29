@@ -2,7 +2,7 @@
 
 import '../signin.css'
 import { useRef, useState, type FormEvent } from 'react'
-import { useAction, useConvex, useQuery } from 'convex/react'
+import { useAction, useQuery } from 'convex/react'
 import { useAuthActions } from '@convex-dev/auth/react'
 import { api } from '@/convex/_generated/api'
 import { Button } from '@/system/components/Button'
@@ -35,7 +35,6 @@ export default function ConfirmYouBody({
   const { signOut } = useAuthActions()
   const user = useQuery(api.users.getCurrentUser, {})
   const confirmPassword = useAction(api.confirm.confirmPassword)
-  const convex = useConvex()
   const email = typeof user?.email === 'string' ? user.email.trim() : ''
   const password = useRef<HTMLInputElement>(null)
   const running = useRef(false)
@@ -60,9 +59,9 @@ export default function ConfirmYouBody({
     let fresh = false
     let mine = false
     try {
-      await confirmPassword({ password: secret })
-      // The server's own answer for the token this client holds.
-      fresh = await convex.query(api.confirm.sessionIsFresh, {})
+      // The server records the confirm and answers whether the session of
+      // the token this client holds is now fresh.
+      fresh = (await confirmPassword({ password: secret })).fresh === true
       if (!fresh) setNotice(CONFIRM_MESSAGES.generic)
     } catch (caught) {
       const failure = confirmFailure(

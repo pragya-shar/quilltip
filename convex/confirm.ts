@@ -28,7 +28,7 @@ import {
   internalQuery,
   query,
 } from './_generated/server'
-import { internal } from './_generated/api'
+import { api, internal } from './_generated/api'
 import { hasFreshSession } from './lib/freshSession'
 
 /** The caller's password account's stored id, or null. */
@@ -68,7 +68,7 @@ export const recordConfirmation = internalMutation({
 
 export const confirmPassword = action({
   args: { password: v.string() },
-  handler: async (ctx, { password }): Promise<{ confirmed: true }> => {
+  handler: async (ctx, { password }): Promise<{ fresh: boolean }> => {
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) throw new ConvexError('NOT_SIGNED_IN')
@@ -94,12 +94,15 @@ export const confirmPassword = action({
       userId,
       sessionId,
     })
-    return { confirmed: true }
+    // The server's answer for the token this call came with, which is the
+    // token the client holds: the client says "Confirmed" only on true.
+    const fresh: boolean = await ctx.runQuery(api.confirm.sessionIsFresh, {})
+    return { fresh }
   },
 })
 
-/** Whether the caller's session is fresh now: the client waits for this
- * before it says "Confirmed." */
+/** Whether the caller's session is fresh now (also what `confirmPassword`
+ * answers after it records). */
 export const sessionIsFresh = query({
   args: {},
   handler: async (ctx): Promise<boolean> => {

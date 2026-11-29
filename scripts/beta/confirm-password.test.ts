@@ -77,7 +77,7 @@ describe('confirming makes the held session fresh', () => {
     at(20 * 60_000)
     expect(
       await kim.action(api.confirm.confirmPassword, { password: PASSWORD })
-    ).toEqual({ confirmed: true })
+    ).toEqual({ fresh: true })
     expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(true)
     // Nothing replaced: the same sessions, the same token works.
     expect(await sessions(t)).toBe(before)
