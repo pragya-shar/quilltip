@@ -203,6 +203,14 @@ afterEach(() => {
 })
 
 describe('practice money while the old Tab setting is set', () => {
+  it.each(['x', '0', 'on'])(
+    'any value that is not blank (%s) refuses grants',
+    async (value) => {
+      const { as } = await setup({ TAB_PRE_GRANT_WASM: value })
+      expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    }
+  )
+
   it('readiness fails with its cause, and a grant is refused before anything is reserved', async () => {
     const { t, as } = await setup({
       TAB_PRE_GRANT_WASM:

@@ -543,8 +543,9 @@ tries: the first at once, the next after 10 minutes, then 20, 40, 80 and
 160 minutes. A fence with no try left (`autoDue` 0) leaves the scan, so it
 never holds back a newer fence. A try holds its fence while it runs
 (`autoRunUntil`, 15 minutes, renewed by each call of the try and released
-when it ends; it names its try, `autoRunTry`, and only that try renews or
-releases it), so two tries of one fence never overlap. A try that never
+when it ends; it is named by the try's start time, `autoRunStart`, and only
+that try renews or releases it). A hold blocks a new start, so a second try
+of a fence does not start while the first holds it. A try that never
 releases its hold is retried at the first cron call after the hold ends. A refused try writes
 nothing and leaves the fence. The last call of each automatic try (the one
 that does not answer `continuing`) writes its result on the
@@ -560,7 +561,7 @@ marked `reconcileRequired` alone are not reconciled automatically.
 
 Before a rollback to code from before this cron or before due times, in
 this order (older code refuses `orderFence.autoTries`, `autoAt`, `autoDue`,
-`autoRunUntil` and `autoRunTry` when its schema is pushed, and the cron
+`autoRunUntil` and `autoRunStart` when its schema is pushed, and the cron
 writes them while it is on; a rollback target must still come after the
 released-line merge `d77eca41`):
 

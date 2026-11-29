@@ -188,6 +188,17 @@ async function opened(t: T, own: bigint) {
   return s
 }
 
+/**
+ * A reader with own money and one unmarked key, and no grant in the
+ * server's copy: the only kind of reader the old-code reading may serve.
+ */
+async function ownOnly(t: T) {
+  const s = await seed(t, { open: false })
+  await ingest(t, ...tx(ev.deposited(READER, XLM, XLM)))
+  await ingest(t, ...tx(ev.keyRegistered(READER, 2)))
+  return s
+}
+
 const env = () => ({
   roles: { tab: TAB },
   network: 'TESTNET' as const,
@@ -788,7 +799,8 @@ describe('a Tab contract without the grant views', () => {
       const cursor = (await ctx.db.query('chainCursor').first())!
       await ctx.db.patch(cursor._id, { lastLedger: START + 5000 })
       const key = (await ctx.db.query('tabSessionKeys').first())!
-      await ctx.db.patch(key._id, { granted: true })
+      // No key left unmarked, without a granted key (which rules out the old code).
+      await ctx.db.delete(key._id)
     })
     const balance = BigInt((await account(t)).confirmedBalance)
     const rpc = chainAt(balance, { noGrantViews: true })
@@ -869,6 +881,50 @@ describe('a Tab contract without the grant views', () => {
       t.action(internal.chain.tabReconcile.runApply, { reader: READER })
     ).rejects.toThrow(/2773ff1e/)
     expect((await account(t)).orderFence).toMatchObject({ reason: 'backfill' })
+  })
+
+  it('a reader whose server copy shows a gift or a granted key never reads as the old code', async () => {
+    for (const mirror of [
+      { gift: '5' },
+      { giftEventId: '0000000000000000001-0000000000' },
+    ]) {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10, keyId: 0 })
+      await far(t)
+      await fencedAt(t, 'backfill')
+      await t.run(async (ctx) => {
+        const a = (await ctx.db.query('tabAccounts').first())!
+        await ctx.db.patch(a._id, mirror)
+      })
+      chainAt(BigInt((await account(t)).confirmedBalance), {
+        noGrantViews: true,
+      })
+      const out = await t
+        .action(internal.chain.tabReconcile.runApply, { reader: READER })
+        .then(
+          (r) => JSON.stringify(r).slice(0, 300),
+          (e) => String(e)
+        )
+      expect(out).toMatch(/server's copy/)
+      expect((await account(t)).orderFence).toMatchObject({
+        reason: 'backfill',
+      })
+    }
+    // A granted key in the server's copy.
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    await fencedAt(t, 'backfill')
+    await t.run(async (ctx) => {
+      const key = (await ctx.db.query('tabSessionKeys').first())!
+      await ctx.db.patch(key._id, { granted: true })
+    })
+    chainAt(BigInt((await account(t)).confirmedBalance), { noGrantViews: true })
+    await expect(
+      t.action(internal.chain.tabReconcile.runApply, { reader: READER })
+    ).rejects.toThrow(/server's copy/)
   })
 
   it('the setting unset during a read stops the read at its close', async () => {
@@ -1697,7 +1753,8 @@ describe('the old-code rule in either order and once answered', () => {
     await far(t)
     await t.run(async (ctx) => {
       const key = (await ctx.db.query('tabSessionKeys').first())!
-      await ctx.db.patch(key._id, { granted: true })
+      // No key left unmarked, without a granted key (which rules out the old code).
+      await ctx.db.delete(key._id)
     })
     chainAt(BigInt((await account(t)).confirmedBalance), {
       noGrantViews: true,
@@ -1916,7 +1973,7 @@ describe('events that can never name the account', () => {
 describe('the closing check of a Tab without the grant views', () => {
   it('is compared with the closing ledger, not the opening one', async () => {
     const t = convexTest(schema, modules)
-    await opened(t, XLM)
+    await ownOnly(t)
     await fencedAt(t, 'backfill')
     const before = await account(t)
     // Calls: 0 mark, 1 config, 2 gift, 3 opening account (START),
@@ -1939,7 +1996,7 @@ describe('the closing check of a Tab without the grant views', () => {
 
   it('a closing gift that fails for another reason stops the read', async () => {
     const t = convexTest(schema, modules)
-    await opened(t, XLM)
+    await ownOnly(t)
     await fencedAt(t, 'backfill')
     const before = await account(t)
     chainAt(BigInt(before.confirmedBalance), {
@@ -2227,29 +2284,29 @@ describe("the cron's switch, cap and alerts", () => {
     await fencedAt(t, 'backfill', {
       autoTries: 1,
       autoRunUntil: 5,
-      autoRunTry: 1,
+      autoRunStart: 1,
     })
     // Another try's call leaves the hold.
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
-      autoTry: 2,
+      autoRunStart: 2,
     })
     expect((await account(t)).orderFence?.autoRunUntil).toBe(5)
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
-      autoTry: 1,
+      autoRunStart: 1,
       until: 9,
     })
     expect((await account(t)).orderFence?.autoRunUntil).toBe(9)
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
-      autoTry: 1,
+      autoRunStart: 1,
     })
     expect((await account(t)).orderFence).not.toHaveProperty('autoRunUntil')
-    expect((await account(t)).orderFence).not.toHaveProperty('autoRunTry')
+    expect((await account(t)).orderFence).not.toHaveProperty('autoRunStart')
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
-      autoTry: 1,
+      autoRunStart: 1,
       until: 9,
     })
     expect((await account(t)).orderFence).not.toHaveProperty('autoRunUntil')
@@ -2289,7 +2346,7 @@ describe("clearing the cron's fields before a rollback", () => {
       autoAt: 1,
       autoDue: 2,
       autoRunUntil: 3,
-      autoRunTry: 3,
+      autoRunStart: 3,
     })
     const dry = await t.mutation(internal.chain.tabReconcile.clearAutoTries, {})
     expect(dry).toMatchObject({

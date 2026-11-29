@@ -307,8 +307,8 @@ export const tabTables = {
         autoDue: v.optional(v.number()),
         /** An automatic try runs until this time unless it ends first. */
         autoRunUntil: v.optional(v.number()),
-        /** The number of the try that holds `autoRunUntil`. */
-        autoRunTry: v.optional(v.number()),
+        /** When the try that holds `autoRunUntil` started (it names the hold). */
+        autoRunStart: v.optional(v.number()),
       })
     ),
     /**

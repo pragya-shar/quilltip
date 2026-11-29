@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 /**
  * The hold of an automatic reconciliation try (`orderFence.autoRunUntil`,
- * `autoRunTry`), the backlog line, a new fence's first try, and the fields
+ * `autoRunStart`), the backlog line, a new fence's first try, and the fields
  * `clearAutoTries` removes before a rollback.
  */
 import { convexTest } from 'convex-test'
@@ -203,20 +203,28 @@ describe('the hold of an automatic try and the rollback fields', () => {
       autoAt: Date.now(),
       autoDue: Date.now() + 10 * MIN,
       autoRunUntil: Date.now() + MIN,
-      autoRunTry: 1,
+      autoRunStart: 1,
     })
     rpc(model(BigInt((await account(t)).confirmedBalance)))
     const c = capture()
     const r = await t.action(internal.chain.tabReconcile.runApply, {
       reader: READER,
       automatic: true,
-      autoTry: 1,
+      autoRunStart: 1,
     })
     c.stop()
     expect(r.status).toBe('continuing')
     expect(Number((await F(t))!.autoRunUntil)).toBeGreaterThanOrEqual(
       Date.now() + 14 * MIN
     )
+    // The continuation carries the try's start, so it renews its own hold.
+    const next = await t.run((ctx) =>
+      ctx.db.system.query('_scheduled_functions').collect()
+    )
+    expect(
+      next.map((f) => (f.args[0] as { autoRunStart?: number }).autoRunStart)
+    ).toEqual([1])
+    expect((await F(t))!.autoRunStart).toBe(1)
   })
 
   it('an automatic try that ends refused releases its hold', async () => {
@@ -229,7 +237,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
       autoAt: Date.now(),
       autoDue: Date.now() + 10 * MIN,
       autoRunUntil: Date.now() + 15 * MIN,
-      autoRunTry: 1,
+      autoRunStart: 1,
     })
     rpc(model(BigInt((await account(t)).confirmedBalance)))
     const c = capture()
@@ -237,7 +245,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
       t.action(internal.chain.tabReconcile.runApply, {
         reader: READER,
         automatic: true,
-        autoTry: 1,
+        autoRunStart: 1,
       })
     )
     c.stop()
@@ -254,7 +262,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
       autoAt: Date.now(),
       autoDue: Date.now() + 10 * MIN,
       autoRunUntil: Date.now() + 15 * MIN,
-      autoRunTry: 1,
+      autoRunStart: 1,
     })
     rpc(model(Z), () => null, true)
     const c = capture()
@@ -262,7 +270,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
       t.action(internal.chain.tabReconcile.runApply, {
         reader: READER,
         automatic: true,
-        autoTry: 1,
+        autoRunStart: 1,
       })
     )
     c.stop()
@@ -281,7 +289,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
       autoAt: Date.now(),
       autoDue: Date.now() + 10 * MIN,
       autoRunUntil: until,
-      autoRunTry: 1,
+      autoRunStart: 1,
     })
     rpc(model(BigInt((await account(t)).confirmedBalance)))
     const c = capture()
@@ -308,13 +316,13 @@ describe('the hold of an automatic try and the rollback fields', () => {
           since: 1,
           reason: 'backfill',
           autoRunUntil: 123,
-          autoRunTry: 1,
+          autoRunStart: 1,
         } as never,
       })
     })
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
-      autoTry: 1,
+      autoRunStart: 1,
     })
     const old = await t.run(async (ctx) =>
       (await ctx.db.query('tabAccounts').collect()).find(
@@ -333,7 +341,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
     await fenceAndFar(t, { autoDue: Date.now() })
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
-      autoTry: 1,
+      autoRunStart: 1,
       until: Date.now() + 15 * MIN,
     })
     expect((await F(t))!.autoRunUntil).toBeUndefined()
@@ -371,7 +379,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
       autoAt: Date.now(),
       autoDue: Date.now() + 20 * MIN,
       autoRunUntil: until,
-      autoRunTry: 2,
+      autoRunStart: 2,
     })
     await t.run(async (ctx) => {
       await fenceForRetry(
@@ -386,6 +394,7 @@ describe('the hold of an automatic try and the rollback fields', () => {
       )
     })
     expect((await F(t))!.autoRunUntil).toBe(until)
+    expect((await F(t))!.autoRunStart).toBe(2)
   })
 
   it('a new fence is started by the next cron call', async () => {
@@ -400,5 +409,39 @@ describe('the hold of an automatic try and the rollback fields', () => {
     })
     const r = await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
     expect(r.started).toEqual([READER])
+  })
+
+  it('with the cron off, a new fence has no automatic field (nothing to clear before a rollback)', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', '')
+    await t.mutation(internal.chain.indexer.ingestBackfill, {
+      events: [
+        ev.deposited(READER, XLM, BigInt(11) * XLM, { ledger: LEDGER + 5 }),
+      ],
+    })
+    await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    expect(Object.keys((await F(t))!).sort()).toEqual(['reason', 'since'])
+  })
+
+  it('the same try number after returned error rows does not take over a running hold', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    const until = Date.now() + 15 * MIN
+    // A try started at 1000 holds the fence; returned error rows reset the
+    // tries, so the next try is number 1 again, but it started later.
+    await fenceAndFar(t, {
+      autoTries: 1,
+      autoAt: 1000,
+      autoRunUntil: until,
+      autoRunStart: 1000,
+    })
+    await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
+      reader: READER,
+      autoRunStart: 2000,
+    })
+    expect((await F(t))!.autoRunUntil).toBe(until)
   })
 })

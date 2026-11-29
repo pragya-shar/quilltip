@@ -933,14 +933,14 @@ export async function fenceForRetry(
   const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
   if (!account) return null
   if (account.orderFence) {
-    const { since, reason, autoRunUntil, autoRunTry } = account.orderFence
+    const { since, reason, autoRunUntil, autoRunStart } = account.orderFence
     await ctx.db.patch(account._id, {
       // Undated, so due at once; a try that still runs keeps its hold.
       orderFence: {
         since,
         reason,
         ...(autoRunUntil !== undefined ? { autoRunUntil } : {}),
-        ...(autoRunTry !== undefined ? { autoRunTry } : {}),
+        ...(autoRunStart !== undefined ? { autoRunStart } : {}),
       },
       updatedAt: now,
     })
