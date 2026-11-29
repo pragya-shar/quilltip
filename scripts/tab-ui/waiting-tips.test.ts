@@ -21,6 +21,7 @@ import type {
 
 // The kit's stylesheet plays no part here, and the unit run has no PostCSS.
 vi.mock('@/components/payments/payments.css', () => ({}))
+vi.mock('@/components/payments/testnet-label.css', () => ({}))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
