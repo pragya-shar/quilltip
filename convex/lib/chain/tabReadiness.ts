@@ -203,15 +203,47 @@ export async function readTabReadiness(
 }
 
 /**
+ * Whether an operation that adds funds or acceptances may go ahead at
+ * `now`, the server clock: ready by every stored value and setting, and
+ * the Tab's state read recently enough (`TAB_STATE_MAX_SILENCE_MS`). Every
+ * such operation asks here: opening a tab, a top-up, and a tab tip at
+ * prepare and at acceptance.
+ *
+ * When the clock limit alone refuses, it logs one line with
+ * `TAB_STATE_STALE_LOG_CODE`: no secret, only the two times.
+ */
+export function tabReadyForOperation(
+  env: EnvLike,
+  config: Doc<'chainConfig'> | null,
+  now: number
+): boolean {
+  if (evaluateTabReadiness(env, config, now).ready) return true
+  // Ready by every stored value and refused by the clock: the refresh has
+  // stopped or keeps failing to store.
+  if (evaluateTabReadiness(env, config).ready) {
+    console.error(
+      JSON.stringify({
+        code: TAB_STATE_STALE_LOG_CODE,
+        tabStateReadAt: config?.tabStateReadAt ?? null,
+        refreshedAt: config?.refreshedAt ?? null,
+        ageMs:
+          config?.tabStateReadAt === undefined
+            ? null
+            : now - config.tabStateReadAt,
+        limitMs: TAB_STATE_MAX_SILENCE_MS,
+      })
+    )
+  }
+  return false
+}
+
+/**
  * Refuses an operation that adds funds or acceptances to a tab while the
  * deployment is not ready. Withdrawals, cancellations and key revocations
  * never call it: a reader can always leave.
  *
  * It takes a mutation's context, so a read cannot call it: it reads the
- * server clock, and also refuses when the Tab's state has not been read
- * for too long (`TAB_STATE_MAX_SILENCE_MS`). When that limit alone
- * refuses, it logs one line with `TAB_STATE_STALE_LOG_CODE`: no secret,
- * only the two times.
+ * server clock (`tabReadyForOperation`).
  */
 export async function requireTabReady(
   ctx: MutationCtx,
@@ -219,23 +251,7 @@ export async function requireTabReady(
   now: number = Date.now()
 ): Promise<void> {
   const config = await cachedChainConfig(ctx, env)
-  if (!evaluateTabReadiness(env, config, now).ready) {
-    // Ready by every stored value and refused by the clock: the refresh
-    // has stopped or keeps failing to store.
-    if (evaluateTabReadiness(env, config).ready) {
-      console.error(
-        JSON.stringify({
-          code: TAB_STATE_STALE_LOG_CODE,
-          tabStateReadAt: config?.tabStateReadAt ?? null,
-          refreshedAt: config?.refreshedAt ?? null,
-          ageMs:
-            config?.tabStateReadAt === undefined
-              ? null
-              : now - config.tabStateReadAt,
-          limitMs: TAB_STATE_MAX_SILENCE_MS,
-        })
-      )
-    }
+  if (!tabReadyForOperation(env, config, now)) {
     throw new ConvexError({
       code: 'TAB_NOT_READY',
       message: 'Quick tips are unavailable right now.',
