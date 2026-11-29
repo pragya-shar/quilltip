@@ -2521,8 +2521,9 @@ test('a line being tipped holds a band that floods on Sent, and the text never m
 
 test('a refused tip releases the band without a flood', async ({ page }) => {
   await open(page, '&pay=failed')
+  await page.request.post(`/api/hold?run=${run}`)
   await tapLine(page, 'person next to')
-  // The fixture refuses at once: record every band drawn and how it left.
+  // Every band drawn, and whether it flooded.
   await page.evaluate(() => {
     const seen = { drawn: 0, flooded: 0 }
     Object.defineProperty(window, '__bands', { value: seen })
@@ -2538,9 +2539,9 @@ test('a refused tip releases the band without a flood', async ({ page }) => {
     }).observe(document.getElementById('read-body')!, { childList: true })
   })
   await press(page, tipButton(page))
-  await expect(page.locator('.qt-read__dock')).toContainText(
-    /not sent|Try again/i
-  )
+  await expect(page.locator('#read-body > .qt-line-motion')).toHaveCount(1)
+  await page.request.post(`/api/release?run=${run}`)
+  await expect(page.locator('.qt-read__dock')).toContainText(/Try again/)
   const bands = () =>
     page.evaluate(
       () =>
