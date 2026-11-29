@@ -845,6 +845,13 @@ export const chainTables = {
     // Chain order within a state: a re-dispatch takes pending events oldest
     // first.
     .index('by_handled', ['handled', 'eventId'])
+    // A reconciliation's unhandled events: one epoch and contract.
+    .index('by_handled_contract', [
+      'handled',
+      'chainEpoch',
+      'contractId',
+      'eventId',
+    ])
     .index('by_client_ref', ['clientRef']),
 
   chainCursor: defineTable({

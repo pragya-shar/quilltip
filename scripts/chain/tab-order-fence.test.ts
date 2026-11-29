@@ -12,9 +12,12 @@
  */
 import { convexTest } from 'convex-test'
 import { describe, expect, it, vi } from 'vitest'
-import { Keypair } from '@stellar/stellar-sdk'
+import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import {
+  ViewError,
+  forgetCodeDecision,
+  NEW_READ,
   AUTO_BACKOFF_MS,
   AUTO_SCAN,
   AUTO_TRIES,
@@ -75,8 +78,23 @@ import missingView from './fixtures/tab-missing-view-testnet.json'
  */
 const MISSING = missingView.gift.response.result.error
 /** The same refusal from a host that adds diagnostics. */
-const MISSING_WITH_DIAGNOSTICS =
-  'HostError: Error(WasmVm, MissingValue): trying to invoke non-existent contract function'
+/** The same refusal from a host that writes its event log into the error. */
+const MISSING_WITH_DIAGNOSTICS = (fn: string) =>
+  `HostError: Error(WasmVm, MissingValue)\n\nEvent log (newest first):\n   0: [Diagnostic Event] topics:[error, Error(WasmVm, MissingValue)], data:["trying to invoke non-existent contract function", ${fn}]`
+/** The host's error event for a missing `gift` or `is_granted_key`, re-pointed from the testnet Tab to `contract`. */
+function missingEvents(
+  fn: 'gift' | 'is_granted_key',
+  contract: string
+): string[] {
+  const from = StrKey.decodeContract(missingView.tab)
+  const to = StrKey.decodeContract(contract)
+  return missingView[fn].response.result.events.map((e) => {
+    const bytes = Buffer.from(e, 'base64')
+    const at = bytes.indexOf(from)
+    if (at >= 0) Buffer.from(to).copy(bytes, at)
+    return bytes.toString('base64')
+  })
+}
 
 const sessionGranted = (
   keyId: number,
@@ -613,8 +631,8 @@ function chainAt(
   o: Partial<FakeTab> & {
     failAt?: number
     noGrantViews?: boolean
-    /** The error text of a missing grant view. */
-    missingText?: string
+    /** The error text of a missing grant view (no diagnostic events). */
+    missingText?: string | ((view: string) => string)
     /** Only these views are missing (default both grant views). */
     missingViews?: string[]
     /** `config` fails too (no such contract, or a node fault). */
@@ -623,6 +641,10 @@ function chainAt(
     upgradedAt?: number
     /** Milliseconds the clock moves at each call. */
     clockStep?: number
+    /** The ledger a missing view's answer comes from (a node behind). */
+    missingLedger?: (call: number) => number
+    /** A missing view's answer carries no diagnostic events. */
+    noEvents?: boolean
     /** With `noGrantViews`: the views are missing only from this call on. */
     missingFrom?: number
   } = {}
@@ -661,7 +683,21 @@ function chainAt(
         (o.missingFrom === undefined || call >= o.missingFrom) &&
         (o.missingViews ?? ['gift', 'is_granted_key']).includes(view.method)
       ) {
-        return { latestLedger: view.ledger, error: o.missingText ?? MISSING }
+        return {
+          latestLedger: o.missingLedger?.(call) ?? view.ledger,
+          error:
+            typeof o.missingText === 'function'
+              ? o.missingText(view.method)
+              : (o.missingText ?? MISSING),
+          ...(o.noEvents || o.missingText
+            ? {}
+            : {
+                events: missingEvents(
+                  view.method as 'gift' | 'is_granted_key',
+                  TAB
+                ),
+              }),
+        }
       }
       if (o.configFails && view.method === 'config') {
         return { latestLedger: view.ledger, error: o.configFails }
@@ -705,15 +741,15 @@ describe('a Tab contract without the grant views', () => {
     // The mark of key 0 finds the view missing; `config` answers and `gift`
     // is missing too, so the contract is the Tab from before grants. No
     // grant view is called again.
-    // The close asks `gift` once more, in case of an upgrade.
+    // The close asks `gift` once more, after the closing `account` read.
     expect(rpc.methods).toEqual([
       'is_granted_key',
       'config',
       'gift',
       'account',
       'paid',
-      'gift',
       'account',
+      'gift',
     ])
   })
 
@@ -739,8 +775,8 @@ describe('a Tab contract without the grant views', () => {
       'config',
       'is_granted_key',
       'paid',
-      'gift',
       'account',
+      'gift',
     ])
   })
 
@@ -799,23 +835,60 @@ describe('a Tab contract without the grant views', () => {
     }
   )
 
-  it('matches the testnet answers and the diagnostic text, and nothing else', () => {
-    for (const view of [missingView.gift, missingView.is_granted_key]) {
-      expect(isMissingFunction(new Error(view.readViewThrows!))).toBe(true)
+  it('matches the testnet answers only with the event that names the view on that Tab', () => {
+    const tab = missingView.tab
+    for (const fn of ['gift', 'is_granted_key'] as const) {
+      const view = missingView[fn]
       expect(view.response.result.error).toBe(MISSING)
+      const answer = (events: string[]) =>
+        new ViewError(fn, view.response.result.error, 1, events)
+      // The verbatim answer, its events included.
+      expect(
+        isMissingFunction(answer(view.response.result.events), fn, tab)
+      ).toBe(true)
+      // The error code alone proves nothing: other faults give it too.
+      expect(isMissingFunction(answer([]), fn, tab)).toBe(false)
+      expect(isMissingFunction(new Error(view.readViewThrows!), fn, tab)).toBe(
+        false
+      )
+      // Another view's event, or another contract's, does not count.
+      const other = fn === 'gift' ? 'is_granted_key' : 'gift'
+      expect(
+        isMissingFunction(answer(view.response.result.events), other, tab)
+      ).toBe(false)
+      expect(
+        isMissingFunction(answer(view.response.result.events), fn, TAB)
+      ).toBe(false)
     }
     expect(missingView.config.readViewThrows).toBeNull()
-    expect(isMissingFunction(new Error(`gift: ${MISSING}`))).toBe(true)
+    // A host that writes its event log into the error names the view there.
     expect(
-      isMissingFunction(new Error(`gift: ${MISSING_WITH_DIAGNOSTICS}`))
+      isMissingFunction(
+        new Error(`gift: ${MISSING_WITH_DIAGNOSTICS('gift')}`),
+        'gift',
+        tab
+      )
     ).toBe(true)
     expect(
       isMissingFunction(
-        new Error('gift: HostError: Error(Storage, MissingValue)')
+        new Error(`gift: ${MISSING_WITH_DIAGNOSTICS('is_granted_key')}`),
+        'gift',
+        tab
       )
     ).toBe(false)
     expect(
-      isMissingFunction(new Error('gift: HostError: Error(Contract, #44)'))
+      isMissingFunction(
+        new Error('gift: HostError: Error(Storage, MissingValue)'),
+        'gift',
+        tab
+      )
+    ).toBe(false)
+    expect(
+      isMissingFunction(
+        new Error('gift: HostError: Error(Contract, #44)'),
+        'gift',
+        tab
+      )
     ).toBe(false)
   })
 })
@@ -1198,7 +1271,6 @@ describe('events the reconciliation cannot prove', () => {
   it("a full page of error events that are not the reader's refuses: the reader's own may lie past it", async () => {
     const t = convexTest(schema, modules)
     await opened(t, GIFT)
-    const outside = Keypair.random().publicKey()
     const other = Keypair.random().publicKey()
     await t.run(async (ctx) => {
       for (let i = 0; i < UNHANDLED_SCAN; i++) {
@@ -1206,7 +1278,7 @@ describe('events the reconciliation cannot prove', () => {
           network: 'TESTNET',
           chainEpoch: EPOCH,
           eventId: `0000000000${String(i).padStart(6, '0')}`,
-          contractId: outside,
+          contractId: TAB,
           ledger: 1,
           ledgerCloseTime: 0,
           txHash: 'e'.repeat(64),
@@ -1525,7 +1597,6 @@ describe('a full page of pending events', () => {
   it("that are not the reader's refuses: the reader's own may lie past it", async () => {
     const t = convexTest(schema, modules)
     await opened(t, GIFT)
-    const outside = Keypair.random().publicKey()
     const other = Keypair.random().publicKey()
     await t.run(async (ctx) => {
       for (let i = 0; i < UNHANDLED_SCAN; i++) {
@@ -1533,7 +1604,7 @@ describe('a full page of pending events', () => {
           network: 'TESTNET',
           chainEpoch: EPOCH,
           eventId: `0000000000${String(i).padStart(6, '0')}`,
-          contractId: outside,
+          contractId: TAB,
           ledger: 1,
           ledgerCloseTime: 0,
           txHash: 'e'.repeat(64),
@@ -1566,4 +1637,128 @@ describe('a full page of pending events', () => {
     })
     expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
   })
+})
+
+describe('the old-code decision is proved at the close and never carried', () => {
+  it('a node behind an upgrade that answers the grant views as missing does not lift the fence', async () => {
+    const t = convexTest(schema, modules)
+    const s = await opened(t, XLM)
+    await fencedAt(t, 'backfill')
+    const before = await account(t)
+    // The contract runs the new code and holds the gift; the node that
+    // answers the grant views is behind the upgrade.
+    chainAt(BigInt(before.confirmedBalance), {
+      gift: () => GIFT,
+      noGrantViews: true,
+      missingLedger: () => START - 100,
+    })
+    await t
+      .action(internal.chain.tabReconcile.runApply, { reader: READER })
+      .catch(() => undefined)
+    await t
+      .finishAllScheduledFunctions(() => vi.runAllTimers())
+      .catch(() => undefined)
+    const after = await account(t)
+    expect(after.gift).toBe(before.gift)
+    expect(after.orderFence).toBeDefined()
+    expect(await errorCode(tip(t, s, { cents: 200, keyId: 2 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+
+  it('after an upgrade found at the close, the marks are read again and a granted key is marked', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await fencedAt(t, 'backfill')
+    // Calls 0 to 5 see the old code (mark, config, gift, account, paid,
+    // account); from call 6, the closing gift, the new code answers and
+    // key 0 is granted on chain.
+    chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+      upgradedAt: 6,
+      granted: () => true,
+      gift: () => XLM,
+    })
+    const results = resultLines()
+    await t.action(internal.chain.tabReconcile.runApply, { reader: READER })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(results().at(-1)?.result.status).toBe('applied')
+    const key0 = await t.run(async (ctx) =>
+      (await ctx.db.query('tabSessionKeys').collect()).find(
+        (k) => k.keyId === 0
+      )
+    )
+    expect(key0?.granted).toBe(true)
+    expect((await account(t)).gift).toBe(XLM.toString())
+  })
+
+  it('forgets the decision, and the marks it skipped, at a restart or a resume', () => {
+    expect(
+      forgetCodeDecision({ ...NEW_READ, grantViews: false, marksRead: 5 })
+    ).toMatchObject({ grantViews: undefined, marksRead: 0, granted: [] })
+    expect(
+      forgetCodeDecision({
+        ...NEW_READ,
+        grantViews: true,
+        marksRead: 5,
+        granted: [3],
+      })
+    ).toMatchObject({ grantViews: undefined, marksRead: 5, granted: [3] })
+  })
+})
+
+describe('events that can never name the account', () => {
+  it.each([
+    ['of an older epoch', { chainEpoch: 'an-older-epoch', contractId: TAB }],
+    ['of another contract', { chainEpoch: EPOCH, contractId: 'C-OTHER' }],
+  ])(
+    '%s do not count toward the page of unhandled events',
+    async (_n, where) => {
+      const t = convexTest(schema, modules)
+      await opened(t, GIFT)
+      const contractId =
+        where.contractId === 'C-OTHER'
+          ? StrKey.encodeContract(Buffer.alloc(32, 9))
+          : where.contractId
+      await t.run(async (ctx) => {
+        for (let i = 0; i < UNHANDLED_SCAN; i++) {
+          await ctx.db.insert('chainEvents', {
+            network: 'TESTNET',
+            chainEpoch: where.chainEpoch,
+            eventId: `0000000000${String(i).padStart(6, '0')}`,
+            contractId,
+            ledger: 1,
+            ledgerCloseTime: 0,
+            txHash: 'e'.repeat(64),
+            type: 'limits_set',
+            topics: ['limits_set'],
+            data: {},
+            handled: 'pending',
+          })
+        }
+        const cursor = (await ctx.db.query('chainCursor').first())!
+        await ctx.db.patch(cursor._id, { lastLedger: LEDGER + 100 })
+      })
+      const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+        reader: READER,
+      }))!
+      const a = await account(t)
+      const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+        tabAccountId: snap.tabAccountId,
+        digest: snap.digest,
+        pairs: snap.pairs,
+        chain: {
+          ledger: LEDGER + 50,
+          balance: a.confirmedBalance,
+          gift: a.gift ?? '0',
+          granted: [],
+          marksRead: snap.unmarkedKeyIds,
+          paid: snap.pairs.map((p) => ({ ...p, paid: '0' })),
+        },
+        apply: false,
+      })
+      expect(r.status).not.toBe('refused')
+    }
+  )
 })

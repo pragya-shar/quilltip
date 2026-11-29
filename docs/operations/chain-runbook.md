@@ -276,17 +276,25 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 4. Run it again: it returns `nothing_to_do`. Check that the account no
    longer appears in the list.
 
+On a Tab deployed before the grant views (`gift`, `is_granted_key`) the
+read takes the reader's gift as 0 and marks no key, but only when the RPC
+names the missing function for that Tab in its diagnostic events, `config`
+answers, the other grant view is missing too, and `gift` is still missing at
+a ledger at or after the closing read. Anything else stops the read; a node
+behind the closing read starts the reads again. No call carries that
+decision into the next one.
+
 It refuses, and writes nothing, when it cannot prove the release:
 
-| Refusal            | Meaning and next step                                                                                                                                                                                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                                               |
-| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                                             |
-| `EVENTS_UNHANDLED` | A Tab event for this reader is `error` (at any ledger), or `pending` at or before that ledger, or more than 5,000 events are `pending` or `error` in all. Return `error` rows first ([Handler errors](#handler-errors)), then dispatch (`chain/indexer:redispatch`). |
-| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again.                         |
-| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                                            |
-| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                                                     |
-| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                                          |
+| Refusal            | Meaning and next step                                                                                                                                                                                                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                                                                    |
+| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                                                                  |
+| `EVENTS_UNHANDLED` | A Tab event for this reader is `error` (at any ledger), or `pending` at or before that ledger, or more than 5,000 events of this Tab and chain epoch are `pending` or `error`. Return `error` rows first ([Handler errors](#handler-errors)), then dispatch (`chain/indexer:redispatch`). |
+| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again.                                              |
+| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                                                                 |
+| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                                                                          |
+| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                                                               |
 
 ### Reconciliation required
 

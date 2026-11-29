@@ -35,11 +35,13 @@ import {
   Account,
   Address,
   Contract,
+  StrKey,
   TransactionBuilder,
   nativeToScVal,
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk'
+import { Buffer } from 'buffer'
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import {
@@ -276,19 +278,75 @@ const readProgressValidator = v.object({
   grantViews: v.optional(v.boolean()),
 })
 
+/** A view call the RPC refused: its text, ledger and diagnostic events. */
+export class ViewError extends Error {
+  constructor(
+    readonly method: string,
+    readonly rpcError: string,
+    readonly latestLedger: number,
+    readonly events: string[]
+  ) {
+    super(`${method}: ${rpcError}`)
+    this.name = 'ViewError'
+  }
+}
+
+const NO_FUNCTION = 'trying to invoke non-existent contract function'
+
+/** Whether a diagnostic event is the host's error for `method` missing on `contractId`. */
+function namesMissing(
+  event: string,
+  method: string,
+  contractId: string
+): boolean {
+  try {
+    const e = xdr.DiagnosticEvent.fromXDR(event, 'base64').event
+    if (!e.contractId) return false
+    const from = StrKey.encodeContract(
+      Buffer.from(
+        (e.contractId as unknown as { value: Uint8Array }).value ?? e.contractId
+      )
+    )
+    if (from !== contractId) return false
+    const body = e.body.v0
+    const topic = body.topics[0]
+    if (!topic || scValToNative(topic) !== 'error') return false
+    const data = scValToNative(body.data)
+    return (
+      Array.isArray(data) &&
+      data[0] === NO_FUNCTION &&
+      String(data[1]) === method
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * A view call that the host refused because the contract's code has no
- * function of that name. The testnet RPC answers a simulation of `gift` on
- * the Tab from before the grant work with exactly
- * `HostError: Error(WasmVm, MissingValue)`; a host with diagnostics adds
- * "trying to invoke non-existent contract function". A missing storage
- * entry is `Error(Storage, MissingValue)` and does not match.
+ * function `method`. The testnet RPC answers a simulation of `gift` on the
+ * Tab from before the grant work with `HostError: Error(WasmVm, MissingValue)`
+ * in `error`, and names the function in a diagnostic event of that Tab:
+ * `["trying to invoke non-existent contract function", "gift"]`. Both are
+ * required (the same error code also comes from other faults); a host that
+ * writes the event log into `error` may give the text and the name there. A
+ * missing storage entry is `Error(Storage, MissingValue)` and never matches.
  */
-export function isMissingFunction(error: unknown): boolean {
+export function isMissingFunction(
+  error: unknown,
+  method: string,
+  contractId: string
+): boolean {
   const text = error instanceof Error ? error.message : String(error)
+  if (!/Error\(WasmVm, MissingValue\)/.test(text)) return false
+  if (error instanceof ViewError) {
+    if (error.events.some((e) => namesMissing(e, method, contractId))) {
+      return true
+    }
+  }
   return (
-    /Error\(WasmVm, MissingValue\)/.test(text) ||
-    /non-existent contract function/i.test(text)
+    text.includes(NO_FUNCTION) &&
+    new RegExp(`\\b${method}\\b`).test(text.slice(text.indexOf(NO_FUNCTION)))
   )
 }
 
@@ -302,7 +360,8 @@ export function isMissingFunction(error: unknown): boolean {
 async function isPreGrantTab(
   view: View,
   missing: 'gift' | 'is_granted_key',
-  readerArg: xdr.ScVal
+  readerArg: xdr.ScVal,
+  contractId: string
 ): Promise<boolean> {
   try {
     await view('config', [])
@@ -320,7 +379,8 @@ async function isPreGrantTab(
     }
     return false
   } catch (error) {
-    return isMissingFunction(error)
+    const other = missing === 'gift' ? 'is_granted_key' : 'gift'
+    return isMissingFunction(error, other, contractId)
   }
 }
 
@@ -333,7 +393,8 @@ async function grantView(
   view: View,
   p: ReadProgress,
   method: 'gift' | 'is_granted_key',
-  args: xdr.ScVal[]
+  args: xdr.ScVal[],
+  contractId: string
 ): Promise<{ value: unknown; ledger: number } | null> {
   if (p.grantViews === false) return null
   try {
@@ -343,8 +404,8 @@ async function grantView(
   } catch (error) {
     if (
       p.grantViews === undefined &&
-      isMissingFunction(error) &&
-      (await isPreGrantTab(view, method, args[0]!))
+      isMissingFunction(error, method, contractId) &&
+      (await isPreGrantTab(view, method, args[0]!, contractId))
     ) {
       p.grantViews = false
       return null
@@ -369,7 +430,12 @@ async function viewAt(
     .build()
   const result = await rpc.simulateTransaction(tx.toXdr())
   if (result.error || !result.retvalXdr) {
-    throw new Error(`${method}: ${result.error ?? 'no return value'}`)
+    throw new ViewError(
+      method,
+      result.error ?? 'no return value',
+      result.latestLedger,
+      result.events ?? []
+    )
   }
   return {
     value: scValToNative(xdr.ScVal.fromXdr(result.retvalXdr, 'base64')),
@@ -386,10 +452,11 @@ type View = (
 async function readAccountAndGift(
   view: View,
   readerArg: xdr.ScVal,
-  p: ReadProgress
+  p: ReadProgress,
+  contractId: string
 ): Promise<{ ledger: number; balance: string; gift: string } | null> {
   const account = await view('account', [readerArg])
-  const gift = await grantView(view, p, 'gift', [readerArg])
+  const gift = await grantView(view, p, 'gift', [readerArg], contractId)
   if (gift && account.ledger !== gift.ledger) return null
   const value = account.value as { balance?: bigint } | null | undefined
   return {
@@ -407,12 +474,25 @@ function restart(p: ReadProgress): ReadProgress {
     throw new Error('The chain moved during every read; try again.')
   }
   return {
-    ...p,
+    ...forgetCodeDecision(p),
     start: null,
     paid: [],
     pairLedger: 0,
     restarts: p.restarts + 1,
-    // The contract may have been upgraded since: ask again.
+  }
+}
+
+/**
+ * The progress with no decision on whether the contract has the grant
+ * views: the next read asks again. Marks skipped because the views were
+ * missing are read again too, so a key granted under newer code is never
+ * left unmarked. Used at a restart and when a read resumes in another
+ * invocation (a decision never crosses invocations).
+ */
+export function forgetCodeDecision(p: ReadProgress): ReadProgress {
+  return {
+    ...p,
+    ...(p.grantViews === false ? { marksRead: 0, granted: [] } : {}),
     grantViews: undefined,
   }
 }
@@ -454,10 +534,13 @@ export async function advanceRead(
 
   while (p.marksRead < unmarkedKeyIds.length && calls < budget && timeLeft()) {
     const keyId = unmarkedKeyIds[p.marksRead]!
-    const read = await grantView(view, p, 'is_granted_key', [
-      readerArg,
-      nativeToScVal(keyId, { type: 'u32' }),
-    ])
+    const read = await grantView(
+      view,
+      p,
+      'is_granted_key',
+      [readerArg, nativeToScVal(keyId, { type: 'u32' })],
+      tabContractId
+    )
     // A contract without the grant views marks no key.
     if (!read) {
       p.marksRead = unmarkedKeyIds.length
@@ -470,7 +553,7 @@ export async function advanceRead(
 
   if (!p.start) {
     if (budget - calls < 2 || !timeLeft()) return { progress: p }
-    const start = await readAccountAndGift(view, readerArg, p)
+    const start = await readAccountAndGift(view, readerArg, p, tabContractId)
     if (!start) return { progress: restart(p) }
     p.start = start
   }
@@ -493,17 +576,22 @@ export async function advanceRead(
 
   const closing = p.grantViews === false ? 3 : 2
   if (budget - calls < closing || !timeLeft()) return { progress: p }
-  // Read as a Tab without the grant views: a contract upgraded since then
-  // answers `gift` now, and the reads start again.
-  if (p.grantViews === false) {
+  const end = await readAccountAndGift(view, readerArg, p, tabContractId)
+  // Read as a Tab without the grant views: that holds only if `gift` is
+  // still missing at or after the closing read's ledger. A contract
+  // upgraded since answers it, and a node behind the closing ledger proves
+  // nothing; either way the reads start again.
+  if (end && p.grantViews === false) {
     try {
       await view('gift', [readerArg])
       return { progress: restart(p) }
     } catch (error) {
-      if (!isMissingFunction(error)) throw error
+      if (!isMissingFunction(error, 'gift', tabContractId)) throw error
+      if (!(error instanceof ViewError) || error.latestLedger < end.ledger) {
+        return { progress: restart(p) }
+      }
     }
   }
-  const end = await readAccountAndGift(view, readerArg, p)
   if (
     !end ||
     end.ledger < p.pairLedger ||
@@ -683,9 +771,16 @@ export const reconcile = internalMutation({
     // on against a mirror that lacks it. A full page that names no such
     // event refuses too, since an event past the page could.
     for (const handled of ['pending', 'error'] as const) {
+      // Only this account's epoch and Tab: events of an old epoch or of
+      // another contract can never name this account.
       const rows = await ctx.db
         .query('chainEvents')
-        .withIndex('by_handled', (q) => q.eq('handled', handled))
+        .withIndex('by_handled_contract', (q) =>
+          q
+            .eq('handled', handled)
+            .eq('chainEpoch', account.chainEpoch)
+            .eq('contractId', account.tabContractId)
+        )
         .take(UNHANDLED_SCAN)
       const blocking = rows.find(
         (row) =>
@@ -1214,7 +1309,7 @@ export const run = internalAction({
             reads++
             const from =
               reads === 1 && snapshots === 1 && resume
-                ? resume.progress
+                ? forgetCodeDecision(resume.progress)
                 : NEW_READ
             if (reads > 1) return continueWith(snap, from)
             const step = await advanceRead(
