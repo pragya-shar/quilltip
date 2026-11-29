@@ -384,7 +384,6 @@ async function main(): Promise<number> {
     for (const [name, value] of [
       ['JWT_PRIVATE_KEY', privateKey],
       ['JWKS', jwks],
-      ['SITE_URL', baseURL],
       // The deployer passkey accounts are derived from. Only its public key:
       // the sponsor stays off here, so nothing is ever deployed.
       ['SPONSOR_PUBLIC_KEY', Keypair.random().publicKey()],

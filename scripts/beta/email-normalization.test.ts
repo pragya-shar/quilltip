@@ -256,6 +256,8 @@ describe('the lookup key and the delivery address', () => {
         email: ' Old.Box@Example.test ',
       },
     ])
+  })
+
   test('reset mail trims an older stored address and keeps its original case', async () => {
     const t = newTest()
     const email = '  Old.Reader@Example.test '
