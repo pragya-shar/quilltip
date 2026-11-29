@@ -5,7 +5,19 @@
  * it with the server's terms, and Balance's rows and earnings use the same
  * minimum. One tip age gives one answer, on both sides of the limit.
  */
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { rowWords } from '../../components/pocket/copy'
+import {
+  CHECKING_SLOW,
+  NOTICE_COPY,
+  RESUMING_COPY,
+  STEP_COPY,
+  TAB_REFUSAL_COPY,
+  TAB_TIP_RESULT,
+} from '../../lib/copy/payment-states'
+import { statusCopy } from '../../lib/payments/copy'
 import {
   SETTLEMENT_DELAY_MIN_MS,
   isSettlementDelayed,
@@ -312,5 +324,117 @@ describe('the writer’s collect panel', () => {
         NOW
       )
     ).toBe(false)
+  })
+})
+
+// --- What a delayed or checking state may say ---------------------------------
+
+/**
+ * A promise of an outcome: that a tip will settle, arrive or be paid, or
+ * that nothing can be lost. A tip that is delayed, or a payment that is
+ * still being checked, can still end unpaid, so no such state may say it.
+ */
+const PROMISE =
+  /\bwill (settle|arrive|be paid|be settled|reach|go through|complete|land)\b|\bnothing is lost\b|\buntil (it|they) (arrives?|does|do|settles?|is paid|are paid)\b|\bstill settles?\b|\bguarantee/i
+
+const promises = (texts: Record<string, string | null | undefined>) =>
+  Object.entries(texts)
+    .filter(([, text]) => !!text && PROMISE.test(text))
+    .map(([where]) => where)
+
+describe('a delayed or checking state promises no outcome', () => {
+  const lagging = (role: 'reader' | 'writer') =>
+    activityItemOf(entry(role, NOW - MIN - 1), NOW)
+
+  it('the detector finds the promises the notices used to make', () => {
+    for (const text of [
+      'Your tips are recorded and will settle. Nothing is lost.',
+      'These tips are recorded and will settle.',
+      'It stays On its way until it arrives.',
+      'Tips you already sent still settle.',
+    ]) {
+      expect(PROMISE.test(text), text).toBe(true)
+    }
+    for (const text of [
+      'Tips you sent are recorded.',
+      'If one cannot complete, what was not paid stays in your balance.',
+      'You can settle them yourself with your saved voucher.',
+      'If the payment went through, it shows here, and it cannot be charged twice.',
+    ]) {
+      expect(PROMISE.test(text), text).toBe(false)
+    }
+  })
+
+  it('the delayed notices say what is known, for the reader and the writer', () => {
+    const { settlementDelayedReader: reader, settlementDelayedWriter: writer } =
+      NOTICE_COPY
+    expect(reader.title).toBe('Taking longer than usual')
+    expect(writer.title).toBe(reader.title)
+    expect(reader.detail).toBe(
+      'Tips you sent are recorded. If one cannot complete, what was not paid stays in your balance.'
+    )
+    // The writer keeps the action they have: their saved voucher.
+    expect(writer.detail).toBe(
+      'Tips sent to you are recorded. You can settle them yourself with your saved voucher.'
+    )
+    expect(
+      promises({
+        'reader title': reader.title,
+        'reader detail': reader.detail,
+        'writer title': writer.title,
+        'writer detail': writer.detail,
+      })
+    ).toEqual([])
+  })
+
+  it('the checking states promise nothing either', () => {
+    expect(
+      promises({
+        resuming: RESUMING_COPY,
+        'still checking, title': CHECKING_SLOW.title,
+        'still checking, detail': CHECKING_SLOW.detail,
+        'waiting for confirmation': STEP_COPY.checking(),
+        'checking the details': STEP_COPY.simulating,
+        'tab balance being checked, title': TAB_REFUSAL_COPY.checking.title,
+        'tab balance being checked, detail': TAB_REFUSAL_COPY.checking.detail,
+        'tab tip being checked, reader': TAB_TIP_RESULT.rejected.reader.detail,
+        'tab tip being checked, writer': TAB_TIP_RESULT.rejected.writer.detail,
+      })
+    ).toEqual([])
+  })
+
+  it('every delayed sentence is checked, and the ones still to change are named', () => {
+    const earningsScreen = readFileSync(
+      path.resolve(__dirname, '../../components/payments/EarningsScreen.tsx'),
+      'utf8'
+    )
+    const notice = /data-testid="earnings-lagging"[\s\S]*?<\/p>/.exec(
+      earningsScreen
+    )
+    expect(notice, 'the earnings delay notice').not.toBeNull()
+    const delayed = {
+      'tab notice, reader': NOTICE_COPY.settlementDelayedReader.detail,
+      'tab notice, writer': NOTICE_COPY.settlementDelayedWriter.detail,
+      'Balance row, reader': statusCopy(lagging('reader')).detail,
+      'Balance row, writer': statusCopy(lagging('writer')).detail,
+      'Balance row label, writer': statusCopy(lagging('writer')).label,
+      'pocket row, reader': rowWords(lagging('reader')).long,
+      'pocket row, writer': rowWords(lagging('writer')).long,
+      'pocket row short': rowWords(lagging('reader')).short,
+      'earnings notice': notice![0].replace(/\s+/g, ' '),
+    }
+    for (const [where, text] of Object.entries(delayed)) {
+      expect(text, where).toBeTruthy()
+    }
+    // These four presuppose that the tip arrives. Their new words are with
+    // the owner of those screens; when one changes, it leaves this list.
+    expect(promises(delayed).sort()).toEqual(
+      [
+        'Balance row, writer',
+        'earnings notice',
+        'pocket row, reader',
+        'pocket row, writer',
+      ].sort()
+    )
   })
 })
