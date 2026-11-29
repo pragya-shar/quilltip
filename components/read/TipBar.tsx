@@ -94,6 +94,11 @@ type TipBarProps = {
   /** Holds the band under a drawn line (the engine's `holdBand`); `ms`
    * is the expected wait. */
   holdBand?: (span: ChosenLine, options?: { ms?: number }) => BandHold | null
+  /**
+   * The article's state is not known now (its live read failed): no new
+   * tip is offered. A tip already on its way keeps its own phase.
+   */
+  closed?: boolean
 }
 
 /** Presses this close together are one. A press just after a sheet or
@@ -213,6 +218,7 @@ export function TipBar({
   onArrivalDone = () => {},
   resumeCeiling = null,
   holdBand = () => null,
+  closed = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
@@ -300,6 +306,9 @@ export function TipBar({
     const now = Date.now()
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
+    // Nothing new while the article's state is unknown (a "Try again"
+    // after a refusal included).
+    if (closed) return
     // A double press is not two tips. (The second tap of a double tap that
     // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
@@ -606,6 +615,15 @@ export function TipBar({
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
     held = notTippableLine
+  } else if (closed && !busy) {
+    // Not on its way (`busy` covers sending and sent): idle, or a refusal
+    // or a stop that would offer Try again.
+    // Fail closed: nothing that moves money while the article is unknown.
+    held = (
+      <p className="qt-read__dock-line" role="status">
+        Tipping is not available now.
+      </p>
+    )
   } else if (signedOut) {
     held = signInLink
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
@@ -729,6 +747,7 @@ export function TipBar({
   const sendable =
     !signedOut &&
     !notTippable &&
+    !closed &&
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&

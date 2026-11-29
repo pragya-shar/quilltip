@@ -568,3 +568,45 @@ describe('a balance and this device not set up: the key check decides', () => {
     expect(opened).toEqual([])
   })
 })
+
+describe('the article state unknown (a failed live read): no new tip', () => {
+  it('after a refusal, no Try again and no send', () => {
+    const tip = controller({
+      state: { phase: 'failed', code: 'TAB_DAILY_LIMIT', amount: money(100) },
+    })
+    render({ live: live(tip), closed: true })
+    const held = host.querySelector('[data-when="held"]') as HTMLElement
+    expect(held.textContent).toContain('Tipping is not available now.')
+    expect(held.querySelector('button')).toBeNull()
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+
+  it('a tip on its way keeps its own phase to the end', () => {
+    const sending = controller({
+      state: { phase: 'sending', requestId: 'r1', amount: money(100) },
+    })
+    render({ live: live(sending), closed: true })
+    expect(text()).toContain('Sending')
+    render({
+      live: live(
+        controller({
+          state: { phase: 'sent', requestId: 'r1', amount: money(100) },
+        })
+      ),
+      closed: true,
+    })
+    expect(text()).toContain('Sent')
+  })
+
+  it('a press that reaches the bar while closed sends nothing', () => {
+    const tip = controller()
+    render({ live: live(tip) })
+    const button = host.querySelector<HTMLElement>(
+      '[data-when="held"] .qt-tip__button'
+    )!
+    // Closed between the paint and the press.
+    render({ live: live(tip), closed: true })
+    act(() => button.click())
+    expect(tip.tip).not.toHaveBeenCalled()
+  })
+})

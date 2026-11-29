@@ -9,6 +9,7 @@
 // - `POST /__fail?on=1|0`: fail every later query, or stop failing.
 // A check that sets one sets it back when it ends.
 
+import { spawnSync } from 'child_process'
 import { createHash } from 'crypto'
 import { createServer, type Server } from 'http'
 import { answerFixtureQuery } from './convex-fixture'
@@ -185,10 +186,57 @@ export function startFixtureBackend(port: number): Server {
   })
   // A busy port means another server would answer the app's queries; stop
   // rather than measure against it.
-  server.on('error', (error) => {
-    console.error(`Fixture backend could not listen on ${port}:`, error)
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EADDRINUSE')
+      console.error(busyPortMessage(port, portHolders(port)))
+    else console.error(`Fixture backend could not listen on ${port}:`, error)
     process.exit(1)
   })
+  server.on('listening', () =>
+    console.log(`Fixture backend listening on 127.0.0.1:${port}`)
+  )
   server.listen(port, '127.0.0.1')
   return server
+}
+
+/** The processes listening on `port`, as `lsof` names them; none when
+ * `lsof` is missing or refuses. */
+export function portHolders(port: number): string[] {
+  try {
+    const run = spawnSync(
+      'lsof',
+      ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'],
+      { encoding: 'utf8', timeout: 2000 }
+    )
+    if (run.status !== 0 || !run.stdout) return []
+    return holdersFromLsof(run.stdout)
+  } catch {
+    return []
+  }
+}
+
+/** `lsof -Fpc` output as "name (pid n)", one per process. */
+export function holdersFromLsof(output: string): string[] {
+  const holders: string[] = []
+  let pid = ''
+  for (const line of output.split('\n')) {
+    if (line.startsWith('p')) pid = line.slice(1)
+    else if (line.startsWith('c') && pid) {
+      holders.push(`${line.slice(1)} (pid ${pid})`)
+      pid = ''
+    }
+  }
+  return holders
+}
+
+/** Why the check stopped when its backend port is taken, and what to do. */
+export function busyPortMessage(port: number, holders: readonly string[]) {
+  return [
+    `The fixture backend's port ${port} is in use` +
+      (holders.length ? ` by ${holders.join(', ')}.` : '.'),
+    'Another server would answer the app, so the check stops before it measures.',
+    'Use a free port of your own for both the build and the check:',
+    `  NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:<port> bun run build`,
+    `  PERF_CONVEX_PORT=<port> <the check>`,
+  ].join('\n')
 }
