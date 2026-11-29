@@ -188,6 +188,9 @@ describe('suites from e2e/suites/', () => {
     expect(own.map((s) => [s.name, s.shard])).toEqual([
       ['add-money', 'add-money'],
       ['signin', 'account'],
+      ['write', 'write-phone'],
+      ['write-wide', 'write-wide'],
+      ['write-webkit-wide', 'write-webkit-wide'],
       ['you', 'account'],
     ])
     for (const suite of own) {

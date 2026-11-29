@@ -6,6 +6,48 @@ import { defineConfig, devices } from '@playwright/test'
 // WebKit. Each test has its own run on the fixture account (a cookie), so
 // tests in parallel never share drafts.
 const phone = { width: 390, height: 844 }
+// WRITE_PROJECTS (names, comma-separated) keeps only those projects: CI runs
+// the spec in three jobs (e2e/suites/write.ts). Unset, every project runs.
+const only = process.env.WRITE_PROJECTS?.split(',').map((name) => name.trim())
+
+const projects = [
+  {
+    name: 'chromium-390',
+    use: {
+      ...devices['Desktop Chrome'],
+      viewport: phone,
+      hasTouch: true,
+      isMobile: true,
+    },
+  },
+  {
+    name: 'webkit-390',
+    use: { ...devices['Desktop Safari'], viewport: phone, hasTouch: true },
+  },
+  {
+    name: 'chromium-768',
+    use: {
+      ...devices['Desktop Chrome'],
+      viewport: { width: 768, height: 1024 },
+    },
+  },
+  {
+    name: 'chromium-1440',
+    use: {
+      ...devices['Desktop Chrome'],
+      viewport: { width: 1440, height: 900 },
+    },
+  },
+  {
+    name: 'webkit-1440',
+    use: {
+      ...devices['Desktop Safari'],
+      viewport: { width: 1440, height: 900 },
+    },
+  },
+]
+const unknown = only?.filter((name) => !projects.some((p) => p.name === name))
+if (unknown?.length) throw new Error(`No Write project ${unknown.join(', ')}`)
 
 export default defineConfig({
   testDir: '../..',
@@ -21,40 +63,7 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${process.env.WRITE_FIXTURE_PORT ?? 4300}`,
     trace: 'on-first-retry',
   },
-  projects: [
-    {
-      name: 'chromium-390',
-      use: {
-        ...devices['Desktop Chrome'],
-        viewport: phone,
-        hasTouch: true,
-        isMobile: true,
-      },
-    },
-    {
-      name: 'webkit-390',
-      use: { ...devices['Desktop Safari'], viewport: phone, hasTouch: true },
-    },
-    {
-      name: 'chromium-768',
-      use: {
-        ...devices['Desktop Chrome'],
-        viewport: { width: 768, height: 1024 },
-      },
-    },
-    {
-      name: 'chromium-1440',
-      use: {
-        ...devices['Desktop Chrome'],
-        viewport: { width: 1440, height: 900 },
-      },
-    },
-    {
-      name: 'webkit-1440',
-      use: {
-        ...devices['Desktop Safari'],
-        viewport: { width: 1440, height: 900 },
-      },
-    },
-  ],
+  projects: only
+    ? projects.filter((project) => only.includes(project.name))
+    : projects,
 })
