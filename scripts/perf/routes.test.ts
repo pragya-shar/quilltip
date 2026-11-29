@@ -113,6 +113,32 @@ describe('measured routes from scripts/perf/routes', () => {
         expect(entry.account, entry.route).toBeDefined()
   })
 
+  // Budgets set before accounts, as they were then. A pull request that
+  // changes one of these gives that route an account (and removes it here);
+  // no budget changes without one.
+  const UNACCOUNTED_KB: Record<string, number> = {
+    '/pocket': 187,
+    '/[username]/[slug]': 195,
+    '/shelf': 195,
+    '/signin': 190,
+    '/signin/reset': 188,
+    '/': 195,
+    '/you': 188,
+  }
+
+  it('changes no budget without an account', () => {
+    for (const entry of SURFACE_FIRST_LOAD) {
+      if (entry.account) {
+        expect(UNACCOUNTED_KB[entry.route], entry.route).toBeUndefined()
+        continue
+      }
+      expect(
+        entry.budgetKb,
+        `${entry.route}: a changed first-load budget needs an account (FirstLoadAccount in scripts/perf/routes/types.ts): CI's base, a line naming what was added, 1 KB of room`
+      ).toBe(UNACCOUNTED_KB[entry.route])
+    }
+  })
+
   it('adds an account up: base, lines, 1 KB of room, up to 0.1 KB', () => {
     expect(accountBudgetKb({ baseKb: 187.0, measuredAt: 'abcdef1' })).toBe(188)
     expect(
