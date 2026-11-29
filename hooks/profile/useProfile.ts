@@ -1,0 +1,43 @@
+'use client'
+
+import { useSyncExternalStore } from 'react'
+import { useConvexAuth, useQuery } from 'convex/react'
+import { api } from '@/convex/_generated/api'
+import {
+  pendingProfile,
+  withPending,
+  type ProfileFields,
+} from '@/lib/profile/pendingProfile'
+
+export type ProfileView =
+  | { status: 'loading' }
+  | { status: 'signed-out' }
+  | {
+      status: 'ready'
+      /** What shows: the saved fields with any edit not yet confirmed. */
+      profile: ProfileFields
+      /** What the server has. */
+      saved: ProfileFields
+    }
+
+/** The signed-in person's own profile (`users.getCurrentUser`). */
+export function useProfile(): ProfileView {
+  const { isLoading, isAuthenticated } = useConvexAuth()
+  const user = useQuery(api.users.getCurrentUser, isAuthenticated ? {} : 'skip')
+  const edits = useSyncExternalStore(
+    pendingProfile.subscribe,
+    pendingProfile.get,
+    pendingProfile.get
+  )
+  if (isLoading) return { status: 'loading' }
+  if (!isAuthenticated) return { status: 'signed-out' }
+  if (user === undefined) return { status: 'loading' }
+  if (user === null) return { status: 'signed-out' }
+  const saved: ProfileFields = {
+    name: user.name?.trim() || user.username,
+    bio: user.bio ?? '',
+    username: user.username,
+    avatar: user.avatar ?? null,
+  }
+  return { status: 'ready', saved, profile: withPending(saved, edits) }
+}

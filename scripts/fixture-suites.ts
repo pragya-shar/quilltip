@@ -5,12 +5,20 @@
  * (`scripts/ci/fixture-shards.test.ts`), and `scripts/ci/plan.ts` runs only
  * the shards a change can affect. The rebuilt surfaces' suites come
  * from `e2e/suites/` (one file per package) and run together in one shard,
- * selected as `--suite @surfaces`.
+ * selected as `--suite @surfaces`, except a suite that names a shard of its
+ * own.
  */
 import { SURFACE_SUITES, type FixtureSuite } from '../e2e/suites'
 
-/** Selects every suite from e2e/suites/. */
+/** Selects every suite from e2e/suites/ that has no shard of its own. */
 export const SURFACES_GROUP = '@surfaces'
+
+/** The suites `@surfaces` names: those with no shard of their own. */
+export function surfacesGroup<S extends { shard?: string }>(
+  surfaces: readonly S[]
+): S[] {
+  return surfaces.filter((suite) => !suite.shard)
+}
 
 const LEGACY_FIXTURES = [
   {
@@ -26,16 +34,6 @@ const LEGACY_FIXTURES = [
     port: 4175,
     spec: 'e2e/recovery-presentation.spec.ts',
     env: { RECOVERY_FIXTURES: '1' },
-  },
-  {
-    name: 'avatar',
-    server: 'e2e/fixtures/avatar/server.mjs',
-    port: 4176,
-    spec: 'e2e/profile-avatar-focus.spec.ts',
-    env: {
-      AVATAR_FIXTURES: '1',
-      PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:4176',
-    },
   },
   {
     name: 'payments',
@@ -179,7 +177,8 @@ export const FIXTURES: readonly Fixture[] = [
 
 /**
  * The suites named by `--suite a,b` (or `--suite=a,b`); every suite without
- * it. `@surfaces` names every suite from e2e/suites/ (possibly none).
+ * it. `@surfaces` names every suite from e2e/suites/ that has no shard of
+ * its own (possibly none); a suite with one is named by its name.
  */
 export function selectFixtures(
   argv: readonly string[],
@@ -199,7 +198,9 @@ export function selectFixtures(
     throw new Error('--suite needs one or more suite names')
   }
   const names = asked.flatMap((name) =>
-    name === SURFACES_GROUP ? surfaces.map((suite) => suite.name) : [name]
+    name === SURFACES_GROUP
+      ? surfacesGroup(surfaces).map((suite) => suite.name)
+      : [name]
   )
   const known = new Set<string>(all.map((fixture) => fixture.name))
   const unknown = names.filter((name) => !known.has(name))

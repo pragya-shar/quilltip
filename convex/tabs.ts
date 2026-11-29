@@ -24,9 +24,12 @@ import { isHexOfLength } from './lib/chain/ids'
 import {
   MAX_KEY_LIFETIME_LEDGERS,
   currentLedgerEstimate,
+  indexedLedger,
   insertTabAccount,
+  listedKeys,
   pairOutstanding,
   prepareTabTip,
+  requireFreshPrice,
   requireTabChain,
   reservedOf,
   readerSpendable,
@@ -145,9 +148,15 @@ type ReaderContext = {
   ledger: number
 }
 
+/**
+ * The verified reader, their account and the indexer's ledger. `ledger`
+ * false: a request that needs no ledger (stopping a key in Quilltip) works
+ * while the indexer is behind; its answer then carries ledger 0.
+ */
 async function readerContext(
   ctx: MutationCtx,
-  now: number
+  now: number,
+  options: { ledger: boolean } = { ledger: true }
 ): Promise<ReaderContext> {
   const userId = await requireUserId(ctx)
   const chain = requireTabChain()
@@ -167,7 +176,9 @@ async function readerContext(
       'This address has a tab under another account.'
     )
   }
-  const ledger = await currentLedgerEstimate(ctx, chain, now)
+  const ledger = options.ledger
+    ? await currentLedgerEstimate(ctx, chain, now)
+    : await currentLedgerEstimate(ctx, chain, now).catch(() => 0)
   return { chain, user, readerAddress, account, ledger }
 }
 
@@ -207,13 +218,26 @@ function checkKeyParams(
   checkAmount(key.spendLimit, false)
 }
 
-/** Records a key the client will register, so `extractable` is known. */
+/**
+ * Records a key the client will register, so `extractable` is known. A key
+ * this account already registered is refused: one key, one approval.
+ */
 async function declareKey(
   ctx: MutationCtx,
   c: ReaderContext,
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
+  if (c.account) {
+    const publicKey = key.publicKey.toLowerCase()
+    const registered = await ctx.db
+      .query('tabSessionKeys')
+      .withIndex('by_account_key', (q) => q.eq('tabAccountId', c.account!._id))
+      .filter((q) => q.eq(q.field('publicKey'), publicKey))
+      .first()
+    if (registered)
+      tabError('TAB_KEY_ALREADY_REGISTERED', 'This key is already registered.')
+  }
   const account =
     c.account ??
     (await insertTabAccount(ctx, {
@@ -245,6 +269,7 @@ export const prepareOpen = mutation({
     const now = Date.now()
     const c = await readerContext(ctx, now)
     await requireTabReady(ctx)
+    await requireFreshPrice(ctx, now)
     checkAmount(args.amount, true)
     checkKeyParams(c, args)
     await declareKey(ctx, c, args, now)
@@ -252,14 +277,29 @@ export const prepareOpen = mutation({
   },
 })
 
-/** `Tab.deposit` (top-up). */
+/**
+ * `Tab.deposit`: a top-up, or a first deposit with no device key. The
+ * contract creates the account on a first deposit, so the server records
+ * it here as `prepareOpen` does; the indexer applies the `Deposited` event
+ * to it.
+ */
 export const prepareDeposit = mutation({
   args: { amount: v.string() },
   handler: async (ctx, args) => {
-    const c = await readerContext(ctx, Date.now())
-    if (!c.account) tabError('TAB_NO_ACCOUNT', 'Open a tab first.')
+    const now = Date.now()
+    const c = await readerContext(ctx, now)
     await requireTabReady(ctx)
+    await requireFreshPrice(ctx, now)
     checkAmount(args.amount, false)
+    if (!c.account)
+      await insertTabAccount(ctx, {
+        network: c.chain.network,
+        chainEpoch: c.chain.chainEpoch,
+        userId: c.user._id,
+        readerAddress: c.readerAddress,
+        tabContractId: c.chain.tabContractId,
+        now,
+      })
     return operationResult(c)
   },
 })
@@ -270,6 +310,7 @@ export const prepareRegisterKey = mutation({
   handler: async (ctx, args) => {
     const now = Date.now()
     const c = await readerContext(ctx, now)
+    await requireFreshPrice(ctx, now)
     checkKeyParams(c, args)
     await declareKey(ctx, c, args, now)
     return operationResult(c)
@@ -284,7 +325,8 @@ export const prepareRevokeKey = mutation({
   args: { keyId: v.number() },
   handler: async (ctx, args) => {
     const now = Date.now()
-    const c = await readerContext(ctx, now)
+    // Stopping a key needs no ledger: it works while the indexer is behind.
+    const c = await readerContext(ctx, now, { ledger: false })
     const key = c.account ? await tabKey(ctx, c.account._id, args.keyId) : null
     if (!key) tabError('TAB_KEY_UNKNOWN', 'This session key is not registered.')
     await ctx.db.patch(key._id, {
@@ -348,10 +390,11 @@ export const getMyTab = query({
       me.chain.chainEpoch
     )
     if (!account || account.userId !== userId) return null
-    const keys = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      .take(200)
+    const keys = await listedKeys(
+      ctx,
+      account._id,
+      await indexedLedger(ctx, me.chain)
+    )
     const pairs = await ctx.db
       .query('tabVouchers')
       .withIndex('by_pair', (q) => q.eq('tabAccountId', account._id))

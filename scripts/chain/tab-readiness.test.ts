@@ -99,6 +99,12 @@ async function seed(t: T) {
       paused: { core: false, tab: false },
       refreshedAt: T0,
     })
+    // A current price: money requests are priced in dollars.
+    await ctx.db.insert('xlmPriceCache', {
+      priceUsd: 0.12,
+      source: 'test',
+      fetchedAt: T0,
+    })
     await ctx.db.insert('chainCursor', {
       network: 'TESTNET',
       chainEpoch: EPOCH,

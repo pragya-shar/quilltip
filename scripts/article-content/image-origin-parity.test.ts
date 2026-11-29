@@ -130,8 +130,11 @@ describe('one deployment origin for images in every place (#615)', () => {
     expect(read('convex/lib/articleImages.ts')).toContain(
       'const convexUrl = process.env.CONVEX_CLOUD_URL'
     )
+    // The profile update takes no photo address at all: a photo is set only
+    // through an upload the person owns (convex/uploads.ts), so this place
+    // reads no deployment origin.
     expect(read('convex/users.ts')).toContain(
-      'isOwnStorageAddress(args.avatar.trim(), process.env.CONVEX_CLOUD_URL)'
+      '// No avatar: a photo is set only through an upload the caller owns'
     )
   })
 })
