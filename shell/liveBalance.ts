@@ -7,10 +7,6 @@ import type { BalanceReading } from './balance'
 import { firstTipState, firstTipUnderWay } from './firstTipState'
 
 const noFirstTip = () => false
-const noSubscribe = () => () => {}
-// Only a build with the first-tip path on holds figures for it, so a build
-// with it off carries none of it.
-const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
 
 /** The balance, only while it is held for the user in this session. */
 const balanceOf = () => {
@@ -39,8 +35,8 @@ export function useLiveBalance(): BalanceReading {
   // and its own time limits (shell/firstTip.ts). Only the state module is
   // in a first load (shell/firstTipState.ts).
   const holding = useSyncExternalStore(
-    FIRST_TIP ? firstTipState.subscribe : noSubscribe,
-    FIRST_TIP ? firstTipUnderWay : noFirstTip,
+    firstTipState.subscribe,
+    firstTipUnderWay,
     noFirstTip
   )
   // Payments failed (no code, or no session answer): the item says

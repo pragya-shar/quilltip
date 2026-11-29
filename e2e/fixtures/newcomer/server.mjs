@@ -18,12 +18,7 @@ const result = await Bun.build({
   target: 'browser',
   splitting: true,
   format: 'esm',
-  // A build with the first-tip path on (the page may still switch it off).
-  define: {
-    'process.env.NODE_ENV': '"production"',
-    'process.env.NEXT_PUBLIC_FIRST_TIP': '"passkey"',
-    'process.env': '{}',
-  },
+  define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
   plugins: [
     {
       name: 'newcomer-collaborators',

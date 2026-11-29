@@ -1,6 +1,10 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import {
+  TipControl,
+  type TipControlProps,
+} from '@/system/components/TipControl'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { ChosenLine } from './LineEngine'
 
@@ -92,4 +96,33 @@ export default function FirstTipHandoff({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, checking])
   return null
+}
+
+/** The bar while a first tip's account opens: taken, not sent. */
+export function FirstTipOpening({
+  amount,
+  detail,
+  passage,
+  recipient,
+  recipientFirstName,
+}: {
+  amount: NonNullable<TipControlProps['amount']>
+  detail: string
+  passage: boolean
+  recipient: string
+  recipientFirstName?: string
+}) {
+  return (
+    <TipControl
+      state={{ phase: 'other', words: 'Sending', amount, busy: true, detail }}
+      amount={amount}
+      amounts={[]}
+      onAmountChange={() => {}}
+      onTip={() => {}}
+      recipient={recipient}
+      recipientFirstName={recipientFirstName}
+      target={passage ? 'passage' : 'article'}
+      allowOther={false}
+    />
+  )
 }

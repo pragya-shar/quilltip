@@ -8,7 +8,7 @@
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { paymentsStore } from '../../lib/payments/store'
 import type { BalanceView } from '../../lib/payments/types'
@@ -23,14 +23,6 @@ import { A, B, tokenNames } from './sessionToken'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const auth = vi.hoisted(() => ({ isAuthenticated: true, isLoading: false }))
-// The balance holds figures for a first tip only in a build with that path
-// on: this file reads it as such a build, before the modules load.
-vi.hoisted(() => {
-  vi.stubEnv('NEXT_PUBLIC_FIRST_TIP', 'passkey')
-})
-afterAll(() => {
-  vi.unstubAllEnvs()
-})
 vi.mock('convex/react', () => ({ useConvexAuth: () => ({ ...auth }) }))
 
 const BALANCE: BalanceView = {

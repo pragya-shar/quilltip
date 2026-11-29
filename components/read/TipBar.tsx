@@ -54,6 +54,10 @@ const LiveArrivalSlot = dynamic(
 const FirstTipHandoff = dynamic(() => import('./FirstTipHandoff'), {
   ssr: false,
 })
+const FirstTipOpening = dynamic(
+  () => import('./FirstTipHandoff').then((module) => module.FirstTipOpening),
+  { ssr: false }
+)
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -430,7 +434,9 @@ export function TipBar({
         void import('@/shell/firstTipBar')
           .then((m) => m.openFirstTip(intent))
           .then((opened) => {
-            if (!opened) toSignIn()
+            if (!opened) return toSignIn()
+            // The bar's view of the wait, ready before the sheet closes.
+            void import('./FirstTipHandoff')
           }, toSignIn)
         return
       }
@@ -566,24 +572,15 @@ export function TipBar({
               : state
   // While a first tip opens, the bar shows it as taken, not sent: its
   // amount, "Sending", and the wait's words, in both of the bar's places.
+  // The view loads with the first tip (the sheet opens long before).
   const newcomerOpening =
     newcomer.phase === 'opening' ? (
-      <TipControl
-        state={{
-          phase: 'other',
-          words: 'Sending',
-          amount: newcomer.amount,
-          busy: true,
-          detail: newcomer.detail,
-        }}
+      <FirstTipOpening
         amount={newcomer.amount}
-        amounts={[]}
-        onAmountChange={() => {}}
-        onTip={() => {}}
+        detail={newcomer.detail}
+        passage={newcomer.passage !== null}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
-        target={newcomer.passage ? 'passage' : 'article'}
-        allowOther={false}
       />
     ) : null
   let held: React.ReactNode

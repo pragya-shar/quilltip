@@ -38,6 +38,23 @@ async function notJoined(services: NewcomerServices): Promise<string[]> {
   return missing
 }
 
+/**
+ * The one step that may build with the switch on: CI measures the first
+ * load as a release with it on would build, and ships nothing from it.
+ */
+export const MEASURE_STEP = 'First-load JavaScript, first tip on'
+
+/** A workflow's text without its measuring step. */
+export function withoutMeasureStep(text: string): string {
+  const start = text.indexOf(`- name: ${MEASURE_STEP}\n`)
+  if (start < 0) return text
+  const indent = text.lastIndexOf('\n', start) + 1
+  const pad = text.slice(indent, start)
+  const rest = text.slice(start + 1)
+  const next = rest.search(new RegExp(`\\n(${pad}- |\\S|  \\S)`))
+  return text.slice(0, start) + (next < 0 ? '' : rest.slice(next + 1))
+}
+
 /** Tracked files that set build values, with the switch turned on. */
 function filesThatSwitchOn(): string[] {
   const workflows = readdirSync(path.join(root, '.github/workflows')).map(
@@ -46,7 +63,10 @@ function filesThatSwitchOn(): string[] {
   return ['.env.example', 'vercel.json', 'next.config.ts', ...workflows].filter(
     (file) => {
       try {
-        return SWITCH_ON.test(readFileSync(path.join(root, file), 'utf8'))
+        const text = readFileSync(path.join(root, file), 'utf8')
+        return SWITCH_ON.test(
+          file.startsWith('.github/') ? withoutMeasureStep(text) : text
+        )
       } catch {
         return false
       }
@@ -107,5 +127,33 @@ describe('the first-tip switch for readers', () => {
       '"NEXT_PUBLIC_FIRST_TIP": "passkey"',
     ])
       expect(SWITCH_ON.test(line)).toBe(true)
+  })
+
+  it('lets only the first-load measuring step build with the switch on', () => {
+    const workflow = [
+      'jobs:',
+      '  budget:',
+      '    steps:',
+      `      - name: ${MEASURE_STEP}`,
+      '        run: bun run build',
+      '        env:',
+      "          NEXT_PUBLIC_FIRST_TIP: 'passkey'",
+      '      - name: Next',
+      '        run: true',
+      '  deploy:',
+      '    steps:',
+      '      - name: Build',
+      '        env:',
+      "          NEXT_PUBLIC_FIRST_TIP: 'passkey'",
+      '',
+    ].join('\n')
+    const kept = withoutMeasureStep(workflow)
+    expect(kept).toContain('- name: Next')
+    expect(kept).toContain('  deploy:')
+    expect(kept).not.toContain(MEASURE_STEP)
+    expect(SWITCH_ON.test(kept)).toBe(true)
+    expect(
+      SWITCH_ON.test(withoutMeasureStep(workflow.split('  deploy:')[0]!))
+    ).toBe(false)
   })
 })
