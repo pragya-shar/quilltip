@@ -33,20 +33,23 @@ import {
   resetFixtureBackendReads,
   startFixtureBackend,
 } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { httpGet, portState } from './port-state'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 import { READING } from './no-script-reading'
+import { prefetchKey } from './prefetch-key'
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
 )
 const MEASURE_ONLY = process.env.PERF_PREFETCH_MEASURE === '1'
+/** Viewport widths of the prefetch count (#732): phone, tablet, desktop. */
+const PREFETCH_WIDTHS = [375, 768, 1440]
 /** The server's data cache (unstable_cache entries), kept across restarts. */
 const DATA_CACHE = join(process.cwd(), '.next', 'cache', 'fetch-cache')
 
@@ -76,6 +79,58 @@ const describeReads = (reads: Record<string, number>) =>
   Object.entries(reads)
     .map(([path, n]) => `${path} ${n}`)
     .join(', ') || 'none'
+
+/** Where each link to `route` is on the page: header, menu, main or footer. */
+async function linksTo(page: Page, route: string) {
+  return page.evaluate((target) => {
+    const links = [
+      ...document.querySelectorAll<HTMLAnchorElement>('a[href]'),
+    ].filter((a) => new URL(a.href).pathname === target)
+    return links.map((a) => {
+      const part = a.closest('dialog')
+        ? 'menu'
+        : a.closest('header')
+          ? 'header'
+          : a.closest('main')
+            ? 'main'
+            : a.closest('footer')
+              ? 'footer'
+              : 'other'
+      return `${part}${a.getClientRects().length ? '' : ' (hidden)'}`
+    })
+  }, route)
+}
+
+/**
+ * One view of /articles at `width`: the page loads, then scrolls to the end.
+ * Returns how often each prefetch request was made, and the sign-up links.
+ */
+async function viewPrefetches(
+  browser: Awaited<ReturnType<typeof chromium.launch>>,
+  width: number
+) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } })
+  const seen = new Map<string, number>()
+  page.on('request', (request) => {
+    const key = prefetchKey(request)
+    if (key) seen.set(key, (seen.get(key) ?? 0) + 1)
+  })
+  try {
+    // Fixed waits: a prefetch that starts after them is not counted, which can
+    // hide a repeat but never fail the check falsely.
+    await page.goto(BASE_URL + READING.list, { waitUntil: 'load' })
+    await sleep(1500)
+    const height = await page.evaluate(() => document.body.scrollHeight)
+    for (let y = 0; y <= height; y += 300) {
+      await page.evaluate((top) => window.scrollTo(0, top), y)
+      await sleep(150)
+    }
+    await sleep(2000)
+    return { seen, signUp: await linksTo(page, '/register') }
+  } finally {
+    await page.close()
+  }
+}
 
 /** Brings every card into view and moves the pointer over each link. */
 async function scrollAndHover(page: Page) {
@@ -108,22 +163,27 @@ async function stopApp(app: Awaited<ReturnType<typeof startProductionApp>>) {
   if (!app) return
   // The helper's kill() stops the app's whole process group.
   app.kill()
-  await waitUntilStopped(BASE_URL)
+  await waitUntilStopped(app.baseUrl)
 }
+
+/** How long one probe of a stopping app waits for its answer. */
+export const STOP_PROBE_MS = 1000
 
 /**
  * Waits until nothing answers on `baseUrl` (at most `tries` × 100 ms of
- * answers). Each probe gives up after 1 s, so a stopping server that accepts
- * the connection but never answers ends the wait too.
+ * answers). A port that refuses the connection is stopped. On a port that
+ * still takes it, one GET asks the app, with its own limit, so a stopping
+ * server that accepts the connection but never answers ends the wait too.
+ * The probes run on port-state.ts, not fetch: a stopping server can reset
+ * the connection mid-request, which fetch turned into an uncaught error
+ * on macOS (#742).
  */
 export async function waitUntilStopped(baseUrl: string, tries = 100) {
+  const port = Number(new URL(baseUrl).port)
   for (let i = 0; i < tries; i++) {
-    const answering = await fetch(baseUrl + '/login', {
-      signal: AbortSignal.timeout(1000),
-    })
-      .then(() => true)
-      .catch(() => false)
-    if (!answering) return
+    if ((await portState(port)) === 'gone') return
+    const answer = await httpGet(baseUrl + '/login', STOP_PROBE_MS)
+    if (!answer.answered) return
     await sleep(100)
   }
   throw new Error(`The app on ${baseUrl} still answers after it was stopped`)
@@ -145,7 +205,11 @@ async function main() {
       // This run's id: the app's server sends it on every read, and the
       // fixture backend counts only reads that carry it.
       fixtureRun.token = process.env.PERF_RUN_TOKEN = randomUUID()
-      const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+      const app = await startProductionApp({
+        portVar: 'PERF_APP_PORT',
+        backend,
+      })
+      if (app) BASE_URL = app.baseUrl
       const browser = await (engine === 'webkit' ? webkit : chromium).launch()
       try {
         const page = await browser.newPage({
@@ -185,6 +249,26 @@ async function main() {
           console.log(
             `${engine}, reads from another process (not counted): ${describeReads(foreign)}`
           )
+        // Each prefetch request at most once per view (#732).
+        for (const width of PREFETCH_WIDTHS) {
+          const { seen, signUp } = await viewPrefetches(browser, width)
+          const routes = new Map<string, number>()
+          for (const [key, n] of seen) {
+            const route = key.split(' ')[0]!
+            routes.set(route, (routes.get(route) ?? 0) + n)
+          }
+          console.log(
+            `${engine} ${width}px, prefetch requests by route: ${[...routes].map(([route, n]) => `${route} ${n}`).join(', ') || 'none'}; links to /register: ${signUp.join(', ') || 'none'}`
+          )
+          for (const [key, n] of seen)
+            if (n > 1) {
+              console.log(`${engine} ${width}px, repeated: ${key} ×${n}`)
+              if (!MEASURE_ONLY)
+                failures.push(
+                  `${engine} ${width}px: one view of /articles made the prefetch ${key} ${n} times`
+                )
+            }
+        }
         if (MEASURE_ONLY) continue
         // The view's own list read proves this run's app served the list.
         if (count(load, LIST_READ) === 0)

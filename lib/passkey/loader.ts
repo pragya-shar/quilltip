@@ -4,8 +4,8 @@
  * - `idle`: not asked yet;
  * - `loading`: the code or a challenge is on its way;
  * - `ready`: the code is here and a fresh challenge is held;
- * - `failed`: the code or the challenge did not come (or did not answer in
- *   time); a tap tries again;
+ * - `failed`: the code or the challenge did not come, or did not come in
+ *   time (`LOAD_TIMEOUT_MS`, `BEGIN_TIMEOUT_MS`); a tap tries again;
  * - `unavailable`: the server refuses passkeys on this page for good
  *   (`PASSKEY_UNAVAILABLE`, `ORIGIN_NOT_ALLOWED`); no tap can change that.
  *
@@ -34,8 +34,45 @@ export type LoadedFlow = {
   dispose(): void
 }
 
+/** Code that has not loaded by then is a failure, not a wait. */
+export const LOAD_TIMEOUT_MS = 20_000
+
+/**
+ * The load with a time limit. A load that arrives after the limit is
+ * disposed: the next tap loads again.
+ */
+function loadWithin(load: () => Promise<LoadedFlow>): Promise<LoadedFlow> {
+  return new Promise((resolve, reject) => {
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      reject(
+        Object.assign(new Error('The passkey code did not load in time.'), {
+          name: 'TimeoutError',
+        })
+      )
+    }, LOAD_TIMEOUT_MS)
+    load().then(
+      (flow) => {
+        clearTimeout(timer)
+        if (late) flow.dispose()
+        else resolve(flow)
+      },
+      (error: unknown) => {
+        clearTimeout(timer)
+        if (!late) reject(error)
+      }
+    )
+  })
+}
+
 /** Refusals no retry can change: the button says passkeys are not here. */
-const PERMANENT = new Set(['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED'])
+const PERMANENT = new Set([
+  'PASSKEY_UNAVAILABLE',
+  'ORIGIN_NOT_ALLOWED',
+  // For the rest of the hour: a tap cannot change it, email can.
+  'PASSKEY_BUSY_NETWORK',
+])
 
 function serverCode(error: unknown): string | null {
   const data = (error as { data?: unknown } | null)?.data
@@ -65,7 +102,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
     if (gone || state === 'loading' || state === 'ready') return
     if (state === 'unavailable') return
     set('loading')
-    const loading = flow ? Promise.resolve(flow) : load()
+    const loading = flow ? Promise.resolve(flow) : loadWithin(load)
     loading
       .then((loaded) => {
         if (gone) {
@@ -140,3 +177,41 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
 }
 
 export type FlowLoader = ReturnType<typeof createFlowLoader>
+
+/** The parts of `document` the wiring needs. */
+export type VisibilityTarget = {
+  readonly visibilityState: string
+  addEventListener(type: 'visibilitychange', listener: () => void): void
+  removeEventListener(type: 'visibilitychange', listener: () => void): void
+}
+
+/**
+ * The screen's wiring of a loader (`usePasskeyAuth`), without React:
+ * - a browser without WebAuthn loads nothing and asks for no challenge
+ *   (returns null);
+ * - a renewal that failed (`onStale`, handed to the flow) makes the button
+ *   stop reading ready;
+ * - back from a hidden tab or a sleeping phone, a challenge that ended is
+ *   fetched again before the next tap.
+ * `stop` undoes all of it.
+ */
+export function startPasskeyLoader(deps: {
+  supported: () => boolean
+  doc: VisibilityTarget
+  loadFlow: (onStale: () => void) => Promise<LoadedFlow>
+}): { loader: FlowLoader; stop(): void } | null {
+  if (!deps.supported()) return null
+  const loader = createFlowLoader(() => deps.loadFlow(() => loader.refresh()))
+  loader.start()
+  const onVisible = () => {
+    if (deps.doc.visibilityState === 'visible') loader.refresh()
+  }
+  deps.doc.addEventListener('visibilitychange', onVisible)
+  return {
+    loader,
+    stop() {
+      deps.doc.removeEventListener('visibilitychange', onVisible)
+      loader.dispose()
+    },
+  }
+}
