@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation } from 'convex/react'
+import { ConvexError } from 'convex/values'
 import { api } from '@/convex/_generated/api'
 import { WalletSetupHelp } from '@/components/stellar/WalletSetupHelp'
 import { useWallet } from '@/components/providers/WalletProvider'
@@ -69,9 +70,11 @@ export function OwnerWalletSettings({
     } catch (cause) {
       if (mounted.current)
         setError(
-          cause instanceof Error
-            ? cause.message
-            : 'Couldn’t remove the address. Please try again.'
+          cause instanceof ConvexError && cause.data === 'SIGN_IN_AGAIN'
+            ? 'Removing the address needs a sign-in from the last ten minutes. Sign out, sign in, then try again. Nothing was removed.'
+            : cause instanceof Error
+              ? cause.message
+              : 'Couldn’t remove the address. Please try again.'
         )
     } finally {
       if (mounted.current) setRemoving(false)
