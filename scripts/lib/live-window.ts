@@ -555,10 +555,55 @@ export function logSafeArgs(
   const shown: Record<string, unknown> = {}
   for (const [name, check] of Object.entries(shape)) {
     if (!Object.hasOwn(args, name)) continue
-    shown[name] =
-      check.logForm.kind === 'placeholder' ? check.logForm.text : args[name]
+    shown[name] = loggedArg(check.logForm, args[name])
   }
   return JSON.stringify(shown)
+}
+
+/** What a log line shows for a form unknown at run time: never the value. */
+export const UNKNOWN_FORM_PLACEHOLDER = '<hidden>'
+
+/**
+ * One argument as a log line shows it. Every form is listed; a new form
+ * fails to compile here until it is added, and at run time an unknown form
+ * shows UNKNOWN_FORM_PLACEHOLDER, never the value.
+ */
+function loggedArg(form: LogForm, value: unknown): unknown {
+  switch (form.kind) {
+    case 'value':
+    case 'chain-number':
+      return value
+    case 'placeholder':
+      return form.text
+    default: {
+      const unknownForm: never = form
+      void unknownForm
+      return UNKNOWN_FORM_PLACEHOLDER
+    }
+  }
+}
+
+/**
+ * The request detail of env-set. Every env log form is listed; a new form
+ * fails to compile here, and at run time an unknown form logs the name
+ * only, never the value.
+ */
+export function envSetDetail(
+  variable: string,
+  value: string,
+  form: EnvCheck['logForm']
+): string {
+  switch (form) {
+    case 'value':
+      return `env-set ${variable}=${value}`
+    case 'name':
+      return `env-set ${variable}`
+    default: {
+      const unknownForm: never = form
+      void unknownForm
+      return `env-set ${variable}`
+    }
+  }
 }
 
 /**
@@ -827,10 +872,7 @@ export function parseLiveWindowRequest(
           operation,
           convexArgs: ['env', 'set', variable, value],
           // The value only for a closed check (a switch, one exact value).
-          detail:
-            check.logForm === 'value'
-              ? `env-set ${variable}=${value}`
-              : `env-set ${variable}`,
+          detail: envSetDetail(variable, value, check.logForm),
         },
       }
     }

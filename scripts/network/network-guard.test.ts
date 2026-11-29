@@ -48,9 +48,14 @@ import {
   isAllowedUntrackedPath,
   LIVE_WINDOW_ENV_SET,
   liveWindowLogPath,
+  envSetDetail,
   integer,
   liveWindowWarning,
+  logSafeArgs,
   oneOf,
+  UNKNOWN_FORM_PLACEHOLDER,
+  type ArgCheck,
+  type EnvCheck,
   parseLiveWindowApproval,
   parseLiveWindowRequest,
   readLiveWindowFacts,
@@ -1605,6 +1610,50 @@ describe('window approval: every runbook command', () => {
       EARNINGS_TOTALS_REBUILD_ENABLED: 'value',
       INTERNAL_ACCOUNT_EMAIL_DOMAINS: 'name',
     })
+  })
+
+  it('fails closed on a log form it does not know (#859)', () => {
+    const withForm = (logForm: unknown) =>
+      Object.assign(() => null, { logForm }) as unknown as ArgCheck
+    const shape = {
+      known: withForm({ kind: 'value' }),
+      ledger: withForm({ kind: 'chain-number' }),
+      hidden: withForm({ kind: 'placeholder', text: '<id>' }),
+      // Only a cast can make a form the type does not list.
+      unknown: withForm({ kind: 'future-form' }),
+      missing: withForm({}),
+    }
+    expect(
+      logSafeArgs(shape, {
+        known: true,
+        ledger: 4123456,
+        hidden: 'MARKER-ID',
+        unknown: 'MARKER-UNKNOWN',
+        missing: 'MARKER-MISSING',
+      })
+    ).toBe(
+      JSON.stringify({
+        known: true,
+        ledger: 4123456,
+        hidden: '<id>',
+        unknown: UNKNOWN_FORM_PLACEHOLDER,
+        missing: UNKNOWN_FORM_PLACEHOLDER,
+      })
+    )
+    expect(UNKNOWN_FORM_PLACEHOLDER).toBe('<hidden>')
+    expect(envSetDetail('SETTLEMENT_ENABLED', 'true', 'value')).toBe(
+      'env-set SETTLEMENT_ENABLED=true'
+    )
+    expect(envSetDetail('OPS_USER_IDS', 'markerid', 'name')).toBe(
+      'env-set OPS_USER_IDS'
+    )
+    expect(
+      envSetDetail(
+        'OPS_USER_IDS',
+        'markerid',
+        'future-form' as unknown as EnvCheck['logForm']
+      )
+    ).toBe('env-set OPS_USER_IDS')
   })
 
   it('logs an integer only when its range is small (#859)', () => {
