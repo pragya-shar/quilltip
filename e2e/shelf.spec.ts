@@ -273,7 +273,7 @@ test.describe('with script', () => {
     )
     await expect(
       tips(page).getByText(
-        'Quilltip runs on Stellar testnet. Tips are practice money.',
+        'Quilltip runs on Stellar testnet. Tips have no cash value.',
         { exact: true }
       )
     ).toHaveCount(1)
