@@ -156,8 +156,9 @@ describe('a call the guard refuses inside the real tip flow', () => {
       .filter((e) => !waitsForReader(e, again))
     for (const e of resumable) second.queue.enqueue(e)
     await second.queue.idle()
-    const left = second.outbox.list(A.userId)
     expect(srv.submits).toEqual([])
+    // Still kept, waiting for the reader's press.
+    expect(second.outbox.list(A.userId)[0]?.waiting).toBe(true)
   })
 })
 
