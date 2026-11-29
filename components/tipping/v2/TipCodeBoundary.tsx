@@ -50,14 +50,18 @@ interface Props {
  * to the tip control. Without it the error reaches the article's boundary,
  * and the article text disappears (#669).
  */
-export class TipCodeBoundary extends Component<Props, { failed: boolean }> {
-  override state = { failed: false }
+export class TipCodeBoundary extends Component<
+  Props,
+  { failed: boolean; anchor: boolean }
+> {
+  override state = { failed: false, anchor: false }
 
   static getDerivedStateFromError() {
     return { failed: true }
   }
 
   private box = createRef<HTMLDivElement>()
+  private anchor = createRef<HTMLSpanElement>()
   private moveFocus = false
   private frame = 0
 
@@ -66,11 +70,24 @@ export class TipCodeBoundary extends Component<Props, { failed: boolean }> {
     // keyboard or screen reader user keeps their place in the article.
     this.moveFocus = !!this.box.current?.contains(document.activeElement)
     this.props.onRetry()
-    this.setState({ failed: false })
+    // On the page, focus waits on a hidden anchor where the control was, so
+    // it never falls to the page body, even if the restored control renders
+    // nothing to focus (#709). In a dialog, the dialog's focus trap holds it.
+    this.setState({
+      failed: false,
+      anchor: this.moveFocus && this.props.variant === 'inline',
+    })
+  }
+
+  private dropAnchor = () => {
+    if (this.state.anchor) this.setState({ anchor: false })
   }
 
   override componentDidUpdate() {
     if (!this.moveFocus) return
+    if (this.anchor.current && document.activeElement === document.body) {
+      this.anchor.current.focus({ preventScroll: true })
+    }
     cancelAnimationFrame(this.frame)
     let frames = 0
     const tryFocus = () => {
@@ -104,6 +121,14 @@ export class TipCodeBoundary extends Component<Props, { failed: boolean }> {
     return (
       <div ref={this.box} style={{ display: 'contents' }}>
         {this.content()}
+        {this.state.anchor ? (
+          <span
+            ref={this.anchor}
+            tabIndex={-1}
+            className="sr-only"
+            onBlur={this.dropAnchor}
+          />
+        ) : null}
       </div>
     )
   }

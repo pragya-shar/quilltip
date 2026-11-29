@@ -24,13 +24,13 @@ test('unknown routes retain home and reading-room recovery', async ({
 })
 
 for (const width of [320, 1280]) {
-  test(`missing writer wraps long usernames and preserves search at ${width}px`, async ({
+  test(`missing writer wraps long usernames and links to the article search at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.goto(`/${missingWriter}`)
     await expect(
-      page.getByRole('heading', { name: 'Profile unavailable' })
+      page.getByRole('heading', { name: 'No writer by that name.' })
     ).toBeVisible()
     await expect(
       page.getByText(`@${missingWriter}`, { exact: true })
@@ -38,13 +38,12 @@ for (const width of [320, 1280]) {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth)
     ).toBeLessThanOrEqual(width)
-    const search = page.getByLabel('Search for articles', { exact: true })
-    await search.fill('Ancient & history')
-    await expect(page).toHaveURL(
-      /\/articles\?search=Ancient%20%26%20history&page=1$/
-    )
+    await page
+      .getByRole('link', { name: 'Search for articles', exact: true })
+      .click()
+    await expect(page).toHaveURL(/\/articles#reading-room-search$/)
     await expect(
       page.getByRole('searchbox', { name: 'Search articles', exact: true })
-    ).toHaveValue('Ancient & history')
+    ).toBeVisible()
   })
 }
