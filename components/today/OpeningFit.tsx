@@ -9,7 +9,9 @@ import { fitOpening, FITTED } from './fitOpening'
  * before the browser paints, so nothing moves; refits when the width
  * changes (a rotation reflows the page anyway); and clears the level when
  * Today goes, so no other visit inherits it. On a full load the inline
- * script fitted this opening before the first paint, and that stands.
+ * script fitted this opening before the first paint, and that stands. The
+ * cleanup also forgets that fit, so an effect that runs again (React's
+ * StrictMode in development) fits again instead of leaving no level.
  */
 export function OpeningFit() {
   useLayoutEffect(() => {
@@ -28,6 +30,7 @@ export function OpeningFit() {
     addEventListener('resize', onResize)
     return () => {
       removeEventListener('resize', onResize)
+      fitted?.delete(article)
       document.documentElement.removeAttribute('data-today-fit')
     }
   }, [])

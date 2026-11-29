@@ -14,7 +14,13 @@ import {
   cleanProfileText,
 } from '../lib/profile/profileRules'
 
-// Get the current authenticated user
+/**
+ * The signed-in caller's own user row, without the password hash, and
+ * `passkeyAccount`: whether their address is, or is becoming, their passkey
+ * account (`hasPasskeyAccount`). Only this query, for the caller's own
+ * account, says it; no public read does. You uses it to say what losing
+ * every passkey means.
+ */
 export const getCurrentUser = query({
   args: {},
   handler: async (ctx) => {
@@ -24,7 +30,10 @@ export const getCurrentUser = query({
     const user = await ctx.db.get(userId)
     if (!user) return null
     const { hashedPassword: _, ...safeUser } = user
-    return safeUser
+    return {
+      ...safeUser,
+      passkeyAccount: await hasPasskeyAccount(ctx, userId),
+    }
   },
 })
 
