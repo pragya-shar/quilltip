@@ -245,11 +245,19 @@ export function createOutbox(
         if (entries.length === 0) return entries
         return entries
           .filter((e) => e.submit)
-          .map((e) => ({
-            ...e,
-            meta: { articleTitle: '', writerName: '', href: null },
-            passage: e.passage ? { ...e.passage, text: '' } : null,
-          }))
+          .map((e) => {
+            // The share code goes too: it says whose link the reader came by.
+            const { shareCode: _code, ...rest } = e
+            const submit = e.submit
+              ? (({ shareCode: _c, ...s }) => s)(e.submit)
+              : undefined
+            return {
+              ...rest,
+              ...(submit ? { submit } : {}),
+              meta: { articleTitle: '', writerName: '', href: null },
+              passage: e.passage ? { ...e.passage, text: '' } : null,
+            }
+          })
       })
     },
     subscribe: (listener) => {

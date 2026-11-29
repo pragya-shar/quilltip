@@ -131,10 +131,11 @@ export function createSigner(readerAddress: string): Signer {
         })
         return deviceReading(view)
       } catch (error) {
-        // Storage this browser cannot give (no IndexedDB, a private window
-        // that refuses it) is unavailable. Any other failed read is one
-        // read: the device reads as being checked, never as unable to tip,
-        // and the next reading decides.
+        // Storage this browser cannot give (no IndexedDB, or one it refuses
+        // with a SecurityError) is unavailable. Any other failed read,
+        // InvalidStateError among them (IndexedDB also throws it in passing
+        // states), is one read: the device reads as being checked, never
+        // as unable to tip, and it is read again (PaymentsEngine).
         return storageRefused(error)
           ? { state: 'unavailable', keyId: null, view: 'storage-unavailable' }
           : { state: 'checking', keyId: null, view: 'unchecked' }
@@ -162,5 +163,5 @@ export function createSigner(readerAddress: string): Signer {
 export function storageRefused(error: unknown): boolean {
   if (typeof globalThis.indexedDB === 'undefined') return true
   const name = (error as { name?: unknown } | null)?.name
-  return name === 'SecurityError' || name === 'InvalidStateError'
+  return name === 'SecurityError'
 }

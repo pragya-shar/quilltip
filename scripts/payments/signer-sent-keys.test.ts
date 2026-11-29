@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSigner } from '@/lib/payments/live/signer'
+import { createSigner, storageRefused } from '@/lib/payments/live/signer'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { noteSentKey } from '@/lib/addMoney/keyRequests'
 import { installWebLocks } from '../browser/webLocks'
@@ -45,5 +45,21 @@ describe('the payments engine reads this device as Add money does', () => {
       state: 'checking',
       view: 'pending',
     })
+  })
+})
+
+describe('which failed key-store reads mean no storage', () => {
+  it('only a refusal: SecurityError, or no IndexedDB at all', () => {
+    expect(
+      storageRefused(Object.assign(new Error('x'), { name: 'SecurityError' }))
+    ).toBe(true)
+    // IndexedDB also throws this in passing states: read again, not "no storage".
+    expect(
+      storageRefused(
+        Object.assign(new Error('x'), { name: 'InvalidStateError' })
+      )
+    ).toBe(false)
+    expect(storageRefused(new Error('a passing failure'))).toBe(false)
+    expect(storageRefused(null)).toBe(false)
   })
 })

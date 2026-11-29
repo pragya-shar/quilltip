@@ -49,8 +49,11 @@ import {
   idsOf,
   idsToCheck,
   keysOf,
+  nextAskIn,
+  stillAsAsked,
   type RequestAnswer,
 } from '@/lib/payments/reconcile'
+import { noteTipEnd, readTipEnd } from '@/lib/payments/tipEnds'
 import {
   awaitsJob,
   onJob,
@@ -97,8 +100,6 @@ const READER_PAGE = 20
 const NO_JOBS: Record<string, JobStatus> = {}
 /** How often an unanswered tip is resubmitted while the page is open. */
 const RESUME_EVERY_MS = 10_000
-/** The longest wait between two questions about a tip not known yet. */
-const ASK_MAX_EVERY_MS = 300_000
 /** A device being checked is read again after this long. */
 const READ_AGAIN_MS = 5_000
 /** Request ids per question (`TIP_REQUEST_CHECK_MAX` on the server). */
@@ -123,7 +124,12 @@ const kept: {
    * A control whose tip left the outbox (another tab ended it) is decided
    * from this, under every id the tip had.
    */
-  seen: { pair: string | null; tips: Map<string, OutboxEntry> }
+  seen: {
+    pair: string | null
+    tips: Map<string, OutboxEntry>
+    /** When a tip never seen here was first asked about: its age. */
+    firstAsked: Map<string, number>
+  }
   live: {
     context: QueueContext
     mutations: {
@@ -138,7 +144,7 @@ const kept: {
   queue: null,
   jobs: { key: '', jobs: {} },
   tips: { pair: null, all: {} },
-  seen: { pair: null, tips: new Map() },
+  seen: { pair: null, tips: new Map(), firstAsked: new Map() },
   live: {
     context: { binding: null, signer: null, keyId: null },
     mutations: null,
@@ -158,13 +164,18 @@ function tipsFor(
       : NO_TIP_STATES
 }
 
+/** What outlives a remount, for tests that set up a page's earlier state. */
+export function engineMemoryForTest(): typeof kept {
+  return kept
+}
+
 /** Forgets what outlives a remount (tests start each case as a new page). */
 export function forgetEngineMemory(): void {
   kept.queue?.queue.dispose()
   kept.queue = null
   kept.jobs = { key: '', jobs: {} }
   kept.tips = { pair: null, all: {} }
-  kept.seen = { pair: null, tips: new Map() }
+  kept.seen = { pair: null, tips: new Map(), firstAsked: new Map() }
 }
 
 let sharedOutbox: ReturnType<typeof createOutbox> | null = null
@@ -387,8 +398,11 @@ export function PaymentsEngine() {
   }, [signer, bindingKey, devicesKey, stopKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A device still being checked (a failed read among them) is read again
-  // after a while, not only when the server's answer changes.
+  // after a while, not only when the server's answer changes: after 5 s,
+  // then less often, up to every 5 minutes, while it stays so. Meanwhile
+  // the bar says tipping is not available now and takes no press.
   const [readAgain, setReadAgain] = useState(0)
+  const readWait = useRef(READ_AGAIN_MS)
   useEffect(() => {
     if (!signer || !session || session.status !== 'open') return
     if (signer.scope.readerAddress !== address) return
@@ -401,11 +415,13 @@ export function PaymentsEngine() {
         // A late answer for a reader no longer bound acts on nothing.
         if (!alive) return
         setReadingState({ key, reading })
-        if (reading.state === 'checking')
+        if (reading.state === 'checking') {
           again = window.setTimeout(
             () => setReadAgain((n) => n + 1),
-            READ_AGAIN_MS
+            readWait.current
           )
+          readWait.current = Math.min(readWait.current * 2, 300_000)
+        } else readWait.current = READ_AGAIN_MS
         // A new approval this browser sent is bound now: its older keys
         // go, even when the sheet that sent it was closed meanwhile.
         return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
@@ -488,6 +504,7 @@ export function PaymentsEngine() {
       },
       newRequestId: () => crypto.randomUUID(),
       report,
+      noteTip: (ids, end) => noteTipEnd(binding.userId, ids, end),
     })
     kept.queue = { key: queueKey, queue: made }
     return made
@@ -528,7 +545,13 @@ export function PaymentsEngine() {
     const listed = new Set(session.recentRequestIds)
     return idsToCheck(entries, listed, Date.now())
   }, [recent, entries, now]) // eslint-disable-line react-hooks/exhaustive-deps
-  const checkKey = checkIds.join(',')
+  // The asked ids the session lists as accepted now: a new one asks at once.
+  const listedAsked = checkIds.filter((id) =>
+    session?.recentRequestIds.includes(id)
+  )
+  const checkKey = checkIds.length
+    ? `${checkIds.join(',')}|${listedAsked.join(',')}`
+    : ''
   const checking = useRef(false)
   const checkMutation = useRef(checkTipRequests)
   checkMutation.current = checkTipRequests
@@ -557,42 +580,62 @@ export function PaymentsEngine() {
   )
   useEffect(() => {
     if (!checkKey || !userId || !pair) return
-    const ids = checkKey.split(',')
+    const ids = checkKey.split('|')[0]!.split(',')
     const forUser = userId
     let alive = true
     let timer = 0
-    let wait = RESUME_EVERY_MS
+    let wait = RESUME_EVERY_MS / 2
     const check = () => {
       if (!alive) return
-      timer = window.setTimeout(check, wait)
-      // Asked less often while nothing ends, up to every 5 minutes.
-      wait = Math.min(wait * 2, ASK_MAX_EVERY_MS)
-      if (checking.current || !paymentsStore.bound(pair)) return
-      checking.current = true
+      window.clearTimeout(timer)
       // The tips asked about, as they were when asked: one another tab
       // removes meanwhile is still ended here by its answer.
       const asked = outbox.list(forUser)
+      // Every 10 s at first, at most every 30 s inside a tip's window, and
+      // once right after it ends; then up to every 5 minutes.
+      wait = nextAskIn(asked, Date.now(), wait)
+      timer = window.setTimeout(check, wait)
+      if (checking.current || !paymentsStore.bound(pair)) return
+      checking.current = true
       void askInGroups(ids)
         .then((byId) => {
           if (!byId || !alive || !paymentsStore.bound(pair)) return
+          const now = Date.now()
           for (const entry of asked) {
-            const ended = conclude(entry, byId, Date.now())
+            let ended = conclude(entry, byId, now)
             if (!ended) continue
+            if (ended.job.status === 'failed') {
+              // A refusal is decided on the entry as it is now, never on
+              // the copy taken before the question.
+              const fresh = outbox
+                .list(forUser)
+                .find((e) => e.requestId === entry.requestId)
+              if (!stillAsAsked(entry, fresh)) continue
+              ended = conclude(fresh!, byId, now)
+              if (!ended || ended.job.status !== 'failed') continue
+            }
             // Kept when storage refuses the removal: asked again later.
             if (!outbox.remove(ended.requestId)) continue
             // The control waits on the id it was pressed with; after a fresh
             // prepare that is the tip's first id.
             for (const id of idsOf(entry)) setJob(id, ended.job)
+            noteTipEnd(forUser, idsOf(entry), ended.job)
           }
         })
         .finally(() => {
           checking.current = false
         })
     }
+    // A page shown again asks at once.
+    const onShow = () => {
+      if (document.visibilityState === 'visible') check()
+    }
+    document.addEventListener('visibilitychange', onShow)
     check()
     return () => {
       alive = false
       window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onShow)
     }
   }, [checkKey, userId, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -780,31 +823,41 @@ export function PaymentsEngine() {
     [registrations]
   )
 
-  // What this page has seen of each tip, for a control whose tip leaves
-  // the outbox without an end reported here.
-  if (pair && kept.seen.pair !== pair) kept.seen = { pair, tips: new Map() }
+  // What this page has seen of each tip, under every id it has had, for a
+  // control whose tip leaves the outbox without an end reported here.
+  if (pair && kept.seen.pair !== pair)
+    kept.seen = { pair, tips: new Map(), firstAsked: new Map() }
   if (pair)
     for (const e of entries) {
-      const key = e.originId ?? e.requestId
-      const was = kept.seen.tips.get(key)
-      kept.seen.tips.set(key, {
+      const ids = idsOf(e)
+      const was = ids
+        .map((id) => kept.seen.tips.get(id))
+        .find((x): x is OutboxEntry => !!x)
+      const first = e.originId ?? e.requestId
+      const tip: OutboxEntry = {
         ...e,
-        originId: key === e.requestId ? undefined : key,
+        originId: first === e.requestId ? undefined : first,
         // Once signed, always treated as signed: "none" proves nothing then.
         submit: e.submit ?? was?.submit,
         createdAt: Math.min(e.createdAt, was?.createdAt ?? e.createdAt),
-      })
+      }
+      for (const id of ids) kept.seen.tips.set(id, tip)
     }
 
   // A control waiting on a tip that has left this browser's outbox with no
-  // end reported here (another tab ran it and ended it). The server is
-  // asked about every id the tip had, and the same rules decide as for an
-  // entry here (lib/payments/reconcile.ts): Sent only on an acceptance that
-  // matches the tip, refused only with proof for every id. Proof by "none":
-  // no id the tip ever had holds a prepared row once the server's window
-  // and its margin have passed, and the tip never held a voucher; a voucher
-  // belongs to a prepared row, and without one under any id nothing could
-  // be accepted, so nothing was charged.
+  // end reported here (another tab ran it and ended it). First what the
+  // other tabs wrote (lib/payments/tipEnds.ts): its end, or ids this page
+  // never saw. Then the server, about every id the tip had, decided by the
+  // same rules as an entry here (lib/payments/reconcile.ts): Sent only on an
+  // acceptance that matches the tip, refused only with proof for every id.
+  // Proof by "none": no id the tip ever had holds a prepared row once the
+  // server's window and its margin have passed, and the tip never held a
+  // voucher. A voucher belongs to a prepared row, and a rename comes only
+  // after the first id's prepare; so with "none" for the first id no
+  // voucher exists under any id, nothing could be accepted, and nothing
+  // was charged. A prepare still on its way in another tab cannot change
+  // that: its voucher could be sent only after a save into the entry, and
+  // the entry is gone.
   const known = new Set(entries.flatMap(idsOf))
   const orphans = Object.entries(tipState).flatMap(([id, t]) =>
     awaitsJob(t.phase) &&
@@ -813,63 +866,108 @@ export function PaymentsEngine() {
       ? [{ id, phase: t.phase }]
       : []
   )
-  const orphanKey = orphans
-    .map((o) => o.phase.requestId)
-    .sort()
-    .join(',')
+  const orphanIds = orphans.map((o) => o.phase.requestId).sort()
+  const orphanListed = orphanIds.filter((id) =>
+    session?.recentRequestIds.includes(id)
+  )
+  const orphanKey = orphanIds.length
+    ? `${orphanIds.join(',')}|${orphanListed.join(',')}`
+    : ''
   const orphansRef = useRef(orphans)
   orphansRef.current = orphans
   useEffect(() => {
-    if (!orphanKey || !pair) return
+    if (!orphanKey || !pair || !userId) return
+    const forUser = userId
     let alive = true
     let timer = 0
-    let wait = RESUME_EVERY_MS
+    let wait = RESUME_EVERY_MS / 2
     const ask = () => {
       if (!alive || !paymentsStore.bound(pair)) return
+      window.clearTimeout(timer)
       const now = Date.now()
       const tips = orphansRef.current.flatMap(({ id, phase }) => {
+        const pressed = phase.requestId
+        const record = readTipEnd(forUser, pressed)
+        // Another tab knows how it ended: that end, under every id.
+        if (record?.end) {
+          for (const x of new Set([pressed, ...record.ids]))
+            setJob(x, record.end)
+          return []
+        }
         const reg = paymentsStore.get().registrations[id]
-        const seen = kept.seen.tips.get(phase.requestId)
-        const entry: OutboxEntry | null =
+        const seen =
+          [pressed, ...(record?.ids ?? [])]
+            .map((x) => kept.seen.tips.get(x))
+            .find((x): x is OutboxEntry => !!x) ?? null
+        // Not seen here: counted from the first question about it.
+        if (!kept.seen.firstAsked.has(pressed))
+          kept.seen.firstAsked.set(pressed, now)
+        const base: OutboxEntry | null =
           seen ??
           (reg
             ? {
-                requestId: phase.requestId,
-                userId: '',
+                requestId: pressed,
+                userId: forUser,
                 articleId: reg.target.articleId,
                 passage:
                   reg.target.kind === 'passage' ? reg.target.passage : null,
                 amountCents: phase.amount.cents,
                 estimate: '0',
-                // Not seen here: its age is counted from now.
-                createdAt: now,
+                createdAt: kept.seen.firstAsked.get(pressed)!,
                 meta: { articleTitle: '', writerName: '', href: null },
               }
             : null)
-        return entry ? [{ pressed: phase.requestId, entry }] : []
+        if (!base) return []
+        // Ids another tab wrote that this page never saw: asked about too.
+        const extra = (record?.ids ?? []).filter(
+          (x) => !idsOf(base).includes(x)
+        )
+        const last = extra.at(-1)
+        const entry: OutboxEntry = last
+          ? {
+              ...base,
+              requestId: last,
+              originId: record!.ids[0] !== last ? record!.ids[0] : undefined,
+            }
+          : base
+        return [
+          { pressed, entry, ids: [...new Set([pressed, ...idsOf(entry)])] },
+        ]
       })
-      const ids = [...new Set(tips.flatMap((t) => keysOf(t.entry)))]
-      void askInGroups(ids).then((answers) => {
+      wait = nextAskIn(
+        tips.map((t) => t.entry),
+        now,
+        wait
+      )
+      timer = window.setTimeout(ask, wait)
+      if (tips.length === 0) return
+      const keys = [
+        ...new Set(tips.flatMap((t) => [...t.ids, ...keysOf(t.entry)])),
+      ]
+      void askInGroups(keys).then((answers) => {
         if (!alive || !paymentsStore.bound(pair) || !answers) return
         for (const t of tips) {
-          const ended = conclude(t.entry, answers, Date.now())
+          // Every id it had must prove a refusal; an acceptance under any
+          // of them ends it.
+          const ended = conclude(t.entry, answers, Date.now(), t.ids)
           if (!ended) continue
-          for (const id of new Set([t.pressed, ...idsOf(t.entry)]))
-            setJob(id, ended.job)
-          kept.seen.tips.delete(t.pressed)
+          for (const id of t.ids) setJob(id, ended.job)
+          noteTipEnd(forUser, t.ids, ended.job)
         }
       })
-      // Asked less often while nothing ends it, up to every 5 minutes.
-      wait = Math.min(wait * 2, ASK_MAX_EVERY_MS)
-      timer = window.setTimeout(ask, wait)
     }
+    const onShow = () => {
+      if (document.visibilityState === 'visible') ask()
+    }
+    document.addEventListener('visibilitychange', onShow)
     // After a moment: the outbox change and the job report race.
     timer = window.setTimeout(ask, 1_000)
     return () => {
       alive = false
       window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onShow)
     }
-  }, [orphanKey, pair]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orphanKey, pair, userId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A control whose target has a tip this browser has not heard back about
   // (after a reload, or a remount that kept nothing) starts at "checking":

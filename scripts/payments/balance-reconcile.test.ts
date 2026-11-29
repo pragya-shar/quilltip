@@ -241,6 +241,35 @@ describe('a signed tip, and a tip renamed by a fresh prepare', () => {
     ).toBeNull()
   })
 
+  it('a signed tip is refused only when the row its voucher names proves it too', () => {
+    const signed = entry({
+      submit: { prepareId: 'p1', signature: 's' } as never,
+      createdAt: late,
+    })
+    const none: RequestAnswer = { requestId: 'r1', state: 'none' }
+    expect(conclude(signed, new Map([['r1', none]]), NOW)).toBeNull()
+    expect(
+      conclude(
+        signed,
+        new Map<string, RequestAnswer>([
+          ['r1', none],
+          ['prepare:p1', { requestId: 'prepare:p1', state: 'open' }],
+        ]),
+        NOW
+      )
+    ).toBeNull()
+    expect(
+      conclude(
+        signed,
+        new Map<string, RequestAnswer>([
+          ['r1', none],
+          ['prepare:p1', { requestId: 'prepare:p1', state: 'closed' }],
+        ]),
+        NOW
+      )?.job
+    ).toEqual({ status: 'failed', code: EXPIRED_CONFIRMED })
+  })
+
   it('asks about the first id of a renamed tip too, and once', () => {
     const renamed = entry({
       requestId: 'fresh-1',

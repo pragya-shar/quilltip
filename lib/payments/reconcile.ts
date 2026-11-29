@@ -17,9 +17,10 @@
  * 3. **Refused only when confirmed.** "Closed" (prepared, not accepted, its
  *    window ended on the server's clock) for every id the tip has had ends
  *    it as `EXPIRED_CONFIRMED`. "None" (nothing prepared under the id) is
- *    proof only for a tip with no signed voucher, once it is older than the
- *    server's window and its margin, so a prepare still on its way is never
- *    called refused, and a signed voucher never is.
+ *    proof once the tip is older than the server's window and its margin, so
+ *    a prepare still on its way is never called refused; a signed tip is
+ *    also asked about by the prepared row its voucher names, which must
+ *    prove it too.
  * 4. **Which entries are asked about.** Signed entries (a voucher may have
  *    left the device), entries past this browser's window, and entries the
  *    server lists as accepted. An unsigned entry inside its window belongs
@@ -135,14 +136,12 @@ function provesNone(
 ): boolean {
   if (!answer) return false
   if (answer.state === 'closed') return true
-  // Nothing prepared under the id: proof only for a tip with no signed
-  // voucher, once the server's window and its margin have passed. A signed
-  // voucher belongs to a prepare, so "none" for it proves nothing.
-  return (
-    answer.state === 'none' &&
-    !entry.submit &&
-    now - entry.createdAt > SERVER_WINDOW_MS
-  )
+  // Nothing prepared under the id, once the server's window and its margin
+  // have passed: no voucher under that id can be accepted. A signed tip's
+  // voucher names its own prepared row, and that row is always asked about
+  // too (`keysOf`): "none" for a request id is proof only together with the
+  // row's own answer, never alone.
+  return answer.state === 'none' && now - entry.createdAt > SERVER_WINDOW_MS
 }
 
 /**
@@ -153,10 +152,12 @@ function provesNone(
 export function conclude(
   entry: OutboxEntry,
   answers: ReadonlyMap<string, RequestAnswer>,
-  now: number
+  now: number,
+  /** More ids the tip has had than the entry carries (other tabs' record). */
+  more: string[] = []
 ): Conclusion | null {
   const { requestId } = entry
-  const ids = keysOf(entry)
+  const ids = [...new Set([...more, ...keysOf(entry)])]
   const accepted = ids
     .map((id) => answers.get(id))
     .find(
@@ -175,7 +176,51 @@ export function conclude(
       ? { requestId, job: { status: 'found', receipt: found } }
       : null
   }
+  // A voucher that names no prepared row cannot be shown to be dead.
+  if (entry.submit && !entry.submit.prepareId) return null
   if (ids.every((id) => provesNone(entry, answers.get(id), now)))
     return { requestId, job: { status: 'failed', code: EXPIRED_CONFIRMED } }
   return null
+}
+
+/** The longest wait between two questions while a tip is in its window. */
+export const ASK_IN_WINDOW_MAX_MS = 30_000
+/** The longest wait between two questions after every window has passed. */
+export const ASK_MAX_MS = 300_000
+
+/**
+ * How long to wait before the next question about these tips, after a wait
+ * of `last`: doubled, at most 30 s while any tip is inside the server's
+ * window and at most 5 minutes after, and never past one second after a
+ * window ends, so the end of a window is asked about at once.
+ */
+export function nextAskIn(
+  tips: Pick<OutboxEntry, 'createdAt'>[],
+  now: number,
+  last: number
+): number {
+  const ends = tips
+    .map((t) => t.createdAt + SERVER_WINDOW_MS)
+    .filter((end) => end > now)
+  const cap = ends.length > 0 ? ASK_IN_WINDOW_MAX_MS : ASK_MAX_MS
+  const wait = Math.min(last * 2, cap)
+  return ends.length > 0
+    ? Math.min(wait, Math.min(...ends) - now + 1_000)
+    : wait
+}
+
+/**
+ * Whether an answer may end this entry as refused now: only when a fresh
+ * read of it still shows the tip as it was asked (no voucher saved since,
+ * no other id), so a voucher another tab saved meanwhile is never removed.
+ */
+export function stillAsAsked(
+  asked: OutboxEntry,
+  fresh: OutboxEntry | undefined
+): boolean {
+  return (
+    !!fresh &&
+    fresh.requestId === asked.requestId &&
+    !!fresh.submit === !!asked.submit
+  )
 }

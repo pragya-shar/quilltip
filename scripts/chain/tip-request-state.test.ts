@@ -231,3 +231,21 @@ describe('checkTipRequests, its edges', () => {
     expect(answers.map((a) => a.requestId)).toEqual(ids.slice(0, 50))
   })
 })
+
+describe('checkTipRequests, its bound', () => {
+  it('answers at most fifty keys, request ids and prepared rows together', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const answers = await as(t, s.readerId).mutation(
+      api.tabs.checkTipRequests,
+      {
+        requestIds: Array.from({ length: 40 }, (_, i) => `r-${i}`),
+        prepareIds: Array.from({ length: 20 }, (_, i) => `p-${i}`),
+      }
+    )
+    expect(answers).toHaveLength(50)
+    expect(
+      answers.filter((a) => a.requestId.startsWith('prepare:'))
+    ).toHaveLength(10)
+  })
+})

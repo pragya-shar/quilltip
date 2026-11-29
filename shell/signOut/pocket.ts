@@ -18,9 +18,13 @@ export const cleanups: readonly SignOutCleanup[] = [
     // title, the writer's name or the line's text.
     name: 'unsent tips',
     run: () =>
-      import('@/lib/payments/outbox').then((m) =>
-        m.createOutbox().leaveAtSignOut()
-      ),
+      Promise.all([
+        import('@/lib/payments/outbox'),
+        import('@/lib/payments/tipEnds'),
+      ]).then(([outbox, ends]) => {
+        outbox.createOutbox().leaveAtSignOut()
+        ends.forgetTipEnds()
+      }),
   },
   {
     // Whether the last person writes.
