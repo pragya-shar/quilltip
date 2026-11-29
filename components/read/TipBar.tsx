@@ -185,10 +185,13 @@ function sameLine(a: ChosenLine | null, b: ChosenLine | null) {
 
 /** The Pocket's add-money sheet (`ADD_MONEY_SHEET`), with the tip it is
  * for; the balance until the Pocket has registered it. */
-function openAddMoney(need: Money | null) {
+function openAddMoney(need: Money | null, keepLine: (() => void) | null) {
   // Registered or declared lazily (shell/sheets/pocket.ts): either opens.
   if (sheetFor('add-money') || declaredSheet('add-money'))
-    sheetStack.open('add-money', need ? { need } : {})
+    sheetStack.open('add-money', {
+      ...(need ? { need } : {}),
+      ...(keepLine ? { keepLine } : {}),
+    })
   else sheetStack.open('pocket')
 }
 
@@ -400,6 +403,14 @@ export function TipBar({
   useEffect(() => {
     if (signedOut) void intents().catch(() => {})
   }, [signedOut])
+  // Add money's "Keep this line": the same as Keep under the line.
+  const keepFromSheet =
+    passage && !kept
+      ? () => {
+          if (!signedOut) return onKeepChange(true)
+          signInWith('keep', signInHref(returnTo))
+        }
+      : null
   const linePassage = passage
     ? {
         text: passage.text,
@@ -676,7 +687,7 @@ export function TipBar({
         variant="primary"
         icon={TipIcon}
         block
-        onClick={() => openAddMoney(need)}
+        onClick={() => openAddMoney(need, keepFromSheet)}
       >
         {need ? `Add money to tip ${short(need).display}` : 'Add money'}
       </Button>
@@ -704,7 +715,7 @@ export function TipBar({
         amounts={tip.amounts.map(short)}
         onAmountChange={tip.setAmount}
         onTip={press}
-        onAddMoney={() => openAddMoney(need)}
+        onAddMoney={() => openAddMoney(need, keepFromSheet)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
         target={passage ? 'passage' : 'article'}

@@ -274,3 +274,51 @@ describe('Sent is said', () => {
     expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
   })
 })
+
+describe("Add money carries the chosen line's Keep", () => {
+  let opened: { id: string; props: Record<string, unknown> }[]
+  beforeEach(async () => {
+    opened = []
+    const { sheetStack } = await import('@/shell/sheetStack')
+    vi.spyOn(sheetStack, 'open').mockImplementation(((
+      id: string,
+      props: Record<string, unknown>
+    ) => {
+      opened.push({ id, props })
+    }) as never)
+  })
+  afterEach(() => vi.restoreAllMocks())
+  const addMoney = () =>
+    act(() =>
+      (
+        [...host.querySelectorAll('[data-when="held"] button')].find((b) =>
+          b.textContent?.startsWith('Add money')
+        ) as HTMLElement
+      ).click()
+    )
+
+  it('a chosen line not kept: the sheet gets keepLine, which keeps the line', () => {
+    const onKeepChange = vi.fn()
+    render({
+      live: live(controller({ unavailable: 'no-balance' })),
+      onKeepChange,
+    })
+    addMoney()
+    expect(opened.map((o) => o.id)).toEqual(['add-money'])
+    const keepLine = opened[0]!.props.keepLine as () => void
+    expect(typeof keepLine).toBe('function')
+    keepLine()
+    expect(onKeepChange).toHaveBeenCalledWith(true)
+  })
+
+  it('a kept line, or no line: no keepLine', () => {
+    render({
+      live: live(controller({ unavailable: 'no-balance' })),
+      kept: true,
+    })
+    addMoney()
+    render({ kept: false, passage: null })
+    addMoney()
+    expect(opened.map((o) => 'keepLine' in o.props)).toEqual([false, false])
+  })
+})
