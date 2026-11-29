@@ -1678,6 +1678,25 @@ describe('add a passkey to an email account', () => {
     return { as, begun, made }
   }
 
+  it('names an added passkey "{handle} on Quilltip" for a chosen handle, never a generated one', async () => {
+    for (const [username, name] of [
+      ['ana_writes', 'ana_writes on Quilltip'],
+      ['reader_k7m2p', 'Quilltip'],
+    ] as const) {
+      const t = newTest()
+      const who = await emailAccount(t)
+      await t.run((ctx) =>
+        ctx.db.patch(who.userId, {
+          username,
+          usernameLower: username.toLowerCase(),
+        })
+      )
+      const { begun } = await add(t, who)
+      expect(begun.options.user.name).toBe(name)
+      expect(begun.options.user.displayName).toBe(name)
+    }
+  })
+
   it('adds the passkey as sign-in and payment account, then signs in with it', async () => {
     const t = newTest()
     const who = await emailAccount(t)

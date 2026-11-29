@@ -67,6 +67,7 @@ import {
   READER_HANDLE_ALPHABET,
   READER_HANDLE_PREFIX,
   READER_HANDLE_SUFFIX_LENGTH,
+  isGeneratedHandle,
   isReaderHandle,
 } from '../lib/profile/handleRules'
 import { findHandleOwner } from './lib/handleOwner'
@@ -417,11 +418,22 @@ export const beginSignIn = mutation({
 
 /**
  * The name a passkey is saved under, in the system sheet and the password
- * manager: "Quilltip", for every passkey. Never a generated handle, an id or
- * an email. Once the person chooses a handle, the page tells the browser
- * "{handle} on Quilltip" where it supports that (signalCurrentUserDetails).
+ * manager. A new account's first passkey, made before any handle exists:
+ * "Quilltip". Never a generated handle, an id or an email.
  */
 export const PASSKEY_USER_NAME = 'Quilltip'
+
+/**
+ * A passkey added to an account that has a handle the person chose:
+ * "{handle} on Quilltip", so two passkeys for one site read apart in the
+ * chooser. A generated handle is not a name: then "Quilltip".
+ */
+export function addedPasskeyName(user: Doc<'users'>): string {
+  const handle = user.username
+  return handle && !isGeneratedHandle(handle)
+    ? `${handle} on ${PASSKEY_USER_NAME}`
+    : PASSKEY_USER_NAME
+}
 
 /** Signed in, with a fresh session: a challenge to add a passkey. */
 export const beginAddPasskey = mutation({
@@ -468,7 +480,7 @@ export const beginAddPasskey = mutation({
       cfg,
       challenge,
       userHandle,
-      PASSKEY_USER_NAME,
+      addedPasskeyName(user),
       []
     )
     return { challengeId, expiresAt, options }
