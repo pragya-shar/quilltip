@@ -294,13 +294,16 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
       )
     )
   for (const lines of titleLines) expect(lines).toBeLessThanOrEqual(3.05)
-  // Markup in a title shows as text.
-  await expect(
-    page.getByRole('heading', {
-      level: 3,
-      name: '<b>Bold</b> &amp; **not bold**',
-    })
-  ).toBeVisible()
+  // The twelve fixture articles cycle through seven titles. Both copies
+  // of the title with markup render those characters as text.
+  const markupTitles = page.getByRole('heading', {
+    level: 3,
+    name: '<b>Bold</b> &amp; **not bold**',
+    exact: true,
+  })
+  await expect(markupTitles).toHaveCount(2)
+  for (const title of await markupTitles.all())
+    await expect(title).toBeVisible()
 })
 
 test.describe('a phone too short for the whole opening', () => {
