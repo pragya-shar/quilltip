@@ -766,8 +766,55 @@ describe('Try again after an unknown outcome: never a second passkey', () => {
     r.flow.create()
     for (let i = 0; i < 4; i++) await flush()
     expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    // The first Try again sends the same registration once more, with no
+    // prompt; it has no answer again.
+    expect(r.flow.retrySignsIn()).toBe(false)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    expect(r.services.openAccount).toHaveBeenCalledTimes(2)
     return r
   }
+
+  it('the registration sent once more opens the account: no sign-in prompt', async () => {
+    const signInWithPasskey = vi.fn(async () => ({ account: 'acct' }))
+    const r = rig({
+      openAccount: vi
+        .fn()
+        .mockRejectedValueOnce(new NewcomerError('network'))
+        .mockResolvedValueOnce({ account: 'acct' }),
+      signInWithPasskey,
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.retrySignsIn()).toBe(false)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      passkeys: r.services.createPasskey.mock.calls.length,
+      opens: r.services.openAccount.mock.calls.length,
+      signIns: signInWithPasskey.mock.calls.length,
+      bar: firstTip.get().phase,
+    }).toEqual({ passkeys: 1, opens: 2, signIns: 0, bar: 'ready' })
+  })
+
+  it('an expired registration is not sent again: Try again signs in', async () => {
+    const signInWithPasskey = vi.fn(async () => ({ account: 'acct' }))
+    const r = rig({
+      openAccount: vi.fn(() => Promise.reject(new NewcomerError('expired'))),
+      signInWithPasskey,
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.retrySignsIn()).toBe(true)
+    r.flow.retry()
+    expect(signInWithPasskey).toHaveBeenCalledTimes(1)
+    expect(r.services.openAccount).toHaveBeenCalledTimes(1)
+  })
 
   it('signs in with the passkey just made, then asks for the gift', async () => {
     const r = await unknownAccount({
@@ -782,7 +829,7 @@ describe('Try again after an unknown outcome: never a second passkey', () => {
       opens: r.services.openAccount.mock.calls.length,
       grants: r.services.grantGift.mock.calls.length,
       bar: firstTip.get().phase,
-    }).toEqual({ passkeys: 1, opens: 1, grants: 1, bar: 'ready' })
+    }).toEqual({ passkeys: 1, opens: 2, grants: 1, bar: 'ready' })
   })
 
   it('not recognized: a new passkey, with its own prompt, and the sheet says so', async () => {
@@ -812,7 +859,7 @@ describe('Try again after an unknown outcome: never a second passkey', () => {
     expect(r.services.prepare).toHaveBeenCalledTimes(1)
   })
 
-  it('without a sign-in in the services, Try again tries nothing: no replay, no second passkey', async () => {
+  it('without a sign-in in the services, Try again then tries nothing: no second passkey', async () => {
     const r = await unknownAccount({})
     expect(r.flow.retrySignsIn()).toBe(false)
     for (let i = 0; i < 3; i++) {
@@ -828,7 +875,7 @@ describe('Try again after an unknown outcome: never a second passkey', () => {
     }).toEqual({
       view: { name: 'account-failed', reason: 'unknown' },
       passkeys: 1,
-      opens: 1,
+      opens: 2,
       prepares: 1,
       bar: 'refused',
     })

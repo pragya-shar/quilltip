@@ -181,6 +181,9 @@ describe('the sheet at its edges', () => {
     const flow = pageFlow(services)
     await act(async () => flow.create())
     await settle()
+    // The first Try again sends the registration once more: no answer.
+    await act(async () => flow.retry())
+    await settle()
     const before = el.querySelector('[data-view]')?.getAttribute('data-view')
     await act(async () => flow.retry())
     await settle()

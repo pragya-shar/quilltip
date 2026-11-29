@@ -300,7 +300,12 @@ describe('true words on every view', () => {
     services.signInWithPasskey = async () => ({ account: 'a' })
     try {
       const el = await show(100)
-      await act(async () => pageFlow(services).create())
+      const flow = pageFlow(services)
+      await act(async () => flow.create())
+      await settle()
+      // The first Try again sends the registration once more, no prompt.
+      expect(buttons(el)).not.toContain('Sign in and tip $1')
+      await act(async () => flow.retry())
       await settle()
       expect(buttons(el)).toContain('Sign in and tip $1')
     } finally {

@@ -109,13 +109,16 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** Sends the registration once and signs the new account in (the
    * payments store binds to its session); asks for the deploy without
    * waiting for it. The flow keeps one call in flight. 'network' means the
-   * outcome is unknown: the account may exist. */
+   * outcome is unknown: the account may exist. After one 'network', Try
+   * again calls it once more: the same answer, sent again while its
+   * challenge lasts ('expired' when it does not), with no prompt. */
   openAccount(passkey: CreatedPasskey): Promise<OpenedAccount>
   /** After an unknown outcome: a passkey sign-in with the passkey just
    * made (one system prompt, called inside the tap). Resolves when the
    * account exists; rejects 'not-recognized' when it never opened. The
-   * challenge offers only this passkey. Without it, Try again tries
-   * nothing: the server refuses a resent registration. */
+   * challenge offers only this passkey. The flow calls it after the
+   * registration was sent once more and still had no answer, or ran out of
+   * time. Without it, Try again then tries nothing. */
   signInWithPasskey?(passkey: CreatedPasskey): Promise<OpenedAccount>
   /** The prepared challenge is no longer needed (the sheet closed). */
   dispose?(prepared: Prepared['create']): void

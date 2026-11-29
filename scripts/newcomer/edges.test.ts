@@ -419,6 +419,9 @@ describe('one tip, one account, one passkey: the edges', () => {
     await flush()
     r.flow.create()
     await flushN()
+    // The first Try again sends the registration once more: no answer.
+    r.flow.retry()
+    await flushN()
     r.flow.retry()
     r.flow.open(two)
     const view = r.flow.get()

@@ -130,6 +130,8 @@ export function createFlow(deps: Deps) {
   let accountUnknown = false
   /** The last openAccount said the registration ran out of time. */
   let accountExpired = false
+  /** This passkey's registration was sent once more after no answer. */
+  let resent = false
   /** The sheet is closed (dismissed, not reopened). */
   let closed = false
   /** A signed-in reader whose practice money never started: the start
@@ -424,6 +426,7 @@ export function createFlow(deps: Deps) {
       !account &&
       !accountOpening &&
       accountUnknown &&
+      (accountExpired || resent) &&
       Boolean(passkey) &&
       Boolean(services.signInWithPasskey),
 
@@ -447,6 +450,7 @@ export function createFlow(deps: Deps) {
         firstTip.get().phase === 'idle'
       ) {
         passkey = null
+        resent = false
         account = null
         run = null
         signedInStart = false
@@ -557,6 +561,7 @@ export function createFlow(deps: Deps) {
       making.then(
         (created) => {
           passkey = created
+          resent = false
           run = { mode, gift }
           // Its challenge is used: the next account needs a new one.
           stopRefresh?.()
@@ -647,6 +652,7 @@ export function createFlow(deps: Deps) {
       // open an account.
       const startAgain = (note: StartNote) => {
         passkey = null
+        resent = false
         run = null
         accountUnknown = false
         accountExpired = false
@@ -657,22 +663,31 @@ export function createFlow(deps: Deps) {
           () => set({ name: 'start', note: 'offline' })
         )
       }
-      // An expired, used or unanswered registration may still have opened
-      // the account: only a sign-in with this passkey can tell. The server
-      // refuses a resent registration. Without a sign-in in the services
-      // nothing is tried, and never a new passkey, which could make a
-      // second account for one person. The services that reach readers
-      // must define signInWithPasskey.
+      // An expired, used or twice unanswered registration may still have
+      // opened the account: only a sign-in with this passkey can tell.
+      // Without a sign-in in the services nothing is tried, and never a new
+      // passkey, which could make a second account for one person. The
+      // services that reach readers must define signInWithPasskey.
       if (
         !account &&
-        (accountExpired || accountUnknown) &&
+        (accountExpired || (accountUnknown && resent)) &&
         !services.signInWithPasskey
       ) {
         lock.release()
         return
       }
-      // The last try had no answer: the account may exist. A passkey
-      // sign-in with that passkey finds out (one prompt).
+      // The last try had no answer while the registration still lasts:
+      // it is sent once more, with no prompt. If it never reached the
+      // server, this opens the account; if it did, the answer is unknown
+      // again and the next try signs in.
+      if (!account && accountUnknown && !accountExpired && passkey && !resent) {
+        resent = true
+        accountUnknown = false
+        go()
+        return
+      }
+      // The account may exist. A passkey sign-in with that passkey finds
+      // out (one prompt).
       if (!account && accountUnknown && passkey && services.signInWithPasskey) {
         const expired = accountExpired
         const signing = services.signInWithPasskey(passkey)
@@ -722,6 +737,7 @@ export function createFlow(deps: Deps) {
       if (prepared) services.dispose?.(prepared.create)
       prepared = null
       passkey = null
+      resent = false
       account = null
       run = null
       signedInStart = false
@@ -742,6 +758,7 @@ export function createFlow(deps: Deps) {
       // readiness answer says whether a first tip is available then).
       if (view.name === 'account-failed' && view.reason === 'paused') {
         passkey = null
+        resent = false
         account = null
         run = null
         accountUnknown = false
