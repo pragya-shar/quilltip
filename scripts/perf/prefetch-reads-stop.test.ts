@@ -54,11 +54,14 @@ describe('waitUntilStopped', () => {
     }
   }, 15_000)
 
-  it('ends at once when nothing listens', async () => {
+  it('ends at once when nothing listens, with no GET sent', async () => {
     const base = await listen((_, response) => response.end())
-    server!.close()
+    await new Promise((resolve) => server!.close(resolve))
     server = undefined
+    // A refused connection is enough: no HTTP request is made.
+    const sent = vi.spyOn(http, 'request')
     await expect(waitUntilStopped(base)).resolves.toBeUndefined()
+    expect(sent).not.toHaveBeenCalled()
   })
 
   it('fails when the old server keeps answering', async () => {
