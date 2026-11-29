@@ -250,6 +250,25 @@ describe('an answered sign-out erases under the lock too', () => {
     expect(storage.getItem(REFRESH)).toBeNull()
   })
 
+  it("forgets a lost passkey's id kept in this tab", async () => {
+    sessionStorage.setItem(
+      'quilltip:passkey:lost',
+      JSON.stringify({
+        id: 'AAAAAAAAAAAAAAAAAAAAAA',
+        until: Date.now() + 60_000,
+        at: Date.now(),
+      })
+    )
+    const storage = memoryStorage({ [TOKEN]: 't' })
+    await signOutEverywhere(
+      async () => void storage.removeItem(TOKEN),
+      'user-1',
+      storage,
+      async () => {}
+    )
+    expect(sessionStorage.getItem('quilltip:passkey:lost')).toBeNull()
+  })
+
   it('settles the sign-in session and drops the kept intent', async () => {
     expect(saveIntent(TIP)).toBe(true)
     signInSession.markSignedIn()

@@ -234,6 +234,26 @@ describe('createFlowLoader', () => {
     }
   })
 
+  it('every busy answer reads busy, never unavailable', async () => {
+    for (const code of [
+      'PASSKEY_BUSY_NETWORK',
+      'PASSKEY_BUSY_REQUESTS',
+      'PASSKEY_BUSY',
+    ]) {
+      const flow = {
+        ...fakeFlow(),
+        prepare: vi.fn(async () => {
+          throw Object.assign(new Error('x'), { data: { code } })
+        }),
+      }
+      const loader = createFlowLoader(async () => flow as LoadedFlow)
+      loader.start()
+      await tick()
+      expect(loader.state()).toBe('busy')
+      loader.dispose()
+    }
+  })
+
   it('a busy network is not permanent: asked again by itself later, or at once on a tap', async () => {
     expect(BUSY_RETRY_MS).toBe(5 * 60_000)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

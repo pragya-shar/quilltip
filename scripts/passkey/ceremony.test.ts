@@ -778,10 +778,17 @@ describe('the lost passkey across a reload', () => {
     })
     const fetchedAt = now
     await c.prepare()
-    signIn.mockRejectedValueOnce(lostError())
-    await c.run()
-    expect(store.until()).toBe(fetchedAt + 5 * 60_000)
-    c.dispose()
+    // The tap comes later; the end counts from when the challenge arrived.
+    const saved = now
+    now += 20_000
+    try {
+      signIn.mockRejectedValueOnce(lostError())
+      await c.run()
+      expect(store.until()).toBe(fetchedAt + 5 * 60_000)
+    } finally {
+      now = saved
+      c.dispose()
+    }
   })
 
   it('starts over only once the lost answer can no longer arrive', async () => {
@@ -950,6 +957,37 @@ describe('the lost passkey across a reload', () => {
       signIn.mockRejectedValueOnce(notRecognized())
       const r = await flow.run()
       expect(r && !r.ok && r.noAccount).toBe(true)
+      flow.dispose()
+    })
+
+    it('never uses a record the creating flow gives for another passkey', async () => {
+      const store = memoryStore()
+      const at = 1_800_000_000_000
+      const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+      startAuthentication.mockResolvedValue({ id: ID, rawId: ID })
+      const flow = createPasskeyFlow('signIn', {
+        convex: {
+          mutation: vi.fn(async () => ({
+            challengeId: 's1',
+            expiresAt: Date.now() + 5 * 60_000,
+            options: { challenge: 'sch1' },
+          })),
+        },
+        signIn,
+        credentialId: ID,
+        lost: store,
+        kept: {
+          credentialId: 'BBBBBBBBBBBBBBBBBBBBBB',
+          answerExpiresAt: at - 10 * 60_000,
+        },
+        now: () => at,
+      })
+      await flow.prepare()
+      signIn.mockRejectedValueOnce(notRecognized())
+      expect(await flow.run()).toMatchObject({
+        notYet: true,
+        retryAt: at + 5 * 60_000 + 60_000,
+      })
       flow.dispose()
     })
 

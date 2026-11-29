@@ -478,6 +478,36 @@ describe('adding a passkey on a hosted deployment counts the caller', () => {
     expect(await code(beginAdd(as, '203.0.113.9'))).toBeNull()
   })
 
+  it('a whole add through the gate counts its account against that caller', async () => {
+    hosted()
+    const t = newTest()
+    const as = await signedUp(t, 'gate3@example.test')
+    const begun = await beginAdd(as, '203.0.113.7')
+    const made = await createCredential({
+      challenge: begun.options.challenge,
+      origin: SITE,
+      rpId: new URL(SITE).hostname,
+      userHandle: begun.options.user.id,
+    })
+    expect(
+      await as.action(api.passkeys.addPasskey, {
+        challengeId: begun.challengeId,
+        response: JSON.stringify(made.response),
+        password: PASSWORD,
+      })
+    ).toEqual({ withAccount: true })
+    const caller = await callerKey(SECRET, '203.0.113.7')
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) =>
+          q.eq('key', `passkey-accounts-caller:hour:${caller}`)
+        )
+        .unique()
+    )
+    expect(row?.count).toBe(1)
+  })
+
   it('counts the account an add makes against its caller', async () => {
     hosted()
     const t = newTest()
