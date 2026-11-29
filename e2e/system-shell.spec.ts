@@ -488,15 +488,16 @@ test('the pushed header leaves on a scroll down and returns on the reader’s sc
   await wheel(page, -120)
   await expect(header).not.toHaveAttribute('data-hidden', '')
   expect(await textLayout(page), 'showing it').toBe(layout)
-  const height = Math.round((await header.boundingBox())!.height)
+  const height = (await header.boundingBox())!.height
   const vars = await page.evaluate(() => {
     const style = getComputedStyle(document.documentElement)
     return {
-      h: style.getPropertyValue('--qt-pushed-header-h'),
+      h: parseFloat(style.getPropertyValue('--qt-pushed-header-h')),
       padding: parseFloat(style.scrollPaddingTop),
     }
   })
-  expect(vars.h).toBe(`${height}px`)
+  // Its exact height, never rounded.
+  expect(vars.h).toBeCloseTo(height, 2)
   expect(vars.padding).toBeGreaterThanOrEqual(height)
   // Once its slide back has ended.
   await expect
@@ -515,6 +516,28 @@ test('the pushed header carries the title only after 140 px of scroll', async ({
   await wheel(page, -60)
   await expect(title).toHaveAttribute('data-shown', '')
   await expect(title).toBeVisible()
+})
+
+test('nothing in the pushed header is taller than the hit height, with or without the title', async ({
+  page,
+}) => {
+  // The styles count the hit height from the first paint (shell/shell.css);
+  // a taller header would re-aim a landing once its watch runs.
+  const fits = () =>
+    pushedHeader(page).evaluate((node) => ({
+      height: node.getBoundingClientRect().height,
+      room: parseFloat(getComputedStyle(node).minBlockSize),
+    }))
+  await openReading(page)
+  const plain = await fits()
+  expect(plain.height).toBeCloseTo(plain.room, 2)
+  const title = pushedHeader(page).locator('.qt-pushed__title')
+  await page.mouse.move(200, 400)
+  await wheel(page, 400)
+  await wheel(page, -60)
+  await expect(title).toHaveAttribute('data-shown', '')
+  const titled = await fits()
+  expect(titled.height).toBeCloseTo(titled.room, 2)
 })
 
 test('a scroll by script never brings the pushed header back', async ({

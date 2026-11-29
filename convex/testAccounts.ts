@@ -1,6 +1,7 @@
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, internalQuery } from './_generated/server'
-import { normalizeEmail } from './lib/email'
+import { findPasswordAccount } from './auth'
+import { deliveryEmail, normalizeEmail } from './lib/email'
 import { emailDomain, normalizeDomain } from './lib/internalAccounts'
 
 // Test-account flag. Only internal functions can set it, so it is changed
@@ -20,13 +21,28 @@ export const setTestAccount = internalMutation({
   handler: async (ctx, args) => {
     let user = args.userId ? await ctx.db.get(args.userId) : null
     if (!user && args.email) {
-      const email = normalizeEmail(args.email)
-      user = email
-        ? await ctx.db
-            .query('users')
-            .withIndex('by_email', (q) => q.eq('email', email))
-            .first()
-        : null
+      // A password account keeps its address as entered: find it as sign-in
+      // does (exact address, then lookup key). When that names accounts but
+      // not one of them (addresses that differ only by case), or cannot
+      // tell, nothing is chosen: pass the userId. Only when no password
+      // account has the address: the user's email as given, then in the
+      // lower case older accounts were stored in.
+      const account = await findPasswordAccount(ctx, args.email)
+      if (account.account) user = await ctx.db.get(account.account.userId)
+      else if (account.exists || account.overCap)
+        throw new Error(
+          'This address names more than one account; pass the userId'
+        )
+      for (const email of [
+        deliveryEmail(args.email),
+        normalizeEmail(args.email),
+      ]) {
+        if (user || !email) continue
+        user = await ctx.db
+          .query('users')
+          .withIndex('by_email', (q) => q.eq('email', email))
+          .first()
+      }
     }
     if (!user) throw new Error('User not found')
     await ctx.db.patch(user._id, {

@@ -232,7 +232,15 @@
    * the page never changes, so the text never moves), on a band of paper as
    * wide as the screen; it slides away on a scroll down and back on the
    * reader's scroll up (shell/headerOnScroll.ts). */
+  /* The room the pushed header takes, from the first paint: an anchor the
+   * page opens on (Read more's #s-1-0) lands clear of it at once, and the
+   * header's watch later writes the same height (shell/headerOnScroll.ts),
+   * so nothing re-aims the landing and the words never move. */
+  :root:has(.qt-pushed__header) {
+    --qt-pushed-header-h: var(--qt-hit);
+  }
   .qt-pushed__header {
+    min-block-size: var(--qt-hit);
     position: sticky;
     inset-block-start: 0;
     z-index: 2;

@@ -166,3 +166,19 @@ test('/pocket: with no script, the page asks to sign in, with no waiting figure'
   // The live balance's waiting figure is in the page, and hidden.
   await expect(main.locator('[aria-busy="true"]:visible')).toHaveCount(0)
 })
+
+test('/shelf: with no script, it says the shelf needs JavaScript and reading does not', async ({
+  page,
+}) => {
+  await page.goto('/shelf')
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Shelf' })
+  ).toBeVisible()
+  await expect(
+    page.getByText(/needs JavaScript to show\. Reading does not\./)
+  ).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Go to Today' })).toHaveAttribute(
+    'href',
+    '/'
+  )
+})

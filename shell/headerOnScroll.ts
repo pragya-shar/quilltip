@@ -21,6 +21,8 @@
  * - Focus inside it shows it, whatever the scroll, at once and with
  *   nothing to scroll into view: the page stays where it was.
  */
+
+import { writeHeaderRoom } from './headerRoom'
 export const DOWN_PX = 8
 /** With no `scrollend` event: how long the page must stay still after a
  * scroll event for the reader's gesture to end. */
@@ -182,7 +184,7 @@ export function onPageScrollbar(
 /**
  * Watches the page for `node`, the pushed header: reports when it shows and
  * when it carries the title, and keeps `--qt-pushed-header-h` on <html> at
- * its visible height (0 while hidden). Marks the header `data-watching`,
+ * its visible height (0 while hidden; shell/headerRoom.ts). Marks the header `data-watching`,
  * and `data-scrolling` while a gesture of the reader's lasts. Returns the
  * stop.
  */
@@ -198,10 +200,7 @@ export function watchHeader(
   let pointerDown = false
   const publish = (on: boolean) => {
     report.shown(on)
-    root.style.setProperty(
-      '--qt-pushed-header-h',
-      on ? `${Math.round(node.offsetHeight)}px` : '0px'
-    )
+    writeHeaderRoom(node, on)
   }
   // Where the page was at its last scroll event, and where focus coming
   // into the header found it.

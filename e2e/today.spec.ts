@@ -106,7 +106,7 @@ test.describe('first visit, signed out', () => {
     ).toHaveAttribute('href', '/fixture-writer')
     await expect(opening.getByText(SENTENCE)).toBeVisible()
     await expect(
-      opening.getByRole('link', { name: /^Read more: / })
+      opening.getByRole('link', { name: `Read more: ${TITLE}`, exact: true })
     ).toHaveAttribute(
       'href',
       // It continues where the opening stopped: paragraph 2 of the article.
@@ -192,13 +192,13 @@ test.describe('first visit, signed out', () => {
     await page.goto('/')
     const more = page.getByRole('region', { name: 'More to read' })
     const items = more.getByRole('listitem')
-    await expect(items).toHaveCount(8)
+    await expect(items).toHaveCount(12)
     await expect(
       page.getByText('You are up to date. New writing arrives through the day.')
     ).toBeVisible()
     const link = items.first().getByRole('link', { name: /^Read more: / })
     const href = await link.getAttribute('href')
-    expect(href).toMatch(/^\/fixture-writer\/fixture-article-\d$/)
+    expect(href).toMatch(/^\/fixture-writer\/fixture-article-\d+$/)
     // A real tap on the title, which the link's box covers.
     const title = items.first().getByRole('heading', { level: 3 })
     await title.scrollIntoViewIfNeeded()
