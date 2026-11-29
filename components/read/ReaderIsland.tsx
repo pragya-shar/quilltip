@@ -73,7 +73,8 @@ export function ReaderIsland({
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
-    (span: PaintedSpan) => engine.current?.holdBand(span) ?? null,
+    (span: PaintedSpan, options?: { ms?: number }) =>
+      engine.current?.holdBand(span, options) ?? null,
     []
   )
   // While a tip is held, queued or sending, no line can be chosen or let go.

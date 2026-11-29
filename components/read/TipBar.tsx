@@ -91,8 +91,9 @@ type TipBarProps = {
   onArrivalDone?: () => void
   /** A resumed tip intent's ceiling, in cents, after sign-in. */
   resumeCeiling?: number | null
-  /** Holds the band under a drawn line (the engine's `holdBand`). */
-  holdBand?: (span: ChosenLine) => BandHold | null
+  /** Holds the band under a drawn line (the engine's `holdBand`); `ms`
+   * is the expected wait. */
+  holdBand?: (span: ChosenLine, options?: { ms?: number }) => BandHold | null
 }
 
 /** Presses this close together are one. A press just after a sheet or
