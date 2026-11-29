@@ -307,7 +307,10 @@ export const tabTables = {
     registeredEventId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_account_key', ['tabAccountId', 'keyId']),
+  })
+    .index('by_account_key', ['tabAccountId', 'keyId'])
+    // The keys not turned off, newest first, without reading the others.
+    .index('by_account_live', ['tabAccountId', 'revoked', 'keyId']),
 
   tabReceipts: defineTable({
     network: chainNetworkValidator,

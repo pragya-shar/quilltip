@@ -215,8 +215,11 @@ export function tabLimits(
 
 /**
  * The keys a reader's lists show, in key id order: the newest 200 (each
- * renewal adds one), and every key not turned off beyond them, so a live
- * key is never hidden behind its turned-off successors.
+ * renewal adds one), and the newest 200 keys not turned off beyond them, so
+ * a live key is never hidden behind its turned-off successors. Each read is
+ * at most 200 rows. Only a balance with more than 200 live keys at once
+ * (about 200 devices, since a renewal retires a device's older key) would
+ * leave its oldest live ones out of the list.
  */
 export async function listedKeys(
   ctx: QueryCtx,
@@ -227,11 +230,14 @@ export async function listedKeys(
     .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
     .order('desc')
     .take(200)
+  // Read through the index of keys not turned off: at most 200 rows, however
+  // many turned-off keys the account has.
   const live = await ctx.db
     .query('tabSessionKeys')
-    .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
+    .withIndex('by_account_live', (q) =>
+      q.eq('tabAccountId', accountId).eq('revoked', false)
+    )
     .order('desc')
-    .filter((q) => q.eq(q.field('revoked'), false))
     .take(200)
   const byId = new Map<number, Doc<'tabSessionKeys'>>()
   for (const key of [...newest, ...live]) byId.set(key.keyId, key)
