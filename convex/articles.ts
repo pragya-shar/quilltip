@@ -1,5 +1,5 @@
 import { ConvexError, getConvexSize, v } from 'convex/values'
-import { verifiedTipFilter } from './lib/verifiedTips'
+import { AGGREGATE_LIMIT, countedTipStats } from './lib/tipReads'
 import {
   paginationOptsValidator,
   paginationResultValidator,
@@ -710,16 +710,20 @@ export const getArticleBySlug = query({
     // Note: View count increment would need to be in a mutation
     // For now, we'll skip it in this query
 
-    // Get tips count
-    const tips = await ctx.db
-      .query('tips')
-      .withIndex('by_article', (q) => q.eq('articleId', article._id))
-      .filter(verifiedTipFilter)
-      .collect()
-
+    // Article-level tips that count (`countsAsPaid`, #712): the same rows
+    // as `tips.getArticleTipStats` and the writer's lists. Passage tips are
+    // counted by the heatmap (`highlightTips.getArticleStats`).
+    const counted = countedTipStats(
+      await ctx.db
+        .query('tips')
+        .withIndex('by_article', (q) => q.eq('articleId', article._id))
+        .take(AGGREGATE_LIMIT + 1)
+    )
     const tipStats = {
-      count: tips.length,
-      total: tips.reduce((sum, tip) => sum + tip.amountUsd, 0),
+      count: counted.count,
+      total: counted.amountCents / 100,
+      // False above `AGGREGATE_LIMIT` rows: the figures are a lower bound.
+      complete: counted.complete,
     }
 
     return {

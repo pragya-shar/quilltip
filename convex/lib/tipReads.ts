@@ -19,22 +19,38 @@
  *   `earningsAppliedAt`, set with the earnings credit in `setReceiptStatus`).
  *   A receipt only partly paid stays out until it is `SETTLED`, although the
  *   lifetime count includes it from its first paid part (#707).
+ * - **One rule for figures (#712).** Every tip count or total a reader or a
+ *   writer sees uses `countsAsPaid`, through `countedTipStats` for the
+ *   article and passage stats. The table "Which tips count" in
+ *   docs/architecture/v2/06-app-integration.md lists each figure.
  * - **Not governed here.** `verifiedTipFilter` and `isVerifiedTip`
  *   (`lib/verifiedTips.ts`: `CONFIRMED` with `verifiedAt`) are a separate
- *   rule, used by the article, highlight and user tip stats, the v1 NFT
- *   threshold, the v1 cleanup and the earnings backfill. The v2 NFT threshold
- *   is decided by the contract from `Core.article_total`, which tab tips
- *   never reach.
+ *   rule, kept on purpose for the v1 NFT threshold, the v1 cleanup, the
+ *   earnings backfill and `users.getUserStats` (whose tip fields no screen
+ *   shows). The v2 NFT threshold is decided by the contract from
+ *   `Core.article_total`, which tab tips never reach.
  * - **Amounts.** v2 base-unit amounts are the recorded on-chain values
  *   (`grossBaseUnits`, `feeBaseUnits`, `netBaseUnits` from the `Tipped` event),
  *   never a client value.
  * - **Bounds.** Array queries read at most `LIST_LIMIT` rows; aggregates read
  *   at most `AGGREGATE_LIMIT` rows and report `complete: false` beyond that.
  */
-import type { Doc, Id } from '../_generated/dataModel'
+import type {
+  ExpressionOrValue,
+  FilterBuilder,
+  NamedTableInfo,
+} from 'convex/server'
+import type { DataModel, Doc, Id } from '../_generated/dataModel'
 import type { DatabaseReader } from '../_generated/server'
+import { roundCents } from './authorEarnings'
 import { currentChainEpoch } from './chain/env'
 import { enrichWithUser, type PublicUser } from './enrich'
+import {
+  UNACCEPTED_TAB_CHANNEL,
+  UNACCEPTED_TAB_STATUSES,
+} from './unacceptedTabTips'
+
+export { isUnacceptedTabRow } from './unacceptedTabTips'
 
 export type TipRow = Doc<'tips'> | Doc<'highlightTips'>
 export type ContractVersion = 'v1' | 'v2'
@@ -45,6 +61,42 @@ export const LIST_LIMIT = 100
 export const AGGREGATE_LIMIT = 2_000
 /** Largest page a paginated query returns. */
 export const MAX_PAGE_SIZE = 100
+
+/**
+ * Rows a sent-tip read scans at most for one list or page: the filter that
+ * leaves out unaccepted tab tips runs on the scanned rows, so without this a
+ * tipper with many of them would make one read scan all their rows (#739).
+ */
+export const SENT_READ_LIMIT = 1_000
+
+type TipsInfo = NamedTableInfo<DataModel, 'tips'>
+type HighlightTipsInfo = NamedTableInfo<DataModel, 'highlightTips'>
+
+/**
+ * Query filter: not an unaccepted tab tip. The same rule as
+ * `isUnacceptedTabRow`, from the same constants.
+ */
+export function notUnacceptedTabRow(
+  q: FilterBuilder<TipsInfo>
+): ExpressionOrValue<boolean>
+export function notUnacceptedTabRow(
+  q: FilterBuilder<HighlightTipsInfo>
+): ExpressionOrValue<boolean>
+export function notUnacceptedTabRow(
+  q: FilterBuilder<TipsInfo> | FilterBuilder<HighlightTipsInfo>
+): ExpressionOrValue<boolean> {
+  const builder = q as FilterBuilder<TipsInfo>
+  return builder.not(
+    builder.and(
+      builder.eq(builder.field('channel'), UNACCEPTED_TAB_CHANNEL),
+      builder.or(
+        ...UNACCEPTED_TAB_STATUSES.map((status) =>
+          builder.eq(builder.field('status'), status)
+        )
+      )
+    )
+  )
+}
 
 /** Statuses read by counting queries, for both versions. */
 export const PAID_STATUSES = ['CONFIRMED', 'MISMATCH'] as const
@@ -96,6 +148,26 @@ export function countsAsPaid(tip: PaidFields): boolean {
 }
 
 /**
+ * The rows of one aggregate read that count (`countsAsPaid`), with their
+ * count and USD total. Read at most `AGGREGATE_LIMIT + 1` rows: beyond
+ * `AGGREGATE_LIMIT` the figures cover the first `AGGREGATE_LIMIT` rows only
+ * and `complete` is false, so a screen shows them as a lower bound.
+ */
+export function countedTipStats<R extends PaidFields & { amountCents: number }>(
+  rows: readonly R[]
+): { tips: R[]; count: number; amountCents: number; complete: boolean } {
+  const tips = rows.slice(0, AGGREGATE_LIMIT).filter(countsAsPaid)
+  return {
+    tips,
+    count: tips.length,
+    amountCents: roundCents(
+      tips.reduce((sum, tip) => sum + tip.amountCents, 0)
+    ),
+    complete: rows.length <= AGGREGATE_LIMIT,
+  }
+}
+
+/**
  * True when the payment of a counted row reached `authorId`. For v2
  * `MISMATCH`, the on-chain author received it, so it is the expected author's
  * only when that author's linked address equals the on-chain address. A
@@ -117,6 +189,23 @@ export function paidToExpectedAuthor(
   return (
     !!authorStellarAddress && tip.onChainAuthorAddress === authorStellarAddress
   )
+}
+
+/**
+ * Pagination options for a sent-tip page: the page size clamped, and the rows
+ * read capped at `SENT_READ_LIMIT` (a client may ask for less, not more).
+ */
+export function sentPageOptions<T extends { numItems: number }>(
+  options: T & { maximumRowsRead?: number }
+): T & { maximumRowsRead: number } {
+  return {
+    ...options,
+    numItems: clampPageSize(options.numItems),
+    maximumRowsRead: Math.min(
+      options.maximumRowsRead ?? SENT_READ_LIMIT,
+      SENT_READ_LIMIT
+    ),
+  }
 }
 
 export function clampPageSize(numItems: number): number {

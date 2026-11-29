@@ -107,6 +107,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     useMyTab: () => useWorld(() => world.tab),
     useMyTabTips: () => useWorld(() => (world.tab ? world.tips : null)),
     useMyTabEarnings: () => null,
+    useMyWaitingTabTips: () => [],
     useChainConfig: () =>
       useWorld(
         () =>

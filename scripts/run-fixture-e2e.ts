@@ -8,12 +8,20 @@
  *   bun run test:e2e:fixtures
  *   bun run test:e2e:fixtures --suite payments
  *   bun run test:e2e:fixtures --suite nft,recovery,avatar
+ *   bun run test:e2e:fixtures --build-only
  *
  * `--suite` runs only the named suites and starts only their servers. CI runs
  * the suites as parallel shards (`.github/workflows/ci.yml`).
+ *
+ * `--build-only` loads each selected server in a fresh process and exits
+ * after its build and bind complete; no browser runs. A server bundles product code with its own
+ * stand-ins, so a stand-in that lacks an export the bundled code imports
+ * fails here, as it fails a CI shard, in about a minute for every suite.
  */
-import { spawn, type ChildProcess } from 'child_process'
-import { selectFixtures } from './fixture-suites'
+import { spawn, spawnSync, type ChildProcess } from 'child_process'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { selectFixtures, type Fixture } from './fixture-suites'
 
 const READY_TIMEOUT_MS = 120_000
 
@@ -50,8 +58,36 @@ async function portAnswers(port: number): Promise<boolean> {
   }
 }
 
+/** Each entry builds its bundle and binds its port before its import resolves. */
+function buildOnly(selected: readonly Fixture[]): number {
+  const failed: string[] = []
+  for (const fixture of selected) {
+    // Waiting for an HTTP response could mistake another checkout's server
+    // for this one. Only the process loading this entry can report success.
+    const entry = pathToFileURL(resolve(fixture.server)).href
+    const result = spawnSync(
+      process.execPath,
+      ['--eval', 'await import(process.argv[1]); process.exit(0)', entry],
+      { stdio: 'inherit', timeout: READY_TIMEOUT_MS }
+    )
+    if (result.status === 0) {
+      console.log(`FIXTURE-BUILD-OK ${fixture.name}`)
+    } else {
+      console.error(
+        `FIXTURE-BUILD-FAILED ${fixture.name}: ${result.error?.message ?? result.signal ?? result.status}`
+      )
+      failed.push(fixture.name)
+    }
+  }
+  console.log(
+    `FIXTURE-BUILDS ${selected.length - failed.length} of ${selected.length} built${failed.length ? `; failed: ${failed.join(', ')}` : ''}`
+  )
+  return failed.length ? 1 : 0
+}
+
 async function main(): Promise<number> {
   const selected = selectFixtures(process.argv.slice(2))
+  if (process.argv.includes('--build-only')) return buildOnly(selected)
   // A server already on a suite's port would answer in place of ours, so the
   // suite would test that server's code. Refuse instead.
   const taken: number[] = []

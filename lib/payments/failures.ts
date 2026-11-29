@@ -264,7 +264,8 @@ export type TabRefusal =
   | { kind: 'refused'; copy: CopyBlock }
   /**
    * This browser cannot make or keep a protected quick-tip key, so the key
-   * step made none (#764). Set by the tab operation, not by a Convex code.
+   * step made none (#764). Set by the tab operation, or by Convex's
+   * `TAB_KEY_UNPROTECTED` when a client declares an in-page key.
    */
   | { kind: 'key-unprotected' }
 
@@ -293,6 +294,7 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
   TAB_CLOSED: { kind: 'notice', notice: { kind: 'tab-none' } },
   TAB_CLOSING: { kind: 'notice', notice: { kind: 'tab-closing' } },
   TAB_READER_UNVERIFIED: { kind: 'gate', gate: { kind: 'unverified' } },
+  TAB_KEY_UNPROTECTED: { kind: 'key-unprotected' },
   TAB_ARTICLE_HAS_SPLITS: { kind: 'tips-unavailable', reason: 'splits' },
   TAB_ARTICLE_NOT_REGISTERED: {
     kind: 'tips-unavailable',

@@ -245,6 +245,25 @@ export const COLLECT = {
       : `${amount} of what is waiting is from ${n} readers whose tabs ran short. It settles after they add funds to their tabs.`,
   feeExplainer:
     'The fee and your share are from the settlement events on chain.',
+  // The tips behind "Waiting for settlement" (#740). Nothing about the reader.
+  waitingList: 'Tips waiting to settle',
+  waitingListNote:
+    'Not paid yet, so not counted in your earnings. A tip leaves this list when it settles on Stellar testnet.',
+  waitingSettling: 'Settling',
+  waitingShort: 'The reader’s tab ran short',
+  notPaidYet: 'not paid yet',
+  passage: 'Passage',
+  untitled: 'An article',
+  more: 'Show more',
+  shown: (n: number) =>
+    n === 1 ? 'Showing 1 waiting tip' : `Showing ${n} waiting tips`,
+  allShown: 'That is every waiting tip.',
+  waitingEmpty: 'Nothing is waiting now. Settled tips count in your earnings.',
+  lastSettled: 'The last waiting tip settled. Nothing is waiting now.',
+  waitingError: 'The waiting tips could not be loaded.',
+  retry: 'Try again',
+  /** After MAX_EMPTY_PAGES empty pages in a row, above "Show more". */
+  furtherBack: 'More waiting tips are further back.',
 } as const
 
 /**

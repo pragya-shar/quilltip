@@ -16,6 +16,7 @@ import { isSettlementDelayed } from '@/lib/payments/ui-state'
 import { isPositive } from '@/lib/tab-ui/amounts'
 import { TabOperationProgress } from './TabOperationProgress'
 import { TabSkeleton } from './TabSkeleton'
+import { WaitingTabTips } from './WaitingTabTips'
 
 /** How often the claimable amount is re-read from the Tab contract. */
 const CLAIMABLE_REFRESH_MS = 30_000
@@ -145,6 +146,10 @@ export function CollectPanel() {
               </dd>
             </div>
           </dl>
+          <WaitingTabTips
+            services={services}
+            pendingNet={earnings.pendingNet}
+          />
           <dl className="tab-breakdown" aria-label={COLLECT.breakdownLabel}>
             <div>
               <dt>{COLLECT.settledGross}</dt>
