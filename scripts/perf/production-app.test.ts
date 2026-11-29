@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { execFileSync, spawn, type ChildProcess } from 'child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
@@ -79,7 +79,12 @@ const COMMAND: [string, ...string[]] = [
 ]
 
 const cleanups: (() => void)[] = []
-afterEach(() => {
+afterEach(({ task }) => {
+  // Before the cleanups stop anything: a failed test, a timeout included,
+  // prints where its start was while the child and its port are as it left
+  // them (#742: two tests here each timed out once in a multi-file run, with
+  // no cause shown and none found since).
+  if (task.result?.state === 'fail') console.error(launcherReport())
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
 
@@ -93,6 +98,63 @@ async function listen(server: Server): Promise<number> {
 let lastPort = 0
 /** The child a failed start() stopped, for a report. */
 let lastChild: ChildProcess | undefined
+
+/** The launcher's start-up steps in the running test, each with its time. */
+let launcherSteps: string[] = []
+let testStartedAt = 0
+const trace = (step: string) =>
+  launcherSteps.push(
+    `${Math.round(performance.now() - testStartedAt)} ms: ${step}`
+  )
+
+/** The last started or stopped child, and who listens on each port. */
+function childAndPorts(ports: number[]) {
+  const child = lastChild
+  const group = (() => {
+    if (!child?.pid) return 'no pid'
+    try {
+      process.kill(-child.pid, 0)
+      return 'process group still alive'
+    } catch {
+      return 'process group gone'
+    }
+  })()
+  const listeners = ports.map((port) => {
+    try {
+      const out = execFileSync(
+        'lsof',
+        ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'],
+        {
+          encoding: 'utf8',
+          timeout: 5000,
+        }
+      )
+      return `port ${port}:\n${out.trim()}`
+    } catch {
+      return `port ${port}: no listener (lsof)`
+    }
+  })
+  return [
+    `child: pid ${child?.pid ?? '?'}, exit code ${child?.exitCode ?? 'none'}, signal ${child?.signalCode ?? 'none'}, ${group}`,
+    ...listeners,
+  ]
+}
+
+beforeEach(() => {
+  launcherSteps = []
+  testStartedAt = performance.now()
+  lastPort = 0
+  lastChild = undefined
+})
+
+/** The running test's launcher steps, child and port, for afterEach. */
+function launcherReport() {
+  return [
+    'launcher report:',
+    ...launcherSteps,
+    ...childAndPorts(lastPort > 0 ? [lastPort] : []),
+  ].join('\n')
+}
 
 async function start(
   mode: string,
@@ -108,6 +170,7 @@ async function start(
     const app = await startProductionApp({
       command: COMMAND,
       buildDir: dir,
+      trace,
       ...options,
       env: {
         MODE: mode,
@@ -117,6 +180,7 @@ async function start(
     })
     cleanups.push(() => app?.kill())
     lastPort = app!.port
+    lastChild = app
     return app!
   } catch (error) {
     lastPort = Number(/127\.0\.0\.1:(\d+)/.exec(String(error))?.[1] ?? 0)
@@ -385,36 +449,13 @@ async function reportingWait(
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(report())), ms)
   })
-  const report = () => {
-    const child = lastChild
-    const group = (() => {
-      if (!child?.pid) return 'no pid'
-      try {
-        process.kill(-child.pid, 0)
-        return 'process group still alive'
-      } catch {
-        return 'process group gone'
-      }
-    })()
-    const listeners = ports().map((port) => {
-      try {
-        const out = execFileSync(
-          'lsof',
-          ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'],
-          { encoding: 'utf8', timeout: 5000 }
-        )
-        return `port ${port}:\n${out.trim()}`
-      } catch {
-        return `port ${port}: no listener (lsof)`
-      }
-    })
-    return [
+  const report = () =>
+    [
       `still waiting after ${ms} ms:`,
       ...notes,
-      `child: pid ${child?.pid ?? '?'}, exit code ${child?.exitCode ?? 'none'}, signal ${child?.signalCode ?? 'none'}, ${group}`,
-      ...listeners,
+      ...launcherSteps.map((step) => `launcher: ${step}`),
+      ...childAndPorts(ports()),
     ].join('\n')
-  }
   try {
     await Promise.race([steps(note), late])
   } finally {

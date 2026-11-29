@@ -203,6 +203,8 @@ export interface StartOptions {
    */
   command?: [string, ...string[]]
   buildDir?: string
+  /** For tests: each start-up step, for a report when a start waits too long. */
+  trace?: (step: string) => void
 }
 
 /** The started app, with the port it serves on. */
@@ -256,6 +258,8 @@ export async function launchProductionApp(
     },
   })
   stopWithThisProcess(app)
+  const trace = options.trace ?? (() => {})
+  trace(`spawned pid ${app.pid}, PORT=${named ?? 0}`)
   let exit: string | undefined
   let spawnError: Error | undefined
   let reported: number | undefined
@@ -266,6 +270,7 @@ export async function launchProductionApp(
   app.on('error', (error) => (spawnError = error))
   app.on('exit', (code, signal) => {
     exit = signal ? `signal ${signal}` : `code ${code}`
+    trace(`child exited: ${exit}`)
   })
   const read = (stream: keyof typeof output, chunk: Buffer) => {
     output[stream] = (output[stream] + chunk.toString()).slice(-4000)
@@ -276,6 +281,7 @@ export async function launchProductionApp(
       .slice(0, -1)
       .map((l) => l.trim()))
       if (line.startsWith('- Local:')) {
+        trace(`port line on ${stream}: "${line}"`)
         reported = portFromLocalLine(line)
         if (reported === undefined) unreadable = line
         break
@@ -293,10 +299,12 @@ export async function launchProductionApp(
   })
 
   const stop = (reason: string): never => {
+    trace(`stop: ${reason.split('\n')[0]}`)
     app.kill()
     // The stopped child goes with the error, for a caller that reports it.
     throw Object.assign(new Error(reason), { app })
   }
+  let lastLogin = ''
   const deadline = Date.now() + START_TIMEOUT_MS
   const portLineMs = options.portLineTimeoutMs ?? PORT_LINE_TIMEOUT_MS
   const portDeadline = Date.now() + portLineMs
@@ -332,6 +340,9 @@ export async function launchProductionApp(
     let html: string | undefined
     if (port !== undefined) {
       const answer = await httpGet(`${baseUrl}/login`, REQUEST_TIMEOUT_MS)
+      const seen = answer.answered ? `status ${answer.status}` : answer.reason
+      if (seen !== lastLogin) trace(`/login on ${port}: ${seen}`)
+      lastLogin = seen
       // No answer: not listening yet, or reset while it starts.
       if (answer.answered && answer.status >= 200 && answer.status < 300)
         html = answer.body
@@ -341,9 +352,13 @@ export async function launchProductionApp(
         stop(
           `The server on ${baseUrl} serves another build than .next/BUILD_ID (${buildId}).`
         )
+      trace('build id matches; checking localhost')
       await expectLocalhost(port, baseUrl, stop)
-      if (options.backend)
+      if (options.backend) {
+        trace('checking the fixture backend')
         await expectBackend(baseUrl, () => backendRequests, stop)
+      }
+      trace('started')
       return Object.assign(app, { port, baseUrl })
     }
     await new Promise((resolve) => setTimeout(resolve, port ? 500 : 100))
