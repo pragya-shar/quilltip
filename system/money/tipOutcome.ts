@@ -1,0 +1,101 @@
+import type { StopReason } from '@/lib/stellar/v2/tab'
+
+/**
+ * What a tip's failure code means for the reader: three outcomes, never two.
+ * Money back is promised only on a confirmed refusal.
+ * - 'sent': accepted. The server answers an exact repeat of an accepted
+ *   submit with the acceptance itself, so no code means sent.
+ * - 'refused': the server refused this request, or it stopped before
+ *   anything was signed or sent. Nothing was paid.
+ * - 'unknown': anything else, the signed tip with no answer first among
+ *   them, and a duplicate reference: a receipt exists for this tip's
+ *   reference but differs from this submit, so only that receipt says what
+ *   was sent (`phaseAfterReceipt`). A code with no row here is 'unknown': the reader is never told
+ *   they were not charged on a guess.
+ */
+export type TipOutcome = 'sent' | 'refused' | 'unknown'
+
+/** The payment layer's refusal codes and the signer's stops before submit. */
+const outcomes = {
+  TAB_OVER_BALANCE: 'refused',
+  TAB_OVER_KEY_LIMIT: 'refused',
+  TAB_RECEIPT_CAP: 'refused',
+  TAB_DAILY_LIMIT: 'refused',
+  TAB_KEY_EXPIRED: 'refused',
+  TAB_KEY_UNKNOWN: 'refused',
+  TAB_KEY_REVOKED: 'refused',
+  TAB_KEY_ALREADY_REGISTERED: 'refused',
+  TAB_PAIR_CLOSED: 'refused',
+  TAB_NO_ACCOUNT: 'refused',
+  TAB_CLOSED: 'refused',
+  TAB_CLOSING: 'refused',
+  TAB_READER_UNVERIFIED: 'refused',
+  TAB_ARTICLE_HAS_SPLITS: 'refused',
+  TAB_ARTICLE_NOT_REGISTERED: 'refused',
+  TAB_ARTICLE_UNKNOWN: 'refused',
+  TAB_WRITER_UNVERIFIED: 'refused',
+  TAB_ABOVE_TIP_MAX: 'refused',
+  TAB_BELOW_MINIMUM: 'refused',
+  TAB_INVALID_AMOUNT: 'refused',
+  TAB_SELF_TIP: 'refused',
+  TAB_PRICE_UNAVAILABLE: 'refused',
+  TAB_RECONCILE_PENDING: 'refused',
+  TAB_PREPARE_EXPIRED: 'refused',
+  TAB_PREPARE_NOT_FOUND: 'refused',
+  TAB_STALE_PREPARE: 'refused',
+  TAB_NO_WITHDRAWAL: 'refused',
+  TAB_ACCEPTOR_UNAVAILABLE: 'refused',
+  TAB_CHAIN_STATE_UNKNOWN: 'refused',
+  TAB_NOT_READY: 'refused',
+  TAB_ACCEPTOR_MISMATCH: 'refused',
+  TAB_CONTRACT_MISMATCH: 'refused',
+  TAB_EPOCH_CURRENT: 'refused',
+  TAB_CONFIG_INVALID: 'refused',
+  TAB_ACCOUNT_OTHER_USER: 'refused',
+  TAB_INVALID_SIGNATURE: 'refused',
+  TAB_RECEIPT_MISMATCH: 'refused',
+  UNAUTHENTICATED: 'refused',
+  STOPPED_wrong_tab: 'refused',
+  STOPPED_wrong_reader: 'refused',
+  STOPPED_malformed: 'refused',
+  STOPPED_inconsistent: 'refused',
+  STOPPED_pair_full: 'refused',
+  STOPPED_above_limit: 'refused',
+  STOPPED_key_missing: 'refused',
+  STOPPED_key_unusable: 'refused',
+  STOPPED_ledger_mismatch: 'refused',
+  // A receipt exists for this reference, and differs from this submit:
+  // read it before saying anything (phaseAfterReceipt).
+  TAB_DUPLICATE_REFERENCE: 'unknown',
+  // The signed voucher was sent; no answer came. The page reconciles it
+  // with the same request.
+  UNCONFIRMED: 'unknown',
+  // Inferred, not confirmed: a tip missing from the newest receipts after
+  // its window. It may have been accepted.
+  EXPIRED: 'unknown',
+  // A throw in the send: today it can come after the submit left.
+  ERROR: 'unknown',
+  // The confirmed cases, reported by the payment layer when it has proof
+  // (lib/payments/send-queue.ts):
+  // the send threw before the submit was called, so it never left this
+  // device;
+  NOT_SENT: 'refused',
+  // the server answered, for this request id, that it was not accepted and
+  // its window has ended, so the signed voucher can no longer be accepted.
+  EXPIRED_CONFIRMED: 'refused',
+  // The prepare could not be reached: nothing was signed
+  // (lib/tab-ui/tip-flow.ts).
+  UNREACHABLE: 'refused',
+  // Made on the device (lib/tab-ui/tip-flow.ts): the signer asked for a
+  // fresh prepare twice. Any earlier submit in that flow was refused by the
+  // server, so nothing was accepted.
+  TAB_RETRY_EXHAUSTED: 'refused',
+} satisfies Record<`STOPPED_${StopReason}`, TipOutcome> &
+  Record<string, TipOutcome>
+
+export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
+
+/** The outcome of a failure code: its row, else 'unknown'. */
+export function tipOutcome(code: string): TipOutcome {
+  return Object.hasOwn(TIP_OUTCOMES, code) ? TIP_OUTCOMES[code]! : 'unknown'
+}

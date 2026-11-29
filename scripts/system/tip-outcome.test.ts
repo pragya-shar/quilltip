@@ -17,9 +17,10 @@ const one = { cents: 100, display: '$1.00', short: '$1' }
 describe('the outcome of each failure code', () => {
   it('every refusal code the payment layer knows has its own row', () => {
     const missing = TAB_REFUSAL_CODES.filter((code) => !(code in TIP_OUTCOMES))
-    expect(missing, 'Add a row to TIP_OUTCOMES in system/money/tip.ts').toEqual(
-      []
-    )
+    expect(
+      missing,
+      'Add a row to TIP_OUTCOMES in system/money/tipOutcome.ts'
+    ).toEqual([])
     // And no TAB_ row the payment layer no longer has.
     // Codes the device makes itself, in the server's form.
     const madeOnDevice = ['TAB_RETRY_EXHAUSTED']
@@ -102,6 +103,7 @@ describe('the outcome of each failure code', () => {
 
   it('a code with no row is not known, never "not charged" on a guess', () => {
     expect(tipOutcome('SOMETHING_NEW')).toBe('unknown')
+    expect(tipOutcome('constructor')).toBe('unknown')
     expect(tipOutcome('TAB_SOMETHING_NEW')).toBe('unknown')
     expect(tipOutcome('STOPPED_something_new')).toBe('unknown')
   })
