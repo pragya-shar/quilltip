@@ -195,16 +195,16 @@ describe('create a passkey account', () => {
   it('creates one signed-in account with no email and schedules one deploy', async () => {
     const t = newTest()
     const { userId, sessionId, credential, begun } = await createAccount(t)
-    // Saved under the handle the account gets, which You shows.
-    expect(begun.options.user.name).toMatch(/^reader_[a-z2-9]{5}$/)
-    expect(begun.options.user.displayName).toBe(begun.options.user.name)
+    // Saved as "Quilltip", never under a generated handle.
+    expect(begun.options.user.name).toBe('Quilltip')
+    expect(begun.options.user.displayName).toBe('Quilltip')
     expect(begun.options.rp.id).toBe(RP)
     expect(begun.options.authenticatorSelection.residentKey).toBe('required')
     expect(begun.options.pubKeyCredParams).toEqual([
       { type: 'public-key', alg: -7 },
     ])
     const user = await t.run((ctx) => ctx.db.get(userId))
-    expect(user?.username).toBe(begun.options.user.name)
+    expect(user?.username).toMatch(/^reader_[a-z2-9]{5}$/)
     expect(user?.email).toBeUndefined()
     // Not yet: the address counts once the deploy is confirmed.
     expect(user?.stellarAddress).toBeUndefined()
@@ -243,7 +243,9 @@ describe('create a passkey account', () => {
   it('gives the account another handle when its own was taken in between', async () => {
     const t = newTest()
     const r = await registration(t)
-    const name = r.begun.options.user.name
+    const name = (await t.run((ctx) =>
+      ctx.db.get(r.begun.challengeId as Id<'passkeyChallenges'>)
+    ))!.username!
     await t.run((ctx) =>
       ctx.db.insert('users', {
         username: name,
@@ -258,15 +260,109 @@ describe('create a passkey account', () => {
     expect(mine?.username).toMatch(/^reader_[a-z2-9]{5}$/)
   })
 
-  it('refuses a replayed registration and creates nothing more', async () => {
+  it('accepts a registration answer once: a resend is refused and makes nothing', async () => {
     const t = newTest()
     const r = await registration(t)
     await register(t, r.begun.challengeId, r.response)
+    const before = await counts(t)
+    expect(before).toMatchObject({ users: 1, credentials: 1, deploys: 1 })
     expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
       'CHALLENGE_USED'
     )
+    expect(await counts(t)).toEqual(before)
+    const sessions = await t.run((ctx) =>
+      ctx.db.query('authSessions').collect()
+    )
+    expect(sessions).toHaveLength(1)
+  })
+
+  it('after a lost answer, the made passkey signs in to its account with a challenge bound to it', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const made = subject(
+      (
+        (await register(t, r.begun.challengeId, r.response)) as {
+          tokens: { token: string }
+        }
+      ).tokens.token
+    )
+    // The reply was lost: the browser signs in with that one passkey.
+    const begun = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+      credentialId: r.credential.id,
+    })
+    const response = await getAssertion(r.credential, {
+      challenge: begun.options.challenge,
+      origin: ORIGIN,
+      rpId: RP,
+    })
+    const out = (await t.action(api.auth.signIn, {
+      provider: 'passkey',
+      params: {
+        flow: 'signIn',
+        challengeId: begun.challengeId,
+        response: JSON.stringify(response),
+      },
+    })) as { tokens: { token: string } }
+    expect(subject(out.tokens.token).userId).toBe(made.userId)
+    expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
+  })
+
+  it('two answers sent at once make one account; the other is refused', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const codes = await Promise.all([
+      errorCode(register(t, r.begun.challengeId, r.response)),
+      errorCode(register(t, r.begun.challengeId, r.response)),
+    ])
+    expect(codes.sort()).toEqual(['CHALLENGE_USED', null].sort())
+    expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
+  })
+
+  it('refuses another passkey on a used registration challenge', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await register(t, r.begun.challengeId, r.response)
+    const other = await createCredential({
+      challenge: r.begun.options.challenge,
+      origin: ORIGIN,
+      rpId: RP,
+      userHandle: r.begun.options.user.id,
+    })
+    expect(
+      await errorCode(register(t, r.begun.challengeId, other.response))
+    ).toBe('CHALLENGE_USED')
     expect((await counts(t)).users).toBe(1)
-    expect((await counts(t)).deploys).toBe(1)
+  })
+
+  it('never registers a known credential id and key again, on a new challenge', async () => {
+    const t = newTest()
+    const victim = await registration(t)
+    await register(t, victim.begun.challengeId, victim.response)
+    // Both are public on chain after the deploy; attestation none signs
+    // nothing, so the public key alone builds a registration answer.
+    const publicOnly = {
+      publicKey: victim.credential.keys.publicKey,
+    } as CryptoKeyPair
+    const forged = await registration(t, {
+      credentialId: Buffer.from(victim.credential.id, 'base64url'),
+      keys: publicOnly,
+    })
+    expect(
+      await errorCode(register(t, forged.begun.challengeId, forged.response))
+    ).toBe('CREDENTIAL_IN_USE')
+    expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
+  })
+
+  it('refuses any answer on a used challenge, even after it has ended', async () => {
+    const t = newTest()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
+    const r = await registration(t)
+    await register(t, r.begun.challengeId, r.response)
+    vi.setSystemTime(r.begun.expiresAt + 1)
+    expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
+      'CHALLENGE_USED'
+    )
   })
 
   const refused: [string, Partial<CreateOptions>, string][] = [
@@ -429,7 +525,7 @@ describe('create a passkey account', () => {
     ).toBe('ORIGIN_NOT_ALLOWED')
   })
 
-  it('pauses new accounts at the global hourly cap', async () => {
+  it('pauses new accounts at the global hourly cap, before the ceremony', async () => {
     const t = newTest()
     await t.run((ctx) =>
       ctx.db.insert('rateLimits', {
@@ -438,7 +534,27 @@ describe('create a passkey account', () => {
         count: ACCOUNTS_PER_HOUR,
       })
     )
+    expect(
+      await errorCode(
+        t.mutation(api.passkeys.beginRegistration, { origin: ORIGIN })
+      )
+    ).toBe('ACCOUNTS_PAUSED')
+    // No challenge: the device is never asked to make a passkey.
+    expect(
+      await t.run((ctx) => ctx.db.query('passkeyChallenges').collect())
+    ).toHaveLength(0)
+  })
+
+  it('still pauses at the answer when the cap filled during the ceremony', async () => {
+    const t = newTest()
     const r = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: 'passkey-accounts:hour',
+        windowStart: Date.now(),
+        count: ACCOUNTS_PER_HOUR,
+      })
+    )
     expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
       'ACCOUNTS_PAUSED'
     )
@@ -447,7 +563,7 @@ describe('create a passkey account', () => {
 })
 
 describe('limits', () => {
-  it('pauses new accounts at the global daily cap', async () => {
+  it('pauses new accounts at the global daily cap, before the ceremony', async () => {
     const t = newTest()
     await t.run((ctx) =>
       ctx.db.insert('rateLimits', {
@@ -456,11 +572,24 @@ describe('limits', () => {
         count: ACCOUNTS_PER_DAY,
       })
     )
-    const r = await registration(t)
-    expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
-      'ACCOUNTS_PAUSED'
+    expect(
+      await errorCode(
+        t.mutation(api.passkeys.beginRegistration, { origin: ORIGIN })
+      )
+    ).toBe('ACCOUNTS_PAUSED')
+  })
+
+  it('opens again when the window ends', async () => {
+    const t = newTest()
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: 'passkey-accounts:hour',
+        windowStart: Date.now() - 60 * 60_000,
+        count: ACCOUNTS_PER_HOUR,
+      })
     )
-    expect((await counts(t)).users).toBe(0)
+    await createAccount(t)
+    expect((await counts(t)).users).toBe(1)
   })
 
   it('caps registration challenges, never sign-in: a script blocks no sign-in', async () => {
@@ -990,6 +1119,30 @@ describe('the deploy record', () => {
     expect(await t.run((ctx) => hasPasskeyAccount(ctx, made.userId))).toBe(
       false
     )
+    // The screens read a passkey for sign-in only: no account, no retry.
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    expect(await as.query(api.passkeys.myPasskey, {})).toMatchObject({
+      account: null,
+    })
+    expect(await as.mutation(api.passkeyAccountStore.retryMyAccount, {})).toBe(
+      false
+    )
+  })
+
+  it('any other conflict still reads as an account that did not open', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    await claim(t, row._id)
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'conflict', error: 'other_code' },
+      })
+    )
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    expect(await as.query(api.passkeys.myPasskey, {})).toMatchObject({
+      account: { stage: 'failed', contractId: null },
+    })
+    expect(address).toBeTruthy()
   })
 
   it('never overwrites a verified address at deploy', async () => {
@@ -1538,6 +1691,25 @@ describe('add a passkey to an email account', () => {
     return { as, begun, made }
   }
 
+  it('names an added passkey "{handle} on Quilltip" for a chosen handle, never a generated one', async () => {
+    for (const [username, name] of [
+      ['ana_writes', 'ana_writes on Quilltip'],
+      ['reader_k7m2p', 'Quilltip'],
+    ] as const) {
+      const t = newTest()
+      const who = await emailAccount(t)
+      await t.run((ctx) =>
+        ctx.db.patch(who.userId, {
+          username,
+          usernameLower: username.toLowerCase(),
+        })
+      )
+      const { begun } = await add(t, who)
+      expect(begun.options.user.name).toBe(name)
+      expect(begun.options.user.displayName).toBe(name)
+    }
+  })
+
   it('adds the passkey as sign-in and payment account, then signs in with it', async () => {
     const t = newTest()
     const who = await emailAccount(t)
@@ -1741,6 +1913,117 @@ describe('add a passkey to an email account', () => {
         t.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
       )
     ).toBe('NOT_SIGNED_IN')
+  })
+})
+
+describe('adding a passkey', () => {
+  it('adding a passkey with a payment account needs the sponsor key before the ceremony', async () => {
+    const t = newTest()
+    const result = (await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: {
+        email: 'nosponsor@example.test',
+        password: PASSWORD,
+        flow: 'signUp',
+      },
+    })) as { tokens: { token: string } }
+    const who = subject(result.tokens.token)
+    const as = t.withIdentity({ subject: `${who.userId}|${who.sessionId}` })
+    const saved = process.env.SPONSOR_PUBLIC_KEY
+    process.env.SPONSOR_PUBLIC_KEY = ''
+    try {
+      expect(
+        await errorCode(
+          as.mutation(api.passkeys.beginAddPasskey, { origin: ORIGIN })
+        )
+      ).toBe('PASSKEY_UNAVAILABLE')
+    } finally {
+      process.env.SPONSOR_PUBLIC_KEY = saved
+    }
+  })
+})
+
+describe('sign in with the passkey just made', () => {
+  async function signInOnly(t: T, only: string, credential: SoftCredential) {
+    const begun = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+      credentialId: only,
+    })
+    const response = await getAssertion(credential, {
+      challenge: begun.options.challenge,
+      origin: ORIGIN,
+      rpId: RP,
+    })
+    return {
+      begun,
+      run: () =>
+        t.action(api.auth.signIn, {
+          provider: 'passkey',
+          params: {
+            flow: 'signIn',
+            challengeId: begun.challengeId,
+            response: JSON.stringify(response),
+          },
+        }),
+    }
+  }
+
+  it('offers only that passkey, and it signs in', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const { begun, run } = await signInOnly(
+      t,
+      made.credential.id,
+      made.credential
+    )
+    expect(begun.options.allowCredentials).toEqual([
+      { id: made.credential.id, type: 'public-key' },
+    ])
+    const out = (await run()) as { tokens: { token: string } }
+    expect(subject(out.tokens.token).userId).toBe(made.userId)
+  })
+
+  it('refuses any other passkey with that challenge, and writes nothing', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const other = await createAccount(t)
+    const { run } = await signInOnly(t, first.credential.id, other.credential)
+    expect(await errorCode(run())).toBe('PASSKEY_NOT_RECOGNIZED')
+    const rows = await t.run((ctx) =>
+      ctx.db
+        .query('passkeyChallenges')
+        .filter((q) => q.eq(q.field('purpose'), 'signIn'))
+        .collect()
+    )
+    expect(rows).toHaveLength(0)
+  })
+
+  it('looks nothing up: an unknown id gets a challenge like a known one', async () => {
+    const t = newTest()
+    const begun = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+      credentialId: Buffer.alloc(16, 9).toString('base64url'),
+    })
+    expect(begun.options.allowCredentials).toHaveLength(1)
+  })
+
+  it('refuses an id that is not a credential id', async () => {
+    const t = newTest()
+    for (const id of [
+      '',
+      'short',
+      'not base64url!!'.repeat(3),
+      'A'.repeat(1400),
+    ]) {
+      expect(
+        await errorCode(
+          t.mutation(api.passkeys.beginSignIn, {
+            origin: ORIGIN,
+            credentialId: id,
+          })
+        )
+      ).toBe('PASSKEY_INVALID')
+    }
   })
 })
 
