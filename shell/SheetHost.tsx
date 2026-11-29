@@ -16,8 +16,8 @@ import {
 import { isAddressInView, settleAddressInView } from './address'
 import { appHistory } from './appHistory'
 import { firstPage } from './firstPage'
-import { PocketBody } from './pocket/PocketBody'
-import { PocketPanel } from './pocket/PocketPanel'
+import { PocketBodyPart, PocketPanelPart } from './pocket/pocketFrame'
+import { preloadWhenIdle } from '@/system/lazyPart'
 import { sheetFor } from './sheetRegistry'
 import { declaredSheet } from './sheets'
 import { LazySheet } from './sheets/LazySheet'
@@ -38,6 +38,15 @@ export function SheetHost() {
   // From the first page on, so the press that opens the first sheet is
   // known (Safari focuses no pressed control: the sheet's opener).
   useEffect(() => watchInputModality(), [])
+  // The balance's frame is not in the first load; it loads when idle.
+  useEffect(() => {
+    const panel = preloadWhenIdle(PocketPanelPart)
+    const body = preloadWhenIdle(PocketBodyPart)
+    return () => {
+      panel()
+      body()
+    }
+  }, [])
   // A change of path after the first page is an in-app navigation.
   const pathname = usePathname()
   const firstPath = useRef(pathname)
@@ -103,7 +112,11 @@ export function SheetHost() {
         switch (entry.id) {
           case 'pocket':
             return wide ? (
-              <PocketPanel key={entry.key} open={entry.open} onClose={close} />
+              <PocketPanelPart.Part
+                key={entry.key}
+                open={entry.open}
+                onClose={close}
+              />
             ) : (
               <Sheet
                 key={entry.key}
@@ -111,7 +124,7 @@ export function SheetHost() {
                 onClose={close}
                 title="Balance"
               >
-                <PocketBody />
+                <PocketBodyPart.Part />
               </Sheet>
             )
           default: {

@@ -11,9 +11,14 @@ import { createPortal } from 'react-dom'
 import { modalStack } from '../modalStack'
 import { useOnlyOne } from '../onlyOne'
 import { toastStore, type ToastItem } from '../toast'
-import { Toast } from './Toast'
+import { lazyPart, preloadWhenIdle } from '../lazyPart'
 
 const none: readonly ToastItem[] = []
+
+// A toast's own code is not in the first load; the regions are. A toast
+// raised before it loads waits in the store and shows once it is here, and
+// its time starts then.
+const Toast = lazyPart(() => import('./Toast').then((module) => module.Toast))
 
 /**
  * Where toasts appear: mounted once by the shell, before any toast, so the
@@ -30,6 +35,7 @@ const none: readonly ToastItem[] = []
  */
 export function ToastRegion() {
   useOnlyOne('ToastRegion')
+  useEffect(() => preloadWhenIdle(Toast), [])
   const items = useSyncExternalStore(
     toastStore.subscribe,
     toastStore.get,
@@ -69,12 +75,12 @@ export function ToastRegion() {
                 className="qt-toasts__list"
               >
                 {urgent.map((item) => (
-                  <Toast key={item.id} item={item} />
+                  <Toast.Part key={item.id} item={item} />
                 ))}
               </div>
               <div role="status" aria-live="polite" className="qt-toasts__list">
                 {polite.map((item) => (
-                  <Toast key={item.id} item={item} />
+                  <Toast.Part key={item.id} item={item} />
                 ))}
               </div>
             </>,

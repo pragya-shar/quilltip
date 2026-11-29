@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { cx } from '../cx'
+import { lazyPart, preloadWhenIdle } from '../lazyPart'
 import { focusDestination, watchInputModality } from '../inputModality'
 import { DoneIcon, ExpandIcon, TipIcon } from '../icons'
 import { spokenValue, type MoneyValue } from '../money/figure'
@@ -15,10 +16,8 @@ import {
   tipNote,
   type TipControlPhase,
 } from '../money/tip'
-import { AmountTray } from './AmountTray'
 import { Icon } from './Icon'
 import { Spinner } from './Spinner'
-import { TipProjected } from './TipProjected'
 
 /**
  * The hold before sending (the `holding` phase), as the money layer's
@@ -79,6 +78,15 @@ export type TipControlProps = {
   className?: string
 }
 
+// Drawn only after a press (the amounts, a hold's projection): out of the
+// page's first load, loaded when the page is idle after load or on intent.
+const Tray = lazyPart(() =>
+  import('./AmountTray').then((module) => module.AmountTray)
+)
+const Projected = lazyPart(() =>
+  import('./TipProjected').then((module) => module.TipProjected)
+)
+
 /** A held key repeats its keydown; Enter on a button clicks each time. */
 function refuseRepeat(event: KeyboardEvent<HTMLElement>) {
   if (event.repeat) event.preventDefault()
@@ -121,6 +129,14 @@ export function TipControl({
   const trayId = useId()
   const noteId = useId()
   const [trayOpen, setTrayOpen] = useState(false)
+  useEffect(() => {
+    const tray = preloadWhenIdle(Tray)
+    const projected = preloadWhenIdle(Projected)
+    return () => {
+      tray()
+      projected()
+    }
+  }, [])
   const [cancelled, setCancelled] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   // Whether focus is the control's to move: it put focus on its status or
@@ -332,7 +348,7 @@ export function TipControl({
         </p>
       ) : null}
       {trayOpen ? (
-        <AmountTray
+        <Tray.Part
           id={trayId}
           amounts={amounts}
           value={amount}
@@ -372,6 +388,9 @@ export function TipControl({
             }
             aria-expanded={trayOpen}
             aria-controls={trayOpen ? trayId : undefined}
+            onPointerEnter={Tray.preload}
+            onTouchStart={Tray.preload}
+            onFocus={Tray.preload}
             onClick={() => setTrayOpen((open) => !open)}
             onKeyDown={(event) => {
               // A held Enter would open and close the tray at key-repeat
@@ -407,7 +426,7 @@ export function TipControl({
               <span className="qt-visually-hidden"> to {recipient}</span>
             ) : null}
             {holding && hold?.projected ? (
-              <TipProjected {...hold.projected} />
+              <Projected.Part {...hold.projected} />
             ) : null}
           </div>
         ) : (
