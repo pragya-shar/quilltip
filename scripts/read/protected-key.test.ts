@@ -50,10 +50,10 @@ describe('keyHoldOf', () => {
     expect(await keyHoldOf('storage-unavailable', c, 'no-storage')).toBe('yes')
   })
 
-  it('a store that fails twice is "no"', async () => {
+  it('a store that fails twice is "no", after the engine passed', async () => {
     const c = checks([false, false], [])
     expect(await keyHoldOf('storage-unavailable', c)).toBe('no')
-    expect(c.engine).not.toHaveBeenCalled()
+    expect(c.engine).toHaveBeenCalledTimes(1)
   })
 
   it('one engine failure is not "cannot": the repeat is a fresh check', async () => {
@@ -62,10 +62,66 @@ describe('keyHoldOf', () => {
     expect(c.engine.mock.calls.map(([fresh]) => fresh)).toEqual([false, true])
   })
 
-  it('an engine that fails twice is "no", and no more checks are made', async () => {
+  it('an engine that fails twice is "no", and the store is not checked', async () => {
     const c = checks([true], [false, false])
     expect(await keyHoldOf('gone', c)).toBe('no')
     expect(c.engine).toHaveBeenCalledTimes(2)
+    expect(c.store).not.toHaveBeenCalled()
+  })
+})
+
+describe('a check that throws is a failed try, never a rejection', () => {
+  const throwing = (results: (boolean | 'throw')[]) => {
+    const r = [...results]
+    return vi.fn(async (_fresh: boolean) => {
+      const next = r.shift() ?? true
+      if (next === 'throw') throw new Error('CRYPTO_UNAVAILABLE')
+      return next
+    })
+  }
+
+  it('an engine that throws once is tried again, fresh, and its pass counts', async () => {
+    const engine = throwing(['throw', true])
+    const c = { ...checks([true], []), engine }
+    expect(await keyCheckOf('none', c)).toEqual({ hold: 'yes', cause: null })
+    expect(engine.mock.calls.map(([fresh]) => fresh)).toEqual([false, true])
+  })
+
+  it('an engine that throws on both tries is not known: the set-up stays', async () => {
+    const c = { ...checks([], []), engine: throwing(['throw', 'throw']) }
+    expect(await keyCheckOf('none', c)).toEqual({
+      hold: 'unknown',
+      cause: null,
+    })
+    expect(c.store).not.toHaveBeenCalled()
+  })
+
+  it('one throw and one "no" prove nothing either: not known', async () => {
+    const c = { ...checks([], []), engine: throwing([false, 'throw']) }
+    expect((await keyCheckOf('none', c)).hold).toBe('unknown')
+  })
+
+  it('a store check that throws before its promise is a store that cannot open', async () => {
+    const c: KeyChecks = {
+      store: () => {
+        throw new Error('IndexedDB is not available in this browser.')
+      },
+      engine: async () => true,
+      wait: async () => {},
+    }
+    await expect(keyCheckOf('storage-unavailable', c)).resolves.toEqual({
+      hold: 'no',
+      cause: 'no-storage',
+    })
+  })
+
+  it('the live checks with no IndexedDB at all: the choices, not a rejection', async () => {
+    expect((globalThis as { indexedDB?: unknown }).indexedDB).toBeUndefined()
+    const result = await keyCheckOf('storage-unavailable', {
+      ...(await import('@/components/read/protectedKey')).liveKeyChecks,
+      wait: async () => {},
+    })
+    expect(result).toEqual({ hold: 'no', cause: 'no-storage' })
   })
 })
 
@@ -76,7 +132,7 @@ describe('keyCheckOf: the cause of a "no"', () => {
     ).toEqual({ hold: 'no', cause: 'no-lock' })
     expect(
       await keyCheckOf('storage-unavailable', checks([false, false], []))
-    ).toEqual({ hold: 'no', cause: 'private' })
+    ).toEqual({ hold: 'no', cause: 'no-storage' })
     expect(await keyCheckOf('none', checks([], [false, false]))).toEqual({
       hold: 'no',
       cause: null,
@@ -89,36 +145,36 @@ describe('keyCheckOf: the cause of a "no"', () => {
 })
 
 describe('the choices sheet names the cause', () => {
-  it('no Web Locks', () => {
-    expect(noteOf('no-lock', true, true)).toBe(
-      'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
+  it('a store that does not open: site data, with no claim of a private window', () => {
+    expect(noteOf('no-storage', true)).toBe(
+      'This browser cannot save what tipping needs on this device. Your balance stays as it is. Allowing site data for Quilltip, or another browser, may fix this.'
     )
-    expect(noteOf('no-lock', false, true)).toBe(
-      'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
-    )
-  })
-  it('a private window, on a line or the article', () => {
-    expect(noteOf('private', true, true)).toBe(
-      'A private window cannot tip from your balance. Your balance stays as it is. Open this line in a normal window to tip.'
-    )
-    expect(noteOf('private', true, false)).toBe(
-      'A private window cannot tip from your balance. Your balance stays as it is. Open this article in a normal window to tip.'
-    )
-    expect(noteOf('private', false, true)).toBe(
-      'A private window cannot tip from a balance. In a normal window you can add money and tip.'
+    expect(noteOf('no-storage', false)).toBe(
+      'This browser cannot save what tipping needs on this device. Allowing site data for Quilltip, or another browser, may fix this.'
     )
   })
-  it('no known cause keeps the general words', () => {
-    expect(noteOf(null, true, true)).toBe(
-      'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
-    )
-    expect(noteOf(null, false, true)).toBe(
-      'This browser cannot tip from a balance. In a normal window of an updated browser you can add money and tip.'
-    )
+  it('no Web Locks, an engine that cannot, or no known cause: an updated browser', () => {
+    for (const cause of ['no-lock', null] as const) {
+      expect(noteOf(cause, true)).toBe(
+        'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
+      )
+      expect(noteOf(cause, false)).toBe(
+        'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
+      )
+    }
+  })
+  it('no sentence names a private window or a normal one', () => {
+    for (const cause of ['no-lock', 'no-storage', null] as const)
+      for (const funded of [true, false])
+        expect(noteOf(cause, funded)).not.toMatch(/private|normal window/i)
   })
 })
 
 describe('lineAddress', () => {
+  it('an opaque origin ("null") gives the root path, never a throw', () => {
+    expect(lineAddress('null', '/tomas/ledger', 's-1-0')).toBe('/')
+  })
+
   it('the article with the line anchor, on the given origin', () => {
     expect(lineAddress('https://quilltip.me', '/tomas/a-walk', 's-3-1')).toBe(
       'https://quilltip.me/tomas/a-walk#s-3-1'

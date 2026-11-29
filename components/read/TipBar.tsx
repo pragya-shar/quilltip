@@ -101,6 +101,9 @@ type TipBarProps = {
   closed?: boolean
 }
 
+/** The longest a press on the set-up waits for the key check. */
+export const KEY_WAIT_MS = 5000
+
 /** Presses this close together are one. A press just after a sheet or
  * dialog closes is the shell's to hold (its press guard). */
 const PRESS_GUARD_MS = 400
@@ -271,6 +274,14 @@ export function TipBar({
   // A press on the set-up while the key check runs: acted on once the
   // check answers (the set-up, or the choices if this browser cannot).
   const [waitingKey, setWaitingKey] = useState(false)
+  // A check that never answers does not hold the press: past the limit
+  // the press goes on as not known (the set-up).
+  const [keyWaitOver, setKeyWaitOver] = useState(false)
+  useEffect(() => {
+    if (!waitingKey) return setKeyWaitOver(false)
+    const stop = setTimeout(() => setKeyWaitOver(true), KEY_WAIT_MS)
+    return () => clearTimeout(stop)
+  }, [waitingKey])
 
   // A signed-out visitor sees the default amount from public data.
   const offer = tip.signedOut
@@ -317,6 +328,9 @@ export function TipBar({
       // is ready for this target, and only if it would send the same.
       paymentsStore.readSession()
       const pair = paymentsStore.get().session
+      // The press may be the first to read the token: that is this
+      // session, not another one (the guard below compares with it).
+      sessionAtPress.current = pair
       if (early.record(passage, stated.cents, pair))
         pressed.current = { passage, at: now }
       return
@@ -585,7 +599,9 @@ export function TipBar({
     null
   /** The choices for a browser that cannot hold a protected key. */
   const openNoKeyChoices = () => {
-    const available = balance?.available?.cents ?? 0
+    // A balance above $0, or one whose figure is not read: the balance
+    // words ("Your balance stays as it is"); a $0 balance: add money.
+    const available = balance?.available?.cents ?? null
     const props: NoKeyTipProps = {
       amount: deviceAmount ? short(deviceAmount) : null,
       writerName: article.writer.name,
@@ -593,22 +609,22 @@ export function TipBar({
       line: passage?.text ?? null,
       articleHref: article.href,
       anchor: passage?.anchor ?? null,
-      funded: deviceAmount !== null && available >= deviceAmount.cents,
+      funded: available === null || available > 0,
       cause: live?.keyCause ?? null,
     }
     sheetStack.open(NO_KEY_TIP_SHEET, props)
   }
   const keyHold = live?.keyHold
   useEffect(() => {
-    if (!waitingKey || keyHold === 'checking') return
+    if (!waitingKey || (keyHold === 'checking' && !keyWaitOver)) return
     setWaitingKey(false)
     // Only while the bar still offers it: the reader may have moved on.
     if (tip.unavailable !== 'device') return
     if (keyHold === 'no') openNoKeyChoices()
     else setUpToTip(deviceAmount)
-    // Once, when the answer comes.
+    // Once, when the answer comes (or the wait ends).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waitingKey, keyHold])
+  }, [waitingKey, keyHold, keyWaitOver])
 
   let held: React.ReactNode
   if (tip.unavailable === 'own-article') {
@@ -755,13 +771,26 @@ export function TipBar({
     state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
+    // This device is not set up: the press was the device button's, so it
+    // gets that button's one end (a wait for the key check, the choices, or
+    // the set-up), never a silent drop.
+    if (tip.unavailable === 'device' && !signedOut && !closed) {
+      paymentsStore.readSession()
+      if (!early.take(paymentsStore.get().session)) return
+      if (live.keyHold === 'checking') setWaitingKey(true)
+      else if (live.keyHold === 'no') openNoKeyChoices()
+      else setUpToTip(deviceAmount)
+      return
+    }
+    // Not sendable yet (an answer still settling, or no balance, signed
+    // out, paused): the press keeps waiting, never taken in silence. If it
+    // stays so past the early-press limit, it is dropped and the bar says
+    // nothing was sent, or shows why.
+    if (!sendable) return
     // Only in the session the press was made in (the token is read again).
     paymentsStore.readSession()
     const recorded = early.take(paymentsStore.get().session)
     if (!recorded) return
-    // Not sendable now (no balance, signed out, paused): dropped, and the
-    // bar shows why.
-    if (!sendable) return
     // Another amount or another line by now: nothing is sent, and the bar
     // says so with the amount it states now.
     if (

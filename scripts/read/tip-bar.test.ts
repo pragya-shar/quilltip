@@ -507,25 +507,35 @@ describe('rule 4: the button names its amount', () => {
 })
 
 describe('a balance and this device not set up: the key check decides', () => {
-  const deviceLive = (keyHold: LiveTipValue['keyHold']): LiveTipValue => ({
+  const deviceLive = (
+    keyHold: LiveTipValue['keyHold'],
+    over: { keyCause?: LiveTipValue['keyCause']; available?: unknown } = {}
+  ): LiveTipValue => ({
     ...live(controller({ unavailable: 'device' })),
     balance: {
       status: 'ready',
       limits: null,
-      available: money(500),
+      available: 'available' in over ? over.available : money(500),
     } as never,
     keyHold,
+    keyCause: over.keyCause ?? null,
   })
   const held = () =>
     host.querySelector<HTMLButtonElement>('[data-when="held"] button')!
   let opened: string[]
+  let openedProps: Record<string, unknown>[]
   let assigned: string[]
   beforeEach(async () => {
     opened = []
+    openedProps = []
     assigned = []
     const { sheetStack } = await import('@/shell/sheetStack')
-    vi.spyOn(sheetStack, 'open').mockImplementation(((id: string) => {
+    vi.spyOn(sheetStack, 'open').mockImplementation(((
+      id: string,
+      props: Record<string, unknown>
+    ) => {
       opened.push(id)
+      openedProps.push(props)
     }) as never)
     vi.spyOn(window.location, 'assign').mockImplementation((href) => {
       assigned.push(String(href))
@@ -567,6 +577,76 @@ describe('a balance and this device not set up: the key check decides', () => {
     expect(held().textContent).toBe('Set up to tip $1')
     act(() => held().click())
     expect(opened).toEqual([])
+  })
+
+  it('a waiting press acts once: a later answer opens nothing more', () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    render({ live: deviceLive('no') })
+    expect(opened).toEqual(['read-no-key-tip'])
+    // The check runs again for another device kind and answers again.
+    render({ live: deviceLive('checking') })
+    render({ live: deviceLive('no') })
+    expect(opened).toEqual(['read-no-key-tip'])
+  })
+
+  it('a waiting press opens nothing once the bar no longer offers the set-up', () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    // The reader's state moved on (signed out, a key made, ...).
+    render({
+      live: { ...deviceLive('no'), tip: controller({ unavailable: null }) },
+    })
+    expect(opened).toEqual([])
+    expect(assigned).toEqual([])
+  })
+
+  it('a check that never answers holds the press 5 s at most, then the set-up', async () => {
+    render({ live: deviceLive('checking'), passage: LINE })
+    act(() => held().click())
+    act(() => vi.advanceTimersByTime(4900))
+    expect(assigned).toEqual([])
+    act(() => vi.advanceTimersByTime(200))
+    // The set-up loads the intent code first: real time.
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(assigned).toHaveLength(1))
+    expect(opened).toEqual([])
+  })
+
+  it('the sheet gets the cause, and the balance words unless the balance is $0', () => {
+    render({
+      live: deviceLive('no', { keyCause: 'no-storage', available: null }),
+      passage: LINE,
+    })
+    act(() => held().click())
+    expect(openedProps[0]).toMatchObject({ cause: 'no-storage', funded: true })
+    // Above $0 but under the tip: still the balance words.
+    render({
+      live: deviceLive('no', { keyCause: 'no-lock', available: money(50) }),
+    })
+    act(() => vi.advanceTimersByTime(500))
+    act(() => held().click())
+    expect(openedProps[1]).toMatchObject({ cause: 'no-lock', funded: true })
+    render({ live: deviceLive('no', { available: money(0) }) })
+    act(() => vi.advanceTimersByTime(500))
+    act(() => held().click())
+    expect(openedProps[2]).toMatchObject({ cause: null, funded: false })
+  })
+})
+
+describe("the choices sheet's title", () => {
+  it('names the line, or the writer when no line is chosen', async () => {
+    const { declaredSheet } = await import('@/shell/sheets')
+    const title = declaredSheet('read-no-key-tip')!.title as (
+      p: unknown
+    ) => string
+    const base = {
+      amount: { cents: 100, display: '$1' },
+      writerFirstName: 'Tomás',
+    }
+    expect(title({ ...base, line: 'A line.' })).toBe('Tip this line $1')
+    expect(title({ ...base, line: null })).toBe('Tip Tomás $1')
+    expect(title({ ...base, line: null, amount: null })).toBe('Tip Tomás')
   })
 })
 

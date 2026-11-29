@@ -4,6 +4,7 @@ import { authTables } from '@convex-dev/auth/server'
 import { nftChainFields, nftTransferChainFields } from './lib/chain/nftSchema'
 import { chainTables, tabTables, tipChainFields } from './lib/chain/schema'
 import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
+import { confirmationTables } from './schema/confirmations'
 import { countsTables } from './schema/counts'
 import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
@@ -896,6 +897,7 @@ export default defineSchema({
   ...tabTables,
   ...passagesTables,
   ...passkeyTables,
+  ...confirmationTables,
   ...countsTables,
   ...sponsorTables,
   ...practiceTables,

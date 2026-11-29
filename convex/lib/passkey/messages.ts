@@ -12,6 +12,8 @@ export const PASSKEY_MESSAGES = {
   CREDENTIAL_IN_USE: 'That passkey is already in use.',
   NOT_SIGNED_IN: 'Sign in first.',
   ORIGIN_NOT_ALLOWED: 'Passkeys are not allowed on this page.',
+  PASSKEY_BUSY_NETWORK:
+    'Too many new accounts from this network right now. Try again later, or use your email.',
   PASSKEY_EXISTS: 'This account already has a passkey.',
   PASSKEY_FAILED: 'That did not go through. Nothing was created.',
   PASSKEY_INVALID: 'That passkey response could not be read.',

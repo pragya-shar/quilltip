@@ -22,7 +22,7 @@ const destinations = [
   ['View profile', null, null],
   // The account's settings are on You.
   ['Settings', '/you', '/you'],
-  ['Drafts', '/drafts', '/write?desk=writing'],
+  ['Drafts', '/drafts', '/write'],
   ['Balance', '/pocket', '/pocket'],
   ['Stats', '/dashboard/stats', '/dashboard/stats'],
   ['Wallet', '/dashboard/wallet', '/dashboard/wallet'],
@@ -38,16 +38,14 @@ async function expectDestination(page: Page, label: string, path: string) {
   await expect(page).toHaveURL((url) => url.pathname + url.search === path)
   switch (label) {
     case 'Drafts':
-      await expect(
-        page.getByRole('heading', { name: 'Drafts', exact: true })
-      ).toBeVisible()
-      await expect(
-        page.getByRole('button', { name: '＋ New draft', exact: true })
-      ).toBeVisible()
-      break
     case 'Writing desk':
+      // The Write desk: its heading, and New article (a large button when
+      // the desk is empty, an icon button otherwise).
       await expect(
-        page.getByPlaceholder('Give it a title', { exact: true })
+        page.getByRole('heading', { name: 'Write', exact: true, level: 1 })
+      ).toBeVisible()
+      await expect(
+        page.getByRole('link', { name: 'New article', exact: true }).first()
       ).toBeVisible()
       break
     case 'Your library':
