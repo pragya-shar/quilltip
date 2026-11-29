@@ -406,13 +406,12 @@ test('signing out from the dashboard lands on sign in and stays', async ({
     )
     localStorage.setItem('@StellarWalletsKit/selectedModuleId', 'freighter')
   })
-  // The wallet kit may add keys of its own once it loads.
-  expect(await walletKeys(page)).toEqual(
-    expect.arrayContaining([
-      '@StellarWalletsKit/selectedModuleId',
-      'quilltip:wallet:v1:k17returnpathreader',
-    ])
-  )
+  // The wallet kit may start at any moment: it adds keys of its own and
+  // drops a chosen wallet that is not installed (no wallet in CI). Only
+  // Quilltip's own record must be there before sign-out.
+  await expect
+    .poll(() => walletKeys(page))
+    .toEqual(expect.arrayContaining(['quilltip:wallet:v1:k17returnpathreader']))
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await page
     .getByRole('dialog', { name: 'Find your way' })
