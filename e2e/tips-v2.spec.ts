@@ -2089,33 +2089,29 @@ test.describe('the estimate keeps its shape (#701)', () => {
       }) => {
         await open(page)
         const dialog = await openArticleTip(page)
-        await connect(dialog)
         await expect(
-          dialog.getByRole('button', { name: SEND_TIP })
+          dialog.getByRole('button', { name: 'Connect wallet' })
         ).toBeVisible()
         const valid = await shape(dialog)
 
+        // Both measured before the wallet step: a wallet connected on the
+        // first page would stay connected on the second.
         const other = await page.context().newPage()
         const errors = await open(other, 'article=price')
         const priceless = await openArticleTip(other)
-        await connect(priceless)
         await expect(
-          priceless.locator('.pay-panel-title', {
-            hasText: 'No XLM price right now',
-          })
+          priceless.getByRole('button', { name: 'Connect wallet' })
         ).toBeVisible()
         await listen(priceless)
         const without = await shape(priceless)
         await expect(priceless.locator(SHOWN_CAPTION)).toContainText(
           ESTIMATE.noPrice
         )
-        // The notice above the field moves the field; under it, the parts
-        // keep their distances and the block its height.
+        // The amount's parts keep their distances and the block its height.
         const under = (s: Awaited<ReturnType<typeof shape>>) => ({
           presets: s.presets! - s.field!,
           estimate: s.estimate === null ? null : s.estimate - s.field!,
           estimateHeight: s.estimateHeight,
-          send: s.send! - s.field!,
         })
         expect(under(without)).toEqual(under(valid))
         // Nothing is said on open: the reader did not change anything.
@@ -2123,6 +2119,17 @@ test.describe('the estimate keeps its shape (#701)', () => {
           await priceless.locator('.tip-v2-estimate-news').textContent()
         ).toBe('')
         expect(await news(other)).toEqual([])
+        // Connected, the reader learns why: the price notice, and the block
+        // keeps its height.
+        await connect(priceless)
+        await expect(
+          priceless.locator('.pay-panel-title', {
+            hasText: 'No XLM price right now',
+          })
+        ).toBeVisible()
+        expect((await shape(priceless)).estimateHeight).toBe(
+          without.estimateHeight
+        )
         expect(errors).toEqual([])
       })
     })

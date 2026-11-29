@@ -68,6 +68,9 @@ export async function expectNotClicked(page: Page) {
 
 /** A press that starts on `target` and is released 200 px to its left. */
 export async function cancelledPress(page: Page, target: Locator) {
+  // A reader scrolls a button into view before pressing it; a press at a box
+  // below the fold would land outside a scrolling dialog.
+  await target.scrollIntoViewIfNeeded()
   const box = await target.boundingBox()
   if (!box) throw new Error('The button has no box to press.')
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
