@@ -588,6 +588,7 @@ export const redispatch = internalMutation({
     const chain = readChainEnv()
     return redispatchPending(ctx, {
       roles: rolesOf(chain),
+      chainEpoch: chain.chainEpoch,
       limit: Math.min(Math.max(1, args.limit ?? 200), 500),
       now: Date.now(),
     })

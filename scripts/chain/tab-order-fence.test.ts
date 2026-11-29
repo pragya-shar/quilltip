@@ -11,7 +11,7 @@
  * reconciled automatically, a bounded number of times.
  */
 import { convexTest } from 'convex-test'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import {
@@ -63,6 +63,11 @@ import {
 import { answerView, type FakeTab } from './tab-views'
 
 withTabEnv()
+// The cron runs only when the switch is exactly `on`; its own test checks
+// the default.
+beforeEach(() => {
+  vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', 'on')
+})
 
 type T = ReturnType<typeof convexTest>
 const FUNDER = Keypair.random().publicKey()
@@ -452,6 +457,7 @@ describe("an account's high-water mark", () => {
       const { ctx: c, tally } = counting(ctx)
       const r = await redispatchPending(c as never, {
         roles: { tab: TAB },
+        chainEpoch: EPOCH,
         limit: 200,
         now: Date.now(),
       })
@@ -645,6 +651,8 @@ function chainAt(
     missingLedger?: (call: number) => number
     /** A missing view's answer carries no diagnostic events. */
     noEvents?: boolean
+    /** From call `from` on, a missing view answers `text` with no events. */
+    missingTextFrom?: { from: number; text: string }
     /** With `noGrantViews`: the views are missing only from this call on. */
     missingFrom?: number
   } = {}
@@ -686,10 +694,14 @@ function chainAt(
         return {
           latestLedger: o.missingLedger?.(call) ?? view.ledger,
           error:
-            typeof o.missingText === 'function'
-              ? o.missingText(view.method)
-              : (o.missingText ?? MISSING),
-          ...(o.noEvents || o.missingText
+            o.missingTextFrom && call >= o.missingTextFrom.from
+              ? o.missingTextFrom.text
+              : typeof o.missingText === 'function'
+                ? o.missingText(view.method)
+                : (o.missingText ?? MISSING),
+          ...(o.noEvents ||
+          o.missingText ||
+          (o.missingTextFrom && call >= o.missingTextFrom.from)
             ? {}
             : {
                 events: missingEvents(
@@ -780,7 +792,7 @@ describe('a Tab contract without the grant views', () => {
     ])
   })
 
-  it('reads the same with the text of a host that adds diagnostics', async () => {
+  it('does not take the text of a host that writes its event log into the error alone: the read stops', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await tip(t, s, { cents: 10, keyId: 0 })
@@ -789,10 +801,9 @@ describe('a Tab contract without the grant views', () => {
       noGrantViews: true,
       missingText: MISSING_WITH_DIAGNOSTICS,
     })
-    const r = await t.action(internal.chain.tabReconcile.run, {
-      reader: READER,
-    })
-    expect(['nothing_to_do', 'dry_run']).toContain(r.status)
+    await expect(
+      t.action(internal.chain.tabReconcile.run, { reader: READER })
+    ).rejects.toThrow(/MissingValue/)
   })
 
   it.each([
@@ -861,14 +872,14 @@ describe('a Tab contract without the grant views', () => {
       ).toBe(false)
     }
     expect(missingView.config.readViewThrows).toBeNull()
-    // A host that writes its event log into the error names the view there.
+    // Text in the error alone does not name the contract: not enough.
     expect(
       isMissingFunction(
         new Error(`gift: ${MISSING_WITH_DIAGNOSTICS('gift')}`),
         'gift',
         tab
       )
-    ).toBe(true)
+    ).toBe(false)
     expect(
       isMissingFunction(
         new Error(`gift: ${MISSING_WITH_DIAGNOSTICS('is_granted_key')}`),
@@ -1013,6 +1024,7 @@ describe('error rows go back to pending', () => {
         }),
       ],
       fenced: [],
+      undecodable: [],
     })
     expect(await errorRows(t)).toHaveLength(1)
     const applied = await t.mutation(internal.chain.indexer.returnErrors, {
@@ -1780,4 +1792,224 @@ describe('events that can never name the account', () => {
       expect(r.status).not.toBe('refused')
     }
   )
+})
+
+describe('the closing check of a Tab without the grant views', () => {
+  it('is compared with the closing ledger, not the opening one', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, XLM)
+    await fencedAt(t, 'backfill')
+    const before = await account(t)
+    // Calls: 0 mark, 1 config, 2 gift, 3 opening account (START),
+    // 4 closing account (START + 10), 5 closing gift (from START + 5).
+    chainAt(BigInt(before.confirmedBalance), {
+      noGrantViews: true,
+      ledger: (n) => (n >= 4 ? START + 10 : START),
+      missingLedger: (n) => (n >= 5 ? START + 5 : START),
+    })
+    await t
+      .action(internal.chain.tabReconcile.runApply, { reader: READER })
+      .catch(() => undefined)
+    await t
+      .finishAllScheduledFunctions(() => vi.runAllTimers())
+      .catch(() => undefined)
+    const after = await account(t)
+    expect(after.orderFence).toBeDefined()
+    expect(after.gift).toBe(before.gift)
+  })
+
+  it('a closing gift that fails for another reason stops the read', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, XLM)
+    await fencedAt(t, 'backfill')
+    const before = await account(t)
+    chainAt(BigInt(before.confirmedBalance), {
+      noGrantViews: true,
+      missingTextFrom: {
+        from: 5,
+        text: 'HostError: Error(Storage, MissingValue)',
+      },
+    })
+    await expect(
+      t.action(internal.chain.tabReconcile.runApply, { reader: READER })
+    ).rejects.toThrow(/Storage, MissingValue/)
+    expect((await account(t)).orderFence).toBeDefined()
+    expect((await account(t)).gift).toBe(before.gift)
+  })
+})
+
+/** `n` rows of an older epoch with ids below every real one. */
+async function olderEpochRows(t: T, n: number, handled: 'pending' | 'error') {
+  await t.run(async (ctx) => {
+    for (let i = 0; i < n; i++) {
+      await ctx.db.insert('chainEvents', {
+        network: 'TESTNET',
+        chainEpoch: 'an-older-epoch',
+        eventId: `0000000000${String(i).padStart(6, '0')}`,
+        contractId: TAB,
+        ledger: 1,
+        ledgerCloseTime: 0,
+        txHash: 'e'.repeat(64),
+        type: 'deposited',
+        topics: ['deposited', READER],
+        data: {},
+        handled,
+      })
+    }
+  })
+}
+
+describe('the error-row workflow behind rows of an older epoch', () => {
+  it("returnErrors finds the current epoch's error row behind 100 older ones", async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await olderEpochRows(t, 100, 'error')
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    const dry = await t.mutation(internal.chain.indexer.returnErrors, {})
+    expect(dry.rows).toHaveLength(1)
+    expect(dry.rows[0]).toMatchObject({ type: 'deposited', reader: READER })
+  })
+
+  it('redispatch handles the returned row behind 500 older pending ones', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    await t.mutation(internal.chain.indexer.returnErrors, { apply: true })
+    await olderEpochRows(t, 500, 'pending')
+    expect(
+      await t.mutation(internal.chain.indexer.redispatch, {})
+    ).toMatchObject({ checked: 1, resolved: 1 })
+    expect((await account(t)).confirmedBalance).toBe((GIFT + XLM).toString())
+  })
+
+  it('an undecodable row is listed and left as an error: no handler can read it', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const [bad] = tx(ev.deposited(READER, XLM, GIFT + XLM))
+    await t.run((ctx) =>
+      ingestEvents(ctx, { ...env(), events: [{ ...bad!, value: '!!!!' }] })
+    )
+    const r = await t.mutation(internal.chain.indexer.returnErrors, {
+      apply: true,
+    })
+    expect(r.rows).toEqual([])
+    expect(r.undecodable).toHaveLength(1)
+    expect(await errorRows(t)).toHaveLength(1)
+  })
+})
+
+describe("the cron's switch, cap and alerts", () => {
+  it('starts nothing unless the switch is exactly on', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await fencedAt(t, 'backfill')
+    for (const value of [undefined, 'off', 'OFF', 'On', 'true', '1']) {
+      if (value === undefined) vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', '')
+      else vi.stubEnv('TAB_FENCE_AUTO_RECONCILE', value)
+      expect(
+        await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+      ).toEqual({ off: true, started: [] })
+    }
+  })
+
+  it('starts at most five readers a call', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await fencedAt(t, 'backfill')
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...base } = a
+      void _id
+      void _creationTime
+      for (let i = 0; i < 7; i++) {
+        await ctx.db.insert('tabAccounts', {
+          ...base,
+          readerAddress: Keypair.random().publicKey(),
+          orderFence: { since: 1 + i, reason: 'backfill' },
+        })
+      }
+    })
+    const r = await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    expect(r.started).toHaveLength(5)
+  })
+
+  it('logs the last try when the sixth try fails, not when it starts', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    await fencedAt(t, 'handler_error', {
+      autoTries: AUTO_TRIES - 1,
+      autoAt: 0,
+    })
+    chainAt(BigInt((await account(t)).confirmedBalance), { gift: () => GIFT })
+    const alerts: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+      alerts.push(a.map(String).join(' '))
+    })
+    await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    expect(alerts.filter((l) => l.includes('LAST_TRY'))).toEqual([])
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(alerts.filter((l) => l.includes('LAST_TRY'))).toHaveLength(1)
+  })
+
+  it('logs a full scan that starts nothing', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...base } = a
+      void _id
+      void _creationTime
+      for (let i = 0; i < AUTO_SCAN; i++) {
+        await ctx.db.insert('tabAccounts', {
+          ...base,
+          readerAddress: Keypair.random().publicKey(),
+          orderFence: {
+            since: 1 + i,
+            reason: 'backfill',
+            autoTries: AUTO_TRIES,
+            autoAt: 0,
+          },
+        })
+      }
+    })
+    const alerts: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+      alerts.push(a.map(String).join(' '))
+    })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [] })
+    expect(alerts.filter((l) => l.includes('SCAN_FULL'))).toHaveLength(1)
+  })
+
+  it('reads no chain setting when nothing is fenced', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    vi.stubEnv('STELLAR_NETWORK', 'NOT-A-NETWORK')
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toEqual({ off: false, started: [] })
+  })
+})
+
+describe('a reconciliation that cannot start', () => {
+  it('writes a result line when the chain settings fail', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const results = resultLines()
+    vi.stubEnv('STELLAR_NETWORK', 'NOT-A-NETWORK')
+    await expect(
+      t.action(internal.chain.tabReconcile.run, { reader: READER })
+    ).rejects.toThrow()
+    expect(results()).toEqual([
+      expect.objectContaining({ reader: READER, invocation: 1 }),
+    ])
+  })
 })

@@ -373,20 +373,27 @@ read. A `handler_error` fence therefore stays until the `error` event is
 dispatched again ([Handler errors](#handler-errors)).
 
 The cron `reconcile fenced tab accounts` (every 5 minutes,
-`chain/tabReconcile:reconcileFenced`) starts that reconciliation
-(`chain/tabReconcile:runApply`) for up to 5 fenced readers of the current network and chain epoch a
-call, oldest fence first among the first 1,000. Each fence gets 6 tries:
-the first at once, the next after 10 minutes, then 20, 40, 80 and 160
-minutes. A refused try writes nothing and leaves the fence. Every
-invocation of an automatic try writes its result on the
-`tabReconcile.run result` line. The list shows the tries started
-(`autoTries`). After the last, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY`
-and the reader waits for an operator: find the refusal on the result line,
-fix its cause and run the correction by hand. When 1,000 fences of the
-epoch are waiting and none is due, the log has
-`CHAIN_TAB_FENCE_AUTO_SCAN_FULL`. Accounts marked `reconcileRequired`
-alone are not reconciled automatically. `TAB_FENCE_AUTO_RECONCILE=off`
-stops the cron.
+`chain/tabReconcile:reconcileFenced`) runs only while
+`TAB_FENCE_AUTO_RECONCILE` is exactly `on`. Unset, or any other value, it
+starts nothing, so a deploy turns nothing on by itself. While on, it starts
+that reconciliation (`chain/tabReconcile:runApply`) for up to 5 fenced
+readers of the current network and chain epoch a call, oldest fence first
+among the first 1,000. Each fence gets 6 tries: the first at once, the next
+after 10 minutes, then 20, 40, 80 and 160 minutes. A refused try writes
+nothing and leaves the fence. The last call of each automatic try (the one
+that does not answer `continuing`) writes its result on the
+`tabReconcile.run result` line, and so does a call refused
+`RESUME_MISMATCH`. The list shows the tries started (`autoTries`). When the
+sixth try fails, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY` and the reader
+waits for an operator: find the refusal on the result line, fix its cause
+and run the correction by hand. When 1,000 fences of the epoch are waiting
+and none is due, the log has `CHAIN_TAB_FENCE_AUTO_SCAN_FULL`. Accounts
+marked `reconcileRequired` alone are not reconciled automatically.
+
+Before a rollback to code from before this cron, set
+`TAB_FENCE_AUTO_RECONCILE` off and clear `orderFence.autoTries` and
+`orderFence.autoAt` on every fenced account: older code refuses those
+fields when its schema is pushed.
 
 ### Handler errors
 
@@ -410,7 +417,9 @@ handler is fixed and deployed:
 
    Each Tab row's reader is fenced (`handler_error`), also for an error
    stored before the fence on handler errors existed. A reader already fenced
-   keeps its fence and gets its 6 automatic tries back.
+   keeps its fence and gets its 6 automatic tries back. Events stored as
+   `undecodable` are listed under `undecodable` and stay `error`: no handler
+   can read them, so they need a code fix first.
 
 3. Dispatch them again: `bunx convex run chain/indexer:redispatch '{}'`. A
    row that throws again goes back to `error`.

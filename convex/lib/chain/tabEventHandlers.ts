@@ -932,7 +932,10 @@ export async function fenceForRetry(
   if (!account) return null
   if (account.orderFence) {
     const { since, reason } = account.orderFence
-    await ctx.db.patch(account._id, { orderFence: { since, reason } })
+    await ctx.db.patch(account._id, {
+      orderFence: { since, reason },
+      updatedAt: now,
+    })
   } else {
     await fence(ctx, account, 'handler_error', now)
   }

@@ -332,14 +332,48 @@ export async function ingestEvents(
 }
 
 /** Dispatches stored `pending` events again, for example after a handler ships. */
+/**
+ * The oldest `handled` rows of the configured contracts in one chain
+ * epoch, at most `limit`, in event order. Rows of an older epoch or of
+ * another contract never take a place in the page.
+ */
+async function rowsOfContracts(
+  ctx: MutationCtx,
+  handled: 'pending' | 'error',
+  roles: ContractRoles,
+  chainEpoch: string,
+  limit: number
+): Promise<Doc<'chainEvents'>[]> {
+  const rows: Doc<'chainEvents'>[] = []
+  for (const contractId of new Set(Object.values(roles))) {
+    if (!contractId) continue
+    rows.push(
+      ...(await ctx.db
+        .query('chainEvents')
+        .withIndex('by_handled_contract', (q) =>
+          q
+            .eq('handled', handled)
+            .eq('chainEpoch', chainEpoch)
+            .eq('contractId', contractId)
+        )
+        .take(limit))
+    )
+  }
+  rows.sort((x, y) => (x.eventId < y.eventId ? -1 : 1))
+  return rows.slice(0, limit)
+}
+
 export async function redispatchPending(
   ctx: MutationCtx,
-  args: { roles: ContractRoles; limit: number; now: number }
+  args: { roles: ContractRoles; chainEpoch: string; limit: number; now: number }
 ): Promise<{ checked: number; resolved: number }> {
-  const pending = await ctx.db
-    .query('chainEvents')
-    .withIndex('by_handled', (q) => q.eq('handled', 'pending'))
-    .take(args.limit)
+  const pending = await rowsOfContracts(
+    ctx,
+    'pending',
+    args.roles,
+    args.chainEpoch,
+    args.limit
+  )
   let resolved = 0
   const budget = newDebitBudget()
   for (const doc of pending) {
@@ -386,7 +420,13 @@ export async function returnErrorRows(
     apply: boolean
     now: number
   }
-): Promise<{ apply: boolean; rows: ErrorRow[]; fenced: string[] }> {
+): Promise<{
+  apply: boolean
+  rows: ErrorRow[]
+  fenced: string[]
+  /** Error rows left as they are: undecodable events have no handler. */
+  undecodable: string[]
+}> {
   const docs: Doc<'chainEvents'>[] = []
   if (args.eventIds) {
     for (const eventId of args.eventIds.slice(0, args.limit)) {
@@ -399,13 +439,17 @@ export async function returnErrorRows(
     docs.sort((x, y) => (x.eventId < y.eventId ? -1 : 1))
   } else {
     docs.push(
-      ...(await ctx.db
-        .query('chainEvents')
-        .withIndex('by_handled', (q) => q.eq('handled', 'error'))
-        .take(args.limit))
+      ...(await rowsOfContracts(
+        ctx,
+        'error',
+        args.roles,
+        args.chainEpoch,
+        args.limit
+      ))
     )
   }
   const rows: ErrorRow[] = []
+  const undecodable: string[] = []
   const fenced = new Set<string>()
   for (const doc of docs) {
     if (doc.network !== args.network || doc.chainEpoch !== args.chainEpoch) {
@@ -413,6 +457,12 @@ export async function returnErrorRows(
     }
     const role = roleOf(doc.contractId, args.roles)
     if (!role) continue
+    // No handler can read an undecodable event: returning it would only
+    // move it to `pending`. It is listed for a code fix instead.
+    if (doc.type === 'undecodable') {
+      undecodable.push(doc.eventId)
+      continue
+    }
     rows.push({
       eventId: doc.eventId,
       type: doc.type,
@@ -427,7 +477,7 @@ export async function returnErrorRows(
       if (reader) fenced.add(reader)
     }
   }
-  return { apply: args.apply, rows, fenced: [...fenced] }
+  return { apply: args.apply, rows, fenced: [...fenced], undecodable }
 }
 
 export type CursorUpdate = {

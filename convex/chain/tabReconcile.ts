@@ -328,9 +328,9 @@ function namesMissing(
  * Tab from before the grant work with `HostError: Error(WasmVm, MissingValue)`
  * in `error`, and names the function in a diagnostic event of that Tab:
  * `["trying to invoke non-existent contract function", "gift"]`. Both are
- * required (the same error code also comes from other faults); a host that
- * writes the event log into `error` may give the text and the name there. A
- * missing storage entry is `Error(Storage, MissingValue)` and never matches.
+ * required: the same error code also comes from other faults, and only the
+ * event names the contract. A missing storage entry is
+ * `Error(Storage, MissingValue)` and never matches.
  */
 export function isMissingFunction(
   error: unknown,
@@ -339,14 +339,9 @@ export function isMissingFunction(
 ): boolean {
   const text = error instanceof Error ? error.message : String(error)
   if (!/Error\(WasmVm, MissingValue\)/.test(text)) return false
-  if (error instanceof ViewError) {
-    if (error.events.some((e) => namesMissing(e, method, contractId))) {
-      return true
-    }
-  }
   return (
-    text.includes(NO_FUNCTION) &&
-    new RegExp(`\\b${method}\\b`).test(text.slice(text.indexOf(NO_FUNCTION)))
+    error instanceof ViewError &&
+    error.events.some((e) => namesMissing(e, method, contractId))
   )
 }
 
@@ -1174,13 +1169,16 @@ export async function reconcileWhenIndexed(
     attempts: RECONCILE_ATTEMPTS,
   }
 ): Promise<ReconcileResult> {
-  const deadline = steps.now() + limits.waitMs
+  // The wait for the indexer starts when the first read is in, so a slow
+  // read does not use it up.
+  let deadline: number | null = null
   let result: ReconcileResult = refuse('NOT_FOUND', 'No attempt was made.')
   for (let attempt = 0; attempt < limits.attempts; attempt++) {
     const snap = await steps.snapshot()
     if (!snap) return refuse('NOT_FOUND', 'No tab account for this reader.')
     const read = await steps.readChain(snap)
     if ('status' in read) return read
+    deadline ??= steps.now() + limits.waitMs
     for (;;) {
       const covered = await steps.coveredLedger()
       if (covered === null || covered >= read.ledger) break
@@ -1231,11 +1229,16 @@ export const run = internalAction({
         resume.scope.keyId !== args.keyId ||
         resume.scope.writer !== args.writer)
     ) {
-      return {
+      const refused: ReconcileResult = {
         status: 'refused',
         reason: 'RESUME_MISMATCH',
         detail: 'The resume value belongs to another reader or pair limit.',
       }
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({ reader: args.reader, result: refused })
+      )
+      return refused
     }
     const invocation = (resume?.invocation ?? 0) + 1
     let chain: ChainEnv
@@ -1405,12 +1408,13 @@ export function autoReconcileDue(fence: OrderFence, now: number): boolean {
  * leaves the fence. The try is counted on the fence before `run` starts.
  * `chain/indexer:returnErrors` gives a fence its tries back. Accounts marked
  * `reconcileRequired` alone are left to an operator.
- * `TAB_FENCE_AUTO_RECONCILE=off` stops it.
+ * It runs only while `TAB_FENCE_AUTO_RECONCILE` is exactly `on`; unset, it
+ * starts nothing.
  */
 export const reconcileFenced = internalMutation({
   args: {},
   handler: async (ctx) => {
-    if (process.env.TAB_FENCE_AUTO_RECONCILE?.trim() === 'off') {
+    if (process.env.TAB_FENCE_AUTO_RECONCILE?.trim() !== 'on') {
       return { off: true, started: [] as string[] }
     }
     const started: string[] = []
@@ -1438,18 +1442,10 @@ export const reconcileFenced = internalMutation({
       await ctx.db.patch(account._id, {
         orderFence: { ...fence, autoTries: tries, autoAt: now },
       })
-      if (tries === AUTO_TRIES) {
-        console.error(
-          JSON.stringify({
-            code: 'CHAIN_TAB_FENCE_AUTO_LAST_TRY',
-            tabAccountId: String(account._id),
-            reason: fence.reason,
-          })
-        )
-      }
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: account.readerAddress,
         automatic: true,
+        ...(tries === AUTO_TRIES ? { lastTry: true } : {}),
         note: `automatic, order fence ${fence.reason}, try ${tries}`,
       })
       started.push(account.readerAddress)
@@ -1485,20 +1481,36 @@ export const runApply = internalAction({
      * the logs too (`run` logs the later ones), since nobody reads it.
      */
     automatic: v.optional(v.boolean()),
+    /** The fence's last automatic try: its failure is logged as an alert. */
+    lastTry: v.optional(v.boolean()),
     resume: v.optional(resumeValidator),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
-    const { automatic, ...rest } = args
-    const result: ReconcileResult = await ctx.runAction(
-      internal.chain.tabReconcile.run,
-      { ...rest, apply: true }
-    )
+    const { automatic, lastTry, ...rest } = args
+    const lastTryFailed = () =>
+      console.error(
+        JSON.stringify({
+          code: 'CHAIN_TAB_FENCE_AUTO_LAST_TRY',
+          reader: args.reader,
+        })
+      )
+    let result: ReconcileResult
+    try {
+      result = await ctx.runAction(internal.chain.tabReconcile.run, {
+        ...rest,
+        apply: true,
+      })
+    } catch (error) {
+      if (lastTry) lastTryFailed()
+      throw error
+    }
     if (automatic && !args.resume && result.status !== 'continuing') {
       console.log(
         'tabReconcile.run result',
         JSON.stringify({ reader: args.reader, invocation: 1, result })
       )
     }
+    if (lastTry && result.status === 'refused') lastTryFailed()
     if (result.status === 'continuing') {
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: args.reader,
@@ -1506,6 +1518,7 @@ export const runApply = internalAction({
         ...(args.writer !== undefined ? { writer: args.writer } : {}),
         ...(args.note ? { note: args.note } : {}),
         ...(automatic ? { automatic: true } : {}),
+        ...(lastTry ? { lastTry: true } : {}),
         resume: result.resume,
       })
     }
