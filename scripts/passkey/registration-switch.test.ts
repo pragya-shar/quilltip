@@ -160,7 +160,7 @@ describe('the registration switch', () => {
     })
   }
 
-  it('RD-1: open, with no sponsor key, still refuses at begin; sign-in begins', async () => {
+  it('open, with no sponsor key, still refuses at begin; sign-in begins', async () => {
     const t = newTest()
     open()
     delete process.env.SPONSOR_PUBLIC_KEY
@@ -172,7 +172,7 @@ describe('the registration switch', () => {
     ).toBeNull()
   })
 
-  it('RD-2: a script with the sponsor key set makes no account while closed, and does once open', async () => {
+  it('a script with the sponsor key set makes no account while closed, and does once open', async () => {
     const t = newTest()
     for (let i = 0; i < 3; i++) {
       expect(await code(scriptRegister(t))).toBe('PASSKEY_UNAVAILABLE')
@@ -185,7 +185,7 @@ describe('the registration switch', () => {
     expect((await counts(t)).users).toBe(1)
   })
 
-  it('RD-1b: closed between begin and the answer, the answer writes nothing and leaves the challenge unused', async () => {
+  it('closed between begin and the answer, the answer writes nothing and leaves the challenge unused', async () => {
     const t = newTest()
     open()
     const r = await scriptRegister(t)
@@ -216,7 +216,7 @@ describe('the registration switch', () => {
     expect(await counts(t)).toMatchObject({ users: 0, credentials: 0 })
   })
 
-  it('RD-3: closed, nothing counts against the account caps and a passkey already made signs in', async () => {
+  it('closed, nothing counts against the account caps and a passkey already made signs in', async () => {
     const t = newTest()
     open()
     const first = await scriptRegister(t)
@@ -289,6 +289,33 @@ describe('the registration switch', () => {
       expect((await counts(t)).credentials).toBe(1)
     })
 
+    it('addPasskey refuses while closed before it checks the password: a wrong one gets the same answer', async () => {
+      const t = newTest()
+      const who = await passwordAccount(t, 'add4@example.test')
+      open()
+      const begun = await who.as.mutation(api.passkeys.beginAddPasskey, {
+        origin: ORIGIN,
+      })
+      const made = await createCredential({
+        challenge: begun.options.challenge,
+        origin: ORIGIN,
+        rpId: RP,
+        userHandle: begun.options.user.id,
+      })
+      close()
+      expect(
+        await code(
+          who.as.action(api.passkeys.addPasskey, {
+            challengeId: begun.challengeId,
+            response: JSON.stringify(made.response),
+            password: 'Not-the-password-1',
+          })
+        )
+      ).toBe('PASSKEY_UNAVAILABLE')
+      const row = await t.run((ctx) => ctx.db.get(begun.challengeId))
+      expect(row?.usedAt).toBeUndefined()
+    })
+
     it('attachPasskey refuses while closed, also for a sign-in-only passkey (no salt check reached)', async () => {
       const t = newTest()
       const who = await passwordAccount(t, 'add3@example.test')
@@ -327,19 +354,16 @@ describe('no tracked setting opens it', () => {
     ['.env.example', 'documents it, commented out'],
     ['scripts/auth-e2e/run.ts', 'opens it on its own local backend only'],
   ])
-  const mentions = files.filter((file) => {
-    if (/^scripts\/passkey\/[^/]+\.test\.ts$/.test(file)) return false
-    let text: string
-    try {
-      text = readFileSync(file, 'utf8')
-    } catch {
-      return false
-    }
-    return text.includes('PASSKEY_REGISTRATION')
-  })
+  /** Every tracked file is read; one that cannot be read fails the test. */
+  const mentions = () =>
+    files.filter(
+      (file) =>
+        !/^scripts\/passkey\/[^/]+\.test\.ts$/.test(file) &&
+        readFileSync(file, 'utf8').includes('PASSKEY_REGISTRATION')
+    )
 
   it('is named only where it is read, documented or opened locally', () => {
-    expect(mentions.filter((file) => !allowed.has(file))).toEqual([])
+    expect(mentions().filter((file) => !allowed.has(file))).toEqual([])
   })
 
   it('is documented in .env.example only as a comment', () => {
