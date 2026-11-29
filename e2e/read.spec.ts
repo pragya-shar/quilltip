@@ -2384,3 +2384,35 @@ test('tips paused: one quiet line in the bar, nothing to press', async ({
   await expect(dock.getByRole('button', { name: /^Tip/ })).toBeDisabled()
   expect((await server(page)).requests).toBe(0)
 })
+
+test('the check on a tipped line sits in the margin, never over the next sentence', async ({
+  page,
+}) => {
+  await open(page)
+  await tapLine(page, 'kept a ledger')
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  const check = page.locator('#read-body .qt-mark__check > *').first()
+  await expect(check).toBeAttached()
+  const at = await check.evaluate((glyph) => {
+    const box = glyph.getBoundingClientRect()
+    const body = document.getElementById('read-body')!.getBoundingClientRect()
+    const mark = glyph.parentElement!.previousElementSibling!
+    const rects = Array.from(mark.getClientRects())
+    const last = rects[rects.length - 1]!
+    return {
+      right: box.right,
+      top: box.top,
+      bottom: box.bottom,
+      textLeft: body.left,
+      lineTop: last.top,
+      lineBottom: last.bottom,
+    }
+  })
+  // In the margin, left of the text, beside the line's last line box.
+  expect(at.right).toBeLessThanOrEqual(at.textLeft)
+  expect(at.top).toBeGreaterThanOrEqual(at.lineTop - 1)
+  expect(at.bottom).toBeLessThanOrEqual(at.lineBottom + 1)
+})

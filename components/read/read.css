@@ -101,6 +101,19 @@
     border-radius: 3px;
     background: var(--qt-ink);
   }
+  /* Your tipped line's check, in the margin beside its last line (the
+   * design's margin check), never over the next sentence: inline it takes
+   * no width, so after a full stop it would sit on the next word's first
+   * letter. Static here, so the glyph is placed against the reading column
+   * and keeps the line it ends on. */
+  .qt-read__prose .qt-mark__check {
+    position: static;
+  }
+  .qt-read__prose .qt-mark__check > * {
+    inset-inline-start: calc(-1 * var(--qt-gutter-read) + var(--qt-space-2));
+    inset-block-end: auto;
+    margin-block-start: -0.85em;
+  }
   /* Your place: marker-ink, fading to a quarter after 2.4 s. */
   .qt-read__tick[data-kind='place'] {
     background: var(--qt-marker-ink);
