@@ -24,7 +24,8 @@ const keptLineValidator = v.object({
  * The Shelf's "Lines you kept": the caller's own kept lines, newest first,
  * a page at a time. Only the caller's rows (no user argument), only lines
  * not removed, and only lines whose article is still published; each page
- * reads at most KEPT_PAGE_LIMIT lines and one article per line. A page can
+ * reads at most KEPT_PAGE_LIMIT lines and one article per line, also over
+ * a range the caller names with an end cursor. A page can
  * hold fewer rows than asked when some articles are gone. Signed out: an
  * empty, finished page.
  */
@@ -44,7 +45,14 @@ export const keptLines = query({
         q.eq('userId', userId).eq('removedAt', undefined)
       )
       .order('desc')
-      .paginate({ ...paginationOpts, numItems })
+      // An end cursor names a range of any size, and a page a client keeps
+      // open can grow: this caps the rows read whatever the range. A page
+      // cut by the cap says `SplitRequired` and gives the `splitCursor`.
+      .paginate({
+        ...paginationOpts,
+        numItems,
+        maximumRowsRead: KEPT_PAGE_LIMIT,
+      })
     const page = []
     for (const line of result.page) {
       const article = await ctx.db.get(line.articleId)
@@ -62,11 +70,7 @@ export const keptLines = query({
         at: line.createdAt,
       })
     }
-    return {
-      page,
-      isDone: result.isDone,
-      continueCursor: result.continueCursor,
-    }
+    return { ...result, page }
   },
 })
 
