@@ -1611,7 +1611,13 @@ test.describe('one payment per activation', () => {
     )
     expect(await basketKeys(page)).toEqual([])
     await page.reload()
-    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+    // After the reload the page reads the basket from storage: nothing there.
+    expect(await basketKeys(page)).toEqual([])
+    // The basket button renders with the tip area, which loads after the
+    // heading: wait for the area, so the next check can see a basket.
+    await expect(
+      page.getByRole('button', { name: 'Tip article' })
+    ).toBeVisible()
     await expect(page.getByRole('button', { name: /Tip basket/ })).toHaveCount(
       0
     )
@@ -1871,6 +1877,214 @@ test.describe('the wallet account before signing (#547)', () => {
     await expect(seen(dialog, /Nothing was signed\./).first()).toBeVisible()
     expect((await log(page)).signed).toEqual([])
   })
+})
+
+/**
+ * Every place on the article page that offers a tip shows the testnet label
+ * beside it, in the same group, from the first frame the button is there
+ * (#691). Before, the label appeared first inside the dialog.
+ */
+test.describe('the testnet label where a tip is offered (#691)', () => {
+  /** Counts each moment a tip button is in the page without its label. */
+  function watchTipButtons() {
+    const state = window as unknown as { __labelMisses: string[] }
+    state.__labelMisses = []
+    const check = () => {
+      for (const button of document.querySelectorAll('button.tip-trigger')) {
+        const id = button.getAttribute('aria-describedby')
+        const label = id ? document.getElementById(id) : null
+        if (!label?.classList.contains('pay-network')) {
+          state.__labelMisses.push(button.textContent ?? '')
+        }
+      }
+    }
+    new MutationObserver(check).observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+    })
+  }
+
+  /** The label beside `button`: named as its description, same parent, after it. */
+  async function expectLabelled(button: Locator) {
+    await expect(button).toBeVisible()
+    await expect(button).toHaveAccessibleDescription('Stellar testnet')
+    const id = await button.getAttribute('aria-describedby')
+    const label = button.page().locator(`[id="${id}"]`)
+    await expect(label.locator('.pay-network-name')).toHaveText(
+      'Stellar testnet'
+    )
+    await expect(label).toBeVisible()
+    const placement = await button.evaluate((node, labelId) => {
+      const tag = document.getElementById(labelId!)!
+      return {
+        sameGroup: tag.parentElement === node.parentElement,
+        after: Boolean(
+          node.compareDocumentPosition(tag) & Node.DOCUMENT_POSITION_FOLLOWING
+        ),
+      }
+    }, id)
+    expect(placement).toEqual({ sameGroup: true, after: true })
+    const [b, l] = [(await button.boundingBox())!, (await label.boundingBox())!]
+    expect(l.height).toBeGreaterThan(8)
+    const overlap =
+      l.x < b.x + b.width &&
+      b.x < l.x + l.width &&
+      l.y < b.y + b.height &&
+      b.y < l.y + l.height
+    expect(overlap).toBe(false)
+  }
+
+  for (const width of [375, 1440]) {
+    test.describe(`at ${width} px`, () => {
+      test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
+
+      test('the tip area labels the "Tip article" button', async ({ page }) => {
+        await page.addInitScript(watchTipButtons)
+        const errors = await open(page)
+        await expectLabelled(page.getByRole('button', { name: 'Tip article' }))
+        await expectLabelled(page.getByRole('button', { name: 'Tip passage' }))
+        expect(
+          await page.evaluate(
+            () =>
+              (window as unknown as { __labelMisses: string[] }).__labelMisses
+          )
+        ).toEqual([])
+        expect(await overflow(page)).toBeLessThanOrEqual(0)
+        expect(await axe(page)).toEqual([])
+        expect(errors).toEqual([])
+        await page
+          .getByRole('button', { name: 'Tip article' })
+          .scrollIntoViewIfNeeded()
+        await shot(page, 'tip-area-label', width)
+      })
+
+      // `tip` holds the area before the tip code loads; `eligibility` holds
+      // it inside that code, where the placeholder sits in #669's
+      // display: contents wrappers.
+      for (const [hold, release, held] of [
+        // Before the tip code loads: ArticleTipActions' placeholder.
+        [
+          'tip',
+          '__releaseTipArea',
+          '.reader-support > .tip-trigger-placeholder',
+        ],
+        // Inside it: ArticleTipV2's placeholder, in the wrapper divs.
+        [
+          'eligibility',
+          '__releaseEligibility',
+          '.reader-support div .tip-trigger-placeholder',
+        ],
+      ] as const) {
+        test(`the tip area keeps its height when the button arrives (hold=${hold})`, async ({
+          page,
+        }) => {
+          const errors = await open(page, `hold=${hold}`)
+          const area = page.locator('.reader-support')
+          const button = page.getByRole('button', { name: 'Tip article' })
+          // The held placeholder, not one that shows on the way to it.
+          await expect(page.locator(held)).toBeAttached()
+          await expect(button).toHaveCount(0)
+          const height = () =>
+            area.evaluate((node) => node.getBoundingClientRect().height)
+          const loading = await height()
+          // The button's box, relative to the area. A button that loses the
+          // reader's styling (#669's wrappers) gets a different one.
+          const boxOf = (selector: string) =>
+            area.evaluate((node, sel) => {
+              const a = node.getBoundingClientRect()
+              const b = node.querySelector(sel)!.getBoundingClientRect()
+              return [b.x - a.x, b.y - a.y, b.width, b.height]
+            }, selector)
+          const placeholder = await boxOf('.tip-trigger-placeholder')
+          // Every size the area takes from the release on, before each paint.
+          await area.evaluate((node, name) => {
+            const state = window as unknown as {
+              __tipAreaHeights: number[]
+            } & Record<string, () => void>
+            state.__tipAreaHeights = []
+            new ResizeObserver((entries) => {
+              for (const entry of entries) {
+                state.__tipAreaHeights.push(entry.borderBoxSize[0]!.blockSize)
+              }
+            }).observe(node)
+            state[name]!()
+          }, release)
+          await expectLabelled(button)
+          expect(await height()).toBeCloseTo(loading, 1)
+          expect(await boxOf('button.tip-trigger')).toEqual(placeholder)
+          const seen = await page.evaluate(
+            () =>
+              (window as unknown as { __tipAreaHeights: number[] })
+                .__tipAreaHeights
+          )
+          expect(seen.length).toBeGreaterThan(0)
+          for (const size of seen) expect(size).toBeCloseTo(loading, 1)
+          expect(errors).toEqual([])
+        })
+      }
+
+      test('the passage tip action has its label while eligibility loads', async ({
+        page,
+      }) => {
+        await page.addInitScript(watchTipButtons)
+        const errors = await open(page, 'hold=eligibility')
+        const passage = page.getByRole('button', { name: 'Tip passage' })
+        // Offered but not usable yet: the eligibility answer is held.
+        await expect(passage).toBeDisabled()
+        // One read of the DOM: the button and its label in the same moment.
+        const held = await passage.evaluate((node) => {
+          const id = node.getAttribute('aria-describedby')
+          const label = id ? document.getElementById(id) : null
+          return {
+            label: label?.classList.contains('pay-network') ?? false,
+            text: label?.textContent ?? null,
+            shown: label ? label.getClientRects().length > 0 : false,
+            sameGroup: label?.parentElement === node.parentElement,
+          }
+        })
+        expect(held).toEqual({
+          label: true,
+          text: 'Stellar testnet',
+          shown: true,
+          sameGroup: true,
+        })
+        await page.evaluate(() =>
+          (
+            window as unknown as { __releaseEligibility: () => void }
+          ).__releaseEligibility()
+        )
+        await expect(passage).toBeEnabled()
+        await expectLabelled(passage)
+        expect(
+          await page.evaluate(
+            () =>
+              (window as unknown as { __labelMisses: string[] }).__labelMisses
+          )
+        ).toEqual([])
+        expect(errors).toEqual([])
+      })
+
+      test('the passage slip labels "Highlight & tip"', async ({ page }) => {
+        await page.addInitScript(watchTipButtons)
+        const errors = await open(page, 'popover=1')
+        const slip = page.getByRole('dialog', { name: 'Create highlight' })
+        await expectLabelled(
+          slip.getByRole('button', { name: 'Highlight & tip' })
+        )
+        expect(
+          await page.evaluate(
+            () =>
+              (window as unknown as { __labelMisses: string[] }).__labelMisses
+          )
+        ).toEqual([])
+        expect(await overflow(page)).toBeLessThanOrEqual(0)
+        expect(await axe(page)).toEqual([])
+        expect(errors).toEqual([])
+        await shot(page, 'passage-slip-label', width)
+      })
+    })
+  }
 })
 
 test.describe('the article tip button keeps the reader styling (#669)', () => {
