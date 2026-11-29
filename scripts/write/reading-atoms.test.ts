@@ -1,95 +1,248 @@
 /**
- * The first part of a document readers would not see, named in words: the
- * account's refusal and the Publish sheet say it, so a writer knows what to
- * remove. Normalising is no loss.
+ * The first part of a document readers would not see, named in the
+ * writer's words, and what the reader would quietly change,
+ * in its own sentence: the account's refusal and the Publish sheet say
+ * them, so a writer knows what to remove. Normalising is no loss, and no
+ * internal name of a part is ever shown.
  */
 import { describe, expect, it } from 'vitest'
 import type { JSONContent } from '@tiptap/core'
-import { firstUnseenPart, showsEverything } from '@/lib/tiptap/readingAtoms'
+import {
+  firstUnseen,
+  firstUnseenPart,
+  readingProblem,
+  showsEverything,
+} from '@/lib/tiptap/readingAtoms'
 import { sanitizeReadingDoc } from '@/lib/tiptap/sanitizeReadingDoc'
 
 const sources = { storageOrigin: 'https://quiet-otter-123.convex.cloud' }
 const of = (...content: unknown[]) => ({ type: 'doc', content }) as JSONContent
-const part = (doc: JSONContent) =>
-  firstUnseenPart(doc, sanitizeReadingDoc(doc, sources))
+const read = (doc: JSONContent) => sanitizeReadingDoc(doc, sources)
+const part = (doc: JSONContent) => firstUnseenPart(doc, read(doc))
 const para = (...content: unknown[]) => ({ type: 'paragraph', content })
+const text = (value: string, marks?: unknown[]) =>
+  marks ? { type: 'text', text: value, marks } : { type: 'text', text: value }
+const upload = (id: string) => `${sources.storageOrigin}/api/storage/${id}`
 
-describe('firstUnseenPart', () => {
+describe('what readers see whole', () => {
   it('is null when readers see everything, normalised or not', () => {
     const doc = of(
-      {
-        type: 'heading',
-        attrs: { level: 6 },
-        content: [{ type: 'text', text: 'Title' }],
-      },
-      {
-        ...para({ type: 'text', text: 'Two\r\nlines' }),
-        attrs: { class: 'x' },
-      },
-      {
-        type: 'image',
-        attrs: { src: `${sources.storageOrigin}/api/storage/a` },
-      }
+      { type: 'heading', attrs: { level: 6 }, content: [text('Title')] },
+      { ...para(text('Two\r\nlines')), attrs: { class: 'x' } },
+      { type: 'image', attrs: { src: upload('a') } }
     )
     expect(part(doc)).toBeNull()
   })
 
+  it('an empty quote, a paragraph of controls only and a lone CR publish', () => {
+    for (const doc of [
+      of(para(text('Words.')), { type: 'blockquote', content: [para()] }),
+      of(para(text('Words.')), para(text('\u0001\u0002'))),
+      of(para(text('Words.')), para(text('\r'))),
+    ])
+      expect(part(doc), JSON.stringify(doc)).toBeNull()
+  })
+})
+
+describe('the part readers would not see, in words', () => {
   it.each([
     [
       'a table',
-      of(para({ type: 'text', text: 'Before.' }), {
+      of(para(text('Before.')), {
         type: 'table',
-        content: [
-          { type: 'tableRow', content: [para({ type: 'text', text: 'x' })] },
-        ],
+        content: [{ type: 'tableRow', content: [para(text('x'))] }],
       }),
     ],
     [
       'a mention',
-      of(para({ type: 'text', text: 'Hi ' }), {
-        type: 'mention',
-        attrs: { id: 'u1' },
-      }),
+      of(para(text('Hi ')), { type: 'mention', attrs: { id: 'u1' } }),
     ],
     [
       'a video readers cannot play',
       of({ type: 'youtube', attrs: { src: 'https://example.org/embed/x' } }),
     ],
     [
-      'highlighted text (“Bright”)',
+      'the highlight on “Bright”',
+      of(para(text('Bright', [{ type: 'highlight' }]))),
+    ],
+    [
+      'the link on “Click”, which readers cannot open',
       of(
-        para({ type: 'text', text: 'Bright', marks: [{ type: 'highlight' }] })
+        para(
+          text('Click', [
+            { type: 'link', attrs: { href: 'javascript:alert(1)' } },
+          ])
+        )
       ),
     ],
     [
-      'a link to an address readers cannot open (“Click”)',
-      of(
-        para({
-          type: 'text',
-          text: 'Click',
-          marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
-        })
-      ),
-    ],
-    [
-      'styling inside code (“leave()”)',
+      'the bold on “leave()” inside code',
       of({
         type: 'codeBlock',
-        content: [{ type: 'text', text: 'leave()', marks: [{ type: 'bold' }] }],
+        content: [text('leave()', [{ type: 'bold' }])],
       }),
     ],
-    ['a part readers are not shown (“poll”)', of({ type: 'poll' })],
+    [
+      'the bold on “go” inside code',
+      of(para(text('go', [{ type: 'bold' }, { type: 'code' }]))),
+    ],
+    [
+      'the link on “go” inside code',
+      of(
+        para(
+          text('go', [
+            { type: 'link', attrs: { href: 'https://example.org/' } },
+            { type: 'code' },
+          ])
+        )
+      ),
+    ],
+    [
+      'a quote inside a heading',
+      of({
+        type: 'heading',
+        attrs: { level: 2 },
+        content: [{ type: 'blockquote', content: [para(text('q'))] }],
+      }),
+    ],
+    [
+      'a line break inside a code block',
+      of({
+        type: 'codeBlock',
+        content: [text('a'), { type: 'hardBreak' }, text('b')],
+      }),
+    ],
+    [
+      'a divider inside a paragraph',
+      of(para(text('a'), { type: 'horizontalRule' }, text('b'))),
+    ],
+    [
+      'a list item outside a list',
+      of({ type: 'listItem', content: [para(text('Loose'))] }),
+    ],
+    [
+      'a table',
+      // A picture inside a table goes with the table: named as the table.
+      of(para(text('Before.')), {
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: [{ type: 'resizableImage', attrs: { src: upload('a') } }],
+          },
+        ],
+      }),
+    ],
+    [
+      'a part readers cannot show (“Yes”)',
+      of({ type: 'poll', content: [para(text('Yes'))] }),
+    ],
+    ['a part readers cannot show', of({ type: 'poll' })],
   ])('names %s', (words, doc) => {
     expect(part(doc)).toBe(words)
-    expect(showsEverything(doc, sanitizeReadingDoc(doc, sources))).toBe(false)
+    expect(showsEverything(doc, read(doc))).toBe(false)
   })
 
-  it('cuts long words in what it quotes', () => {
+  it('a refused picture is a picture (its own refusals apply), also inside a quote', () => {
+    const foreign = {
+      type: 'resizableImage',
+      attrs: { src: 'https://elsewhere.example/p.png' },
+    }
+    for (const doc of [
+      of(para(text('Words.')), foreign),
+      of(para(text('Words.')), { type: 'blockquote', content: [foreign] }),
+    ])
+      expect(firstUnseen(doc, read(doc))?.picture).toBe(true)
+  })
+
+  it('never a function or an internal name, whatever a type is called', () => {
+    for (const type of [
+      'constructor',
+      'toString',
+      '__proto__',
+      'hasOwnProperty',
+    ])
+      for (const doc of [
+        of(para(text('Before.')), { type }),
+        of(para(text('Inside', [{ type }]))),
+      ]) {
+        const words = part(doc)
+        expect(typeof words, type).toBe('string')
+        expect(words, type).not.toContain(type)
+        expect(words, type).not.toMatch(/function|native code/)
+      }
+  })
+
+  it('quotes at most 40 characters, cut at a space, and never a kind name however long', () => {
     const long = 'A sentence that runs on for well past forty characters.'
-    expect(
-      part(
-        of(para({ type: 'text', text: long, marks: [{ type: 'highlight' }] }))
+    expect(part(of(para(text(long, [{ type: 'highlight' }]))))).toBe(
+      'the highlight on “A sentence that runs on for well past…”'
+    )
+    const longType = 'x'.repeat(5_000)
+    expect(part(of(para(text('Before.')), { type: longType }))).toBe(
+      'a part readers cannot show'
+    )
+  })
+})
+
+describe('what the reader would quietly change, said', () => {
+  const picture = (attrs: Record<string, unknown>) =>
+    of(para(text('Words.')), {
+      type: 'resizableImage',
+      attrs: { src: upload('a'), ...attrs },
+    })
+  const list = (start: unknown) =>
+    of({
+      type: 'orderedList',
+      attrs: { start },
+      content: [{ type: 'listItem', content: [para(text('One'))] }],
+    })
+
+  it('a caption or a description longer than 500 characters', () => {
+    expect(readingProblem(picture({ title: 'c'.repeat(501) }))).toBe(
+      'A caption is longer than 500 characters. Shorten it, then publish.'
+    )
+    expect(readingProblem(picture({ alt: 'd'.repeat(501) }))).toBe(
+      'The description is longer than 500 characters. Shorten it, then publish.'
+    )
+    expect(readingProblem(picture({ title: 'c'.repeat(500) }))).toBeNull()
+  })
+
+  it('a numbered list starting outside 1 to 10,000', () => {
+    for (const [start, words] of [
+      [0, '0'],
+      [-3, '-3'],
+      [20_000, '20000'],
+      ['20000', '20000'],
+    ] as const)
+      expect(readingProblem(list(start))).toBe(
+        `A numbered list starts at ${words}. Start it at a number from 1 to 10,000, then publish.`
       )
-    ).toBe('highlighted text (“A sentence that runs on for well past…”)')
+    for (const start of [1, 3, '7', 10_000, null, undefined])
+      expect(readingProblem(list(start)), String(start)).toBeNull()
+  })
+
+  it('two links on the same words', () => {
+    const link = (href: string) => ({ type: 'link', attrs: { href } })
+    expect(
+      readingProblem(
+        of(
+          para(
+            text('Here', [link('javascript:x'), link('https://example.org/')])
+          )
+        )
+      )
+    ).toBe('“Here” has two links. Keep one, then publish.')
+  })
+
+  it('a link whose words hold a direction control changes the words readers see', () => {
+    const doc = of(
+      para(
+        text('‮flipped', [
+          { type: 'link', attrs: { href: 'https://example.org/' } },
+        ])
+      )
+    )
+    expect(part(doc)).toBe('the words “‮flipped”')
   })
 })

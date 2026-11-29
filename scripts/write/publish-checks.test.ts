@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { ConvexError } from 'convex/values'
+import { refusalCode } from '../../hooks/write/accountPort'
 import type { JSONContent } from '@tiptap/core'
 import {
   publishCheck,
@@ -162,7 +164,7 @@ describe('the checks before Publish mirror the account’s', () => {
     }
     expect(reasons({ doc: lossy })).toEqual(['not-readable'])
     expect(publishCheck({ ...ready, doc: lossy }).refusals[0]!.words).toBe(
-      'Readers would not see highlighted text (“Bright”). Remove it, then publish. Open Read it to see what they would get.'
+      'Readers would not see the highlight on “Bright”. Remove it, then publish. Open Read it to see what they would get.'
     )
     expect(reasons({ doc: doc('x'.repeat(60_000)) })).toEqual(['too-large'])
   })
@@ -183,6 +185,63 @@ describe('the checks before Publish mirror the account’s', () => {
         user: { name: 'Kim', username: 'q0123456789abcdef012' },
       }).needsNameAndLink
     ).toBe(true)
+  })
+})
+
+describe('a refusal from the account, through the editor', () => {
+  it('keeps the part and the problem the account names, and says them', () => {
+    const part = refusalCode(
+      new ConvexError({ code: 'document-not-readable', part: 'a table' })
+    )
+    expect(part).toEqual({ code: 'document-not-readable', part: 'a table' })
+    expect(publishRefusalWords(part)).toBe(
+      'Readers would not see a table. Remove it, then publish. Open Read it to see what they would get. Nothing was published.'
+    )
+    const problem = refusalCode(
+      new ConvexError({
+        code: 'document-not-readable',
+        problem: '“Here” has two links. Keep one, then publish.',
+      })
+    )
+    expect(publishRefusalWords(problem)).toBe(
+      '“Here” has two links. Keep one, then publish. Nothing was published.'
+    )
+    // Anything but a string is not copied.
+    expect(
+      refusalCode(
+        new ConvexError({
+          code: 'document-not-readable',
+          part: () => 1,
+        } as never)
+      )
+    ).toEqual({ code: 'document-not-readable' })
+  })
+
+  it('the sheet says what the reader would change before the tap', () => {
+    const twoLinks: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Here',
+              marks: [
+                { type: 'link', attrs: { href: 'https://a.example/' } },
+                { type: 'link', attrs: { href: 'https://b.example/' } },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    expect(publishCheck({ ...ready, doc: twoLinks }).refusals).toEqual([
+      {
+        reason: 'not-readable',
+        words: '“Here” has two links. Keep one, then publish.',
+      },
+    ])
   })
 })
 

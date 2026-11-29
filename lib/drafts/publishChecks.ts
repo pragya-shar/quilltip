@@ -24,7 +24,7 @@ import {
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import { canonicalJson } from './record'
-import { firstUnseenPart } from '@/lib/tiptap/readingAtoms'
+import { firstUnseenPart, readingProblem } from '@/lib/tiptap/readingAtoms'
 import { withoutDerivedAttrs } from './session'
 import { checkLimits, limitReason } from './limits'
 
@@ -117,8 +117,10 @@ export function publishCheck(input: PublishInput): PublishCheck {
   const limits = checkLimits(input.title, input.doc, input.sources)
   if (limits.over) say('too-large', limitReason(limits.over))
   else {
-    const unseen = unseenPart(input.doc, input.sources)
-    if (unseen === 'too-large') say('too-large', limitReason('nodes'))
+    const problem = readingProblem(input.doc)
+    const unseen = problem ? null : unseenPart(input.doc, input.sources)
+    if (problem) say('not-readable', problem)
+    else if (unseen === 'too-large') say('too-large', limitReason('nodes'))
     else if (unseen)
       say(
         'not-readable',
@@ -159,6 +161,7 @@ export function publishRefusalWords(
     minLength?: number
     message?: string
     part?: string
+    problem?: string
   } | null
 ): string | null {
   switch (refusal?.code) {
@@ -181,7 +184,9 @@ export function publishRefusalWords(
     case 'image-not-allowed':
       return UNREADABLE_PICTURE_REFUSAL
     case 'document-not-readable':
-      return `Readers would not see ${refusal.part ?? 'part of this article'}. Remove it, then publish. Open Read it to see what they would get. Nothing was published.`
+      return refusal.problem
+        ? `${refusal.problem} Nothing was published.`
+        : `Readers would not see ${refusal.part ?? 'part of this article'}. Remove it, then publish. Open Read it to see what they would get. Nothing was published.`
     case 'title-required':
       return `Add a title of at least ${refusal.minLength ?? MIN_PUBLISHABLE_TITLE_LENGTH} characters. Nothing was published.`
     case 'body-empty':

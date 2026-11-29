@@ -3212,3 +3212,34 @@ test.describe('the system rules', () => {
     }
   })
 })
+
+test.describe('a refusal that names a part', () => {
+  test('at 360 px a long quoted word wraps, and nothing is wider than the screen', async ({
+    context,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 })
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    const word = 'Unbrokenwordwithnospacesatallanywhere12…'
+    const part = `the highlight on “${word}”`
+    await control(
+      `/__refuse?name=write:publish&code=document-not-readable&part=${encodeURIComponent(part)}`
+    )
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(
+      sheet.getByText(
+        `Readers would not see ${part}. Remove it, then publish. Open Read it to see what they would get. Nothing was published.`
+      )
+    ).toBeVisible()
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
+    await control('/__refuse?name=write:publish')
+  })
+})

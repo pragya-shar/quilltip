@@ -1,20 +1,28 @@
 /**
  * What a reader sees of a TipTap document, as a list of "atoms", and the
- * first part of a document its reading form would not show. One rule for
- * the account (`convex/lib/write/document.ts`, which refuses to publish such
- * a document) and the Publish sheet (`lib/drafts/publishChecks.ts`, which
- * says so before the tap).
+ * first part of a document its reading form would not show, in the
+ * writer's words. One rule for the account (`convex/lib/write/document.ts`,
+ * which refuses to publish such a document) and the Publish sheet
+ * (`lib/drafts/publishChecks.ts`, which says so before the tap).
  *
  * Normalising is no loss: attributes are not part of an atom, `image` reads
  * as `resizableImage`, and text is read as the sanitiser reads it (line
- * ends, no C0 or bidirectional controls). Pure: no browser and no Convex.
+ * ends, no C0 or bidirectional controls). Attribute values that the reader
+ * would change are checked separately (`readingProblem`). No internal
+ * name of a part is ever shown. Pure: no browser and no Convex.
  */
-import { READING_NODE_ALIASES } from './sanitizeReadingDoc'
+import { READING_NODES, READING_NODE_ALIASES } from './sanitizeReadingDoc'
 
 type Json = Record<string, unknown>
 
+/** The largest list start the reader keeps (its dimension rule). */
+const READING_LIST_START_MAX = 10_000
+
 const isJson = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const own = (object: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(object, key)
 
 /** Blocks that show nothing while empty; an empty one is not counted. */
 const EMPTY_BLOCKS = new Set([
@@ -29,65 +37,99 @@ const EMPTY_BLOCKS = new Set([
 
 /**
  * Text as a reader sees it, the way the sanitiser reads it: CRLF and CR as
- * LF, no C0 controls other than tab and line feed, and no bidirectional
- * controls (the sanitiser drops them from link text). Invisible either way,
- * so a difference in them is no loss.
+ * LF, no C0 controls other than tab and line feed. Direction controls are
+ * kept: the sanitiser keeps them outside links and strips them from link
+ * text, which changes the order readers see, so that is a change of words.
  */
 const seenText = (text: string) =>
-  text
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0008\u000B-\u001F‪-‮⁦-⁩]/g, '')
+  text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B-\u001F]/g, '')
+
+const nodeType = (type: string) =>
+  own(READING_NODE_ALIASES, type) ? READING_NODE_ALIASES[type]! : type
 
 /** The mark types of a text node, sorted. */
-function markKey(marks: unknown): string {
-  if (!Array.isArray(marks)) return ''
+function markTypes(marks: unknown): string[] {
+  if (!Array.isArray(marks)) return []
   const types = new Set<string>()
   for (const mark of marks)
     if (isJson(mark) && typeof mark.type === 'string') types.add(mark.type)
-  return [...types].sort().join(',')
+  return [...types].sort()
 }
 
-const nodeType = (type: string) =>
-  Object.prototype.hasOwnProperty.call(READING_NODE_ALIASES, type)
-    ? READING_NODE_ALIASES[type]!
-    : type
+/** One thing a reader sees, with where it sits (for the words). */
+type Atom = {
+  key: string
+  type: string
+  /** The enclosing node's type ('doc' at the top). */
+  parent: string
+  /** Text: its words and its marks. */
+  text?: string
+  marks?: string[]
+  /** A node: the first words it holds, for the quote. */
+  words?: string
+}
 
-/**
- * What a reader sees of a document, in order: each text with its marks, each
- * leaf node (picture, embed, break, rule, or any unknown one), and the
- * opening and closing of each block that holds something. Attribute values
- * are not part of it, except through the sanitiser dropping a node or mark
- * whose address it refuses.
- */
-export function readingAtoms(content: unknown): string[] {
-  const atoms: string[] = []
-  const visit = (node: unknown) => {
+function firstWords(node: Json): string {
+  const stack: unknown[] = [node]
+  while (stack.length) {
+    const next = stack.shift()
+    if (!isJson(next)) continue
+    if (next.type === 'text' && typeof next.text === 'string') {
+      const text = seenText(next.text).trim()
+      if (text) return text
+    }
+    if (Array.isArray(next.content)) stack.push(...next.content)
+  }
+  return ''
+}
+
+function atomsOf(content: unknown): Atom[] {
+  const atoms: Atom[] = []
+  const visit = (node: unknown, parent: string) => {
     if (!isJson(node) || typeof node.type !== 'string') return
     const type = nodeType(node.type)
     if (type === 'text') {
       const text = typeof node.text === 'string' ? seenText(node.text) : ''
-      if (text !== '') atoms.push(`text:${markKey(node.marks)}:${text}`)
+      if (text === '') return
+      const marks = markTypes(node.marks)
+      atoms.push({
+        key: `text:${marks.join(',')}:${text}`,
+        type,
+        parent,
+        text,
+        marks,
+      })
       return
     }
     const children = Array.isArray(node.content) ? node.content : []
     // The document itself is no part a reader sees: only what it holds.
     if (type === 'doc') {
-      children.forEach(visit)
+      for (const child of children) visit(child, type)
       return
     }
     if (children.length === 0) {
-      if (!EMPTY_BLOCKS.has(type)) atoms.push(`leaf:${type}`)
+      if (!EMPTY_BLOCKS.has(type))
+        atoms.push({ key: `leaf:${type}`, type, parent })
       return
     }
     const before = atoms.length
-    atoms.push(`open:${type}`)
-    children.forEach(visit)
+    atoms.push({ key: `open:${type}`, type, parent, words: firstWords(node) })
+    for (const child of children) visit(child, type)
     // A block whose children show nothing shows nothing.
     if (atoms.length === before + 1 && EMPTY_BLOCKS.has(type)) atoms.pop()
-    else atoms.push(`close:${type}`)
+    else atoms.push({ key: `close:${type}`, type, parent })
   }
-  visit(content)
+  visit(content, 'doc')
   return atoms
+}
+
+/**
+ * What a reader sees of a document, in order: each text with its marks, each
+ * leaf node (picture, embed, break, rule, or any unknown one), and the
+ * opening and closing of each block that holds something.
+ */
+export function readingAtoms(content: unknown): string[] {
+  return atomsOf(content).map((atom) => atom.key)
 }
 
 /** Whether the reading form shows everything the document holds. */
@@ -97,70 +139,205 @@ export function showsEverything(content: unknown, reading: unknown): boolean {
   return a.length === b.length && a.every((atom, i) => atom === b[i])
 }
 
-const NODE_WORDS: Record<string, string> = {
-  table: 'a table',
-  tableRow: 'a table',
-  tableCell: 'a table',
-  tableHeader: 'a table',
-  mention: 'a mention',
-  youtube: 'a video readers cannot play',
-  resizableImage: 'a picture readers cannot see',
-  listItem: 'a list item outside a list',
-  taskList: 'a checklist',
-  taskItem: 'a checklist',
-  iframe: 'an embedded page',
-}
+/** Plain names of the parts readers do see, for "a {part} inside a {place}". */
+const PLAIN = new Map<string, string>([
+  ['paragraph', 'paragraph'],
+  ['heading', 'heading'],
+  ['blockquote', 'quote'],
+  ['bulletList', 'list'],
+  ['orderedList', 'list'],
+  ['listItem', 'list item'],
+  ['codeBlock', 'code block'],
+  ['hardBreak', 'line break'],
+  ['horizontalRule', 'divider'],
+  ['resizableImage', 'picture'],
+  ['youtube', 'video'],
+  ['table', 'table'],
+  ['tableRow', 'table'],
+  ['tableCell', 'table'],
+  ['tableHeader', 'table'],
+])
 
-const MARK_WORDS: Record<string, string> = {
-  link: 'a link to an address readers cannot open',
-  highlight: 'highlighted text',
-  textStyle: 'coloured or resized text',
-  subscript: 'subscript text',
-  superscript: 'superscript text',
-}
+/** Parts readers never show, wherever they are. */
+const NEVER = new Map<string, string>([
+  ['table', 'a table'],
+  ['tableRow', 'a table'],
+  ['tableCell', 'a table'],
+  ['tableHeader', 'a table'],
+  ['mention', 'a mention'],
+  ['taskList', 'a checklist'],
+  ['taskItem', 'a checklist'],
+  ['iframe', 'an embedded page'],
+])
+
+/** Style names, for "the {style} on “{words}”". */
+const STYLES = new Map<string, string>([
+  ['bold', 'bold'],
+  ['italic', 'italics'],
+  ['underline', 'underline'],
+  ['strike', 'strikethrough'],
+  ['code', 'code style'],
+  ['highlight', 'highlight'],
+  ['textStyle', 'colour or size'],
+  ['subscript', 'subscript'],
+  ['superscript', 'superscript'],
+])
 
 /** At most 40 characters, cut at a space where there is one. */
-function snippet(text: string): string {
-  if (text.length <= 40) return text
-  const cut = text.slice(0, 39)
+export function snippet(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (flat.length <= 40) return flat
+  const cut = flat.slice(0, 39)
   const space = cut.lastIndexOf(' ')
   return `${(space > 20 ? cut.slice(0, space) : cut).trimEnd()}…`
 }
 
+const article = (word: string) => (/^[aeiou]/.test(word) ? 'an' : 'a')
+
+/** Whether the reader takes `type` inside `parent`. */
+function allowedIn(parent: string, type: string): boolean {
+  const children: readonly string[] = own(READING_NODES, parent)
+    ? READING_NODES[parent as keyof typeof READING_NODES].children
+    : []
+  return children.includes(type)
+}
+
+/** What the writer reads for a node readers do not get. */
+function nodeWords(atom: Atom): string {
+  const never = NEVER.get(atom.type)
+  if (never) return never
+  const name = PLAIN.get(atom.type)
+  if (name) {
+    // Where readers do not take it.
+    if (!allowedIn(atom.parent, atom.type)) {
+      if (atom.type === 'listItem') return 'a list item outside a list'
+      const place = PLAIN.get(atom.parent) ?? 'part'
+      return `${article(name)} ${name} inside ${article(place)} ${place}`
+    }
+    if (atom.type === 'youtube') return 'a video readers cannot play'
+    return `${article(name)} ${name} readers cannot show`
+  }
+  // A kind the reader does not know: never its name, its words if any.
+  return atom.words
+    ? `a part readers cannot show (“${snippet(atom.words)}”)`
+    : 'a part readers cannot show'
+}
+
+/** What the writer reads for a style or a link readers do not get. */
+function markWords(atom: Atom, kept: Set<string>): string {
+  const words = `“${snippet(atom.text ?? '')}”`
+  const lost = (atom.marks ?? []).find((mark) => !kept.has(mark))
+  const inCode =
+    atom.parent === 'codeBlock' || (atom.marks ?? []).includes('code')
+  if (!lost) return `the words ${words}`
+  if (lost === 'link')
+    return inCode
+      ? `the link on ${words} inside code`
+      : `the link on ${words}, which readers cannot open`
+  const style = STYLES.get(lost)
+  if (!style) return `a style on ${words}`
+  return inCode && lost !== 'code'
+    ? `the ${style} on ${words} inside code`
+    : `the ${style} on ${words}`
+}
+
 /**
- * The first part of `content` that its reading form does not show, in
- * words ("a table", "highlighted text (“Bright”)"), or null when it shows
- * everything.
+ * The first part of `content` that its reading form does not show, in the
+ * writer's words, with whether it is a picture (whose own refusals apply),
+ * or null when it shows everything.
  */
+export function firstUnseen(
+  content: unknown,
+  reading: unknown
+): { words: string; picture: boolean } | null {
+  const a = atomsOf(content)
+  const b = atomsOf(reading)
+  let i = 0
+  while (i < a.length && i < b.length && a[i]!.key === b[i]!.key) i++
+  if (i === a.length && i === b.length) return null
+  if (i === a.length) return { words: 'part of the article', picture: false }
+  // A block readers show in its place that is missing only because what it
+  // held was dropped (a quote that held only a refused picture): the cause
+  // is inside it.
+  let at = i
+  while (
+    at + 1 < a.length &&
+    a[at]!.key.startsWith('open:') &&
+    EMPTY_BLOCKS.has(a[at]!.type) &&
+    allowedIn(a[at]!.parent, a[at]!.type)
+  )
+    at++
+  const atom = a[at]!
+  if (atom.type !== 'text')
+    return {
+      words: nodeWords(atom),
+      picture:
+        atom.type === 'resizableImage' && NEVER.get(atom.parent) === undefined,
+    }
+  const other = at === i ? b[i] : undefined
+  // The same words with fewer styles: the style is what is lost. Other
+  // words, or none: the words are.
+  if (!other || other.type !== 'text' || other.text !== atom.text)
+    return { words: `the words “${snippet(atom.text ?? '')}”`, picture: false }
+  return { words: markWords(atom, new Set(other.marks)), picture: false }
+}
+
+/** The first unseen part's words, or null. */
 export function firstUnseenPart(
   content: unknown,
   reading: unknown
 ): string | null {
-  const a = readingAtoms(content)
-  const b = readingAtoms(reading)
-  let i = 0
-  while (i < a.length && a[i] === b[i]) i++
-  if (i === a.length) return i === b.length ? null : 'part of the article'
-  const atom = a[i]!
-  const [kind, ...rest] = atom.split(':')
-  if (kind === 'open' || kind === 'leaf' || kind === 'close') {
-    const type = rest.join(':')
-    return NODE_WORDS[type] ?? `a part readers are not shown (“${type}”)`
+  return firstUnseen(content, reading)?.words ?? null
+}
+
+/**
+ * What a document asks that the reader would quietly change, in its own
+ * sentence, or null: a caption or a description cut at 500
+ * characters, a numbered list starting outside 1 to 10,000, or two links
+ * on the same words.
+ */
+export function readingProblem(content: unknown): string | null {
+  const max = 500
+  const stack: unknown[] = [content]
+  while (stack.length) {
+    const node = stack.shift()
+    if (!isJson(node) || typeof node.type !== 'string') continue
+    const type = nodeType(node.type)
+    const attrs = isJson(node.attrs) ? node.attrs : {}
+    if (type === 'resizableImage') {
+      if (typeof attrs.title === 'string' && attrs.title.length > max)
+        return 'A caption is longer than 500 characters. Shorten it, then publish.'
+      if (typeof attrs.alt === 'string' && attrs.alt.length > max)
+        return 'The description is longer than 500 characters. Shorten it, then publish.'
+    }
+    if (
+      type === 'orderedList' &&
+      attrs.start !== undefined &&
+      attrs.start !== null &&
+      attrs.start !== 1
+    ) {
+      const start = attrs.start
+      const n =
+        typeof start === 'string' && /^\d{1,5}$/.test(start)
+          ? Number(start)
+          : start
+      if (
+        typeof n !== 'number' ||
+        !Number.isInteger(n) ||
+        n < 1 ||
+        n > READING_LIST_START_MAX
+      )
+        return `A numbered list starts at ${typeof start === 'number' || typeof start === 'string' ? snippet(String(start)) : 'a number it cannot use'}. Start it at a number from 1 to ${READING_LIST_START_MAX.toLocaleString('en-US')}, then publish.`
+    }
+    if (type === 'text' && Array.isArray(node.marks)) {
+      const links = node.marks.filter(
+        (mark) => isJson(mark) && mark.type === 'link'
+      )
+      const words = typeof node.text === 'string' ? node.text : ''
+      if (links.length > 1)
+        return `“${snippet(seenText(words))}” has two links. Keep one, then publish.`
+    }
+    if (Array.isArray(node.content)) stack.push(...node.content)
   }
-  // Text: its words are gone, or a mark of it is.
-  const marks = rest[0] ?? ''
-  const text = rest.slice(1).join(':')
-  const other = b[i]
-  const enclosing = [...a.slice(0, i)]
-    .reverse()
-    .find((x) => x.startsWith('open:'))
-  if (other?.startsWith('text:') && other.endsWith(`:${text}`)) {
-    const kept = new Set(other.split(':')[1]!.split(',').filter(Boolean))
-    const lost = marks.split(',').find((m) => m && !kept.has(m))
-    if (enclosing === 'open:codeBlock')
-      return `styling inside code (“${snippet(text)}”)`
-    if (lost)
-      return `${MARK_WORDS[lost] ?? `“${lost}” styling`} (“${snippet(text)}”)`
-  }
-  return `the words “${snippet(text)}”`
+  return null
 }

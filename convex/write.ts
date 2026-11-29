@@ -413,6 +413,7 @@ export const publish = mutation({
       throw new ConvexError({
         code: reading.code,
         ...(reading.part ? { part: reading.part } : {}),
+        ...(reading.problem ? { problem: reading.problem } : {}),
       })
     const content = reading.content
     // The cover by the rule the Publish sheet and the article page draw it

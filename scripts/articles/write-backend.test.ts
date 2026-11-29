@@ -2045,25 +2045,94 @@ describe('a publish loses nothing a reader would see', () => {
     expect((result as { part?: string }).part).toMatch(/\S/)
   })
 
-  test('line ends and invisible controls the reader drops are no loss', () => {
+  test('line ends and control characters the reader drops are no loss', () => {
     expect(
       publishedDocument(
         withNode({
           type: 'paragraph',
-          content: [
-            { type: 'text', text: 'Two\r\nlines\u0007' },
-            {
-              type: 'text',
-              text: '\u202Eflipped\u202C',
-              marks: [
-                { type: 'link', attrs: { href: 'https://example.org/' } },
-              ],
-            },
-          ],
+          content: [{ type: 'text', text: 'Two\r\nlines\u0007' }],
         }),
         sources
       ).ok
     ).toBe(true)
+  })
+
+  test('a direction control in a link’s words is stripped by the reader, so it is refused', () => {
+    const result = publishedDocument(
+      withNode({
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: '\u202Eflipped\u202C',
+            marks: [{ type: 'link', attrs: { href: 'https://example.org/' } }],
+          },
+        ],
+      }),
+      sources
+    )
+    expect(result).toMatchObject({ ok: false, code: 'document-not-readable' })
+    expect((result as { part?: string }).part).toMatch(/^the words “/)
+  })
+
+  test('a type named like a built-in gives a coded refusal in words, never a function', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: withNode({ type: 'constructor' }),
+    })
+    const refusal = await refusalOf(
+      w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+      })
+    )
+    expect(refusal).toMatchObject({
+      code: 'document-not-readable',
+      part: 'a part readers cannot show',
+    })
+    await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
+    await expect(
+      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+    ).rejects.toThrow(
+      'Cannot publish: readers would not see a part readers cannot show. Remove it, then publish. Nothing was published.'
+    )
+  })
+
+  test('what the reader would change refuses with its own sentence, through write.publish', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: withNode({
+        type: 'orderedList',
+        attrs: { start: 0 },
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'One' }] },
+            ],
+          },
+        ],
+      }),
+    })
+    expect(
+      await refusalOf(
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: d.updatedAt,
+        })
+      )
+    ).toMatchObject({
+      code: 'document-not-readable',
+      problem:
+        'A numbered list starts at 0. Start it at a number from 1 to 10,000, then publish.',
+    })
+    expect((await row(w, d.id))!.published).toBe(false)
   })
 
   test('a picture from another host keeps its own refusal', () => {

@@ -23,7 +23,7 @@ import {
   sanitizeReadingDoc,
   type ReadingSources,
 } from '../../../lib/tiptap/sanitizeReadingDoc'
-import { firstUnseenPart } from '../../../lib/tiptap/readingAtoms'
+import { firstUnseen, readingProblem } from '../../../lib/tiptap/readingAtoms'
 
 export const MAX_DOCUMENT_JSON_BYTES = 800 * 1024
 /** Longest first line shown on the desk. */
@@ -159,20 +159,6 @@ export type PublishRefusal =
   /** Text, a node or a mark the reading view would not show. */
   | 'document-not-readable'
 
-/** The picture nodes of a document: the editor's images. */
-function pictureCount(content: unknown): number {
-  let count = 0
-  const stack: unknown[] = [content]
-  while (stack.length > 0) {
-    const node = stack.pop()
-    if (!node || typeof node !== 'object') continue
-    const record = node as { type?: unknown; content?: unknown }
-    if (record.type === 'image' || record.type === 'resizableImage') count++
-    if (Array.isArray(record.content)) stack.push(...record.content)
-  }
-  return count
-}
-
 /**
  * What a publish stores: the document's reading form, or why nothing is
  * stored. A picture the reading view would not show refuses the publish,
@@ -189,11 +175,10 @@ export function publishedDocument(
   ) => sanitizeReadingDoc(doc, from)
 ):
   | { ok: true; content: JSONContent }
-  | { ok: false; code: PublishRefusal; part?: string } {
+  | { ok: false; code: PublishRefusal; part?: string; problem?: string } {
   if (isDocumentTooLarge(content)) {
     return { ok: false, code: 'document-too-large' }
   }
-  const pictures = pictureCount(content)
   let reading: JSONContent
   try {
     reading = sanitize(content as JSONContent, sources) as JSONContent
@@ -201,21 +186,25 @@ export function publishedDocument(
     if (tooLargeError(error)) return { ok: false, code: 'document-too-large' }
     throw error
   }
-  // A picture the reading view drops: an upload with no storage origin to
-  // show it from is a missing setting; anything else is a picture the image
-  // rule (lib/security/imageSources) would not show. A listed host's picture
-  // needs no storage origin.
-  if (pictureCount(reading) < pictures) {
+  // What the reader would quietly change (a cut caption, a list start it
+  // cannot use, two links on the same words), in its own sentence.
+  const problem = readingProblem(content)
+  if (problem) return { ok: false, code: 'document-not-readable', problem }
+  // The first part readers would not get. A picture dropped for its address:
+  // an upload with no storage origin to show it from is a missing setting;
+  // anything else is a picture the image rule (lib/security/imageSources)
+  // would not show. A listed host's picture needs no storage origin. Any
+  // other part (a picture in a table goes with the table): named.
+  const unseen = firstUnseen(content, reading)
+  if (unseen?.picture)
     return {
       ok: false,
       code: sources.storageOrigin
         ? 'image-not-allowed'
         : 'storage-not-configured',
     }
-  }
-  // Anything else the reading view would drop: refused, never lost.
-  const part = firstUnseenPart(content, reading)
-  if (part) return { ok: false, code: 'document-not-readable', part }
+  if (unseen)
+    return { ok: false, code: 'document-not-readable', part: unseen.words }
   return { ok: true, content: reading }
 }
 
@@ -232,7 +221,8 @@ export function isStorageAddress(src: unknown): boolean {
 /** A refusal message for the article mutations' string-valued Convex errors. */
 export function publishRefusalMessage(
   code: PublishRefusal,
-  part?: string
+  part?: string,
+  problem?: string
 ): string {
   switch (code) {
     case 'document-too-large':
@@ -242,7 +232,9 @@ export function publishRefusalMessage(
     case 'image-not-allowed':
       return UNREADABLE_PICTURE_REFUSAL
     case 'document-not-readable':
-      return `Cannot publish: readers would not see ${part ?? 'part of this article'}. Remove it, then publish. Nothing was published.`
+      return problem
+        ? `Cannot publish: ${problem} Nothing was published.`
+        : `Cannot publish: readers would not see ${part ?? 'part of this article'}. Remove it, then publish. Nothing was published.`
   }
 }
 
