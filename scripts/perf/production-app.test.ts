@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { spawn } from 'child_process'
+import { execFileSync, spawn, type ChildProcess } from 'child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
@@ -91,6 +91,8 @@ async function listen(server: Server): Promise<number> {
 
 /** The last port start() served or failed on, to check that it is gone. */
 let lastPort = 0
+/** The child a failed start() stopped, for a report. */
+let lastChild: ChildProcess | undefined
 
 async function start(
   mode: string,
@@ -118,6 +120,7 @@ async function start(
     return app!
   } catch (error) {
     lastPort = Number(/127\.0\.0\.1:(\d+)/.exec(String(error))?.[1] ?? 0)
+    lastChild = (error as { app?: ChildProcess }).app
     throw error
   }
 }
@@ -363,14 +366,86 @@ test('it starts when the app queries the fixture backend it was given', async ()
   expect(app.exitCode).toBeNull()
 })
 
+/**
+ * Runs `steps`; when they still wait after `ms`, fails with what they were
+ * waiting on: the steps so far, the stopped child, the last probe, and who
+ * listens on each port. For a test that timed out once with no cause shown
+ * (#742, 1 run in 20); `ms` is set below the test's own timeout.
+ */
+async function reportingWait(
+  ms: number,
+  steps: (note: (line: string) => void) => Promise<void>,
+  ports: () => number[]
+) {
+  const startedAt = performance.now()
+  const notes: string[] = []
+  const note = (line: string) =>
+    notes.push(`${Math.round(performance.now() - startedAt)} ms: ${line}`)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(report())), ms)
+  })
+  const report = () => {
+    const child = lastChild
+    const group = (() => {
+      if (!child?.pid) return 'no pid'
+      try {
+        process.kill(-child.pid, 0)
+        return 'process group still alive'
+      } catch {
+        return 'process group gone'
+      }
+    })()
+    const listeners = ports().map((port) => {
+      try {
+        const out = execFileSync(
+          'lsof',
+          ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'],
+          { encoding: 'utf8', timeout: 5000 }
+        )
+        return `port ${port}:\n${out.trim()}`
+      } catch {
+        return `port ${port}: no listener (lsof)`
+      }
+    })
+    return [
+      `still waiting after ${ms} ms:`,
+      ...notes,
+      `child: pid ${child?.pid ?? '?'}, exit code ${child?.exitCode ?? 'none'}, signal ${child?.signalCode ?? 'none'}, ${group}`,
+      ...listeners,
+    ].join('\n')
+  }
+  try {
+    await Promise.race([steps(note), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 test('it stops when the backend probe never answers', async () => {
   const backend = createServer((_req, res) => res.end('{}'))
-  await listen(backend)
-  await expect(start('probe-hangs', { backend })).rejects.toThrow(
-    'did not query the fixture backend'
+  const backendPort = await listen(backend)
+  await reportingWait(
+    14_000,
+    async (note) => {
+      // Nothing from an earlier test in the report.
+      lastPort = 0
+      lastChild = undefined
+      note(`backend listens on ${backendPort}; starting the stand-in`)
+      await expect(start('probe-hangs', { backend })).rejects.toThrow(
+        'did not query the fixture backend'
+      )
+      note(`start stopped; the app had port ${lastPort}`)
+      let last = ''
+      await waitUntilGone(lastPort, (state) => {
+        if (state !== last) note(`port ${lastPort}: ${state}`)
+        last = state
+      })
+      note(`port ${lastPort} refuses connections`)
+    },
+    () => [lastPort, backendPort]
   )
-  await expectGone(lastPort)
-}, 15_000)
+})
 
 test("the caller's kill stops a started server", async () => {
   const backend = createServer((_req, res) => res.end('{}'))

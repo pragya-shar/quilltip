@@ -44,9 +44,16 @@ export function portState(
  * Waits until the port refuses connections: a stopped server left nothing on
  * it. No deadline of its own; the test's timeout bounds the wait.
  */
-export async function waitUntilGone(port: number) {
-  while ((await portState(port)) !== 'gone')
+export async function waitUntilGone(
+  port: number,
+  onProbe?: (state: 'listening' | 'gone' | 'unknown') => void
+) {
+  for (;;) {
+    const state = await portState(port)
+    onProbe?.(state)
+    if (state === 'gone') return
     await new Promise((resolve) => setTimeout(resolve, 100))
+  }
 }
 
 /** What an HTTP GET got: the status and body, or no answer and why. */

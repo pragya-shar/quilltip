@@ -294,7 +294,8 @@ export async function launchProductionApp(
 
   const stop = (reason: string): never => {
     app.kill()
-    throw new Error(reason)
+    // The stopped child goes with the error, for a caller that reports it.
+    throw Object.assign(new Error(reason), { app })
   }
   const deadline = Date.now() + START_TIMEOUT_MS
   const portLineMs = options.portLineTimeoutMs ?? PORT_LINE_TIMEOUT_MS
