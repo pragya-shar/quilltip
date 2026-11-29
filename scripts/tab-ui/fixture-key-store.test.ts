@@ -112,6 +112,51 @@ describe('the #700 fixture key store', () => {
       else delete (subtle as unknown as Record<string, unknown>).generateKey
     }
   })
+  it('probe-hang: a rejected support check in the retry is tried again, counted and printed (#658)', async () => {
+    const ready = await makeReadyKeys(1)
+    const subtle = globalThis.crypto.subtle
+    const own = Object.getOwnPropertyDescriptor(subtle, 'generateKey')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // Fresh modules: the library keeps a settled check's answer per page.
+      vi.resetModules()
+      const fresh = await import('../../e2e/fixtures/tab-ui/key-store')
+      const log = fresh.newKeyStepLog()
+      const store = fresh.memoryKeyStore(
+        { generate: 'probe-hang' },
+        log,
+        () => ready
+      )
+      expect(await settled(store.generate(SCOPE))).toBe(false)
+      // The retry's support check: its first generateKey rejects, as CI's
+      // Linux WebKit's sometimes does; the fixture checks again.
+      const stalling = subtle.generateKey
+      let rejected = false
+      subtle.generateKey = function (this: SubtleCrypto, ...args: unknown[]) {
+        if (!rejected) {
+          rejected = true
+          log.supportChecks += 1
+          return Promise.reject(
+            new DOMException('rejected', 'OperationError')
+          ) as never
+        }
+        return (stalling as (...a: unknown[]) => Promise<unknown>).apply(
+          this,
+          args
+        )
+      } as typeof stalling
+      const key = await store.generate(SCOPE)
+      expect(log.retry).toBe(key.info.publicKey)
+      expect(log.supportChecks).toBe(3)
+      expect(warn.mock.calls.map((c) => c[0])).toEqual([
+        'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError',
+      ])
+    } finally {
+      warn.mockRestore()
+      if (own) Object.defineProperty(subtle, 'generateKey', own)
+      else delete (subtle as unknown as Record<string, unknown>).generateKey
+    }
+  })
 })
 
 describe('the fixture’s ready keys when the engine rejects a key generation', () => {
