@@ -13,6 +13,7 @@ import { TAB_PREPARE_TTL_MS } from '../../convex/lib/chain/tabLedger'
 import { TIP_CLOSED_MARGIN_MS } from '../../convex/lib/chain/tipRequestState'
 import {
   HIGHLIGHT,
+  T0,
   as,
   modules,
   prepare,
@@ -65,11 +66,12 @@ describe('checkTipRequests', () => {
         })
       )[0]!.state
     expect(await check()).toBe('open')
-    vi.advanceTimersByTime(TAB_PREPARE_TTL_MS + 1)
+    vi.setSystemTime(T0 + TAB_PREPARE_TTL_MS + 1)
     // The window ended, but a submit already running may still finish.
     expect(await check()).toBe('open')
-    vi.advanceTimersByTime(TIP_CLOSED_MARGIN_MS)
+    vi.setSystemTime(T0 + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1)
     expect(await check()).toBe('closed')
+    vi.setSystemTime(T0)
   })
 
   it('answers none for an id nothing was prepared under', async () => {

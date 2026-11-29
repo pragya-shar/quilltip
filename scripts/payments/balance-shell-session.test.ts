@@ -35,6 +35,9 @@ const READY = { status: 'ready' } as BalanceView
 
 let root: Root | null = null
 afterEach(async () => {
+  // A new browser for the next test: no lock left held by a send that
+  // never ends.
+  installWebLocks(true)
   await act(async () => root?.unmount())
   root = null
   window.localStorage.clear()

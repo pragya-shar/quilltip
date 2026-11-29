@@ -37,10 +37,12 @@ export function createWebLocks() {
   }
 }
 
-/** Puts a stand-in on `navigator.locks` when the environment has none. */
-export function installWebLocks(): void {
+/** Puts a stand-in on `navigator.locks` when the environment has none.
+ * `fresh`: replace it even then, as a new browser would start (a test whose
+ * tip never ends would otherwise hold its lock into the next test). */
+export function installWebLocks(fresh = false): void {
   const nav = globalThis.navigator as { locks?: unknown } | undefined
-  if (nav && nav.locks) return
+  if (nav && nav.locks && !fresh) return
   const locks = createWebLocks()
   if (nav)
     Object.defineProperty(nav, 'locks', { value: locks, configurable: true })

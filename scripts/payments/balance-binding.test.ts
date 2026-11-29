@@ -152,6 +152,9 @@ const target: TipTarget = { kind: 'article', articleId: ARTICLE }
 let root: Root | null = null
 let detach: (() => void) | null = null
 afterEach(async () => {
+  // A new browser for the next test: no lock left held by a send that
+  // never ends.
+  installWebLocks(true)
   await act(async () => root?.unmount())
   root = null
   detach?.()
