@@ -65,6 +65,22 @@ The inputs come from the code, computed on every run:
 - Pushes to `main` and the overhaul branches run everything, so a merge that
   the filter judged wrongly shows on the branch's own run.
 
+## Draft pull requests
+
+- A push to a draft runs only What changed, Lint & Typecheck and Dependency
+  Audit. Every planned job (the builds, the page-load and font checks, the
+  browser suites and both contract jobs) is skipped, also on Re-run all jobs.
+- Required fails on every draft run, whatever ran: a job skipped by its
+  condition reports success to GitHub, so Required is the one check that
+  refuses a draft.
+- Marking the draft ready starts a run (`ready_for_review`) that plans from
+  the changes on the same head, as any ready pull request's push does. That
+  run is the one Required can pass.
+- The `ci-full` label also runs everything on a draft, for an early full run;
+  Required still fails until the pull request is marked ready.
+- The choice is `modeFor` in `scripts/ci/plan.ts`; a push to `main` or an
+  overhaul branch still runs everything.
+
 ## A full run on a pull request
 
 - **Re-run failed jobs** keeps the first plan, so it is not a full run.

@@ -6,6 +6,8 @@
  *   bun scripts/ci/plan.ts --full [--reason <text>]      print the full plan
  *   bun scripts/ci/plan.ts --github ...                  also write job outputs
  *   bun scripts/ci/plan.ts --github --outputs-only ...   outputs, no job summary
+ *   bun scripts/ci/plan.ts --event <name> --draft <bool> --full-label <bool>
+ *     --attempt <n> --base <rev> [--head <rev>]          the plan this run gets
  *   bun scripts/ci/plan.ts --inputs                      print each suite's inputs
  *
  * Each job group has a set of inputs. A group runs when a changed file is one
@@ -322,6 +324,59 @@ export function shardSuiteNames(
 }
 
 /** The plan with every job and every shard on. */
+/** The run the workflow is planning, as GitHub describes it. */
+export type RunEvent = {
+  /** `github.event_name`: `push`, `pull_request`, ... */
+  event: string
+  /** The pull request is a draft (false for any other event). */
+  draft: boolean
+  /** The pull request carries the `ci-full` label. */
+  fullLabel: boolean
+  /** `github.run_attempt`: 2 and later are re-runs of every job. */
+  attempt: number
+}
+
+/** How a run is planned: everything, the draft set, or from its changes. */
+export type Mode =
+  | { kind: 'full'; reason: string }
+  | { kind: 'draft'; reason: string }
+  | { kind: 'changes' }
+
+/**
+ * Which plan a run gets. A push runs everything. On a pull request: the
+ * `ci-full` label runs everything, a draft runs only the jobs no plan can
+ * turn off (What changed, Lint & Typecheck, Dependency Audit), a re-run of
+ * every job runs everything, and otherwise the changed files decide. Marking
+ * a draft ready (`ready_for_review`) is a pull request event like any other,
+ * so it gets the plan from its changes on the same head. Required fails for
+ * every draft run, whatever ran (ci.yml), so a draft is never green.
+ */
+export function modeFor(e: RunEvent): Mode {
+  if (e.event !== 'pull_request') return { kind: 'full', reason: e.event }
+  if (e.fullLabel) return { kind: 'full', reason: 'the ci-full label' }
+  if (e.draft) return { kind: 'draft', reason: 'a draft pull request' }
+  if (e.attempt > 1)
+    return {
+      kind: 'full',
+      reason: `re-run of every job (attempt ${e.attempt})`,
+    }
+  return { kind: 'changes' }
+}
+
+/** Every planned job off: what a draft pull request runs. */
+export function draftPlan(reason: string): Plan {
+  return {
+    app: skip(reason),
+    contracts: skip(reason),
+    contractsIntegration: skip(reason),
+    shards: SHARDS.map((shard) => ({
+      shard,
+      decision: skip(reason),
+      suites: shardSuiteNames(shard),
+    })),
+  }
+}
+
 export function fullPlan(reason: string): Plan {
   return {
     app: run(reason),
@@ -986,8 +1041,21 @@ async function main(argv: string[]): Promise<void> {
   const head = value('--head') ?? 'HEAD'
   let plan: Plan
   let changes: Change[] = []
+  const event = value('--event')
+  const mode: Mode | null = event
+    ? modeFor({
+        event,
+        draft: value('--draft') === 'true',
+        fullLabel: value('--full-label') === 'true',
+        attempt: Number(value('--attempt') ?? '1') || 1,
+      })
+    : null
   try {
-    if (argv.includes('--full') || !base) {
+    if (mode?.kind === 'draft') {
+      plan = draftPlan(mode.reason)
+    } else if (mode?.kind === 'full') {
+      plan = fullPlan(mode.reason)
+    } else if (argv.includes('--full') || !base) {
       plan = fullPlan(
         argv.includes('--full')
           ? (value('--reason') ?? 'full run')

@@ -5,6 +5,9 @@ on:
     branches: [main, overhaul/v2, overhaul/v3]
   pull_request:
     branches: [main, overhaul/v2, overhaul/v3]
+    # The default three, and a draft marked ready: that run plans from the
+    # changes on the same head, and is the one Required can pass.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # A new push to a pull request stops its older run. A push to a branch never
 # stops a run in progress, and at most one more waits behind it; a newer push
@@ -55,7 +58,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       # Everything runs for a push, for a pull request with the "ci-full"
-      # label, and when every job is re-run (attempt 2 and later). A planning
+      # label, and when every job is re-run (attempt 2 and later). A draft
+      # pull request runs only the jobs no plan turns off. Otherwise the
+      # changed files decide (scripts/ci/plan.ts, modeFor). A planning
       # failure or timeout leaves the full plan in place.
       - name: Plan the jobs this change reaches
         id: plan
@@ -63,18 +68,13 @@ jobs:
         timeout-minutes: 5
         env:
           EVENT_NAME: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          if [ "$EVENT_NAME" != pull_request ]; then
-            bun scripts/ci/plan.ts --github --full --reason "$EVENT_NAME"
-          elif [ "$FULL_LABEL" = true ]; then
-            bun scripts/ci/plan.ts --github --full --reason 'the ci-full label'
-          elif [ "$RUN_ATTEMPT" -gt 1 ]; then
-            bun scripts/ci/plan.ts --github --full --reason "re-run of every job (attempt $RUN_ATTEMPT)"
-          else
-            bun scripts/ci/plan.ts --github --base HEAD^1 --head HEAD
-          fi
+          bun scripts/ci/plan.ts --github \
+            --event "$EVENT_NAME" --draft "$DRAFT" --full-label "$FULL_LABEL" \
+            --attempt "$RUN_ATTEMPT" --base HEAD^1 --head HEAD
 
       - name: Report a failed plan
         if: steps.plan.outcome == 'failure'
@@ -808,8 +808,17 @@ jobs:
           E2E_FIXTURES_RESULT: ${{ needs.e2e-fixtures.result }}
           E2E_AUTH_RESULT: ${{ needs.e2e-auth.result }}
           E2E_AUTH_WEBKIT_RESULT: ${{ needs.e2e-auth-webkit.result }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
         run: |
           failed=0
+
+          # A draft runs only some jobs, and a job skipped by its condition
+          # reports success to GitHub, so Required is what refuses a draft.
+          # Marking it ready runs the planned jobs on the same head.
+          if [ "$DRAFT" = "true" ]; then
+            echo "A draft pull request: Required passes only on a run after it is marked ready"
+            failed=1
+          fi
 
           # check_result <job> <result> [<planned>]: a job must pass; it may
           # be skipped only when What changed planned it off ("false").
