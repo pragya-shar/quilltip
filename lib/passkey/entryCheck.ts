@@ -9,7 +9,9 @@
  * - the build's contract ids and network;
  * - the person's own account;
  * - the amount on the button;
- * - this browser's device key.
+ * - this browser's device key;
+ * - for an article's registration, the article and the content hash the page
+ *   computed itself from the text it shows, with no shares to anyone else.
  * It then computes the digest the passkey signs from the entry and the
  * build's network, never taking a digest from the server.
  *
@@ -39,6 +41,19 @@ export type ExpectedCall =
   | { call: 'deposit'; amount: bigint }
   | { call: 'register_key'; key: ExpectedKey }
   | { call: 'revoke_key'; keyId: number }
+  | {
+      call: 'register_article'
+      /** `article_ref`, 32 bytes hex, computed by the page from the article id. */
+      articleRef: string
+      /**
+       * `content_hash`, 32 bytes hex, computed by the page from the article
+       * it shows (the server's own canonical function), never taken from the
+       * server's answer.
+       */
+      contentHash: string
+      /** `arweave_id`, 32 bytes hex, or null when none is anchored. */
+      arweaveId: string | null
+    }
 
 export type ExpectedKey = {
   /** This browser's device key, 32 bytes hex. */
@@ -56,6 +71,8 @@ export type BuildChain = {
   tabContractId: string
   /** The token the balance holds (the native asset's contract), C… */
   tokenContractId: string
+  /** The article registry (Core), C…; needed only for `register_article`. */
+  coreContractId?: string
 }
 
 export type EntryCheck =
@@ -131,7 +148,17 @@ export function checkEntryToSign(
     const token = contractBytes(chain.tokenContractId)
     if (!equal(entry.address, reader)) refuse('ENTRY_ACCOUNT')
     if (!entry.unsigned) refuse('ENTRY_SIGNED')
-    matchCall(entry.root, expected, reader, tab, token)
+    if (expected.call === 'register_article') {
+      if (!chain.coreContractId) refuse('ENTRY_CONTRACT')
+      matchRegistration(
+        entry.root,
+        expected,
+        reader,
+        contractBytes(chain.coreContractId)
+      )
+    } else {
+      matchCall(entry.root, expected, reader, tab, token)
+    }
     if (
       !Number.isInteger(expiration) ||
       expiration <= 0 ||
@@ -170,6 +197,43 @@ const ADDRESS_ARG = 18
 const I128_ARG = 10
 const U32_ARG = 3
 const BYTES_ARG = 13
+const VOID_ARG = 1
+const VEC_ARG = 16
+
+/**
+ * An article's registration for tips: exactly the article and content the
+ * page computed, the person as author, the anchored Arweave id or none, and
+ * no shares to anyone. It moves no money and calls nothing else.
+ */
+function matchRegistration(
+  root: Invocation,
+  expected: Extract<ExpectedCall, { call: 'register_article' }>,
+  author: Uint8Array,
+  core: Uint8Array
+): void {
+  if (!equal(root.contract, core)) refuse('ENTRY_CONTRACT')
+  if (root.fn !== 'register_article') refuse('ENTRY_FUNCTION')
+  const a = root.args
+  const want = (cond: boolean) => {
+    if (!cond) refuse('ENTRY_ARGUMENTS')
+  }
+  want(a.length === 5)
+  want(isAddress(a[0], author))
+  want(isBytes32(a[1], expected.articleRef))
+  want(isBytes32(a[2], expected.contentHash))
+  want(
+    expected.arweaveId === null
+      ? a[3]?.type === VOID_ARG
+      : isBytes32(a[3], expected.arweaveId)
+  )
+  want(a[4]?.type === VEC_ARG && a[4].length === 0)
+  if (root.subs.length !== 0) refuse('ENTRY_SUBCALLS')
+}
+
+function isBytes32(a: Arg | undefined, hex: string): boolean {
+  const want = fromHex(hex)
+  return want.length === 32 && a?.type === BYTES_ARG && equal(a.bytes, want)
+}
 
 function matchCall(
   root: Invocation,
@@ -300,6 +364,9 @@ type Arg =
   | { type: typeof I128_ARG; i128: bigint }
   | { type: typeof U32_ARG; u32: number }
   | { type: typeof BYTES_ARG; bytes: Uint8Array }
+  | { type: typeof VOID_ARG }
+  /** Only an empty vector is ever read; a non-empty one is refused. */
+  | { type: typeof VEC_ARG; length: 0 }
 
 type Invocation = {
   contract: Uint8Array
@@ -422,6 +489,14 @@ function readArg(r: Reader): Arg {
       return { type, u32: r.u32() }
     case BYTES_ARG:
       return { type, bytes: r.opaque(MAX_BYTES) }
+    case VOID_ARG:
+      return { type }
+    case VEC_ARG: {
+      // SCVec is optional in XDR: present (1) with a length, or absent (0).
+      if (r.u32() !== 1) return refuse('ENTRY_ARGUMENTS')
+      if (r.u32() !== 0) return refuse('ENTRY_ARGUMENTS')
+      return { type, length: 0 }
+    }
     default:
       return refuse('ENTRY_ARGUMENTS')
   }

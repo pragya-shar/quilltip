@@ -144,7 +144,9 @@ function sdkDigest(
 }
 
 const key = { publicKey: KEY, validUntil: UNTIL, spendLimit: AMOUNT }
-const specs: Record<ExpectedCall['call'], BalanceCallSpec> = {
+/** The balance calls; an article's registration has its own test file. */
+type BalanceCall = Exclude<ExpectedCall['call'], 'register_article'>
+const specs: Record<BalanceCall, BalanceCallSpec> = {
   open_session: {
     call: 'open_session',
     tabContractId: TAB,
@@ -187,7 +189,7 @@ const expectedKey = {
   spendLimit: AMOUNT,
   maxValidUntil: UNTIL,
 }
-const expected: Record<ExpectedCall['call'], ExpectedCall> = {
+const expected: Record<BalanceCall, ExpectedCall> = {
   open_session: { call: 'open_session', amount: AMOUNT, key: expectedKey },
   deposit: { call: 'deposit', amount: AMOUNT },
   register_key: { call: 'register_key', key: expectedKey },
@@ -211,7 +213,7 @@ function check(
 const codeOf = (r: ReturnType<typeof check>) => (r.ok ? 'OK' : r.code)
 
 describe('what a passkey may sign', () => {
-  for (const call of Object.keys(specs) as ExpectedCall['call'][]) {
+  for (const call of Object.keys(specs) as BalanceCall[]) {
     describe(call, () => {
       const spec = specs[call]
       const want = expected[call]
