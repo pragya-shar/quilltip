@@ -1,8 +1,7 @@
 /**
  * The tips block for a writer whose account is a passkey account: what it
  * says and which one action it offers, from the account's stage and the
- * turning-on request's state. Words from design-zero
- * ("Turning on tips for a passkey writer"). Pure: no React, no network.
+ * turning-on request's state. Pure: no React, no network.
  *
  * A writer with no passkey, or with a sign-in-only passkey because they
  * have a wallet, is not this block's (null): the wallet's tips step applies.
