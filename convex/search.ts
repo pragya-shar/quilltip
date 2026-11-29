@@ -128,6 +128,33 @@ function piecesOf(word: string): string[] {
   return [...pieces].slice(0, SEARCH_TERMS_MAX)
 }
 
+/** The most words of a query the writer index is searched by, one read
+ * each, longest first. */
+export const WRITER_WORDS_MAX = 3
+
+/**
+ * What the writer index is searched by: for each word of the query, longest
+ * first (the earlier word on a tie), its 3-character pieces as typed and
+ * without accents; at most WRITER_WORDS_MAX words and SEARCH_TERMS_MAX
+ * pieces in all, each search under the index's term limit.
+ */
+export function writerSearchTermsOf(words: string[]): string[][] {
+  const searches: string[][] = []
+  let left = SEARCH_TERMS_MAX
+  const order = words
+    .map((word, at) => ({ word, at }))
+    .sort((a, b) => b.word.length - a.word.length || a.at - b.at)
+  for (const { word } of order) {
+    if (searches.length === WRITER_WORDS_MAX || left === 0) break
+    const pieces = [
+      ...new Set([...piecesOf(word), ...piecesOf(folded(word))]),
+    ].slice(0, left)
+    left -= pieces.length
+    searches.push(pieces)
+  }
+  return searches
+}
+
 /** A writer has an article the lists may show. */
 async function publishes(ctx: QueryCtx, id: Id<'users'>, indexed: boolean) {
   if (indexed)
@@ -171,19 +198,28 @@ async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
   // found by handle is checked.
   const candidates = new Map<Id<'users'>, boolean>()
   if (indexed) {
-    // One search with every piece of the word, as typed and without
-    // accents (the index holds both): rows matching more pieces rank first.
-    const pieces = [
-      ...new Set([...piecesOf(longest), ...piecesOf(folded(longest))]),
-    ].slice(0, SEARCH_TERMS_MAX)
-    const rows = await ctx.db
-      .query('readingRoomWriters')
-      .withSearchIndex('by_grams', (s) => s.search('grams', pieces.join(' ')))
-      .take(WRITER_SCAN)
-    for (const row of rows) candidates.set(row.authorId, true)
+    // One read per word, longest first, by its pieces as typed and without
+    // accents (the index holds both), so a rare word finds its writer past
+    // a common one. Known limit: a single word shared by more than
+    // WRITER_SCAN writers can miss one; their handle still finds them.
+    try {
+      for (const pieces of writerSearchTermsOf(raw)) {
+        const rows = await ctx.db
+          .query('readingRoomWriters')
+          .withSearchIndex('by_grams', (s) =>
+            s.search('grams', pieces.join(' '))
+          )
+          .take(WRITER_SCAN)
+        for (const row of rows) candidates.set(row.authorId, true)
+      }
+    } catch {
+      // A search the index refuses: the handle rows below still answer.
+    }
   }
   // Handles that start with the word, so an exact handle is always found,
-  // also for a writer whose name is too long for the index.
+  // also for a writer whose name is too long for the index. The rows are
+  // read before the check for a listable article, so before the index is
+  // complete, many handles with nothing published can take the 24 places.
   const byHandle = await ctx.db
     .query('users')
     .withIndex('by_username_lower', (r) =>

@@ -408,3 +408,18 @@ test('the query counts characters as the page does, never cutting one in half', 
   expect(/[\uD800-\uDBFF]$/.test(q)).toBe(false)
   expect(searchQueryOf('é'.repeat(150))).toBe('é'.repeat(SEARCH_QUERY_MAX))
 })
+
+test('a two-word name is found when its first word is common', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    // Thirty writers named "Anna …", written first.
+    for (let i = 0; i < 30; i++) await writer(ctx, `a${i}`, `Anna ${i}`)
+    await writer(ctx, 'al', 'Anna Lind')
+    await complete(ctx)
+  })
+  expect(
+    (await t.query(api.search.find, { q: 'anna lind' })).writers.map(
+      (w) => w.username
+    )
+  ).toEqual(['al'])
+})
