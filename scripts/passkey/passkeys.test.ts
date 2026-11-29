@@ -1104,6 +1104,30 @@ describe('the deploy record', () => {
     expect(await t.run((ctx) => hasPasskeyAccount(ctx, made.userId))).toBe(
       false
     )
+    // The screens read a passkey for sign-in only: no account, no retry.
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    expect(await as.query(api.passkeys.myPasskey, {})).toMatchObject({
+      account: null,
+    })
+    expect(await as.mutation(api.passkeyAccountStore.retryMyAccount, {})).toBe(
+      false
+    )
+  })
+
+  it('any other conflict still reads as an account that did not open', async () => {
+    const t = newTest()
+    const { made, row, address } = await fresh(t)
+    await claim(t, row._id)
+    await t.run((ctx) =>
+      ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'conflict', error: 'other_code' },
+      })
+    )
+    const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+    expect(await as.query(api.passkeys.myPasskey, {})).toMatchObject({
+      account: { stage: 'failed', contractId: null },
+    })
+    expect(address).toBeTruthy()
   })
 
   it('never overwrites a verified address at deploy', async () => {

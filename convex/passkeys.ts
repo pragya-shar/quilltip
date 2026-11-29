@@ -55,6 +55,7 @@ import {
 } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
+import { WALLET_LINKED } from './passkeyAccountStore'
 import { readChainEnv } from './lib/chain/env'
 import { isStellarAddressVerified } from './lib/walletVerification'
 import {
@@ -979,20 +980,24 @@ export const myPasskey = query({
             creationLedger: a.creationLedger,
           }
         : null
+    // A wallet linked before the deploy made this passkey sign-in only
+    // (passkeyAccountStore WALLET_LINKED): there is no account to retry.
+    const signInOnly = a?.stage === 'conflict' && a.error === WALLET_LINKED
     return {
       backedUp: row.backedUp,
-      account: a
-        ? {
-            contractId: a.stage === 'deployed' ? a.contractId : null,
-            stage:
-              a.stage === 'deployed'
-                ? ('ready' as const)
-                : a.stage === 'failed' || a.stage === 'conflict'
-                  ? ('failed' as const)
-                  : ('setting-up' as const),
-            birth,
-          }
-        : null,
+      account:
+        a && !signInOnly
+          ? {
+              contractId: a.stage === 'deployed' ? a.contractId : null,
+              stage:
+                a.stage === 'deployed'
+                  ? ('ready' as const)
+                  : a.stage === 'failed' || a.stage === 'conflict'
+                    ? ('failed' as const)
+                    : ('setting-up' as const),
+              birth,
+            }
+          : null,
     }
   },
 })
