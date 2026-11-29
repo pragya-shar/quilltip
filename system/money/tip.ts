@@ -1,6 +1,7 @@
-import { tipOutcome } from './tipOutcome'
-export { TIP_OUTCOMES, tipOutcome, type TipOutcome } from './tipOutcome'
 import type { MoneyValue } from './figure'
+import type { TipOutcome } from './tipOutcome'
+// The outcome table and `phaseAfterFailure` are in ./tipOutcome, which this
+// file never imports: the table stays out of a page's first load.
 import { firstName } from './firstName'
 
 /**
@@ -247,31 +248,26 @@ export function phaseAfterReceipt(
       }
 }
 
-/** The control's phase after a failure with `code`. */
-export function phaseAfterFailure(
-  code: string,
-  amount: MoneyValue,
-  requestId?: string
-): TipControlPhase {
-  const outcome = tipOutcome(code)
-  const request = requestId === undefined ? {} : { requestId }
-  return outcome === 'sent'
-    ? { phase: 'sent', amount, ...request }
-    : outcome === 'unknown'
-      ? { phase: 'checking', amount, ...request }
-      : { phase: 'failed', amount }
-}
-
 /**
  * The phase the control draws: a `failed` phase that carries a code is
- * drawn by that code's outcome (`phaseAfterFailure`), so `state` can be the
- * money layer's phase as is and never says "not charged" for a tip that may
- * have been accepted. Every other phase is drawn as given.
+ * drawn by that code's outcome, so `state` can be the money layer's phase
+ * as is and never says "not charged" for a tip that may have been accepted.
+ * `outcomeOf` is `tipOutcome` (system/money/tipOutcome.ts), passed in so
+ * the table stays out of a page's first load; until it is given, a coded
+ * failure is not known, and reads as checking. Every other phase is drawn
+ * as given.
  */
-export function phaseShown(state: TipControlPhase): TipControlPhase {
-  return state.phase === 'failed' && state.code !== undefined
-    ? phaseAfterFailure(state.code, state.amount)
-    : state
+export function phaseShown(
+  state: TipControlPhase,
+  outcomeOf: ((code: string) => TipOutcome) | null
+): TipControlPhase {
+  if (state.phase !== 'failed' || state.code === undefined) return state
+  const outcome = outcomeOf ? outcomeOf(state.code) : 'unknown'
+  return outcome === 'refused'
+    ? { phase: 'failed', amount: state.amount }
+    : outcome === 'sent'
+      ? { phase: 'sent', amount: state.amount }
+      : { phase: 'checking', amount: state.amount }
 }
 
 /** Said once when the reader cancels a hold. */

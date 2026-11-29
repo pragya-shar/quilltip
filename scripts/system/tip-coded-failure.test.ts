@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
 import { phaseShown, type TipControlPhase } from '@/system/money/tip'
-import { TIP_OUTCOMES } from '@/system/money/tipOutcome'
+import { TIP_OUTCOMES, tipOutcome } from '@/system/money/tipOutcome'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -31,7 +31,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const render = (state: TipControlPhase) =>
+// The control loads the outcome table with the first coded failure.
+const render = async (state: TipControlPhase) => {
+  draw(state)
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
+}
+const draw = (state: TipControlPhase) =>
   act(() =>
     root.render(
       createElement(TipControl, {
@@ -52,8 +59,8 @@ const allText = () => host.textContent ?? ''
 describe("the money layer's failed phase, passed as is", () => {
   it.each(['UNCONFIRMED', 'ERROR', 'EXPIRED', 'UNAUTHENTICATED', 'NO_ROW'])(
     '%s reads as checking: no "not charged", no Try again',
-    (code) => {
-      render({ phase: 'failed', code, amount: three })
+    async (code) => {
+      await render({ phase: 'failed', code, amount: three })
       expect(allText()).not.toContain(NOT_CHARGED)
       expect(allText()).not.toContain('Try again')
       expect(allText()).toContain('Checking your tip')
@@ -67,14 +74,14 @@ describe("the money layer's failed phase, passed as is", () => {
     }
   )
 
-  it('a confirmed refusal says not charged and offers Try again', () => {
-    render({ phase: 'failed', code: 'TAB_SELF_TIP', amount: three })
+  it('a confirmed refusal says not charged and offers Try again', async () => {
+    await render({ phase: 'failed', code: 'TAB_SELF_TIP', amount: three })
     expect(allText()).toContain(NOT_CHARGED)
     expect(allText()).toContain('Try again: tip')
   })
 
-  it('a failure with no code is the caller’s refusal, as before', () => {
-    render({ phase: 'failed', amount: three })
+  it('a failure with no code is the caller’s refusal, as before', async () => {
+    await render({ phase: 'failed', amount: three })
     expect(allText()).toContain(NOT_CHARGED)
   })
 })
@@ -82,7 +89,10 @@ describe("the money layer's failed phase, passed as is", () => {
 describe('phaseShown', () => {
   it('maps every coded failure through its outcome and leaves the rest', () => {
     for (const [code, outcome] of Object.entries(TIP_OUTCOMES)) {
-      const shown = phaseShown({ phase: 'failed', code, amount: three })
+      const shown = phaseShown(
+        { phase: 'failed', code, amount: three },
+        tipOutcome
+      )
       expect(shown.phase, code).toBe(
         outcome === 'refused'
           ? 'failed'
@@ -92,15 +102,23 @@ describe('phaseShown', () => {
       )
     }
     const idle: TipControlPhase = { phase: 'idle' }
-    expect(phaseShown(idle)).toBe(idle)
+    expect(phaseShown(idle, tipOutcome)).toBe(idle)
+    // Before the table loads, a coded failure is not known.
+    expect(
+      phaseShown({ phase: 'failed', code: 'TAB_SELF_TIP', amount: three }, null)
+        .phase
+    ).toBe('checking')
   })
 
   it('maps once: a mapped refusal is drawn as is', () => {
-    const once = phaseShown({
-      phase: 'failed',
-      code: 'TAB_SELF_TIP',
-      amount: three,
-    })
-    expect(phaseShown(once)).toEqual(once)
+    const once = phaseShown(
+      {
+        phase: 'failed',
+        code: 'TAB_SELF_TIP',
+        amount: three,
+      },
+      tipOutcome
+    )
+    expect(phaseShown(once, null)).toEqual(once)
   })
 })

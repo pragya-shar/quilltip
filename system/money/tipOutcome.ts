@@ -1,3 +1,6 @@
+import { registerOutcomes } from './outcomeRegistry'
+import type { MoneyValue } from './figure'
+import type { TipControlPhase } from './tip'
 import type { StopReason } from '@/lib/stellar/v2/tab'
 
 /**
@@ -104,4 +107,23 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
 /** The outcome of a failure code: its row, else 'unknown'. */
 export function tipOutcome(code: string): TipOutcome {
   return Object.hasOwn(TIP_OUTCOMES, code) ? TIP_OUTCOMES[code]! : 'unknown'
+}
+
+// For the tip control, which reads the table only once it is loaded
+// (system/money/outcomeRegistry.ts).
+registerOutcomes(tipOutcome)
+
+/** The control's phase after a failure with `code`. */
+export function phaseAfterFailure(
+  code: string,
+  amount: MoneyValue,
+  requestId?: string
+): TipControlPhase {
+  const outcome = tipOutcome(code)
+  const request = requestId === undefined ? {} : { requestId }
+  return outcome === 'sent'
+    ? { phase: 'sent', amount, ...request }
+    : outcome === 'unknown'
+      ? { phase: 'checking', amount, ...request }
+      : { phase: 'failed', amount }
 }

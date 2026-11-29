@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
 import {
-  TIP_OUTCOMES,
-  phaseAfterFailure,
   phaseAfterReceipt,
   type AcceptedReceipt,
   tipButtonLabel,
   tipNote,
-  tipOutcome,
 } from '@/system/money/tip'
+import {
+  TIP_OUTCOMES,
+  phaseAfterFailure,
+  tipOutcome,
+} from '@/system/money/tipOutcome'
 
 // Three outcomes, never two: money back is promised only on a confirmed
 // refusal, and a tip whose answer was lost says so.

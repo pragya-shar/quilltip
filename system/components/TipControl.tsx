@@ -16,6 +16,8 @@ import {
   tipNote,
   type TipControlPhase,
 } from '../money/tip'
+import { loadedOutcomes } from '../money/outcomeRegistry'
+import type { TipOutcome } from '../money/tipOutcome'
 import { AmountTray } from './AmountTray'
 import { Icon } from './Icon'
 import { Spinner } from './Spinner'
@@ -121,8 +123,24 @@ export function TipControl({
   className,
 }: TipControlProps) {
   // Only a confirmed refusal reads "not charged"; any other coded failure
-  // is checking.
-  const state = phaseShown(given)
+  // is checking. The outcome table is not in the page's first load: the
+  // money layer that reports a failure has loaded it, else the control
+  // loads it with the first coded failure, reading as checking until then.
+  const [outcomeOf, setOutcomeOf] = useState<
+    ((code: string) => TipOutcome) | null
+  >(loadedOutcomes)
+  const coded = given.phase === 'failed' && given.code !== undefined
+  useEffect(() => {
+    if (!coded || outcomeOf) return
+    let current = true
+    void import('../money/tipOutcome').then((table) => {
+      if (current) setOutcomeOf(() => table.tipOutcome)
+    })
+    return () => {
+      current = false
+    }
+  }, [coded, outcomeOf])
+  const state = phaseShown(given, outcomeOf)
   const trayId = useId()
   const noteId = useId()
   const [trayOpen, setTrayOpen] = useState(false)

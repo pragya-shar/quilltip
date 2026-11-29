@@ -111,7 +111,7 @@ money, no new tip), "Try again: tip $1" with "Not now" and the reason "That
 tip did not go through. Your $1 is back in your balance. You were not
 charged." (only for a refusal the server confirmed), "Offline. You can tip
 when you reconnect.", "Add money to tip $1". A failure code's outcome comes
-from one table, `tipOutcome` in system/money/tip.ts: refused or not known;
+from one table, `tipOutcome` in system/money/tipOutcome.ts: refused or not known;
 a code with no row is not known. Pass the money layer's `failed` phase as
 `state` as it is: the control draws a coded failure by its outcome
 (`phaseShown`), so a code that is not a confirmed refusal reads "Checking your
