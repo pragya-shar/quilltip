@@ -236,6 +236,19 @@ async function userIdOn(page: Page) {
 function noWebAuthnHere(browserName: string): boolean {
   return browserName === 'webkit' && process.platform === 'linux'
 }
+/**
+ * Counts the page's requests for a passkey challenge (`beginSignIn` or
+ * `beginRegistration`, posted over plain HTTP by lib/passkey/flow.ts).
+ */
+function countChallengeRequests(page: Page): () => number {
+  let count = 0
+  page.on('request', (request) => {
+    if (/passkeys:begin(SignIn|Registration)/.test(request.postData() ?? ''))
+      count += 1
+  })
+  return () => count
+}
+
 const NO_WEBAUTHN =
   "Playwright's WebKit on Linux has no WebAuthn; CI runs this in WebKit on macOS"
 
@@ -340,7 +353,10 @@ test.describe('passkey account', () => {
     page,
   }) => {
     test.skip(noWebAuthnHere(browserName), NO_WEBAUTHN)
+    const challenges = countChallengeRequests(page)
     const passkey = await openSignIn(page, 'sign-in')
+    // The counter sees the challenge a browser with WebAuthn asks for.
+    expect(challenges()).toBeGreaterThanOrEqual(1)
     // The passkey is the one primary button; the email submit is secondary.
     await expect(passkey).toHaveAttribute('data-variant', 'primary')
     await expect(
@@ -369,6 +385,7 @@ test.describe('passkey account', () => {
       !noWebAuthnHere(browserName),
       'This browser has WebAuthn; the tests above sign in with a passkey'
     )
+    const challenges = countChallengeRequests(page)
     await page.goto(
       onLocalhost(`/signin?returnTo=${encodeURIComponent('/terms')}`)
     )
@@ -381,5 +398,9 @@ test.describe('passkey account', () => {
       page.getByRole('button', { name: 'Sign in', exact: true })
     ).toBeVisible()
     await expect(page.getByRole('button', { name: /passkey/i })).toHaveCount(0)
+    // Signed out and settled: a browser with WebAuthn would have asked by now
+    // (the test above). This one asks for no challenge it cannot use.
+    await page.waitForLoadState('networkidle')
+    expect(challenges()).toBe(0)
   })
 })

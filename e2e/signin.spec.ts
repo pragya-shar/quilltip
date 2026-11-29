@@ -1001,13 +1001,16 @@ function browserWithoutWebAuthn() {
 }
 
 // A browser without passkeys (some in-app browsers) gets the email form
-// alone, with no passkey button.
+// alone, with no passkey button, and loads and asks for nothing of the
+// passkey.
 test.describe('a browser without passkeys', () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(browserWithoutWebAuthn)
   })
 
-  test('shows the email form alone', async ({ page }) => {
+  test('shows the email form alone, and asks for no challenge', async ({
+    page,
+  }) => {
     await page.goto('/signin')
     await expect(page.getByLabel('Email')).toBeEditable()
     await expect(page.getByLabel('Password', { exact: true })).toBeEditable()
@@ -1017,6 +1020,19 @@ test.describe('a browser without passkeys', () => {
     await expect(
       page.getByRole('button', { name: 'Sign in with a passkey' })
     ).toHaveCount(0)
+    // Long enough for a load to have started if anything asked for it (a
+    // browser with WebAuthn loads at once: the tests below).
+    await page.waitForTimeout(500)
+    expect(
+      await page.evaluate(() => {
+        const f = (
+          window as unknown as {
+            passkeyFixture?: { loads: number; challenges: number }
+          }
+        ).passkeyFixture
+        return { loads: f?.loads ?? 0, challenges: f?.challenges ?? 0 }
+      })
+    ).toEqual({ loads: 0, challenges: 0 })
   })
 })
 

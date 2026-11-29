@@ -11,6 +11,7 @@ import { useConvex, useConvexAuth } from 'convex/react'
 import { ConvexHttpClient } from 'convex/browser'
 import { useAuthActions } from '@convex-dev/auth/react'
 import type { PasskeyKind, PasskeyResult } from '@/lib/passkey/ceremony'
+import { passkeysSupported } from '@/lib/passkey/support'
 import {
   createFlowLoader,
   type FlowLoader,
@@ -32,6 +33,10 @@ const idle = (): LoaderState => 'idle'
  * sign-out ends), nothing is loaded or asked: a heavier first load or a
  * request then raced that check, and the page could take the reader for
  * signed in and leave.
+ *
+ * A browser without WebAuthn loads nothing and asks for no challenge: it is
+ * offered the email form alone (`usePasskeySupported`), and a challenge it
+ * cannot use would only spend the server's shared challenge window.
  *
  * `state` is for the button: busy while `idle` or `loading`; after
  * `failed`, a tap loads again; `unavailable` means the server refuses
@@ -56,7 +61,7 @@ export function usePasskeyAuth(kind: PasskeyKind) {
   const [loader, setLoader] = useState<FlowLoader | null>(null)
 
   useEffect(() => {
-    if (!signedOut) return
+    if (!signedOut || !passkeysSupported()) return
     let http: ConvexHttpClient | null = null
     const made = createFlowLoader(() =>
       import('@/lib/passkey/flow').then(({ createPasskeyFlow }) =>
