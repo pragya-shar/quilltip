@@ -445,7 +445,7 @@ test.describe('a phone too short for the whole opening', () => {
 })
 
 test.describe('a wide screen', () => {
-  for (const width of [1024, 1440]) {
+  for (const width of [1280, 1440]) {
     test(`at ${width}, More to read is a side column beside the opening`, async ({
       page,
     }) => {
@@ -459,7 +459,8 @@ test.describe('a wide screen', () => {
       expect(more.x).toBeGreaterThanOrEqual(opening.x + opening.width + 40)
       expect(more.y).toBeLessThan(opening.y + opening.height / 2)
       expect(Math.round(more.width)).toBe(360)
-      // The opening keeps a reading measure.
+      // The opening keeps a full reading measure, and no more.
+      expect(opening.width).toBeGreaterThanOrEqual(544)
       expect(opening.width).toBeLessThanOrEqual(680)
       expect(
         await page.evaluate(
@@ -468,6 +469,24 @@ test.describe('a wide screen', () => {
       ).toBeLessThanOrEqual(0)
     })
   }
+
+  test('at 1024, beside the rail, the opening keeps its measure in one column', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 900 })
+    await page.goto('/')
+    const opening = (await page.getByRole('article').boundingBox())!
+    const more = (await page
+      .getByRole('region', { name: 'More to read' })
+      .boundingBox())!
+    expect(opening.width).toBeGreaterThanOrEqual(544)
+    expect(more.y).toBeGreaterThan(opening.y + opening.height)
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+  })
 
   test('on a phone, More to read stays under the opening', async ({ page }) => {
     await page.goto('/')
