@@ -414,6 +414,11 @@ export const FAILURE_COPY = {
     detail:
       'Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.',
   },
+  /** The request's note could not be saved, so it was not sent. */
+  quickTipsNotSaved: {
+    title: 'Not sent',
+    detail: 'This browser could not save the request. Nothing was sent.',
+  },
   /** The locks across pages were not had this time. */
   quickTipsBusy: {
     title: 'Not sent',

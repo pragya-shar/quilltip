@@ -217,7 +217,7 @@ export type AddMoneyServices = {
    * The flow will not send this approved request (the reader left while
    * the wallet was open): whatever was reserved for it is let go.
    */
-  drop(prepared: PreparedRequest, address: string): void
+  drop(signed: SignedBalanceCall): void
   /** Deletes this browser's copy of a key the network has turned off. */
   forgetKey(keyId: number, address: string): Promise<void>
   /** Client time, ms. */

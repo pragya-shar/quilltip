@@ -239,7 +239,11 @@ While a request of the reader's may still register its key, it stops with:
 
 > Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
 
-These three offer no Try again. When the locks across pages were not had this time, it stops with:
+These three offer no Try again. When the request's note could not be saved, it stops with Try again:
+
+> This browser could not save the request. Nothing was sent.
+
+When the locks across pages were not had this time, it stops with:
 
 > Another Quilltip tab is busy with quick tips. Nothing was sent.
 

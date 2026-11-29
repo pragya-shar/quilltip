@@ -169,10 +169,11 @@ export function useLiveTabServices(): TabServices {
           owner: address,
         })
       },
-      send: (request, onStep) =>
+      send: (request, onStep, beforeSend) =>
         sendContractCall(
           {
             server: rpcServer(),
+            beforeSend,
             sign: async (xdr) =>
               (await wallet.signTransaction(xdr, { address: request.source }))
                 .signedTxXdr,
