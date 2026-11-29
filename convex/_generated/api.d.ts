@@ -29,6 +29,7 @@ import type * as chain_submissions from "../chain/submissions.js";
 import type * as chain_tabClaims from "../chain/tabClaims.js";
 import type * as chain_tabOutside from "../chain/tabOutside.js";
 import type * as chain_tabReadiness from "../chain/tabReadiness.js";
+import type * as chain_tabStateWatch from "../chain/tabStateWatch.js";
 import type * as chain_tabReconcile from "../chain/tabReconcile.js";
 import type * as counts from "../counts.js";
 import type * as crons from "../crons.js";
@@ -208,6 +209,7 @@ declare const fullApi: ApiFromModules<{
   "chain/tabClaims": typeof chain_tabClaims;
   "chain/tabOutside": typeof chain_tabOutside;
   "chain/tabReadiness": typeof chain_tabReadiness;
+  "chain/tabStateWatch": typeof chain_tabStateWatch;
   "chain/tabReconcile": typeof chain_tabReconcile;
   counts: typeof counts;
   crons: typeof crons;

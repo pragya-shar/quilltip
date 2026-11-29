@@ -23,6 +23,7 @@ import {
   acceptorKeyOf,
   readinessLogCode,
   TAB_STATE_MAX_AGE_MS,
+  TAB_STATE_LATE_LOG_CODE,
   TAB_STATE_MAX_SILENCE_MS,
   TAB_STATE_STALE_LOG_CODE,
   evaluateTabReadiness,
@@ -1367,6 +1368,113 @@ describe('a Tab state that is no longer refreshed', () => {
       tabStateReadAt: null,
       refreshedAt: null,
     })
+  })
+
+  it('the operator read says when tab tips stop by the clock, with no clock of its own', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    vi.stubEnv('OPS_USER_IDS', String(s.opsId))
+    const expected = {
+      tabStateReadAt: T0,
+      tabStateMaxSilenceMs: 135 * MIN,
+      tabStateStopsAt: T0 + 135 * MIN,
+    }
+    for (const minutes of [0, 136]) {
+      vi.setSystemTime(T0 + minutes * MIN)
+      expect(await t.query(internal.chain.tabReadiness.read, {})).toMatchObject(
+        expected
+      )
+      expect(
+        await as(t, s.opsId).query(api.chain.tabReadiness.getTabReadiness, {})
+      ).toMatchObject(expected)
+    }
+    await patchConfig(t, null)
+    expect(await t.query(internal.chain.tabReadiness.read, {})).toMatchObject({
+      tabStateReadAt: null,
+      tabStateStopsAt: null,
+    })
+  })
+
+  it('the balance read gives the screens the read time and the limit, and does not move with the clock', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const settlement = async () =>
+      (await as(t, s.readerId).query(api.balance.session, {}))?.settlement
+    const atStart = await settlement()
+    expect(atStart).toMatchObject({
+      enabled: true,
+      tabReady: true,
+      tabStateReadAt: T0,
+      tabStateMaxSilenceMs: TAB_STATE_MAX_SILENCE_MS,
+    })
+    for (const minutes of [135, 136, 7 * 24 * 60]) {
+      vi.setSystemTime(T0 + minutes * MIN)
+      expect(await settlement(), `${minutes} min`).toEqual(atStart)
+    }
+    // Not ready by a stored value: the read says so without the clock.
+    await patchConfig(t, { paused: { core: false, tab: true } })
+    expect(await settlement()).toMatchObject({ tabReady: false })
+  })
+
+  it('the scheduled check warns while refreshes fail, alerts once tab tips stop, and writes nothing', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const lines = () => errors.mock.calls.map((c) => String(c[0]))
+    const check = async (minutes: number, ms = 0) => {
+      errors.mockClear()
+      vi.setSystemTime(T0 + minutes * MIN + ms)
+      return t.mutation(internal.chain.tabStateWatch.check, {})
+    }
+    const before = await t.run(async (ctx) =>
+      ctx.db.query('chainConfig').collect()
+    )
+    // Within the stored-time limit: nothing to say.
+    expect(await check(90)).toBe('ok')
+    expect(lines()).toEqual([])
+    // Past it, tips still go through, and the operator hears it now.
+    expect(await check(90, 1)).toBe('late')
+    expect(lines().map((l) => JSON.parse(l))).toEqual([
+      {
+        code: TAB_STATE_LATE_LOG_CODE,
+        tabStateReadAt: T0,
+        refreshedAt: T0,
+        ageMs: 90 * MIN + 1,
+        stopsAt: T0 + 135 * MIN,
+      },
+    ])
+    expect(await check(135)).toBe('late')
+    // 1 ms past the limit: the alert, with the refusal's code.
+    expect(await check(135, 1)).toBe('stale')
+    expect(lines().map((l) => JSON.parse(l))).toEqual([
+      {
+        code: TAB_STATE_STALE_LOG_CODE,
+        source: 'watch',
+        tabStateReadAt: T0,
+        refreshedAt: T0,
+        ageMs: 135 * MIN + 1,
+        limitMs: 135 * MIN,
+      },
+    ])
+    expect(await check(7 * 24 * 60)).toBe('stale')
+    expect(lines()).toHaveLength(1)
+    // Not ready for another cause: the refresh's own lines say why.
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await check(7 * 24 * 60)).toBe('not_ready')
+    expect(lines()).toEqual([])
+    vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+    expectNoSecret(errors.mock.calls.flat().map(String).join('\n'))
+    // It wrote nothing.
+    expect(
+      await t.run(async (ctx) => ctx.db.query('chainConfig').collect())
+    ).toEqual(before)
+    // A refresh that reads the Tab whole quiets it.
+    await patchConfig(t, {
+      tabStateReadAt: Date.now(),
+      refreshedAt: Date.now(),
+    })
+    expect(await check(7 * 24 * 60)).toBe('ok')
+    expect(lines()).toEqual([])
   })
 
   it('opening a tab is refused the same way', async () => {

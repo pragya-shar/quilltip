@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import { useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 
@@ -27,12 +28,20 @@ const RUNBOOK =
  */
 export function TabReadinessDetail() {
   const readiness = useQuery(api.chain.tabReadiness.getTabReadiness, {})
+  // The read has no clock; this page compares the stop time with its own.
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(id)
+  }, [])
   if (!readiness) return null
+  const stopsAt = readiness.tabStateStopsAt
+  const stale = readiness.ready && stopsAt !== null && now > stopsAt
   return (
     <>
       <dt>Tab tips</dt>
       <dd>
-        {readiness.ready ? (
+        {readiness.ready && !stale ? (
           readiness.v2Enabled ? (
             'Ready'
           ) : (
@@ -45,6 +54,20 @@ export function TabReadinessDetail() {
               ? ': readers cannot open, top up or tip from a tab'
               : ''}
           </span>
+        )}
+      </dd>
+      <dt>Tab state read</dt>
+      <dd>
+        {readiness.tabStateReadAt === null ? (
+          'Never read whole'
+        ) : stale ? (
+          <span className="ops-review-flag">
+            {new Date(readiness.tabStateReadAt).toISOString()}: too old, the
+            server refuses tab tips, opening and top-ups{' '}
+            <code>TAB_NOT_READY_STATE_STALE</code>
+          </span>
+        ) : (
+          `${new Date(readiness.tabStateReadAt).toISOString()}; tab tips stop at ${new Date(stopsAt!).toISOString()} unless a refresh reads the Tab`
         )}
       </dd>
       {readiness.causes.length > 0 ? (

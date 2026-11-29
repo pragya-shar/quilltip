@@ -63,9 +63,13 @@ export const TAB_STATE_MAX_AGE_MS = 90 * 60 * 1000
  * allows: one failed hourly refresh leaves a state up to two hours old in
  * use, and the quarter covers the refresh's own duration and a late cron.
  *
- * Opening a tab and adding money apply it (they pass the time). Tab tips do
- * not yet: their check asks this rule without the time. Reads never do: a
- * read's answer must not depend on the clock.
+ * Opening a tab, adding money and a tab tip (at prepare and at acceptance)
+ * apply it: they pass the time (`tabReadyForOperation`). Reads never do: a
+ * read's answer must not depend on the clock. A read gives the screens the
+ * read time and this limit instead (`tabStateClock`), so a screen applies
+ * the limit by its own clock and says tips are paused before the server
+ * refuses one. A scheduled check (`chain/tabStateWatch`) logs the same line
+ * when the limit passes, whether or not a reader tries anything.
  */
 export const TAB_STATE_MAX_SILENCE_MS = 135 * 60 * 1000
 
@@ -74,6 +78,13 @@ export const TAB_STATE_MAX_SILENCE_MS = 135 * 60 * 1000
  * say ready, so this line is how an operator learns why.
  */
 export const TAB_STATE_STALE_LOG_CODE = 'TAB_NOT_READY_STATE_STALE'
+
+/**
+ * Logged by the scheduled check while the state still counts but is older
+ * than `TAB_STATE_MAX_AGE_MS`: refreshes are failing, and tab tips stop at
+ * `TAB_STATE_MAX_SILENCE_MS` unless one reads the Tab whole before then.
+ */
+export const TAB_STATE_LATE_LOG_CODE = 'TAB_STATE_READ_LATE'
 
 /** In check order. Each has its own log code (`readinessLogCode`). */
 export const TAB_READINESS_CAUSES = [
@@ -215,7 +226,8 @@ export async function readTabReadiness(
 export function tabReadyForOperation(
   env: EnvLike,
   config: Doc<'chainConfig'> | null,
-  now: number
+  now: number,
+  source: 'operation' | 'watch' = 'operation'
 ): boolean {
   if (evaluateTabReadiness(env, config, now).ready) return true
   // Ready by every stored value and refused by the clock: the refresh has
@@ -224,6 +236,9 @@ export function tabReadyForOperation(
     console.error(
       JSON.stringify({
         code: TAB_STATE_STALE_LOG_CODE,
+        // Only the scheduled check names itself; a refused operation's line
+        // stays as it was.
+        ...(source === 'watch' ? { source } : {}),
         tabStateReadAt: config?.tabStateReadAt ?? null,
         refreshedAt: config?.refreshedAt ?? null,
         ageMs:
@@ -235,6 +250,64 @@ export function tabReadyForOperation(
     )
   }
   return false
+}
+
+/**
+ * What a screen needs to apply the clock limit itself, read without the
+ * clock: whether the deployment is ready by every stored value and
+ * setting, when the Tab's state was last read whole, and the limit. A
+ * screen offers opening, top-ups and tab tips only while `tabReady` holds
+ * and its own clock is at most `tabStateMaxSilenceMs` past `tabStateReadAt`
+ * (`lib/payments/tab-state.ts`), the rule the server applies.
+ */
+export type TabStateClock = {
+  tabReady: boolean
+  /** Null when the state was never read whole: then `tabReady` is false. */
+  tabStateReadAt: number | null
+  tabStateMaxSilenceMs: number
+}
+
+export function tabStateClock(
+  env: EnvLike,
+  config: Doc<'chainConfig'> | null
+): TabStateClock {
+  return {
+    tabReady: evaluateTabReadiness(env, config).ready,
+    tabStateReadAt: config?.tabStateReadAt ?? null,
+    tabStateMaxSilenceMs: TAB_STATE_MAX_SILENCE_MS,
+  }
+}
+
+export type TabStateWatch = 'ok' | 'late' | 'stale' | 'not_ready'
+
+/**
+ * The scheduled check: `stale` when the clock limit alone stops tab tips
+ * (logs `TAB_STATE_STALE_LOG_CODE` with `source: 'watch'`), `late` when the
+ * state still counts but is older than `TAB_STATE_MAX_AGE_MS` (logs
+ * `TAB_STATE_LATE_LOG_CODE`), `not_ready` for any other cause (the refresh
+ * logs those), else `ok`. Each log line holds only times.
+ */
+export function watchTabState(
+  env: EnvLike,
+  config: Doc<'chainConfig'> | null,
+  now: number
+): TabStateWatch {
+  if (!evaluateTabReadiness(env, config).ready) return 'not_ready'
+  if (!tabReadyForOperation(env, config, now, 'watch')) return 'stale'
+  const readAt = config?.tabStateReadAt
+  if (readAt !== undefined && now - readAt > TAB_STATE_MAX_AGE_MS) {
+    console.error(
+      JSON.stringify({
+        code: TAB_STATE_LATE_LOG_CODE,
+        tabStateReadAt: readAt,
+        refreshedAt: config?.refreshedAt ?? null,
+        ageMs: now - readAt,
+        stopsAt: readAt + TAB_STATE_MAX_SILENCE_MS,
+      })
+    )
+    return 'late'
+  }
+  return 'ok'
 }
 
 /**
