@@ -298,6 +298,7 @@ const APP_JOBS = [
   'perf-budget',
   'font-fallbacks',
   'e2e-auth',
+  'e2e-auth-webkit',
 ]
 
 /**

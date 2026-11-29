@@ -7,6 +7,7 @@ import { chainTables, tabTables, tipChainFields } from './lib/chain/schema'
 import { lifetimeTotalsFields } from './lib/lifetimeTotalsFields'
 import { countsTables } from './schema/counts'
 import { passagesTables } from './schema/passages'
+import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
 import { writeTables } from './schema/write'
@@ -27,8 +28,9 @@ export default defineSchema({
 
   // Users table
   users: defineTable({
-    // Unique identifiers
-    email: v.string(),
+    // Unique identifiers. A passkey account has no email until the person
+    // adds one.
+    email: v.optional(v.string()),
     username: v.string(),
     // Lowercase copy of username for case-insensitive uniqueness and lookup.
     usernameLower: v.optional(v.string()),
@@ -891,6 +893,7 @@ export default defineSchema({
   ...chainTables,
   ...tabTables,
   ...passagesTables,
+  ...passkeyTables,
   ...countsTables,
   ...sponsorTables,
   ...practiceTables,
