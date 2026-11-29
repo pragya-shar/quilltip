@@ -1,22 +1,48 @@
 /**
  * Loads the passkey flow's code after the page, and says where it stands,
- * so a button can show it: `idle` (not asked yet), `loading`, `ready`, or
- * `failed` (the code did not load; a tap loads it again).
+ * so a button can show it:
+ * - `idle`: not asked yet;
+ * - `loading`: the code or a challenge is on its way;
+ * - `ready`: the code is here and a fresh challenge is held;
+ * - `failed`: the code or the challenge did not come (or did not answer in
+ *   time); a tap tries again;
+ * - `unavailable`: the server refuses passkeys on this page for good
+ *   (`PASSKEY_UNAVAILABLE`, `ORIGIN_NOT_ALLOWED`); no tap can change that.
  *
- * `run` is called from the tap. When the flow is ready it calls the flow's
- * own `run` at once, with nothing awaited first, so the system sheet opens
- * inside that tap. Otherwise it returns null: while loading the button is
- * busy, and after a failure the tap starts a new load. The person then taps
- * again, since a sheet opened after an await could be refused.
+ * `run` is called from the tap. When the flow is ready with a fresh
+ * challenge it calls the flow's own `run` at once, with nothing awaited
+ * first, so the system sheet opens inside that tap. Otherwise it returns
+ * null: while loading the button is busy; with no fresh challenge (it ended,
+ * its renewal failed, or timers were held back in a hidden tab) or after a
+ * failure, the tap fetches again. The person then taps once more, since a
+ * sheet opened after an await could be refused.
  */
 import type { PasskeyResult } from './ceremony'
 
-export type LoaderState = 'idle' | 'loading' | 'ready' | 'failed'
+export type LoaderState =
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'failed'
+  | 'unavailable'
 
 export type LoadedFlow = {
   prepare(): Promise<unknown>
+  /** Whether a fresh challenge is held. */
+  hasFresh(): boolean
   run(): Promise<PasskeyResult> | null
   dispose(): void
+}
+
+/** Refusals no retry can change: the button says passkeys are not here. */
+const PERMANENT = new Set(['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED'])
+
+function serverCode(error: unknown): string | null {
+  const data = (error as { data?: unknown } | null)?.data
+  if (data && typeof data === 'object' && 'code' in data) {
+    return String((data as { code: unknown }).code)
+  }
+  return null
 }
 
 export function createFlowLoader(load: () => Promise<LoadedFlow>) {
@@ -37,6 +63,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
    */
   function start() {
     if (gone || state === 'loading' || state === 'ready') return
+    if (state === 'unavailable') return
     set('loading')
     const loading = flow ? Promise.resolve(flow) : load()
     loading
@@ -52,14 +79,30 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
         (held) => {
           if (held && !gone) set('ready')
         },
-        () => {
-          if (!gone) set('failed')
+        (error: unknown) => {
+          if (gone) return
+          const code = serverCode(error)
+          set(code && PERMANENT.has(code) ? 'unavailable' : 'failed')
         }
       )
   }
 
+  /**
+   * Shown as ready with no fresh challenge (it ended, its renewal failed,
+   * or timers were held back): back to loading, and fetch one.
+   */
+  function refresh() {
+    if (gone || state !== 'ready' || !flow || flow.hasFresh()) return
+    state = 'idle'
+    start()
+  }
+
   function run(): Promise<PasskeyResult> | null {
     if (state === 'ready' && flow) {
+      if (!flow.hasFresh()) {
+        refresh()
+        return null
+      }
       const started = flow.run()
       // The challenge is used once; the button waits for the next one.
       if (started) {
@@ -79,6 +122,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
   return {
     start,
     run,
+    refresh,
     state: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)

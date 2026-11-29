@@ -10,6 +10,7 @@ function fakeFlow() {
   const result = Promise.resolve({ ok: true } as const)
   return {
     prepare: vi.fn(async () => ({})),
+    hasFresh: vi.fn(() => true),
     run: vi.fn(() => result),
     dispose: vi.fn(),
     result,
@@ -163,5 +164,68 @@ describe('createFlowLoader', () => {
     next.resolve({})
     await tick()
     expect(loader.state()).toBe('ready')
+  })
+
+  it('ready but with no fresh challenge (ended, renewal failed, timers held back): a tap fetches and opens nothing', async () => {
+    const flow = fakeFlow()
+    const loader = createFlowLoader(async () => flow)
+    loader.start()
+    await tick()
+    expect(loader.state()).toBe('ready')
+    flow.hasFresh.mockReturnValue(false)
+    expect(loader.run()).toBeNull()
+    expect(flow.run).not.toHaveBeenCalled()
+    expect(loader.state()).toBe('loading')
+    flow.hasFresh.mockReturnValue(true)
+    await tick()
+    expect(loader.state()).toBe('ready')
+    expect(flow.prepare).toHaveBeenCalledTimes(2)
+  })
+
+  it('a renewal that failed (refresh) turns ready into failed when the fetch fails again', async () => {
+    const flow = {
+      ...fakeFlow(),
+      prepare: vi
+        .fn<() => Promise<unknown>>()
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error('offline')),
+    }
+    const loader = createFlowLoader(async () => flow as LoadedFlow)
+    loader.start()
+    await tick()
+    flow.hasFresh.mockReturnValue(false)
+    loader.refresh()
+    expect(loader.state()).toBe('loading')
+    await tick()
+    expect(loader.state()).toBe('failed')
+  })
+
+  it('refresh leaves a button with a fresh challenge alone', async () => {
+    const flow = fakeFlow()
+    const loader = createFlowLoader(async () => flow)
+    loader.start()
+    await tick()
+    loader.refresh()
+    expect(loader.state()).toBe('ready')
+    expect(flow.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('a permanent refusal is unavailable, and no tap asks again', async () => {
+    for (const code of ['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED']) {
+      const flow = {
+        ...fakeFlow(),
+        prepare: vi.fn(async () => {
+          throw Object.assign(new Error('x'), { data: { code } })
+        }),
+      }
+      const loader = createFlowLoader(async () => flow as LoadedFlow)
+      loader.start()
+      await tick()
+      expect(loader.state()).toBe('unavailable')
+      expect(loader.run()).toBeNull()
+      await tick()
+      expect(loader.state()).toBe('unavailable')
+      expect(flow.prepare).toHaveBeenCalledTimes(1)
+    }
   })
 })

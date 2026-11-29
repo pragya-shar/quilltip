@@ -97,6 +97,8 @@ export function PasskeyChoice({
   // Busy until the passkey code has loaded: the label stays and a press is
   // ignored, never lost silently. The email form below works meanwhile.
   const busy = pending || state === 'idle' || state === 'loading'
+  // The server refuses passkeys on this page for good: no press is offered.
+  const unavailable = state === 'unavailable'
   return (
     <div className="qt-signin__passkey" hidden={hidden}>
       <Button
@@ -105,20 +107,23 @@ export function PasskeyChoice({
         size="l"
         block
         loading={busy}
+        unavailable={unavailable || undefined}
         onClick={press}
         aria-describedby={
-          state === 'failed' ? 'signin-passkey-failed' : undefined
+          state === 'failed' || unavailable ? 'signin-passkey-note' : undefined
         }
       >
         Sign in with a passkey
       </Button>
-      {state === 'failed' ? (
+      {state === 'failed' || unavailable ? (
         <p
-          id="signin-passkey-failed"
+          id="signin-passkey-note"
           className="qt-signin__passkey-note"
           role="status"
         >
-          Passkeys did not load. Tap to try again, or use your email.
+          {unavailable
+            ? 'Passkeys are not available on this page. Use your email.'
+            : 'Passkeys did not load. Tap to try again, or use your email.'}
         </p>
       ) : null}
       <p className="qt-signin__divider">

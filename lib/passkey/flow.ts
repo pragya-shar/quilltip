@@ -41,6 +41,8 @@ export type PasskeyConvex = {
 
 export type PasskeyFlow = {
   prepare(): Promise<Prepared>
+  /** Whether a fresh challenge is held: a tap then opens the sheet at once. */
+  hasFresh(): boolean
   run(): Promise<PasskeyResult> | null
   dispose(): void
 }
@@ -51,6 +53,8 @@ export function createPasskeyFlow(
     convex: PasskeyConvex
     /** Convex Auth's `signIn` from `useAuthActions`. */
     signIn: CeremonyDeps['signIn']
+    /** Told when the held challenge is gone and its renewal failed. */
+    onStale?: () => void
   }
 ): PasskeyFlow {
   const ceremony = createCeremony(kind, {
@@ -64,9 +68,11 @@ export function createPasskeyFlow(
         { origin }
       )) as Prepared,
     signIn: deps.signIn,
+    onStale: deps.onStale,
   })
   return {
     prepare: () => ceremony.prepare(),
+    hasFresh: () => ceremony.hasFresh(),
     run() {
       const started = ceremony.run()
       if (!started) return null

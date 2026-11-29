@@ -34,7 +34,9 @@ const idle = (): LoaderState => 'idle'
  * signed in and leave.
  *
  * `state` is for the button: busy while `idle` or `loading`; after
- * `failed`, a tap loads the code again. `run` returns null unless `ready`.
+ * `failed`, a tap loads again; `unavailable` means the server refuses
+ * passkeys on this page, so no tap is offered. `run` returns null unless
+ * `ready` with a fresh challenge.
  *
  * The challenge goes over plain HTTP with no session, not through the
  * page's Convex client: that client counts every request in flight as
@@ -69,12 +71,21 @@ export function usePasskeyAuth(kind: PasskeyKind) {
             },
           },
           signIn: (provider, params) => signInRef.current(provider, params),
+          // A renewal that failed: the button stops reading ready.
+          onStale: () => made.refresh(),
         })
       )
     )
     setLoader(made)
     made.start()
+    // Timers are held back in a hidden tab or a sleeping phone: on return,
+    // a challenge that ended is fetched again before the next tap.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') made.refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
+      document.removeEventListener('visibilitychange', onVisible)
       made.dispose()
       setLoader((current) => (current === made ? null : current))
     }

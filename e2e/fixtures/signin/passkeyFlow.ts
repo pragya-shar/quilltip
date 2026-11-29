@@ -37,12 +37,22 @@ const fixture: Fixture = {
 }
 ;(window as unknown as { passkeyFixture: Fixture }).passkeyFixture = fixture
 
+let held = false
 const flow = {
   prepare() {
     fixture.challenges += 1
-    return challengeGated ? challengeGate.then(() => ({})) : Promise.resolve({})
+    const answered = challengeGated
+      ? challengeGate.then(() => ({}))
+      : Promise.resolve({})
+    return answered.then((p) => {
+      held = true
+      return p
+    })
   },
+  hasFresh: () => held,
   run() {
+    // A challenge is used once.
+    held = false
     fixture.ceremonies += 1
     return Promise.resolve({ ok: false, failure: { kind: 'cancelled' } })
   },

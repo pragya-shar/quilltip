@@ -13,7 +13,7 @@ vi.mock('@simplewebauthn/browser', () => ({
   WebAuthnError: class WebAuthnError extends Error {},
 }))
 
-const { createCeremony, failureOf, RENEW_BEFORE_MS } =
+const { createCeremony, failureOf, RENEW_BEFORE_MS, BEGIN_TIMEOUT_MS } =
   await import('../../lib/passkey/ceremony')
 
 let now = 1_000_000
@@ -126,6 +126,59 @@ describe('passkey ceremony', () => {
     await run
     await new Promise((r) => setTimeout(r, 0))
     expect(begin).toHaveBeenCalledTimes(1)
+  })
+
+  it('says whether a fresh challenge is held', async () => {
+    const c = ceremony()
+    expect(c.hasFresh()).toBe(false)
+    await c.prepare()
+    expect(c.hasFresh()).toBe(true)
+    now += 5 * 60_000 - RENEW_BEFORE_MS + 1
+    expect(c.hasFresh()).toBe(false)
+    c.dispose()
+  })
+
+  it('a challenge request with no answer fails after the time limit, and the next one asks again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      begin.mockImplementationOnce(() => new Promise(() => {}) as never)
+      const c = ceremony()
+      const first = c.prepare()
+      const settled = first.then(
+        () => 'resolved',
+        (e: Error) => e.name
+      )
+      await vi.advanceTimersByTimeAsync(BEGIN_TIMEOUT_MS + 1)
+      expect(await settled).toBe('TimeoutError')
+      await c.prepare()
+      expect(begin).toHaveBeenCalledTimes(2)
+      expect(c.hasFresh()).toBe(true)
+      c.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a renewal that fails tells the screen, with no unhandled rejection', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const onStale = vi.fn()
+      const c = createCeremony('register', {
+        begin,
+        signIn,
+        now: () => now,
+        onStale,
+      })
+      await c.prepare()
+      begin.mockRejectedValueOnce(new Error('offline'))
+      now += 5 * 60_000 - RENEW_BEFORE_MS
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(onStale).toHaveBeenCalledTimes(1)
+      expect(c.hasFresh()).toBe(false)
+      c.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('ignores a second tap while a run is going', async () => {

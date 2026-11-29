@@ -53,10 +53,43 @@ export type CeremonyDeps = {
     params: Record<string, string>
   ) => Promise<unknown>
   now?: () => number
+  /**
+   * Told when the held challenge is gone and a fetch for the next one
+   * failed (a renewal, or the fetch after a run): the screen should stop
+   * offering the button as ready.
+   */
+  onStale?: () => void
 }
 
 /** Renew a held challenge this long before it ends. */
 export const RENEW_BEFORE_MS = 60_000
+
+/** A challenge request with no answer by then is a failure, not a wait. */
+export const BEGIN_TIMEOUT_MS = 15_000
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          Object.assign(new Error('The passkey request did not answer.'), {
+            name: 'TimeoutError',
+          })
+        ),
+      ms
+    )
+    p.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error: unknown) => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
 
 /** True when the browser has WebAuthn at all. Never asks about the platform
  * authenticator: that answer was false in iOS Safari, where passkeys work. */
@@ -107,7 +140,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     const wait = Math.max(1_000, p.expiresAt - now() - RENEW_BEFORE_MS)
     timer = setTimeout(() => {
       held = null
-      void prepare()
+      void prepare().catch(() => deps.onStale?.())
     }, wait)
   }
 
@@ -116,8 +149,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     if (disposed) return Promise.reject(new Error('passkey ceremony closed'))
     if (fresh(held)) return Promise.resolve(held)
     if (fetching) return fetching
-    fetching = deps
-      .begin(window.location.origin)
+    fetching = withTimeout(deps.begin(window.location.origin), BEGIN_TIMEOUT_MS)
       .then((p) => {
         held = p
         schedule(p)
@@ -174,7 +206,7 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
       )
       .finally(() => {
         running = false
-        if (!disposed) void prepare().catch(() => {})
+        if (!disposed) void prepare().catch(() => deps.onStale?.())
       })
   }
 
@@ -184,5 +216,12 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     timer = null
   }
 
-  return { prepare, run, dispose, isRunning: () => running }
+  return {
+    prepare,
+    run,
+    dispose,
+    isRunning: () => running,
+    /** Whether a fresh challenge is held, so a tap starts WebAuthn at once. */
+    hasFresh: () => !disposed && fresh(held),
+  }
 }
