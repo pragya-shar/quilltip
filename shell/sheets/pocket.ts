@@ -1,4 +1,34 @@
 import type { SheetDeclarations } from './types'
 
-/** The pocket package's lazily loaded sheets. Owned by that package. */
-export const sheets: SheetDeclarations = {}
+/**
+ * The pocket package's lazily loaded sheets. Owned by that package. Any
+ * surface may open them before the balance's code has loaded: the tip bar
+ * opens 'add-money' with `{ need }` when the balance is short, and
+ * 'quick-tips' when this device needs its approval.
+ */
+export const sheets: SheetDeclarations = {
+  'add-money': {
+    title: (props: { need?: { display: string } } | null | undefined) =>
+      props?.need ? `Add money to tip ${props.need.display}` : 'Add money',
+    load: () => import('@/components/pocket/sheets/AddMoney'),
+  },
+  // Quick tips: set up or renew on this device (`{ need, verb,
+  // limitReached }`), or turn off for one device (`{ off }`). The body
+  // states which; a short fixed title keeps every first load small.
+  'quick-tips': {
+    title: 'Quick tips',
+    load: () => import('@/components/pocket/sheets/QuickTips'),
+  },
+  withdraw: {
+    title: 'Withdraw',
+    load: () => import('@/components/pocket/sheets/Withdraw'),
+  },
+  'pocket-exact-amount': {
+    title: 'Exact amount',
+    load: () => import('@/components/pocket/sheets/ExactAmount'),
+  },
+  'pocket-receipt': {
+    title: 'Receipt',
+    load: () => import('@/components/pocket/sheets/Receipt'),
+  },
+}

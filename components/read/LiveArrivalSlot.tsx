@@ -3,7 +3,8 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { readAnchor } from '@/lib/tiptap/readAnchors'
 import { loadLiveArrival, type LiveArrivalProps } from './liveArrivalLoader'
-import { READ_TITLE_ID, type ReadArticle } from './readModel'
+import { READ_TITLE_ID } from './readIds'
+import type { IslandArticle } from './readModel'
 
 /**
  * The slot above the tip bar where the Write package's arrival runs, once:
@@ -17,7 +18,7 @@ export function LiveArrivalSlot({
   own,
   onDone,
 }: {
-  article: ReadArticle
+  article: IslandArticle
   armed: boolean
   own: boolean
   onDone: () => void

@@ -44,8 +44,8 @@ a screen can say "as of 4 minutes ago"; null until read).
 `status` stays `ready` (or `closing`) and the dollar value is unknown, never
 "≈ $0.00": `available` is `null`, `price` is `null`, `exact` holds the token
 amount, `amounts` is empty and `noAmountReason` is `'price'` (a control's
-`blocked` is `'price'`). Show `exact` with "Dollar value not available right
-now". Tip-time figures (`pending`, `limits`) are unaffected. The price per
+`blocked` is `'price'`). Show `exact` with "Dollar amounts are not available
+right now, so tipping is paused." Tip-time figures (`pending`, `limits`) are unaffected. The price per
 token is floored to four decimals ($0.12735 reads "$0.1273").
 
 If the reader spent from the balance outside the app, spendable can be
@@ -73,8 +73,12 @@ that is not fails the tip, with nothing charged.
   holds what was pressed: the target, the amount (the button's $1) and a
   request id, fixed at the press. A later change of target (the reader
   selects another line) or of amount does not change it, and a second press
-  while it waits is ignored. When it is sent, its amount is a ceiling
-  against the reader's own ladder, as a tip intent below: never raised.
+  while it waits is ignored. It is sent only at the amount pressed: if the
+  reader's ladder does not offer that amount when the controller is ready,
+  nothing is sent and `missed` is true. A press never sends another
+  amount, lower or higher. It waits at most 3 s: past that it is dropped, nothing is sent, and `missed`
+  is true until the control is pressed again. Say so in place ("Nothing
+  sent. Tap to tip.").
 - `unavailable` (not `null`): this reader cannot tip here from the balance
   (`signed-out`, `no-balance`, `closing`, `device`, `own-article`,
   `not-tippable`, `settlement-off`, `not-loaded`, `absent`). Keep any other
@@ -270,7 +274,10 @@ on the reader side, tips received on the writer side), `reader` (earnings
   boundary, and retries after a failure. Payments failing never takes the
   page with them.
 - `outbox.ts`: tips not yet answered, per user, in `localStorage`; a signed
-  submit is resent unchanged after a reload and accepted once.
+  submit is resent unchanged after a reload and accepted once. An unsigned
+  tip resumes in the session where the reader pressed Send. After a new
+  sign-in, or if an older entry has no session recorded, it waits in Balance
+  for the reader to press Send again.
 - `send-queue.ts`, `tip-machine.ts`, `tip.ts`, `live/signer.ts`: sending.
 - `views.ts`: server answers to the view types above.
 - `copy.ts`: the provisional screens' words.

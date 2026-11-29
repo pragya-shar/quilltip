@@ -18,12 +18,15 @@ import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import { useTippedLines } from '@/hooks/read/tippedLines'
 import { useArticleView } from '@/hooks/read/useArticleView'
 import type { ChosenLine, LineEngineApi } from './LineEngine'
+import { LiveBoundary } from './LiveBoundary'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
 import { loadLiveTip } from './liveTipLoader'
 import type { PaintedSpan } from './paintPassages'
-import { READ_BODY_ID, type ReadArticle } from './readModel'
+import { READ_BODY_ID } from './readIds'
+import type { IslandArticle } from './readModel'
 import { TipBar, type SentTip } from './TipBar'
 import type { TipFirstPaint } from './tipFirstPaint'
+import { useHeldTip } from './useHeldTip'
 
 /**
  * The lines (choosing, marks, the tick, anchors, the place, resumed
@@ -46,7 +49,7 @@ export function ReaderIsland({
   article,
   tip,
 }: {
-  article: ReadArticle
+  article: IslandArticle
   /** The tip bar's first paint, from the server. */
   tip: TipFirstPaint
 }) {
@@ -56,9 +59,9 @@ export function ReaderIsland({
   const tippedBefore = useTippedLines(article.id)
   const signedIn = useBalanceReading().auth === 'signed-in'
   const keptOnServer = useKeptLines(article.id, signedIn)
-  const [kept, setKept] = useState<(PaintedSpan & { id: Id<'highlights'> })[]>(
-    []
-  )
+  const [kept, setKept] = useState<
+    (PaintedSpan & { id: Id<'highlights'>; text: string })[]
+  >([])
   // Kept lines come back from the server on every open; a Keep or a
   // removal here shows at once and is confirmed when the server answers.
   useEffect(() => {
@@ -107,8 +110,21 @@ export function ReaderIsland({
   const [Live, setLive] = useState<ComponentType<LiveTipProps> | null>(null)
   const [live, setLiveValue] = useState<LiveTipValue | null>(null)
   const [liveFailed, setLiveFailed] = useState(false)
+  // A new boundary for each load, so Try again draws the code afresh.
+  const [liveRun, setLiveRun] = useState(0)
+  // A tip on its way when the code throws stays "checking" (useHeldTip).
+  const held = useHeldTip(setLiveValue)
+  const onLive = held.onLive
+  const heldPhase = held.phase
+  const liveThrew = useCallback(() => {
+    held.threw()
+    setLiveValue(null)
+    setLive(null)
+    setLiveFailed(true)
+  }, [held])
   const loadLive = useCallback(() => {
     setLiveFailed(false)
+    setLiveRun((run) => run + 1)
     loadLiveTip().then(
       (module) => setLive(() => module.LiveTip),
       () => setLiveFailed(true)
@@ -140,11 +156,14 @@ export function ReaderIsland({
   // Keep is a toggle on the chosen line (KeepButton). A kept line keeps
   // its highlight id, so letting it go removes that highlight.
   const [keepPending, setKeepPending] = useState(false)
+  // Kept only where the kept text is the chosen line's: after an edit, a
+  // kept row at these offsets may name another sentence.
   const keptHere = passage
     ? kept.find(
         (k) =>
           k.startOffset === passage.startOffset &&
-          k.endOffset === passage.endOffset
+          k.endOffset === passage.endOffset &&
+          k.text === passage.text
       )
     : undefined
   const keepLine = useCallback(
@@ -153,7 +172,12 @@ export function ReaderIsland({
       if (id !== null)
         setKept((list) => [
           ...list,
-          { startOffset: line.startOffset, endOffset: line.endOffset, id },
+          {
+            startOffset: line.startOffset,
+            endOffset: line.endOffset,
+            text: line.text,
+            id,
+          },
         ])
     },
     [actions, article.id]
@@ -212,7 +236,9 @@ export function ReaderIsland({
       />
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
-        <Live article={article} passage={passage} onLive={setLiveValue} />
+        <LiveBoundary key={liveRun} onError={liveThrew}>
+          <Live article={article} passage={passage} onLive={onLive} />
+        </LiveBoundary>
       ) : null}
       {tip.control ? (
         <TipBar
@@ -220,9 +246,9 @@ export function ReaderIsland({
           firstPaint={tip}
           live={live}
           liveFailed={liveFailed}
+          heldPhase={heldPhase}
           onRetryLive={loadLive}
           passage={passage}
-          onClear={clear}
           kept={Boolean(keptHere)}
           keepPending={keepPending}
           onKeepChange={(next) => void onKeepChange(next)}

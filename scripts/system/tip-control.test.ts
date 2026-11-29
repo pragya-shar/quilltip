@@ -18,7 +18,7 @@ describe('tip button words', () => {
       tipButtonParts({ phase: 'idle' }, three, 'article', 'Tomás Reyes')
     ).toEqual({ words: 'Tip Tomás', amount: '$3' })
     expect(tipButtonParts({ phase: 'idle' }, three, 'article')).toEqual({
-      words: 'Tip',
+      words: 'Tip the writer',
       amount: '$3',
     })
     expect(
@@ -101,7 +101,7 @@ describe('tip button words', () => {
 
   it('explains a refusal and being offline, and nothing else', () => {
     expect(tipNote({ phase: 'failed', amount: three })).toBe(
-      'That tip did not go through. You were not charged.'
+      'That tip did not go through. Your $3 is back in your balance. You were not charged.'
     )
     expect(tipNote({ phase: 'offline', amount: three })).toBeNull()
     expect(tipNote({ phase: 'sent', amount: three })).toBeNull()
@@ -112,6 +112,38 @@ describe('the writer', () => {
   it('is named by first name on the button', () => {
     expect(firstName('Tomás Reyes')).toBe('Tomás')
     expect(firstName('  Noor  ')).toBe('Noor')
+  })
+
+  it('names the writer by the first word with a letter, and never by an address', () => {
+    expect(firstName('🌿 Mara Ito')).toBe('Mara')
+    expect(firstName('A')).toBe('A')
+    expect(firstName('mara.ito@example.com')).toBe('the writer')
+    expect(firstName('mara＠example.com Ito')).toBe('the writer')
+    expect(firstName('🌿 🌱')).toBe('the writer')
+    expect(firstName('')).toBe('the writer')
+    expect(firstName('   ')).toBe('the writer')
+    // Longer than 20 characters: the title would fill with it.
+    expect(firstName('M'.repeat(60))).toBe('the writer')
+    expect(firstName('Maximiliana Wolfeschlegelsteinhausenberger')).toBe(
+      'Maximiliana'
+    )
+    // Counted as a reader sees them: 20 accented letters made of two code
+    // points each are 20 characters, not 40.
+    const accented = 'e\u0301'.repeat(20)
+    expect(firstName(accented)).toBe(accented)
+    expect(firstName(accented + 'e')).toBe('the writer')
+  })
+
+  it('the button says "Tip the writer" for a name it cannot show', () => {
+    const one = { phase: 'idle' } as const
+    const named = tipButtonParts(one, three, 'article', 'Mara Ito')
+    expect(named.words).toBe('Tip Mara')
+    expect(
+      tipButtonParts(one, three, 'article', 'mara@example.com').words
+    ).toBe('Tip the writer')
+    expect(
+      tipButtonParts(one, three, 'passage', 'mara@example.com').words
+    ).toBe('Tip this line')
   })
 })
 
@@ -174,6 +206,8 @@ describe('one amount for the label and the press', () => {
     expect(pressHoldAfter('needs-funds')).toBeGreaterThanOrEqual(400)
     for (const phase of ['idle', 'sending', 'sent', 'offline'] as const)
       expect(pressHoldAfter(phase), phase).toBe(0)
+    // Out of a tip that was not known, a new one takes a fresh press.
+    expect(pressHoldAfter('idle', 'checking')).toBeGreaterThanOrEqual(400)
   })
 
   it('lets the reader choose the amount only where the button sends it', () => {

@@ -14,4 +14,16 @@ export const checks: readonly AppCheck[] = [
       'e2e/fixtures/read/no-script.config.ts',
     ],
   },
+  {
+    // From Today's Read more to the article with scripts on, at 390 with
+    // touch: it lands on the continuation and stays there.
+    name: 'article from Today',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/read/from-today.config.ts',
+    ],
+  },
 ]

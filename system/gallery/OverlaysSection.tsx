@@ -5,23 +5,41 @@ import { Button } from '../components/Button'
 import { Dialog } from '../components/Dialog'
 import { Menu } from '../components/Menu'
 import { Notice } from '../components/Notice'
+import { Choice } from '../components/Choice'
+import { Choices } from '../components/Choices'
+import { CopyLinkChoice } from '../components/CopyLinkChoice'
 import { Sheet } from '../components/Sheet'
 import { TestnetNote } from '../components/TestnetNote'
+import { TextLink } from '../components/TextLink'
 import { LinkIcon, SaveImageIcon, ShareIcon } from '../icons'
 import { showToast } from '../toast'
 import { GallerySection } from './GallerySection'
 import { Specimen } from './Specimen'
 
+/** The sample line's own address, on this page. */
+function sampleLineAddress() {
+  return typeof location === 'undefined'
+    ? '/system/reading#s-p-1'
+    : `${location.origin}/system/reading#s-p-1`
+}
+
 /** Sheet, dialog, menu, toasts and notices. */
 export function OverlaysSection() {
   const [sheet, setSheet] = useState(false)
   const [dialog, setDialog] = useState(false)
+  const [choices, setChoices] = useState(false)
   return (
     <GallerySection id="overlays" title="Sheets, dialogs, menus and messages">
       <Specimen name="Sheet">
         <Button variant="secondary" onClick={() => setSheet(true)}>
           Open the sheet
         </Button>
+        {/* A page of the app to go to after the sheet: its back control
+            comes back here (e2e/sheet-back.spec.ts). */}
+        <p>
+          Then open{' '}
+          <TextLink href="/system/reading">the sample reading page</TextLink>.
+        </p>
         <Sheet
           open={sheet}
           onClose={() => setSheet(false)}
@@ -45,6 +63,32 @@ export function OverlaysSection() {
             Drag the top of the sheet down to close it, press Escape, or use the
             close button.
           </p>
+        </Sheet>
+      </Specimen>
+      <Specimen name="Choices">
+        <Button variant="secondary" onClick={() => setChoices(true)}>
+          Open the choices
+        </Button>
+        <Sheet
+          open={choices}
+          onClose={() => setChoices(false)}
+          title="Tip this line $1"
+          description="to Tomás Reyes"
+        >
+          <Choices
+            note="This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser."
+            onDismiss={() => setChoices(false)}
+          >
+            <CopyLinkChoice primary href={sampleLineAddress()}>
+              Copy link to this line
+            </CopyLinkChoice>
+            <Choice
+              cost="This spends $1 from your Stellar wallet, not from your Quilltip balance."
+              onSelect={() => setChoices(false)}
+            >
+              Tip $1 from your wallet
+            </Choice>
+          </Choices>
         </Sheet>
       </Specimen>
       <Specimen name="Dialog">
@@ -109,6 +153,8 @@ export function OverlaysSection() {
               icon: SaveImageIcon,
               onSelect: () => {},
             },
+            // A link item: the list goes when it is chosen.
+            { id: 'top', label: 'Back to the top', href: '#content' },
             {
               id: 'report',
               label: 'Report this article',
@@ -142,7 +188,7 @@ export function OverlaysSection() {
               showToast({
                 tone: 'failure',
                 title: 'That tip did not go through',
-                description: 'You were not charged.',
+                description: 'The server refused it. You were not charged.',
               })
             }
           >
@@ -158,8 +204,7 @@ export function OverlaysSection() {
       </Specimen>
       <Specimen name="Notice, pending" wide>
         <Notice tone="pending" title="Some tips are taking longer than usual">
-          They stay “On its way” until they arrive. If one cannot complete, it
-          shows here and the reader is not charged.
+          They show as On its way until they arrive or stay with the reader.
         </Notice>
       </Specimen>
       <Specimen name="Notice, failure">

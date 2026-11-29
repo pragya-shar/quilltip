@@ -8,20 +8,21 @@ All payment development targets Stellar **testnet**.
 
 ## Layout
 
-| Path           | Crate                  | Kind          | Status                                  |
-| -------------- | ---------------------- | ------------- | --------------------------------------- |
-| `shared/`      | `quilltip-shared`      | rlib          | Constants, identifiers, TTL, fee math   |
-| `core/`        | `quilltip-core`        | cdylib + rlib | Skeleton                                |
-| `tab/`         | `quilltip-tab`         | cdylib + rlib | Implemented (see below)                 |
-| `article-nft/` | `quilltip-article-nft` | cdylib + rlib | Article NFT (replaces the v1 crate)     |
-| `tipping/`     | `quilltip-tipping`     | cdylib        | v1, outside the workspace until cutover |
+| Path           | Crate                  | Kind          | Status                                |
+| -------------- | ---------------------- | ------------- | ------------------------------------- |
+| `shared/`      | `quilltip-shared`      | rlib          | Constants, identifiers, TTL, fee math |
+| `core/`        | `quilltip-core`        | cdylib + rlib | Skeleton                              |
+| `tab/`         | `quilltip-tab`         | cdylib + rlib | Implemented (see below)               |
+| `article-nft/` | `quilltip-article-nft` | cdylib + rlib | Article NFT (replaces the v1 crate)   |
 
 `Cargo.toml` defines the workspace, the exact dependency pins and the shared
 release profile. `rust-toolchain.toml` pins Rust 1.94.1 and `wasm32v1-none`.
 `Cargo.lock` is committed and every command uses `--locked`.
 
 The v1 article NFT source stays in git history; its last version on
-`overhaul/v2` is at commit `c8746e8`.
+`overhaul/v2` is at commit `c8746e8`. The v1 tipping contract (`tipping/`)
+was removed after the cutover hold; its last version on `overhaul/v2` is at
+commit `6bad610`.
 
 ## Shared crate
 
@@ -68,6 +69,10 @@ npx prettier --write contracts/shared/test-vectors.json
 | `tab/test-vectors.json`           | Settlement sequence: payload and acceptance bytes, signatures and expected contract results  |
 | `tab/testdata/upgrade_probe.wasm` | Upgrade test fixture: this crate built with `--features upgrade-probe` (`src/probe.rs`)      |
 | `tab/fuzz/`                       | cargo-fuzz targets `settle_vouchers` and `voucher_decode` (own workspace, nightly toolchain) |
+
+`tab/testdata/tab_v3_2773ff1e.wasm` is the old-state upgrade fixture: the
+Tab code deployed on testnet before grants, read from the network (SHA-256
+`2773ff1e…`).
 
 The resource figures at the maximum batch print with:
 

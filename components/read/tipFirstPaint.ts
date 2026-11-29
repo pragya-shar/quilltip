@@ -1,41 +1,60 @@
-import { formatMoney } from '@/lib/payments/money'
+import { formatMoney, money } from '@/lib/payments/money'
 import { articleIdOf } from '@/lib/payments/target'
 import type { Money } from '@/lib/payments/types'
+import {
+  defaultChoice,
+  publicChoices,
+  type PublicTerms,
+} from '@/lib/payments/views'
 
 /**
- * What the server knows of the tip bar before any script: whether this id
- * can take a tip control at all, and the amount the button states first.
- * Plain data, so the bar draws its first paint with no payments code; the
- * money layer replaces it once its code has loaded. Import this module from
- * server code only (ArticleView): it reads the layer's money and target
- * helpers, which never belong in a first load. Client code imports its type.
+ * What the server knows of the tip bar before any script, as plain data,
+ * so the bar draws its first paint with no payments code; the money layer
+ * replaces it once its code has loaded. Import this module from server
+ * code only (ArticleView): it reads the layer's helpers, which never belong
+ * in a first load. Client code imports its type.
  */
 export type TipFirstPaint = {
   /** False for an id that is not a document id: no tip control at all. */
   control: boolean
-  /** The amount the button states before the layer answers ("$1.00"),
-   * and the same in the layer's short form for the button ("$1"). */
-  amount: Money
-  short: Money
+  /** Whether the public tip terms were read in time. */
+  known: boolean
+  /**
+   * The amount a reader is offered before choosing, by the money layer's
+   * own rule: its default (`defaultChoice`) among the public amounts
+   * (`publicChoices`), "$1.00" and its short form "$1". Null when no amount
+   * fits (no price), or when the terms were not read in time.
+   */
+  offer: { amount: Money; short: Money } | null
 }
 
 /**
- * The default the money layer's controller states before its engine has
- * computed one ($1). A signed-in reader whose default is $1 and who has
- * enough balance sees the same words before and after the layer loads.
+ * The first paint from the public terms (`balance.publicTipTerms`), with
+ * the rule the engine applies: the ladder amounts within the minimum and
+ * the per-tip cap, and the default among them ($1 when it fits, else the
+ * smallest). A signed-in reader with enough balance and today's limit left,
+ * who has not chosen another amount, is offered the same; the server
+ * cannot know their balance, their limit used today, an earlier choice or
+ * a price that moved since, so the bar checks the amount again at the
+ * press it hands over.
  */
-const FIRST_PAINT_CENTS = 100
-
-export function tipFirstPaint(articleId: string): TipFirstPaint {
+export function tipFirstPaint(
+  articleId: string,
+  terms: PublicTerms | undefined
+): TipFirstPaint {
+  const cents = terms === undefined ? null : defaultChoice(publicChoices(terms))
   return {
     control: articleIdOf(articleId) !== null,
-    amount: {
-      cents: FIRST_PAINT_CENTS,
-      display: formatMoney(FIRST_PAINT_CENTS),
-    },
-    short: {
-      cents: FIRST_PAINT_CENTS,
-      display: formatMoney(FIRST_PAINT_CENTS, { short: true }),
-    },
+    known: terms !== undefined,
+    offer:
+      cents === null
+        ? null
+        : {
+            amount: money(cents),
+            short: {
+              ...money(cents),
+              display: formatMoney(cents, { short: true }),
+            },
+          },
   }
 }

@@ -5,6 +5,7 @@ import {
   safeImageSrc,
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
+import { shownCoverImage } from '@/lib/tiptap/articleImage'
 
 /**
  * What the reading view shows of a published article: plain data the server
@@ -41,6 +42,33 @@ export type ReadArticle = {
   version: { updatedAt?: number; contentVersion?: number }
 }
 
+/**
+ * What the browser's islands read of the article: the server page passes
+ * only these, so the rest (dates, cover, avatar) is not sent twice in the
+ * page's server payload.
+ */
+export type IslandArticle = Pick<
+  ReadArticle,
+  'id' | 'slug' | 'title' | 'href' | 'tippable' | 'version'
+> & { writer: Pick<ReadArticle['writer'], 'name' | 'firstName' | 'username'> }
+
+export function islandArticle(article: ReadArticle): IslandArticle {
+  const { id, slug, title, href, tippable, version, writer } = article
+  return {
+    id,
+    slug,
+    title,
+    href,
+    tippable,
+    version,
+    writer: {
+      name: writer.name,
+      firstName: writer.firstName,
+      username: writer.username,
+    },
+  }
+}
+
 export type ReadNextItem = {
   id: string
   title: string
@@ -71,6 +99,18 @@ export function publishedLabel(at: number, now: number = Date.now()): string {
     year: sameYear ? undefined : 'numeric',
     timeZone: 'UTC',
   }).format(date)
+}
+
+/**
+ * The cover readers see, or null: the site's cover rule first
+ * (`shownCoverImage`: a cover from another host counts as none, on the
+ * page and in its cards alike), then the reading view's image rule.
+ */
+export function readCover(
+  cover: string | null | undefined,
+  sources: ReadingSources = deploymentSources()
+): string | null {
+  return safeImageSrc(shownCoverImage(cover), sources)
 }
 
 export function toReadArticle(
@@ -105,7 +145,7 @@ export function toReadArticle(
       ? new Date(article.publishedAt).toISOString()
       : null,
     // Under the same rule as body images: this deployment's storage only.
-    coverImage: safeImageSrc(article.coverImage, sources),
+    coverImage: readCover(article.coverImage, sources),
     tippable: null,
     version: {
       updatedAt: article.updatedAt,
@@ -114,8 +154,9 @@ export function toReadArticle(
   }
 }
 
-/** The body's ids in the server HTML, which the islands attach to. */
-export const READ_BODY_ID = 'read-body'
-/** The article's title, the h1. */
-export const READ_TITLE_ID = 'read-title'
-export const READ_MARGIN_ID = 'read-margin'
+export {
+  READ_BODY_ID,
+  READ_TITLE_ID,
+  READ_MARGIN_ID,
+  READ_KEYS_ID,
+} from './readIds'

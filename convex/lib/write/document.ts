@@ -280,8 +280,27 @@ function paragraphText(node: Record<string, unknown>): string {
 }
 
 /**
- * The text of the first non-empty paragraph, cut at `FIRST_LINE_MAX`
- * characters on a word.
+ * Control characters (C0, DEL, C1) and the bidirectional embedding,
+ * override and isolate characters. A first line is shown as plain text in
+ * a list: none of these can change how the line around it reads.
+ */
+const LINE_UNSAFE =
+  /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+/**
+ * Cuts a string at `max` UTF-16 units without splitting a character: a
+ * high surrogate left alone at the end is dropped. A stored string must not
+ * hold an unpaired surrogate (Convex refuses it).
+ */
+function cutAt(text: string, max: number): string {
+  const cut = text.slice(0, max)
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
+/**
+ * The text of the first non-empty paragraph, without control or direction
+ * characters, cut at `FIRST_LINE_MAX` UTF-16 units on a word, else on a
+ * character boundary.
  */
 export function firstLineOf(content: unknown): string {
   let found = ''
@@ -295,11 +314,12 @@ export function firstLineOf(content: unknown): string {
     return Array.isArray(r.content) && r.content.some(visit)
   }
   visit(content)
+  found = found.replace(LINE_UNSAFE, '').replace(/\s+/g, ' ').trim()
   if (found.length <= FIRST_LINE_MAX) return found
   const cut = found.slice(0, FIRST_LINE_MAX + 1)
   const space = cut.lastIndexOf(' ')
   return (
-    space > 0 ? cut.slice(0, space) : cut.slice(0, FIRST_LINE_MAX)
+    space > 0 ? cut.slice(0, space) : cutAt(found, FIRST_LINE_MAX)
   ).trimEnd()
 }
 

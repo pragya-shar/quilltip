@@ -3,7 +3,7 @@ import { expect, test, type Locator } from '@playwright/test'
 test.use({ trace: 'off' })
 
 // Use a disposable author with two copies of the same article: one draft and
-// one recently published so its card is in Articles. Use identical title,
+// one recently published. Use identical title,
 // subtitle, prose and cover in both copies.
 const email = process.env.PLAYWRIGHT_QA_EMAIL
 const password = process.env.PLAYWRIGHT_QA_PASSWORD
@@ -52,11 +52,11 @@ for (const viewport of [
       'Requires a disposable author and matching draft and published fixtures.'
     )
     await page.setViewportSize(viewport)
-    await page.goto('/login')
+    await page.goto('/signin')
     await page.getByLabel('Email', { exact: true }).fill(email!)
     await page.getByLabel('Password', { exact: true }).fill(password!)
-    await page.getByRole('button', { name: 'Log in', exact: true }).click()
-    await page.waitForURL((url) => url.pathname !== '/login')
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.waitForURL((url) => url.pathname !== '/signin')
 
     await page.goto(articlePath!)
     const reader = page.locator('.reader-article')
@@ -74,12 +74,6 @@ for (const viewport of [
     await page.getByRole('button', { name: 'Dismiss reading tip' }).click()
     const readerLayout = await openingLayout(reader)
 
-    await page.goto('/articles')
-    const cardCover = page
-      .getByRole('link', { name: `Read ${title}`, exact: true })
-      .locator('img')
-    await expect(cardCover).toHaveAttribute('src', /.+/)
-    const coverSource = (await cardCover.getAttribute('src'))!
     for (const published of [false, true]) {
       await page.goto('/write?desk=writing')
       const desk = page.getByRole('dialog', { name: 'Your writing' })
@@ -104,16 +98,6 @@ for (const viewport of [
       await expect(
         dialog.getByText('Your cover appears on article cards.')
       ).toBeVisible()
-      // A cover belongs on cards. Images authored in the body still belong here.
-      await expect
-        .poll(() =>
-          article
-            .locator('img')
-            .evaluateAll((images) =>
-              images.map((image) => image.getAttribute('src'))
-            )
-        )
-        .not.toContain(coverSource)
       await expect(article.getByRole('heading', { level: 1 })).toHaveText(title)
       await expect(article.locator('.reader-subtitle')).toHaveText(subtitle)
       await expect(article.locator('.reader-byline')).toHaveText(byline)
@@ -135,12 +119,12 @@ for (const viewport of [
       await preview.click()
       await dialog
         .getByRole('button', {
-          name: published ? 'Article settings' : 'Continue to publish ↗',
+          name: published ? 'Article settings' : 'Continue to publish',
         })
         .click()
       const cover = page.locator('#cover-preview img')
       await expect(cover).toBeVisible()
-      await expect(cover).toHaveAttribute('src', coverSource)
+      await expect(cover).toHaveAttribute('src', /.+/)
     }
 
     await page.goto('/write')

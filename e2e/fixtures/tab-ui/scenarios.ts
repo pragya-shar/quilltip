@@ -17,7 +17,7 @@ import {
 } from './backend'
 import { FIXTURE_WRITER } from './constants'
 
-export type View = 'home' | 'tip' | 'collect' | 'stats'
+export type View = 'home' | 'tip' | 'collect' | 'stats' | 'wallet'
 
 export type DeviceSetup =
   | 'none'
@@ -66,7 +66,7 @@ function open(s: FixtureState, xlm = 20) {
 
 function history(s: FixtureState) {
   s.tips = [
-    tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 20 * 60_000 }),
+    tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 2 * 60_000 }),
     tipRow(1, 'SETTLED'),
     tipRow(2, 'SHORTFALL'),
     tipRow(3, 'UNPAID'),
@@ -78,7 +78,27 @@ function history(s: FixtureState) {
       BigInt(s.tab.confirmedBalance) + BigInt(0)
     ).toString()
   recomputeTab(s)
-  s.oldestUnsettledAt = NOW - 20 * 60_000
+  s.oldestUnsettledAt = NOW - 2 * 60_000
+}
+
+/**
+ * A tab whose tips still settling exceed its balance (#617): 1 XLM in the
+ * tab, 1.3 XLM settling, for example after a settlement paid outside the
+ * app. Nothing more can settle until the reader tops up.
+ */
+function short(s: FixtureState) {
+  open(s, 1)
+  s.tips = [
+    tipRow(0, 'ACCEPTED', {
+      amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
+      acceptedAt: NOW - 3 * 60_000,
+    }),
+    tipRow(1, 'SHORTFALL', {
+      amount: ((BigInt(5) * XLM) / BigInt(10)).toString(),
+    }),
+    tipRow(2, 'SETTLED'),
+  ]
+  recomputeTab(s)
 }
 
 function writer(
@@ -99,8 +119,13 @@ function writer(
     unpaidPairs: 0,
     shortfallPairs: 0,
     shortfallNet: '0',
+    parkedPairs: 0,
+    parkedNet: '0',
+    oldestParkedAt: null,
     settlementEnabled: true,
-    oldestUnsettledAt: NOW - 2 * 3_600_000,
+    settlementExpectedWithinMs: 75_000,
+    // Younger than the 5 minutes after which the screens call settlement late.
+    oldestUnsettledAt: NOW - 2 * 60_000,
     settleWindowEndsSoon: false,
     ...o,
   }
@@ -132,6 +157,62 @@ const S: Scenario[] = [
     view: 'home',
     device: 'ready',
     seed: (s) => open(s, 10),
+  },
+  {
+    id: 'home-short',
+    title: 'Open tab, tips still settling exceed the balance',
+    view: 'home',
+    device: 'ready',
+    seed: short,
+  },
+  {
+    id: 'wallet-short',
+    title: 'Wallet tip history and receipts, tab short (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: short,
+  },
+  {
+    id: 'wallet-short-tab-loading',
+    title: 'Wallet tip history, tab short, tab still loading (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: (s) => {
+      short(s)
+      s.tabPending = true
+    },
+  },
+  {
+    id: 'wallet-zero',
+    title: 'Wallet tip history, tab holds exactly what its tips need (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: (s) => {
+      // 0.8 XLM in the tab, 0.8 XLM settling: available is exactly 0.
+      openTab(s, (BigInt(8) * XLM) / BigInt(10))
+      s.tips = [
+        tipRow(0, 'ACCEPTED', {
+          amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
+          acceptedAt: NOW - 3 * 60_000,
+        }),
+        tipRow(2, 'SETTLED'),
+      ]
+      recomputeTab(s)
+    },
+  },
+  {
+    id: 'wallet-funded',
+    title: 'Wallet tip history and receipts, tab covers its tips (#643)',
+    view: 'wallet',
+    device: 'ready',
+    seed: (s) => {
+      open(s, 10)
+      s.tips = [
+        tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 }),
+        tipRow(2, 'SETTLED'),
+      ]
+      recomputeTab(s)
+    },
   },
   {
     id: 'home-loading',
@@ -239,7 +320,7 @@ const S: Scenario[] = [
     device: 'ready',
     seed: (s) => {
       open(s)
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 9 * 3_600_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 20 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -250,7 +331,7 @@ const S: Scenario[] = [
     device: 'ready',
     seed: (s) => {
       open(s)
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
       s.settleWindowEndsSoon = true
     },
@@ -263,7 +344,19 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s)
       s.settlementEnabled = false
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
+      recomputeTab(s)
+    },
+  },
+  {
+    id: 'home-not-ready',
+    title: 'Settlement on, keys not ready, a tip waiting',
+    view: 'home',
+    device: 'ready',
+    seed: (s) => {
+      open(s)
+      s.tabReady = false
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -295,6 +388,20 @@ const S: Scenario[] = [
       open(s, 12)
       s.tab!.status = 'CLOSING'
       s.tab!.withdrawUnlockLedger = LEDGER + 2 * DAY
+    },
+  },
+  {
+    // The estimated day has passed, the unlock ledger has not: the latest
+    // ledger read is two days old (#671).
+    id: 'home-closing-overdue',
+    title: 'Closing: the estimate has passed, the ledger has not',
+    view: 'home',
+    device: 'ready',
+    seed: (s) => {
+      open(s, 12)
+      s.tab!.status = 'CLOSING'
+      s.tab!.withdrawUnlockLedger = LEDGER + 10
+      s.clockLagMs = 2 * 86_400_000
     },
   },
   {
@@ -728,6 +835,13 @@ const S: Scenario[] = [
     },
   },
   {
+    id: 'tip-short',
+    title: 'Quick tip: the tab is short',
+    view: 'tip',
+    device: 'ready',
+    seed: short,
+  },
+  {
     id: 'tip-key-limit',
     title: 'Quick tip: key limit',
     view: 'tip',
@@ -879,6 +993,16 @@ const S: Scenario[] = [
     },
   },
   {
+    id: 'tip-not-ready',
+    title: 'Quick tip: settlement on, keys not ready',
+    view: 'tip',
+    device: 'ready',
+    seed: (s) => {
+      open(s)
+      s.tabReady = false
+    },
+  },
+  {
     id: 'tip-signed-out',
     title: 'Quick tip: signed out',
     view: 'tip',
@@ -946,6 +1070,17 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s)
       s.tab!.tipLimits = tipLimitsFor({ tipMax: '25000000' })
+    },
+  },
+  {
+    // A maximum of whole dollars: $4, never "$4.00" (#676).
+    id: 'dialog-whole-max',
+    title: 'Tip dialog: a 40 XLM tab tip maximum, $4 at the price',
+    view: 'tip',
+    device: 'ready',
+    seed: (s) => {
+      open(s)
+      s.tab!.tipLimits = tipLimitsFor({ tipMax: '400000000' })
     },
   },
   {
@@ -1043,6 +1178,21 @@ const S: Scenario[] = [
     seed: (s) => writer(s),
   },
   {
+    // A large settled total at full precision: every stroop shows (#676).
+    id: 'stats-worst',
+    title: 'Stats: worst case total',
+    view: 'stats',
+    device: 'none',
+    stats: {
+      tipCount: 123456,
+      earnedStroops: '1234567890123456',
+      estimatedUsd: 12345678.9,
+      complete: true,
+      source: 'lifetime',
+    },
+    seed: (s) => writer(s),
+  },
+  {
     id: 'collect-ready',
     title: 'Collect: earnings ready',
     view: 'collect',
@@ -1082,7 +1232,7 @@ const S: Scenario[] = [
     title: 'Collect: settlement delayed',
     view: 'collect',
     device: 'none',
-    seed: (s) => writer(s, { oldestUnsettledAt: NOW - 10 * 3_600_000 }),
+    seed: (s) => writer(s, { oldestUnsettledAt: NOW - 20 * 60_000 }),
   },
   {
     id: 'collect-settlement-off',

@@ -21,12 +21,16 @@ import { mkdir, writeFile } from 'fs/promises'
 import path from 'path'
 import { gzipSync } from 'zlib'
 import { startFixtureBackend } from './fixture-backend'
+import {
+  fixtureBackendPort,
+  perfPort,
+  startProductionApp,
+} from './production-app'
 import { PAGE_LOAD_ROUTES } from './routes'
 import type { PageLoadRoute } from './routes/types'
-import { startProductionApp } from './production-app'
 
-const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
-const APP_PORT = Number(process.env.PERF_APP_PORT ?? 3199)
+const CONVEX_PORT = fixtureBackendPort()
+const APP_PORT = await perfPort('PERF_APP_PORT')
 const BASE_URL = process.env.PERF_BASE_URL ?? `http://127.0.0.1:${APP_PORT}`
 const RUNS = Number(process.env.PERF_RUNS ?? 3)
 const OUTPUT = process.env.PERF_OUTPUT ?? 'perf-budget-results.json'
@@ -318,7 +322,7 @@ function warn(message: string) {
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL)
+  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
   const browser = await chromium.launch()
   const failures: string[] = []
   const report: Record<string, unknown>[] = []
@@ -394,10 +398,18 @@ async function main() {
           failures.push(
             `${label}: median LCP ${summary.lcpMs} ms > ${lcpLimit} ms`
           )
-        if (!summary.lcpInServerHtml)
-          failures.push(
-            `${label}: LCP element is not in the server HTML in most runs:\n    ${summary.lcpElements.join('\n    ')}`
-          )
+        if (!summary.lcpInServerHtml) {
+          const message = `${label}: LCP element is not in the server HTML in most runs`
+          // A signed-in page drawn from the browser's session: reported only.
+          if (route.budget.lcpInServerHtml === false)
+            warn(
+              `${message} (not gated: drawn from the browser's session): ${summary.lcpElements.join('; ')}`
+            )
+          else
+            failures.push(
+              `${message}:\n    ${summary.lcpElements.join('\n    ')}`
+            )
+        }
         if (!summary.lcpImageInServerHtml)
           failures.push(
             `${label}: LCP image is not discoverable in the server HTML in most runs:\n    ${summary.lcpElements.join('\n    ')}`

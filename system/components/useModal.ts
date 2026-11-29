@@ -1,14 +1,15 @@
 'use client'
 
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import {
   focusDestination,
   inputModality,
   recentlyPressed,
   watchInputModality,
 } from '../inputModality'
+import { modalHistory } from '../modalHistory'
 import { modalStack } from '../modalStack'
-import { holdPresses, takePressClose } from '../pressGuard'
+import { holdPresses, noteModalOpened } from '../pressGuard'
 
 /** Open modals, so scroll stays locked until the last one closes. */
 let openCount = 0
@@ -43,9 +44,13 @@ export function focusables(root: HTMLElement): HTMLElement[] {
  *   that element is gone (never the page body); if the page moved focus
  *   elsewhere while it closed, focus stays there.
  * - The page behind does not scroll (iOS Safari included).
- * - For a moment after a press closes it, pointer presses are swallowed
- *   (system/pressGuard.ts), so a second tap never reaches the sliding
- *   panel or the page under it.
+ * - It is one history entry: the browser's Back closes it, through
+ *   `onClose`, and a close by its own controls takes the entry away
+ *   (system/modalHistory.ts).
+ * - For 400 ms after it closes or unmounts, for any reason, pointer clicks
+ *   on the page do nothing, except inside a modal opened after the close
+ *   (system/pressGuard.ts). In development, React's StrictMode runs the
+ *   close once on mount, so a page click may be held for 400 ms then.
  */
 export function useModal(
   open: boolean,
@@ -58,6 +63,13 @@ export function useModal(
     closeRef.current = onClose
   })
   useEffect(() => watchInputModality(), [])
+  // The hold starts with the close itself: a layout-effect cleanup runs in
+  // the commit that closes or unmounts the modal, before the browser can
+  // take another click (system/pressGuard.ts). Every close holds.
+  useLayoutEffect(() => {
+    if (!open) return
+    return () => holdPresses()
+  }, [open])
 
   useEffect(() => {
     const dialog = ref.current
@@ -78,9 +90,15 @@ export function useModal(
       openerRef.current = pressedControl ?? active
     }
     delete dialog.dataset.closing
+    // The page it opened on: a close after the path changed is on another.
+    const openedOn = window.location.pathname
     const wasOpen = dialog.open
     if (!wasOpen) dialog.showModal()
+    // Its own clicks pass during a hold that began before it opened
+    // (system/pressGuard.ts).
+    noteModalOpened(dialog)
     modalStack.push(dialog)
+    modalHistory()?.opened(dialog, () => closeRef.current())
     const first =
       dialog.querySelector<HTMLElement>('[data-autofocus]') ??
       dialog.querySelector<HTMLElement>('[data-modal-title]')
@@ -114,23 +132,29 @@ export function useModal(
           : at + 1
       items[next]?.focus()
     }
+    // The visible area, above the on-screen keyboard
+    // (system/components/modalViewport.ts), loaded when a modal opens.
+    let unfit: (() => void) | undefined
+    let gone = false
+    void import('./modalViewport').then(({ fitToViewport }) => {
+      if (!gone) unfit = fitToViewport(dialog)
+    })
     dialog.addEventListener('cancel', onCancel)
     dialog.addEventListener('keydown', onKey)
     return () => {
+      gone = true
+      unfit?.()
       dialog.removeEventListener('cancel', onCancel)
       dialog.removeEventListener('keydown', onKey)
+      modalHistory()?.closed(dialog)
       openCount -= 1
       if (openCount === 0) delete root.dataset.scrollLocked
       dialog.dataset.closing = ''
       modalStack.remove(dialog)
-      // Closed by its own Close, scrim or drag (notePressClose), not by a
-      // key, a script or a timer (closeAll on a path change, a sheet that
-      // closes itself after a result), and a real close, not an effect
-      // re-run (React StrictMode opens it again in the same task).
-      const byPointer = takePressClose()
-      queueMicrotask(() => {
-        if (byPointer && dialog.dataset.closing !== undefined) holdPresses()
-      })
+      // The exit's end may come after the modal unmounted, and after a
+      // navigation (a link inside the sheet). It only closes the element and
+      // places focus; the press hold and the history entry were settled
+      // above, in the close itself.
       const finish = () => {
         // Opened again before the exit finished: keep it open.
         if (dialog.dataset.closing === undefined) return
@@ -148,7 +172,11 @@ export function useModal(
             active.focus({ preventScroll: true })
           return
         }
-        const opener = openerRef.current
+        // The page moved on while it closed: its opener belongs to the page
+        // before (a control the next screen kept, such as the rail's), so
+        // focus goes to the new page's content.
+        const opener =
+          window.location.pathname === openedOn ? openerRef.current : null
         // Back to the opener, or, if it is gone, to the page content: never
         // the page body.
         const target =

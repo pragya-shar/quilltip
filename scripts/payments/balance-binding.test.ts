@@ -1,0 +1,665 @@
+// @vitest-environment happy-dom
+/**
+ * Figures and sends are bound to the pair the server answered for (user and
+ * auth session), and shown only while this deployment's session token names
+ * the same pair. First with the real `PaymentsShell` and `PaymentsEngine`
+ * over a stand-in Convex client and signer; then each reader of the store
+ * (the shell's balance item, the tip hook, the own-tips hook) on its own,
+ * against a store that holds one pair's figures while the token names
+ * another, as an engine without its own check would leave it.
+ */
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { getFunctionName } from 'convex/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Id } from '../../convex/_generated/dataModel'
+import { PaymentsShell } from '../../components/payments/PaymentsShell'
+import { convertedMoney, money } from '../../lib/payments/money'
+import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
+import {
+  shellController,
+  shellRuntime,
+  viewsOf,
+} from '../../lib/payments/runtime'
+import { figuresShown, paymentsStore } from '../../lib/payments/store'
+import type {
+  BalanceView,
+  OwnTipsView,
+  TipController,
+  TipTarget,
+} from '../../lib/payments/types'
+import { useLiveBalance } from '../../shell/liveBalance'
+import { A, A_AGAIN, B, jwt, storageEvent, writeToken } from './sessionToken'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+/** Who the stand-in server answers for: `<userId>|<sessionId>`. */
+const fake = vi.hoisted(() => ({
+  pair: 'user-a|session-1',
+  sends: [] as { requestId: string; userId: string }[],
+  /** When set, the signer's sends wait on it (one in flight). */
+  gate: null as Promise<unknown> | null,
+  /** The server answers no session (no user row for the token). */
+  noSession: false,
+  /** The pair whose balance reads under the smallest tip (about 6 cents). */
+  low: null as string | null,
+}))
+
+const answers = vi.hoisted(() => {
+  const at = Date.now()
+  const cache = new Map<string, unknown>()
+  const session = (pair: string, low: boolean) => {
+    const [userId, sessionId] = pair.split('|')
+    const units = low ? '5000000' : '200000000'
+    return {
+      userId,
+      sessionId,
+      accountAddress: `G${userId}`,
+      network: 'testnet',
+      wallet: { address: `G${userId}`, verifiedAt: 1 },
+      prices: [{ token: 'xlm', usd: 0.127328, at }],
+      ledger: { sequence: 100, closedAt: at },
+      settlement: { enabled: true, expectedWithinMs: 75_000 },
+      status: 'open',
+      tokens: [
+        {
+          token: 'xlm',
+          contractId: 'C',
+          confirmed: units,
+          outstanding: '0',
+          available: units,
+          availableCents: low ? 6 : 254,
+        },
+      ],
+      availableCents: low ? 6 : 254,
+      pendingCents: 0,
+      limits: {
+        perTipCents: 500,
+        dailyCents: 500,
+        acceptedDay: '2026-11-28',
+        acceptedTodayCents: 0,
+        minTipCents: 10,
+        quickTipMaxCents: 500,
+        defaultTipCents: 100,
+      },
+      devices: [
+        {
+          keyId: 1,
+          publicKey: 'PUBLIC',
+          validUntilLedger: 1_000_000,
+          revoked: false,
+        },
+      ],
+      recentRequestIds: [],
+      onChain: true,
+    }
+  }
+  return {
+    of(name: string, pair: string): unknown {
+      const low = fake.low === pair
+      const key = name === 'balance:session' ? `${name}:${pair}:${low}` : name
+      if (!cache.has(key))
+        cache.set(
+          key,
+          name === 'balance:session'
+            ? session(pair, low)
+            : name === 'balance:acceptedRequests'
+              ? []
+              : name === 'balance:tipContext'
+                ? { tippable: true, reason: null, ownArticle: false }
+                : undefined
+        )
+      return cache.get(key)
+    },
+    page: { results: [], status: 'Exhausted', loadMore: () => {} },
+    auth: { isAuthenticated: true, isLoading: false },
+  }
+})
+
+vi.mock('convex/react', () => ({
+  useConvexAuth: () => answers.auth,
+  useQuery: (fn: unknown, args: unknown) =>
+    args === 'skip'
+      ? undefined
+      : fake.noSession && getFunctionName(fn as never) === 'balance:session'
+        ? null
+        : answers.of(getFunctionName(fn as never), fake.pair),
+  usePaginatedQuery: () => answers.page,
+  useMutation: () => async () => {
+    throw new Error('the stand-in signer never calls the server')
+  },
+}))
+vi.mock('next/navigation', () => ({ usePathname: () => '/pocket' }))
+vi.mock('@/lib/payments/live/signer', () => ({
+  createSigner: (readerAddress: string) => ({
+    scope: { tabContractId: 'CTAB', readerAddress },
+    deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
+    send: (entry: OutboxEntry) => {
+      fake.sends.push({ requestId: entry.requestId, userId: entry.userId })
+      return fake.gate ?? new Promise(() => {})
+    },
+  }),
+}))
+
+const ARTICLE = 'jh7777s11fpgcd26ntb8fzy45s8k1jkb' as Id<'articles'>
+const meta = { articleTitle: 'An article', writerName: 'A writer', href: null }
+const target: TipTarget = { kind: 'article', articleId: ARTICLE }
+
+let root: Root | null = null
+let detach: (() => void) | null = null
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = null
+  detach?.()
+  detach = null
+  for (const id of Object.keys(paymentsStore.get().registrations))
+    paymentsStore.unregister(id)
+  window.localStorage.clear()
+  paymentsStore.setAuth('loading')
+  paymentsStore.setSession(null)
+  paymentsStore.set({ engine: 'idle', balance: null, ownTips: {}, tips: {} })
+  fake.pair = A
+  fake.sends.length = 0
+  fake.gate = null
+  fake.noSession = false
+  fake.low = null
+  answers.auth.isAuthenticated = true
+  document.body.innerHTML = ''
+})
+
+const pause = (ms: number) =>
+  act(async () => {
+    await new Promise((r) => setTimeout(r, ms))
+  })
+
+/** The figure a screen reads, or null while hidden. */
+const figure = () =>
+  viewsOf(paymentsStore.get()).balance.available?.display ?? null
+
+/** Another tab writes a token, and this tab hears its storage event. */
+async function otherTabSignsIn(pair: string | null) {
+  await act(async () => {
+    writeToken(pair)
+    storageEvent()
+  })
+}
+
+/** The stand-in server answers for `pair` from now on (a live query's new
+ * answer re-renders the engine). */
+async function serverAnswersFor(pair: string) {
+  fake.pair = pair
+  await act(async () => root!.render(h(PaymentsShell)))
+}
+
+/** The real shell and engine, signed in as A, with one tip control ready. */
+async function readyA() {
+  writeToken(A)
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () => root!.render(h(PaymentsShell)))
+  paymentsStore.register('control', { target, meta })
+  await vi.waitFor(
+    () => {
+      const s = paymentsStore.get()
+      expect(figure()).toBe('≈ $2.54')
+      expect(s.tips.control?.ready).toBe(true)
+      expect(s.tips.control?.unavailable).toBeNull()
+    },
+    { timeout: 4000 }
+  )
+  return paymentsStore.get().tips.control!
+}
+
+describe('the real shell and engine', () => {
+  it('show A again after another tab signs in as B and then as A, with no reload', async () => {
+    await readyA()
+    // The engine is still answering for A throughout.
+    await otherTabSignsIn(B)
+    expect(figure()).toBeNull()
+    await act(async () => shellRuntimeTip())
+    await otherTabSignsIn(A)
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 1500,
+    })
+    // The press made under B is never sent for A.
+    await pause(300)
+    expect(fake.sends).toHaveLength(0)
+    expect(paymentsStore.get().queuedTaps).toEqual({})
+    // A's own press now is sent once.
+    await act(async () => paymentsStore.get().tips.control!.tip())
+    await pause(300)
+    expect(fake.sends).toEqual([
+      { requestId: expect.any(String), userId: 'user-a' },
+    ])
+  })
+
+  it('show A’s new session once the engine answers for it', async () => {
+    await readyA()
+    await otherTabSignsIn(B)
+    await serverAnswersFor(B)
+    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(B))
+    await otherTabSignsIn(A_AGAIN)
+    expect(figure()).toBeNull()
+    await serverAnswersFor(A_AGAIN)
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 1500,
+    })
+    expect(paymentsStore.get().owner).toBe(A_AGAIN)
+  })
+
+  it('show A’s figures when another deployment left a token, listed first', async () => {
+    window.localStorage.setItem('__convexAuthJWT_aaaolddeployment', jwt(B))
+    await readyA()
+    expect(figure()).toBe('≈ $2.54')
+  })
+
+  it('hide A’s figures on focus after the token changed with no event', async () => {
+    await readyA()
+    writeToken(B)
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect(figure()).toBeNull()
+    expect(figuresShown(paymentsStore.get())).toBe(false)
+  })
+
+  it('reports an unsaved first tap as failed and leaves no tip to resume', async () => {
+    const control = await readyA()
+    const storage = window.localStorage
+    const setItem = storage.setItem
+    Object.defineProperty(storage, 'setItem', {
+      configurable: true,
+      value(key: string, value: string) {
+        if (key === 'quilltip-balance-outbox')
+          throw new Error('read-only storage')
+        setItem.call(storage, key, value)
+      },
+    })
+    try {
+      await act(async () => control.tip())
+      await vi.waitFor(() =>
+        expect(paymentsStore.get().tips.control?.state).toMatchObject({
+          phase: 'failed',
+          code: 'NOT_SENT',
+        })
+      )
+      expect(fake.sends).toHaveLength(0)
+      expect(createOutbox().list('user-a')).toEqual([])
+    } finally {
+      Object.defineProperty(storage, 'setItem', {
+        configurable: true,
+        value: setItem,
+      })
+    }
+  })
+
+  it('send nothing from a controller held across a token change no event announced', async () => {
+    const held = await readyA()
+    writeToken(B)
+    await act(async () => held.tip())
+    await pause(300)
+    expect(fake.sends).toHaveLength(0)
+  })
+
+  it('publish no controller for A while the token names B', async () => {
+    await readyA()
+    await otherTabSignsIn(B)
+    await pause(300)
+    expect(paymentsStore.get().tips.control).toBeUndefined()
+    expect(paymentsStore.get().balance).toBeNull()
+  })
+
+  it('start no send queued behind one in flight once the token names someone else', async () => {
+    let release!: (outcome: unknown) => void
+    fake.gate = new Promise((resolve) => (release = resolve))
+    await readyA()
+    const line: TipTarget = {
+      kind: 'passage',
+      articleId: ARTICLE,
+      passage: { text: 'A line', startOffset: 0, endOffset: 6 },
+    }
+    paymentsStore.register('second', { target: line, meta })
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.second?.ready).toBe(true),
+      { timeout: 4000 }
+    )
+    await act(async () => paymentsStore.get().tips.control!.tip())
+    await act(async () => paymentsStore.get().tips.second!.tip())
+    await pause(100)
+    // The first is in flight; the second waits behind it.
+    expect(fake.sends).toHaveLength(1)
+    // Another tab signs B in; no event reaches this one.
+    writeToken(B)
+    await act(async () => release({ kind: 'accepted' }))
+    await pause(300)
+    expect(fake.sends).toHaveLength(1)
+  })
+
+  /** An unanswered tip of A's in this browser's outbox, as a reload finds. */
+  function unansweredOfA(pressedFor: string | null = A) {
+    createOutbox().put({
+      requestId: 'left-from-before',
+      userId: 'user-a',
+      ...(pressedFor ? { pressedFor } : {}),
+      articleId: ARTICLE,
+      passage: null,
+      amountCents: 100,
+      estimate: '7853732',
+      createdAt: Date.now(),
+      meta,
+    })
+  }
+
+  it('resume an unanswered tip of A’s under A', async () => {
+    unansweredOfA()
+    writeToken(A)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    await vi.waitFor(
+      () =>
+        expect(fake.sends.map((s) => s.requestId)).toContain(
+          'left-from-before'
+        ),
+      { timeout: 4000 }
+    )
+  })
+
+  it.each([A, null])(
+    'ask for a fresh press on a later sign-in for an unsigned tip from %s',
+    async (previous) => {
+      unansweredOfA(previous)
+      fake.pair = A_AGAIN
+      writeToken(A_AGAIN)
+      root = createRoot(
+        document.body.appendChild(document.createElement('div'))
+      )
+      await act(async () => root!.render(h(PaymentsShell)))
+      await vi.waitFor(
+        () => {
+          const rows = viewsOf(paymentsStore.get()).readerActivity.items
+          expect(
+            rows.find((row) => row.requestId === 'left-from-before')?.waiting
+          ).toBe(true)
+        },
+        { timeout: 4000 }
+      )
+      expect(fake.sends).toHaveLength(0)
+      await act(async () => paymentsStore.sendWaiting('left-from-before'))
+      await vi.waitFor(() =>
+        expect(fake.sends).toEqual([
+          { requestId: 'left-from-before', userId: 'user-a' },
+        ])
+      )
+      expect(createOutbox().list('user-a')[0]?.pressedFor).toBe(A_AGAIN)
+    }
+  )
+
+  it('never resume an unanswered tip of A’s while the token names B', async () => {
+    unansweredOfA()
+    writeToken(B)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(A), {
+      timeout: 4000,
+    })
+    await pause(1500)
+    expect(fake.sends).toHaveLength(0)
+  })
+
+  it('never send A’s kept tip by itself after a switch away and back, only on a press', async () => {
+    unansweredOfA()
+    writeToken(B)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(A), {
+      timeout: 4000,
+    })
+    // The server answers for B: A's kept tip now waits for A.
+    await serverAnswersFor(B)
+    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(B))
+    // A comes back.
+    await otherTabSignsIn(A)
+    await serverAnswersFor(A)
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 4000,
+    })
+    await pause(1500)
+    expect(fake.sends).toHaveLength(0)
+    // A sees it in Balance, waiting.
+    const row = viewsOf(paymentsStore.get()).readerActivity.items.find(
+      (i) => i.requestId === 'left-from-before'
+    )
+    expect(row?.waiting).toBe(true)
+    // A press sends it, once, for A.
+    await act(async () => paymentsStore.sendWaiting('left-from-before'))
+    await vi.waitFor(() =>
+      expect(fake.sends).toEqual([
+        { requestId: 'left-from-before', userId: 'user-a' },
+      ])
+    )
+  })
+
+  it('carry no control state of A’s into B’s session, and send B’s press for B', async () => {
+    // A's balance is under the smallest tip: A's press leaves the control
+    // saying how much A has, a phase only the control state holds.
+    fake.low = A
+    writeToken(A)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    paymentsStore.register('control', { target, meta })
+    await vi.waitFor(
+      () => {
+        const c = paymentsStore.get().tips.control
+        expect(c?.ready).toBe(true)
+        expect(c?.blocked).toBe('balance')
+      },
+      { timeout: 4000 }
+    )
+    await act(async () => paymentsStore.get().tips.control!.tip())
+    expect(paymentsStore.get().tips.control?.state).toMatchObject({
+      phase: 'needs-funds',
+      available: { cents: 6 },
+    })
+    // Every control published for B, from the first.
+    const seenByB: string[] = []
+    const stop = paymentsStore.subscribe(() => {
+      const s = paymentsStore.get()
+      const c = s.tips.control
+      if (s.owner === B && c) seenByB.push(c.state.phase)
+    })
+    try {
+      // Another tab signs in as B; the engine stays mounted and answers
+      // for B.
+      await otherTabSignsIn(B)
+      await serverAnswersFor(B)
+      await vi.waitFor(
+        () => {
+          expect(paymentsStore.get().owner).toBe(B)
+          expect(figure()).toBe('≈ $2.54')
+          expect(paymentsStore.get().tips.control?.ready).toBe(true)
+        },
+        { timeout: 4000 }
+      )
+      expect(paymentsStore.get().tips.control?.state.phase).toBe('idle')
+      expect(seenByB.length).toBeGreaterThan(0)
+      expect(seenByB.filter((phase) => phase !== 'idle')).toEqual([])
+      // B's press is sent once, for B.
+      await act(async () => paymentsStore.get().tips.control!.tip())
+      await pause(300)
+      expect(fake.sends).toEqual([
+        { requestId: expect.any(String), userId: 'user-b' },
+      ])
+    } finally {
+      stop()
+    }
+  })
+
+  it('carry no amount A chose into B’s session', async () => {
+    await readyA()
+    await act(async () => paymentsStore.get().tips.control!.setAmount(200))
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().tips.control?.amount?.cents).toBe(200)
+    )
+    // Another tab signs in as B; the engine stays mounted and answers for B.
+    await otherTabSignsIn(B)
+    await serverAnswersFor(B)
+    await vi.waitFor(
+      () => {
+        expect(paymentsStore.get().owner).toBe(B)
+        expect(paymentsStore.get().tips.control?.ready).toBe(true)
+      },
+      { timeout: 4000 }
+    )
+    // B starts from the default, $1, not from A's $2.
+    expect(paymentsStore.get().tips.control?.amount?.cents).toBe(100)
+  })
+
+  it('leave a held controller idle, not sending, when it is pressed under another pair', async () => {
+    const held = await readyA()
+    writeToken(B)
+    await act(async () => held.tip())
+    // The token names A again: the control is as it was, with nothing sent.
+    writeToken(A)
+    await act(async () => paymentsStore.readSession())
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 1500,
+    })
+    expect(paymentsStore.get().tips.control?.state.phase).toBe('idle')
+    expect(fake.sends).toHaveLength(0)
+  })
+
+  /** Signed in as A, with the server answering no session for A. */
+  async function noSessionForA() {
+    fake.noSession = true
+    writeToken(A)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => root!.render(h(PaymentsShell)))
+    await vi.waitFor(
+      () =>
+        expect(viewsOf(paymentsStore.get()).balance.status).toBe('unavailable'),
+      { timeout: 4000 }
+    )
+  }
+
+  it('say payments are unavailable, not loading for ever, when the server answers no session, and recover', async () => {
+    await noSessionForA()
+    // The bar's item says so too.
+    let bar: ReturnType<typeof useLiveBalance> | null = null
+    function Bar() {
+      bar = useLiveBalance()
+      return null
+    }
+    const barRoot = createRoot(document.createElement('div'))
+    await act(async () => barRoot.render(h(Bar)))
+    expect(bar!.status).toBe('unavailable')
+    // An answer arrives: the figure shows and payments read ready again.
+    fake.noSession = false
+    await serverAnswersFor(A)
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 1500,
+    })
+    expect(paymentsStore.get().engine).toBe('ready')
+    await act(async () => barRoot.unmount())
+  })
+
+  it('load payments again on Try again when the server answered no session', async () => {
+    await noSessionForA()
+    // The answer would now come, but nothing asks until Try again.
+    fake.noSession = false
+    await act(async () => paymentsStore.retry())
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+      timeout: 4000,
+    })
+  })
+
+  it('leave no unavailable behind after sign-out from a missing session', async () => {
+    await noSessionForA()
+    answers.auth.isAuthenticated = false
+    await act(async () => root!.render(h(PaymentsShell)))
+    await vi.waitFor(() =>
+      expect(paymentsStore.get().engine).not.toBe('failed')
+    )
+    answers.auth.isAuthenticated = true
+  })
+
+  it('hide the figures when the token is removed while auth still reads signed in', async () => {
+    await readyA()
+    await otherTabSignsIn(null)
+    await pause(100)
+    expect(figure()).toBeNull()
+  })
+})
+
+/** The press a control makes before the engine has a controller for it. */
+async function shellRuntimeTip() {
+  const id = Object.keys(paymentsStore.get().registrations)[0]!
+  await shellController(id).tip()
+}
+
+describe('each reader of the store checks the binding itself', () => {
+  const BALANCE: BalanceView = {
+    status: 'ready',
+    available: convertedMoney(254),
+    pending: money(0),
+    deviceReady: true,
+    device: 'ready',
+    limits: null,
+    amounts: [],
+    noAmountReason: null,
+    settlement: { enabled: true, expectedWithinMs: 1 },
+    online: true,
+    network: 'testnet',
+  }
+  const OWN: OwnTipsView = { status: 'ready', tips: [], complete: true }
+
+  /** A's figures in the store while the token names B: what an engine with
+   * no check of its own would leave. */
+  function heldForAUnderB() {
+    detach = paymentsStore.attachShell()
+    writeToken(A)
+    paymentsStore.readSession()
+    paymentsStore.setAuth('signed-in')
+    paymentsStore.claim(A)
+    writeToken(B)
+    paymentsStore.readSession()
+    paymentsStore.claim(A)
+  }
+
+  async function render<T>(use: () => T): Promise<() => T> {
+    let last: T
+    function Probe() {
+      last = use()
+      return null
+    }
+    root = createRoot(document.createElement('div'))
+    await act(async () => root!.render(h(Probe)))
+    return () => last
+  }
+
+  it('the shell’s balance item shows no figure', async () => {
+    heldForAUnderB()
+    const read = await render(useLiveBalance)
+    await act(async () => paymentsStore.set({ balance: BALANCE }))
+    expect(read()).toEqual({
+      auth: 'signed-in',
+      available: null,
+      status: 'loading',
+    })
+  })
+
+  it('the tip hook hands out no controller of A’s', async () => {
+    heldForAUnderB()
+    const read = await render(() => shellRuntime.useTip(target, meta))
+    const id = Object.keys(paymentsStore.get().registrations)[0]!
+    const forA = { ready: true, warming: false } as TipController
+    await act(async () => paymentsStore.set({ tips: { [id]: forA } }))
+    expect(read()).not.toBe(forA)
+    expect(read().warming).toBe(true)
+  })
+
+  it('the own-tips hook shows none of A’s tips', async () => {
+    heldForAUnderB()
+    const read = await render(() => shellRuntime.useOwnTips(ARTICLE))
+    await act(async () => paymentsStore.set({ ownTips: { [ARTICLE]: OWN } }))
+    expect(read()).not.toBe(OWN)
+    expect(read().status).toBe('loading')
+  })
+})

@@ -17,6 +17,7 @@ import {
   anchorAt,
   blockText,
   lineBlockOf,
+  linesStillRead,
   passagePlacement,
   rangeAt,
   sentenceAtLine,
@@ -39,8 +40,11 @@ import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import { takeLiveArrival } from './liveArrival'
 import { paintPassages, type PaintedSpan } from './paintPassages'
-import { READ_BODY_ID, READ_MARGIN_ID, type ReadArticle } from './readModel'
-import type { IntentPassage } from './signInIntent'
+import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
+import type { IslandArticle } from './readModel'
+import { intentWaitsFor, type IntentPassage } from './signInIntent'
+import { takeReturnTop } from './returnLine'
+import { readerMoved } from './readingInput'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
 
@@ -53,9 +57,8 @@ export type LineEngineApi = {
   keepInView(span: PaintedSpan): void
 }
 
-/** Space the toast and the dock take at the bottom, and the header at top. */
-const BOTTOM_RESERVE_PX = 200
-const TOP_RESERVE_PX = 72
+/** The space kept between a line and the top of the tip bar. */
+const ABOVE_BAR_PX = 8
 
 const body = () => document.getElementById(READ_BODY_ID)
 
@@ -71,7 +74,12 @@ function anchorTop(block: Element): number {
   return margin + padding
 }
 
-/** Keeps a line in view above the dock and any confirmation: a tip never hides its line. */
+/**
+ * Keeps a line in view above the tip bar and its confirmation: a tip never
+ * hides its line. The page moves only when the line would be covered (by
+ * the bar as it is now, its rows included) or is above the top of the
+ * screen; a line already clear stays where the reader's eye is.
+ */
 function keepInView(span: PaintedSpan) {
   const root = body()
   if (!root) return
@@ -82,17 +90,79 @@ function keepInView(span: PaintedSpan) {
   ).getBoundingClientRect()
   if (!rect.height) return
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const limit = window.innerHeight - BOTTOM_RESERVE_PX
+  const bar = document.querySelector('.qt-read__dock')?.getBoundingClientRect()
+  const bottom =
+    (bar && bar.height
+      ? Math.min(bar.top, window.innerHeight)
+      : window.innerHeight) - ABOVE_BAR_PX
+  const top =
+    parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
   const delta =
-    rect.bottom > limit
-      ? rect.bottom - limit
-      : rect.top < TOP_RESERVE_PX
-        ? rect.top - TOP_RESERVE_PX
+    rect.bottom > bottom
+      ? rect.bottom - bottom
+      : rect.top < top
+        ? rect.top - top
         : 0
   if (delta)
     window.scrollBy({ top: delta, behavior: reduce ? 'instant' : 'smooth' })
 }
 
+let stopFollowing: (() => void) | null = null
+
+/** Keys that scroll the page: the reader taking the page over. */
+const SCROLL_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  ' ',
+])
+
+/**
+ * After the bar has drawn the rows a choice adds: two frames later, and
+ * again on every change of the bar's height (on a busy page its rows can
+ * arrive later than those two frames), until the reader scrolls, another
+ * line is placed, or the line is let go.
+ */
+function keepInViewSoon(span: PaintedSpan) {
+  stopFollowing?.()
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => keepInView(span))
+  })
+  const dock = document.querySelector('.qt-read__dock')
+  if (!dock) return
+  let height = dock.getBoundingClientRect().height
+  const watch = new ResizeObserver(() => {
+    const now = dock.getBoundingClientRect().height
+    if (now === height) return
+    height = now
+    keepInView(span)
+  })
+  watch.observe(dock)
+  const moves = new AbortController()
+  const stop = () => {
+    cancelAnimationFrame(frame)
+    watch.disconnect()
+    moves.abort()
+    if (stopFollowing === stop) stopFollowing = null
+  }
+  const passive = { passive: true, signal: moves.signal }
+  window.addEventListener('wheel', stop, passive)
+  window.addEventListener('touchmove', stop, passive)
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (SCROLL_KEYS.has(event.key)) stop()
+    },
+    { signal: moves.signal }
+  )
+  stopFollowing = stop
+}
+
+/** Set once a returning line was placed: no landing moves it after. */
+let placedOnReturn = false
 /** The block at the reading line, for the place tick. */
 function blockAtReadingLine(root: HTMLElement): HTMLElement | null {
   const line = window.innerHeight * READING_LINE
@@ -127,12 +197,13 @@ export function LineEngine({
   onArrival,
   api,
 }: {
-  article: ReadArticle
+  article: IslandArticle
   /** A tip holds the chosen line: it can be neither changed nor let go. */
   locked: boolean
-  kept: PaintedSpan[]
+  /** Kept lines with their text: painted only where the text still reads it. */
+  kept: (PaintedSpan & { text: string })[]
   /** Kept lines from the server, for `?highlight=`. */
-  keptOnServer: (PaintedSpan & { id: string })[] | undefined
+  keptOnServer: (PaintedSpan & { id: string; text: string })[] | undefined
   tippedHere: PaintedSpan[]
   tippedBefore: TippedLine[]
   onPassage: (line: ChosenLine | null) => void
@@ -146,15 +217,28 @@ export function LineEngine({
   const [margin, setMargin] = useState<HTMLElement | null>(null)
   const [selecting, setSelecting] = useState(false)
 
+  const returning = useRef<{
+    passage: ChosenPassage
+    top: number | null
+  } | null>(null)
   const onChoose = useCallback((chosen: ChosenPassage) => {
-    // A tap leaves the page where it is; a line under the dock comes up.
-    requestAnimationFrame(() => keepInView(chosen))
+    // A returning line is placed once its mark has been drawn.
+    if (chosen.via === 'intent') return
+    // A tap leaves the page where it is; a line under the bar comes up.
+    keepInViewSoon(chosen)
   }, [])
   const { passage, cursor, clear, choose } = usePassageSelection(body, {
     onChoose,
     enabled: !locked,
   })
-  useImperativeHandle(api, () => ({ clear, keepInView }), [clear])
+  // A line let go is no longer kept above the bar.
+  useEffect(() => {
+    if (!passage) stopFollowing?.()
+  }, [passage])
+  useEffect(() => () => stopFollowing?.(), [])
+  useImperativeHandle(api, () => ({ clear, keepInView: keepInViewSoon }), [
+    clear,
+  ])
 
   // The island holds the chosen line for the tip bar, with its anchor.
   const lineOf = useCallback((chosen: ChosenPassage): ChosenLine => {
@@ -177,12 +261,16 @@ export function LineEngine({
     onArrival(takeLiveArrival(article.id))
   }, [article.id, onArrival])
 
-  // `#s-{p}-{k}`: the browser lands on paragraph p by itself (its id is in
-  // the server HTML, so this works with no script); here a later sentence
-  // k is brought into view too, and p again if the text arrived after the
-  // browser looked. Nothing is chosen.
+  // `#s-{p}-{k}`: only `s-{p}-0` is an id in the server HTML, so the
+  // browser lands on `#s-{p}-0` by itself, with no script. Here a later
+  // sentence k is brought to the same offset (with no script, `#s-{p}-{k}`
+  // for k above 0 opens at the top), and p again if the text arrived after
+  // the browser looked. Nothing is chosen. Links that must work with no
+  // script (Read more) use `#s-{p}-0`.
   useEffect(() => {
+    placedOnReturn = false
     const goToSentence = () => {
+      if (placedOnReturn) return
       const anchor = parseReadAnchor(location.hash)
       const root = body()
       if (!anchor || !root) return
@@ -217,8 +305,24 @@ export function LineEngine({
     void document.fonts?.ready.then(() => {
       if (live && !moved) goToSentence()
     })
+    // The pushed header changes the scroll padding as it shows or hides
+    // (`--qt-pushed-header-h` on <html>), often just after the browser
+    // landed: land again at the padding as it is now, unless the reader has
+    // moved. A landing moves up only while the header shows and down only
+    // while it is hidden, so it never changes the header in turn.
+    const html = document.documentElement
+    let padding = getComputedStyle(html).scrollPaddingTop
+    const onPadding = new MutationObserver(() => {
+      const now = getComputedStyle(html).scrollPaddingTop
+      if (now === padding) return
+      padding = now
+      if (moved) onPadding.disconnect()
+      else goToSentence()
+    })
+    onPadding.observe(html, { attributes: true, attributeFilter: ['style'] })
     return () => {
       live = false
+      onPadding.disconnect()
       window.removeEventListener('hashchange', goToSentence)
       for (const type of MOVES) window.removeEventListener(type, onMove)
     }
@@ -227,15 +331,24 @@ export function LineEngine({
   // The margin layer is server HTML beside the body.
   useEffect(() => setMargin(document.getElementById(READ_MARGIN_ID)), [])
 
+  // The keys work from here on: their instructions show, and the body
+  // names them as its description.
+  useEffect(() => {
+    const root = body()
+    const keys = document.getElementById(READ_KEYS_ID)
+    if (!root || !keys) return
+    keys.hidden = false
+    root.setAttribute('aria-describedby', READ_KEYS_ID)
+    return () => {
+      keys.hidden = true
+      root.removeAttribute('aria-describedby')
+    }
+  }, [])
+
   // Earlier tips are marked only where the text still reads as tipped.
   const tipped = useMemo(() => {
     const root = tippedBefore.length ? body() : null
-    const before = root
-      ? tippedBefore.filter(
-          (line) =>
-            textBetween(root, line.startOffset, line.endOffset) === line.text
-        )
-      : []
+    const before = root ? linesStillRead(root, tippedBefore) : []
     const all = [...before, ...tippedHere]
     return all.filter(
       (span, index) =>
@@ -247,16 +360,37 @@ export function LineEngine({
     )
   }, [tippedBefore, tippedHere])
 
+  // Kept lines are marked only where the text still reads as kept.
+  const keptNow = useMemo(() => {
+    const root = kept.length ? body() : null
+    return root ? linesStillRead(root, kept) : []
+  }, [kept])
+
   // Paint the chosen and tipped lines; place the chosen line's tick.
   useEffect(() => {
     const root = body()
     if (!root) return
     const cleanup = paintPassages(root, {
       chosen: passage,
-      kept,
+      kept: keptNow,
       tipped,
       cursor,
     })
+    const saved = returning.current
+    if (saved && saved.passage === passage) {
+      const mark = root.querySelector('mark.qt-mark[data-state="chosen"]')
+      if (mark && !readerMoved(root)) {
+        if (saved.top !== null) {
+          placedOnReturn = true
+          window.scrollBy({
+            top: mark.getBoundingClientRect().top - saved.top,
+            behavior: 'instant',
+          })
+        }
+        keepInViewSoon(passage)
+      }
+      returning.current = null
+    }
     const place = () => {
       const frame = document.getElementById(READ_MARGIN_ID)
       if (!passage || !frame) return
@@ -274,7 +408,7 @@ export function LineEngine({
       resize.disconnect()
       cleanup()
     }
-  }, [passage, kept, tipped, cursor, selecting])
+  }, [passage, keptNow, tipped, cursor, selecting])
 
   // A native selection that settles leaves the marks to the highlights;
   // once it collapses, the marks are drawn again in the text.
@@ -366,6 +500,8 @@ export function LineEngine({
     onRestored,
     onSave,
     sentence: savedSentence,
+    // Back from sign-in or a set-up, the line comes back; the place does not.
+    held: () => intentWaitsFor(location.pathname),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
@@ -380,6 +516,10 @@ export function LineEngine({
     const root = body()
     const frame = document.getElementById(READ_MARGIN_ID)
     if (!root || !frame) return
+    // Only where the article still reads the kept text: else, the page
+    // stays where it opened.
+    if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
+      return
     const range = rangeAt(root, line.startOffset, line.endOffset)
     const rect = range.getBoundingClientRect()
     window.scrollBy({
@@ -396,10 +536,14 @@ export function LineEngine({
   // nothing is sent. A keep is kept, since keeping is not money.
   const resumedTip = useResumedIntent('tip')
   const resumedKeep = useResumedIntent('keep')
+  // While a tip is taken or sending the line it captured stays: a resumed
+  // intent waits until the bar lets lines change.
+  const lockedNow = useRef(locked)
+  lockedNow.current = locked
   const chooseLine = useCallback(
     (line: IntentPassage): ChosenPassage | null => {
       const root = body()
-      if (!root) return null
+      if (!root || lockedNow.current) return null
       if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
         return null
       const chosen: ChosenPassage = {
@@ -410,24 +554,34 @@ export function LineEngine({
         endContainerPath: `text.${line.endOffset}`,
         via: 'intent',
       }
+      returning.current = {
+        passage: chosen,
+        top: takeReturnTop(location.pathname),
+      }
       choose(chosen)
-      requestAnimationFrame(() => keepInView(chosen))
       return chosen
     },
     [choose]
   )
+  // Each resumed intent once, once lines may change.
+  const tipResumed = useRef<unknown>(null)
   useEffect(() => {
     if (!resumedTip || resumedTip.articleId !== article.id) return
+    if (locked || tipResumed.current === resumedTip) return
+    tipResumed.current = resumedTip
     if (resumedTip.passage) chooseLine(resumedTip.passage)
     onResumeCeiling(resumedTip.amount.cents)
-  }, [resumedTip, article.id, chooseLine, onResumeCeiling])
+  }, [resumedTip, article.id, chooseLine, onResumeCeiling, locked])
+  const keepResumed = useRef<unknown>(null)
   useEffect(() => {
     if (!resumedKeep || resumedKeep.articleId !== article.id) return
+    if (locked || keepResumed.current === resumedKeep) return
+    keepResumed.current = resumedKeep
     const chosen = chooseLine(resumedKeep.passage)
     if (chosen) onKeep(lineOf(chosen))
-    // Once per resumed intent.
+    // Once per resumed intent, once lines may change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumedKeep, article.id, chooseLine])
+  }, [resumedKeep, article.id, chooseLine, locked])
 
   return (
     <>

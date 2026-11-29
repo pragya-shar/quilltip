@@ -40,6 +40,57 @@ async function open(page: Page, path = '/') {
 const liveTip = (page: Page) =>
   page.getByRole('group', { name: 'Tip Tomás Reyes' }).first()
 
+for (const scheme of ['light', 'dark'] as const)
+  test(`under a dollar a figure is one size, from a dollar the cents are small (${scheme})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await open(page)
+    const figures = await page
+      .locator('[data-around-dollar] .qt-money')
+      .evaluateAll((all) =>
+        all.map((el) => {
+          const whole =
+            el.querySelector('.qt-money__whole') ??
+            el.querySelector('.qt-money__digits')!
+          const fraction = el.querySelector('.qt-money__fraction')
+          const style = (node: Element) => getComputedStyle(node)
+          return {
+            drawn: el.querySelector('[aria-hidden="true"]')!.textContent!,
+            spoken: el.querySelector('.qt-visually-hidden')!.textContent!,
+            whole: parseFloat(style(whole).fontSize),
+            fraction: fraction ? parseFloat(style(fraction).fontSize) : null,
+            sameInk: fraction
+              ? style(fraction).color === style(whole).color
+              : true,
+          }
+        })
+      )
+    const by = Object.fromEntries(figures.map((f) => [f.drawn, f]))
+    for (const under of [
+      '$0.00',
+      '$0.05',
+      '$0.10',
+      '$0.6825',
+      '$0.975',
+      '$0.99',
+      '≈$0.40',
+    ]) {
+      const f = by[under]!
+      expect(f, under).toBeDefined()
+      expect(f.fraction, `${under}: one size`).toBe(f.whole)
+      expect(f.sameInk, `${under}: one ink`).toBe(true)
+    }
+    for (const over of ['$1.00', '$1.05']) {
+      const f = by[over]!
+      expect(f.fraction!, `${over}: the cents smaller`).toBeLessThan(f.whole)
+      expect(f.sameInk, `${over}: the cents quieter`).toBe(false)
+    }
+    // Spoken in cents under a dollar.
+    expect(by['$0.975']!.spoken).toBe('97.5 cents')
+    expect(by['$0.10']!.spoken).toBe('10 cents')
+  })
+
 for (const scheme of ['light', 'dark'] as const) {
   test(`every text and control pair meets contrast (${scheme})`, async ({
     page,
@@ -164,6 +215,87 @@ test('the tip control works from the keyboard, and focus follows the tip', async
   await expect(tip).toBeFocused()
 })
 
+test('the tip control and a menu return focus without moving the page', async ({
+  page,
+}) => {
+  await open(page)
+  const at = () => page.evaluate(() => Math.round(window.scrollY))
+  // The tip control in the middle of the screen.
+  const group = liveTip(page)
+  await group.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  let start = await at()
+  const amount = group.getByRole('button', { name: 'Change amount' })
+  await press(page, amount)
+  await expect(group.getByRole('radiogroup')).toBeVisible()
+  expect(await at(), 'opening the amounts').toBe(start)
+  await page.keyboard.press('Escape')
+  await expect(group.getByRole('radiogroup')).toBeHidden()
+  await expect(amount).toBeFocused()
+  expect(await at(), 'closing the amounts').toBe(start)
+  // A menu, opened and closed.
+  const specimen = page.locator(
+    '[data-specimen="Menu whose first action is not available"]'
+  )
+  const trigger = specimen.getByRole('button', { name: 'Article actions' })
+  await trigger.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  start = await at()
+  await press(page, trigger)
+  const menu = specimen.getByRole('menu', { name: 'Article actions' })
+  await expect(menu).toBeVisible()
+  expect(await at(), 'opening the menu').toBe(start)
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(trigger).toBeFocused()
+  expect(await at(), 'closing the menu').toBe(start)
+})
+
+test('the check on a tipped line sits at the end of its own last line', async ({
+  page,
+}) => {
+  await open(page)
+  const marks = page.locator('.qt-mark[data-state~="mine"]')
+  expect(await marks.count()).toBeGreaterThan(1)
+  const placed = await marks.evaluateAll((all) =>
+    all.map((mark) => {
+      const lines = [...mark.getClientRects()]
+      const last = lines.at(-1)!
+      const check = mark.nextElementSibling?.matches('.qt-mark__check')
+        ? mark.nextElementSibling.firstElementChild!.getBoundingClientRect()
+        : null
+      return {
+        text: mark.textContent!.trim().slice(0, 24),
+        lines: lines.length,
+        check: check && {
+          top: check.top,
+          bottom: check.bottom,
+          left: check.left,
+          width: check.width,
+          height: check.height,
+        },
+        line: { top: last.top, bottom: last.bottom, right: last.right },
+      }
+    })
+  )
+  // The gallery has one that wraps.
+  expect(placed.some((p) => p.lines > 1)).toBe(true)
+  for (const p of placed) {
+    expect(p.check, p.text).not.toBeNull()
+    const { check, line } = p
+    // Painted at all: a check capped at its zero-width parent drew nothing.
+    expect(check!.width, `${p.text}: width`).toBeGreaterThan(6)
+    expect(check!.height, `${p.text}: height`).toBeGreaterThan(6)
+    // Inside its own line's height (the mark's fill bleeds 0.14 em) ...
+    expect(check!.top, `${p.text}: top`).toBeGreaterThanOrEqual(line.top - 4)
+    expect(check!.bottom, `${p.text}: bottom`).toBeLessThanOrEqual(
+      line.bottom + 4
+    )
+    // ... and after its last word.
+    expect(check!.left, `${p.text}: left`).toBeGreaterThanOrEqual(
+      line.right - 2
+    )
+  }
+})
+
 test('focus follows the tip by touch or pointer too, with no ring', async ({
   page,
 }) => {
@@ -229,7 +361,9 @@ test('a refused tip moves focus to the reason, and Try again is there', async ({
   await expect(group.getByRole('button', { name: 'Not now' })).toBeVisible()
   await expect
     .poll(async () => (await focused(page)).text)
-    .toBe('That tip did not go through. You were not charged.')
+    .toBe(
+      'That tip did not go through. Your $1 is back in your balance. You were not charged.'
+    )
   await expect(
     group.getByRole('button', { name: 'Try again: tip $1' })
   ).toHaveAttribute('aria-describedby', /.+/)
@@ -320,6 +454,8 @@ test('Enter held on Cancel or Not now never sends', async ({ page }) => {
   await held.getByRole('button', { name: 'Cancel' }).focus()
   await holdKey(page, 'Enter')
   await expect(held).toHaveAttribute('data-phase', 'idle')
+  // Cancel went with the hold: focus is on the tip, not the page body.
+  await expect(held.getByRole('button', { name: 'Tip Ama $1' })).toBeFocused()
   await page.waitForTimeout(400)
   await expect(held).toHaveAttribute('data-phase', 'idle')
 
@@ -331,8 +467,79 @@ test('Enter held on Cancel or Not now never sends', async ({ page }) => {
   await notNow.focus()
   await holdKey(page, 'Enter')
   await expect(live).toHaveAttribute('data-phase', 'idle')
+  expect(await bodyHasFocus(page), 'Not now went').toBe(false)
   await page.waitForTimeout(400)
   await expect(live).toHaveAttribute('data-phase', 'idle')
+})
+
+/** Whether focus fell to the page body (or nowhere). */
+const bodyHasFocus = (page: Page) =>
+  page.evaluate(
+    () => !document.activeElement || document.activeElement === document.body
+  )
+
+test('a toast that leaves with focus gives it back where it came from', async ({
+  page,
+}) => {
+  await open(page)
+  const sent = page.getByRole('button', { name: 'Sent', exact: true })
+  await sent.focus()
+  await page.keyboard.press('Enter')
+  const toast = page.locator('.qt-toast', { hasText: 'You tipped Tomás $3' })
+  // Its own action: the toast leaves, focus goes back to what made it.
+  await toast.getByRole('button', { name: 'Share' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(toast).toHaveCount(0)
+  await expect(sent).toBeFocused()
+  // Pushed out by newer toasts while its action has focus. The newer ones
+  // say the same, so this one is followed by its element.
+  await page.keyboard.press('Enter')
+  const first = await toast.first().elementHandle()
+  await toast.getByRole('button', { name: 'Share' }).focus()
+  for (let i = 0; i < 3; i += 1)
+    await sent.evaluate((el) => (el as HTMLElement).click())
+  await expect.poll(() => first!.evaluate((el) => el.isConnected)).toBe(false)
+  await expect(sent).toBeFocused()
+})
+
+test('a sheet that closes after its action gives focus back to its opener', async ({
+  page,
+}) => {
+  await open(page)
+  const opener = page.getByRole('button', { name: 'Open the sheet' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: 'Add $10 and tip $3' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(sheet).toBeHidden()
+  await expect(opener).toBeFocused()
+})
+
+test('a link in a menu closes the menu onto its button', async ({ page }) => {
+  await open(page)
+  const trigger = page.getByRole('button', { name: 'Share options' })
+  await trigger.focus()
+  await page.keyboard.press('ArrowDown')
+  const menu = page.getByRole('menu', { name: 'Share options' })
+  const link = menu.getByRole('menuitem', { name: 'Back to the top' })
+  await link.focus()
+  await page.keyboard.press('Enter')
+  await expect(menu).toBeHidden()
+  // The link goes to a place on this page (#content), which may take focus
+  // itself; else focus is on the button. Never on the page body.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const active = document.activeElement
+        return active?.id === 'content' ||
+          active?.getAttribute('aria-label') === 'Share options'
+          ? 'kept'
+          : (active?.tagName ?? 'none')
+      })
+    )
+    .toBe('kept')
 })
 
 test("the hold's countdown band shows on the button in both themes", async ({
@@ -578,6 +785,8 @@ for (const kind of [
     ).toBe(false)
 
     // By touch or pointer: the title again, and no focus ring anywhere.
+    // After the hold that every close starts (system/pressGuard.ts).
+    await page.waitForTimeout(450)
     await press(page, opener)
     await expect(modal).toBeVisible()
     await expect(modal.getByRole('heading', { name: kind.name })).toBeFocused()
@@ -774,73 +983,212 @@ test('a toast stays the same toast while a modal opens and closes', async ({
   await expect(page.locator('.qt-toast[data-seen="yes"]')).toHaveCount(1)
 })
 
-test('a press just after a sheet closes reaches nothing under it', async ({
-  page,
-}) => {
-  await open(page)
-  const count = page.locator('[data-press-count]')
+/**
+ * What each click was and whether it got past the press hold, and when each
+ * modal closed: printed with a failure, so a run tells a press that came
+ * after the hold (a slow runner) from one the hold let through.
+ */
+async function recordPresses(page: Page) {
+  await page.addInitScript(() => {
+    type Press = {
+      at: number
+      detail: number
+      pointerType: string
+      target: string
+      passed: boolean
+    }
+    const w = window as unknown as { __presses: Press[]; __closes: number[] }
+    w.__presses = []
+    w.__closes = []
+    // Before the guard's own listener (it installs later), and after it.
+    window.addEventListener(
+      'click',
+      (event) => {
+        const target = event.target as Element | null
+        w.__presses.push({
+          at: Math.round(performance.now()),
+          detail: event.detail,
+          pointerType: String((event as PointerEvent).pointerType ?? 'none'),
+          target:
+            target?.closest?.('button')?.textContent?.trim().slice(0, 20) ??
+            target?.tagName ??
+            '?',
+          passed: false,
+        })
+      },
+      true
+    )
+    window.addEventListener('click', () => {
+      const last = w.__presses.at(-1)
+      if (last) last.passed = true
+    })
+    new MutationObserver((records) => {
+      // Set when a modal closes (and removed when its exit ends, at once
+      // with reduced motion): the first change of a batch is the close.
+      if (records.some((record) => record.oldValue === null))
+        w.__closes.push(Math.round(performance.now()))
+    }).observe(document, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-closing'],
+      attributeOldValue: true,
+    })
+  })
+}
+
+const pressLog = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __presses: unknown[]; __closes: number[] }
+    return JSON.stringify({ closes: w.__closes, presses: w.__presses })
+  })
+
+/** The last press: how long after the last close it came, what it hit,
+ * and whether it got past the hold. */
+async function lastPress(page: Page) {
+  const log = await pressLog(page)
+  const { closes, presses } = JSON.parse(log) as {
+    closes: number[]
+    presses: { at: number; target: string; passed: boolean }[]
+  }
+  const press = presses.at(-1)
+  return {
+    gap: (press?.at ?? 0) - (closes.at(-1) ?? 0),
+    target: press?.target ?? '',
+    passed: press?.passed ?? true,
+    log,
+  }
+}
+
+/**
+ * A press on the tip button right after `close`, checked to have been held.
+ * The proof does not hang on the runner's speed: the press goes in at once
+ * (no scroll, no wait for the button to take it), and an attempt whose
+ * press came after the 400 ms hold (a slow runner) proves nothing either
+ * way, so it is tried again, up to three times.
+ */
+async function expectPressHeld(
+  page: Page,
+  tip: Locator,
+  count: Locator,
+  openSheet: () => Promise<void>,
+  close: () => Promise<void>
+) {
+  for (let attempt = 1; ; attempt++) {
+    await openSheet()
+    const before = await count.getAttribute('data-press-count')
+    const at = await centre(tip)
+    await close()
+    await pressAt(page, at)
+    // A press that got through would show in the count by now.
+    await page.waitForTimeout(150)
+    const press = await lastPress(page)
+    const record = `attempt ${attempt}: ${press.gap} ms after the close, ${JSON.stringify((JSON.parse(press.log) as { presses: unknown[] }).presses.at(-1))}`
+    test.info().annotations.push({ type: 'held press', description: record })
+    // In the run's output too, so a CI log shows each engine's click.
+    console.log(`held press [${test.info().project.name}] ${record}`)
+    // Not a press that missed (no click, or a click beside the button).
+    expect(
+      press.target,
+      `the press did not reach the tip button: ${press.log}`
+    ).toMatch(/^Tip Lena/)
+    if (press.gap < 400) {
+      expect(
+        await count.getAttribute('data-press-count'),
+        `the tip button took a press ${press.gap} ms after the close, inside the hold: ${press.log}`
+      ).toBe(before)
+      expect(press.passed).toBe(false)
+      return
+    }
+    expect(
+      attempt,
+      `every press came after the 400 ms hold, the last ${press.gap} ms after the close: the runner was too slow for this check (${press.log})`
+    ).toBeLessThan(3)
+    await page.waitForTimeout(1100) // the tip control's own latch
+  }
+}
+
+/** A press at a point, with no wait for the target to take it: a finger
+ * on touch projects, the pointer elsewhere. */
+async function pressAt(page: Page, at: { x: number; y: number }) {
+  if (hasTouch()) await page.touchscreen.tap(at.x, at.y)
+  else await page.mouse.click(at.x, at.y)
+}
+
+/** The centre of a control. */
+async function centre(target: Locator) {
+  const box = (await target.boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+/** The gallery's sheet over the tip button, opened by script so the page
+ * does not scroll away from the button. */
+function gallerySheet(page: Page) {
   const tip = page
     .getByRole('group', { name: 'Tip Lena Park' })
     .getByRole('button', { name: 'Tip Lena $1' })
-  const opener = page.getByRole('button', { name: 'Open the sheet' })
   const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  const openSheet = async () => {
+    await tip.scrollIntoViewIfNeeded()
+    await page
+      .getByRole('button', { name: 'Open the sheet' })
+      .evaluate((el) => (el as HTMLButtonElement).click())
+    await expect(sheet).toBeVisible()
+    // Past the hold an earlier close started.
+    await page.waitForTimeout(500)
+  }
+  return { tip, sheet, openSheet }
+}
 
-  // A pointer press while the sheet closes is swallowed.
-  await press(page, opener)
-  await expect(sheet).toBeVisible()
-  await press(page, sheet.getByRole('button', { name: 'Close' }))
-  await press(page, tip)
+test('a press just after a sheet closes reaches nothing under it', async ({
+  page,
+}) => {
+  await recordPresses(page)
+  // The sheet goes at once, so the press lands well inside the hold.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await open(page)
+  const count = page.locator('[data-press-count]')
+  const { tip, sheet, openSheet } = gallerySheet(page)
+
+  // A pointer press as the sheet closes is swallowed.
+  await expectPressHeld(page, tip, count, openSheet, () =>
+    press(page, sheet.getByRole('button', { name: 'Close' }))
+  )
   await expect(sheet).toBeHidden()
-  await expect(count).toHaveAttribute('data-press-count', '0')
   // A moment later, presses count again.
+  const before = Number(await count.getAttribute('data-press-count'))
   await page.waitForTimeout(500)
   await press(page, tip)
-  await expect(count).toHaveAttribute('data-press-count', '1')
+  await expect(count).toHaveAttribute('data-press-count', String(before + 1))
 
   // A key press in the same moment is never swallowed.
   await page.waitForTimeout(1100) // the tip control's own latch
-  await press(page, opener)
-  await expect(sheet).toBeVisible()
+  await openSheet()
   await press(page, sheet.getByRole('button', { name: 'Close' }))
   await expect(sheet).toBeHidden()
   await tip.focus()
   await page.keyboard.press('Enter')
-  await expect(count).toHaveAttribute('data-press-count', '2')
+  await expect(count).toHaveAttribute('data-press-count', String(before + 2))
 })
 
-test('a press just after a sheet closes by itself reaches its target', async ({
+test('after any close, a pointer press is held for a moment, then lands', async ({
   page,
 }) => {
+  await recordPresses(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await open(page)
   const count = page.locator('[data-press-count]')
-  const tip = page
-    .getByRole('group', { name: 'Tip Lena Park' })
-    .getByRole('button', { name: 'Tip Lena $1' })
-  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
-  await press(page, page.getByRole('button', { name: 'Open the sheet' }))
-  await expect(sheet).toBeVisible()
-  await page.waitForTimeout(700)
-  // Closed by script, as a path change or a finished result closes it.
-  await sheet.evaluate((el) =>
-    el.dispatchEvent(new Event('cancel', { cancelable: true }))
+  const { tip, sheet, openSheet } = gallerySheet(page)
+  // Closed by script, long after the press that opened it, as a path change
+  // or a finished result closes it: every close holds.
+  await expectPressHeld(page, tip, count, openSheet, () =>
+    sheet.evaluate((el) => {
+      el.dispatchEvent(new Event('cancel', { cancelable: true }))
+    })
   )
+  const before = Number(await count.getAttribute('data-press-count'))
+  await page.waitForTimeout(500)
   await press(page, tip)
-  await expect(sheet).toBeHidden()
-  await expect(count).toHaveAttribute('data-press-count', '1')
-
-  // A press inside the sheet, then the sheet closes by itself at once (a
-  // tip sent from a sheet, its result arriving): the next tap still lands.
-  await page.waitForTimeout(1100) // the tip control's own latch
-  await press(page, page.getByRole('button', { name: 'Open the sheet' }))
-  await expect(sheet).toBeVisible()
-  await press(page, sheet.getByText('Drag the top of the sheet down'))
-  await page.waitForTimeout(300)
-  await sheet.evaluate((el) =>
-    el.dispatchEvent(new Event('cancel', { cancelable: true }))
-  )
-  await press(page, tip)
-  await expect(sheet).toBeHidden()
-  await expect(count).toHaveAttribute('data-press-count', '2')
+  await expect(count).toHaveAttribute('data-press-count', String(before + 1))
 })
 
 test('a failure toast is announced as an alert, others politely', async ({
@@ -949,15 +1297,48 @@ test('the tray says what is ready to tip, from the money value', async ({
   ).toBeVisible()
 })
 
-test('the amount control can carry its word', async ({ page }) => {
+test('the amount control is a chip that says the amount', async ({ page }) => {
+  await open(page)
+  const group = liveTip(page)
+  const chip = group.getByRole('button', { name: /^Change amount, / })
+  await expect(chip).toHaveAccessibleName('Change amount, 1 dollar')
+  await expect(chip).toContainText('$1')
+  await press(page, chip)
+  await press(page, group.getByRole('radio', { name: '$5', exact: true }))
+  await expect(chip).toContainText('$5')
+  await expect(chip).toHaveAccessibleName('Change amount, 5 dollars')
+})
+
+test('at 360 px the longest label stays on one line beside the chip', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 })
   await open(page)
   const specimen = page.locator(
-    '[data-specimen="Amount control with its word"]'
+    '[data-specimen="Needs money, the longest label"]'
   )
-  const control = specimen.getByRole('button', { name: 'Amount', exact: true })
-  await expect(control).toBeVisible()
-  await press(page, control)
-  await expect(specimen.getByRole('radiogroup')).toBeVisible()
+  const button = specimen.getByRole('button', { name: /Add money to tip \$10/ })
+  const chip = specimen.getByRole('button', { name: /^Change amount, / })
+  await button.scrollIntoViewIfNeeded()
+  const b = (await button.boundingBox())!
+  const c = (await chip.boundingBox())!
+  // One line: every piece of the label's text on the same row.
+  const rows = await button.evaluate((el) => {
+    const tops: number[] = []
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue
+      range.selectNodeContents(node)
+      for (const r of range.getClientRects()) tops.push(r.top + r.height / 2)
+    }
+    // Rows: middles more than 4 px apart.
+    return tops
+      .sort((a, b) => a - b)
+      .filter((t, i, all) => i === 0 || t - all[i - 1]! > 4).length
+  })
+  expect(rows).toBe(1)
+  expect(Math.abs(b.y + b.height / 2 - (c.y + c.height / 2))).toBeLessThan(4)
 })
 
 test('after a refusal the button states the amount chosen since', async ({
@@ -1237,4 +1618,175 @@ test("a person's image comes only from allowed sources, and sends no referrer", 
   await expect(other.locator('img')).toHaveCount(0)
   await expect(other).toHaveText('OH')
   await expect(row.getByRole('img', { name: 'No Image' })).toHaveText('NI')
+})
+
+test('icons draw from one sprite, and nothing moves while it arrives', async ({
+  page,
+}) => {
+  // A slow first load: the sprite comes a second after the page.
+  let release = () => {}
+  const held = new Promise<void>((done) => (release = done))
+  const sprites: string[] = []
+  await page.route('**/icons.svg*', async (route) => {
+    sprites.push(route.request().url())
+    await held
+    await route.continue()
+  })
+  await page.goto('/')
+  await expect(page.locator('.qt-shell')).toBeVisible()
+  // The icons on screen (a closed menu's, or the session switch's other
+  // link, are not drawn at all).
+  const icons = page.locator('svg:has(> use):visible')
+  await expect(icons.first()).toBeVisible()
+  const boxes = () =>
+    icons.evaluateAll((svgs) =>
+      svgs
+        .slice(0, 40)
+        .map((svg) => {
+          const r = svg.getBoundingClientRect()
+          return `${Math.round(r.x)},${Math.round(r.y)},${r.width}x${r.height}`
+        })
+        .join(' ')
+    )
+  const drawn = () =>
+    icons.evaluateAll(
+      (svgs) =>
+        svgs.filter(
+          (svg) =>
+            (svg.querySelector('use') as SVGUseElement).getBBox().width > 0
+        ).length
+    )
+  const before = await boxes()
+  expect(before).not.toContain('0x0')
+  release()
+  await expect.poll(drawn).toBe(await icons.count())
+  expect(await boxes(), 'nothing moved when the sprite arrived').toBe(before)
+  // One address for every icon, carrying the sprite's version.
+  expect(new Set(sprites.map((u) => new URL(u).search)).size).toBe(1)
+  expect(new URL(sprites[0]!).search).toMatch(/^\?v=[0-9a-f]{10}$/)
+})
+
+// The choices sheet (Choices, Choice, CopyLinkChoice). The clipboard is a
+// stand-in, so no test reads or writes the machine's real clipboard.
+async function stubClipboard(page: Page, copies: boolean) {
+  await page.addInitScript((works) => {
+    const copied: string[] = []
+    ;(window as unknown as { __copied: string[] }).__copied = copied
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: (text: string) =>
+          works
+            ? (copied.push(text), Promise.resolve())
+            : Promise.reject(new DOMException('denied', 'NotAllowedError')),
+      },
+    })
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: () => false,
+    })
+  }, copies)
+}
+
+async function openChoices(page: Page) {
+  const opener = page.getByRole('button', { name: 'Open the choices' })
+  await press(page, opener)
+  const sheet = page.getByRole('dialog', { name: 'Tip this line $1' })
+  await expect(sheet).toBeVisible()
+  await sheet.evaluate((el) =>
+    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
+  )
+  return { opener, sheet }
+}
+
+test('choices: the note, the choices in order, then Keep reading', async ({
+  page,
+}) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await expect(sheet.locator('.qt-choices button')).toHaveText([
+    'Copy link to this line',
+    'Tip $1 from your wallet',
+    'Keep reading',
+  ])
+  const wallet = sheet.getByRole('button', { name: 'Tip $1 from your wallet' })
+  await expect(wallet).toHaveAccessibleDescription(
+    'This spends $1 from your Stellar wallet, not from your Quilltip balance.'
+  )
+  // The cost is said before its button.
+  const cost = await sheet.locator('.qt-choice__cost').boundingBox()
+  const button = await wallet.boundingBox()
+  expect(cost!.y + cost!.height).toBeLessThanOrEqual(button!.y)
+  expect(await auditTextContrast(page)).toEqual([])
+  expect(await auditHitAreas(page)).toEqual([])
+})
+
+test('choices: Copy link copies the address and says so', async ({ page }) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
+  await expect(page.getByText('Link copied')).toBeVisible()
+  await expect(page.getByText('It opens on this line.')).toBeVisible()
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copied: string[] }).__copied
+  )
+  expect(copied).toEqual([new URL('/system/reading#s-p-1', page.url()).href])
+  await expect(sheet.getByRole('textbox')).toHaveCount(0)
+})
+
+test('choices: a refused copy shows the link, selected, for a copy by hand', async ({
+  page,
+}, info) => {
+  await stubClipboard(page, false)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
+  const field = sheet.getByRole('textbox', { name: 'Copy this link' })
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue(/\/system\/reading#s-p-1$/)
+  await expect(field).not.toBeEditable()
+  const selected = await field.evaluate((el: HTMLInputElement) => [
+    el.selectionStart,
+    el.selectionEnd,
+    el.value.length,
+  ])
+  expect(selected).toEqual([0, selected[2], selected[2]])
+  await expect(page.getByText('Link copied')).toHaveCount(0)
+  // The field stays inside the sheet at phone widths.
+  if (info.project.name.endsWith('-390')) {
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 800 })
+      const box = await field.boundingBox()
+      const sheetBox = await sheet.boundingBox()
+      expect(box!.x).toBeGreaterThanOrEqual(sheetBox!.x)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(
+        sheetBox!.x + sheetBox!.width + 0.5
+      )
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+    }
+  }
+})
+
+test('choices: Keep reading closes the sheet onto its opener', async ({
+  page,
+}) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { opener, sheet } = await openChoices(page)
+  await sheet.getByRole('button', { name: 'Keep reading' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(sheet).toBeHidden()
+  await expect(opener).toBeFocused()
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copied: string[] }).__copied
+  )
+  expect(copied).toEqual([])
 })

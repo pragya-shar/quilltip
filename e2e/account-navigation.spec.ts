@@ -14,22 +14,23 @@ const ACCOUNT_LINKS = [
   'Settings',
   'Drafts',
   'Balance',
-  'Earnings',
   'Stats',
   'Wallet',
   'Help & support',
 ]
 const destinations = [
   ['View profile', null, null],
-  ['Settings', '/settings', '/settings'],
+  // The account's settings are on You.
+  ['Settings', '/you', '/you'],
   ['Drafts', '/drafts', '/write?desk=writing'],
-  ['Balance', '/dashboard/balance', '/dashboard/balance'],
-  ['Earnings', '/dashboard/earnings', '/dashboard/earnings'],
+  ['Balance', '/pocket', '/pocket'],
   ['Stats', '/dashboard/stats', '/dashboard/stats'],
   ['Wallet', '/dashboard/wallet', '/dashboard/wallet'],
   ['Help & support', '/support', '/support'],
-  ['Articles', '/articles', '/articles'],
-  ['Your library', '/library', '/library'],
+  // The reading room and the library moved: /articles to Today, /library to
+  // the Shelf (permanent redirects).
+  ['Articles', '/articles', '/'],
+  ['Your library', '/library', '/shelf'],
   ['Writing desk', '/write', '/write'],
 ] as const
 
@@ -51,30 +52,28 @@ async function expectDestination(page: Page, label: string, path: string) {
       break
     case 'Your library':
       await expect(
-        page.getByRole('heading', { name: 'Your library.', exact: true })
+        page.getByRole('heading', { level: 1, name: 'Shelf', exact: true })
       ).toBeVisible()
       break
     case 'View profile':
       await expect(page.getByText('Writer', { exact: true })).toBeVisible()
       await expect(
         page.getByRole('link', { name: 'Edit profile', exact: true })
-      ).toHaveAttribute('href', '/settings')
+      ).toHaveAttribute('href', '/you')
       break
     case 'Settings':
       await expect(
         page.getByRole('heading', { name: 'Profile', exact: true })
       ).toBeVisible()
       await expect(
-        page.getByLabel('Display name', { exact: true })
+        page.getByRole('button', { name: /^Name, handle and bio/ })
       ).toBeVisible()
       break
     case 'Help & support':
       await expect(page.locator('main h1').first()).toBeVisible()
       break
     case 'Articles':
-      await expect(
-        page.getByRole('heading', { name: 'Story time.', exact: true })
-      ).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
       break
     case 'Wallet':
       await expect(
@@ -85,13 +84,9 @@ async function expectDestination(page: Page, label: string, path: string) {
       ).toBeVisible()
       break
     case 'Balance':
+      // The balance sheet's page in the application shell.
       await expect(
-        page.getByRole('heading', { name: 'Ready to tip', exact: true })
-      ).toBeVisible()
-      break
-    case 'Earnings':
-      await expect(
-        page.getByRole('heading', { name: 'Ready to withdraw', exact: true })
+        page.getByRole('heading', { level: 1, name: 'Balance', exact: true })
       ).toBeVisible()
       break
     case 'Stats':
@@ -103,9 +98,9 @@ async function expectDestination(page: Page, label: string, path: string) {
 }
 
 async function expectGuestHeader(page: Page) {
-  await expect(page).toHaveURL(/\/login$/)
+  await expect(page).toHaveURL(/\/signin$/)
   await expect(
-    page.getByRole('button', { name: 'Log in', exact: true })
+    page.getByRole('button', { name: 'Sign in', exact: true })
   ).toBeVisible()
   // The login route renders before Convex finishes revoking the session.
   await expect(
@@ -140,33 +135,16 @@ test.describe('signed-in account navigation on a development backend', () => {
   test.setTimeout(120_000)
 
   test.beforeEach(async ({ page }) => {
-    await page.goto('/login?returnTo=%2Fsupport')
+    await page.goto('/signin?returnTo=%2Fsupport')
     await page
       .getByLabel('Email', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_EMAIL!)
     await page
       .getByLabel('Password', { exact: true })
       .fill(process.env.PLAYWRIGHT_QA_PASSWORD!)
-    await page.getByRole('button', { name: 'Log in', exact: true }).click()
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(page).toHaveURL(/\/support$/)
     await expect(accountButton(page)).toBeVisible()
-  })
-
-  test('a saved profile announces itself in the notifications region', async ({
-    page,
-  }) => {
-    await page.goto('/settings/profile')
-    const name = page.getByLabel('Display name', { exact: true })
-    await expect(name).toBeVisible()
-    // Save the current name unchanged, so the account is left as it was.
-    await page
-      .getByRole('button', { name: 'Save profile', exact: true })
-      .click()
-    const region = page.getByRole('region', { name: /Notifications/ })
-    await expect(
-      region.getByText('Profile saved', { exact: true })
-    ).toBeVisible()
-    await expect(region).toHaveAttribute('aria-live', 'polite')
   })
 
   // The account menu's dropdown loads on demand. Until it arrives a

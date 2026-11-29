@@ -33,7 +33,8 @@ const p = (content: object[], attrs?: object) => ({
 
 /** Tags the reading body may hold, and the attributes each may carry. */
 const ALLOWED: Record<string, readonly string[]> = {
-  P: ['id'],
+  // `dir` only as the renderer writes it, on the lead-in paragraph.
+  P: ['id', 'dir'],
   H2: ['id'],
   H3: [],
   H4: [],
@@ -92,6 +93,8 @@ function expectOnlyAllowed(html: string) {
       expect(allowed, `${el.tagName}[${attr.name}="${attr.value}"]`).toContain(
         attr.name
       )
+      if (attr.name === 'dir')
+        expect(attr.value, `${el.tagName}[dir]`).toBe('auto')
       if (attr.name === 'href' || attr.name === 'src')
         expect(attr.value, `${el.tagName}[${attr.name}]`).toMatch(
           /^(https:\/\/|http:\/\/|mailto:|\/(?![/\\])|#)/
@@ -130,7 +133,7 @@ const JUNK_ATTRS = {
 /** The schema as the reading view defines it, reviewed entry by entry. */
 const SCHEMA_NODES: Record<string, readonly string[]> = {
   doc: [],
-  paragraph: ['anchor'],
+  paragraph: ['anchor', 'lead'],
   text: [],
   blockquote: [],
   bulletList: [],
@@ -149,7 +152,7 @@ const SCHEMA_MARKS: Record<string, readonly string[]> = {
   underline: [],
   strike: [],
   code: [],
-  link: ['href', 'target', 'rel', 'class', 'title'],
+  link: ['href'],
 }
 
 /** A node of `type` with `attrs`, inside a parent that may hold it. */

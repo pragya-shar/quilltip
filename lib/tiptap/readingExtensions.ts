@@ -1,6 +1,6 @@
 import { Extension, Node } from '@tiptap/core'
 import type { DOMOutputSpec } from '@tiptap/pm/model'
-import Link from '@tiptap/extension-link'
+import { createArticleLinkExtension } from '@/lib/tiptap/articleLink'
 import StarterKit from '@tiptap/starter-kit'
 import {
   ARTICLE_LINK_REL,
@@ -91,7 +91,8 @@ const ReadingVideo = Node.create({
 
 /**
  * The reading anchor of a body paragraph (`s-{p}-0`) or a heading
- * (`h-…`), set only by the reading renderer and rendered as the `id`.
+ * (`h-…`), set only by the reading renderer and rendered as the `id`; and
+ * the lead-in paragraph's mark, rendered as `dir="auto"`.
  */
 const ReadingAnchor = Extension.create({
   name: 'readingAnchor',
@@ -110,6 +111,18 @@ const ReadingAnchor = Extension.create({
           },
         },
       },
+      {
+        // The lead-in paragraph takes its direction from its own text.
+        types: ['paragraph'],
+        attributes: {
+          lead: {
+            default: null,
+            parseHTML: () => null,
+            renderHTML: (attributes) =>
+              attributes.lead === true ? { dir: 'auto' } : {},
+          },
+        },
+      },
     ]
   },
 })
@@ -117,8 +130,9 @@ const ReadingAnchor = Extension.create({
 export function getReadingExtensions() {
   return [
     StarterKit.configure({ link: false, heading: { levels: [2, 3, 4] } }),
-    Link.configure({
-      openOnClick: false,
+    // The shared link mark (one attribute, `href`), with the reading
+    // view's own fixed attributes.
+    createArticleLinkExtension({ openOnClick: false }).configure({
       protocols: ['http', 'https', 'mailto'],
       HTMLAttributes: {
         rel: ARTICLE_LINK_REL,

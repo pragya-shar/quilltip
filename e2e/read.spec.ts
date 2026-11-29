@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 
 // The article view on the application shell, on a fake payments runtime
@@ -38,8 +39,10 @@ async function open(page: Page, query = '') {
  */
 async function press(page: Page, target: Locator) {
   await expect(target).toBeVisible()
-  // A tap lands where the target is once the page has stopped scrolling.
+  // A tap lands where the target is once the page has stopped scrolling,
+  // and, in a sheet, once the sheet has stopped moving in.
   await settled(page)
+  await sheetAtRest(target)
   let box = await target.boundingBox()
   const viewport = page.viewportSize()!
   if (!box || box.y < 0 || box.y + box.height > viewport.height) {
@@ -52,27 +55,36 @@ async function press(page: Page, target: Locator) {
   else await page.mouse.click(x, y)
 }
 
-/** The middle of `needle` in the body, scrolled to the middle of the screen. */
-async function pointAt(page: Page, needle: string) {
-  return page.evaluate((needle) => {
-    const body = document.getElementById('read-body')!
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const at = node.textContent!.indexOf(needle)
-      if (at < 0) continue
-      const range = document.createRange()
-      const middle = at + Math.floor(needle.length / 2)
-      range.setStart(node, middle)
-      range.setEnd(node, middle + 1)
-      node.parentElement!.scrollIntoView({
-        block: 'center',
-        behavior: 'instant',
-      })
-      const rect = range.getBoundingClientRect()
-      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-    }
-    throw new Error(`Not in the body: ${needle}`)
-  }, needle)
+/**
+ * The middle of `needle` in the body, scrolled to the middle of the screen
+ * (or only measured, with `scroll: false`). The middle is taken within the
+ * page's scroll padding, which the pushed header changes as it shows or
+ * hides: a second scroll can move the page by half of it.
+ */
+async function pointAt(page: Page, needle: string, { scroll = true } = {}) {
+  return page.evaluate(
+    ([needle, scroll]) => {
+      const body = document.getElementById('read-body')!
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent!.indexOf(needle)
+        if (at < 0) continue
+        const range = document.createRange()
+        const middle = at + Math.floor(needle.length / 2)
+        range.setStart(node, middle)
+        range.setEnd(node, middle + 1)
+        if (scroll)
+          node.parentElement!.scrollIntoView({
+            block: 'center',
+            behavior: 'instant',
+          })
+        const rect = range.getBoundingClientRect()
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      }
+      throw new Error(`Not in the body: ${needle}`)
+    },
+    [needle, scroll] as const
+  )
 }
 
 /**
@@ -95,12 +107,62 @@ async function settled(page: Page) {
 }
 
 /** A tap (touch) or a click (mouse) on a sentence in the text. */
-async function tapLine(page: Page, needle: string) {
-  await pointAt(page, needle)
+/**
+ * Waits until the pushed header watches the scroll and no gesture of the
+ * reader's is under way (`data-scrolling`, where the header marks one),
+ * then until the page is still: its show or hide, and the scroll padding
+ * it sets, have happened.
+ */
+async function headerAtRest(page: Page) {
+  const header = page.locator('.qt-pushed__header')
+  await expect(header).toHaveAttribute('data-watching', '')
+  await expect(header).not.toHaveAttribute('data-scrolling', '')
   await settled(page)
-  const { x, y } = await pointAt(page, needle)
+}
+
+/**
+ * Waits until the sheet or dialog holding `target`, if any, has finished
+ * moving: its animations done and its panel at rest. A tap measured while
+ * a sheet slides in lands where the control was, not where it is.
+ */
+async function sheetAtRest(target: Locator) {
+  const moving = () =>
+    target.evaluate(async (el) => {
+      const dialog = el.closest('dialog')
+      if (!dialog) return false
+      await Promise.all(
+        dialog
+          .getAnimations({ subtree: true })
+          .map((animation) => animation.finished.catch(() => {}))
+      )
+      const panel = dialog.firstElementChild
+      const transform = panel ? getComputedStyle(panel).transform : 'none'
+      return !(
+        transform === 'none' || /^matrix\(1, 0, 0, 1, 0, 0\)$/.test(transform)
+      )
+    })
+  await expect.poll(moving, { intervals: [50] }).toBe(false)
+}
+
+/** A tap on `needle`, brought to the middle first unless `scroll: false`. */
+async function tapLine(page: Page, needle: string, { scroll = true } = {}) {
+  if (scroll) {
+    await pointAt(page, needle)
+    await settled(page)
+  }
+  const { x, y } = await pointAt(page, needle, { scroll: false })
   if (touch(page)) await page.touchscreen.tap(x, y)
   else await page.mouse.click(x, y)
+}
+
+/** Marks the kept intent as the sign-in that follows it does. */
+async function signedIn(page: Page) {
+  await page.evaluate(() => {
+    const key = 'quilltip:sign-in-intent'
+    const stored = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    if (stored)
+      sessionStorage.setItem(key, JSON.stringify({ ...stored, signedIn: true }))
+  })
 }
 
 async function server(page: Page) {
@@ -144,9 +206,12 @@ async function placeHeld(page: Page) {
     .toBe(true)
 }
 
-/** How far the saved sentence sits from the reading line, a third down. */
+/**
+ * How far the saved sentence sits from the reading line, a third down. The
+ * saved offset counts the body's text as the view does, without captions.
+ */
 async function offFromReadingLine(page: Page) {
-  return page.evaluate(() => {
+  return page.evaluate((skip) => {
     const [place] = JSON.parse(
       localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
     )
@@ -154,6 +219,7 @@ async function offFromReadingLine(page: Page) {
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
     let seen = 0
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest(skip)) continue
       const length = node.textContent!.length
       if (seen + length > place.at) {
         const range = document.createRange()
@@ -164,7 +230,7 @@ async function offFromReadingLine(page: Page) {
       seen += length
     }
     return Infinity
-  })
+  }, SKIP_SELECTOR)
 }
 
 /** The external page an article links to, served by the suite. */
@@ -193,8 +259,8 @@ test('the article reads in full with its title, byline and end', async ({
     page.locator('.qt-read__dock .qt-balance-caption')
   ).toContainText('$18.40')
   await expect(
-    page.locator('.qt-read__dock .qt-balance-caption')
-  ).toContainText('Testnet')
+    page.locator('.qt-read__dock .qt-read__testnet-first')
+  ).toHaveText('Quilltip runs on Stellar testnet. Tips are practice money.')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -251,11 +317,11 @@ test('a tap on a line chooses that sentence, for free, and a second tap lets it 
   await expect(chosenTick(page)).toHaveCount(0)
 })
 
-test('Clear lets the chosen line go', async ({ page }) => {
+test('Escape lets the chosen line go', async ({ page }) => {
   await open(page)
   await tapLine(page, 'boy who carried')
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
-  await press(page, page.getByRole('button', { name: 'Clear the line' }))
+  await page.keyboard.press('Escape')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -329,7 +395,12 @@ test('a tip on a line is sent once, keeps the line in view, and has a receipt', 
   await expect(sheet).toContainText(LINES.gate)
   await expect(sheet).toContainText('to Tomás Reyes for this line')
   await expect(sheet).toContainText('Final')
-  await expect(sheet).toContainText('Testnet. Practice money only.')
+  // The split, by the server's rule, and the one testnet sentence.
+  await expect(sheet).toContainText('To Tomás$0.975 (97.5%)')
+  await expect(sheet).toContainText('To Quilltip$0.025 (2.5%)')
+  await expect(sheet).toContainText(
+    'Quilltip runs on Stellar testnet. Tips are practice money.'
+  )
   await expect(sheet.locator('[data-modal-title]')).toBeFocused()
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
   await expect(sheet).toBeHidden()
@@ -419,8 +490,13 @@ test('the receipt sheet keeps focus inside and gives it back', async ({
 test('a drag across a paragraph selects and never pays', async ({ page }) => {
   test.skip(touch(page), 'Mouse drags on the desktop projects')
   await open(page)
-  const from = await pointAt(page, 'Two pesos')
-  const to = await pointAt(page, 'peso for the bus')
+  // One scroll, then both points once the page and the header are still: a
+  // header that hides changes the scroll padding a second scroll would use.
+  await pointAt(page, 'Two pesos')
+  await headerAtRest(page)
+  await settled(page)
+  const from = await pointAt(page, 'Two pesos', { scroll: false })
+  const to = await pointAt(page, 'peso for the bus', { scroll: false })
   await page.mouse.move(from.x - 30, from.y)
   await page.mouse.down()
   await page.mouse.move(to.x, to.y, { steps: 12 })
@@ -593,7 +669,7 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await open(page, '&pay=failed')
   await press(page, tipButton(page))
   const note = page.getByText(
-    'That tip did not go through. You were not charged.'
+    'That tip did not go through. Your $1.00 is back in your balance. You were not charged.'
   )
   await expect(note).toBeVisible()
   await expect(note).toBeFocused()
@@ -601,6 +677,23 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await expect(
     page.locator('.qt-read__dock').getByRole('button', { name: /^Try again/ })
   ).toHaveAccessibleName('Try again: tip $1')
+})
+
+test('a failure with a code of no known meaning is being checked: no Try again, no "not charged", lines still free', async ({
+  page,
+}) => {
+  await open(page, '&pay=failed-unknown')
+  await press(page, tipButton(page))
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Checking your tip')
+  await expect(dock.getByRole('button', { name: 'In Balance' })).toBeVisible()
+  await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
+  await expect(page.getByText('You were not charged.')).toHaveCount(0)
+  // Reading goes on: a line can still be chosen.
+  await tapLine(page, 'rarely remembers')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.quote
+  )
 })
 
 test('the reader comes back to their place, with a tick and nothing chosen', async ({
@@ -665,7 +758,20 @@ test('an external link opens in place, and Back returns to the same passage', as
   const before = await page.evaluate(() => window.scrollY)
   expect(before).toBeGreaterThan(400)
   const pages = page.context().pages().length
-  await press(page, link)
+  // An inline link can wrap. The middle of its bounding box can be plain
+  // paragraph text between the two fragments. Press a letter in the link.
+  await settled(page)
+  const point = await pointAt(page, 'Read about the ledger tradition', {
+    scroll: false,
+  })
+  expect(
+    await link.evaluate(
+      (anchor, { x, y }) => anchor.contains(document.elementFromPoint(x, y)),
+      point
+    )
+  ).toBe(true)
+  if (touch(page)) await page.touchscreen.tap(point.x, point.y)
+  else await page.mouse.click(point.x, point.y)
   await page.waitForURL(EXTERNAL)
   expect(page.context().pages()).toHaveLength(pages)
   await page.goBack()
@@ -817,6 +923,119 @@ test('no horizontal page scroll at 360, 375 and 390', async ({ page }) => {
   }
 })
 
+test('a long web address never widens the page, and an Arabic paragraph runs right to left', async ({
+  page,
+}) => {
+  test.skip(!touch(page), 'Phone widths on the touch projects')
+  const address =
+    'https://web.archive.org/web/20190301000000/northwind-industries-holdings.example.com/press/2019/annual-report-final-v12.pdf'
+  await page.setViewportSize({ width: 360, height: 800 })
+  await open(page)
+  // The writer's text as the page renders it: in the title, a paragraph,
+  // the writer's name and Read next.
+  await page.evaluate((address) => {
+    document.querySelector('h1')!.textContent = address
+    document.getElementById('s-1-0')!.textContent = `See ${address} for it.`
+    for (const node of document.querySelectorAll(
+      '.qt-read__writer, .qt-read__end-name, .qt-read__next-title'
+    ))
+      node.textContent = address
+  }, address)
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth
+    )
+  ).toBeLessThanOrEqual(0)
+
+  // The title, the first paragraph (under the lead-in's styled first
+  // line) and a later one: the full stop at the left end, the text against
+  // the right edge.
+  const sides = await page.evaluate(() => {
+    const words = 'كتبت هذه الملاحظات في الصيف.'
+    const side = (node: HTMLElement) => {
+      node.textContent = words
+      const text = node.firstChild as Text
+      const range = document.createRange()
+      range.setStart(text, text.length - 1)
+      range.setEnd(text, text.length)
+      const stop = range.getBoundingClientRect()
+      range.setStart(text, 0)
+      range.setEnd(text, 1)
+      const first = range.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
+      return {
+        stopAtLeft: stop.left < first.left,
+        fromRight: Math.round(box.right - first.right),
+      }
+    }
+    return {
+      title: side(document.querySelector('h1')!),
+      lead: side(document.getElementById('s-0-0')!),
+      paragraph: side(document.getElementById('s-2-0')!),
+    }
+  })
+  for (const [name, at] of Object.entries(sides)) {
+    expect(at.stopAtLeft, name).toBe(true)
+    expect(at.fromRight, name).toBeLessThanOrEqual(1)
+  }
+})
+
+test('the body is a labelled region whose keys are named once they work, and the writer link is a 44 px target', async ({
+  page,
+}) => {
+  await open(page)
+  const body = page.locator('#read-body')
+  await expect(body).toHaveAttribute('role', 'region')
+  await expect(body).toHaveAttribute('aria-label', 'Article text')
+  // The line engine has loaded: its keys work, so they are described.
+  await expect(body).toHaveAttribute('aria-describedby', 'read-keys')
+  await expect(page.locator('#read-keys')).not.toHaveAttribute('hidden', '')
+  const target = await page
+    .locator('.qt-read__writer')
+    .evaluate((link) => getComputedStyle(link, '::before').height)
+  expect(parseFloat(target)).toBeGreaterThanOrEqual(44)
+})
+
+test('the testnet sentence is above the bar before the first tip on this device, and goes on the next load', async ({
+  page,
+}) => {
+  const SENTENCE = 'Quilltip runs on Stellar testnet. Tips are practice money.'
+  const line = page.locator('.qt-read__dock .qt-read__testnet-first')
+  await open(page)
+  // Before any press that moves value, for a reader with a balance.
+  await expect(line).toBeVisible()
+  await expect(line).toHaveText(SENTENCE)
+  const dock = await page.locator('.qt-read__dock').boundingBox()
+  const said = await line.boundingBox()
+  expect(said!.y).toBeLessThan(dock!.y + 40)
+  await tapLine(page, 'person next to')
+  await press(page, tipButton(page))
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  // Never removed under the reader: it stays for this page.
+  await expect(line).toBeVisible()
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toBeVisible()
+  await expect(line).toBeHidden()
+})
+
+test('the testnet sentence is not in the bar signed out, on the own article or with tips off', async ({
+  page,
+}) => {
+  const line = page.locator('.qt-read__dock .qt-read__testnet-first')
+  for (const query of ['&pay=signed-out', '&pay=own-article', '&tippable=no']) {
+    await open(page, query)
+    await expect(page.locator('.qt-read__dock')).toBeVisible()
+    await expect(line, query).toBeHidden()
+  }
+})
+
 test('every control on the tip bar is at least 44 by 44', async ({ page }) => {
   await open(page)
   await tapLine(page, 'person next to')
@@ -881,7 +1100,7 @@ test('a link into the article lands on its paragraph or sentence at one offset, 
 }) => {
   // Paragraph 9 by its id in the HTML (works with no script).
   await open(page, '#s-9-0')
-  await settled(page)
+  await headerAtRest(page)
   const expected = await anchorTopOf(page, 's-9-0')
   expect(expected).toBeGreaterThan(0)
   const top = await page.evaluate(
@@ -895,7 +1114,7 @@ test('a link into the article lands on its paragraph or sentence at one offset, 
     window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' })
   )
   await open(page, '#s-1-1')
-  await settled(page)
+  await headerAtRest(page)
   const line = await page.evaluate((line) => {
     const p = document.getElementById('s-1-0')!
     const node = [...p.childNodes].find((n) => n.textContent!.includes(line))!
@@ -911,6 +1130,22 @@ test('a link into the article lands on its paragraph or sentence at one offset, 
     `landed at ${line}`
   ).toBeLessThanOrEqual(4)
   await expect(chosenTick(page)).toHaveCount(0)
+})
+
+test('a link to a sentence or paragraph the article no longer has lands at the top, with no error', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  for (const hash of ['#s-1-99', '#s-99-0', '#s-0-0x']) {
+    await open(page, hash)
+    await headerAtRest(page)
+    expect(await page.evaluate(() => window.scrollY), hash).toBeLessThanOrEqual(
+      2
+    )
+    await expect(chosenTick(page)).toHaveCount(0)
+  }
+  expect(errors).toEqual([])
 })
 
 test('opening an article records it for Today in qt_opened', async ({
@@ -999,9 +1234,7 @@ test('the line tipped is the line pressed, even if another is tapped while sendi
   )
 })
 
-test('a double press, held Enter or a double tap after a sheet sends one tip', async ({
-  page,
-}, info) => {
+test('a double press or a held Enter sends one tip', async ({ page }, info) => {
   test.skip(
     info.project.name !== 'chromium-1440',
     'Mouse double click and key repeat through Chromium'
@@ -1043,8 +1276,8 @@ test('a double press, held Enter or a double tap after a sheet sends one tip', a
 
 test('the second tap of a double tap on Keep reading never tips', async ({
   page,
-}, info) => {
-  test.skip(info.project.name !== 'chromium-390', 'Touch taps at 390')
+}) => {
+  test.skip(!touch(page), 'Touch taps on the phone')
   await open(page)
   await press(page, tipButton(page))
   await press(page, page.getByRole('button', { name: 'Receipt' }))
@@ -1052,9 +1285,17 @@ test('the second tap of a double tap on Keep reading never tips', async ({
   const keep = sheet.getByRole('button', { name: 'Keep reading' })
   await expect(keep).toBeVisible()
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await settled(page)
   const box = (await keep.boundingBox())!
   const x = box.x + box.width / 2
   const y = box.y + box.height / 2
+  // The point is on Tip once the sheet has gone: the second tap would tip
+  // but for the shell's press guard.
+  const tip = (await page
+    .locator('.qt-read__dock .qt-read__control')
+    .boundingBox())!
+  expect(y).toBeGreaterThan(tip.y)
+  expect(y).toBeLessThan(tip.y + tip.height)
   await page.touchscreen.tap(x, y)
   await page.waitForTimeout(120)
   await page.touchscreen.tap(x, y)
@@ -1111,6 +1352,21 @@ test('kept lines come back on open, and ?highlight= lands on one with nothing ch
   await expect(page.locator('.qt-read__dock .qt-keep')).toHaveAttribute(
     'aria-pressed',
     'true'
+  )
+})
+
+test('a kept row whose words have changed is not drawn, and Keep is not shown as pressed', async ({
+  page,
+}) => {
+  await open(page, '&kept=stale&highlight=hk1')
+  await expect(page.locator('#read-body')).toContainText(LINES.quote)
+  await expect(page.locator('mark.qt-mark[data-state="kept"]')).toHaveCount(0)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(0)
+  await tapLine(page, 'rarely remembers')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await expect(page.locator('.qt-read__dock .qt-keep')).toHaveAttribute(
+    'aria-pressed',
+    'false'
   )
 })
 
@@ -1331,6 +1587,8 @@ test('after sign-in the intent is taken once: the line is chosen, the amount kep
   // Back from sign-in, signed in, with a $2.50 ceiling: $2 is offered.
   await page.evaluate((stored) => {
     stored.intent.amount = { cents: 250, display: '$2.50', short: '$2.50' }
+    // As the sign-in that follows marks it.
+    stored.signedIn = true
     sessionStorage.setItem('quilltip:sign-in-intent', JSON.stringify(stored))
   }, stored)
   // A full page load, signed in, on the intent's own page.
@@ -1375,6 +1633,7 @@ test('a signed-out Keep is kept after sign-in, once, across a full load', async 
     }[]
   expect(await mutations()).toEqual([])
   // Signed in, back on the article: the line is chosen and kept.
+  await signedIn(page)
   await open(page)
   await expect(page.locator('.qt-read__dock .qt-keep')).toHaveAttribute(
     'aria-pressed',
@@ -1600,7 +1859,7 @@ test('signed out, a press before the money layer loads opens sign-in with the in
   await open(page, '&pay=signed-out&tipbar=delay-5000')
   const link = page
     .locator('.qt-read__dock')
-    .getByRole('link', { name: 'Tip Tomás', exact: true })
+    .getByRole('link', { name: 'Tip Tomás $0.10', exact: true })
   await press(page, link)
   await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
   const stored = await page.evaluate(() =>
@@ -1612,8 +1871,8 @@ test('signed out, a press before the money layer loads opens sign-in with the in
       kind: 'tip',
       path: ARTICLE_PATH,
       articleId: ARTICLE._id,
-      // The amount the server stated, as a ceiling.
-      amount: { cents: 100, display: '$1.00', short: '$1' },
+      // The amount the server stated (the public offer), as a ceiling.
+      amount: { cents: 10, display: '$0.10', short: '$0.10' },
       writer: 'Tomás Reyes',
     },
   })
@@ -1660,38 +1919,419 @@ const loose = (text: string) =>
 test('the bar keeps its box when the money layer arrives, in every state', async ({
   page,
 }) => {
+  test.slow()
   // What can change after load: the words and the amount, never the box.
-  const cases = [
-    { pay: '', before: 'Tip Tomás $1', after: 'Tip Tomás $1' },
+  // Each at 360 and at this project's width, against the default bar.
+  const cases: {
+    query: string
+    before: string
+    after: string
+    press?: boolean
+  }[] = [
+    { query: '', before: 'Tip Tomás $1', after: 'Tip Tomás $1' },
     {
-      pay: '&pay=needs-funds',
+      query: '&pay=needs-funds',
       before: 'Tip Tomás $1',
       after: 'Add money to tip $1',
     },
     {
-      pay: '&pay=no-price',
+      query: '&pay=no-price',
       before: 'Tip Tomás $1',
-      after: 'Dollar amounts are not available right now',
+      after:
+        'Dollar amounts are not available right now, so tipping is paused.',
     },
     {
-      pay: '&pay=own-article',
+      query: '&pay=no-price&terms=none',
+      before:
+        'Dollar amounts are not available right now, so tipping is paused.',
+      after:
+        'Dollar amounts are not available right now, so tipping is paused.',
+    },
+    {
+      query: '&pay=own-article',
       before: 'Tip Tomás $1',
       after: 'This is your article.',
     },
     {
-      pay: '&pay=unavailable',
+      query: '&pay=device',
+      before: 'Tip Tomás $1',
+      after: 'Set up to tip $1',
+    },
+    {
+      query: '&pay=unavailable',
       before: 'Tip Tomás $1',
       after: 'Tipping is not available now',
     },
-    { pay: '&pay=signed-out', before: 'Tip Tomás', after: 'Tip Tomás $0.10' },
+    {
+      query: '&pay=signed-out',
+      before: 'Tip Tomás $0.10',
+      after: 'Tip Tomás $0.10',
+    },
+    {
+      query: '&tipbar=fail',
+      before: 'Tipping did not load. Try again',
+      after: 'Tipping did not load. Try again',
+    },
+    {
+      // A press that waits past 3 s: the missed words, in the same button.
+      query: '&tipbar=delay-5000',
+      before: 'Tip Tomás $1',
+      after: 'Nothing sent. Tap to tip $1',
+      press: true,
+    },
   ]
-  for (const { pay, before, after } of cases) {
-    await open(page, `${pay}&tipbar=delay-800`)
-    const row = page.locator('.qt-read__dock .qt-read__dock-row')
-    await expect(row, pay).toContainText(before.replace(/\s*\$.*/, ''))
-    const first = await barBox(page)
+  const own = page.viewportSize()!
+  for (const width of [360, own.width]) {
+    await page.setViewportSize({ width, height: own.height })
+    await open(page, '&tipbar=delay-300')
     await liveIn(page)
-    await expect(row, pay).toContainText(loose(after))
-    expect(await barBox(page), pay || 'default').toEqual(first)
+    const standard = await barBox(page)
+    for (const { query, before, after, press: pressFirst } of cases) {
+      const label = `${width}px ${query || 'default'}`
+      await open(
+        page,
+        query.includes('tipbar=') ? query : `${query}&tipbar=delay-800`
+      )
+      const row = page.locator('.qt-read__dock .qt-read__dock-row')
+      await expect(row, label).toContainText(loose(before))
+      const first = await barBox(page)
+      expect(first.control, `${label}: first paint`).toBe(standard.control)
+      if (pressFirst) {
+        await press(page, tipButton(page))
+        await expect(row, label).toContainText(loose(after), { timeout: 5000 })
+      } else if (!query.includes('fail')) {
+        await liveIn(page)
+        await expect(row, label).toContainText(loose(after))
+      }
+      expect(await barBox(page), label).toEqual(first)
+    }
   }
+})
+
+test('a press before the money layer sends only the amount its button stated', async ({
+  page,
+}) => {
+  // The server read a 10¢ default; the reader's own controller holds $1.
+  await open(page, '&terms=low&tipbar=delay-1000')
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $0.10')
+  await press(page, tipButton(page))
+  await expect(taken(page)).toHaveCount(1)
+  await liveIn(page)
+  // Not the amount on the button when pressed: nothing sent, and said.
+  const missed = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Nothing sent. Tap to tip $1' })
+  await expect(missed).toBeVisible()
+  await expect(page.locator('.qt-read__dock .qt-read__said')).toHaveText(
+    'Nothing was sent. Tap to tip again.'
+  )
+  await page.waitForTimeout(500)
+  expect((await server(page)).requests).toBe(0)
+  // A press now states $1 and sends $1.
+  await press(page, missed)
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  const { accepted } = await server(page)
+  expect(accepted.map((tip) => tip.cents)).toEqual([100])
+})
+
+test('a line chosen again after sign-in waits for a taken press, which tips the article', async ({
+  page,
+}) => {
+  // A signed-out press saved a tip intent for a line.
+  await open(page, '&pay=signed-out&offer=high')
+  await tapLine(page, 'person next to')
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('link', { name: 'Tip this line $1', exact: true })
+  )
+  await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
+  const stored = await page.evaluate(() =>
+    sessionStorage.getItem('quilltip:sign-in-intent')
+  )
+  expect(stored).not.toBeNull()
+  await signedIn(page)
+  // Back signed in. The session answers at 1 s and resumes the intent; the
+  // money layer arrives at 2 s; the reader presses the article's tip first.
+  await page.goto(
+    `${ARTICLE_PATH}?run=${run}&auth=delay-1000&tipbar=delay-2000`
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await press(page, tipButton(page))
+  await expect(taken(page)).toHaveCount(1)
+  await page.waitForTimeout(1200)
+  // The resumed line waits: the taken press captured the article.
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveCount(0)
+  await liveIn(page)
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  const { accepted } = await server(page)
+  expect(accepted).toHaveLength(1)
+  expect(accepted[0]!.target.passage).toBeUndefined()
+  // Once lines may change again, the resumed line is chosen; nothing more
+  // is sent.
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate,
+    { timeout: 5000 }
+  )
+  expect((await server(page)).accepted).toHaveLength(1)
+})
+
+test('a press that goes down before the session answers and up after clicks once', async ({
+  page,
+}) => {
+  await open(page, '&auth=delay-800&tipbar=delay-2500')
+  const button = page.locator('.qt-read__dock button.qt-tip__button')
+  await expect(button).toBeVisible()
+  await settled(page)
+  await button.evaluate((node) => {
+    ;(window as unknown as { pressed: Element }).pressed = node
+  })
+  const box = (await button.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  // The session answers while the button is held down.
+  await page.waitForTimeout(1100)
+  expect(
+    await button.evaluate(
+      (node) => node === (window as unknown as { pressed: Element }).pressed
+    )
+  ).toBe(true)
+  await page.mouse.up()
+  await expect(taken(page)).toHaveCount(1)
+  await liveIn(page)
+  await expect(page.locator('.qt-read__dock .qt-tip__button')).toContainText(
+    'Sent'
+  )
+  await page.waitForTimeout(800)
+  expect((await server(page)).accepted).toHaveLength(1)
+})
+
+test('a waiting press keeps one focused button, busy, and a drop is said once', async ({
+  page,
+}) => {
+  await open(page, '&tipbar=delay-5000')
+  const status = page.locator('.qt-read__dock .qt-read__said')
+  // Mounted empty, before anything is said.
+  await expect(status).toHaveText('')
+  const button = page.locator('.qt-read__dock button.qt-tip__button')
+  await button.focus()
+  await button.evaluate((node) => {
+    ;(window as unknown as { pressed: Element }).pressed = node
+  })
+  await page.keyboard.press('Enter')
+  await expect(button).toHaveAttribute('aria-busy', 'true')
+  await expect(button).toBeFocused()
+  await expect(button).toHaveAccessibleName('Nothing sent. Tap to tip $1', {
+    timeout: 4000,
+  })
+  await expect(button).not.toHaveAttribute('aria-busy')
+  await expect(status).toHaveText('Nothing was sent. Tap to tip again.')
+  // The same element throughout, and focus never left it.
+  expect(
+    await button.evaluate(
+      (node) =>
+        node === (window as unknown as { pressed: Element }).pressed &&
+        document.activeElement === node
+    )
+  ).toBe(true)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('choosing a line moves the page only when the bar would cover it', async ({
+  page,
+}) => {
+  await open(page)
+  // A line in the middle of the screen: clear of the bar, even with Keep.
+  await pointAt(page, 'person next to')
+  await settled(page)
+  const before = await page.evaluate(() => window.scrollY)
+  await tapLine(page, 'person next to', { scroll: false })
+  await expect(chosenTick(page)).toHaveCount(1)
+  await expect(page.locator('.qt-read__line-actions')).toBeVisible()
+  await page.waitForTimeout(500)
+  expect(await page.evaluate(() => window.scrollY)).toBe(before)
+  await tapLine(page, 'person next to', { scroll: false })
+  await expect(chosenTick(page)).toHaveCount(0)
+
+  // A line partly under the bar as it is now: choosing it brings it up, to
+  // just above the bar (with whatever rows the choice adds).
+  const where = await page.evaluate(() => {
+    const bar = document
+      .querySelector('.qt-read__dock')!
+      .getBoundingClientRect()
+    const body = document.getElementById('read-body')!
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    const needle = 'rarely remembers'
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf(needle)
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + needle.length)
+      const rect = range.getBoundingClientRect()
+      // Its bottom 6 px under the bar's top edge: covered, with the
+      // middle of the words still above it for the tap.
+      window.scrollBy({
+        top: rect.bottom - (bar.top + 6),
+        behavior: 'instant',
+      })
+      return true
+    }
+    return false
+  })
+  expect(where).toBe(true)
+  await settled(page)
+  const low = await page.evaluate(() => window.scrollY)
+  // Tapped where it is now (no scrolling it to the middle first).
+  const point = await page.evaluate(() => {
+    const body = document.getElementById('read-body')!
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf('rarely remembers')
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at + 3)
+      range.setEnd(node, at + 4)
+      const r = range.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    }
+    throw new Error('not found')
+  })
+  if (touch(page)) await page.touchscreen.tap(point.x, point.y)
+  else await page.mouse.click(point.x, point.y)
+  await expect(page.locator('.qt-read__line-actions')).toBeVisible()
+  await settled(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(low)
+  const gap = await page.evaluate(() => {
+    const bar = document
+      .querySelector('.qt-read__dock')!
+      .getBoundingClientRect()
+    const mark = document.querySelector('mark.qt-mark[data-state="chosen"]')!
+    const rects = [...mark.getClientRects()]
+    return bar.top - Math.max(...rects.map((r) => r.bottom))
+  })
+  expect(gap).toBeGreaterThanOrEqual(0)
+  expect(gap).toBeLessThan(40)
+})
+
+test('back from the set-up, the line is chosen again where the reader left it', async ({
+  page,
+}) => {
+  await open(page, '&pay=device')
+  // The line in the middle of the screen; the place saved is the sentence
+  // at the reading line (a third down), which a restore would move there.
+  await tapLine(page, 'person next to')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await placeHeld(page)
+  const lineTop = () =>
+    page.evaluate(
+      () =>
+        document
+          .querySelector('mark.qt-mark[data-state="chosen"]')!
+          .getBoundingClientRect().top
+    )
+  const before = {
+    y: await page.evaluate(() => window.scrollY),
+    top: await lineTop(),
+  }
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Set up to tip $1' })
+  )
+  await expect(page).toHaveURL(/\/dashboard\/tab/)
+  await page.goBack()
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await settled(page)
+  // The line comes back; the reader's saved place does not move the page.
+  expect(
+    Math.abs((await lineTop()) - before.top),
+    `y ${before.y}`
+  ).toBeLessThanOrEqual(2)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('back from the set-up, a reader who scrolled before sign-in answered stays where they are', async ({
+  page,
+}) => {
+  await open(page, '&pay=device&auth=delay-1500&hold-return-lines')
+  await tapLine(page, 'person next to')
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Set up to tip $1' })
+  )
+  await expect(page).toHaveURL(/\/dashboard\/tab/)
+  await page.goBack()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  // The text is already readable, but the returning line controls are
+  // still downloading. Wait for a real PageDown to move the viewport.
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  const before = await page.evaluate(() => window.scrollY)
+  await page.keyboard.press('PageDown')
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(before)
+  await settled(page)
+  const after = await page.evaluate(() => window.scrollY)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  // The line is chosen again once both auth and the controls are ready.
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate,
+    { timeout: 5000 }
+  )
+  await settled(page)
+  expect(
+    Math.abs((await page.evaluate(() => window.scrollY)) - after)
+  ).toBeLessThanOrEqual(2)
+})
+
+test('with a balance and this device not set up, one press leads to the set-up and keeps the tip', async ({
+  page,
+}) => {
+  await open(page, '&pay=device')
+  await tapLine(page, 'person next to')
+  const setUp = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Set up to tip $1' })
+  // Never a control that cannot be pressed.
+  await expect(setUp).toBeEnabled()
+  await expect(setUp).not.toHaveAttribute('aria-disabled', 'true')
+  await press(page, setUp)
+  await expect(page).toHaveURL(/\/dashboard\/tab/)
+  const stored = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem('quilltip:sign-in-intent') ?? 'null')
+  )
+  expect(stored).toMatchObject({
+    intent: {
+      kind: 'tip',
+      path: ARTICLE_PATH,
+      passage: { text: LINES.gate },
+      amount: { cents: 100 },
+    },
+  })
+  expect((await server(page)).requests).toBe(0)
+  // Back on the article, set up: the line is chosen again and the tip is
+  // ready, with nothing sent.
+  await page.goto(`${ARTICLE_PATH}?run=${run}`)
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.gate
+  )
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  expect((await server(page)).requests).toBe(0)
 })

@@ -11,11 +11,16 @@
 // - the list shows a link named after the article, and following it by
 //   native navigation shows the article's title and prose;
 // - the writer's page shows the writer and a link to the article;
-// - the sign-in pages (reset, log in, register) show a form field;
+// - the sign-in pages (/signin, its reset page, and the older /login,
+//   /register and /reset-password that redirect there) say that signing in
+//   needs JavaScript with JavaScript off, and show the form with scripts
+//   blocked (an inline script holds a press until they load);
 // - an unpublished article, an unknown article and an unknown writer answer
 //   404 and show no article text, and no public list names the unpublished
 //   article;
-// - with scripts on, a signed-in section sends a signed-out reader to sign in.
+// - with scripts on, a signed-in section sends a signed-out reader to sign in;
+//   a page a package lists in signedOutLanding instead ends on that
+//   package's page, which offers a plain link to sign in, scripts on and off.
 // The assertions use roles, link targets and visible text only, never class
 // names or file paths, so the same check can run against redesigned pages:
 // change READING below.
@@ -27,7 +32,12 @@ import {
   FIXTURE_WRITER,
 } from './convex-fixture'
 import { startFixtureBackend } from './fixture-backend'
-import { startProductionApp } from './production-app'
+import {
+  fixtureBackendPort,
+  perfPort,
+  startProductionApp,
+} from './production-app'
+import { SIGNED_OUT_LANDING } from './routes'
 
 import type { WayHome } from './routes/types'
 
@@ -42,7 +52,9 @@ export function wayHomeOn(page: Page, wayHome: WayHome) {
 /** The public reading routes and what a reader must see on them. */
 export const READING = {
   home: '/',
-  list: '/articles',
+  /** Today (`/`) lists the articles: its opening and More to read link to
+   * them ("Read more: {title}"); the old list at /articles redirects here. */
+  list: '/',
   writer: `/${FIXTURE_WRITER}`,
   writerName: 'Fixture Writer',
   article: FIXTURE_ARTICLE_PATH,
@@ -61,8 +73,17 @@ export const READING = {
     '/no-such-writer-428',
     '/no-such-writer-428/no-such-article',
   ],
-  /** Sign-in pages: each shows a form field without scripts. */
-  authPages: ['/reset-password', '/login', '/register'],
+  /** Sign-in pages and the older addresses that redirect to them. */
+  authPages: [
+    '/signin',
+    '/signin/reset',
+    '/login',
+    '/register',
+    '/reset-password',
+  ],
+  /** What a sign-in page says with JavaScript off: signing in cannot work
+   * without it, and the page says so instead of showing a dead form. */
+  authNeedsScript: /needs JavaScript/,
   /**
    * How a reader finds the way home on a public page at 375 px without
    * scripts: a role and accessible name, inside an optional landmark. v2:
@@ -77,11 +98,16 @@ export const READING = {
    * A signed-in section and where it sends a signed-out reader. The redirect
    * runs in the browser, so this one load has scripts on.
    */
-  signedIn: { path: '/dashboard', signInPath: '/login' },
+  signedIn: {
+    // /dashboard is a package's landing (signedOutLanding); /dashboard/stats
+    // still ends at sign-in, so both kinds are checked.
+    paths: ['/dashboard', '/dashboard/stats'],
+    signInPath: '/signin',
+  },
 }
 
-const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
-const APP_PORT = Number(process.env.PERF_APP_PORT ?? 3199)
+const CONVEX_PORT = fixtureBackendPort()
+const APP_PORT = await perfPort('PERF_APP_PORT')
 const BASE_URL = `http://127.0.0.1:${APP_PORT}`
 const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
@@ -110,12 +136,20 @@ const shown = (locator: ReturnType<Page['locator']>) =>
     .then(() => true)
     .catch(() => false)
 
-async function check(page: Page, failures: string[], label: string) {
+async function check(
+  page: Page,
+  failures: string[],
+  label: string,
+  mode: Mode
+) {
   const fail = (what: string) => failures.push(`${label}: ${what}`)
 
-  await page.goto(BASE_URL + READING.home, { waitUntil: 'load' })
-  if (!(await shown(page.locator(`a[href="${READING.list}"]`))))
-    fail(`${READING.home} shows no link to ${READING.list}`)
+  // A home that is not itself the list links to it.
+  if (READING.home !== READING.list) {
+    await page.goto(BASE_URL + READING.home, { waitUntil: 'load' })
+    if (!(await shown(page.locator(`a[href="${READING.list}"]`))))
+      fail(`${READING.home} shows no link to ${READING.list}`)
+  }
 
   await page.goto(BASE_URL + READING.list, { waitUntil: 'load' })
   const articleLink = page.getByRole('link', { name: READING.articleTitle })
@@ -148,16 +182,88 @@ async function check(page: Page, failures: string[], label: string) {
   if (!(await shown(page.getByRole('link', { name: READING.articleTitle }))))
     fail(`${READING.writer} shows no link named "${READING.articleTitle}"`)
 
+  const scriptsOff = mode === 'javascript off'
   for (const path of READING.authPages) {
     await page.goto(BASE_URL + path, { waitUntil: 'load' })
-    if (!(await shown(page.getByRole('textbox'))))
+    if (!new URL(page.url()).pathname.startsWith('/signin'))
+      fail(`${path} ended at ${new URL(page.url()).pathname}, not sign-in`)
+    if (scriptsOff) {
+      if (!(await shown(page.getByText(READING.authNeedsScript))))
+        fail(`${path} does not say that signing in needs JavaScript`)
+      if (await page.getByRole('textbox').first().isVisible())
+        fail(`${path} shows a form that cannot work without JavaScript`)
+    } else if (!(await shown(page.getByRole('textbox'))))
       fail(`${path} shows no form field`)
+  }
+}
+
+type Landing = (typeof SIGNED_OUT_LANDING)[number]
+
+/**
+ * A protected old page that ends, for a signed-out reader, on a package's
+ * page that offers sign-in itself: with scripts on and with JavaScript off,
+ * the visit ends at `endsAt`, `main` holds the sign-in link back to it and
+ * no money, and with no script following the link opens the sign-in page,
+ * which says signing in needs JavaScript.
+ */
+async function checkLanding(
+  browser: Browser,
+  landing: Landing,
+  failures: string[]
+) {
+  const signIn = READING.signedIn.signInPath
+  const href = `${signIn}?returnTo=${encodeURIComponent(landing.endsAt)}`
+  for (const scripts of [true, false]) {
+    const label = `${landing.path}, signed out, scripts ${scripts ? 'on' : 'off'}`
+    const fail = (what: string) => failures.push(`${label}: ${what}`)
+    const context = await browser.newContext({ javaScriptEnabled: scripts })
+    try {
+      const page = await context.newPage()
+      await page.goto(BASE_URL + landing.path)
+      await page
+        .waitForURL((url) => url.pathname === landing.endsAt, {
+          timeout: 15_000,
+        })
+        .catch(() => {})
+      const reached = new URL(page.url()).pathname
+      console.log(`${label} -> ${reached}`)
+      if (reached !== landing.endsAt) {
+        fail(`ended at ${reached}, expected ${landing.endsAt}`)
+        continue
+      }
+      const main = page.getByRole('main')
+      const link = main.getByRole('link', {
+        name: landing.signInLink,
+        exact: true,
+      })
+      if (!(await shown(link))) {
+        fail(`main shows no link named "${landing.signInLink}"`)
+        continue
+      }
+      const target = await link.first().getAttribute('href')
+      if (target !== href)
+        fail(`the sign-in link goes to ${target}, expected ${href}`)
+      if (/\$\s?\d/.test(await main.innerText()))
+        fail('main shows a money figure')
+      if (scripts) continue
+      await link.first().click()
+      await page
+        .waitForURL((url) => url.pathname === signIn, { timeout: 15_000 })
+        .catch(() => {})
+      const after = new URL(page.url())
+      if (after.pathname !== signIn)
+        fail(`following the sign-in link ended at ${after.pathname}`)
+      else if (!(await shown(page.getByText(READING.authNeedsScript))))
+        fail(`${signIn} does not say that signing in needs JavaScript`)
+    } finally {
+      await context.close()
+    }
   }
 }
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL)
+  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
   const failures: string[] = []
   try {
     // Guards: no article text on a draft or unknown path, and a 404.
@@ -183,22 +289,29 @@ async function main() {
       )
         failures.push(`${path}: the response names the unpublished article`)
     }
-    // Guard: a signed-in section still sends a signed-out reader to sign in.
-    {
+    // Guard: each signed-in section sends a signed-out reader to sign in,
+    // or, for a page a package lists, to that package's page, which offers
+    // sign-in itself (signedOutLanding).
+    for (const path of READING.signedIn.paths) {
+      const landing = SIGNED_OUT_LANDING.find((entry) => entry.path === path)
       const browser = await chromium.launch()
       try {
+        if (landing) {
+          await checkLanding(browser, landing, failures)
+          continue
+        }
         const page = await browser.newPage()
-        await page.goto(BASE_URL + READING.signedIn.path)
+        await page.goto(BASE_URL + path)
         await page
           .waitForURL((url) => url.pathname === READING.signedIn.signInPath, {
             timeout: 15_000,
           })
           .catch(() => {})
         const reached = new URL(page.url()).pathname
-        console.log(`signed out ${READING.signedIn.path} -> ${reached}`)
+        console.log(`signed out ${path} -> ${reached}`)
         if (reached !== READING.signedIn.signInPath)
           failures.push(
-            `${READING.signedIn.path}: signed out, ended at ${reached}, expected ${READING.signedIn.signInPath}`
+            `${path}: signed out, ended at ${reached}, expected ${READING.signedIn.signInPath}`
           )
       } finally {
         await browser.close()
@@ -210,7 +323,7 @@ async function main() {
         for (const mode of ['javascript off', 'scripts blocked'] as Mode[]) {
           const page = await newPage(browser, mode)
           const before = failures.length
-          await check(page, failures, `${name}, ${mode}`)
+          await check(page, failures, `${name}, ${mode}`, mode)
           console.log(
             `${name.padEnd(9)} ${mode.padEnd(16)} ${failures.length === before ? 'reads' : 'FAILS'}`
           )

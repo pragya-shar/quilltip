@@ -157,7 +157,26 @@ const TEXT_BLOCK_TYPES = new Set([
   'listItem',
 ])
 
-/** The text an article's offsets and sentence indexes are counted in. */
+/**
+ * Line ends and control characters as the reading view shows them: its
+ * sanitizer turns CRLF and CR into LF and removes C0 controls other than tab
+ * and LF before it renders, so offsets counted here match offsets counted in
+ * the rendered text. This is the reading view's rule, not the browser's: an
+ * HTML parser turns CRLF and CR into LF and drops NUL in body text, but keeps
+ * other C0 controls (they are parse errors), and a text node rendered by
+ * script is never parsed at all.
+ */
+const LINE_END = /\r\n?/g
+const DROPPED_CONTROLS = /[\u0000-\u0008\u000B-\u001F]/g
+
+function asReadingText(text: string): string {
+  return text.replace(LINE_END, '\n').replace(DROPPED_CONTROLS, '')
+}
+
+/**
+ * The text an article's offsets and sentence indexes are counted in: each
+ * text node as the reading view shows it (`asReadingText`).
+ */
 export function canonicalText(content: unknown): CanonicalText {
   let text = ''
   const blocks: CanonicalBlock[] = []
@@ -169,7 +188,8 @@ export function canonicalText(content: unknown): CanonicalText {
     if (!node || typeof node !== 'object') return
     const record = node as Node
     if (record.type === 'text' && typeof record.text === 'string') {
-      if (record.text.length === 0) return
+      const nodeText = asReadingText(record.text)
+      if (nodeText.length === 0) return
       if (!current || currentKey !== block) {
         current = { start: text.length, end: text.length, gaps: [] }
         currentKey = block
@@ -178,7 +198,7 @@ export function canonicalText(content: unknown): CanonicalText {
         current.gaps.push(text.length)
       }
       pendingGap = false
-      text += record.text
+      text += nodeText
       current.end = text.length
       return
     }
@@ -550,8 +570,24 @@ function mergePunctuation(
   return out
 }
 
+/**
+ * Work the passage functions did since `resetPassageWork`, counted so tests
+ * can pin their cost without a clock: characters split into sentences,
+ * characters indexed, sentence starts tried, and characters compared to
+ * confirm a match.
+ */
+export const passageWork = { split: 0, indexed: 0, tried: 0, compared: 0 }
+
+export function resetPassageWork(): void {
+  passageWork.split = 0
+  passageWork.indexed = 0
+  passageWork.tried = 0
+  passageWork.compared = 0
+}
+
 /** The article's sentences, in order, numbered from 0. */
 export function sentencesOf(canonical: CanonicalText): Sentence[] {
+  passageWork.split += canonical.text.length
   const out: Sentence[] = []
   for (const block of canonical.blocks) {
     for (const [start, end] of mergePunctuation(
@@ -711,6 +747,7 @@ const HASH_MODULUS = 67_108_859
 
 export function passageIndexOf(sentences: Sentence[]): PassageIndex {
   const joined = sentences.map((s) => s.key).join(' ')
+  passageWork.indexed += joined.length
   const starts: number[] = []
   const endAt = new Int32Array(joined.length + 1).fill(-1)
   let at = 0
@@ -778,11 +815,13 @@ export function findPassage(
   const [hash, power] = hashOf(target, index.base)
   const found: Array<[number, number]> = []
   for (let from = 0; from < starts.length; from++) {
+    passageWork.tried++
     const at = starts[from]!
     if (at + target.length > joined.length) break
     const to = endAt[at + target.length]!
     if (to < from) continue
     if (!hashMatches(index, at, target.length, hash, power)) continue
+    passageWork.compared += target.length
     if (!joined.startsWith(target, at)) continue
     found.push([from, to])
     if (found.length >= limit) break
@@ -802,7 +841,9 @@ export function passageMatchesAt(
   const at = starts[from]
   if (!target || at === undefined || at + target.length > joined.length)
     return false
-  return endAt[at + target.length] === to && joined.startsWith(target, at)
+  if (endAt[at + target.length] !== to) return false
+  passageWork.compared += target.length
+  return joined.startsWith(target, at)
 }
 
 // ---------------------------------------------------------------------------

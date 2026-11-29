@@ -37,6 +37,7 @@ import {
   walletLinkState,
   walletNetworkPassphrase,
 } from './lib/walletVerification'
+import { hasPasskeyAccount } from './lib/passkey/accountOf'
 
 export const CHALLENGES_PER_USER = 10
 export const CHALLENGE_WINDOW_MS = 10 * 60 * 1000
@@ -47,6 +48,7 @@ export type CreateChallengeError =
   | 'INVALID_ADDRESS'
   | 'ORIGIN_NOT_ALLOWED'
   | 'RATE_LIMITED'
+  | 'ADDRESS_IS_ACCOUNT'
 
 /** Reasons `verifyWalletChallenge` returns for a refused proof. */
 export type VerifyChallengeFailure =
@@ -58,6 +60,7 @@ export type VerifyChallengeFailure =
   | 'SIGNATURE_INVALID'
   | 'TRANSACTION_CHANGED'
   | 'ADDRESS_IN_USE'
+  | 'ADDRESS_IS_ACCOUNT'
 
 /**
  * Origins allowed to request a challenge: SITE_URL's origin, any in
@@ -119,6 +122,10 @@ export const createWalletChallenge = mutation({
     const origin = normalizeOrigin(args.origin)
     if (!origin || !allowedOrigin(origin)) {
       throw new ConvexError('ORIGIN_NOT_ALLOWED')
+    }
+    // A passkey account's address is the account itself (see accountOf.ts).
+    if (await hasPasskeyAccount(ctx, userId)) {
+      throw new ConvexError('ADDRESS_IS_ACCOUNT')
     }
     const limit = await consumeFixedWindow(
       ctx,
@@ -206,6 +213,11 @@ export const verifyWalletChallenge = mutation({
     if (!check.ok) {
       await settle(check.reason)
       return fail(check.reason)
+    }
+
+    if (await hasPasskeyAccount(ctx, userId)) {
+      await settle('ADDRESS_IS_ACCOUNT')
+      return fail('ADDRESS_IS_ACCOUNT')
     }
 
     // One verified owner per address on this network.

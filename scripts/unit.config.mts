@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config'
 // Plain unit tests for lib/ helpers and tooling that need no Convex runtime.
 //
 // One rule, so no package edits this file: every `scripts/<dir>/*.test.ts`
+// (and `*.test.tsx`, for suites that render components)
 // runs here, unless `scripts/<dir>` has a Vitest config of its own
 // (`*.config.mts`): those suites need the Convex or edge runtime, a local
 // network or a security setup, and run through their own script in
@@ -20,7 +21,7 @@ export function unitTestDirs(root = scripts): string[] {
     .filter((name) => {
       const files = readdirSync(path.join(root, name))
       return (
-        files.some((file) => file.endsWith('.test.ts')) &&
+        files.some((file) => /\.test\.tsx?$/.test(file)) &&
         !files.some((file) => file.endsWith('.config.mts'))
       )
     })
@@ -32,7 +33,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: [
-      ...unitTestDirs().map((dir) => `scripts/${dir}/*.test.ts`),
+      ...unitTestDirs().map((dir) => `scripts/${dir}/*.test.{ts,tsx}`),
       // The one scripts/chain suite that needs no edge runtime; the others
       // run in it (test:chain).
       'scripts/chain/canonical-article.test.ts',

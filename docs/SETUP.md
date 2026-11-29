@@ -117,6 +117,26 @@ controls:
    backend even with that variable, and deploy work refuses to run while the
    variable is set. Never put it in a shared `.env` file.
 
+   The one exception is an approved maintenance window, for the payments v2
+   cutover only. `bun scripts/live-window.ts` runs a fixed list of operations on the
+   live deployment when `QUILLTIP_LIVE_WINDOW_APPROVAL` is set in the shell to
+   `<deployment>@<release commit>@<YYYY-MM-DDTHH:MMZ>+<hours>h` (at most 4
+   hours). It refuses unless the checkout is clean and at that commit, the
+   window is open, the value is in no `.env` file and no committed file, a
+   development deploy key for that deployment is the only Convex target, and
+   the Stellar checks pass for TESTNET. Each use prints a warning and appends a
+   line to `~/.quilltip/live-window.log` (or `QUILLTIP_LIVE_WINDOW_LOG`, outside
+   the repository). Each run pushes code it builds from the approved commit's
+   git objects in a private folder, not the checkout.
+   `bun scripts/live-window.ts check` evaluates the approval without
+   any network call. Every other tool refuses to run while the variable is set,
+   and `guard:convex` still refuses every live deploy. A replace-all import
+   also needs `QUILLTIP_LIVE_WINDOW_RESTORE=<deployment>@sha256:<digest>` for
+   the reviewed restore file. The operations and the
+   procedure are in the
+   [cutover runbook](operations/payments-v2-cutover.md#503-live-window-approval);
+   the rules are in `scripts/lib/live-window.ts`.
+
 The guard reads these Stellar variables:
 
 | Variable                                               | Read by                        | Accepted values                                                                                                       |
@@ -169,8 +189,8 @@ own HTTP-action origin, provided by Convex and used in `convex/auth.config.ts`.
 | Feature                | Local Next.js environment                                                                                                | Convex deployment environment                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
 | App/auth               | Generated Convex URL                                                                                                     | `SITE_URL`; Auth signing configuration                             |
-| Article/highlight tips | `NEXT_PUBLIC_TIPPING_CONTRACT_ID`, `NEXT_PUBLIC_PLATFORM_ADDRESS`                                                        | `TIPPING_CONTRACT_ID`, `STELLAR_NETWORK=TESTNET`                   |
-| NFT (v1)               | `NEXT_PUBLIC_NFT_CONTRACT_ID`; optional `NEXT_PUBLIC_NFT_METADATA_URL`                                                   | Check the affected backend function's requirements                 |
+| Article/highlight tips | `NEXT_PUBLIC_CORE_CONTRACT_ID`, `NEXT_PUBLIC_TOKEN_CONTRACT_ID`                                                          | `CHAIN_V2_ENABLED`, `CORE_CONTRACT_ID`, `STELLAR_NETWORK=TESTNET`  |
+| Article NFT            | `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID`                                                                                    | `NFT_CONTRACT_ID`; `SITE_URL` sets each token's metadata URL       |
 | Permanent publishing   | `ARWEAVE_ENABLED=false` by default                                                                                       | `ARWEAVE_ENABLED`, `ARWEAVE_WALLET_KEY` when intentionally enabled |
 | Product analytics      | `NEXT_PUBLIC_ANALYTICS_ENABLED=false` by default; server-only `ANALYTICS_POSTHOG_KEY`, optional `ANALYTICS_POSTHOG_HOST` | None                                                               |
 | Password reset         | None                                                                                                                     | `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`; uses `SITE_URL` for the link |
@@ -180,10 +200,8 @@ and `STELLAR_NETWORK` take `TESTNET`, `MAINNET`, or `LOCAL`; the guard refuses
 `MAINNET`. Network settings (wallet network, passphrase, Horizon and RPC defaults,
 Stellar CLI network name) come from one module, `convex/lib/stellarNetwork.ts`,
 used by the browser config, the wallet adapter, the backend, and scripts. Tip
-flows on the backend accept only `TESTNET`. When the
-XLM price cache is unavailable, the browser uses a fixed practice rate on
-`TESTNET` and refuses to quote on any other network. Missing backend
-contract configuration blocks quote preparation before wallet approval.
+flows on the backend accept only `TESTNET`. Missing backend contract
+configuration blocks quote preparation before wallet approval.
 Arweave wallet configuration is required by `convex/arweave.ts` when enabled,
 including for small uploads; keep it only on the backend. The public query
 `permanentStorage:isEnabled` returns `true` only when both `ARWEAVE_ENABLED`
@@ -198,7 +216,7 @@ the article will be stored permanently.
   for new and existing emails. Mark entries invited with
   `waitlist:invite` (dry run unless `"apply": true`) and send the invitation
   yourself. A new account with the same email marks the entry `joined`.
-- **Feedback:** signed-in people send feedback from `/dashboard/feedback`
+- **Feedback:** signed-in people send feedback from Send feedback on `/you`
   (5 per person per hour). Read it with `feedback:listRecent`.
 - **Usage metrics:** `betaMetrics:getUsageMetrics` is an internal action for
   people with deployment access. It reads each table in pages and excludes
@@ -270,9 +288,7 @@ cutover. Its Convex variables, all testnet:
 
 The Next.js side reads `NEXT_PUBLIC_CORE_CONTRACT_ID`,
 `NEXT_PUBLIC_TAB_CONTRACT_ID`, `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID` and
-`NEXT_PUBLIC_TOKEN_CONTRACT_ID`. The v2 NFT name differs from
-`NEXT_PUBLIC_NFT_CONTRACT_ID`, which the v1 NFT code reads until it is
-removed. `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID` must name the same contract as
+`NEXT_PUBLIC_TOKEN_CONTRACT_ID`. `NEXT_PUBLIC_ARTICLE_NFT_CONTRACT_ID` must name the same contract as
 the backend's `NFT_CONTRACT_ID`; while it is unset or different, the article
 NFT panel says minting and transfers are not available on this site instead
 of offering them. The cutover order is in
@@ -334,19 +350,45 @@ cached XLM price no older than 30 minutes, and the acceptor public key in the
 Tab's `acceptor_keys` (read by the hourly `refresh chain config` cron; a
 mismatch logs `TAB_ACCEPTOR_MISMATCH` and refuses acceptance).
 
-**Tab settler.** The `settle due tab vouchers` cron (`tabSettler:settleDue`,
-every 10 minutes) holds the `settler` lease and submits at most one
-`Tab.settle` of up to 32 vouchers at a time: closing tabs first, then the
-soonest key window end, then the oldest receipt. It verifies each voucher with
-the shared encoder, simulates, and splits a failing batch until the failing
-voucher is isolated; that voucher becomes `REJECTED` for review. The signed
-envelope is recorded before it is sent, so a run that stops halfway is resumed
-by the next one. Receipts of a pair whose key window
-(`valid_until + 7 days`) ended unsettled become `UNPAID`, for open and closed
-tabs alike, and the reader's reservation is released. Log codes:
-`TAB_SETTLER_LAG` (oldest due receipt over 6 h, again over 24 h),
+**Tab settler.** An accepted tab tip schedules one settler run
+(`tabSettler:settleDue`) 15 seconds later; the `settle due tab vouchers` cron
+runs the same action every minute as the fallback, for pairs older than 30
+seconds. No setting is needed.
+
+A run holds the `settler` lease and submits at most one `Tab.settle` of up to
+32 vouchers, in this order: closing tabs first, then the soonest key window
+end, then the oldest receipt. It verifies each voucher with the shared
+encoder, simulates, and splits a failing batch until the failing voucher is
+isolated; that voucher becomes `REJECTED` for review. The signed envelope is
+recorded before it is sent, so a run that stops halfway is resumed by the next
+one. A run that paid at least one pair and left pairs due starts the next run
+at once, at most 20 more times (21 runs and 672 vouchers in a chain). Receipts
+of a pair whose key window (`valid_until + 7 days`) ended unsettled become
+`UNPAID`, for open and closed tabs alike, and the reader's reservation is
+released.
+
+Settler settings:
+
+- `TAB_SETTLE_AFTER_ACCEPT_MS`: the delay in milliseconds, 1000 to 600000.
+  Only the value `off` holds settlement (any case, spaces around it
+  allowed): no run follows an acceptance, and the fallback settles only
+  closing tabs and keys within 2 days of their window end. Removing it
+  resumes settlement. Any other value outside 1000 to 600000 gives the
+  default 15 seconds; that includes `0`, which no longer means "no run".
+- `TAB_SETTLE_DUE_AGE_MS` and `TAB_SETTLE_DUE_AMOUNT` (base units): the
+  fallback run's thresholds. They steer only the fallback: a run that follows
+  an acceptance settles every ready pair, and while settlement is held they
+  are ignored. No setting restores the earlier policy of settling at 5 XLM or
+  after 6 hours.
+- To stop settlement and acceptance altogether, unset `SETTLEMENT_ENABLED`.
+
+Log codes: `TAB_SETTLER_LAG` (oldest unsettled receipt over 5 minutes, again
+over 1 hour; about once an hour while settlement is held),
 `TAB_SETTLER_KEY_EXPIRING` (unsettled value within 2 days of a window end),
 `TAB_SETTLER_BALANCE_LOW` (settler account under 50 XLM),
+`TAB_SETTLER_PAIR_PARKED` (a confirmed settlement skipped a pair for a reason
+the settler does not handle; the fallback puts it back an hour later, at most
+6 times; `tabSettlement:parkedPairs` shows the count and the oldest),
 `TAB_SETTLER_REJECTED` and `TAB_SETTLER_RUN_FAILED`.
 
 Operator functions: `tabs:sweepUnpaid` runs the `UNPAID` sweep on its own, and
@@ -365,7 +407,7 @@ real Convex Auth on the anonymous local backend `anonymous-agent`: it starts the
 backend, sets a new signing key, builds and serves the app, and creates its own
 account. It refuses a checkout whose `.env.local` selects another deployment,
 because `convex dev` rewrites that file. CI runs it as `Playwright (local auth)`.
-`bun run test:contracts` runs `cargo test` for each contract. Each crate pins its
+`bun run test:contracts` runs `cargo test` for the contract workspace. Each crate pins its
 Rust toolchain (1.94.1) and the `wasm32v1-none` target in `rust-toolchain.toml`;
 build a contract with `cargo build --locked --target wasm32v1-none --release`
 inside its directory. Live-route Playwright suites use an existing server rather than launching

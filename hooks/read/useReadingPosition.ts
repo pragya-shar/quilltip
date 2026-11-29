@@ -36,6 +36,12 @@ type Options = {
    * the reading line. Without it, the saved scroll share is used.
    */
   sentence?: () => Range | null
+  /**
+   * Whether this open returns to a line the view chooses itself (an intent
+   * kept across sign-in or a set-up): then the place is not restored, and
+   * the page stays where the browser put it.
+   */
+  held?: () => boolean
 }
 
 /**
@@ -49,7 +55,7 @@ type Options = {
  */
 export function useReadingPosition(
   id: string,
-  { body, onRestored, onSave, sentence }: Options
+  { body, onRestored, onSave, sentence, held }: Options
 ) {
   useEffect(() => {
     const path = location.pathname
@@ -59,7 +65,9 @@ export function useReadingPosition(
     const position = shouldRestore({
       hash: location.hash,
       navigationType: navigation?.type,
-      aimed: new URLSearchParams(location.search).has('highlight'),
+      aimed:
+        new URLSearchParams(location.search).has('highlight') ||
+        Boolean(held?.()),
     })
       ? readReadingProgress().find((entry) => entry.id === id)
       : undefined

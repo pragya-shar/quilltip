@@ -77,6 +77,13 @@ const STORAGE_PATH = '/api/storage/'
 const UNSAFE_IN_URL = /[\\\s\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/
 /** Bidirectional controls, stripped from link text. */
 const BIDI_CONTROLS = /[‪-‮⁦-⁩]/g
+/**
+ * C0 controls other than tab and line feed. A browser keeps some of them in
+ * the text it shows and drops others, so the reading text drops them all,
+ * as the passage rule's canonical text does: offsets in the page and in the
+ * stored document then count the same characters.
+ */
+const TEXT_CONTROLS = /[\u0000-\u0008\u000B-\u001F]/g
 
 /** `Object.hasOwn`, which the Convex functions' ES2021 library lacks. */
 const hasOwn = (object: object, key: string) =>
@@ -340,11 +347,16 @@ export const READING_NODE_ALIASES: Readonly<Record<string, ReadingNodeName>> = {
 
 /**
  * Attributes the reading renderer sets itself, never from the author:
- * the anchors of `readAnchors.ts` and the lazy loading of later images.
+ * the anchors of `readAnchors.ts`, the lead-in paragraph's mark (rendered
+ * `dir="auto"`) and the lazy loading of later images.
  */
 export const READING_DERIVED_ATTRS: Readonly<
   Partial<Record<ReadingNodeName, readonly string[]>>
-> = { paragraph: ['anchor'], heading: ['anchor'], resizableImage: ['loading'] }
+> = {
+  paragraph: ['anchor', 'lead'],
+  heading: ['anchor'],
+  resizableImage: ['loading'],
+}
 
 export type ReadingMarkName =
   | 'bold'
@@ -501,7 +513,10 @@ function cleanNode(
       ? cleanMarks(node.marks, walk)
       : undefined
     const linked = marks?.some((mark) => mark.type === 'link')
-    const text = linked ? node.text.replace(BIDI_CONTROLS, '') : node.text
+    // Line ends as the page shows them (CRLF and CR read as LF), and no
+    // other control characters.
+    const plain = node.text.replace(/\r\n?/g, '\n').replace(TEXT_CONTROLS, '')
+    const text = linked ? plain.replace(BIDI_CONTROLS, '') : plain
     if (!text) return null
     return marks ? { type, text, marks } : { type, text }
   }

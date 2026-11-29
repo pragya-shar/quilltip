@@ -9,6 +9,16 @@ export const cleanups: readonly SignOutCleanup[] = [
     run: () =>
       import('@/hooks/read/readingPlace').then((m) => m.clearReadingPlaces()),
   },
+  {
+    // A tip or keep kept across sign-in or a set-up names a line and an
+    // amount, not an account: the next person in this tab must not get it.
+    name: 'kept tip and keep',
+    run: () =>
+      Promise.all([
+        import('@/components/read/signInIntent').then((m) => m.clearIntent()),
+        import('@/components/read/returnLine').then((m) => m.clearReturnTop()),
+      ]).then(() => {}),
+  },
 ]
 
 /** What the read package warns of before sign-out. Owned by that package. */

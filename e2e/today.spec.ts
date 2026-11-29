@@ -1,0 +1,788 @@
+import { expect, test, type Page } from '@playwright/test'
+
+// Today (`/`) on its fixture server: the real components, rendered on the
+// server and hydrated, in the real application shell. Auth and drafts are
+// fakes that answer after a delay; reading places are the browser's real
+// storage. The production route itself (no script, first response,
+// redirects, CSP) is e2e/today-app.spec.ts.
+
+const TITLE = 'The Lamp on Orchard Street'
+const TESTNET = 'Quilltip runs on Stellar testnet. Tips are practice money.'
+const SENTENCE =
+  'The lamp on Orchard Street came on every evening at a quarter past six'
+const PLACE = {
+  articleId: 'placefixture0001',
+  href: '/noor/notes-on-a-borrowed-kitchen#s-12',
+  title: 'Notes on a borrowed kitchen',
+  sentence: 'Every kitchen has a drawer that is not yours to open.',
+  percent: 0.46,
+  updatedAt: 2,
+}
+const FINISHED = {
+  articleId: 'donefixture0001',
+  href: '/ama/a-city-that-sleeps-at-noon',
+  title: 'A city that sleeps at noon',
+  percent: 1,
+  updatedAt: 1,
+  finished: true,
+}
+
+type Seed = {
+  token?: boolean
+  places?: object[]
+  memory?: { place: boolean; draft: boolean }
+}
+
+/** Browser storage as a returning person left it, before any page script. */
+async function seed(page: Page, { token, places, memory }: Seed) {
+  await page.addInitScript(
+    ({ token, places, memory }) => {
+      // Only the first load of the test: later loads keep what the page wrote.
+      if (sessionStorage.getItem('seeded')) return
+      sessionStorage.setItem('seeded', '1')
+      if (token) localStorage.setItem('__convexAuthJWT_fixture', 'token')
+      if (places)
+        localStorage.setItem(
+          'quilltip:reading-position:v2',
+          JSON.stringify(places)
+        )
+      if (memory)
+        localStorage.setItem('quilltip:today-rows:v1', JSON.stringify(memory))
+    },
+    { token, places, memory }
+  )
+}
+
+/**
+ * Records where the title is when the document is first parsed, and every
+ * layout shift (where the engine reports them), from before the first paint.
+ */
+async function watchShifts(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __shift: number; __firstTop?: number }
+    w.__shift = 0
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries() as unknown as {
+          value: number
+          hadRecentInput: boolean
+        }[])
+          if (!entry.hadRecentInput) w.__shift += entry.value
+      }).observe({ type: 'layout-shift', buffered: true })
+    } catch {
+      // WebKit reports no layout shifts; the title's position is checked.
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      w.__firstTop = document
+        .querySelector('#today-title')
+        ?.getBoundingClientRect().top
+    })
+  })
+}
+
+const titleTop = (page: Page) =>
+  page.evaluate(
+    () => document.querySelector('#today-title')!.getBoundingClientRect().top
+  )
+const firstTop = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __firstTop: number }).__firstTop)
+const shift = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __shift: number }).__shift)
+
+const place = (page: Page) => page.getByRole('link', { name: /^Your place: / })
+const draft = (page: Page) => page.getByRole('link', { name: /^Your draft: / })
+
+test.describe('first visit, signed out', () => {
+  test('opens on the article: title, byline, a sentence, Read more', async ({
+    page,
+  }) => {
+    // Tall enough for the whole opening with any fonts: at 844 it fits by
+    // about 20 px, and a platform with wider fallback fonts shows a shorter
+    // cut (checked in "a phone too short for the whole opening").
+    await page.setViewportSize({ width: 390, height: 1000 })
+    await page.goto('/')
+    const opening = page.getByRole('article')
+    await expect(
+      opening.getByRole('heading', { level: 1, name: TITLE })
+    ).toBeVisible()
+    await expect(
+      opening.getByRole('link', { name: 'Fixture Writer' })
+    ).toHaveAttribute('href', '/fixture-writer')
+    await expect(opening.getByText(SENTENCE)).toBeVisible()
+    await expect(
+      opening.getByRole('link', { name: `Read more: ${TITLE}`, exact: true })
+    ).toHaveAttribute(
+      'href',
+      // It continues where the opening stopped: paragraph 2 of the article.
+      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+    )
+    await expect(
+      page.getByText('Writing you can tip, down to the sentence.')
+    ).toBeVisible()
+    // The first line in small capitals (Prose's lead-in), and the time left
+    // beside Read more.
+    await expect(opening.locator('.qt-prose[data-lead-in]')).toHaveCount(1)
+    await expect(
+      opening.getByText(/^\d+ min left$/).filter({ visible: true })
+    ).toBeVisible()
+    // Every line the opening shows is clear: only the next words, where Read
+    // more continues, fade into it, hidden from screen readers.
+    await expect(opening.locator('.qt-today__prose')).toHaveCSS(
+      'mask-image',
+      'none'
+    )
+    const peek = opening.locator('.qt-today__peek').filter({ visible: true })
+    await expect(peek).toHaveAttribute('aria-hidden', 'true')
+    await expect(peek).toHaveText(/^That changed on the evening it did not/)
+    // The balance item says Sign in; no rows, nothing reserved.
+    await expect(
+      page.getByRole('link', { name: 'Sign in' }).first()
+    ).toBeVisible()
+    await expect(place(page)).toHaveCount(0)
+    await expect(draft(page)).toHaveCount(0)
+    expect(
+      await page.evaluate(() => [
+        document.documentElement.hasAttribute('data-today-place'),
+        document.documentElement.hasAttribute('data-today-draft'),
+      ])
+    ).toEqual([false, false])
+  })
+
+  test('landmarks: one main, no banner, one navigation named Main', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await expect(page.getByRole('main')).toHaveCount(1)
+    await expect(page.getByRole('banner')).toHaveCount(0)
+    await expect(page.getByRole('navigation')).toHaveCount(1)
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
+  })
+
+  test('nothing covers or animates the text before it is readable', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await page.waitForLoadState('load')
+    const result = await page.evaluate(() => {
+      const today = document.querySelector('.qt-today')!
+      const h1 = document.querySelector('#today-title')!
+      const box = h1.getBoundingClientRect()
+      const hit = document.elementFromPoint(
+        box.left + Math.min(box.width / 2, 40),
+        box.top + box.height / 2
+      )
+      return {
+        animating: document.getAnimations().filter((a) => {
+          const target = (a.effect as KeyframeEffect | null)?.target
+          return target instanceof Node && today.contains(target)
+        }).length,
+        opacity: getComputedStyle(h1).opacity,
+        covered: !(hit && h1.contains(hit)),
+        dialogs: document.querySelectorAll('dialog[open], [aria-modal="true"]')
+          .length,
+        scrollLocked: getComputedStyle(document.body).overflow === 'hidden',
+      }
+    })
+    expect(result).toEqual({
+      animating: 0,
+      opacity: '1',
+      covered: false,
+      dialogs: 0,
+      scrollLocked: false,
+    })
+  })
+
+  test('More to read is a list that ends; a tap anywhere on an item opens it', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    const more = page.getByRole('region', { name: 'More to read' })
+    const items = more.getByRole('listitem')
+    await expect(items).toHaveCount(12)
+    await expect(
+      page.getByText('You are up to date. New writing arrives through the day.')
+    ).toBeVisible()
+    const link = items.first().getByRole('link', { name: /^Read more: / })
+    const href = await link.getAttribute('href')
+    expect(href).toMatch(/^\/fixture-writer\/fixture-article-\d+$/)
+    // A real tap on the title, which the link's box covers.
+    const title = items.first().getByRole('heading', { level: 3 })
+    await title.scrollIntoViewIfNeeded()
+    const box = (await title.boundingBox())!
+    await page.touchscreen.tap(box.x + 20, box.y + box.height / 2)
+    await expect(page).toHaveURL(new RegExp(`${href}$`))
+  })
+})
+
+test('More to read shows each first sentence in two lines at most', async ({
+  page,
+}) => {
+  // Worst-case text at the narrowest phone: every excerpt still stops at two
+  // lines, and its whole sentence stays in the page for screen readers.
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('/?data=long')
+  const excerpts = page.locator('.qt-today__item-first')
+  await expect(excerpts.first()).toBeVisible()
+  const lines = await excerpts.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const style = getComputedStyle(node)
+      return {
+        lines:
+          node.getBoundingClientRect().height / parseFloat(style.lineHeight),
+        clipped: node.scrollHeight > node.clientHeight,
+      }
+    })
+  )
+  expect(lines.length).toBeGreaterThan(0)
+  for (const item of lines) expect(item.lines).toBeLessThanOrEqual(2.05)
+  // The long text is clipped, not dropped: the sentence is all there.
+  expect(lines.some((item) => item.clipped)).toBe(true)
+  await expect(excerpts.first()).toHaveText(/^Unbreakable/)
+})
+
+test('worst-case text: right to left where it is Arabic, three title lines at most in the list', async ({
+  page,
+}) => {
+  // Tall enough for the whole opening, so no paragraph is held back.
+  await page.setViewportSize({ width: 360, height: 2000 })
+  await page.goto('/?data=worst')
+  await expect(page.locator('.qt-today__prose > p').first()).toBeVisible()
+  // An Arabic title, excerpt and paragraph run right to left: their text
+  // ends at the right edge of its block, and the full stop is at its end.
+  const rightToLeft = await page.evaluate(() => {
+    const arabic = /[\u0600-\u06FF]/
+    const blocks = [
+      ...document.querySelectorAll(
+        '.qt-today__prose > p, .qt-today__clamp, .qt-today__item-first'
+      ),
+    ].filter((node) => arabic.test(node.textContent ?? ''))
+    return blocks.map((node) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const text = range.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
+      return { gap: Math.round(box.right - text.right) }
+    })
+  })
+  expect(rightToLeft.length).toBeGreaterThanOrEqual(3)
+  // The first of them is the opening's first paragraph, with its lead-in.
+  await expect(page.locator('.qt-today__prose > p').first()).toHaveText(
+    /^[\u0600-\u06FF]/
+  )
+  for (const block of rightToLeft) expect(block.gap).toBeLessThanOrEqual(1)
+  // The case the article view shares: at 390, an Arabic first paragraph
+  // under the lead-in ends flush with the right edge (at most 1 px off).
+  await page.setViewportSize({ width: 390, height: 2000 })
+  const leadGap = await page.evaluate(() => {
+    const first = document.querySelector('.qt-prose[data-lead-in] > p')!
+    const range = document.createRange()
+    range.selectNodeContents(first)
+    return Math.abs(
+      first.getBoundingClientRect().right - range.getBoundingClientRect().right
+    )
+  })
+  expect(leadGap).toBeLessThanOrEqual(1)
+  // A 200-character title is read whole on the article; the list shows
+  // three lines of it.
+  const titleLines = await page
+    .locator('.qt-today__clamp')
+    .evaluateAll((nodes) =>
+      nodes.map(
+        (node) =>
+          node.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(node).lineHeight)
+      )
+    )
+  for (const lines of titleLines) expect(lines).toBeLessThanOrEqual(3.05)
+  // The twelve fixture articles cycle through seven titles. Both copies
+  // of the title with markup render those characters as text.
+  const markupTitles = page.getByRole('heading', {
+    level: 3,
+    name: '<b>Bold</b> &amp; **not bold**',
+    exact: true,
+  })
+  await expect(markupTitles).toHaveCount(2)
+  for (const title of await markupTitles.all())
+    await expect(title).toBeVisible()
+})
+
+test.describe('a phone too short for the whole opening', () => {
+  // Read more stays on the first screen, above the bar: the opening is
+  // shortened before the first paint, never after, and never past a word
+  // Read more would skip.
+  const sizes = [
+    { width: 390, height: 844, title: true },
+    { width: 375, height: 667, title: false },
+    { width: 360, height: 640, title: true },
+    { width: 360, height: 780, title: false },
+    { width: 320, height: 568, title: false },
+  ]
+  for (const { width, height, title } of sizes) {
+    test(`Read more is above the bar at ${width} x ${height}${title ? ' with a three-line title' : ''}`, async ({
+      page,
+    }) => {
+      await watchShifts(page)
+      await page.setViewportSize({ width, height })
+      await page.goto(title ? '/?title=long' : '/')
+      const opening = page.getByRole('article')
+      const readMore = opening.getByRole('link', { name: /^Read more: / })
+      await expect(readMore).toHaveCount(1)
+      await expect(readMore).toBeVisible()
+      const at = await page.evaluate(() => {
+        const link = [
+          ...document.querySelectorAll<HTMLAnchorElement>(
+            '.qt-today__onward a'
+          ),
+        ].find((a) => a.getBoundingClientRect().height > 0)!
+        const paragraphs = [
+          ...document.querySelectorAll('.qt-today__prose > p'),
+        ]
+        // The paragraph of the first hidden word, if any.
+        const hidden = paragraphs.findIndex(
+          (p) =>
+            getComputedStyle(p).display === 'none' ||
+            [...p.querySelectorAll('[data-l]')].some(
+              (span) => getComputedStyle(span).display === 'none'
+            )
+        )
+        return {
+          bottom: link.getBoundingClientRect().bottom,
+          bar: document
+            .querySelector('.qt-navbar__list')!
+            .getBoundingClientRect().top,
+          paragraph: Number(/#s-(\d+)-0$/.exec(link.href)?.[1]),
+          hidden,
+          titleLines:
+            document.querySelector('#today-title')!.getBoundingClientRect()
+              .height /
+            parseFloat(
+              getComputedStyle(document.querySelector('#today-title')!)
+                .lineHeight
+            ),
+        }
+      })
+      if (title) expect(Math.round(at.titleLines)).toBeGreaterThanOrEqual(3)
+      expect(at.bottom).toBeLessThanOrEqual(at.bar)
+      // Read more starts at or before the first word not shown.
+      if (at.hidden >= 0) expect(at.paragraph).toBeLessThanOrEqual(at.hidden)
+      // Shortened before the first paint: nothing moved.
+      expect(await titleTop(page)).toBe(await firstTop(page))
+      expect(await shift(page)).toBe(0)
+    })
+  }
+
+  test('a phone that fits it shows the whole opening', async ({ page }) => {
+    // Tall enough with any fonts (see the first visit's test).
+    await page.setViewportSize({ width: 390, height: 1000 })
+    await page.goto('/')
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.hasAttribute('data-today-fit')
+      )
+    ).toBe(false)
+    await expect(
+      page.getByRole('article').getByRole('link', { name: /^Read more: / })
+    ).toHaveAttribute(
+      'href',
+      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+    )
+  })
+
+  test('an arrival from inside the app fits the opening too, and clears an old level', async ({
+    page,
+  }) => {
+    // Font metrics vary by platform. A client arrival must choose the
+    // same cut as a fresh visit at this size, even with a different old cut.
+    await page.setViewportSize({ width: 360, height: 640 })
+    await page.goto('/?title=long')
+    const root = page.locator('html')
+    await expect(root).toHaveAttribute('data-today-fit', /^[123]$/)
+    const fresh = (await root.getAttribute('data-today-fit'))!
+    const stale = fresh === '3' ? '1' : '3'
+    await page.goto(`/?arrive=client&stale=${stale}&title=long`)
+    const readMore = page
+      .getByRole('article')
+      .getByRole('link', { name: /^Read more: / })
+    await expect(readMore).toBeVisible()
+    await expect(root).toHaveAttribute('data-today-fit', fresh)
+    const box = (await readMore.boundingBox())!
+    const bar = (await page.locator('.qt-navbar__list').boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
+    // Tall enough: the old level goes, and the whole opening shows.
+    await page.setViewportSize({ width: 390, height: 1000 })
+    await page.goto('/?arrive=client&stale=3')
+    await expect(page.getByRole('article')).toBeVisible()
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.hasAttribute('data-today-fit')
+      )
+    ).toBe(false)
+    await expect(
+      page.getByRole('article').getByRole('link', { name: /^Read more: / })
+    ).toHaveAttribute(
+      'href',
+      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+    )
+  })
+
+  test.describe('with no script', () => {
+    test.use({ javaScriptEnabled: false })
+    test('the whole opening shows, with its own Read more', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 360, height: 640 })
+      await page.goto('/')
+      const opening = page.getByRole('article')
+      await expect(opening.getByText(SENTENCE)).toBeVisible()
+      const readMore = opening.getByRole('link', { name: /^Read more: / })
+      await expect(readMore).toHaveCount(1)
+      await expect(readMore).toHaveAttribute(
+        'href',
+        '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+      )
+    })
+  })
+})
+
+test.describe('a wide screen', () => {
+  for (const width of [1280, 1440]) {
+    test(`at ${width}, More to read is a side column beside the opening`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/')
+      const opening = (await page.getByRole('article').boundingBox())!
+      const more = (await page
+        .getByRole('region', { name: 'More to read' })
+        .boundingBox())!
+      // Beside it, at least the gap apart, starting near the opening's top.
+      expect(more.x).toBeGreaterThanOrEqual(opening.x + opening.width + 40)
+      expect(more.y).toBeLessThan(opening.y + opening.height / 2)
+      expect(Math.round(more.width)).toBe(360)
+      // The opening keeps a full reading measure, and no more.
+      expect(opening.width).toBeGreaterThanOrEqual(544)
+      expect(opening.width).toBeLessThanOrEqual(680)
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth
+        )
+      ).toBeLessThanOrEqual(0)
+    })
+  }
+
+  test('at 1024, beside the rail, the opening keeps its measure in one column', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 900 })
+    await page.goto('/')
+    const opening = (await page.getByRole('article').boundingBox())!
+    const more = (await page
+      .getByRole('region', { name: 'More to read' })
+      .boundingBox())!
+    expect(opening.width).toBeGreaterThanOrEqual(544)
+    expect(more.y).toBeGreaterThan(opening.y + opening.height)
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+  })
+
+  test('on a phone, More to read stays under the opening', async ({ page }) => {
+    await page.goto('/')
+    const opening = (await page.getByRole('article').boundingBox())!
+    const more = (await page
+      .getByRole('region', { name: 'More to read' })
+      .boundingBox())!
+    expect(more.y).toBeGreaterThan(opening.y + opening.height)
+  })
+})
+
+test.describe('the shell over Today', () => {
+  test('a tap just after the balance sheet closes is held, and a later one opens the article', async ({
+    page,
+  }) => {
+    // The shell holds pointer clicks for 400 ms after any sheet closes, so
+    // a second tap of a double tap on Close never reaches Today below it.
+    // Before the app's scripts: when each tap ends (a held click may never
+    // reach a listener), and when the sheet, once open, leaves the page.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __gone?: number; __taps?: number[] }
+      w.__taps = []
+      window.addEventListener(
+        'pointerup',
+        (event) => w.__taps!.push(event.timeStamp),
+        true
+      )
+      let opened = false
+      new MutationObserver(() => {
+        const open = !!document.querySelector(
+          'dialog[open], [role="dialog"]:not(dialog)'
+        )
+        if (open) opened = true
+        else if (opened && w.__gone === undefined) w.__gone = performance.now()
+      }).observe(document, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['open'],
+      })
+    })
+    await page.goto('/?auth=signed-in')
+    const link = page
+      .getByRole('region', { name: 'More to read' })
+      .getByRole('link', { name: /^Read more: / })
+      .first()
+    const href = (await link.getAttribute('href'))!
+    await link.scrollIntoViewIfNeeded()
+    const box = (await link.boundingBox())!
+    const x = box.x + 20
+    const y = box.y + box.height / 2
+    await page
+      .getByRole('navigation')
+      .getByRole('link', { name: /Open balance$/ })
+      .click()
+    const sheet = page.getByRole('dialog')
+    await expect(sheet).toBeVisible()
+    await sheet.getByRole('button', { name: 'Close' }).click()
+    await page.touchscreen.tap(x, y)
+    await expect(sheet).toHaveCount(0)
+    const { gone, tap } = await page.evaluate(() => {
+      const w = window as unknown as { __gone?: number; __taps?: number[] }
+      return { gone: w.__gone!, tap: w.__taps!.at(-1)! }
+    })
+    // The tap fell before the hold ended: during the sheet's exit, or in the
+    // 400 ms after it left the page.
+    expect(tap - gone).toBeLessThan(400)
+    await page.waitForTimeout(500)
+    expect(new URL(page.url()).pathname).toBe('/')
+    await page.touchscreen.tap(x, y)
+    await expect(page).toHaveURL(new RegExp(`${href}$`))
+  })
+})
+
+test.describe('returning, signed in', () => {
+  test('both rows attach above the opening without moving it', async ({
+    page,
+  }) => {
+    await seed(page, {
+      token: true,
+      places: [PLACE, FINISHED],
+      memory: { place: true, draft: true },
+    })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&draft=some&delay=600')
+    await expect(place(page)).toBeVisible()
+    await expect(draft(page)).toBeVisible()
+    await expect(place(page)).toHaveAttribute('href', PLACE.href)
+    await expect(place(page)).toContainText('46%')
+    await expect(draft(page)).toHaveAttribute(
+      'href',
+      '/write?id=draftfixture0001'
+    )
+    await expect(draft(page)).toContainText('812 words')
+    expect(await titleTop(page)).toBe(await firstTop(page))
+    expect(await shift(page)).toBe(0)
+    // The intro gives its place to the rows before the first paint.
+    await expect(
+      page.getByText('Writing you can tip, down to the sentence.')
+    ).toBeHidden()
+    await expect(
+      page.getByRole('group', { name: 'Pick up where you left off' })
+    ).toBeVisible()
+  })
+
+  test('a row the last visit did not show waits for the next visit', async ({
+    page,
+  }) => {
+    // A stored place reserves its row; the draft was never shown here.
+    await seed(page, { token: true, places: [PLACE] })
+    await watchShifts(page)
+    await page.goto('/?auth=signed-in&draft=some&delay=400')
+    await expect(place(page)).toBeVisible()
+    await page.waitForTimeout(800)
+    await expect(draft(page)).toHaveCount(0)
+    expect(await titleTop(page)).toBe(await firstTop(page))
+    expect(await shift(page)).toBe(0)
+
+    await page.reload()
+    await expect(draft(page)).toBeVisible()
+    expect(await titleTop(page)).toBe(await firstTop(page))
+    expect(await shift(page)).toBe(0)
+  })
+
+  test('while the session is checked the space holds and nothing moves', async ({
+    page,
+  }) => {
+    await seed(page, {
+      token: true,
+      places: [PLACE],
+      memory: { place: true, draft: true },
+    })
+    await watchShifts(page)
+    await page.goto('/?auth=loading')
+    await page.waitForTimeout(800)
+    // Your place comes from this browser and shows at once; the draft waits
+    // for the session, in a quiet fill at its final size.
+    await expect(place(page)).toBeVisible()
+    await expect(draft(page)).toHaveCount(0)
+    const fill = await page
+      .locator('.qt-today__slot[data-slot="draft"]')
+      .evaluate((slot) => ({
+        height: slot.getBoundingClientRect().height,
+        background: getComputedStyle(slot).backgroundColor,
+      }))
+    expect(fill.height).toBe(48)
+    expect(fill.background).not.toBe('rgba(0, 0, 0, 0)')
+    expect(await titleTop(page)).toBe(await firstTop(page))
+    expect(await shift(page)).toBe(0)
+  })
+})
+
+test('signed out, Your place still shows from this browser; the draft space goes back', async ({
+  page,
+}) => {
+  await seed(page, {
+    token: true,
+    places: [PLACE],
+    memory: { place: true, draft: true },
+  })
+  await watchShifts(page)
+  await page.goto('/?auth=signed-out&delay=200')
+  await expect(place(page)).toBeVisible()
+  await expect
+    .poll(() =>
+      page.evaluate(() => [
+        document.documentElement.hasAttribute('data-today-place'),
+        document.documentElement.hasAttribute('data-today-draft'),
+      ])
+    )
+    .toEqual([true, false])
+  await expect(draft(page)).toHaveCount(0)
+})
+
+test('a first visit with a stored place: the row shows at once, nothing moves', async ({
+  page,
+}) => {
+  await seed(page, { places: [PLACE] })
+  await watchShifts(page)
+  await page.goto('/')
+  await expect(place(page)).toBeVisible()
+  expect(await titleTop(page)).toBe(await firstTop(page))
+  expect(await shift(page)).toBe(0)
+})
+
+test('an empty catalogue says so and offers the one way to fill it', async ({
+  page,
+}) => {
+  await page.goto('/?data=empty')
+  await expect(page.getByText('Nothing to read yet.')).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: 'Write the first article' })
+  ).toHaveAttribute('href', '/write')
+  await expect(page.getByRole('region', { name: 'More to read' })).toHaveCount(
+    0
+  )
+  // The page keeps one level-1 heading, and still says tips are practice.
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Today')
+  await expect(page.getByText(TESTNET)).toBeVisible()
+})
+
+test('a backend that does not answer still gives a page', async ({ page }) => {
+  await page.goto('/?data=unreachable')
+  await expect(page.getByText(TESTNET)).toBeVisible()
+  await expect(
+    page.getByRole('heading', {
+      level: 1,
+      name: 'Today could not be loaded right now.',
+    })
+  ).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Try again' })).toHaveAttribute(
+    'href',
+    '/'
+  )
+})
+
+for (const width of [360, 375, 390, 768]) {
+  for (const data of ['ready', 'long', 'worst']) {
+    test(`no horizontal page scroll at ${width} (${data} text)`, async ({
+      page,
+    }) => {
+      await seed(page, {
+        token: true,
+        places: [{ ...PLACE, title: `${PLACE.title} `.repeat(8) }],
+        memory: { place: true, draft: true },
+      })
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto(`/?data=${data}&auth=signed-in&draft=some`)
+      await expect(place(page)).toBeVisible()
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth
+        )
+      ).toBeLessThanOrEqual(0)
+    })
+  }
+}
+
+test('offline: a note over the top edge, and the text stays where it is', async ({
+  page,
+  context,
+}) => {
+  await watchShifts(page)
+  await page.goto('/')
+  const before = await titleTop(page)
+  await context.setOffline(true)
+  await expect(
+    page
+      .getByRole('status')
+      .filter({ hasText: 'Offline. Reading still works.' })
+  ).toBeVisible()
+  expect(await titleTop(page)).toBe(before)
+  await context.setOffline(false)
+  await expect(page.getByText('Offline. Reading still works.')).toHaveCount(0)
+})
+
+// Today is a size container on every width (the side column follows the
+// page's width). Inline-size containment does not make it the containing
+// block of a fixed element, so the offline note stays at the top of the
+// screen while the page scrolls under it.
+for (const width of [390, 1280, 1440]) {
+  test(`offline at ${width}: the note stays at the top edge while the page scrolls`, async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto('/')
+    const before = await titleTop(page)
+    await context.setOffline(true)
+    const note = page
+      .getByRole('status')
+      .filter({ hasText: 'Offline. Reading still works.' })
+    await expect(note).toBeVisible()
+    expect(await titleTop(page)).toBe(before)
+    const top = async () => (await note.boundingBox())!.y
+    const at = await top()
+    expect(at).toBeLessThanOrEqual(1)
+    await page.evaluate(() => scrollBy(0, 1000))
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(900)
+    expect(await top()).toBe(at)
+    await expect(note).toBeInViewport()
+    await context.setOffline(false)
+  })
+}
+
+test('stored text goes into the page as text, never as markup', async ({
+  page,
+}) => {
+  const markup = '<img src=x onerror="window.__ran=1">Kitchen'
+  await seed(page, {
+    places: [{ ...PLACE, title: markup, sentence: markup }],
+  })
+  await page.goto('/')
+  await expect(place(page)).toContainText(markup)
+  expect(await page.locator('.qt-today__resume img').count()).toBe(0)
+  expect(await page.evaluate(() => (window as { __ran?: number }).__ran)).toBe(
+    undefined
+  )
+})

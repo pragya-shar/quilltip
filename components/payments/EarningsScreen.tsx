@@ -12,6 +12,7 @@ import { formatTokenAmount } from '@/lib/payments/money'
 import type { ActivityView, EarningsView } from '@/lib/payments/types'
 import { ActivityList } from './ActivityList'
 import './balance.css'
+import { TestnetNote } from '@/system/components/TestnetNote'
 
 export function EarningsScreen({
   earnings,
@@ -37,7 +38,7 @@ export function EarningsScreen({
         />
       ) : null}
       <h1 className="qt-figure-label">Ready to withdraw</h1>
-      <p className="qt-testnet">Testnet. Practice money only.</p>
+      <TestnetNote />
       {unavailable ? (
         <p
           className="qt-notice"
@@ -96,8 +97,8 @@ export function EarningsScreen({
       ) : null}
       {earnings.counts && earnings.counts.onHold > 0 ? (
         <p className="qt-notice qt-neutral" data-testid="earnings-on-hold">
-          {tipsCount(earnings.counts.onHold)} on hold, waiting on a
-          reader&apos;s balance.
+          {tipsCount(earnings.counts.onHold)} waiting for a reader&apos;s
+          balance.
         </p>
       ) : null}
       {earnings.counts && earnings.counts.notPaid > 0 ? (

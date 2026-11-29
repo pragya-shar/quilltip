@@ -45,16 +45,24 @@ import type { QueryCtx } from '../_generated/server'
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { readChainEnv } from './chain/env'
 import type { TabReceiptStatus } from './chain/schema'
-import { settleAfterAcceptMs } from './chain/settleSchedule'
+import {
+  SETTLE_CRON_MINUTES,
+  settleAfterAcceptMs,
+} from './chain/settleSchedule'
 import { dueRuleFromEnv } from './chain/settler'
 import { tabShareCents } from './authorEarnings'
-import { centsToStroops, receiptNet } from './chain/tabLedger'
+import {
+  centsFromBaseUnits,
+  centsToStroops,
+  receiptNet,
+} from './chain/tabLedger'
 import { verifiedStellarAddress } from './walletVerification'
 
 type EnvLike = Record<string, string | undefined>
 
+export { centsFromBaseUnits }
+
 const STROOPS_PER_XLM = 10_000_000
-const ZERO = BigInt(0)
 
 /** The settlement states of one balance tip (`SettlementState`). */
 export type MoneyState = 'accepted' | 'on-chain' | 'not-paid'
@@ -95,12 +103,6 @@ export function receiptShareCents(
   return tabShareCents(amountCents, receiptNet(receipt), BigInt(receipt.amount))
 }
 
-/** US cents a base-unit amount is worth at `priceUsd` per XLM, floored. */
-export function centsFromBaseUnits(base: bigint, priceUsd: number): number {
-  if (base <= ZERO || !(priceUsd > 0) || !Number.isFinite(priceUsd)) return 0
-  return Math.floor((Number(base) * priceUsd * 100) / STROOPS_PER_XLM)
-}
-
 /** The smallest whole-cent tip whose base units reach `minTip`. */
 export function minimumTipCents(minTip: bigint, priceUsd: number): number {
   if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return 0
@@ -114,10 +116,11 @@ export function minimumTipCents(minTip: bigint, priceUsd: number): number {
 
 /**
  * How long settlement normally takes on this deployment, so the screens can
- * say plainly when it lags. With a run after acceptance: the delay plus a
- * minute for the transaction and the indexer. Otherwise the due age plus
- * the 10 minute cron. Depends on configuration only, never on the clock, so
- * a subscribed query stays valid as time passes.
+ * say plainly when it lags: the delay of the run after acceptance plus a
+ * minute for the transaction and the indexer. While settlement is held, the
+ * fallback's due age plus its interval, so a held tip reads as late. Depends
+ * on configuration only, never on the clock, so a subscribed query stays
+ * valid as time passes.
  */
 export function settlementExpectation(env: EnvLike = process.env): {
   enabled: boolean
@@ -126,7 +129,9 @@ export function settlementExpectation(env: EnvLike = process.env): {
   const enabled = env.SETTLEMENT_ENABLED?.trim() === 'true'
   const after = settleAfterAcceptMs(env)
   const expectedWithinMs =
-    after !== null ? after + 60_000 : dueRuleFromEnv(env).ageMs + 10 * 60 * 1000
+    after !== null
+      ? after + 60_000
+      : dueRuleFromEnv(env).ageMs + SETTLE_CRON_MINUTES * 60_000
   return { enabled, expectedWithinMs }
 }
 

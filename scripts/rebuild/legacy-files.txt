@@ -13,8 +13,8 @@ app/(legacy)/(auth)/waitlist/page.tsx
 app/(legacy)/[username]/[slug]/layout.tsx
 app/(legacy)/[username]/[slug]/not-found.tsx
 app/(legacy)/[username]/[slug]/page.tsx
-app/(legacy)/[username]/not-found.tsx
-app/(legacy)/[username]/page.tsx
+app/(legacy)/[username]/(writer)/not-found.tsx
+app/(legacy)/[username]/(writer)/page.tsx
 app/(legacy)/articles/page.tsx
 app/(legacy)/contact/page.tsx
 app/(legacy)/dashboard/balance/page.tsx

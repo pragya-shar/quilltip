@@ -6,7 +6,8 @@
 // connection is the browser's, and the control comes back with it (as the
 // layer resets on `online`). The writer's page uses it too.
 //
-// `?pay=` picks a scenario. `needs-funds` and `no-price` are blocked before
+// `?pay=` picks a scenario (`device`: a balance, and this device not set up
+// to tip from it). `needs-funds` and `no-price` are blocked before
 // any press, as the layer answers (`blocked: 'balance' | 'price'`, no
 // amount). `not-tippable` answers that the article is not registered.
 import { useSyncExternalStore } from 'react'
@@ -14,6 +15,7 @@ import { fakePayments } from '../../../lib/payments/fake'
 import { convertedMoney, money } from '../../../lib/payments/money'
 import type {
   BalanceView,
+  OwnTipsView,
   PaymentsRuntime,
   TipController,
   TipPhase,
@@ -28,11 +30,13 @@ export type Scenario =
   | 'no-balance'
   | 'unavailable'
   | 'failed'
+  | 'failed-unknown'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
   | 'not-tippable'
   | 'loading'
+  | 'device'
 
 const params = new URLSearchParams(location.search)
 export const scenario = (params.get('pay') ?? 'ready') as Scenario
@@ -141,6 +145,8 @@ function unavailable(): UnavailableReason | null {
       return 'not-loaded'
     case 'own-article':
       return 'own-article'
+    case 'device':
+      return 'device'
     case 'not-tippable':
       return 'not-tippable'
     default:
@@ -179,14 +185,26 @@ async function tip(target: TipTarget) {
   set({ phase: { phase: 'sending', requestId, amount } })
   let ok: boolean
   try {
-    ok = scenario === 'failed' ? false : await post(entry)
+    ok =
+      scenario === 'failed' || scenario === 'failed-unknown'
+        ? false
+        : await post(entry)
   } catch {
     // No answer (a reload, a lost connection): the outcome is unknown, so
     // the tip stays in the outbox and stays "Sending".
     return
   }
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
-  if (!ok) return set({ phase: { phase: 'failed', code: 'FIXTURE', amount } })
+  // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
+  // a code the table has no row for, which proves nothing either way.
+  if (!ok)
+    return set({
+      phase: {
+        phase: 'failed',
+        code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'FIXTURE',
+        amount,
+      },
+    })
   set({
     available: state.available - entry.cents,
     phase: { phase: 'sent', requestId, amount },
@@ -195,6 +213,8 @@ async function tip(target: TipTarget) {
 
 function controller(target: TipTarget): TipController {
   return {
+    // As the engine's: the target this controller sends for.
+    target,
     state: state.phase,
     amount: noAmount ? null : money(state.cents),
     blocked,
@@ -205,6 +225,7 @@ function controller(target: TipTarget): TipController {
     ready: scenario !== 'loading',
     warming: false,
     queued: false,
+    missed: false,
     unavailable: unavailable(),
     // Always present: the layer's public offer while signed out, else null.
     signedOut: scenario === 'signed-out' ? base.tip.signedOut : null,
@@ -236,8 +257,13 @@ let cached: { key: unknown; target: TipTarget; value: TipController } | null =
   null
 let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
+/** The reader's own tips on an article: none here, so a tipped line is
+ * marked on the visit it was tipped. */
+const NO_OWN_TIPS: OwnTipsView = { status: 'ready', tips: [], complete: true }
+
 /** The layer's runtime (`PaymentsRuntime`), for `PaymentsRuntimeContext`. */
 export const fakeRuntime: PaymentsRuntime = {
+  useOwnTips: () => NO_OWN_TIPS,
   useActivity: (role) =>
     role === 'reader' ? base.readerActivity : base.writerActivity,
   useEarnings: () => base.earnings,
@@ -255,9 +281,26 @@ export const fakeRuntime: PaymentsRuntime = {
   },
 }
 
+/**
+ * When the session answers: at once, or after `?auth=delay-<ms>` (the
+ * reading is `loading` until then, as before Convex auth answers).
+ */
+const authDelay = Number(
+  /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
+)
+let authAnswered = authDelay === 0
+if (!authAnswered)
+  setTimeout(() => {
+    authAnswered = true
+    emit()
+  }, authDelay)
+
 /** The shell's balance item reads this. */
 export function useFakeBalanceReading(): BalanceReading {
   const s = useSyncExternalStore(subscribe, () => state)
+  useSyncExternalStore(subscribe, () => authAnswered)
+  if (!authAnswered)
+    return { auth: 'loading', available: null, status: 'loading' }
   if (scenario === 'signed-out')
     return { auth: 'signed-out', available: null, status: 'unavailable' }
   if (scenario === 'unavailable' || scenario === 'no-price')

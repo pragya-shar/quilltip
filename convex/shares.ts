@@ -1,8 +1,9 @@
 /**
  * Passage share links: `/p/<code>`. A line the author removed or changed is
- * never shown again through a shared link, and a link whose line is gone, or
- * whose article is unpublished or deleted, cannot be told apart from a code
- * that never existed.
+ * never shown again through a shared link: the link lands on the current
+ * article and says that the line changed. A link whose article is
+ * unpublished or deleted, or whose row is gone, cannot be told apart from a
+ * code that never existed.
  *
  * - `create` snaps a passage to whole sentences on the server. A share made
  *   without an account is one sentence and gets the line's canonical code,
@@ -11,21 +12,25 @@
  *   signed-in share gets a personal code per sharer. Both kinds can exist for
  *   one line and resolve alike; neither says who shared. Signed-out and
  *   signed-in sharing have separate budgets.
- * - `resolve` is called by the `/p/[code]` server component. It answers
- *   `exact` or `moved` with the line's current text, `changed` when the line
- *   still exists but occurs more than once, and the same `null` for an unknown
- *   code, a line that is gone, and an unpublished or deleted article. It never
- *   returns the stored quote or the sharer.
+ * - `resolve` is the query the `/p/[code]` page reads: link previews and
+ *   crawlers fetch that page, so it reads a bounded number of documents and
+ *   writes nothing. It answers `exact` or `moved` with the line's current
+ *   text and place; `changed` with the article's address and no line when
+ *   the line occurs more than once, or is gone (removed or reworded, also
+ *   once its row is cleared), for as long as the row exists; and the same
+ *   `null` for an unknown code, a row the sweep deleted, and an unpublished
+ *   or deleted article. It never returns the stored quote or the sharer.
  * - The stored quote exists only to find the sentence again. It is cleared
  *   (with the passage fields) once the line is gone or the article is not
  *   public: by `reconcileArticle`, which the article's publish, edit, unpublish
- *   and delete paths schedule; by `clearIfStale`, which `resolve` schedules;
- *   and by `sweep`, the safety net for a path that missed its call. The sweep
+ *   and delete paths schedule, and by `sweep`, the safety net for a path that
+ *   missed its call. Until then `resolve` still answers from the current
+ *   text only, so a stored quote is never shown. The sweep
  *   deletes a cleared row `CLEARED_SHARE_RETENTION_MS` after it was cleared
  *   and keeps its code in `retiredShareCodes`, so neither the random codes
  *   nor another line's canonical code can ever reuse it.
  * - Every path that reads an article's text (`create`, `resolve`,
- *   `clearIfStale`, `reconcileArticle`, `sweep`) first checks its size
+ *   `reconcileArticle`, `sweep`) first checks its size
  *   (`readShareable`): past `MAX_SHAREABLE_CHARACTERS`,
  *   `MAX_SHAREABLE_BREAKS` or `MAX_SHAREABLE_SENTENCES`, or with a run of
  *   more than `MAX_COMBINING_MARK_RUN` combining marks, the article is not
@@ -39,6 +44,7 @@ import type { Doc, Id } from './_generated/dataModel'
 import {
   internalMutation,
   mutation,
+  query,
   type MutationCtx,
 } from './_generated/server'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
@@ -71,6 +77,23 @@ export const MAX_SHAREABLE_SENTENCES = 10_000
 export const SHARE_CODE_LENGTH = 8
 /** 32 characters: a to z without l and o, and 2 to 9. */
 export const SHARE_CODE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'
+
+const SHARE_CODE_SHAPE = new RegExp(
+  `^[${SHARE_CODE_ALPHABET}]{${SHARE_CODE_LENGTH}}$`
+)
+
+/**
+ * A code as a link carries it, read as a share code: trimmed and
+ * lowercased, and null unless it is exactly `SHARE_CODE_LENGTH` characters
+ * of `SHARE_CODE_ALPHABET`. Checked before any database call, so no value
+ * of the argument (an emoji cut in half, a very long string) reaches an
+ * index lookup.
+ */
+export function shareCodeOf(value: string): string | null {
+  if (value.length > 64) return null
+  const code = value.trim().toLowerCase()
+  return SHARE_CODE_SHAPE.test(code) ? code : null
+}
 /** Labels the canonical code's keyed hash input. */
 export const CANONICAL_CODE_SCHEME = 'quilltip-share-v1'
 /**
@@ -480,25 +503,31 @@ export const create = mutation({
 })
 
 /**
- * Resolves a share code for the `/p/[code]` server component. It returns
- * nothing that the public page does not show, and the same `null` for an
- * unknown or malformed code, a line that is gone, and an unpublished or
- * deleted article. A cleared row is read as an unknown code: the same reads,
- * and no article work. It writes nothing; for a line it finds gone it
- * schedules `clearIfStale` (the hooks and the sweep clear shares of hidden
- * articles). An article past the size limits answers null and is not cleared.
+ * Resolves a share code for the `/p/[code]` page. A query: it reads the
+ * code's row, its article and the article's writer, and writes and
+ * schedules nothing, so a page load or a link preview changes no state. It
+ * returns nothing that the public page does not show:
+ * - `exact` or `moved`: the line's current text and place;
+ * - `changed`: the article's address and no line, when the line occurs more
+ *   than once or is gone, including a cleared row inside its retention (no
+ *   text is searched for a cleared row);
+ * - `null` with no read for a malformed code (`shareCodeOf`);
+ * - the same `null`, at the same reads, for an unknown code, a row the sweep
+ *   deleted, and an unpublished or deleted article.
+ * The text it returns is always the current article's, never the stored
+ * quote, also before the article's clean-up has run. A live row whose
+ * article is past the size limits answers null.
  */
-export const resolve = mutation({
+export const resolve = query({
   args: { code: v.string() },
   returns: resolvedValidator,
   handler: async (ctx, args) => {
-    const code = args.code.slice(0, 64).trim().toLowerCase()
-    const row = await ctx.db
+    const code = shareCodeOf(args.code)
+    if (code === null) return null
+    const share = await ctx.db
       .query('shares')
       .withIndex('by_code', (q) => q.eq('code', code))
       .first()
-    // A cleared row answers exactly as an unknown code does.
-    const share = row && row.quote !== null ? row : null
     const article = share
       ? await ctx.db.get(share.articleId)
       : // The same read an existing code makes, with nothing to find.
@@ -509,17 +538,12 @@ export const resolve = mutation({
           .then(() => null)
     if (!share || !isPublic(article)) return null
 
-    const text = readShareable(article.content)
-    if (!text) return null
-    const { canonical, sentences, index } = text
-    const located = locate(share, article, text)
-    if (located.status === 'gone') {
-      await ctx.scheduler.runAfter(0, internal.shares.clearIfStale, {
-        shareId: share._id,
-      })
-      return null
-    }
-
+    // A cleared row's line is gone; its article is not searched.
+    const text = share.quote === null ? null : readShareable(article.content)
+    if (share.quote !== null && !text) return null
+    // Gone (also before `reconcileArticle` or `sweep` cleared the row): the
+    // article, with no line.
+    const located = text ? locate(share, article, text) : null
     const author = await ctx.db.get(article.authorId)
     const username = author?.username ?? article.authorUsername
     const summary = {
@@ -529,9 +553,15 @@ export const resolve = mutation({
       writerName: author?.name ?? article.authorName ?? username,
       href: `/${username}/${article.slug}`,
     }
-    if (located.status === 'changed') {
+    if (
+      !text ||
+      !located ||
+      located.status === 'gone' ||
+      located.status === 'changed'
+    ) {
       return { status: 'changed' as const, article: summary, passage: null }
     }
+    const { canonical, sentences, index } = text
     const range = rangeOfSentences(sentences, located.from, located.to)!
     const identity = await identifyRange(
       String(article._id),
@@ -556,23 +586,6 @@ export const resolve = mutation({
         ).slice(0, MAX_SHARE_QUOTE),
       },
     }
-  },
-})
-
-/** Clears one share when its line is gone or its article is not public. */
-export const clearIfStale = internalMutation({
-  args: { shareId: v.id('shares') },
-  returns: v.boolean(),
-  handler: async (ctx, args) => {
-    const share = await ctx.db.get(args.shareId)
-    if (!share) return false
-    const article = await ctx.db.get(share.articleId)
-    if (isPublic(article)) {
-      const text = readShareable(article.content)
-      // Past the size limits: left as it is, like every other path.
-      if (!text || locate(share, article, text).status !== 'gone') return false
-    }
-    return clearShare(ctx, share, Date.now())
   },
 })
 

@@ -1,4 +1,7 @@
+import { tipOutcome } from './tipOutcome'
+export { TIP_OUTCOMES, tipOutcome, type TipOutcome } from './tipOutcome'
 import type { MoneyValue } from './figure'
+import { firstName } from './firstName'
 
 /**
  * The tip control's phases. Structurally the same as `TipPhase`
@@ -12,15 +15,54 @@ import type { MoneyValue } from './figure'
  * +$1. `other` is the slot for one more phase the money layer adds, with
  * its own words.
  */
+/** A receipt's own facts, as the screen names them. */
+export type FoundReceipt = {
+  amount: MoneyValue
+  writerName: string
+  /** "“Twenty grams”", "a line of “Twenty grams”"; null when unknown. */
+  targetLabel: string | null
+}
+
 export type TipControlPhase =
   | { phase: 'idle' }
   | { phase: 'holding'; amount: MoneyValue }
   | { phase: 'sending'; amount: MoneyValue }
-  | { phase: 'sent'; amount: MoneyValue }
+  /** Accepted: this tip, to this writer, for this article or line. */
+  | {
+      phase: 'sent'
+      amount: MoneyValue
+      /** The request it answers, when the money layer follows one. */
+      requestId?: string
+    }
+  /**
+   * A receipt was found for this tip's reference, and it is not the tip the
+   * reader chose (another amount, writer, article or line). The control
+   * says what that receipt is, from its own facts, and marks nothing here:
+   * the button is the usual one, and a new tip takes a fresh press.
+   */
+  | { phase: 'found'; receipt: FoundReceipt }
+  /** Refused, confirmed by the server, or stopped before anything was
+   * sent: nothing was paid. */
   | { phase: 'failed'; amount: MoneyValue }
+  /** Sent, and its answer lost: it may have been accepted. The page
+   * reconciles it with the same request; nothing new is sent meanwhile. */
+  | {
+      phase: 'checking'
+      amount: MoneyValue
+      /** The request being reconciled: the same one ends it. */
+      requestId?: string
+    }
   | { phase: 'offline'; amount: MoneyValue }
   | { phase: 'needs-funds'; amount: MoneyValue; available: MoneyValue | null }
-  | { phase: 'other'; words: string; amount: MoneyValue; busy: boolean }
+  | {
+      phase: 'other'
+      words: string
+      amount: MoneyValue
+      busy: boolean
+      /** A second, smaller line inside the button: what the wait is
+       * ("Opening your account"). Inside it, so nothing around moves. */
+      detail?: string
+    }
 
 /** The amount as a label says it: the short text when the money layer
  * gives one ("$1"), else the display text ("$1.00"). */
@@ -40,6 +82,7 @@ export function buttonAmount(
 ): MoneyValue | null {
   switch (state.phase) {
     case 'idle':
+    case 'found':
       return amount
     case 'failed':
     case 'needs-funds':
@@ -55,8 +98,17 @@ export function buttonAmount(
  * (Try again, Add money): the second tap of a double tap that sent the
  * first must not start it.
  */
-export function pressHoldAfter(phase: TipControlPhase['phase']): number {
-  return phase === 'failed' || phase === 'needs-funds' ? 500 : 0
+export function pressHoldAfter(
+  phase: TipControlPhase['phase'],
+  from?: TipControlPhase['phase']
+): number {
+  return phase === 'failed' ||
+    phase === 'needs-funds' ||
+    phase === 'found' ||
+    // A tip that was not known: a new one takes a fresh press.
+    from === 'checking'
+    ? 500
+    : 0
 }
 
 /**
@@ -68,15 +120,14 @@ export function pressHoldAfter(phase: TipControlPhase['phase']): number {
 export function amountChoosable(state: TipControlPhase): boolean {
   return (
     state.phase === 'idle' ||
+    state.phase === 'found' ||
     state.phase === 'failed' ||
     state.phase === 'needs-funds'
   )
 }
 
-/** "Tomás Reyes" → "Tomás": the button names the writer by first name. */
-export function firstName(name: string): string {
-  return name.trim().split(/\s+/u)[0] ?? name
-}
+// How a tip's words name the writer: its own module (system/money/firstName.ts).
+export { FIRST_NAME_MAX, firstName } from './firstName'
 
 /**
  * The words on the tip button for a phase, and the amount apart from them:
@@ -94,6 +145,9 @@ export function tipButtonParts(
       return { words: 'Sending', amount: labelAmount(state.amount) }
     case 'sent':
       return { words: 'Sent', amount: labelAmount(state.amount) }
+    // Not known yet: no promise about money, and no new tip.
+    case 'checking':
+      return { words: 'Checking your tip', amount: labelAmount(state.amount) }
     // After a refusal the reader may choose another amount: the button
     // states the amount it will send now, as the amount control does.
     case 'failed':
@@ -110,13 +164,15 @@ export function tipButtonParts(
       }
     case 'other':
       return { words: state.words, amount: labelAmount(state.amount) }
+    // A previous tip was found: the note says what it was; the button is
+    // the usual one for this article or line.
+    case 'found':
     case 'idle': {
       if (!amount) return { words: 'Choose an amount', amount: null }
       if (target === 'passage')
         return { words: 'Tip this line', amount: labelAmount(amount) }
-      const name = firstName(recipient)
       return {
-        words: name ? `Tip ${name}` : 'Tip',
+        words: `Tip ${firstName(recipient)}`,
         amount: labelAmount(amount),
       }
     }
@@ -136,9 +192,69 @@ export function tipButtonLabel(
 
 /** The line that explains a refusal (it takes focus), if any. */
 export function tipNote(state: TipControlPhase): string | null {
-  return state.phase === 'failed'
-    ? 'That tip did not go through. You were not charged.'
-    : null
+  if (state.phase === 'failed')
+    return `That tip did not go through. Your ${labelAmount(state.amount)} is back in your balance. You were not charged.`
+  if (state.phase === 'found') {
+    const { amount, writerName, targetLabel } = state.receipt
+    return `Previous tip found: ${labelAmount(amount)} to ${writerName}${
+      targetLabel ? `, for ${targetLabel}` : ''
+    }. Nothing more was sent.`
+  }
+  return null
+}
+
+/** The tip the reader chose, by identity: what a receipt must match. */
+export type TipIntent = { cents: number; writer: string; target: string }
+
+/** A receipt accepted for a tip's reference (the money layer reads it). */
+export type AcceptedReceipt = {
+  amount: MoneyValue
+  writer: string
+  target: string
+  /** How the screen names them: "Mara", "a line of “Twenty grams”". */
+  writerName: string
+  targetLabel: string | null
+}
+
+/**
+ * After a duplicate reference, the receipt accepted for it decides. The
+ * same amount, writer and article or line: Sent, with that receipt. Else
+ * 'found': the receipt's own facts, nothing marked here and nothing shown
+ * as sent to this article's writer.
+ */
+export function phaseAfterReceipt(
+  intent: TipIntent,
+  receipt: AcceptedReceipt
+): TipControlPhase {
+  const same =
+    Math.round(receipt.amount.cents * 1e6) === Math.round(intent.cents * 1e6) &&
+    receipt.writer === intent.writer &&
+    receipt.target === intent.target
+  return same
+    ? { phase: 'sent', amount: receipt.amount }
+    : {
+        phase: 'found',
+        receipt: {
+          amount: receipt.amount,
+          writerName: receipt.writerName,
+          targetLabel: receipt.targetLabel,
+        },
+      }
+}
+
+/** The control's phase after a failure with `code`. */
+export function phaseAfterFailure(
+  code: string,
+  amount: MoneyValue,
+  requestId?: string
+): TipControlPhase {
+  const outcome = tipOutcome(code)
+  const request = requestId === undefined ? {} : { requestId }
+  return outcome === 'sent'
+    ? { phase: 'sent', amount, ...request }
+    : outcome === 'unknown'
+      ? { phase: 'checking', amount, ...request }
+      : { phase: 'failed', amount }
 }
 
 /** Said once when the reader cancels a hold. */

@@ -24,14 +24,33 @@ const RESERVED_HANDLES = new Set([
   'signin',
   'today',
   'you',
+  // Old pages that now redirect (lib/routing/redirects): a writer holding
+  // one would be sent away from their own page.
+  'profile',
+  'settings',
+  'welcome',
 ])
 
-// Handles given to new accounts until the writer picks one (see convex/auth.ts).
+// Handles given to new accounts until the writer picks one: an email account's
+// (see convex/auth.ts), and a passkey account's readable one, which is also
+// the name its passkey is saved under (see convex/passkeys.ts).
 const GENERATED_HANDLE_PATTERN = /^q[0-9a-f]{19}$/
+export const READER_HANDLE_PREFIX = 'reader_'
+/** No 0/o, 1/l/i: the handle is read aloud and typed from a password manager. */
+export const READER_HANDLE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
+export const READER_HANDLE_SUFFIX_LENGTH = 5
+const READER_HANDLE_PATTERN = new RegExp(
+  `^${READER_HANDLE_PREFIX}[${READER_HANDLE_ALPHABET}]{${READER_HANDLE_SUFFIX_LENGTH}}$`
+)
 
 /** True for a handle Quilltip generated at signup, not one the writer chose. */
 export function isGeneratedHandle(handle: string) {
-  return GENERATED_HANDLE_PATTERN.test(handle)
+  return GENERATED_HANDLE_PATTERN.test(handle) || isReaderHandle(handle)
+}
+
+/** True for a passkey account's generated handle, e.g. `reader_k7m2p`. */
+export function isReaderHandle(handle: string) {
+  return READER_HANDLE_PATTERN.test(handle)
 }
 
 /**
@@ -68,5 +87,9 @@ export function handleFormatError(handle: string): string | null {
   if (APP_ROUTE_SEGMENTS.has(key) || RESERVED_HANDLES.has(key)) {
     return 'That handle is reserved.'
   }
+  // The shape Quilltip gives a new account until its person chooses one:
+  // a chosen handle never takes it, so a made-up handle is always the
+  // person's own unchosen one.
+  if (isGeneratedHandle(key)) return 'Choose a handle of your own.'
   return null
 }

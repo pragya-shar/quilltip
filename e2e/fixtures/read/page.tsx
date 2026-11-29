@@ -6,16 +6,14 @@ import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
 import { SheetHost } from '../../../shell/SheetHost'
 import { BalanceSourceContext } from '../../../shell/balance'
-import { registerSheet } from '../../../shell/sheetRegistry'
-import { SIGN_IN_SHEET } from '../../../shell/signIn'
 import { ArticleView } from '../../../components/read/ArticleView'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
-import { DemoSignInSheet } from '../system/DemoSignInSheet'
 import { ARTICLE } from './article'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
+import { TIP_ACCEPTED_ATTR, TIP_ACCEPTED_KEY } from '../../../shell/prePaint'
 
 // The article view inside the real application shell, with no backend: the
 // body HTML is rendered by the fixture server with the server renderer and
@@ -29,8 +27,52 @@ declare global {
   }
 }
 
-if (new URLSearchParams(location.search).get('signin') === 'sheet')
-  registerSheet(SIGN_IN_SHEET, DemoSignInSheet)
+const query = new URLSearchParams(location.search)
+
+// The shell's pre-paint marker, as its script sets it for a browser that
+// holds a session token: every scenario but a signed-out visitor.
+if (query.get('pay') !== 'signed-out')
+  document.documentElement.setAttribute('data-session', 'held')
+// And its device mark: a tip was accepted on this device before.
+try {
+  if (localStorage.getItem(TIP_ACCEPTED_KEY) === '1')
+    document.documentElement.setAttribute(TIP_ACCEPTED_ATTR, '')
+} catch {
+  // Storage blocked: as a device with no tip yet.
+}
+
+/**
+ * The money layer's public tip terms as the server read them, for the tip
+ * bar's first paint: a $1 default (the signed-out offer's at `offer=low`,
+ * 10¢), or `?terms=low` (10¢), `none` (no price), `late` (not read in time).
+ */
+const TERMS = {
+  perTipCents: 1000,
+  minTipCents: 10,
+  quickTipMaxCents: 500,
+  defaultTipCents: 100,
+  priceUsd: 0.1,
+  // A price read just now, within the money layer's age limit (30 min).
+  priceAt: Date.now(),
+  priceMaxAgeMs: 30 * 60 * 1000,
+}
+const LOW_TERMS = { ...TERMS, perTipCents: 64 }
+const termsSetting =
+  query.get('terms') ??
+  (query.get('pay') === 'signed-out' && query.get('offer') !== 'high'
+    ? 'low'
+    : 'dollar')
+const tipTerms =
+  termsSetting === 'late'
+    ? undefined
+    : termsSetting === 'none'
+      ? null
+      : termsSetting === 'low'
+        ? LOW_TERMS
+        : TERMS
+
+// `?signin=sheet`: the sign-in sheet is the system fixture's stand-in,
+// declared in place of shell/sheets/signin.ts (server.mjs).
 
 const readNext = [
   {
@@ -59,13 +101,11 @@ createRoot(document.getElementById('root')!).render(
               ...toReadArticle(ARTICLE, Date.UTC(2026, 10, 28)),
               // As the server render reads it: `?tippable=no` is an article
               // not registered for tips.
-              tippable:
-                new URLSearchParams(location.search).get('tippable') === 'no'
-                  ? false
-                  : true,
+              tippable: query.get('tippable') === 'no' ? false : true,
             }}
             bodyHtml={window.__READ_BODY__}
             readNext={readNext}
+            tipTerms={tipTerms}
           />
         </AppShell>
       </TippedLinesSourceContext.Provider>

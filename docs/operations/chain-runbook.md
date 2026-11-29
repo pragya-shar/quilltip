@@ -240,6 +240,18 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    amount it would mark as indexed. Add `"keyId"` and `"writer"` to limit
    it to one pair.
 
+   One call makes at most 50 contract reads. For a reader with more keys
+   and pairs it returns `continuing`, and the read goes on in scheduled
+   calls from the same snapshot. The result of the last call is in the
+   Convex function logs, on the line `tabReconcile.run result`.
+
+   The RPC reads the contract only at the newest ledger, and the indexer
+   applies the newest ledger once a minute. So the call that finishes the
+   read waits until the indexer has applied the ledger it read: up to 2.5
+   minutes in all, usually under one. If the account changes in the
+   meantime (`CHANGED`, `STALE_READ`), it reads again, up to 3 times. The
+   checks below do not change.
+
 3. Apply, with a note for the record:
 
    ```bash
@@ -254,15 +266,15 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 
 It refuses, and writes nothing, when it cannot prove the release:
 
-| Refusal            | Meaning and next step                                                                                                                                                                                       |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event). Run it again.                                                                                                                   |
-| `INDEXER_BEHIND`   | The indexer has not applied the ledger the chain was read at. Wait, or fix the indexer.                                                                                                                     |
-| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                               |
-| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read. Run it again.                                                                                                    |
-| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                   |
-| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                            |
-| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again. |
+| Refusal            | Meaning and next step                                                                                                                                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                       |
+| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                     |
+| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                                                                |
+| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again. |
+| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                    |
+| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                             |
+| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                  |
 
 ### Reconciliation required
 
@@ -294,6 +306,47 @@ The reconciliation never sets spendable above the contract's balance minus
 the accepted amounts still unpaid. Running it on a reader with a pair limit
 (`keyId`, `writer`) may leave other pairs' reserves in place: that is safe,
 and a reader-wide run releases them.
+
+### Order fence
+
+The tab mirror is exact only when a reader's Tab events are handled in
+chain order. When they may not be, the account is fenced (`orderFence`) and
+the indexer logs `CHAIN_TAB_ORDER_FENCE` with the reason:
+
+| Reason              | What set it                                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backfill`          | `chain/indexer:ingestBackfill` (the backfill script) handled events of this reader. The script prints the readers it fenced.                                                       |
+| `out_of_order`      | An event of this reader was handled for the first time after a newer one (`tabAccounts.lastEventId`): a re-dispatch of an event stored before its handler, or a replay over a gap. |
+| `handler_error`     | A handler threw on an event of this reader (`CHAIN_INDEXER_HANDLER_ERROR`). The event is stored as `error`; later events of the reader still apply.                                |
+| `grant_without_key` | A `SessionGranted` was handled before the `KeyRegistered` of its key.                                                                                                              |
+
+A fenced reader sees the tab tip refused with `TAB_RECONCILE_PENDING` ("The
+tab balance is being checked against Stellar. Tip from your wallet for
+now."). Wallet tips are not affected. The indexer uses `firstHandledAt` to
+recognize an event it already handled. Older rows can lack that timestamp.
+Retrying one after a newer event can fence the account until reconciliation.
+
+When upgrading a deployment that already has Tab accounts, restore their event
+positions before replaying historical events or retrying pending ones. Run
+`chain/backfill:seedTabEventOrder` first with `{}` for a dry run. Follow its
+`continueCursor` until `isDone`. Then start a fresh pass with `apply: true`
+on every page and verify a final dry run reports zero updates needed
+(`advancing: 0` on each page). Forward indexing can continue during this
+step. It only advances an account's position from its own stored events for
+the configured Tab and chain epoch, and preserves the position from a later
+reconciliation. It can resume after an interruption. Before enabling practice
+grants, check the current Tab contract's event rows for `handled: "error"`
+in the current network and chain epoch. Resolve outstanding handler errors
+and reconcile the affected accounts. A zero-update seed does not check for
+those errors.
+
+`/ops/chain` and `chain/tabReconcile:listReconcileRequired` list fenced
+readers under "Waiting for a reconciliation", with the reason. Only a
+reconciliation lifts the fence (step 3 of the correction above, with
+`apply`): it sets the contract's balance and gift and reads the granted mark
+of every key the server holds unmarked. It refuses `CHANGED` while the
+account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
+an event of the reader is `pending` or `error`.
 
 ## Collected earnings
 
@@ -330,6 +383,178 @@ It compares each writer's collected amount with the sum of their records
 sets the amount to that sum and writes a `tabClaimCorrections` row for
 each change. The Tab contract keeps no total of past claims, only what is
 still claimable, so the records are the reference.
+
+## Tab activity not accepted here
+
+`/ops/chain` shows a count above 0 under "Tab activity not accepted here",
+and the logs show `CHAIN_TAB_OUTSIDE_EVENT`. The indexer found a Tab event
+that this deployment did not originate. It records each event once, in
+`tabOutsideEvents`, and changes no figure: the handler applied the event as
+it always does.
+
+| Kind                     | Meaning                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `settled_no_voucher`     | A `TabSettled` for an account of this site, with no voucher for that key and writer      |
+| `settled_above_accepted` | A `TabSettled` of a voucher of this site, above the cumulative amount this site accepted |
+| `settled_no_account`     | A `TabSettled` for a reader with no account on this site in this epoch                   |
+| `key_undeclared`         | A new session key for an account of this site that the app did not declare               |
+
+For the settlement kinds, the indexer has already applied the debit, so the
+reader's balance and available amount are the chain's figures. A
+`key_undeclared` record moves no funds on its own: vouchers of that key
+settle only with an acceptance or the settler of a deployment.
+
+A settlement needs the reader's session-key signature and one of:
+
+- an acceptor signature (`byWriter` true, `settle_own`);
+- the `settler` role (`byWriter` false, `settle`).
+
+While this deployment holds its acceptor and settler keys, and no other
+deployment uses the same contract set, the settlement kinds do not occur.
+
+Each record has the reader's account id (`tabAccountId`, none for
+`settled_no_account`), `keyId`, `gross`, `ledger`, `eventId`, `chainEpoch`,
+`byWriter` and `txHash`. `settled_above_accepted` also has `cumulative` and
+`acceptedCumulative`. No record or log line contains an address.
+
+From the command line (owner credentials for the deployment):
+
+```bash
+bunx convex run chain/tabOutside:listOpen '{}'
+```
+
+### Confirm on chain
+
+1. Look up `txHash` on a Stellar testnet explorer, or with RPC
+   `getTransaction`. Check that it calls this deployment's Tab contract
+   (`/ops/chain` lists it). Note the function (`settle_own` or `settle`) and
+   the event's `key_id`, `cumulative`, `paid_after`, `gross` and `by_writer`.
+2. Read the contract state for the reader with the reconciliation dry run,
+   which writes nothing:
+
+   ```bash
+   bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
+   ```
+
+   It shows the balance and each pair's paid amount at one ledger.
+
+3. Compare with this deployment, in the dashboard: `tabVouchers` for the
+   account, key and writer (none, or a lower `cumulative`), and
+   `tabAccounts.pendingKeys` for `key_undeclared`.
+4. Rule out a restore. After a database restore, events the chain already
+   reflects can find no voucher, a lower stored cumulative, or a consumed
+   declaration. If the event is from before the restore point, the record is
+   expected: acknowledge it with that note. More than 8 key declarations
+   before one registration also gives `key_undeclared` for the oldest.
+
+### First actions (settlement kinds)
+
+1. **Stop tab tips for the reader with the existing controls.** If the
+   reader's available amount is negative after the event, the app already
+   refuses their tab tips (`TAB_OVER_BALANCE`) until they deposit again.
+   Check it on the account. There is no per-reader switch. If the amount at
+   stake is material, the only stop is deployment-wide:
+   `SETTLEMENT_ENABLED=false`. It stops every quick tip and the settler;
+   wallet tips go on. Turn it back on within hours, because a closing
+   account must settle before its unlock, 3 days after `withdraw_start`
+   ([Settler not running](#settler-not-running)).
+2. **Check custody of the acceptor and settler keys.**
+   - `byWriter` true: list the deployments and machines that hold
+     `TAB_ACCEPTOR_SECRET` for this contract set, and check that the Tab's
+     acceptor keys (`chainConfig.tabAcceptorKeys`) list no key this
+     deployment does not hold.
+   - `byWriter` false: run the roles report
+     ([Roles, pause and unpause](#roles-pause-and-unpause)) and look for a
+     `settler` holder not recorded at deployment.
+   - For any kind: check that no other Convex deployment has this contract
+     set's `TAB_CONTRACT_ID`.
+3. **If in doubt, rotate the keys by the documented procedure**
+   ([05-flows-and-admin.md, section 5.11](../architecture/v2/05-flows-and-admin.md#511-roles-and-administration)):
+   - Acceptor, item 8. `set_acceptor(new)` keeps the previous key valid, so
+     call `set_acceptor` twice to retire a key. Between the chain change and
+     the `TAB_ACCEPTOR_SECRET` update, the app refuses quick tips
+     (`TAB_ACCEPTOR_MISMATCH`); that pause is safe. Once the old key is
+     gone, writers can no longer `settle_own` vouchers it countersigned; the
+     settler still settles them.
+   - Settler, item 7: grant the new key, update the Convex env, revoke the
+     old key, confirm one settlement with the new key.
+
+For `key_undeclared` alone: confirm it (steps 1 and 3), note it, and watch
+for a settlement kind on the same account. No action is needed if none
+follows.
+
+Close each record when done. The note is required, and the row stays:
+
+```bash
+bunx convex run chain/tabOutside:acknowledge '{"chainEpoch":"…","eventId":"…","note":"<ticket or reason>"}'
+```
+
+### Do not
+
+- Do not edit `tabAccounts`, `tabVouchers` or `tabReceipts` by hand. The
+  debit is applied, and the available amount is the chain's figure.
+- Do not run the reconciliation with `apply`. It is for lost events, and
+  here no event is lost.
+- Do not replay or re-dispatch events to clear the signal. The record is
+  keyed by event, so a dispatch changes nothing.
+- Do not pause the Tab contract to stop a settlement. A pause blocks only
+  `deposit`, `open_session` and `register_key`, never `settle`,
+  `settle_own`, claims or exits.
+- Do not call `set_acceptor` once and treat the previous key as retired.
+- Do not delete the record; acknowledge it.
+- Do not name the reader or post addresses in a public issue or channel. Do
+  not treat the reader as at fault on the record alone: a second deployment
+  or a restore gives the same record.
+
+## Settler not running
+
+`/ops/chain` shows "Last settler run" with a warning after 5 minutes and an
+alert after 24 hours. The age is the time since the last settler run that
+ended without an error and did not fail. The settler records it on its
+`settler` lease row (`chainLeases.lastOkAt`) after each such run, whether or
+not anything was due. The fallback cron runs every minute, so 5 minutes is five
+missed runs. "None recorded" means no such run since this field was added.
+With `SETTLEMENT_ENABLED=true`, "None recorded" is a warning at once: a
+settler that fails from its first run (for example with
+`TAB_SETTLER_UNAVAILABLE`, a saved secret that is not a seed) never records
+a run. Right after settlement is switched on, the warning stays until the
+first run, which the fallback cron starts within a minute.
+
+The page is checked, not pushed: nobody is told unless someone opens it.
+The failing runs themselves show only as failed function runs in the
+deployment's logs.
+
+The settler's own alerts (`TAB_SETTLER_*`) come from a run, so a settler
+that does not run logs nothing. This age is read outside the settler.
+
+Why it matters: a closing account's pairs are settled first. The reader can
+withdraw 3 days after `withdraw_start` (`WITHDRAW_DELAY`). What is still
+unsettled then can end `UNPAID`. The alert leaves two days.
+
+From the command line:
+
+```bash
+bunx convex run chain/settlerStatus:readSettlerFreshness '{}'
+```
+
+Check, in order:
+
+1. `SETTLEMENT_ENABLED` is `true` on the deployment. While it is off, the
+   page says "Settlement is off" and the age grows on purpose.
+2. The `settle due tab vouchers` cron has recent runs (dashboard cron jobs
+   list), and its logs show no `TAB_SETTLER_UNAVAILABLE`,
+   `TAB_SETTLER_RUN_FAILED` or `TAB_SETTLER_SIMULATION_FAILED`.
+   `TAB_SETTLER_UNAVAILABLE` stops the run before the settlement cycle, so
+   it logs no `TAB_SETTLER_RUN_FAILED`.
+3. The settler's XLM balance (`TAB_SETTLER_BALANCE_LOW`).
+
+Before a closing account's unlock, settle its pairs: turn settlement back
+on. To settle at once rather than wait for the cron, run the settler once
+(it also needs `SETTLEMENT_ENABLED=true`):
+
+```bash
+bunx convex run tabSettler:settleDue '{}'
+```
 
 ## Testnet reset
 
@@ -372,6 +597,86 @@ the set, and the contract instances are gone. The indexer stops with
    the values it owns; the owner sets the live set's values.
 5. Run the TTL extension within 3 days.
 6. Prompt authors to enable tips again.
+
+## Tab tips not ready
+
+Opening a tab, topping up and tab tips are offered only while the
+deployment is ready for them (`convex/lib/chain/tabReadiness.ts`). While it
+is not, readers see "Quick tips are unavailable right now" before they try,
+and the server refuses those operations with `TAB_NOT_READY`. There is one
+case where a reader learns it only after trying: the clock limit below.
+Closing a tab,
+withdrawing and revoking a key are never refused for readiness. Wallet tips
+(direct, passage and batch) do not depend on it.
+
+The public reads, `chain/config:getChainConfig` and `/api/health`, show one
+boolean, `tabReady`. It does not include `CHAIN_V2_ENABLED`, so it can be
+read before the switch-on. The cause is shown only on `/ops/chain` ("Tab
+tips") and from the command line (owner credentials):
+
+```bash
+bunx convex run chain/tabReadiness:read '{}'
+```
+
+The hourly config refresh logs one line per cause while `CHAIN_V2_ENABLED`
+is on, with the code `TAB_NOT_READY_<CAUSE>`. No line or result holds a
+secret or says what a secret contains.
+
+| Cause                 | Means                                                                                                                                                                                    | Fix                                                                                                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `settlement_off`      | `SETTLEMENT_ENABLED` is not `true`                                                                                                                                                       | Set it, if settlement is meant to run                                                                                                                                                                     |
+| `config_missing`      | No cached chain config for this epoch and Tab contract, or it lacks the acceptor keys, the settler role holders or the pause state, or the last two hourly refreshes failed to read them | Run `bunx convex run chain/config:refreshChainConfig '{}'` and read its `errors`; check `TAB_CONTRACT_ID` and `CHAIN_EPOCH`                                                                               |
+| `paused`              | The Tab contract is paused                                                                                                                                                               | Unpause after the incident ([Roles, pause and unpause](#roles-pause-and-unpause)), then refresh the config                                                                                                |
+| `settler_unset`       | `TAB_SETTLER_SECRET` is empty                                                                                                                                                            | Save the settler secret for this contract set                                                                                                                                                             |
+| `settler_malformed`   | `TAB_SETTLER_SECRET` is not a Stellar secret seed (`S…`)                                                                                                                                 | Save it again from the key directory, with no quotes or extra characters                                                                                                                                  |
+| `settler_not_listed`  | The settler key does not hold the Tab's `settler` role                                                                                                                                   | Check the roles report; grant the role to this key, or save the key that holds it; then refresh the config                                                                                                |
+| `acceptor_unset`      | `TAB_ACCEPTOR_SECRET` is empty                                                                                                                                                           | Save the acceptor secret for this contract set                                                                                                                                                            |
+| `acceptor_malformed`  | `TAB_ACCEPTOR_SECRET` is not an `S…` seed or 64 hex characters                                                                                                                           | Save it again; `chain/config:checkAcceptor` reports the same result with the derived public key                                                                                                           |
+| `acceptor_not_listed` | The acceptor key is not one of the Tab's acceptor keys                                                                                                                                   | Save the key the Tab lists, or rotate by the documented procedure ([05-flows-and-admin.md, section 5.11](../architecture/v2/05-flows-and-admin.md#511-roles-and-administration)); then refresh the config |
+
+A corrected secret counts at the next read, with no deploy: secrets are read
+from the environment each time. Role holders, acceptor keys and the pause
+state come from the hourly config refresh; run it after a chain change.
+
+The reads above answer from the stored state and do not look at the clock.
+Opening a tab and topping up also refuse when the Tab's state was last read
+whole more than 135 minutes ago (two hourly refreshes and a quarter of an
+hour), so a state stops counting if the refresh has stopped. Then `tabReady`
+can still read `true`, and the screens still offer opening a tab and a
+top-up, while the server answers `TAB_NOT_READY`. To see it, compare
+`tabStateReadAt` from `chain/tabReadiness:read` with the time now: the limit
+counts from that time, the last whole read of the Tab. `refreshedAt` can be
+later, because a refresh whose Tab reads failed still moves it. Then run the
+refresh. Tab tips do not apply this clock limit yet.
+
+When the clock limit alone refuses, the server logs one line per refused
+operation with the code `TAB_NOT_READY_STATE_STALE`, the time of the last
+whole read (`tabStateReadAt`), `refreshedAt`, the age and the limit in
+milliseconds. It holds no secret. If you see it:
+
+1. Run the refresh and read its result:
+   `bunx convex run chain/config:refreshChainConfig '{}'`. `errors` lists the
+   reads that failed. `stored` is `false` when another refresh that began
+   later was stored first; then run it again.
+2. Read `bunx convex run chain/tabReadiness:read '{}'`: `tabStateReadAt` is
+   now recent when the refresh read the Tab whole and was stored.
+3. If the line comes back, check that the hourly `refresh chain config` cron
+   is listed and running (Convex dashboard, **Schedules**), and that the RPC
+   endpoint answers.
+
+Two refreshes can overlap, the hourly one and one run by hand. They are
+ordered by when each began its reads: one that began earlier never replaces
+one that began later, whichever is stored last. `refreshedAt` is that
+beginning. One part of the earlier one can still count. If it read the Tab
+whole, and the stored row's Tab state is older than that read (the later
+refresh failed its Tab reads), its Tab state is combined into the row on the
+careful side: paused if either says so, and only the acceptor keys and
+settler role holders that both list. The refresh then reports
+`stored: false, tabStateMerged: true`. If that leaves tab tips not ready by
+mistake, the next refresh that reads the Tab whole corrects it.
+
+Do not switch `CHAIN_V2_ENABLED` on to "try" a fix: while readiness is false
+the switch turns on no tab feature, and wallet tips are already available.
 
 ## Roles, pause and unpause
 

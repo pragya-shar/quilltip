@@ -19,19 +19,22 @@ import {
   useId,
   useSyncExternalStore,
 } from 'react'
-import { paymentsStore, type PaymentsState } from './store'
+import { tipAmount } from './money'
+import { targetKey } from './target'
+import { figuresShown, paymentsStore, type PaymentsState } from './store'
 import type {
   ActivityView,
   BalanceView,
   EarningsView,
   Money,
+  OwnTipsView,
   PaymentsRuntime,
   TipController,
   TipMeta,
   TipTarget,
 } from './types'
 
-const ONE: Money = { cents: 100, display: '$1.00' }
+const ONE: Money = tipAmount(100)
 
 type Blank = 'loading' | 'signed-out' | 'unavailable'
 
@@ -85,6 +88,7 @@ const ACTIVITY: Record<Blank, ActivityView> = {
 
 const LOADING_EARNINGS: EarningsView = {
   status: 'loading',
+  isWriter: null,
   pending: null,
   available: null,
   collected: null,
@@ -101,13 +105,26 @@ const EARNINGS: Record<Blank, EarningsView> = {
   unavailable: { ...LOADING_EARNINGS, status: 'unavailable' },
 }
 
-/** The views the hooks read: the engine's, else the blank one (stable). */
-export const viewsOf = (s: PaymentsState) => ({
-  balance: s.balance ?? BALANCE[blankOf(s)],
-  readerActivity: s.readerActivity ?? ACTIVITY[blankOf(s)],
-  writerActivity: s.writerActivity ?? ACTIVITY[blankOf(s)],
-  earnings: s.earnings ?? EARNINGS[blankOf(s)],
-})
+const OWN_TIPS: Record<Blank, OwnTipsView> = {
+  loading: { status: 'loading', tips: [], complete: true },
+  'signed-out': { status: 'signed-out', tips: [], complete: true },
+  unavailable: { status: 'unavailable', tips: [], complete: true },
+}
+
+/**
+ * The views the hooks read: the engine's, else the blank one (stable). The
+ * engine's views show only while they are held for the user in this
+ * session (`figuresShown`).
+ */
+export const viewsOf = (s: PaymentsState) => {
+  const shown = figuresShown(s)
+  return {
+    balance: (shown && s.balance) || BALANCE[blankOf(s)],
+    readerActivity: (shown && s.readerActivity) || ACTIVITY[blankOf(s)],
+    writerActivity: (shown && s.writerActivity) || ACTIVITY[blankOf(s)],
+    earnings: (shown && s.earnings) || EARNINGS[blankOf(s)],
+  }
+}
 
 /**
  * The controller a control shows before the engine computed one. With no
@@ -120,6 +137,8 @@ export function shellController(id: string): TipController {
   const signedOut = !absent && state.auth === 'signed-out'
   const failed = !absent && state.engine === 'failed'
   return {
+    // A press sends for the registration at that moment (below).
+    target: state.registrations[id]?.target,
     state: { phase: 'idle' },
     amount: ONE,
     blocked: null,
@@ -128,18 +147,25 @@ export function shellController(id: string): TipController {
     tip: async () => {
       const reg = paymentsStore.get().registrations[id]
       if (absent || signedOut || failed || !reg) return
-      // Not lost: the engine sends it once, when ready, for what was pressed:
-      // this target and amount, under this request id.
+      // Made in the session the token names now; none, and it is refused.
+      paymentsStore.readSession()
+      const pair = paymentsStore.get().session
+      if (pair === null) return
+      // The engine sends it once, when ready, for what was pressed: this
+      // target and amount, under this request id, and only for this pair.
       paymentsStore.queueTap(id, {
         ...reg,
         cents: ONE.cents,
         requestId: crypto.randomUUID(),
+        at: Date.now(),
+        pair,
       })
     },
     reset: () => {},
     ready: absent || signedOut || failed,
     warming: !absent && state.auth === 'signed-in' && !failed,
     queued: id in state.queuedTaps,
+    missed: id in state.missedTaps,
     signedOut: null,
     unavailable: absent
       ? 'absent'
@@ -165,16 +191,21 @@ const shellControllers = new Map<
   { key: string; value: TipController }
 >()
 
-function useShellTip(target: TipTarget, meta: TipMeta) {
-  const id = useId()
-  useEffect(
-    () => paymentsStore.register(id, { target, meta }),
-    [id, target, meta]
-  )
+function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
+  // A caller's id survives a remount, so the engine's phase for it does too.
+  const own = useId()
+  const id = controlId ?? own
+  useEffect(() => {
+    paymentsStore.register(id, { target, meta })
+  }, [id, target, meta])
+  // Only when the control goes, or takes another id: a new target or meta
+  // updates the registration and keeps a press queued under this id.
+  useEffect(() => () => paymentsStore.unregister(id), [id])
   return useStore((s) => {
-    const computed = s.tips[id]
+    const computed = figuresShown(s) ? s.tips[id] : undefined
     if (computed) return computed
-    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}`
+    const reg = s.registrations[id]
+    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${id in s.missedTaps}:${reg ? targetKey(reg.target) : ''}`
     const cached = shellControllers.get(id)
     if (cached && cached.key === key) return cached.value
     const value = shellController(id)
@@ -199,6 +230,11 @@ export const shellRuntime: PaymentsRuntime = {
     useEffect(() => paymentsStore.watch('earnings'), [])
     return useStore((s) => viewsOf(s).earnings)
   },
+  // The engine reads it for each article with a tip control on the page.
+  useOwnTips: (articleId) =>
+    useStore(
+      (s) => (figuresShown(s) && s.ownTips[articleId]) || OWN_TIPS[blankOf(s)]
+    ),
 }
 
 export const PaymentsRuntimeContext =

@@ -8,11 +8,14 @@ import { PushedScreen } from '@/shell/PushedScreen'
 import { CoverImage } from './CoverImage'
 import { ReaderIsland } from './ReaderIsland'
 import { tipFirstPaint } from './tipFirstPaint'
+import type { PublicTerms } from '@/lib/payments/views'
 import { ReadingProgress } from './ReadingProgress'
 import {
   READ_BODY_ID,
   READ_MARGIN_ID,
+  READ_KEYS_ID,
   READ_TITLE_ID,
+  islandArticle,
   type ReadArticle,
   type ReadNextItem,
 } from './readModel'
@@ -22,6 +25,9 @@ type ArticleViewProps = {
   /** The body as server HTML (`renderReadingHtml`). */
   bodyHtml: string
   readNext: ReadNextItem[]
+  /** The money layer's public tip terms, for the tip bar's first paint;
+   * undefined when not read in time. */
+  tipTerms?: PublicTerms
 }
 
 /**
@@ -32,7 +38,12 @@ type ArticleViewProps = {
  * page; none of them hides or delays it, so the article reads with no
  * script.
  */
-export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
+export function ArticleView({
+  article,
+  bodyHtml,
+  readNext,
+  tipTerms,
+}: ArticleViewProps) {
   return (
     <PushedScreen>
       <ReadingProgress />
@@ -71,7 +82,9 @@ export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
             </p>
           </header>
           <CoverImage src={article.coverImage} />
-          <p id="read-keys" className="qt-visually-hidden">
+          {/* Said only once the keys work: the line engine shows it and
+              points the body at it. Hidden with no script. */}
+          <p id={READ_KEYS_ID} className="qt-visually-hidden" hidden>
             Use the arrow keys to move between sentences, Enter to choose a
             line, and Escape to let it go.
           </p>
@@ -91,8 +104,8 @@ export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
               // and Enter chooses a line (the island adds this).
               // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the body is the keyboard surface for choosing a line
               tabIndex={0}
+              role="region"
               aria-label="Article text"
-              aria-describedby="read-keys"
               dangerouslySetInnerHTML={{ __html: bodyHtml }}
             />
           </div>
@@ -135,7 +148,10 @@ export function ArticleView({ article, bodyHtml, readNext }: ArticleViewProps) {
         ) : null}
         {/* The tip bar's first paint, from the server: no payments code
             loads with the page. */}
-        <ReaderIsland article={article} tip={tipFirstPaint(article.id)} />
+        <ReaderIsland
+          article={islandArticle(article)}
+          tip={tipFirstPaint(article.id, tipTerms)}
+        />
       </div>
     </PushedScreen>
   )

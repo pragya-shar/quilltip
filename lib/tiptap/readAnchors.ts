@@ -75,7 +75,8 @@ export function headingAnchor(slug: string): string {
  * A copy of the document with its reading anchors, unique by
  * construction: body paragraphs carry `s-{p}-0`, level-2 headings `h-` and
  * their slug (`-2`, `-3` on a repeat), and every other node carries none,
- * whatever the stored document said. Returns the headings with their ids.
+ * whatever the stored document said. The first top-level paragraph is
+ * marked `lead` (rendered `dir="auto"`). Returns the headings with their ids.
  */
 export function withReadingAnchors(content: JSONContent): {
   doc: JSONContent
@@ -84,6 +85,10 @@ export function withReadingAnchors(content: JSONContent): {
   const anchors = new Map<JSONContent, string>(
     bodyParagraphNodes(content).map((node, p) => [node, readAnchor(p)])
   )
+  // The first top-level paragraph carries the system's lead-in (a styled
+  // first line). WebKit aligns such a paragraph by the page's direction,
+  // not its own, so it gets `dir="auto"`.
+  const lead = content.content?.find((node) => node.type === 'paragraph')
   const toc = extractH2HeadingsFromTiptapJson(content)
   const taken = new Set<string>()
   const headings: TocHeading[] = []
@@ -106,7 +111,9 @@ export function withReadingAnchors(content: JSONContent): {
     }
     const attrs = { ...node.attrs }
     delete attrs.anchor
+    delete attrs.lead
     if (anchor) attrs.anchor = anchor
+    if (node === lead) attrs.lead = true
     return {
       ...node,
       ...(Object.keys(attrs).length ? { attrs } : { attrs: undefined }),

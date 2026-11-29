@@ -252,7 +252,10 @@ function eventXdr(spec: NftEventSpec, contractId = NFT): string {
 }
 
 async function ingest(t: T, events: RawRpcEvent[]) {
-  return t.mutation(internal.chain.indexer.ingestBackfill, { events })
+  return t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
+    events,
+  })
 }
 
 async function v2Rows(t: T) {
@@ -895,6 +898,18 @@ describe('NFT event handlers', () => {
     const article = await t.run(({ db }) => db.get(s.articleId))
     expect(article).toMatchObject({ hasNft: true, nftId: rows[0]!._id })
     expect(await eventHandled(t, event.id)).toBe('done')
+  })
+
+  it('a mint on a draft leaves its updatedAt, which only the writer moves', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(({ db }) => db.patch(s.articleId, { published: false }))
+    const before = (await t.run(({ db }) => db.get(s.articleId)))!.updatedAt
+    vi.advanceTimersByTime(10)
+    await ingest(t, [rawEvent({ kind: 'minted' })])
+    const article = (await t.run(({ db }) => db.get(s.articleId)))!
+    expect(article.hasNft).toBe(true)
+    expect(article.updatedAt).toBe(before)
   })
 
   it('move ownership on transfer to an address outside Quilltip', async () => {

@@ -47,13 +47,30 @@ describe('the anchor scheme', () => {
 describe('the server HTML carries the anchors', () => {
   it('gives each body paragraph its id, and others none', () => {
     const { html } = renderReadingHtml(doc)
-    expect(html).toContain('<p id="s-0-0">One. Two.</p>')
+    expect(html).toContain('<p id="s-0-0" dir="auto">One. Two.</p>')
     expect(html).toContain('<p id="s-1-0">Three.</p>')
     expect(html).toContain('<blockquote><p id="s-2-0">Quoted.</p></blockquote>')
     expect(html).toContain('<p id="s-3-0">Four.</p>')
     expect(html).toContain('<li><p>Listed.</p></li>')
     expect(html).toContain('<p><br></p><p></p>')
     expect(html).toContain('<h2 id="h-a-heading">A heading</h2>')
+  })
+
+  it("takes the lead-in paragraph's direction from its text, and only that one", () => {
+    const quoted = {
+      type: 'doc',
+      content: [
+        { type: 'blockquote', content: [p('Quoted first.')] },
+        // A stored mark is never trusted: only the renderer sets it.
+        { type: 'paragraph', attrs: { lead: true }, content: [text('A.')] },
+        { type: 'paragraph', attrs: { lead: true }, content: [text('B.')] },
+      ],
+    }
+    const { html } = renderReadingHtml(quoted)
+    expect(html).toContain('<blockquote><p id="s-0-0">Quoted first.</p>')
+    expect(html).toContain('<p id="s-1-0" dir="auto">A.</p>')
+    expect(html).toContain('<p id="s-2-0">B.</p>')
+    expect(html?.match(/dir=/g)).toHaveLength(1)
   })
 
   it('renders nothing for no content', () => {

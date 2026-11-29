@@ -3,12 +3,13 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { cx } from '../cx'
 import { focusDestination, watchInputModality } from '../inputModality'
-import { AmountIcon, CloseIcon, DoneIcon, TipIcon } from '../icons'
-import type { MoneyValue } from '../money/figure'
+import { DoneIcon, ExpandIcon, TipIcon } from '../icons'
+import { spokenValue, type MoneyValue } from '../money/figure'
 import {
   HOLD_CANCELLED,
   amountChoosable,
   buttonAmount,
+  labelAmount,
   pressHoldAfter,
   tipButtonParts,
   tipNote,
@@ -57,12 +58,11 @@ export type TipControlProps = {
   /** The writer's full name, for what a screen reader hears. */
   recipient: string
   /** The name on the button ("Tip Tomás $1"); the first word of
-   * `recipient` by default. Empty: "Tip $1". */
+   * `recipient` by default. Empty: "Tip the writer $1". */
   recipientFirstName?: string
-  /** passage: a line is chosen and the button says "Tip this line". */
+  /** passage: a line is chosen and the button says "Tip this line". Clear
+   * lives with the line (Keep, Share, Clear), not here. */
   target?: 'article' | 'passage'
-  /** Clears a chosen line; shown only while a line is chosen. */
-  onClearTarget?: () => void
   /** The hold, while the money layer holds the tip before sending. */
   hold?: TipHold | null
   /** Why this reader cannot tip here now, in a few words. Hides the amount. */
@@ -76,10 +76,6 @@ export type TipControlProps = {
    * tray's caption: on a pushed screen at phone width it is the way to the
    * balance. */
   onOpenBalance?: () => void
-  /** `labelled`: the amount control shows the word "Amount" beside its
-   * icon, where the design has one. `icon` (default): the icon alone, named
-   * "Change amount". */
-  amountControl?: 'icon' | 'labelled'
   className?: string
 }
 
@@ -115,13 +111,11 @@ export function TipControl({
   recipient,
   recipientFirstName,
   target = 'article',
-  onClearTarget,
   hold,
   unavailable,
   allowOther = true,
   balance,
   onOpenBalance,
-  amountControl = 'icon',
   className,
 }: TipControlProps) {
   const trayId = useId()
@@ -141,6 +135,8 @@ export function TipControl({
   const pressingInside = useRef(false)
   const wasBusy = useRef(false)
   const amountButton = useRef<HTMLButtonElement>(null)
+  // The chip says the amount the button sends ("$1 ▾").
+  const chipAmount = buttonAmount(state, amount)
   const tipButton = useRef<HTMLButtonElement>(null)
   const status = useRef<HTMLDivElement>(null)
   const note = useRef<HTMLParagraphElement>(null)
@@ -150,6 +146,7 @@ export function TipControl({
   const busy =
     holding ||
     state.phase === 'sending' ||
+    state.phase === 'checking' ||
     state.phase === 'sent' ||
     (state.phase === 'other' && state.busy)
   const stuck = state.phase === 'needs-funds' && !onAddMoney
@@ -174,7 +171,7 @@ export function TipControl({
     }
     releaseLatch()
     // A button that now means another action holds presses a moment.
-    const hold = pressHoldAfter(state.phase)
+    const hold = pressHoldAfter(state.phase, before)
     if (hold > 0) latch.current = window.setTimeout(releaseLatch, hold)
     const started = busy && !wasBusy.current
     wasBusy.current = busy
@@ -184,7 +181,7 @@ export function TipControl({
       // it follows only while it is still the control's.
       if (started) owned.current = true
       if (owned.current) focusDestination(status.current)
-    } else if (state.phase === 'failed') {
+    } else if (state.phase === 'failed' || state.phase === 'found') {
       owned.current = true
       focusDestination(note.current)
     } else if (
@@ -270,7 +267,8 @@ export function TipControl({
 
   const closeTray = (returnFocus: boolean) => {
     setTrayOpen(false)
-    if (returnFocus) amountButton.current?.focus()
+    // Back to the amount control without moving the page.
+    if (returnFocus) amountButton.current?.focus({ preventScroll: true })
   }
 
   const face = (
@@ -283,7 +281,9 @@ export function TipControl({
         />
       ) : null}
       <span className="qt-tip__nib" aria-hidden="true">
-        {state.phase === 'sending' ? (
+        {state.phase === 'sending' ||
+        state.phase === 'checking' ||
+        (state.phase === 'other' && state.busy) ? (
           <Spinner />
         ) : state.phase === 'sent' ? (
           <Icon icon={DoneIcon} size={20} />
@@ -297,6 +297,9 @@ export function TipControl({
           <span className="qt-tip__amount">{parts.amount}</span>
         ) : null}
       </span>
+      {state.phase === 'other' && state.detail ? (
+        <span className="qt-tip__detail">{state.detail}</span>
+      ) : null}
     </>
   )
 
@@ -356,26 +359,16 @@ export function TipControl({
             Cancel
           </button>
         ) : null}
-        {target === 'passage' && onClearTarget && !busy ? (
-          <button
-            type="button"
-            className="qt-tip__round"
-            data-variant="plain"
-            aria-label="Clear the line"
-            onClick={onClearTarget}
-          >
-            <Icon icon={CloseIcon} size={24} />
-          </button>
-        ) : null}
         {!unavailable && !busy && amountChoosable(state) ? (
           <button
             ref={amountButton}
             type="button"
-            className="qt-tip__round"
-            data-variant="action"
-            data-labelled={amountControl === 'labelled' || undefined}
+            className="qt-tip__chip"
+            // The amount the button sends, and that it changes it.
             aria-label={
-              amountControl === 'labelled' ? undefined : 'Change amount'
+              chipAmount
+                ? `Change amount, ${spokenValue(chipAmount) ?? chipAmount.display}`
+                : 'Change amount'
             }
             aria-expanded={trayOpen}
             aria-controls={trayOpen ? trayId : undefined}
@@ -390,10 +383,10 @@ export function TipControl({
               }
             }}
           >
-            <Icon icon={AmountIcon} size={24} />
-            {amountControl === 'labelled' ? (
-              <span className="qt-tip__amount-word">Amount</span>
-            ) : null}
+            <span className="qt-tip__chip-amount">
+              {chipAmount ? labelAmount(chipAmount) : 'Amount'}
+            </span>
+            <Icon icon={ExpandIcon} size={16} />
           </button>
         ) : null}
         {busy ? (

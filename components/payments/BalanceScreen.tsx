@@ -11,6 +11,7 @@ import { formatTokenAmount } from '@/lib/payments/money'
 import type { ActivityView, BalanceView } from '@/lib/payments/types'
 import { ActivityList } from './ActivityList'
 import './balance.css'
+import { TestnetNote } from '@/system/components/TestnetNote'
 
 const ADD_MONEY_HREF = '/dashboard/tab'
 
@@ -42,12 +43,12 @@ export function BalanceScreen({
             {formatTokenAmount(balance.exact.available)}
           </p>
           <p className="qt-notice" role="status" data-testid="balance-no-price">
-            Dollar value not available right now.
+            Dollar amounts are not available right now, so tipping is paused.
           </p>
         </>
       ) : null}
       <h1 className="qt-figure-label">Ready to tip</h1>
-      <p className="qt-testnet">Testnet. Practice money only.</p>
+      <TestnetNote />
       {unavailable ? (
         <p
           className="qt-notice"

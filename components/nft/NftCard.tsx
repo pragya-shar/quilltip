@@ -1,6 +1,8 @@
 import Link from 'next/link'
+import { ARTICLE_LINK_PREFETCH } from '@/lib/articles/linkPrefetch'
 import Image from 'next/image'
 import { FileText } from 'lucide-react'
+import { shownCoverImage } from '@/lib/tiptap/articleImage'
 import './nft-card.css'
 
 export interface NftCardProps {
@@ -29,7 +31,7 @@ export function NftCard({
   title,
   slug,
   authorUsername,
-  coverImage,
+  coverImage: storedCover,
   excerpt,
   tokenId,
   footerLabel,
@@ -38,6 +40,8 @@ export function NftCard({
   recordLabel,
 }: NftCardProps) {
   const articleHref = href ?? buildArticleHref(authorUsername, slug)
+  // A cover from another host counts as none (#615).
+  const coverImage = shownCoverImage(storedCover)
   const displayTitle = title || 'Untitled'
   const articleContent = (
     <>
@@ -66,7 +70,7 @@ export function NftCard({
         {excerpt && <p className="nft-card-excerpt">{excerpt}</p>}
         {articleHref && (
           <span className="nft-card-read">
-            Read more <span aria-hidden="true">↗</span>
+            Read more <span aria-hidden="true">↗︎</span>
           </span>
         )}
       </div>
@@ -78,6 +82,7 @@ export function NftCard({
       {articleHref ? (
         <Link
           href={articleHref}
+          prefetch={ARTICLE_LINK_PREFETCH}
           className="nft-card-article"
           scroll={false}
           aria-label={`Read more: ${displayTitle}`}
@@ -94,7 +99,9 @@ export function NftCard({
         <p className="nft-card-owner">
           <span>{footerLabel}</span>{' '}
           {footerUsername ? (
-            <Link href={`/${footerUsername}`}>@{footerUsername}</Link>
+            <Link href={`/${footerUsername}`} prefetch={ARTICLE_LINK_PREFETCH}>
+              @{footerUsername}
+            </Link>
           ) : (
             <span>Unknown</span>
           )}

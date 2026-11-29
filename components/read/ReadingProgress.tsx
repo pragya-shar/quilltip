@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { READ_BODY_ID } from './readModel'
+import { READ_BODY_ID } from './readIds'
 
 /**
  * A thin line at the top of the screen that fills as the body is read. It

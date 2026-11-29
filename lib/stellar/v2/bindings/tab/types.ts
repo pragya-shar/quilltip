@@ -19,7 +19,8 @@ export const TabError = {
    */
   32 : { message: "BalanceCapExceeded" },
   /**
-   * `valid_until` is not in `(now, now + MAX_KEY_LIFETIME]`.
+   * `valid_until` is not in `(now, now + MAX_KEY_LIFETIME]`, or for a key a
+   * grantor registers, not in `(now, now + MAX_GRANT_KEY_LIFETIME]`.
    */
   33 : { message: "InvalidKeyExpiry" },
   /**
@@ -43,7 +44,7 @@ export const TabError = {
    */
   38 : { message: "WrongWriter" },
   /**
-   * `withdraw_start` with a zero balance.
+   * `withdraw_start` with no balance above the unspent gift.
    */
   39 : { message: "NothingToWithdraw" },
   /**
@@ -77,7 +78,30 @@ export const TabError = {
   /**
    * A session key exists without its reader account (breaks I-28).
    */
-  47 : { message: "AccountMissing" }
+  47 : { message: "AccountMissing" },
+  /**
+   * `grant_session` with `spend_limit > amount`.
+   */
+  48 : { message: "GrantCapAboveAmount" },
+  /**
+   * `grant_session` for a reader that already has a balance or a key.
+   */
+  49 : { message: "GrantAccountInUse" },
+  /**
+   * `grant_gift` with `GiftKey::Raise` of a key that is not a live,
+   * unrevoked granted key.
+   */
+  50 : { message: "GrantKeyNotLive" },
+  /**
+   * `grant_gift` with `GiftKey::New` for a reader with no earlier
+   * `grant_session`.
+   */
+  51 : { message: "GrantNotStarted" },
+  /**
+   * `grant_gift` with no amount, other than `GiftKey::New` onto an
+   * unspent gift.
+   */
+  52 : { message: "GrantNothingToKey" }
 }
 
 /**
@@ -177,6 +201,20 @@ export interface AcceptorSetEvent {
 }
 
 /**
+ * A grantor added to `reader`'s gift with `grant_gift` and
+ * `GiftKey::Raise`. `Deposited` and `GrantKeyRaised` are published too.
+ */
+export interface GiftGrantedEvent {
+  name: "GiftGranted";
+  data: {
+    funder: string;
+    reader: string;
+    amount?: bigint;
+    gift_after?: bigint;
+  };
+}
+
+/**
  * Event: TreasurySet
  */
 export interface TreasurySetEvent {
@@ -198,6 +236,38 @@ export interface KeyRegisteredEvent {
     public_key?: Uint8Array;
     valid_until?: number;
     spend_limit?: bigint;
+  };
+}
+
+/**
+ * `grant_gift` raised the cap of a reader's granted key by the gift
+ * (`spend_limit` is the new cap). The key still spends gift only.
+ */
+export interface GrantKeyRaisedEvent {
+  name: "GrantKeyRaised";
+  data: {
+    reader: string;
+    key_id?: number;
+    spend_limit?: bigint;
+  };
+}
+
+/**
+ * A grantor registered a device key that spends gift only: `grant_session`
+ * (a first balance, cap at most the gift), or `grant_gift` with
+ * `GiftKey::New` (cap the whole gift after the call; `amount` may be 0, a
+ * new key for an unspent gift). `KeyRegistered` is published too, and
+ * `Deposited` when `amount > 0`.
+ */
+export interface SessionGrantedEvent {
+  name: "SessionGranted";
+  data: {
+    funder: string;
+    reader: string;
+    key_id?: number;
+    amount?: bigint;
+    spend_limit?: bigint;
+    gift_after?: bigint;
   };
 }
 
@@ -237,6 +307,21 @@ export interface WithdrawCancelledEvent {
     balance?: bigint;
   };
 }
+
+/**
+ * The granted key a `grant_gift` lands on. A gift always has a key that
+ * can spend it.
+ */
+ export type GiftKey =
+  /**
+   * Raise this live, unrevoked granted key's cap by the gift.
+   */
+  { tag: "Raise"; values: readonly [number] } |
+  /**
+   * Register a new granted key `(public_key, valid_until)`, capped at the
+   * whole gift after the call: a new phone, or a key that ended.
+   */
+  { tag: "New"; values: readonly [Uint8Array, number] };
 
 /**
  * Struct: Voucher
@@ -427,5 +512,5 @@ export const PausableError = {
    */
   1001 : { message: "ExpectedPause" }
 }
-    export type ContractEvent = ClaimedEvent | MigratedEvent | DepositedEvent | LimitsSetEvent | WithdrawnEvent | KeyRevokedEvent | TabSettledEvent | AcceptorSetEvent | TreasurySetEvent | KeyRegisteredEvent | VoucherSkippedEvent | WithdrawStartedEvent | WithdrawCancelledEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent;
+    export type ContractEvent = ClaimedEvent | MigratedEvent | DepositedEvent | LimitsSetEvent | WithdrawnEvent | KeyRevokedEvent | TabSettledEvent | AcceptorSetEvent | GiftGrantedEvent | TreasurySetEvent | KeyRegisteredEvent | GrantKeyRaisedEvent | SessionGrantedEvent | VoucherSkippedEvent | WithdrawStartedEvent | WithdrawCancelledEvent | RoleGrantedEvent | RoleRevokedEvent | RoleAdminChangedEvent | AdminTransferCompletedEvent | AdminTransferInitiatedEvent | PausedEvent | UnpausedEvent;
     

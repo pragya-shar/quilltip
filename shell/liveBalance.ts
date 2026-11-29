@@ -2,10 +2,14 @@
 
 import { useSyncExternalStore } from 'react'
 import { useConvexAuth } from 'convex/react'
-import { paymentsStore } from '@/lib/payments/store'
+import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import type { BalanceReading } from './balance'
 
-const balanceOf = () => paymentsStore.get().balance
+/** The balance, only while it is held for the user in this session. */
+const balanceOf = () => {
+  const s = paymentsStore.get()
+  return figuresShown(s) ? s.balance : null
+}
 
 /**
  * The live balance source. Auth comes from Convex; the amount is the money
@@ -22,12 +26,21 @@ export function useLiveBalance(): BalanceReading {
     balanceOf,
     () => null
   )
+  // Payments failed (no code, or no session answer): the item says
+  // "Balance", unavailable, not loading for ever.
+  const failed = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().engine === 'failed',
+    () => false
+  )
   const auth = isLoading
     ? 'loading'
     : isAuthenticated
       ? 'signed-in'
       : 'signed-out'
   if (auth !== 'signed-in')
+    return { auth, available: null, status: 'unavailable' }
+  if (!balance && failed)
     return { auth, available: null, status: 'unavailable' }
   if (!balance || balance.status === 'loading')
     return { auth, available: null, status: 'loading' }

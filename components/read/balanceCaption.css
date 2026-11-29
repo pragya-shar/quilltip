@@ -1,3 +1,4 @@
+@layer base, components, surfaces;
 /* The dock's balance caption (components/read/BalanceCaption). Tokens only. */
 @layer surfaces {
   .qt-balance-caption {

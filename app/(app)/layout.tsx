@@ -5,6 +5,7 @@ import '@/shell/shell.css'
 import {
   readingFace,
   readingFaceStyle,
+  readingFaceUpgradeData,
   readingItalicFace,
 } from '@/system/fonts'
 import { ToastRegion } from '@/system/components/ToastRegion'
@@ -14,6 +15,7 @@ import { DeferredPaymentsShell } from '@/shell/DeferredPaymentsShell'
 import { PaymentsSlot } from '@/shell/PaymentsSlot'
 import { SheetHost } from '@/shell/SheetHost'
 import { PRE_PAINT_SCRIPT } from '@/shell/prePaint'
+import { READING_INPUT_SCRIPT } from '@/components/read/readingInput'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
 import { SITE_NAME, SITE_ORIGIN } from '@/lib/seo/siteMetadata'
 
@@ -55,6 +57,7 @@ export default async function AppRootLayout({
       lang="en"
       className={`${readingFace.variable} ${readingItalicFace.variable}`}
       style={readingFaceStyle}
+      data-reading-faces={readingFaceUpgradeData}
       suppressHydrationWarning
     >
       <head>
@@ -62,7 +65,9 @@ export default async function AppRootLayout({
             is held (shell/prePaint.ts). */}
         <script
           nonce={nonce}
-          dangerouslySetInnerHTML={{ __html: PRE_PAINT_SCRIPT }}
+          dangerouslySetInnerHTML={{
+            __html: PRE_PAINT_SCRIPT + READING_INPUT_SCRIPT,
+          }}
         />
       </head>
       <body>

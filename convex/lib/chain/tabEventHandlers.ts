@@ -32,11 +32,15 @@ import { syncCollectedCents } from './balanceFigures'
 import { readChainEnv } from './env'
 import { isHexOfLength } from './ids'
 import type { ChainEventHandler, IndexedEvent } from './indexerStore'
+import { recordOutsideEvent } from './tabOutside'
+import type { DebitBudget } from './tabLedger'
 import {
   adjustBaseUnitEarnings,
   applyPairPayment,
   applyPairSettlement,
+  DEBIT_PRUNE_BATCH,
   debitsAfter,
+  newDebitBudget,
   pruneBalanceDebits,
   recordBalanceDebit,
   insertTabAccount,
@@ -95,6 +99,11 @@ function hex32(value: unknown, field: string): string {
     throw new StoredEventError(`${field} is not 32 bytes`)
   }
   return value
+}
+
+/** `TabSettled.by_writer`; unset on events stored without it. */
+function optionalBool(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
 }
 
 function passphrase(): string {
@@ -206,10 +215,19 @@ async function applyAbsolute(
   account: Doc<'tabAccounts'>,
   event: IndexedEvent,
   balance: bigint,
-  status: Partial<Doc<'tabAccounts'>>
+  status: Partial<Doc<'tabAccounts'>>,
+  /** Written only when this balance is applied. */
+  extra: Partial<Doc<'tabAccounts'>> | null = null
 ): Promise<void> {
   const absolute = await absoluteBalance(ctx, account, event, balance)
-  await patchAccount(ctx, account, event.now, absolute.patch, status)
+  await patchAccount(
+    ctx,
+    account,
+    event.now,
+    absolute.patch,
+    status,
+    absolute.applied ? extra : null
+  )
   if (absolute.applied) {
     await pruneBalanceDebits(
       ctx,
@@ -329,12 +347,20 @@ const withdrawn: ChainEventHandler = async (ctx, event) => {
   int(data(event).amount, 'amount')
   const account = await accountFor(ctx, event, reader, false)
   if (!account) return 'orphan'
+  // `withdraw` pays the balance less the unspent gift; the gift stays.
+  const gift = BigInt(account.gift ?? '0')
   await applyAbsolute(
     ctx,
     account,
     event,
-    ZERO,
-    statusChange(account, event.doc.eventId, 'CLOSED', undefined)
+    gift,
+    statusChange(
+      account,
+      event.doc.eventId,
+      gift > ZERO ? 'OPEN' : 'CLOSED',
+      undefined
+    ),
+    { balanceFromGiftEventId: event.doc.eventId }
   )
   await resolveUnpaidPairs(ctx, account._id, event.doc.ledger, event.now)
   return 'done'
@@ -384,6 +410,13 @@ const keyRegistered: ChainEventHandler = async (ctx, event) => {
     await ctx.db.patch(account._id, {
       pendingKeys: account.pendingKeys.filter((k) => k.publicKey !== publicKey),
       updatedAt: event.now,
+    })
+  } else {
+    // The app declares every key before the reader registers it.
+    await recordOutsideEvent(ctx, event, {
+      kind: 'key_undeclared',
+      tabAccountId: account._id,
+      keyId,
     })
   }
   return 'done'
@@ -439,18 +472,40 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
   const gross = int(d.gross, 'gross')
   int(d.fee, 'fee')
   hex32(d.receipts_root, 'receipts_root')
+  const byWriter = optionalBool(d.by_writer)
   const account = await accountFor(ctx, event, reader, false)
-  if (!account) return 'orphan'
-  await patchAccount(
-    ctx,
-    account,
-    event.now,
-    await balanceDebit(ctx, account, event, gross)
-  )
+  if (!account) {
+    await recordOutsideEvent(ctx, event, {
+      kind: 'settled_no_account',
+      keyId,
+      gross,
+      cumulative,
+      byWriter,
+    })
+    return 'orphan'
+  }
+  const debit = await balanceDebit(ctx, account, event, gross)
+  await patchAccount(ctx, account, event.now, debit)
+  // The gift's debit is recorded whether or not the balance's applied: a
+  // settlement older than the balance is in the balance, not in the gift.
+  await giftDebit(ctx, account._id, event, keyId, gross)
 
   const voucher = await tabVoucher(ctx, account._id, keyId, writer)
   // A voucher accepted outside this deployment: the balance is still applied.
-  if (!voucher) return 'orphan'
+  if (!voucher) {
+    await recordOutsideEvent(ctx, event, {
+      kind: 'settled_no_voucher',
+      tabAccountId: account._id,
+      keyId,
+      gross,
+      cumulative,
+      byWriter,
+    })
+    return 'orphan'
+  }
+  // `submitTabTip` stores the cumulative in the mutation that countersigns
+  // it, so no voucher of this deployment settles above it.
+  const accepted = BigInt(voucher.cumulative)
   await applyPairSettlement(ctx, {
     voucherId: voucher._id,
     paidAfter,
@@ -460,6 +515,267 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
     sourceLedger: event.doc.ledger,
     now: event.now,
   })
+  if (cumulative > accepted) {
+    await recordOutsideEvent(ctx, event, {
+      kind: 'settled_above_accepted',
+      tabAccountId: account._id,
+      keyId,
+      gross,
+      cumulative,
+      acceptedCumulative: accepted,
+      byWriter,
+    })
+  }
+  return 'done'
+}
+
+/**
+ * Every settlement is recorded, one `tabGiftDebits` row per event with its
+ * key, so a re-dispatch counts once and a key marked as granted later (its
+ * `SessionGranted` handled after the settlement, or a reconciliation) still
+ * has its settlements counted. Only a granted key's settlement spends the
+ * gift (two pots).
+ */
+async function giftDebit(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  event: { doc: { eventId: string }; now: number },
+  keyId: number,
+  gross: bigint
+): Promise<void> {
+  const eventId = event.doc.eventId
+  const existing = await ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_event', (q) =>
+      q.eq('tabAccountId', tabAccountId).eq('eventId', eventId)
+    )
+    .first()
+  if (existing) return
+  const granted = (await tabKey(ctx, tabAccountId, keyId))?.granted === true
+  await ctx.db.insert('tabGiftDebits', {
+    tabAccountId,
+    eventId,
+    gross: gross.toString(),
+    keyId,
+    applied: granted,
+    createdAt: event.now,
+  })
+  if (granted)
+    await applyGiftDebit(ctx, tabAccountId, eventId, gross, event.now)
+}
+
+/**
+ * Applies one granted settlement to the gift: the stored gift is lowered
+ * when the settlement is newer than the gift event that set it (an older
+ * one is in that event's `gift_after`). A balance that `Withdrawn` set from
+ * the gift did not know it either, and is lowered too (its own balance debit
+ * was skipped as older than that balance).
+ */
+async function applyGiftDebit(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  eventId: string,
+  gross: bigint,
+  now: number
+): Promise<void> {
+  const account = await ctx.db.get(tabAccountId)
+  if (!account) return
+  const patch: Partial<Doc<'tabAccounts'>> = {}
+  if (
+    account.balanceFromGiftEventId &&
+    account.balanceEventId === account.balanceFromGiftEventId &&
+    eventId < account.balanceFromGiftEventId
+  ) {
+    const balance = BigInt(account.confirmedBalance) - gross
+    patch.confirmedBalance = (balance > ZERO ? balance : ZERO).toString()
+  }
+  if (!account.giftEventId || eventId > account.giftEventId) {
+    const gift = BigInt(account.gift ?? '0') - gross
+    patch.gift = (gift > ZERO ? gift : ZERO).toString()
+  }
+  if (Object.keys(patch).length === 0) return
+  await ctx.db.patch(tabAccountId, { ...patch, updatedAt: now })
+}
+
+/**
+ * A key just marked as granted: its settlements indexed before the mark
+ * count against the gift now, once each.
+ */
+export async function applyPendingGiftDebits(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  keyId: number,
+  now: number
+): Promise<void> {
+  const pending = ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_key', (q) =>
+      q.eq('tabAccountId', tabAccountId).eq('keyId', keyId).eq('applied', false)
+    )
+  for await (const row of pending) {
+    await ctx.db.patch(row._id, { applied: true })
+    await applyGiftDebit(ctx, tabAccountId, row.eventId, BigInt(row.gross), now)
+  }
+}
+
+/**
+ * Granted debits recorded after `eventId`, every one of them. The read is
+ * bounded by the transaction's read limit: past it the mutation fails and
+ * is retried, it never sums part of the rows.
+ */
+export async function giftDebitsAfter(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  eventId: string
+): Promise<bigint> {
+  let sum = ZERO
+  const rows = ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_event', (q) =>
+      q.eq('tabAccountId', tabAccountId).gt('eventId', eventId)
+    )
+  for await (const r of rows) {
+    if (r.applied !== false) sum += BigInt(r.gross)
+  }
+  return sum
+}
+
+/**
+ * Deletes the gift debit rows at or before `throughEventId`, the account's
+ * `giftEventId`: that gift event's `gift_after`, or the contract's gift a
+ * reconciliation read, already holds them, and nothing reads them again.
+ *
+ * - `giftDebitsAfter` reads only rows after the gift event it is given, and
+ *   is given only gift events newer than `giftEventId` (`giftFromEvent`), or
+ *   the reconciliation ledger that becomes `giftEventId`.
+ * - `applyGiftDebit` lowers the gift only for a settlement newer than
+ *   `giftEventId`, so an applied row or a pending one (a key marked later)
+ *   at or before it changes no gift.
+ * - A settlement event handled again after its row is gone is recorded
+ *   again. That happens only on a re-dispatch, and a re-dispatch after a
+ *   later event of the reader fences the account until a reconciliation
+ *   (`laterEventHandled`).
+ *
+ * At most `DEBIT_PRUNE_BATCH` per call, within the mutation's delete
+ * budget; rows left over go with a later gift event or reconciliation.
+ */
+export async function pruneGiftDebits(
+  ctx: MutationCtx,
+  tabAccountId: Doc<'tabAccounts'>['_id'],
+  throughEventId: string,
+  budget: DebitBudget = newDebitBudget()
+): Promise<number> {
+  const take = Math.max(0, Math.min(DEBIT_PRUNE_BATCH, budget.deletes))
+  if (take === 0) return 0
+  const rows = await ctx.db
+    .query('tabGiftDebits')
+    .withIndex('by_account_event', (q) =>
+      q.eq('tabAccountId', tabAccountId).lte('eventId', throughEventId)
+    )
+    .take(take)
+  for (const row of rows) await ctx.db.delete(row._id)
+  budget.deletes -= rows.length
+  return rows.length
+}
+
+/**
+ * A gift event's absolute `gift_after` less the granted debits after it,
+ * unless a newer gift event or a reconciliation already set the gift
+ * (events can arrive out of order).
+ */
+async function giftFromEvent(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  event: { doc: { eventId: string } },
+  giftAfter: bigint
+): Promise<Partial<Doc<'tabAccounts'>> | null> {
+  if (account.giftEventId && event.doc.eventId <= account.giftEventId) {
+    return null
+  }
+  const after =
+    giftAfter - (await giftDebitsAfter(ctx, account._id, event.doc.eventId))
+  return {
+    gift: (after > ZERO ? after : ZERO).toString(),
+    giftEventId: event.doc.eventId,
+  }
+}
+
+/** Sets the gift from a gift event, then prunes the debits it holds. */
+async function setGiftFromEvent(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  event: IndexedEvent,
+  giftAfter: bigint
+): Promise<void> {
+  const patch = await giftFromEvent(ctx, account, event, giftAfter)
+  await patchAccount(ctx, account, event.now, patch)
+  if (patch) {
+    await pruneGiftDebits(ctx, account._id, event.doc.eventId, event.budget)
+  }
+}
+
+/**
+ * `SessionGranted`: the gift, and the key it registered spends gift only.
+ * From `grant_session` (a first grant) or `grant_gift` with a new key (an
+ * amount of 0 when it keys an unspent gift); `gift_after` is absolute, so
+ * neither counts the gift twice.
+ */
+const sessionGranted: ChainEventHandler = async (ctx, event) => {
+  const reader = address(event.doc.topics[2], 'reader')
+  const d = data(event)
+  const keyId = u32(d.key_id, 'key_id')
+  const giftAfter = int(d.gift_after, 'gift_after')
+  int(d.amount, 'amount')
+  int(d.spend_limit, 'spend_limit')
+  const account = await accountFor(ctx, event, reader, true)
+  if (!account) return 'orphan'
+  await setGiftFromEvent(ctx, account, event, giftAfter)
+  const key = await tabKey(ctx, account._id, keyId)
+  // `KeyRegistered` comes first in the same transaction, so in chain order
+  // the row exists. Without it the key cannot be marked: fence the account
+  // until a reconciliation reads the mark from the contract.
+  if (!key) {
+    await fence(ctx, account, 'grant_without_key', event.now)
+    return 'orphan'
+  }
+  if (!key.granted) {
+    await ctx.db.patch(key._id, { granted: true, updatedAt: event.now })
+    await applyPendingGiftDebits(ctx, account._id, keyId, event.now)
+  }
+  return 'done'
+}
+
+/** `GiftGranted`: practice money added to a raised key (`GrantKeyRaised`). */
+const giftGranted: ChainEventHandler = async (ctx, event) => {
+  const reader = address(event.doc.topics[2], 'reader')
+  const d = data(event)
+  const giftAfter = int(d.gift_after, 'gift_after')
+  int(d.amount, 'amount')
+  const account = await accountFor(ctx, event, reader, true)
+  if (!account) return 'orphan'
+  await setGiftFromEvent(ctx, account, event, giftAfter)
+  return 'done'
+}
+
+/**
+ * `GrantKeyRaised`: `grant_gift` raised a live granted key's cap. The event
+ * carries the new cap, so applying it twice is harmless; the cap only rises.
+ */
+const grantKeyRaised: ChainEventHandler = async (ctx, event) => {
+  const reader = address(event.doc.topics[1], 'reader')
+  const d = data(event)
+  const keyId = u32(d.key_id, 'key_id')
+  const spendLimit = int(d.spend_limit, 'spend_limit')
+  const account = await accountFor(ctx, event, reader, false)
+  if (!account) return 'orphan'
+  const key = await tabKey(ctx, account._id, keyId)
+  if (!key) return 'orphan'
+  if (spendLimit > BigInt(key.spendLimit)) {
+    await ctx.db.patch(key._id, {
+      spendLimit: spendLimit.toString(),
+      updatedAt: event.now,
+    })
+  }
   return 'done'
 }
 
@@ -552,4 +868,130 @@ export const TAB_EVENT_HANDLERS: Readonly<Record<string, ChainEventHandler>> = {
   'tab:withdraw_started': withdrawStarted,
   'tab:withdraw_cancelled': withdrawCancelled,
   'tab:withdrawn': withdrawn,
+  'tab:session_granted': sessionGranted,
+  'tab:gift_granted': giftGranted,
+  'tab:grant_key_raised': grantKeyRaised,
+}
+
+async function fence(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  reason: string,
+  now: number
+): Promise<void> {
+  if (account.orderFence) return
+  console.error(
+    JSON.stringify({
+      code: 'CHAIN_TAB_ORDER_FENCE',
+      tabAccountId: String(account._id),
+      reason,
+    })
+  )
+  await ctx.db.patch(account._id, {
+    orderFence: { since: now, reason },
+    updatedAt: now,
+  })
+}
+
+/**
+ * Fences the tab account a stored Tab event belongs to (`accountReader`)
+ * and returns its reader, or null when there is no such account. Used
+ * where events may reach the handlers out of chain order (an operator
+ * backfill).
+ */
+export async function fenceEventAccount(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  reason: string,
+  now: number
+): Promise<string | null> {
+  const reader = accountReader(doc)
+  if (!reader) return null
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  if (!account) return null
+  await fence(ctx, account, reason, now)
+  return reader
+}
+
+/** The reader a Tab event names: second topic, third for grant events. */
+export function eventReader(doc: Doc<'chainEvents'>): string | null {
+  const grant = doc.type === 'session_granted' || doc.type === 'gift_granted'
+  const raw = doc.topics[grant ? 2 : 1]
+  return typeof raw === 'string' &&
+    (StrKey.isValidEd25519PublicKey(raw) || StrKey.isValidContract(raw))
+    ? raw
+    : null
+}
+
+/**
+ * The reader whose tab account a Tab event changes: `eventReader`, except
+ * for `claimed`, whose address is a writer's and changes no tab account.
+ */
+export function accountReader(doc: Doc<'chainEvents'>): string | null {
+  return doc.type === 'claimed' ? null : eventReader(doc)
+}
+
+/** The latest position already recorded on this account, including before lastEventId existed. */
+export function recordedEventId(
+  account: Doc<'tabAccounts'>
+): string | undefined {
+  if (account.lastEventId !== undefined) return account.lastEventId
+  let latest: string | undefined
+  const include = (eventId: string | undefined) => {
+    if (eventId !== undefined && (latest === undefined || eventId > latest)) {
+      latest = eventId
+    }
+  }
+  include(account.balanceEventId)
+  include(account.giftEventId)
+  include(account.statusEventId)
+  include(account.reconcileRequired?.eventId)
+  for (const debit of account.settledSinceBalance) include(debit.eventId)
+  return latest
+}
+
+/**
+ * Before a Tab event is handled: whether a newer event of the same reader
+ * account was handled already (`tabAccounts.lastEventId`, the account's
+ * high-water mark). Handling this one now is then out of chain order. The
+ * account is looked up in the event's epoch, so ids from before a testnet
+ * reset never compare.
+ */
+export async function handledAfter(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>
+): Promise<boolean> {
+  const reader = accountReader(doc)
+  if (!reader) return false
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  const latest = account && recordedEventId(account)
+  return latest != null && doc.eventId < latest
+}
+
+/**
+ * After a Tab event's handler ran (any result but `pending`, which ran no
+ * handler): fences the account when the event was handled out of chain
+ * order (`out_of_order`) or its handler threw (`handler_error`: part of its
+ * writes may stand, and later events go on applying), then raises the
+ * account's high-water mark to this event.
+ */
+export async function afterTabEvent(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  result: 'done' | 'orphan' | 'error',
+  outOfOrder: boolean,
+  now: number
+): Promise<void> {
+  const reader = accountReader(doc)
+  if (!reader) return
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  if (!account) return
+  if (result === 'error') await fence(ctx, account, 'handler_error', now)
+  else if (outOfOrder) await fence(ctx, account, 'out_of_order', now)
+  const recorded = recordedEventId(account)
+  const latest =
+    recorded !== undefined && recorded > doc.eventId ? recorded : doc.eventId
+  if (latest !== account.lastEventId) {
+    await ctx.db.patch(account._id, { lastEventId: latest })
+  }
 }

@@ -43,6 +43,10 @@ export type TipController = Omit<LayerTipController, 'state'> & {
 }
 
 /** The tip control for the article or a chosen line. */
-export function useTip(target: TipTarget, meta: TipMeta): TipController {
-  return useLayerTip(target, meta)
+export function useTip(
+  target: TipTarget,
+  meta: TipMeta,
+  id?: string
+): TipController {
+  return useLayerTip(target, meta, id)
 }

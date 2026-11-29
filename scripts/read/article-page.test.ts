@@ -7,16 +7,26 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const tipState = vi.hoisted(() => ({
   articleTippable: vi.fn<() => Promise<boolean | null>>(async () => null),
+  // The public tip terms: a $1 default (per-tip cap $10, minimum 10¢).
+  publicTipTerms: vi.fn(async () => ({
+    perTipCents: 1000,
+    minTipCents: 10,
+    quickTipMaxCents: 500,
+    defaultTipCents: 100,
+    priceUsd: 0.1,
+  })),
 }))
 vi.mock('@/components/read/tipState', () => tipState)
 
 const reads = vi.hoisted(() => ({
   article: vi.fn<() => Promise<unknown>>(),
-  moved: vi.fn<() => Promise<string | null>>(),
+  moved: vi.fn<() => Promise<string | null | undefined>>(),
+  proxyMissing: vi.fn<() => Promise<boolean>>(async () => false),
 }))
 vi.mock('@/lib/seo/publicContent', () => ({
   getPublishedArticle: reads.article,
   movedPublicPath: reads.moved,
+  proxyAnsweredMissing: reads.proxyMissing,
 }))
 vi.mock('next/navigation', () => ({
   notFound: () => {
@@ -97,6 +107,18 @@ describe('the article route with no answer from the backend', () => {
     await expect(ArticlePage(args)).rejects.toThrow(
       'NEXT_REDIRECT /tomas-r/ledger'
     )
+  })
+
+  it("a failed handle lookup reads as unreachable, and the proxy's missing is a 404 with no lookup", async () => {
+    reads.article.mockResolvedValue(null)
+    reads.moved.mockResolvedValue(undefined)
+    const html = renderToStaticMarkup(await ArticlePage(args))
+    expect(html).toContain('<h1')
+    expect(html).toContain('Try again')
+    reads.moved.mockClear()
+    reads.proxyMissing.mockResolvedValueOnce(true)
+    await expect(ArticlePage(args)).rejects.toThrow('NEXT_NOT_FOUND')
+    expect(reads.moved).not.toHaveBeenCalled()
   })
 })
 

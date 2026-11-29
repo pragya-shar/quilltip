@@ -11,8 +11,18 @@
  *
  * When the engine fails (it could not load, or a payments query threw), the
  * views read "unavailable" and the shell tries again after a delay that
- * doubles up to five minutes, and at once on the next navigation. No reload
- * is needed when the backend catches up.
+ * doubles up to five minutes, at once on the next navigation, and at once
+ * on "Try again" (`paymentsStore.retry`). No reload is needed when the
+ * backend catches up.
+ *
+ * It tells the store which user and session this deployment's session
+ * token names (`readSession`): on mount, on each auth change, when another
+ * tab changes the token, on focus, when the page becomes visible or is shown
+ * again from the back-forward cache, and when the engine claims the store
+ * for a pair the token did not name. The store and the engine read it again
+ * before every send. Figures held for another pair go at once, and none
+ * show until the engine claims the store for the pair in the token
+ * (`figuresShown`).
  */
 import {
   useCallback,
@@ -23,11 +33,17 @@ import {
 } from 'react'
 import { usePathname } from 'next/navigation'
 import { useConvexAuth } from 'convex/react'
-import { paymentsStore } from '@/lib/payments/store'
+import { isTokenKey, paymentsStore } from '@/lib/payments/store'
 import { PaymentsBoundary } from './PaymentsBoundary'
 
 export const FIRST_RETRY_MS = 5_000
 export const MAX_RETRY_MS = 5 * 60 * 1000
+
+/** How the shell loads the engine's code: one call per attempt (a test can
+ * answer each attempt itself). */
+export const engineCode = {
+  load: () => import('./PaymentsEngine'),
+}
 
 export function PaymentsShell() {
   const { isAuthenticated, isLoading } = useConvexAuth()
@@ -36,16 +52,55 @@ export function PaymentsShell() {
   const [wanted, setWanted] = useState(false)
   // Bumped to remount the engine after a failure.
   const [attempt, setAttempt] = useState(0)
+  // The attempt a load belongs to, read when its answer arrives: a failure
+  // that lands after Try again belongs to the attempt before it.
+  const attemptRef = useRef(0)
   const [failedAt, setFailedAt] = useState<number | null>(null)
   const delay = useRef(FIRST_RETRY_MS)
 
-  useEffect(() => paymentsStore.attachShell(), [])
+  useEffect(() => {
+    const read = () => paymentsStore.readSession()
+    read()
+    const onStorage = (event: StorageEvent) => {
+      if (isTokenKey(event.key)) read()
+    }
+    // A change no event announces (another tab whose write raced, a token
+    // replaced while this page was in the background) is seen when the
+    // reader comes back to it.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') read()
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', read)
+    window.addEventListener('pageshow', read)
+    document.addEventListener('visibilitychange', onVisible)
+    // The engine claimed the store for a user the token did not name: read
+    // the token again (a sign-in in this tab writes it before auth says so),
+    // once per claimed user.
+    let checked: string | null = null
+    const off = paymentsStore.subscribe(() => {
+      const { owner, session } = paymentsStore.get()
+      if (owner === null || owner === session || owner === checked) return
+      checked = owner
+      read()
+    })
+    const detach = paymentsStore.attachShell()
+    return () => {
+      detach()
+      off()
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', read)
+      window.removeEventListener('pageshow', read)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
 
   useEffect(() => {
     paymentsStore.onEngineWanted(() => setWanted(true))
   }, [])
 
   useEffect(() => {
+    paymentsStore.readSession()
     paymentsStore.setAuth(
       isLoading ? 'loading' : isAuthenticated ? 'signed-in' : 'signed-out'
     )
@@ -56,36 +111,43 @@ export function PaymentsShell() {
   useEffect(() => {
     if (!load || failedAt !== null) return
     let alive = true
+    const own = attemptRef.current
     paymentsStore.set({ engine: 'loading' })
     // After first paint: the page and its text come first.
     const id = window.setTimeout(() => {
-      import('./PaymentsEngine')
+      engineCode
+        .load()
         .then((m) => {
           if (!alive) return
           setEngine(() => m.PaymentsEngine)
           paymentsStore.set({ engine: 'ready' })
         })
         .catch(() => {
-          if (!alive) return
-          paymentsStore.fail()
+          if (!alive || attemptRef.current !== own) return
+          // The failure first, then the store: a Try again that the store's
+          // listeners start at once comes after it, so it wins.
           setFailedAt(Date.now())
+          paymentsStore.fail()
         })
     }, 0)
     return () => {
       alive = false
       window.clearTimeout(id)
     }
-  }, [load, failedAt])
+    // Each Try again is a new attempt, even when the failure it answers has
+    // not been rendered yet (failedAt still null).
+  }, [load, failedAt, attempt])
 
   const onError = useCallback(() => {
-    paymentsStore.fail()
     setFailedAt(Date.now())
+    paymentsStore.fail()
   }, [])
 
   // Try again after a delay, and at once on navigation.
   const retry = useCallback(() => {
     setFailedAt(null)
-    setAttempt((n) => n + 1)
+    attemptRef.current += 1
+    setAttempt(attemptRef.current)
     paymentsStore.set({ engine: Engine ? 'ready' : 'idle' })
   }, [Engine])
   useEffect(() => {
@@ -96,6 +158,18 @@ export function PaymentsShell() {
     }, delay.current)
     return () => window.clearTimeout(id)
   }, [failedAt, retry])
+  useEffect(
+    () =>
+      paymentsStore.onRetry(() => {
+        // The engine's code failed (failedAt), or the engine said payments
+        // are unavailable while loaded (no session answer): both load it
+        // again, which asks the server again.
+        if (failedAt === null && paymentsStore.get().engine !== 'failed') return
+        delay.current = FIRST_RETRY_MS
+        retry()
+      }),
+    [failedAt, retry]
+  )
   const lastPath = useRef(pathname)
   useEffect(() => {
     if (lastPath.current === pathname) return

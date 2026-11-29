@@ -8,14 +8,17 @@
  * explained in `convex/lib/moneyViews.ts` (invariants M1 to M4). Tips are
  * still accepted by `tabs.prepareTip` and `tabs.submitTip`.
  */
+import { getAuthSessionId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
-import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import {
+  listedKeys,
   maxCentsWithin,
+  potsOf,
   readerSpendable,
   reservedOf,
+  TAB_PRICE_MAX_AGE_MS,
   tabAccountForReader,
   tabLimits,
 } from './lib/chain/tabLedger'
@@ -26,7 +29,7 @@ import {
   minimumTipCents,
   settlementExpectation,
 } from './lib/moneyViews'
-import { verifiedStellarAddress } from './lib/walletVerification'
+import { articleTipPayee } from './lib/articleTips'
 
 /** The tip a single tap sends, in US cents. */
 export const DEFAULT_TIP_CENTS = 100
@@ -49,6 +52,17 @@ async function cursorClock(
 }
 
 /**
+ * The cached price when prepare would still price a tip with it (younger
+ * than `TAB_PRICE_MAX_AGE_MS`), else null: a limit is never stated from a
+ * price that no tip can use.
+ */
+function priceForTips(
+  price: { usd: number; at: number } | null
+): { usd: number; at: number } | null {
+  return price && Date.now() - price.at <= TAB_PRICE_MAX_AGE_MS ? price : null
+}
+
+/**
  * The signed-in reader's balance, or null when signed out.
  *
  * - `status`: `none` (no verified address or no balance yet), `open`, or
@@ -59,6 +73,9 @@ async function cursorClock(
  *   drops an optimistic tip from this same snapshot, never counting it twice.
  * - `ledger`: the indexer's latest ledger, for device-key expiry without a
  *   Stellar RPC read.
+ * - `sessionId`: the auth session this answer is for. With `userId` it is
+ *   the pair the client binds these figures to, and shows them only while
+ *   the browser's session token names the same pair.
  */
 export const session = query({
   args: {},
@@ -69,8 +86,10 @@ export const session = query({
     const price = await cachedPrice(ctx)
     const settlement = settlementExpectation()
     const ledger = await cursorClock(ctx, chain)
+    const sessionId = await getAuthSessionId(ctx)
     const base = {
       userId: me.userId,
+      sessionId,
       accountAddress: me.address,
       network: 'testnet' as const,
       wallet: me.address
@@ -80,6 +99,8 @@ export const session = query({
           }
         : null,
       prices: price ? [{ token: 'xlm', usd: price.usd, at: price.at }] : [],
+      /** Prepare refuses a price older than this (from `prices[].at`). */
+      priceMaxAgeMs: TAB_PRICE_MAX_AGE_MS,
       ledger,
       settlement,
     }
@@ -104,6 +125,17 @@ export const session = query({
     const spendable = readerSpendable(account)
     const available = spendable > BigInt(0) ? spendable : BigInt(0)
     const availableCents = price ? centsFromBaseUnits(available, price.usd) : 0
+    // Two pots, each less what its own accepted tips still owe: the gift (a
+    // granted key spends it, and nothing else) and own money (every other
+    // key). The same figures the tip check uses.
+    const pots = await potsOf(ctx, account)
+    const pot = (n: bigint) => {
+      const units = n > BigInt(0) ? n : BigInt(0)
+      return {
+        available: units.toString(),
+        availableCents: price ? centsFromBaseUnits(units, price.usd) : 0,
+      }
+    }
     // A running figure kept with each receipt's state, never a scan.
     const pendingCents = account.reservedCents ?? 0
 
@@ -133,18 +165,21 @@ export const session = query({
         ? BigInt(config.minTip)
         : null
     let limits = null
+    // Limits only from a price prepare would still use. A query's clock is
+    // read once per evaluation and the query is not run again as time
+    // passes, so a client also applies `priceMaxAgeMs` to `prices[].at`.
+    const tipPrice = priceForTips(price)
     try {
-      const l = tabLimits()
-      limits = price
+      const l = tabLimits(process.env, tipPrice ? tipPrice.usd : null)
+      limits = tipPrice
         ? {
-            perTipCents: maxCentsWithin(l.tipMax, price.usd),
-            dailyCents: maxCentsWithin(l.dailyLimit, price.usd),
+            perTipCents: maxCentsWithin(l.tipMax, tipPrice.usd),
+            dailyCents: maxCentsWithin(l.dailyLimit, tipPrice.usd),
             acceptedDay: account.acceptedDay,
-            acceptedTodayCents: centsFromBaseUnits(
-              BigInt(account.acceptedToday),
-              price.usd
-            ),
-            minTipCents: minTip ? minimumTipCents(minTip, price.usd) : null,
+            acceptedTodayCents:
+              account.acceptedTodayCents ??
+              centsFromBaseUnits(BigInt(account.acceptedToday), tipPrice.usd),
+            minTipCents: minTip ? minimumTipCents(minTip, tipPrice.usd) : null,
             quickTipMaxCents: QUICK_TIP_MAX_CENTS,
             defaultTipCents: DEFAULT_TIP_CENTS,
           }
@@ -153,10 +188,7 @@ export const session = query({
       limits = null
     }
 
-    const keys = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      .take(200)
+    const keys = await listedKeys(ctx, account._id, ledger?.sequence ?? null)
 
     return {
       ...base,
@@ -171,6 +203,9 @@ export const session = query({
           outstanding: reservedOf(account).toString(),
           available: available.toString(),
           availableCents,
+          /** Unspent gift in `confirmed`; "0" when none. */
+          gift: account.gift ?? '0',
+          pots: { gift: pot(pots.gift), own: pot(pots.own) },
         },
       ],
       availableCents,
@@ -181,6 +216,8 @@ export const session = query({
         publicKey: k.publicKey ?? null,
         validUntilLedger: k.validUntilLedger,
         revoked: k.revoked,
+        /** Registered by a grantor: it spends the gift only. */
+        granted: k.granted === true,
       })),
       recentRequestIds,
       // False while the account exists only because an open was prepared.
@@ -209,33 +246,9 @@ export const tipContext = query({
     if (!article) return no('not-tippable')
     if (me && article.authorId === me.userId) return no('own-article', true)
     const chain = me?.chain ?? readChainEnv()
-    if (!chain.tabContractId) return no('not-tippable')
-    const chainArticle = (
-      await ctx.db
-        .query('chainArticles')
-        .withIndex('by_article', (q) =>
-          q.eq('articleId', args.articleId as Id<'articles'>)
-        )
-        .take(20)
-    ).find((row) => row.chainEpoch === chain.chainEpoch)
-    if (!chainArticle || chainArticle.status !== 'REGISTERED')
-      return no('not-tippable')
-    if (
-      chainArticle.splits.length > 1 ||
-      chainArticle.splits.some(
-        (s) => s.recipient !== chainArticle.authorAddress
-      )
-    )
-      return no('splits')
-    const author = await ctx.db.get(article.authorId)
-    if (
-      !author ||
-      verifiedStellarAddress(author, chain.passphrase) !==
-        chainArticle.authorAddress
-    )
-      return no('not-tippable')
-    if (me?.address && me.address === chainArticle.authorAddress)
-      return no('own-article', true)
+    const tips = await articleTipPayee(ctx, article, chain)
+    if ('refusal' in tips) return no(tips.refusal)
+    if (me?.address && me.address === tips.payee) return no('own-article', true)
     return { tippable: true, reason: null, ownArticle: false }
   },
 })
@@ -277,14 +290,15 @@ export const acceptedRequests = query({
  * The amounts a tip can take, from public data only (the minimum tip, the
  * per-tip cap and the current price): what a signed-out visitor's tip
  * button states. No balance, no daily remainder, no account. Null when
- * tips are not set up or no price is cached.
+ * tips are not set up or no price younger than prepare's limit is cached.
  */
 export const publicTipTerms = query({
   args: {},
   handler: async (ctx) => {
     const chain = readChainEnv()
     if (!chain.tabContractId) return null
-    const price = await cachedPrice(ctx)
+    // Only a price prepare would still use (see `session`).
+    const price = priceForTips(await cachedPrice(ctx))
     if (!price) return null
     const config = await ctx.db
       .query('chainConfig')
@@ -296,11 +310,16 @@ export const publicTipTerms = query({
         : null
     try {
       return {
-        perTipCents: maxCentsWithin(tabLimits().tipMax, price.usd),
+        perTipCents: maxCentsWithin(
+          tabLimits(process.env, price.usd).tipMax,
+          price.usd
+        ),
         minTipCents: minTip ? minimumTipCents(minTip, price.usd) : null,
         quickTipMaxCents: QUICK_TIP_MAX_CENTS,
         defaultTipCents: DEFAULT_TIP_CENTS,
         priceUsd: price.usd,
+        priceAt: price.at,
+        priceMaxAgeMs: TAB_PRICE_MAX_AGE_MS,
       }
     } catch {
       return null

@@ -8,6 +8,7 @@ import {
   parseIntent,
   saveIntent,
   takeIntent,
+  markIntentSignedIn,
   tipIntent,
 } from '@/components/read/signInIntent'
 
@@ -60,6 +61,9 @@ describe('the sign-in intent contract', () => {
       savedAt: 1_000,
       intent: TIP,
     })
+    // Not taken back until the sign-in that follows has marked it.
+    expect(takeIntent('tip', '/tomas/ledger', 2_000)).toBeNull()
+    markIntentSignedIn(1_500)
     expect(takeIntent('keep', '/tomas/ledger', 2_000)).toBeNull()
     expect(takeIntent('tip', '/tomas/other', 2_000)).toBeNull()
     // The page, whatever the query.

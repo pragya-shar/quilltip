@@ -32,7 +32,7 @@ export function resetLink(code: string): string {
   )
   // The link carries only the code, in the fragment so it never reaches
   // server or proxy logs; the email address is never in a URL.
-  return `${origin}/reset-password#code=${encodeURIComponent(code)}`
+  return `${origin}/signin/reset#code=${encodeURIComponent(code)}`
 }
 
 export function resetEmailText(code: string): string {
@@ -74,11 +74,16 @@ export const ResendPasswordReset = Email({
   async generateVerificationToken() {
     return generateResetCode()
   },
-  // Convex Auth passes the action context as a second argument.
-  async sendVerificationRequest({ identifier: to, token }, ...rest: unknown[]) {
+  // Convex Auth passes the action context as a second argument. The
+  // identifier is the account's stored id; the mail goes to that account's
+  // email, which `sendResetEmail` reads when it sends.
+  async sendVerificationRequest(
+    { identifier: accountId, token },
+    ...rest: unknown[]
+  ) {
     const ctx = rest[0] as ActionCtx
     await ctx.scheduler.runAfter(0, internal.passwordReset.sendResetEmail, {
-      to,
+      accountId,
       code: token,
     })
   },
