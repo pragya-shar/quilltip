@@ -64,6 +64,7 @@ const WRITERS: SearchWriter[] = [
   writer('Fixture Writer', 'fixture-writer'),
   writer('رنا', 'rana'),
   writer('Aleksandra Wiśniewska-Kowalczyk', 'aleksandra'),
+  writer('李', 'li'),
 ]
 
 /** What a normalized query finds: every word must appear. While the index

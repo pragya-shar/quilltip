@@ -48,6 +48,9 @@ export function SearchLive({ initial }: { initial: SearchData }) {
 
   useEffect(() => {
     const q = normalizeQuery(text)
+    // The query already shown (the address's, on arrival) stays, whatever
+    // its length: only typing is held to the minimum.
+    if (q === current.current) return
     if (Array.from(q).length < SEARCH_MIN_CHARS) {
       setSettled('')
       return
@@ -111,7 +114,7 @@ export function SearchLive({ initial }: { initial: SearchData }) {
       </div>
       <p className="qt-visually-hidden" role="status">
         {shown.status === 'ready'
-          ? countOf(shown.found)
+          ? `${countOf(shown.found)} for “${shown.q}”`
           : shown.status === 'unreachable'
             ? 'Search is unavailable'
             : ''}

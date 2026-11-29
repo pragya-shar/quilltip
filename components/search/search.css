@@ -88,37 +88,41 @@
    * read whole on the article. Stored text sets its own direction (dir from
    * its first letter); right-to-left text is a plain block cut at its last
    * line, so its lines start at the right in WebKit too. */
-  .qt-search__link {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    overflow: hidden;
-    unicode-bidi: plaintext;
-    color: var(--qt-ink);
-    text-decoration: none;
-  }
+  .qt-search__clamp,
+  .qt-search__name,
   .qt-search__first {
     display: -webkit-box;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
     overflow: hidden;
     unicode-bidi: plaintext;
   }
-  .qt-search__link[dir='rtl'],
+  .qt-search__clamp {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+  .qt-search__first {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .qt-search__clamp[dir='rtl'],
+  .qt-search__name[dir='rtl'],
   .qt-search__first[dir='rtl'] {
     display: block;
     -webkit-line-clamp: none;
     line-clamp: none;
   }
-  .qt-search__link[dir='rtl'] {
+  .qt-search__clamp[dir='rtl'] {
     max-height: 3lh;
   }
   .qt-search__first[dir='rtl'] {
     max-height: 2lh;
   }
-  /* The title's link covers the item: a tap anywhere opens the article. */
+  /* A row's link covers it: a tap anywhere opens the article (its Read
+   * more) or the writer's page (their name). */
+  .qt-search__link {
+    color: var(--qt-ink);
+    text-decoration: none;
+  }
   .qt-search__link::after {
     content: '';
     position: absolute;
@@ -130,6 +134,23 @@
   .qt-search__item:has(.qt-search__link:focus-visible) {
     outline: var(--qt-focus-width) solid var(--qt-focus);
     outline-offset: calc(-1 * var(--qt-focus-width));
+  }
+  .qt-search__by {
+    /* The containing block of its visually hidden separator, so the clip
+     * holds it too. */
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .qt-search__read {
+    flex-shrink: 0;
+    display: inline-block;
+    line-height: var(--qt-hit);
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
   }
   .qt-search__first {
     margin: var(--qt-space-2) 0 var(--qt-space-3);

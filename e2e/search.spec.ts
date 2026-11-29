@@ -26,7 +26,7 @@ test.describe('with no script', () => {
     await expect(page).toHaveURL(/\/search\?q=lamp$/)
     await expect(results(page)).toHaveCount(2)
     await expect(
-      page.getByRole('link', { name: 'The Lamp on Orchard Street' })
+      page.getByRole('link', { name: 'Read more: The Lamp on Orchard Street' })
     ).toHaveAttribute('href', '/fixture-writer/the-lamp-on-orchard-street')
   })
 
@@ -80,7 +80,7 @@ test.describe('with script', () => {
     await page.keyboard.press(tab)
     await expect(
       page.getByRole('link', {
-        name: 'The last keeper of the Ras al-Hadd light',
+        name: 'Read more: The last keeper of the Ras al-Hadd light',
       })
     ).toBeFocused()
   })
@@ -108,7 +108,7 @@ test.describe('with script', () => {
     // too, so the count is found by its words).
     await expect(
       page.getByRole('status').filter({ hasText: 'writers' })
-    ).toHaveText('2 writers, 1 article')
+    ).toHaveText('2 writers, 1 article for “no”')
   })
 
   test('the last results stay until the next ones arrive', async ({ page }) => {
@@ -182,6 +182,23 @@ test.describe('with script', () => {
     await expect(page).toHaveURL(/\/search\?q=no$/)
   })
 
+  for (const [q, shows] of [
+    ['n', 'Noor Haddad'],
+    ['李', '李'],
+  ] as const)
+    test(`a one-character query in the address keeps its results (${q})`, async ({
+      page,
+    }) => {
+      await page.goto(`/search?q=${encodeURIComponent(q)}`)
+      const writers = page.getByRole('region', { name: 'Writers' })
+      await expect(writers.getByRole('link', { name: shows })).toBeVisible()
+      // After hydration, and the live answer, it is still there.
+      await page.waitForTimeout(400)
+      await expect(writers.getByRole('link', { name: shows })).toBeVisible()
+      await expect(field(page)).toHaveValue(q)
+      expect(new URL(page.url()).searchParams.get('q')).toBe(q)
+    })
+
   test('a backend still building its index says so, not "Nothing for"', async ({
     page,
   }) => {
@@ -244,20 +261,20 @@ test.describe('with script', () => {
     await page.goto('/search?q=worst')
     await expect(results(page)).toHaveCount(2)
     const rows = await page.evaluate(() =>
-      [...document.querySelectorAll('.qt-search__link, .qt-search__first')].map(
-        (node) => {
-          const range = document.createRange()
-          range.selectNodeContents(node)
-          const text = range.getBoundingClientRect()
-          const box = node.getBoundingClientRect()
-          return {
-            title: node.classList.contains('qt-search__link'),
-            arabic: /[\u0600-\u06FF]/.test(node.textContent ?? ''),
-            gap: Math.round(box.right - text.right),
-            lines: box.height / parseFloat(getComputedStyle(node).lineHeight),
-          }
+      [
+        ...document.querySelectorAll('.qt-search__clamp, .qt-search__first'),
+      ].map((node) => {
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const text = range.getBoundingClientRect()
+        const box = node.getBoundingClientRect()
+        return {
+          title: node.classList.contains('qt-search__clamp'),
+          arabic: /[\u0600-\u06FF]/.test(node.textContent ?? ''),
+          gap: Math.round(box.right - text.right),
+          lines: box.height / parseFloat(getComputedStyle(node).lineHeight),
         }
-      )
+      })
     )
     const arabic = rows.filter((row) => row.arabic)
     expect(arabic).toHaveLength(2)

@@ -91,13 +91,12 @@ export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
             {articles.map((result) => (
               <li key={result.articleId} className="qt-search__item">
                 <Heading level={3} variant="title" className="qt-search__title">
-                  <AppLink
-                    href={result.href}
-                    className="qt-search__link"
+                  <span
+                    className="qt-search__clamp"
                     dir={directionOf(result.title)}
                   >
                     {result.title}
-                  </AppLink>
+                  </span>
                 </Heading>
                 {result.first ? (
                   <p
@@ -109,12 +108,21 @@ export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
                 ) : null}
                 <p className="qt-search__meta">
                   <Avatar name={result.writer.name} size={24} decorative />
-                  <span>
+                  <span className="qt-search__by">
                     <bdi>{result.writer.name}</bdi>
                     <span aria-hidden="true"> · </span>
                     <span className="qt-visually-hidden">, </span>
                     {result.readMinutes} min
                   </span>
+                  {/* The article, as on Today: its box covers the row, so a
+                      tap anywhere opens it. */}
+                  <AppLink
+                    href={result.href}
+                    className="qt-search__link qt-search__read"
+                    aria-label={`Read more: ${result.title}`}
+                  >
+                    Read more
+                  </AppLink>
                 </p>
               </li>
             ))}

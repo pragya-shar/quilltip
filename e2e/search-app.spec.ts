@@ -31,7 +31,7 @@ test('with no script the form is a plain GET to the results', async ({
   await field.press('Enter')
   await expect(page).toHaveURL(/\/search\?q=lamp$/)
   await expect(
-    page.getByRole('link', { name: 'The Lamp on Orchard Street' })
+    page.getByRole('link', { name: 'Read more: The Lamp on Orchard Street' })
   ).toHaveAttribute('href', '/fixture-writer/the-lamp-on-orchard-street')
 })
 
