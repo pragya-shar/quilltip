@@ -318,13 +318,16 @@ export function answerFixtureQuery(
 // shape of `articles.getReadNextArticles`, so the article's server HTML
 // (and the no-script check) carries its Read more links.
 function readNextFixture(args: QueryArgs) {
-  return ARTICLES.filter((article) => article._id !== args.articleId)
-    .slice(0, 3)
+  return publishedRows()
+    .filter((article) => article._id !== args.articleId)
+    .slice(0, 2)
     .map((article) => ({
       id: article._id,
       title: article.title,
       slug: article.slug,
-      username: FIXTURE_WRITER,
-      opening: PARAGRAPHS[0]!,
+      username: writerHandle,
+      opening: firstSentence(
+        openingOf(article.content)?.paragraphs[0] ?? article.excerpt
+      ),
     }))
 }
