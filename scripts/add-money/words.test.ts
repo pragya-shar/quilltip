@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { consentFigures, keyUntil } from '@/lib/addMoney/consent'
 import { failureView } from '@/lib/addMoney/failures'
 import {
+  balanceQuickTipsLine,
   capWords,
   consentLine,
   feeRow,
@@ -194,5 +195,14 @@ describe('wallet errors, from the existing mapping', () => {
     ).toBe(
       'Stellar testnet asked for a fee of 2 XLM, above the 1 XLM this allows. Nothing was signed.'
     )
+  })
+})
+
+describe('the balance line for this device', () => {
+  it('leaves the end time to the device row', () => {
+    expect(balanceQuickTipsLine({ kind: 'ready', renewSoon: false })).toBeNull()
+    const soon = balanceQuickTipsLine({ kind: 'ready', renewSoon: true })
+    expect(soon).toBe('Quick tips on this device end soon.')
+    expect(soon).not.toMatch(/\d/)
   })
 })
