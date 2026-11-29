@@ -414,6 +414,36 @@ describe('useTabOperation', () => {
 })
 
 describe('a browser that cannot hold a protected key (#764)', () => {
+  it('a check that answers after the key step marked the page does not undo the mark', async () => {
+    const world = newWorld(openTab())
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+    })
+    const services = makeServices(world, store)
+    // The page's check answers "yes", but only after the key step.
+    let answer: (value: boolean) => void = () => {}
+    services.protectedKeySupport = () =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve
+      })
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.view !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.device!.protection).toBe('unsupported')
+    await act(async () => {
+      answer(true)
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(out.device!.protection).toBe('unsupported')
+    expect(out.device!.view).toEqual({ kind: 'unprotected' })
+  })
+
   it('with no key here, the device view is unprotected', async () => {
     const world = newWorld(openTab())
     const services = makeServices(world, createSessionKeyStore(db))
