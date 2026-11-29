@@ -44,6 +44,7 @@ import {
   formatUntil,
   fromRow,
   networkName,
+  NO_LOCK_REVIEW_LINE,
   signingLine,
   smallestUnitLine,
 } from '@/lib/addMoney/words'
@@ -726,6 +727,13 @@ export function AddMoneyFlow({
         withQuickTips={request.withQuickTips}
         consent={consent}
         replaces={replaces}
+        unavailableLine={
+          reading.status !== 'closing' &&
+          reading.device === 'storage-unavailable' &&
+          reading.deviceCause === 'no-lock'
+            ? NO_LOCK_REVIEW_LINE
+            : null
+        }
         timeNote={services.signer === 'wallet'}
         cancelsWithdrawal={reading.status === 'closing'}
         primary={primaryLabel(

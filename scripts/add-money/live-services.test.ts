@@ -19,6 +19,8 @@ import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import { noteSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { ADD_MONEY_REFUSAL_CODES, refusalWords } from '@/lib/addMoney/refusals'
+import type { LockManagerLike } from '@/lib/browser/crossTabLock'
+import { browser } from './stand-ins'
 
 const PASSPHRASE = 'Test SDF Network ; September 2015'
 const TAB = StrKey.encodeContract(Buffer.alloc(32, 7))
@@ -60,11 +62,14 @@ function harness(
     /** Two tabs of one browser share these. */
     store?: ReturnType<typeof createSessionKeyStore>
     storage?: Storage
+    /** This page's locks; null for a browser without them. */
+    locks?: LockManagerLike | null
     /** The envelope's hash, which differs per request. */
     hash?: string
   } = {}
 ) {
   const storage = o.storage ?? memoryStorage()
+  const locks = o.locks === undefined ? browser().open().locks : o.locks
   const store =
     o.store ??
     createSessionKeyStore({
@@ -124,6 +129,7 @@ function harness(
     } as unknown as LiveDeps['wallet'],
     keys: () => store,
     storage: () => storage,
+    locks: () => locks,
     now: () => NOW,
     wait: async () => {},
   }
@@ -704,5 +710,154 @@ describe('the notes of sent keys', () => {
     expect(refusalWords('TAB_PRICE_UNAVAILABLE')).toBe(
       'Dollar amounts are not available right now. Try again in a few minutes.'
     )
+  })
+})
+
+describe('two pages race to send one device key', () => {
+  /** Two open pages of one browser whose storage lags between them. */
+  function racing(o: { pollA?: 'FAILED' } = {}) {
+    const store = createSessionKeyStore({
+      indexedDB: new IDBFactory(),
+      forceFallback: true,
+    })
+    const b = browser()
+    const [pa, pb] = [b.open(), b.open()]
+    return {
+      b,
+      pages: [pa, pb] as const,
+      a: harness({
+        store,
+        storage: pa.storage,
+        locks: pa.locks,
+        hash: 'aa'.repeat(32),
+        poll: o.pollA,
+      }),
+      b2: harness({
+        store,
+        storage: pb.storage,
+        locks: pb.locks,
+        hash: 'bb'.repeat(32),
+      }),
+    }
+  }
+
+  async function bothApproved(r: ReturnType<typeof racing>) {
+    const pa = await r.a.services.prepare(addWithKey, READER)
+    const pb = await r.b2.services.prepare(addWithKey, READER)
+    expect(pb.key!.publicKey).toBe(pa.key!.publicKey)
+    const [sa, sb] = await Promise.all([
+      r.a.services.approve(pa, READER),
+      r.b2.services.approve(pb, READER),
+    ])
+    return { pa, pb, sa, sb }
+  }
+
+  it('sends the key once when both submit at once, though neither page sees the other’s note', async () => {
+    const r = racing()
+    const { pa, pb, sa, sb } = await bothApproved(r)
+    const results = await Promise.allSettled([
+      r.a.services.submit(sa, pa),
+      r.b2.services.submit(sb, pb),
+    ])
+    expect(r.a.sent.length + r.b2.sent.length).toBe(1)
+    const refused = results.filter((x) => x.status === 'rejected')
+    expect(refused).toHaveLength(1)
+    expect(
+      ((refused[0] as PromiseRejectedResult).reason as StepError).failure
+    ).toMatchObject({
+      kind: 'refused',
+      message: expect.stringMatching(/already sent from another page/),
+    })
+    // The losing page's own copy of storage never learned of the note.
+    const [, loser] = r.a.sent.length ? r.pages : [...r.pages].reverse()
+    expect(sentKeyRequests(TAB, READER, loser.storage)).toEqual([])
+  })
+
+  it('sends the key once in either order of arrival', async () => {
+    for (const first of ['a', 'b'] as const) {
+      const r = racing()
+      const { pa, pb, sa, sb } = await bothApproved(r)
+      const one = () => r.a.services.submit(sa, pa)
+      const two = () => r.b2.services.submit(sb, pb)
+      const [x, y] = first === 'a' ? [one, two] : [two, one]
+      await x()
+      await expect(y()).rejects.toBeInstanceOf(StepError)
+      expect(r.a.sent.length + r.b2.sent.length).toBe(1)
+    }
+  })
+
+  it('refuses the key after the sending page closed, from the note it left', async () => {
+    const r = racing()
+    const { pa, pb, sa, sb } = await bothApproved(r)
+    await r.a.services.submit(sa, pa)
+    r.pages[0].close()
+    r.pages[1].sync()
+    await expect(r.b2.services.submit(sb, pb)).rejects.toMatchObject({
+      failure: { kind: 'refused' },
+    })
+    expect(r.b2.sent).toEqual([])
+  })
+
+  it('frees the key for another page once the network reports the request failed', async () => {
+    const r = racing({ pollA: 'FAILED' })
+    const { pa, sa } = await bothApproved(r)
+    const hash = await r.a.services.submit(sa, pa)
+    expect(r.pages[0].holding()).toContain(
+      `quilltip:tab-key-sent:${TAB}|${pa.key!.publicKey.toLowerCase()}`
+    )
+    await r.a.services.poll(hash, pa.maxTime, new AbortController().signal)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(r.pages[0].holding()).toEqual([])
+  })
+})
+
+describe('a browser without locks adds money only', () => {
+  it('reads the device as unable to keep a key, for want of locks', async () => {
+    const h = harness({ locks: null })
+    expect(
+      await readDevice(h.deps, async () => null, {
+        address: READER,
+        serverKeys: [],
+        ledger: { sequence: 1_000, closedAt: NOW },
+      })
+    ).toEqual({
+      kind: 'storage-unavailable',
+      keyId: null,
+      here: [],
+      cause: 'no-lock',
+    })
+  })
+
+  it('makes no key and sends none', async () => {
+    const h = harness({ locks: null })
+    await expect(h.services.prepare(addWithKey, READER)).rejects.toMatchObject({
+      failure: {
+        kind: 'refused',
+        message: expect.stringMatching(/cannot keep quick tips/),
+      },
+    })
+    expect(await h.store.list(h.scope)).toEqual([])
+    // A key prepared before the locks went is still never sent.
+    const before = harness({ store: h.store, storage: h.storage })
+    const p = await before.services.prepare(addWithKey, READER)
+    const signed = await before.services.approve(p, READER)
+    await expect(h.services.submit(signed, p)).rejects.toMatchObject({
+      failure: { kind: 'refused' },
+    })
+    expect(h.sent).toEqual([])
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+  })
+
+  it('still adds money without a key', async () => {
+    const h = harness({ locks: null })
+    const p = await h.services.prepare(
+      { ...addWithKey, withQuickTips: false },
+      READER
+    )
+    expect(p.key).toBeNull()
+    expect(
+      await h.services.submit(await h.services.approve(p, READER), p)
+    ).toBe('aa'.repeat(32))
+    expect(h.sent).toHaveLength(1)
   })
 })

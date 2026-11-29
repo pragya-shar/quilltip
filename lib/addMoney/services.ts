@@ -39,6 +39,8 @@ export type DeviceKey = {
   retired: boolean
 }
 
+export type DeviceCause = 'no-lock' | 'no-storage'
+
 /** The reader's money as the sheets read it, reactive. */
 export type Reading = {
   /** Null while signed out. */
@@ -61,6 +63,9 @@ export type Reading = {
   keys: DeviceKey[]
   /** This device's quick tips, or null while it is read. */
   device: DeviceKind | null
+  /** Why this browser keeps no key, with `device` `storage-unavailable`:
+   * no locks across pages, or no storage (a private window). */
+  deviceCause?: DeviceCause
   /** The key this device tips with, when it can. */
   deviceKeyId: number | null
   /** The indexer's latest ledger, for dates; null when unknown. */

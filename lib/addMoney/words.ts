@@ -235,13 +235,17 @@ export const TURN_OFF_UNCONFIRMED =
   'Quick tips are off for this device in Quilltip. Your wallet did not confirm it on Stellar testnet, so it is not recorded there yet. ' +
   TURN_OFF_GAP
 
+/** The review, in place of the consent, where no page can reserve a key. */
+export const NO_LOCK_REVIEW_LINE =
+  'Quick tips are not available in this browser. Adding money works as usual.'
+
 /** The balance sheet's quick tips line. */
 export function balanceQuickTipsLine(
   state:
     | { kind: 'ready'; until: string; renewSoon: boolean }
     | { kind: 'needs-setup' }
     | { kind: 'checking' }
-    | { kind: 'unavailable' }
+    | { kind: 'unavailable'; cause: 'no-lock' | 'no-storage' }
 ): string {
   switch (state.kind) {
     case 'ready':
@@ -253,6 +257,8 @@ export function balanceQuickTipsLine(
     case 'checking':
       return 'Checking this device with Stellar testnet.'
     case 'unavailable':
-      return 'This browser cannot keep quick tips set up. Open Quilltip in a normal window to tip.'
+      return state.cause === 'no-lock'
+        ? 'This browser cannot keep quick tips. An updated browser can.'
+        : 'This browser cannot keep quick tips set up. Open Quilltip in a normal window to tip.'
   }
 }
