@@ -101,6 +101,26 @@ export function countsAsPaid(tip: PaidFields): boolean {
 }
 
 /**
+ * The rows of one aggregate read that count (`countsAsPaid`), with their
+ * count and USD total. Read at most `AGGREGATE_LIMIT + 1` rows: beyond
+ * `AGGREGATE_LIMIT` the figures cover the first `AGGREGATE_LIMIT` rows only
+ * and `complete` is false, so a screen shows them as a lower bound.
+ */
+export function countedTipStats<R extends PaidFields & { amountCents: number }>(
+  rows: readonly R[]
+): { tips: R[]; count: number; amountCents: number; complete: boolean } {
+  const tips = rows.slice(0, AGGREGATE_LIMIT).filter(countsAsPaid)
+  return {
+    tips,
+    count: tips.length,
+    amountCents: roundCents(
+      tips.reduce((sum, tip) => sum + tip.amountCents, 0)
+    ),
+    complete: rows.length <= AGGREGATE_LIMIT,
+  }
+}
+
+/**
  * True when the payment of a counted row reached `authorId`. For v2
  * `MISMATCH`, the on-chain author received it, so it is the expected author's
  * only when that author's linked address equals the on-chain address. A
@@ -122,26 +142,6 @@ export function paidToExpectedAuthor(
   return (
     !!authorStellarAddress && tip.onChainAuthorAddress === authorStellarAddress
   )
-}
-
-/**
- * The rows of one aggregate read that count (`countsAsPaid`), with their
- * count and USD total. Read at most `AGGREGATE_LIMIT + 1` rows: beyond
- * `AGGREGATE_LIMIT` the figures cover the first `AGGREGATE_LIMIT` rows only
- * and `complete` is false, so a screen shows them as a lower bound.
- */
-export function countedTipStats<R extends PaidFields & { amountCents: number }>(
-  rows: readonly R[]
-): { tips: R[]; count: number; amountCents: number; complete: boolean } {
-  const tips = rows.slice(0, AGGREGATE_LIMIT).filter(countsAsPaid)
-  return {
-    tips,
-    count: tips.length,
-    amountCents: roundCents(
-      tips.reduce((sum, tip) => sum + tip.amountCents, 0)
-    ),
-    complete: rows.length <= AGGREGATE_LIMIT,
-  }
 }
 
 export function clampPageSize(numItems: number): number {

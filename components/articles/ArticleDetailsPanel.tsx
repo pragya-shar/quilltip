@@ -163,7 +163,7 @@ export function ArticleDetailsPanel({
                   </div>
                   <div className="flex justify-between text-sm">
                     <span className="text-muted-foreground">
-                      {earningsLabel('Total earned')}
+                      {earningsLabel('Total tipped')}
                     </span>
                     <span className="font-semibold">
                       {`${tipBound}$${(tipStats.total || 0).toFixed(2)}`}

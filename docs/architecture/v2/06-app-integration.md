@@ -271,13 +271,16 @@ line, and the migration `chain/backfill:setContractVersionV1`.
   (`SHORTFALL`), unpaid, voided, prepared or expired tab tip never counts.
 
 Article tips (`tips`) and passage tips (`highlightTips`) are separate figures,
-as the writer's lists are. Aggregates read at most `AGGREGATE_LIMIT` (2,000)
+as the writer's lists are. The article panel's "Total Tips" counts article tips
+only: the passage tips on the same article are the heatmap's figure on the same
+page, and adding them would show them twice. Its count and its money line come
+from the same counted rows. Aggregates read at most `AGGREGATE_LIMIT` (2,000)
 rows; above that they return `complete: false` and the figures are a lower
 bound.
 
 | Figure                                                                      | Screen                                 | Source                                                                                            | Rule                                                                                                                       |
 | --------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| "Total Tips" and "Total earned" (gross USD)                                 | Article page, Article Stats            | `articles.getArticleBySlug` `tipStats`                                                            | `countsAsPaid`, article rows. "At least" when `complete` is false.                                                         |
+| "Total Tips" and "Total tipped" (gross USD)                                 | Article page, Article Stats            | `articles.getArticleBySlug` `tipStats`                                                            | `countsAsPaid`, article rows. "At least" when `complete` is false.                                                         |
 | Article tip stats and lists                                                 | None today                             | `tips.getArticleTipStats`, `getArticleTips`, `listArticleTips`                                    | `countsAsPaid`, article rows; the stats use the same helper (`countedTipStats`) as `tipStats`.                             |
 | Passage heatmap and top passages                                            | Article page                           | `highlightTips.getArticleStats`                                                                   | `countsAsPaid`, passage rows.                                                                                              |
 | Passage stats                                                               | None today                             | `highlightTips.getByHighlight`, `getByArticle`, `highlights.getUserHighlightsWithTips` `tipStats` | `countsAsPaid`, passage rows.                                                                                              |
@@ -285,7 +288,13 @@ bound.
 | Beta metrics                                                                | Operators                              | `betaMetrics`                                                                                     | `countsAsPaid`.                                                                                                            |
 | **Differs on purpose:** earnings summary                                    | Dashboard "Tips received" and "Earned" | `tips.getMyEarningsSummary` (`authorEarnings`, lifetime totals)                                   | The money paid on chain: a partly paid tab receipt counts from its first paid part (#707).                                 |
 | **Differs on purpose:** v1 collectible threshold                            | Article page, v1 record line           | `nfts.getNFTByArticle`                                                                            | `verifiedTipFilter` (v1 `CONFIRMED`). The v2 threshold is the contract's `Core.article_total`, which tab tips never reach. |
-| **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen; kept as is    | `users.getUserStats`                                                                              | `verifiedTipFilter`. Screens read only `articleCount`.                                                                     |
+| **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen; kept as is    | `users.getUserStats`                                                                              | `verifiedTipFilter`. Screens read only `articleCount`; v3 also reads the query.                                            |
+
+Not a count by this rule: the stored `articles.tipCount` and `totalTipsUsd`.
+Only the v1 cleanup writes them, so they read 0 for v2 tips. The article cards
+and feed rows read `tipCount` today (`formatListingTipCount`,
+`getFeedRowContextLabel`), so they show no tip count for v2 articles. Their
+source is a separate change.
 
 The sender's own history (`getUserSentTips`, `getByTipper` and their pages) is
 not a count: it lists every status except an unaccepted tab tip (#739).

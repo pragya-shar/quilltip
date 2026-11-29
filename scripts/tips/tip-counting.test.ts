@@ -374,39 +374,87 @@ describe('one rule for which tips count (#712)', () => {
     expect(passagesReceived).toHaveLength(count)
   })
 
-  it('the live case: three wallet tips, two settled tab tips and passage tips give Total Tips 5', async () => {
+  it('only a SETTLED tab tip counts, whatever else the row holds', () => {
+    const statuses = [
+      'PREPARED',
+      'ACCEPTED',
+      'SHORTFALL',
+      'SETTLED',
+      'UNPAID',
+      'REJECTED',
+      'VOID_RESET',
+      'EXPIRED',
+    ]
+    // Credit applied and a verification time on every row: only the
+    // status decides.
+    const counted = statuses.filter((status) =>
+      countsAsPaid({
+        status,
+        contractVersion: 'v2',
+        channel: 'tab',
+        verifiedAt: T0,
+        earningsAppliedAt: T0,
+      })
+    )
+    expect(counted).toEqual(['SETTLED'])
+  })
+
+  it('the live test article: 5 tips and $1.10 on the panel, the passage tip 1 and $0.10 in the heatmap', async () => {
     const t = newTest()
     const s = await seed(t)
-    const wallet = KINDS.find((k) => k.name === 'v2 confirmed')!
-    const settledTab = KINDS.find((k) => k.name === 'tab settled')!
-    const acceptedTab = KINDS.find((k) => k.name === 'tab accepted')!
-    for (let i = 0; i < 3; i += 1) await insertTip(t, s, 'tips', wallet)
-    await insertTip(t, s, 'tips', settledTab)
-    await insertTip(t, s, 'tips', settledTab)
-    await insertTip(t, s, 'tips', acceptedTab)
-    // Passage tips on the same article: one by wallet, one settled and one
-    // accepted by tab.
-    await insertTip(t, s, 'highlightTips', wallet)
-    await insertTip(t, s, 'highlightTips', settledTab)
-    await insertTip(t, s, 'highlightTips', acceptedTab)
+    const row = (
+      cents: number,
+      status: string,
+      channel: 'direct' | 'batch' | 'tab'
+    ): Kind => ({
+      name: `${channel} ${status} ${cents}`,
+      cents,
+      status,
+      contractVersion: 'v2',
+      channel,
+      verified: channel !== 'tab',
+      earningsApplied: status === 'SETTLED',
+    })
+    // The rows pinned on the live article (issue #712 acceptance record).
+    await insertTip(t, s, 'tips', row(20, 'CONFIRMED', 'direct'))
+    await insertTip(t, s, 'tips', row(10, 'CONFIRMED', 'batch'))
+    await insertTip(t, s, 'tips', row(10, 'CONFIRMED', 'batch'))
+    await insertTip(t, s, 'tips', row(40, 'SETTLED', 'tab'))
+    await insertTip(t, s, 'tips', row(30, 'SETTLED', 'tab'))
+    // The reader's refused 40-cent tab attempt.
+    await insertTip(t, s, 'tips', row(40, 'PREPARED', 'tab'))
+    await insertTip(t, s, 'highlightTips', row(10, 'CONFIRMED', 'direct'))
 
-    // Article tips only: the passage tips are the heatmap's figure.
+    // The panel's count and money line come from the same rows: article
+    // tips only. The passage tip is the heatmap's figure on the same page.
     expect(await articleStats(t)).toEqual({
       count: 5,
-      total: (3 * wallet.cents + 2 * settledTab.cents) / 100,
+      total: 1.1,
       complete: true,
     })
     expect(
-      (await t.query(api.tips.getArticleTipStats, { articleId: s.articleId }))
-        .totalTips
-    ).toBe(5)
+      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+    ).toMatchObject({
+      totalTips: 5,
+      totalAmountUsd: 1.1,
+      uniqueTippers: 1,
+      complete: true,
+    })
     expect(
-      (
-        await t.query(api.highlightTips.getArticleStats, {
-          articleId: s.articleId,
-        })
-      ).totalTips
-    ).toBe(2)
+      await t.query(api.highlightTips.getArticleStats, {
+        articleId: s.articleId,
+      })
+    ).toMatchObject({
+      totalTips: 1,
+      totalAmountCents: 10,
+      totalAmountUsd: 0.1,
+      uniqueTippers: 1,
+    })
+    expect(
+      await t.query(api.highlightTips.getByArticle, { articleId: s.articleId })
+    ).toMatchObject([
+      { highlightId: PASSAGE, tipCount: 1, totalAmountCents: 10 },
+    ])
   })
 
   it('the figures that differ on purpose keep their own rule', async () => {
