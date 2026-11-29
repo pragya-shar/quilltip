@@ -120,10 +120,9 @@
   .qt-today__item-first {
     unicode-bidi: plaintext;
   }
-  /* WebKit lays a clamped box (display: -webkit-box) out left to right
-   * whatever its direction, so right-to-left text (marked on the server)
-   * is a plain block cut at its last line instead (no ellipsis), with no
-   * line clamp, which newer WebKit also lays out left to right. */
+  /* Right-to-left text (marked on the server) is a plain block cut at its
+   * last line (no ellipsis), with no line clamp, so its lines start at the
+   * right in WebKit too. */
   .qt-today__item-title > .qt-today__clamp[dir='rtl'] {
     display: block;
     -webkit-line-clamp: none;
@@ -265,6 +264,10 @@
   }
   .qt-today__item {
     position: relative;
+    /* WebKit gives a list item text-align: -webkit-match-parent, which it
+     * resolves to left in a left-to-right list and its children inherit,
+     * so right-to-left text in the item started at the left. */
+    text-align: start;
     padding: var(--qt-space-5) var(--qt-space-1);
     /* Rounded for the press background only; the line under the item is
      * straight, drawn below. */
