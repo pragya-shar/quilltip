@@ -88,14 +88,29 @@ export type UnavailableReason =
  * `sending`, owned by this controller; it is not built yet, so surfaces
  * should switch on `phase` with a default branch.
  */
+/** A receipt the server holds for a tip's request, by its own facts. */
+export type FoundTip = {
+  amount: Money
+  writerName: string
+  /** "“Twenty grams”", "a line of “Twenty grams”"; null when unknown. */
+  targetLabel: string | null
+}
+
 export type TipPhase =
   | { phase: 'idle' }
   /** The server has not answered yet. Nothing is final. */
   | { phase: 'sending'; requestId: string; amount: Money }
   /** The server accepted the tip. It is final: there is no Undo. */
   | { phase: 'sent'; requestId: string; amount: Money }
-  /** Nothing was charged. */
+  /** Nothing was charged: the server refused it, or nothing left the
+   * device (`tipOutcome(code)` is 'refused'). */
   | { phase: 'failed'; code: string; amount: Money }
+  /** Sent, and its answer lost: it may have been accepted. Nothing new is
+   * sent for it; the same request ends it, as sent, found or refused. */
+  | { phase: 'checking'; requestId: string; amount: Money }
+  /** A receipt exists for this tip's request and it is not the tip the
+   * reader chose: its own facts. Nothing is marked as sent here. */
+  | { phase: 'found'; receipt: FoundTip }
   /** Checked before sending: nothing was sent. */
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }

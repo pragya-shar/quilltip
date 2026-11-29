@@ -33,7 +33,6 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { centsToBaseUnits } from '@/lib/payments/money'
 import {
-  OUTBOX_TTL_MS,
   createOutbox,
   waitsForReader,
   type OutboxEntry,
@@ -43,6 +42,12 @@ import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
 import { tipAmount } from '@/lib/payments/money'
 import {
+  conclude,
+  entriesToCheck,
+  type RequestAnswer,
+} from '@/lib/payments/reconcile'
+import {
+  awaitsJob,
   onJob,
   onOnline,
   tapOnce,
@@ -149,6 +154,7 @@ export function PaymentsEngine() {
   const prepareTip = useMutation(api.tabs.prepareTip)
   const submitTip = useMutation(api.tabs.submitTip)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
+  const checkTipRequests = useMutation(api.tabs.checkTipRequests)
 
   const outbox = outboxStore()
   const outboxVersion = useSyncExternalStore(
@@ -412,22 +418,56 @@ export function PaymentsEngine() {
     [bindingKey]
   )
 
-  // Reconcile with the server: drop entries it lists as accepted; expire
-  // those whose prepare window has ended.
+  // Reconcile with the server, by each tip's own request id
+  // (lib/payments/reconcile.ts): a signed tip, one past its window, or one
+  // the server lists as accepted ends only on the server's answer, as sent
+  // (when the receipt is this tip), found (another receipt) or a confirmed
+  // refusal. Asked again while any is open, one read at a time.
   const recent = session?.recentRequestIds.join(',') ?? ''
-  useEffect(() => {
-    if (!session || session.status === 'none') return
-    const accepted = new Set(session.recentRequestIds)
-    for (const entry of entries) {
-      if (accepted.has(entry.requestId)) {
-        outbox.remove(entry.requestId)
-        setJob(entry.requestId, { status: 'sent' })
-      } else if (Date.now() - entry.createdAt > OUTBOX_TTL_MS) {
-        outbox.remove(entry.requestId)
-        setJob(entry.requestId, { status: 'failed', code: 'EXPIRED' })
-      }
-    }
+  const checkIds = useMemo(() => {
+    if (!session || session.status === 'none') return []
+    const listed = new Set(session.recentRequestIds)
+    return entriesToCheck(entries, listed, Date.now()).map((e) => e.requestId)
   }, [recent, entries, now]) // eslint-disable-line react-hooks/exhaustive-deps
+  const checkKey = checkIds.join(',')
+  const checking = useRef(false)
+  const checkMutation = useRef(checkTipRequests)
+  checkMutation.current = checkTipRequests
+  useEffect(() => {
+    if (!checkKey || !userId || !pair) return
+    const ids = checkKey.split(',')
+    const forUser = userId
+    let alive = true
+    const check = () => {
+      if (checking.current || !paymentsStore.bound(pair)) return
+      checking.current = true
+      checkMutation
+        .current({ requestIds: ids })
+        .then((answers: RequestAnswer[]) => {
+          if (!alive || !paymentsStore.bound(pair)) return
+          const byId = new Map(answers.map((a) => [a.requestId, a]))
+          for (const entry of outbox.list(forUser)) {
+            const ended = conclude(entry, byId.get(entry.requestId), Date.now())
+            if (!ended) continue
+            // Kept when storage refuses the removal: asked again later.
+            if (!outbox.remove(ended.requestId)) continue
+            setJob(ended.requestId, ended.job)
+          }
+        })
+        .catch(() => {
+          // Offline or refused: the tips stay not known, asked again.
+        })
+        .finally(() => {
+          checking.current = false
+        })
+    }
+    check()
+    const id = window.setInterval(check, RESUME_EVERY_MS)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [checkKey, userId, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Resume this reader's unanswered tips while the page is open.
   useEffect(() => {
@@ -596,13 +636,13 @@ export function PaymentsEngine() {
     [registrations]
   )
 
-  // Job reports move a control from sending to sent or failed.
+  // Job reports move a control from sending or checking to its end.
   useEffect(() => {
     setTipState((all) => {
       let changed = false
       const next = { ...all }
       for (const [id, t] of Object.entries(all)) {
-        if (t.phase.phase !== 'sending') continue
+        if (!awaitsJob(t.phase)) continue
         const moved = onJob(t.phase, jobs[t.phase.requestId])
         if (moved !== t.phase) {
           next[id] = { ...t, phase: moved }
@@ -697,7 +737,7 @@ export function PaymentsEngine() {
         const b = balanceRef.current
         if (cents === null) {
           // No amount fits: nothing is sent; a low balance offers to add money.
-          if (blocked === 'balance' && current.phase !== 'sending') {
+          if (blocked === 'balance' && !awaitsJob(current)) {
             const next: TipPhase = {
               phase: 'needs-funds',
               amount: tipAmount(TIP_LADDER[0]),
@@ -745,7 +785,7 @@ export function PaymentsEngine() {
               ...all,
               [id]: {
                 chosen: next,
-                phase: prev.phase === 'sending' ? prev : { phase: 'idle' },
+                phase: awaitsJob(prev) ? prev : { phase: 'idle' },
               },
             }
           })
@@ -754,7 +794,7 @@ export function PaymentsEngine() {
         reset: () =>
           setTipState((all) => {
             const prev = all[id]
-            if (!prev || prev.phase.phase === 'sending') return all
+            if (!prev || awaitsJob(prev.phase)) return all
             return { ...all, [id]: { ...prev, phase: { phase: 'idle' } } }
           }),
         ready,
