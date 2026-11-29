@@ -107,7 +107,7 @@ export function contractVersionOf(tip: {
   return tip.contractVersion ?? 'v1'
 }
 
-type PaidFields = {
+export type PaidFields = {
   status: string
   verifiedAt?: number
   contractVersion?: ContractVersion

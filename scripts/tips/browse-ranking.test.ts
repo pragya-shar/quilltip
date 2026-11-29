@@ -1,0 +1,482 @@
+/// <reference types="vite/client" />
+// The browse ranking through the listing query (#818): Featured, "most
+// tipped" and the trending tip term count tips by the paid rule, passage
+// tips included and test accounts left out, over a window of the newest 20
+// articles, each read to a bound of 50 rows. Nothing reads the stored count.
+import { convexTest } from 'convex-test'
+import { getConvexSize, type GenericValidator } from 'convex/values'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import schema from '../../convex/schema'
+import { api } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
+import {
+  RANKING_ROWS_PER_ARTICLE,
+  RANKING_WINDOW,
+  TEST_ACCOUNT_LIMIT,
+} from '../../convex/lib/browseRanking'
+import {
+  CONVEX_BYTES_READ_LIMIT,
+  CONVEX_DOCUMENTS_READ_LIMIT,
+  RANKING_BYTE_BUDGET,
+  RANKING_BYTE_RESERVE,
+  RANKING_DOCUMENT_RESERVE,
+} from '../../convex/lib/rankingReads'
+import { COUNTED, KINDS, type Kind } from '../ranking/tipKinds'
+
+const modules = import.meta.glob('../../convex/**/*.ts')
+const T0 = Date.UTC(2026, 11, 1, 12, 0, 0)
+const MiB = 1024 * 1024
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0 })
+  vi.stubEnv('STELLAR_NETWORK', 'TESTNET')
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
+
+const newTest = (transactionLimits?: { bytesRead: number }) =>
+  convexTest({ schema, modules, transactionLimits: transactionLimits ?? false })
+type T = ReturnType<typeof newTest>
+
+const PAID = KINDS.find((k) => k.name === 'v2 confirmed')!
+const V1_PAID = KINDS.find((k) => k.name === 'v1 confirmed')!
+const V1_UNVERIFIED = KINDS.find(
+  (k) => k.name === 'v1 confirmed, never verified'
+)!
+const LEGACY = KINDS.find((k) => k.name === 'v1 unverified legacy')!
+
+async function user(t: T, username: string, isTestAccount = false) {
+  return t.run((ctx) =>
+    ctx.db.insert('users', {
+      username,
+      email: `${username}@example.test`,
+      ...(isTestAccount ? { isTestAccount: true } : {}),
+      createdAt: T0,
+      updatedAt: T0,
+    })
+  )
+}
+
+async function article(
+  t: T,
+  authorId: Id<'users'>,
+  slug: string,
+  publishedAt: number,
+  more: {
+    tipCount?: number
+    totalTipsUsd?: number
+    highlightCount?: number
+  } = {}
+) {
+  const author = await t.run((ctx) => ctx.db.get(authorId))
+  return t.run((ctx) =>
+    ctx.db.insert('articles', {
+      slug,
+      title: `Title ${slug}`,
+      excerpt: 'A short preview of the words.',
+      content: { type: 'doc', content: [] },
+      published: true,
+      publishedAt,
+      authorId,
+      authorUsername: author!.username,
+      createdAt: publishedAt,
+      updatedAt: publishedAt,
+      ...more,
+    })
+  )
+}
+
+async function tips(
+  t: T,
+  articleId: Id<'articles'>,
+  tipperId: Id<'users'>,
+  kind: Kind,
+  count = 1,
+  table: 'tips' | 'highlightTips' = 'tips'
+) {
+  await t.run(async (ctx) => {
+    const a = (await ctx.db.get(articleId))!
+    for (let i = 0; i < count; i++) {
+      const row = {
+        articleId,
+        tipperId,
+        authorId: a.authorId,
+        articleTitle: a.title,
+        articleSlug: a.slug,
+        amountUsd: kind.cents / 100,
+        amountCents: kind.cents,
+        status: kind.status,
+        ...(kind.contractVersion
+          ? { contractVersion: kind.contractVersion }
+          : {}),
+        ...(kind.channel ? { channel: kind.channel } : {}),
+        ...(kind.verified ? { verifiedAt: T0 } : {}),
+        ...(kind.needsReview ? { needsReview: true } : {}),
+        ...(kind.reviewResolution
+          ? { reviewResolution: kind.reviewResolution }
+          : {}),
+        ...(kind.earningsApplied ? { earningsAppliedAt: T0 } : {}),
+        createdAt: T0,
+        updatedAt: T0,
+      }
+      if (table === 'tips') await ctx.db.insert('tips', row)
+      else
+        await ctx.db.insert('highlightTips', {
+          ...row,
+          highlightId: 'p'.repeat(64),
+          highlightText: 'words',
+          startOffset: 0,
+          endOffset: 5,
+        })
+    }
+  })
+}
+
+type Listing = Awaited<ReturnType<typeof list>>
+async function list(
+  t: T,
+  args: {
+    view?: 'latest' | 'trending' | 'featured'
+    sort?: 'newest' | 'most_tipped'
+    author?: string
+    limit?: number
+  }
+) {
+  return t.query(api.articles.listArticles, { limit: 50, ...args })
+}
+const slugs = (r: Listing) => r.articles.map((a) => a.slug)
+
+describe('browse ranking through the listing (#818)', () => {
+  it('ranks the live shape: two earlier articles stay Featured, the test article leaves', async () => {
+    const t = newTest()
+    const qaWriter = await user(t, 'qawriter', true)
+    const qaTipper = await user(t, 'qatipper', true)
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    // The scripted test article: five paid tips, all from test accounts.
+    const test = await article(t, qaWriter, 'scripted', 14)
+    await tips(t, test, qaTipper, PAID, 5)
+    // Earlier articles with stored counts; only two have a counted tip.
+    const stored = [17, 13, 11, 5, 5, 5, 4, 2, 1]
+    const earlier: Id<'articles'>[] = []
+    for (const [i, count] of stored.entries()) {
+      const id = await article(t, writer, `earlier-${i}`, 1 + i, {
+        tipCount: count,
+        totalTipsUsd: count,
+      })
+      earlier.push(id)
+      await tips(t, id, reader, i % 2 ? LEGACY : V1_UNVERIFIED, count)
+    }
+    await tips(t, earlier[0]!, reader, V1_PAID) // one verified article tip
+    await tips(t, earlier[4]!, reader, PAID, 1, 'highlightTips') // one passage tip
+    for (let i = 0; i < 4; i++) await article(t, writer, `plain-${i}`, 10 + i)
+
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['earlier-4', 'earlier-0'])
+    expect(featured.browseMeta).toEqual({})
+    expect(featured.total).toBe(2)
+    const tipped = await list(t, { view: 'latest', sort: 'most_tipped' })
+    expect(slugs(tipped).slice(0, 2)).toEqual(['earlier-4', 'earlier-0'])
+    expect(slugs(tipped)).toHaveLength(14)
+  })
+
+  it('never reads the stored count, and cards carry none', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    await article(t, writer, 'stored-only', 2, {
+      tipCount: 99,
+      totalTipsUsd: 99,
+    })
+    const counted = await article(t, writer, 'counted', 1)
+    await tips(t, counted, await user(t, 'reader'), PAID)
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['counted'])
+    const latest = await list(t, {})
+    for (const card of latest.articles) {
+      expect(card).not.toHaveProperty('tipCount')
+      expect(card).not.toHaveProperty('totalTipsUsd')
+    }
+    // The stored fields stay in place.
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query('articles')
+        .withIndex('by_slug', (q) => q.eq('slug', 'stored-only'))
+        .first()
+    )
+    expect(row).toMatchObject({ tipCount: 99, totalTipsUsd: 99 })
+  })
+
+  it('counts every kind as the article page does, in both tables', async () => {
+    const t = newTest()
+    const reader = await user(t, 'reader')
+    // Two writers, so each filtered listing stays inside the window.
+    const writers = [await user(t, 'writer0'), await user(t, 'writer1')]
+    const half = Math.ceil(KINDS.length / 2)
+    expect(half).toBeLessThanOrEqual(RANKING_WINDOW)
+    for (const [i, kind] of KINDS.entries()) {
+      const id = await article(
+        t,
+        writers[i < half ? 0 : 1]!,
+        `kind-${i}`,
+        i + 1
+      )
+      await tips(t, id, reader, kind, 1, i % 2 ? 'highlightTips' : 'tips')
+    }
+    const counted = KINDS.flatMap((k, i) =>
+      COUNTED.includes(k.name) ? [i] : []
+    )
+    for (const w of [0, 1]) {
+      const featured = await list(t, { view: 'featured', author: `writer${w}` })
+      const expected = counted
+        .filter((i) => (i < half ? 0 : 1) === w)
+        .map((i) => `kind-${i}`)
+        .reverse() // equal counts: newest first
+      expect(slugs(featured)).toEqual(expected)
+    }
+  })
+
+  it('a tip from a user who no longer exists counts', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const gone = await user(t, 'gone')
+    const id = await article(t, writer, 'a', 1)
+    await tips(t, id, gone, PAID)
+    await t.run((ctx) => ctx.db.delete(gone))
+    expect(slugs(await list(t, { view: 'featured' }))).toEqual(['a'])
+  })
+
+  it('an article outside the newest 20 is never Featured and sorts after the window', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const oldest = await article(t, writer, 'oldest', 1)
+    await tips(t, oldest, reader, PAID, 5)
+    for (let i = 0; i < RANKING_WINDOW; i++) {
+      const id = await article(t, writer, `n${i}`, 10 + i)
+      if (i === 0) await tips(t, id, reader, PAID) // the 40th newest
+    }
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['n0'])
+    const tipped = await list(t, { sort: 'most_tipped' })
+    expect(slugs(tipped)[0]).toBe('n0')
+    expect(slugs(tipped).at(-1)).toBe('oldest')
+    const trending = await list(t, { view: 'trending' })
+    expect(slugs(trending)[0]).toBe('n0')
+  })
+
+  it('the window is the newest 20 of the filtered set', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const other = await user(t, 'other')
+    const reader = await user(t, 'reader')
+    const old = await article(t, writer, 'writer-old', 1)
+    await tips(t, old, reader, PAID)
+    // 20 newer articles by another writer push it out of the unfiltered window.
+    for (let i = 0; i < RANKING_WINDOW; i++)
+      await article(t, other, `o${i}`, 10 + i)
+    // Unfiltered, nothing in the window is counted: the newest-first fallback.
+    const all = await list(t, { view: 'featured' })
+    expect(all.browseMeta).toEqual({ featuredFallback: true })
+    expect(slugs(all)[0]).toBe(`o${RANKING_WINDOW - 1}`)
+    // Filtered by writer, the old article is in its window and Featured.
+    expect(
+      slugs(await list(t, { view: 'featured', author: 'writer' }))
+    ).toEqual(['writer-old'])
+  })
+
+  it('above 50 rows the count is a lower bound, and the listing says so', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    // 51 rows across both tables: counted to 50, a lower bound.
+    const big = await article(t, writer, 'big', 1)
+    await tips(t, big, reader, PAID, 30)
+    await tips(t, big, reader, PAID, 21, 'highlightTips')
+    // Exactly 50 rows across both tables: exact.
+    const exact = await article(t, writer, 'exact', 2)
+    await tips(t, exact, reader, PAID, 30)
+    await tips(t, exact, reader, PAID, 20, 'highlightTips')
+    // 51 passage rows only: also at the bound.
+    const passages = await article(t, writer, 'passages', 3)
+    await tips(
+      t,
+      passages,
+      reader,
+      PAID,
+      RANKING_ROWS_PER_ARTICLE + 1,
+      'highlightTips'
+    )
+    const featured = await list(t, { view: 'featured' })
+    // All three count 50; equal counts sort newest first.
+    expect(slugs(featured)).toEqual(['passages', 'exact', 'big'])
+    expect(featured.browseMeta).toEqual({ rankingIncomplete: true })
+    const tallies = await t.query(api.articles.getRankingTallies, {
+      articleIds: [big, exact, passages],
+    })
+    expect(tallies.tallies).toEqual([
+      { articleId: big, count: 50, complete: false },
+      { articleId: exact, count: 50, complete: true },
+      { articleId: passages, count: 50, complete: false },
+    ])
+  })
+
+  it('drops rule T visibly above 200 flagged accounts', async () => {
+    const t = newTest()
+    const qa = await user(t, 'qa', true)
+    for (let i = 0; i < TEST_ACCOUNT_LIMIT; i++) await user(t, `qa${i}`, true)
+    const id = await article(t, qa, 'qa-article', 1)
+    await tips(t, id, qa, PAID)
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['qa-article'])
+    expect(featured.browseMeta).toEqual({ testAccountsIncomplete: true })
+  })
+
+  it('keeps rule T at exactly 200 flagged accounts', async () => {
+    const t = newTest()
+    const qa = await user(t, 'qa', true)
+    for (let i = 0; i < TEST_ACCOUNT_LIMIT - 1; i++)
+      await user(t, `qa${i}`, true)
+    const id = await article(t, qa, 'qa-article', 1)
+    await tips(t, id, qa, PAID)
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['qa-article']) // the fallback list
+    expect(featured.browseMeta).toEqual({ featuredFallback: true })
+  })
+
+  it('the listing loads when the read budget runs low; the rest is outside the window', async () => {
+    // Little room: counting stops once less than the reserve is left.
+    const t = newTest({ bytesRead: RANKING_BYTE_RESERVE + 40 * 1024 })
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    for (let i = 0; i < 6; i++) {
+      const id = await article(t, writer, `a${i}`, i + 1)
+      await tips(t, id, reader, PAID, 40)
+    }
+    const featured = await list(t, { view: 'featured' })
+    expect(featured.browseMeta).toMatchObject({ rankingWindowShort: true })
+    expect(featured.articles.length).toBeGreaterThan(0)
+    expect(featured.articles.length).toBeLessThan(6)
+    expect(slugs(featured)[0]).toBe('a5') // the newest was counted first
+    // No room at all: no counts, the fallback list, no error.
+    const none = newTest({ bytesRead: RANKING_BYTE_RESERVE - 1 })
+    const w2 = await user(none, 'writer')
+    const id = await article(none, w2, 'only', 1)
+    await tips(none, id, await user(none, 'reader'), PAID)
+    const fallback = await list(none, { view: 'featured' })
+    expect(fallback.browseMeta).toEqual({
+      rankingWindowShort: true,
+      featuredFallback: true,
+    })
+    expect(slugs(fallback)).toEqual(['only'])
+  })
+
+  it('counts a reading-room scan window on the server, writer from the article', async () => {
+    const t = newTest()
+    const qa = await user(t, 'qa', true)
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const a = await article(t, writer, 'a', 1)
+    await tips(t, a, reader, PAID, 2)
+    await tips(t, a, reader, PAID, 1, 'highlightTips')
+    const q = await article(t, qa, 'q', 2)
+    await tips(t, q, reader, PAID, 3)
+    const result = await t.query(api.articles.getRankingTallies, {
+      articleIds: [a, q],
+    })
+    expect(result).toEqual({
+      tallies: [
+        { articleId: a, count: 3, complete: true },
+        { articleId: q, count: 0, complete: true },
+      ],
+    })
+    await expect(
+      t.query(api.articles.getRankingTallies, {
+        articleIds: Array(RANKING_WINDOW + 1).fill(a),
+      })
+    ).rejects.toThrow('Too many article IDs')
+  })
+})
+
+/** A full row: every field present, strings at 64 characters. */
+function largestRow(validator: GenericValidator): unknown {
+  const v = validator as unknown as {
+    kind: string
+    fields?: Record<string, GenericValidator>
+    value?: unknown
+    members?: GenericValidator[]
+    element?: GenericValidator
+  }
+  switch (v.kind) {
+    case 'object':
+      return Object.fromEntries(
+        Object.entries(v.fields!).map(([k, f]) => [
+          k,
+          // A tip message is capped at 500 characters; other strings at 64.
+          k === 'message' ? 'x'.repeat(500) : largestRow(f),
+        ])
+      )
+    case 'string':
+      return 'x'.repeat(64)
+    case 'id':
+      return 'x'.repeat(32)
+    case 'float64':
+    case 'int64':
+      return 1e15
+    case 'boolean':
+      return true
+    case 'literal':
+      return v.value
+    case 'union': {
+      const options = v.members!.map(largestRow)
+      return options.reduce((a, b) =>
+        getConvexSize(b as never) > getConvexSize(a as never) ? b : a
+      )
+    }
+    case 'array':
+      return [largestRow(v.element!)]
+    default:
+      return null
+  }
+}
+
+describe('the read budget of the ranking (#818)', () => {
+  it('pins the Convex read limits it was sized against', () => {
+    expect(CONVEX_BYTES_READ_LIMIT).toBe(16 * MiB)
+    expect(CONVEX_DOCUMENTS_READ_LIMIT).toBe(32_000)
+    expect(RANKING_BYTE_BUDGET).toBe(8 * MiB)
+    expect(RANKING_BYTE_RESERVE).toBe(8 * MiB)
+  })
+
+  it('fits the worst case of both tables and the flagged users in the budget', () => {
+    // Full rows as the schema defines them today; a schema change moves
+    // these numbers and fails here until the pin is checked again.
+    const tipRow = getConvexSize(
+      largestRow(schema.tables.tips.validator) as never
+    )
+    const passageRow = getConvexSize(
+      largestRow(schema.tables.highlightTips.validator) as never
+    )
+    const userRow = getConvexSize(
+      largestRow(schema.tables.users.validator) as never
+    )
+    expect({ tipRow, passageRow, userRow }).toEqual({
+      tipRow: 5_487,
+      passageRow: 6_089,
+      userRow: 976,
+    })
+    expect([RANKING_WINDOW, RANKING_ROWS_PER_ARTICLE]).toEqual([20, 50])
+    const rowsPerArticle = RANKING_ROWS_PER_ARTICLE + 1
+    const worst =
+      RANKING_WINDOW * rowsPerArticle * Math.max(tipRow, passageRow) +
+      (TEST_ACCOUNT_LIMIT + 1) * userRow
+    expect(worst).toBe(6_406_956)
+    expect(worst).toBeLessThanOrEqual(RANKING_BYTE_BUDGET)
+    const documents =
+      RANKING_WINDOW * rowsPerArticle + TEST_ACCOUNT_LIMIT + 1 + RANKING_WINDOW
+    expect(documents).toBeLessThanOrEqual(
+      CONVEX_DOCUMENTS_READ_LIMIT - RANKING_DOCUMENT_RESERVE
+    )
+  })
+})

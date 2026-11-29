@@ -1,3 +1,9 @@
+import {
+  compareNewest,
+  type RankingKey,
+  type RankingMeta,
+  type RankingTally,
+} from './browseRanking'
 import type { ReadingRoomRank } from './readingRoomIndex'
 
 export type BrowseView = 'latest' | 'trending' | 'featured'
@@ -6,17 +12,40 @@ export type BrowseSort = 'newest' | 'oldest' | 'most_tipped' | 'title'
 export type BrowseSortableArticle = {
   title?: string
   publishedAt?: number
-  tipCount?: number
   highlightCount?: number
 }
 
-export type BrowseSortMeta = {
+export type BrowseSortMeta = RankingMeta & {
   featuredFallback?: boolean
   trendingFallback?: boolean
 }
 
-export function engagementScore(article: BrowseSortableArticle): number {
-  return (article.tipCount ?? 0) * 3 + (article.highlightCount ?? 0)
+/**
+ * The tip counts of one listing (lib/browseRanking.ts). `tallyOf` returns
+ * undefined for an article outside the counted window; the stored
+ * `tipCount` is never read.
+ */
+export type BrowseRanking<T> = {
+  keyOf: (article: T) => RankingKey
+  tallyOf: (article: T) => RankingTally | undefined
+  meta: RankingMeta
+}
+
+/** No counts: every article is outside the window (no tip ranks). */
+export function unrankedBrowse<T>(keyOf: (article: T) => RankingKey) {
+  return { keyOf, tallyOf: () => undefined, meta: {} } as BrowseRanking<T>
+}
+
+function tipsOf<T>(ranking: BrowseRanking<T>, article: T): number {
+  return ranking.tallyOf(article)?.count ?? 0
+}
+
+/** The trending score: 3 per counted tip in the window, plus highlights. */
+export function engagementScore<T extends BrowseSortableArticle>(
+  article: T,
+  ranking: BrowseRanking<T>
+): number {
+  return tipsOf(ranking, article) * 3 + (article.highlightCount ?? 0)
 }
 
 function comparePublishedAtDesc(
@@ -35,7 +64,8 @@ function comparePublishedAtAsc(
 
 function sortByLatest<T extends BrowseSortableArticle>(
   articles: T[],
-  sort: BrowseSort
+  sort: BrowseSort,
+  ranking: BrowseRanking<T>
 ): T[] {
   const copy = [...articles]
   if (sort === 'title') {
@@ -52,12 +82,15 @@ function sortByLatest<T extends BrowseSortableArticle>(
     return copy
   }
   if (sort === 'most_tipped') {
-    copy.sort((a, b) => {
-      const tipDiff = (b.tipCount ?? 0) - (a.tipCount ?? 0)
-      if (tipDiff !== 0) return tipDiff
-      return comparePublishedAtDesc(a, b)
-    })
-    return copy
+    // The window by count, then every other article newest first.
+    const newest = (a: T, b: T) =>
+      compareNewest(ranking.keyOf(a), ranking.keyOf(b))
+    const counted = copy.filter((a) => ranking.tallyOf(a) !== undefined)
+    const rest = copy.filter((a) => ranking.tallyOf(a) === undefined)
+    counted.sort(
+      (a, b) => tipsOf(ranking, b) - tipsOf(ranking, a) || newest(a, b)
+    )
+    return [...counted, ...rest.sort(newest)]
   }
   copy.sort(comparePublishedAtDesc)
   return copy
@@ -66,37 +99,38 @@ function sortByLatest<T extends BrowseSortableArticle>(
 export function sortArticlesForBrowse<T extends BrowseSortableArticle>(
   articles: T[],
   view: BrowseView,
-  sort: BrowseSort
+  sort: BrowseSort,
+  ranking: BrowseRanking<T>
 ): { articles: T[]; meta: BrowseSortMeta } {
-  const meta: BrowseSortMeta = {}
+  const meta: BrowseSortMeta = { ...ranking.meta }
+  const newest = (a: T, b: T) =>
+    compareNewest(ranking.keyOf(a), ranking.keyOf(b))
 
   if (view === 'latest') {
-    return { articles: sortByLatest(articles, sort), meta }
+    return { articles: sortByLatest(articles, sort, ranking), meta }
   }
 
   if (view === 'featured') {
-    const tipped = articles.filter((a) => (a.tipCount ?? 0) > 0)
+    // Only a counted article with a counted tip is Featured.
+    const tipped = articles.filter((a) => tipsOf(ranking, a) > 0)
     if (tipped.length === 0) {
       meta.featuredFallback = true
-      return { articles: sortByLatest(articles, 'newest'), meta }
+      return { articles: sortByLatest(articles, 'newest', ranking), meta }
     }
-    const sorted = [...tipped].sort((a, b) => {
-      const tipDiff = (b.tipCount ?? 0) - (a.tipCount ?? 0)
-      if (tipDiff !== 0) return tipDiff
-      return comparePublishedAtDesc(a, b)
-    })
+    const sorted = [...tipped].sort(
+      (a, b) => tipsOf(ranking, b) - tipsOf(ranking, a) || newest(a, b)
+    )
     return { articles: sorted, meta }
   }
 
-  const scored = [...articles].sort((a, b) => {
-    const scoreDiff = engagementScore(b) - engagementScore(a)
-    if (scoreDiff !== 0) return scoreDiff
-    return comparePublishedAtDesc(a, b)
-  })
+  const scored = [...articles].sort(
+    (a, b) =>
+      engagementScore(b, ranking) - engagementScore(a, ranking) || newest(a, b)
+  )
 
-  if (scored.every((a) => engagementScore(a) === 0)) {
+  if (scored.every((a) => engagementScore(a, ranking) === 0)) {
     meta.trendingFallback = true
-    return { articles: sortByLatest(articles, 'newest'), meta }
+    return { articles: sortByLatest(articles, 'newest', ranking), meta }
   }
 
   return { articles: scored, meta }
@@ -120,9 +154,15 @@ export function paginateBrowseArticles<T extends BrowseSortableArticle>(
   view: BrowseView,
   sort: BrowseSort,
   offset: number,
-  limit: number
+  limit: number,
+  ranking: BrowseRanking<T>
 ) {
-  const { articles: sorted, meta } = sortArticlesForBrowse(articles, view, sort)
+  const { articles: sorted, meta } = sortArticlesForBrowse(
+    articles,
+    view,
+    sort,
+    ranking
+  )
   const total = sorted.length
   const slice = sorted.slice(offset, offset + limit)
   return {
@@ -142,6 +182,8 @@ export function paginateReadingRoomMatches(
     sort = 'newest',
     author,
     bookmarkIds,
+    tallies,
+    rankingMeta = {},
   }: {
     page?: number
     limit?: number
@@ -149,6 +191,9 @@ export function paginateReadingRoomMatches(
     sort?: BrowseSort
     author?: string
     bookmarkIds?: string[]
+    /** Counts of the window (lib/browseRanking.ts), by article ID. */
+    tallies?: ReadonlyMap<string, RankingTally>
+    rankingMeta?: RankingMeta
   }
 ) {
   // Stable ties inherit the same order as the original browse source.
@@ -176,7 +221,34 @@ export function paginateReadingRoomMatches(
       b.articleId.localeCompare(a.articleId)
     )
   })
-  return paginateBrowseArticles(ordered, view, sort, (page - 1) * limit, limit)
+  return paginateBrowseArticles(
+    ordered,
+    view,
+    sort,
+    (page - 1) * limit,
+    limit,
+    readingRoomRanking(tallies, rankingMeta)
+  )
+}
+
+/** The ranking of reading-room rows from the window's counts. */
+export function readingRoomRanking(
+  tallies: ReadonlyMap<string, RankingTally> | undefined,
+  meta: RankingMeta = {}
+): BrowseRanking<ReadingRoomRank> {
+  return {
+    keyOf: readingRoomRankKey,
+    tallyOf: (row) => tallies?.get(row.articleId),
+    meta,
+  }
+}
+
+export function readingRoomRankKey(row: ReadingRoomRank): RankingKey {
+  return {
+    id: row.articleId,
+    publishedAt: row.publishedAt,
+    createdAt: row.createdAt,
+  }
 }
 
 export function rankReadingRoomWriters(rows: ReadingRoomRank[], limit: number) {

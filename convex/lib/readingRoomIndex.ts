@@ -388,7 +388,9 @@ export async function matchReadingRoomRows(
       title: row.title,
       publishedAt: row.publishedAt,
       createdAt: row.createdAt,
-      tipCount: row.tipCount,
+      // The writer, for the ranking window; the stored tip count is not
+      // passed on: ranking counts tips by the paid rule (#818).
+      writerId: row.authorId,
       highlightCount: row.highlightCount,
       tagOrder,
     })

@@ -5,7 +5,9 @@ import {
   normalizeBrowsePage,
   paginateReadingRoomMatches,
   rankReadingRoomWriters,
+  readingRoomRankKey,
 } from '@/convex/lib/articleBrowseSort'
+import { needsTipRanking, rankingWindow } from '@/convex/lib/browseRanking'
 import {
   READING_ROOM_HYDRATION_SIZE,
   READING_ROOM_SCAN_SIZE,
@@ -136,20 +138,37 @@ export function useReadingRoomArticles(args: ListArticlesArgs | 'skip') {
   const browse = args === 'skip' ? {} : args
   const { page, limit } = normalizeBrowsePage(browse)
   const { author, bookmarkIds, view, sort } = browse
-  const ranked = useMemo(
+  // A tip view counts the newest matches on the server by the paid rule
+  // (#818); the stored tip count is not part of the scan rows.
+  const rankIds = useMemo(
     () =>
-      results
-        ? paginateReadingRoomMatches(results, {
-            page,
-            limit,
-            author,
-            bookmarkIds,
-            view,
-            sort,
-          })
-        : undefined,
-    [results, page, limit, author, bookmarkIds, view, sort]
+      results && needsTipRanking(view ?? 'latest', sort ?? 'newest')
+        ? rankingWindow(results, readingRoomRankKey).map(
+            ({ articleId }) => articleId
+          )
+        : null,
+    [results, view, sort]
   )
+  const counts = useQuery(
+    api.articles.getRankingTallies,
+    rankIds ? { articleIds: rankIds } : 'skip'
+  )
+  const ranked = useMemo(() => {
+    if (!results || (rankIds && !counts)) return undefined
+    const { tallies, ...rankingMeta } = counts ?? { tallies: [] }
+    return paginateReadingRoomMatches(results, {
+      page,
+      limit,
+      author,
+      bookmarkIds,
+      view,
+      sort,
+      tallies: new Map(
+        tallies.map((t) => [t.articleId, { ...t, rowsRead: 0 }])
+      ),
+      rankingMeta,
+    })
+  }, [results, rankIds, counts, page, limit, author, bookmarkIds, view, sort])
 
   const ids = useMemo(
     () => ranked?.slice.map(({ articleId }) => articleId),

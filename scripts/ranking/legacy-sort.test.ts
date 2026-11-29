@@ -1,75 +1,45 @@
+import { createHash } from 'crypto'
 import { describe, expect, it } from 'vitest'
 
-import {
-  sortArticlesForBrowse,
-  type BrowseSort,
-  type BrowseView,
-} from '../../convex/lib/articleBrowseSort'
 import { legacySortArticlesForBrowse } from './legacyBrowseSort'
+import { generatedLists, SORTS, VIEWS } from './legacyFixtures'
 
-/** A small deterministic generator, so every run sees the same lists. */
-function rng(seed: number) {
-  let state = seed >>> 0
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0
-    return state / 2 ** 32
-  }
-}
-
-type Row = {
-  id: string
-  title?: string
-  publishedAt?: number
-  tipCount?: number
-  highlightCount?: number
-}
-
-function lists(count: number): Row[][] {
-  const next = rng(818)
-  const out: Row[][] = [[]]
-  for (let n = 0; n < count; n++) {
-    const size = 1 + Math.floor(next() * 12)
-    const rows: Row[] = []
-    for (let i = 0; i < size; i++) {
-      const pick = (p: number) => next() < p
-      rows.push({
-        id: `a${n}-${i}`,
-        ...(pick(0.9)
-          ? {
-              title: ['Zeta', 'alpha', 'Beta', 'beta', ''][
-                Math.floor(next() * 5)
-              ],
-            }
-          : {}),
-        ...(pick(0.9) ? { publishedAt: Math.floor(next() * 6) * 1000 } : {}),
-        ...(pick(0.8) ? { tipCount: Math.floor(next() * 4) } : {}),
-        ...(pick(0.8) ? { highlightCount: Math.floor(next() * 5) } : {}),
-      })
-    }
-    out.push(rows)
-  }
-  return out
-}
-
-const VIEWS: BrowseView[] = ['latest', 'trending', 'featured']
-const SORTS: BrowseSort[] = ['newest', 'oldest', 'most_tipped', 'title']
+/**
+ * The digest of the pre-#818 sort's output on the generated lists, from
+ * the function this file copies as it was at commit 63246001 (where this
+ * test compared the two directly). The copy must keep producing it.
+ */
+const PRE_818_DIGEST =
+  '28da833a173a76448f44651de125fa22df49cf54334dce096bde44c34262a092'
 
 describe('the frozen pre-#818 browse sort', () => {
-  it('equals the function it copies on 500 generated lists', () => {
+  it('reproduces the old function on 500 generated lists', () => {
+    const hash = createHash('sha256')
     let compared = 0
-    for (const rows of lists(500)) {
+    for (const rows of generatedLists(500)) {
       for (const view of VIEWS) {
         for (const sort of SORTS) {
-          const current = sortArticlesForBrowse(rows, view, sort)
-          const frozen = legacySortArticlesForBrowse(rows, view, sort)
-          expect(frozen.articles.map((r) => r.id)).toEqual(
-            current.articles.map((r) => r.id)
+          const result = legacySortArticlesForBrowse(rows, view, sort)
+          hash.update(
+            JSON.stringify([result.articles.map((a) => a.id), result.meta])
           )
-          expect(frozen.meta).toEqual(current.meta)
           compared++
         }
       }
     }
     expect(compared).toBe(501 * 12)
+    expect(hash.digest('hex')).toBe(PRE_818_DIGEST)
+  })
+
+  it('ranks by the stored count, which the app no longer reads', () => {
+    const rows = [
+      { id: 'old', publishedAt: 1, tipCount: 9 },
+      { id: 'new', publishedAt: 2, tipCount: 0 },
+    ]
+    expect(
+      legacySortArticlesForBrowse(rows, 'featured', 'newest').articles.map(
+        (r) => r.id
+      )
+    ).toEqual(['old'])
   })
 })
