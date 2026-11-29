@@ -1092,7 +1092,8 @@ describe('grant limits', () => {
       tab(admin).set_grant_limits({
         daily_cap: BigInt(3) * gift,
         reader_cap: BigInt(2) * gift,
-        key_cap: BigInt(2) * gift,
+        // Above the reader's cap, so the reader's total is what refuses.
+        key_cap: BigInt(4) * gift,
       })
     )
     const granted = await send('tab.grant_session', first(r1))

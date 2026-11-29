@@ -574,11 +574,11 @@ Errors: 48 `GrantCapAboveAmount`, 49 `GrantAccountInUse`, 50 `GrantKeyNotLive`, 
 
 The admin bounds what grantors can give, so the bound holds on chain whatever the server or a stolen grantor key does.
 
-| Function                                                     | Auth  | Preconditions                                       | Effects and events                                                      |
-| ------------------------------------------------------------ | ----- | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `set_grant_limits(daily_cap, reader_cap, key_cap)`           | admin | each `> 0` (`InvalidGrantLimits`)                   | Stores `GrantLimits`. Emits `GrantLimitsSet`.                           |
-| `grant_limits() -> Option<GrantLimits>`                      | none  |                                                     | View. `None` until the admin sets them.                                 |
-| `grant_day() -> GrantDay`, `granted_total(reader) -> i128`   | none  |                                                     | Views: the current grant day and what it gave; what a reader was given. |
+| Function                                                   | Auth  | Preconditions                     | Effects and events                                                      |
+| ---------------------------------------------------------- | ----- | --------------------------------- | ----------------------------------------------------------------------- |
+| `set_grant_limits(daily_cap, reader_cap, key_cap)`         | admin | each `> 0` (`InvalidGrantLimits`) | Stores `GrantLimits`. Emits `GrantLimitsSet`.                           |
+| `grant_limits() -> Option<GrantLimits>`                    | none  |                                   | View. `None` until the admin sets them.                                 |
+| `grant_day() -> GrantDay`, `granted_total(reader) -> i128` | none  |                                   | Views: the current grant day and what it gave; what a reader was given. |
 
 The rules, checked in `grant_session` and `grant_gift` before any transfer:
 
@@ -594,9 +594,9 @@ Arithmetic is checked (`Overflow`). A refused call cannot publish an event, beca
 
 Storage: `GrantLimits` and `GrantDay` in instance storage, and `GrantedTotal(Address)`, a persistent `i128` extended when written. They are new `TabKey` variants. `TabConfig` and every earlier entry are unchanged, so no migration is needed (`SCHEMA_VERSION` stays 1).
 
-| Event            | Topics             | Data                                   |
-| ---------------- | ------------------ | -------------------------------------- |
-| `GrantLimitsSet` | `grant_limits_set` | `daily_cap`, `reader_cap`, `key_cap`   |
+| Event            | Topics             | Data                                 |
+| ---------------- | ------------------ | ------------------------------------ |
+| `GrantLimitsSet` | `grant_limits_set` | `daily_cap`, `reader_cap`, `key_cap` |
 
 Errors: 53 `GrantLimitsUnset`, 54 `GrantDailyCapReached`, 55 `GrantReaderCapReached`, 56 `GrantKeyCapExceeded`, 57 `InvalidGrantLimits`.
 
