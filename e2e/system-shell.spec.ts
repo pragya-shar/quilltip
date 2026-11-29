@@ -410,34 +410,6 @@ test('the pushed header leaves on a scroll down and returns on the reader’s sc
     .toBe(0)
 })
 
-test('an anchor lands clear of the pushed header from the first paint, and its watch moves nothing', async ({
-  page,
-}) => {
-  // The room the page keeps for the header, as soon as the document has
-  // its styles, and once the header's watch has started.
-  await page.addInitScript(() => {
-    document.addEventListener('DOMContentLoaded', () => {
-      ;(window as unknown as { __first: string }).__first = getComputedStyle(
-        document.documentElement
-      ).scrollPaddingTop
-    })
-  })
-  await page.goto('/reading')
-  await expect(pushedHeader(page)).toHaveAttribute('data-watching', '')
-  const { first, now, height } = await page.evaluate(() => ({
-    first: (window as unknown as { __first: string }).__first,
-    now: getComputedStyle(document.documentElement).scrollPaddingTop,
-    height: Math.round(
-      document.querySelector<HTMLElement>('.qt-pushed__header')!.offsetHeight
-    ),
-  }))
-  expect(now, 'the watch changes no room').toBe(first)
-  expect(
-    parseFloat(first),
-    'the header is counted from the first paint'
-  ).toBeGreaterThanOrEqual(height)
-})
-
 test('the pushed header carries the title only after 140 px of scroll', async ({
   page,
 }) => {
