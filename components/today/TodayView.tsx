@@ -41,53 +41,58 @@ export function TodayView({
         nonce={nonce}
         dangerouslySetInnerHTML={{ __html: RESERVE_SCRIPT }}
       />
-      <OfflineNote />
-      {/* Not a <header>: a public page has no banner landmark. */}
-      <div className="qt-today__head">
-        <p className="qt-today__wordmark">Quilltip</p>
-        <p className="qt-today__intro">
-          Writing you can tip, down to the sentence.
-        </p>
-      </div>
-      <ResumeRows />
-      {!result ? (
-        <ReadingUnavailable what="Today" retryHref={retryHref} />
-      ) : result.opening ? (
-        <TodayOpening article={result.opening} nonce={nonce} />
-      ) : (
-        <>
-          {/* EmptyState sets its title in a paragraph; the page's one
+      <div className="qt-today__layout">
+        <OfflineNote />
+        {/* The main column: on a wide page More to read sits beside it. */}
+        <div className="qt-today__main">
+          {/* Not a <header>: a public page has no banner landmark. */}
+          <div className="qt-today__head">
+            <p className="qt-today__wordmark">Quilltip</p>
+            <p className="qt-today__intro">
+              Writing you can tip, down to the sentence.
+            </p>
+          </div>
+          <ResumeRows />
+          {!result ? (
+            <ReadingUnavailable what="Today" retryHref={retryHref} />
+          ) : result.opening ? (
+            <TodayOpening article={result.opening} nonce={nonce} />
+          ) : (
+            <>
+              {/* EmptyState sets its title in a paragraph; the page's one
               heading stays apart until it can take a level. */}
-          <Heading level={1} className="qt-visually-hidden">
-            Today
-          </Heading>
-          <EmptyState
-            icon={TodayIcon}
-            title="Nothing to read yet."
-            body="The first article published here opens Today."
-            action={
-              <Button href="/write" variant="primary">
-                Write the first article
-              </Button>
-            }
-          />
-        </>
-      )}
-      {result && result.more.length > 0 ? (
-        <MoreToday items={result.more} />
-      ) : null}
-      {/* Seam for later work: the finite mix of articles and paid lines,
+              <Heading level={1} className="qt-visually-hidden">
+                Today
+              </Heading>
+              <EmptyState
+                icon={TodayIcon}
+                title="Nothing to read yet."
+                body="The first article published here opens Today."
+                action={
+                  <Button href="/write" variant="primary">
+                    Write the first article
+                  </Button>
+                }
+              />
+            </>
+          )}
+        </div>
+        {result && result.more.length > 0 ? (
+          <MoreToday items={result.more} />
+        ) : null}
+        {/* Seam for later work: the finite mix of articles and paid lines,
           the Following row and the way into /lines (the "Top lines" row)
           come here, after passage identity and counts exist. Until then
           nothing here leads anywhere. The page stays finite: it ends. */}
-      {result?.opening ? (
-        <p className="qt-today__end">
-          You are up to date. New writing arrives through the day.
-        </p>
-      ) : null}
-      {/* Every state of Today names tipping (the line under the wordmark),
+        {result?.opening ? (
+          <p className="qt-today__end">
+            You are up to date. New writing arrives through the day.
+          </p>
+        ) : null}
+        {/* Every state of Today names tipping (the line under the wordmark),
           so every state says once that tips are practice money. */}
-      <TestnetNote className="qt-today__testnet" />
+        <TestnetNote className="qt-today__testnet" />
+      </div>
     </div>
   )
 }
