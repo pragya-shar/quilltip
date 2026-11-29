@@ -8,7 +8,7 @@ import { Notice } from '@/system/components/Notice'
 import {
   SIGNED_OUT_THIS_DEVICE,
   takeSignedOutThisDevice,
-} from '@/shell/signOut/thisDevice'
+} from '@/shell/signOut/note'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
 import { leaveWhenQuiet } from '@/lib/auth/leaveWhenQuiet'

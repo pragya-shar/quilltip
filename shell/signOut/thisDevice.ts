@@ -1,13 +1,21 @@
 /**
  * A sign-out the server did not answer in time ends on this device only
- * (shell/signOut/session.ts). The next page says so once: the note is kept
- * for this tab, read and removed by the page that shows it.
+ * (shell/signOut/session.ts): the stored sign-in is erased under Convex
+ * Auth's refresh lock, and again as the page goes. The next page says so
+ * once (shell/signOut/note.ts). Also the static fallback for when the
+ * sign-out's own code cannot load (`endOnThisDevice`).
  */
 
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import type { MarkerStorage } from './state'
+import { noteSignedOutThisDevice } from './note'
 
-const KEY = 'quilltip:signed-out-this-device'
+export {
+  NOTE_FRESH_MS,
+  SIGNED_OUT_THIS_DEVICE,
+  noteSignedOutThisDevice,
+  takeSignedOutThisDevice,
+} from './note'
 
 /** How long a sign-out waits for the server before it ends on this device. */
 export const SIGN_OUT_SERVER_LIMIT_MS = 4_000
@@ -24,10 +32,6 @@ export const REFRESH_LOCK = '__convexAuthRefreshToken'
 /** How long an erase waits for a refresh under way to end. Past it, the
  * erase goes ahead without the lock. */
 export const REFRESH_LOCK_WAIT_MS = 2_000
-
-/** How long "Signed out on this device." stays to be shown: the page that
- * shows it is the next one, reached at once. */
-export const NOTE_FRESH_MS = 60_000
 
 /** Convex Auth's stored sign-in: the session token and the refresh token. */
 const STORED_SESSION_PREFIXES = ['__convexAuthJWT', '__convexAuthRefreshToken']
@@ -119,40 +123,6 @@ export function eraseAgainOnLeave(
 
 export const UNVERIFIED_SIGN_OUT =
   'Sign-out could not be confirmed on this device. Reconnect and try again.'
-
-/** The words the next page shows. */
-export const SIGNED_OUT_THIS_DEVICE = 'Signed out on this device.'
-
-function tabStorage(): Storage | null {
-  try {
-    return typeof window === 'undefined' ? null : window.sessionStorage
-  } catch {
-    return null
-  }
-}
-
-/** Notes, for the next page in this tab, that sign-out ended here only,
- * with the time, so a later visit does not show it out of context. */
-export function noteSignedOutThisDevice(now = Date.now()) {
-  try {
-    tabStorage()?.setItem(KEY, String(now))
-  } catch {
-    // Storage refused: the sign-out still ended; only the words are lost.
-  }
-}
-
-/** Whether a sign-out ended here only within NOTE_FRESH_MS; removes the
- * note either way. */
-export function takeSignedOutThisDevice(now = Date.now()): boolean {
-  const storage = tabStorage()
-  try {
-    const at = Number(storage?.getItem(KEY) ?? NaN)
-    storage?.removeItem(KEY)
-    return Number.isFinite(at) && at <= now && now - at <= NOTE_FRESH_MS
-  } catch {
-    return false
-  }
-}
 
 /** Whether `call` settles within `limitMs`, whatever its result. */
 async function settlesWithin(call: () => Promise<unknown>, limitMs: number) {
