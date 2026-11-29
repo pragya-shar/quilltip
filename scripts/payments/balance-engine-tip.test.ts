@@ -221,6 +221,9 @@ function start() {
 const pairOfReader = () => `${fake.user}|session-${fake.user}`
 
 afterEach(async () => {
+  // A new browser for the next test: no lock left held by a send that
+  // never ends.
+  installWebLocks(true)
   await act(async () => root?.unmount())
   root = null
   for (const id of Object.keys(paymentsStore.get().registrations))

@@ -119,7 +119,11 @@ function defaultStore(): Store | null {
  * One outbox per page. Memory keeps the current page responsive when storage
  * is unavailable. A signed tip needs a durable save before submission.
  */
-export function createOutbox(store: Store | null = defaultStore()): Outbox {
+export function createOutbox(
+  store: Store | null = defaultStore(),
+  /** The clock that ages entries (`OUTBOX_MAX_AGE_MS`); a fixed one in tests. */
+  clock: () => number = Date.now
+): Outbox {
   let memory: OutboxEntry[] = []
   let version = 0
   const listeners = new Set<() => void>()
@@ -141,7 +145,7 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
     } catch {
       parsed = []
     }
-    const now = Date.now()
+    const now = clock()
     return Array.isArray(parsed)
       ? parsed
           .filter(isEntry)

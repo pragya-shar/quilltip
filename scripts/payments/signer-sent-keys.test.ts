@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSigner } from '@/lib/payments/live/signer'
 import { createSessionKeyStore } from '@/lib/stellar/v2/tab'
 import { noteSentKey } from '@/lib/addMoney/keyRequests'
+import { installWebLocks } from '../browser/webLocks'
+
+// happy-dom has no Web Locks; without them the signer reads unavailable.
+installWebLocks()
 
 const TAB = StrKey.encodeContract(Buffer.alloc(32, 5))
 const NOW = Date.UTC(2026, 10, 28, 12, 0, 0)

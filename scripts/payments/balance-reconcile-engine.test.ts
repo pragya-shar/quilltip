@@ -232,6 +232,8 @@ async function mountEngine() {
 }
 
 function start(mode: typeof fake.mode) {
+  // Before the engine mounts, so its 10 s question is on the clock tests move.
+  vi.useFakeTimers({ shouldAdvanceTime: true })
   fake.user = `reader-r${++users}`
   fake.mode = mode
   fake.submits.length = 0
@@ -277,6 +279,9 @@ async function nextCheck() {
 }
 
 afterEach(async () => {
+  // A new browser for the next test: no lock left held by a send that
+  // never ends.
+  installWebLocks(true)
   vi.useRealTimers()
   await act(async () => root?.unmount())
   root = null
@@ -300,7 +305,6 @@ describe('a tip whose answer was lost after the server accepted it', () => {
     expect(outbox()[0]!.submit?.signature).toBe('sig-1')
     // The server had accepted it; its answer for the request id says so.
     fake.server.accepted.set(requestId, receipt(requestId))
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     await nextCheck()
     await vi.waitFor(() => expect(phase()?.phase).toBe('sent'), {
       timeout: 3000,
@@ -320,7 +324,6 @@ describe('a tip whose answer was lost after the server accepted it', () => {
     start('lost-reply')
     fake.server.unreachable = true
     await pressUntilChecking()
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     await nextCheck()
     await nextCheck()
     expect(phase()?.phase).toBe('checking')
@@ -331,7 +334,6 @@ describe('a tip whose answer was lost after the server accepted it', () => {
     start('lost-reply')
     const requestId = await pressUntilChecking()
     fake.server.closed.add(requestId)
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     await nextCheck()
     await vi.waitFor(() => expect(phase()?.phase).toBe('failed'), {
       timeout: 3000,
@@ -349,7 +351,6 @@ describe('a duplicate reference', () => {
     start('duplicate')
     const requestId = await pressUntilChecking()
     fake.server.accepted.set(requestId, receipt(requestId))
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     await nextCheck()
     await vi.waitFor(() => expect(phase()?.phase).toBe('sent'), {
       timeout: 3000,
@@ -363,7 +364,6 @@ describe('a duplicate reference', () => {
       requestId,
       receipt(requestId, { articleId: OTHER, amountCents: 200, passage: null })
     )
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     await nextCheck()
     await vi.waitFor(() => expect(phase()?.phase).toBe('found'), {
       timeout: 3000,
@@ -411,7 +411,6 @@ describe('an outbox entry kept by an earlier page', () => {
     // The server answers: accepted, and it is this tip.
     fake.server.unreachable = false
     fake.server.accepted.set(requestId, receipt(requestId))
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     await nextCheck()
     await vi.waitFor(() => expect(outbox()).toHaveLength(0), { timeout: 3000 })
     // No voucher was signed again for it.
