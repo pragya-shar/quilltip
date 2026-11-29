@@ -299,6 +299,11 @@ test.describe('with script', () => {
     const neutral = page.getByRole('link', { name: 'You and settings' })
     await expect(neutral).toBeVisible()
     await expect(neutral).toHaveText('')
+    // A picture and no name: the picture.
+    await page.goto('/shelf?auth=signed-in&you=picture')
+    await expect(
+      page.getByRole('link', { name: 'You and settings' }).locator('img')
+    ).toHaveCount(1)
     // Signed out: no way to You on the Shelf.
     await page.goto('/shelf')
     await expect(

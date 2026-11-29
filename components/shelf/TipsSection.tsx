@@ -66,7 +66,7 @@ export function TipsSection({
                       <PassageMark state="mine">{tip.passage}</PassageMark>
                     ) : (
                       <span className="qt-shelf__whole">
-                        The whole article: {tip.article.title}
+                        The whole article: <bdi>{tip.article.title}</bdi>
                       </span>
                     )}
                   </span>
@@ -76,7 +76,7 @@ export function TipsSection({
                       size="s"
                       tone={tip.status === 'not-paid' ? 'muted' : 'default'}
                     />{' '}
-                    to {tip.counterparty.name}
+                    to <bdi>{tip.counterparty.name}</bdi>
                     <span aria-hidden="true"> · </span>
                     <span className="qt-visually-hidden">, </span>
                     {dayLabel(tip.at, now)}

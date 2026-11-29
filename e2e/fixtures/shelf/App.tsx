@@ -88,8 +88,8 @@ export function FixtureApp({ state }: { state: ShelfState }) {
         if (!signedIn) return null
         if (!answered) return undefined
         return {
-          name: state.you === 'unnamed' ? null : YOU_NAME(state),
-          avatar: null,
+          name: state.you === 'named' ? YOU_NAME(state) : null,
+          avatar: state.you === 'picture' ? '/images/fixture-avatar.png' : null,
         }
       },
       useRemoveKept: () => ({

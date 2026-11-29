@@ -49,10 +49,10 @@ export function KeptSection({
                     <PassageMark state="kept">{line.text}</PassageMark>
                   </span>
                   <span className="qt-shelf__meta">
-                    {line.writer}
+                    <bdi>{line.writer}</bdi>
                     <span aria-hidden="true"> · </span>
                     <span className="qt-visually-hidden">, </span>
-                    {line.articleTitle}
+                    <bdi>{line.articleTitle}</bdi>
                     <span aria-hidden="true"> · </span>
                     <span className="qt-visually-hidden">, </span>
                     {dayLabel(line.at, now)}

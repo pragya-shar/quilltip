@@ -9,7 +9,7 @@ import type {
  * One fixture page, from its query string:
  * - `auth`: signed-out (default), signed-in, loading (never answers);
  * - `tips`: ready (default: four tips), empty, unavailable;
- * - `you`: named (default) or unnamed: the signed-in person's name;
+ * - `you`: named (default), unnamed, or picture (a picture, no name);
  * - `kept`: ready (default), more (a second page after "Show more"),
  *   empty, unavailable, throw (the account's query throws while rendering,
  *   until the page sets `window.__shelfKeptFails = false`);
@@ -19,7 +19,7 @@ import type {
 export type ShelfState = {
   auth: 'signed-out' | 'signed-in' | 'loading'
   tips: 'ready' | 'empty' | 'unavailable'
-  you: 'named' | 'unnamed'
+  you: 'named' | 'unnamed' | 'picture'
   kept: 'ready' | 'more' | 'empty' | 'unavailable' | 'throw'
   long: boolean
   delay: number
@@ -34,7 +34,7 @@ export function shelfState(search: string): ShelfState {
   return {
     auth: pick('auth', ['signed-in', 'loading'], 'signed-out'),
     tips: pick('tips', ['empty', 'unavailable'], 'ready'),
-    you: pick('you', ['unnamed'], 'named'),
+    you: pick('you', ['unnamed', 'picture'], 'named'),
     kept: pick('kept', ['more', 'empty', 'unavailable', 'throw'], 'ready'),
     long: q.get('long') === '1',
     delay: Number(q.get('delay') ?? 300) || 0,

@@ -100,3 +100,14 @@ test('tip amounts on the Shelf come with the testnet line, once', () => {
   expect(html).toContain('$1.00')
   expect(html.match(/Testnet\. Practice money only\./g)).toHaveLength(1)
 })
+
+test('a stored name or title is isolated from the words around it', () => {
+  const tip = {
+    ...notPaid('expired', 0),
+    counterparty: { name: '\u202EJun Park', username: 'jun' },
+    article: { id: null, title: '\u2067A title', href: null },
+  } as ActivityItem
+  const html = render([tip])
+  expect(html).toContain('<bdi>\u202EJun Park</bdi>')
+  expect(html).toContain('<bdi>\u2067A title</bdi>')
+})
