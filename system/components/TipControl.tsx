@@ -10,6 +10,7 @@ import {
   amountChoosable,
   buttonAmount,
   labelAmount,
+  phaseShown,
   pressHoldAfter,
   tipButtonParts,
   tipNote,
@@ -41,7 +42,8 @@ export type TipHold = {
 }
 
 export type TipControlProps = {
-  /** `useTip(...).state` from hooks/payments. */
+  /** `useTip(...).state` from hooks/payments, as it is: a `failed` phase
+   * with a code is drawn by the code's outcome (`phaseShown`). */
   state: TipControlPhase
   /** The amount the button states and sends. Null when none fits. */
   amount: MoneyValue | null
@@ -101,7 +103,7 @@ const PRESS_LATCH_MS = 1000
  * key is refused, and a press waits for the phase to change.
  */
 export function TipControl({
-  state,
+  state: given,
   amount,
   amounts,
   onAmountChange,
@@ -118,6 +120,9 @@ export function TipControl({
   onOpenBalance,
   className,
 }: TipControlProps) {
+  // Only a confirmed refusal reads "not charged"; any other coded failure
+  // is checking.
+  const state = phaseShown(given)
   const trayId = useId()
   const noteId = useId()
   const [trayOpen, setTrayOpen] = useState(false)

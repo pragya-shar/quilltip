@@ -112,8 +112,13 @@ tip did not go through. Your $1 is back in your balance. You were not
 charged." (only for a refusal the server confirmed), "Offline. You can tip
 when you reconnect.", "Add money to tip $1". A failure code's outcome comes
 from one table, `tipOutcome` in system/money/tip.ts: refused or not known;
-a code with no row is not known. A duplicate reference is not known until the
-receipt accepted for it is read (`phaseAfterReceipt`): the same tip reads
+a code with no row is not known. Pass the money layer's `failed` phase as
+`state` as it is: the control draws a coded failure by its outcome
+(`phaseShown`), so a code that is not a confirmed refusal reads "Checking your
+tip", never "not charged". No code reads a not-known tip's outcome back yet,
+so it stays "Checking your tip" until the page changes it. A duplicate
+reference is not known until the receipt accepted for it is read
+(`phaseAfterReceipt`, which no page calls yet): the same tip reads
 Sent; another is `found`: "Previous tip found: $2 to Mara, for “Twenty
 grams”. Nothing more was sent.", with no Sent, nothing marked on this page,
 and the usual button for a new tip after a fresh press. After a refusal, the button states the
@@ -487,9 +492,9 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
   never a fill. Danger means failure
   only, never a negative amount. Money in uses `tone="in"`.
 - One testnet line, one phrase: "Quilltip runs on Stellar testnet. Tips are
-  practice money." `TestnetNote` carries it and nothing else. It sits in
-  four places only: the foot of Today, the foot of Balance, as fine print in
-  the one sheet where money first comes in, and the empty writer desk.
+  practice money." `TestnetNote` carries it and nothing else. Every screen
+  that shows money says it once, and so does the foot of Today, which names
+  tipping. No screen says it twice.
 - Counts say what they count: "132 tips", never "readers" unless the figure
   is a count of distinct readers.
 - A failed tip says "You were not charged." only when the server refused

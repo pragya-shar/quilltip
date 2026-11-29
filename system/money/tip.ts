@@ -41,15 +41,20 @@ export type TipControlPhase =
    * the button is the usual one, and a new tip takes a fresh press.
    */
   | { phase: 'found'; receipt: FoundReceipt }
-  /** Refused, confirmed by the server, or stopped before anything was
-   * sent: nothing was paid. */
-  | { phase: 'failed'; amount: MoneyValue }
-  /** Sent, and its answer lost: it may have been accepted. The page
-   * reconciles it with the same request; nothing new is sent meanwhile. */
+  /**
+   * A failure. With a `code` (the money layer's `failed` phase passed as
+   * is), the control draws it by the code's outcome (`phaseShown`): only a
+   * confirmed refusal says nothing was paid; any other code is `checking`.
+   * Without a code, the caller has already decided it is a refusal.
+   */
+  | { phase: 'failed'; amount: MoneyValue; code?: string }
+  /** Sent, and its answer lost: it may have been accepted. Nothing new is
+   * sent for this press. No code reads the tip's outcome back yet, so this
+   * phase stays until the page changes it. */
   | {
       phase: 'checking'
       amount: MoneyValue
-      /** The request being reconciled: the same one ends it. */
+      /** The request the tip was sent with, when known. */
       requestId?: string
     }
   | { phase: 'offline'; amount: MoneyValue }
@@ -255,6 +260,18 @@ export function phaseAfterFailure(
     : outcome === 'unknown'
       ? { phase: 'checking', amount, ...request }
       : { phase: 'failed', amount }
+}
+
+/**
+ * The phase the control draws: a `failed` phase that carries a code is
+ * drawn by that code's outcome (`phaseAfterFailure`), so `state` can be the
+ * money layer's phase as is and never says "not charged" for a tip that may
+ * have been accepted. Every other phase is drawn as given.
+ */
+export function phaseShown(state: TipControlPhase): TipControlPhase {
+  return state.phase === 'failed' && state.code !== undefined
+    ? phaseAfterFailure(state.code, state.amount)
+    : state
 }
 
 /** Said once when the reader cancels a hold. */
