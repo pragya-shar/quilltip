@@ -57,13 +57,21 @@ function harness(
     send?: { status: string; hash?: string }
     poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
     refuse?: Record<string, { code: string; message: string }>
+    /** Two tabs of one browser share these. */
+    store?: ReturnType<typeof createSessionKeyStore>
+    storage?: Storage
+    /** The envelope's hash, which differs per request. */
+    hash?: string
   } = {}
 ) {
-  const storage = memoryStorage()
-  const store = createSessionKeyStore({
-    indexedDB: new IDBFactory(),
-    forceFallback: true,
-  })
+  const storage = o.storage ?? memoryStorage()
+  const store =
+    o.store ??
+    createSessionKeyStore({
+      indexedDB: new IDBFactory(),
+      forceFallback: true,
+    })
+  const envelopeHash = o.hash ?? 'aa'.repeat(32)
   const calls: Calls = []
   const convex = {
     mutation: vi.fn(async (fn: unknown, args: Record<string, unknown>) => {
@@ -90,11 +98,11 @@ function harness(
     clock: async () => ({ sequence: 1_000, closedAt: NOW }),
     assemble: async () => ({
       xdr: 'UNSIGNED',
-      hash: 'aa'.repeat(32),
+      hash: envelopeHash,
       fee: o.fee ?? '953987',
     }),
     parse: (signedXdr) => ({
-      hash: signedXdr === 'SIGNED' ? (o.signedHash ?? 'aa'.repeat(32)) : 'x',
+      hash: signedXdr === 'SIGNED' ? (o.signedHash ?? envelopeHash) : 'x',
       source: READER,
     }),
     send: async (signedXdr) => {
@@ -601,5 +609,100 @@ describe('retiring keeps the newest key by the order sent', () => {
     expect(
       await h.store.getByPublicKey(h.scope, late.info.publicKey)
     ).not.toBeNull()
+  })
+})
+
+describe('two pages of one browser, both at the wallet at once', () => {
+  function tabs(o: { pollB?: 'FAILED' } = {}) {
+    const store = createSessionKeyStore({
+      indexedDB: new IDBFactory(),
+      forceFallback: true,
+    })
+    const storage = memoryStorage()
+    return {
+      storage,
+      a: harness({ store, storage, hash: 'aa'.repeat(32) }),
+      b: harness({ store, storage, hash: 'bb'.repeat(32), poll: o.pollB }),
+    }
+  }
+
+  it('sends the key once: the second page is refused at the send', async () => {
+    const { a, b } = tabs()
+    const pa = await a.services.prepare(addWithKey, READER)
+    const pb = await b.services.prepare(addWithKey, READER)
+    expect(pb.key!.publicKey).toBe(pa.key!.publicKey)
+    // Approve pressed in both before either wallet answers.
+    const [sa, sb] = await Promise.all([
+      a.services.approve(pa, READER),
+      b.services.approve(pb, READER),
+    ])
+    await a.services.submit(sa, pa)
+    const error = await b.services.submit(sb, pb).catch((e) => e)
+    expect((error as StepError).failure).toMatchObject({
+      kind: 'refused',
+      message: expect.stringMatching(/already sent from another page/),
+    })
+    expect(a.sent.length + b.sent.length).toBe(1)
+  })
+
+  it('keeps the first page’s note, so a failure of the second clears nothing', async () => {
+    const { a, b, storage } = tabs({ pollB: 'FAILED' })
+    const pa = await a.services.prepare(addWithKey, READER)
+    const pb = await b.services.prepare(addWithKey, READER)
+    const [sa, sb] = await Promise.all([
+      a.services.approve(pa, READER),
+      b.services.approve(pb, READER),
+    ])
+    await a.services.submit(sa, pa)
+    await b.services.submit(sb, pb).catch(() => {})
+    // Even a poll of the second page's hash finds nothing of its own.
+    await b.services.poll(
+      'bb'.repeat(32),
+      pb.maxTime,
+      new AbortController().signal
+    )
+    expect(sentKeyRequests(TAB, READER, storage)).toEqual([
+      {
+        publicKey: pa.key!.publicKey,
+        hash: 'aa'.repeat(32),
+        maxTime: pa.maxTime,
+      },
+    ])
+    const next = await a.services.prepare(addWithKey, READER)
+    expect(next.key!.publicKey).not.toBe(pa.key!.publicKey)
+  })
+})
+
+describe('the notes of sent keys', () => {
+  it('drops none, however many requests are waiting', () => {
+    const storage = memoryStorage()
+    for (let i = 0; i < 25; i++)
+      noteSentKey(
+        TAB,
+        READER,
+        {
+          publicKey: i.toString(16).padStart(64, '0'),
+          hash: `h${i}`,
+          maxTime: 0,
+        },
+        storage
+      )
+    expect(sentKeyRequests(TAB, READER, storage)).toHaveLength(25)
+  })
+
+  it('deletes this browser’s copy after a turn off confirmed on the network', async () => {
+    const h = harness()
+    const key = await h.store.generate(h.scope)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 6, publicKey: key.info.publicKey },
+    ])
+    await h.services.forgetKey(6, READER)
+    expect(await h.store.get(h.scope, 6)).toBeNull()
+  })
+
+  it('tells an old price in its own words', () => {
+    expect(refusalWords('TAB_PRICE_UNAVAILABLE')).toBe(
+      'Dollar amounts are not available right now. Try again in a few minutes.'
+    )
   })
 })

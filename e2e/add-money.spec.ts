@@ -503,6 +503,27 @@ test.describe('turning quick tips off', () => {
     expect(after.forgotten).toEqual([Number(after.signed[0]!.split(':')[1])])
   })
 
+  test('never says the device is off while another approval held here stayed on', async ({
+    page,
+  }) => {
+    await open(page, 'device=ready&connected&stop-fails&two-here', '/balance')
+    await press(
+      page
+        .locator('.qt-quick__device')
+        .first()
+        .getByRole('button', { name: 'Turn off' })
+    )
+    await press(
+      sheet(page).getByRole('button', { name: 'Turn off quick tips' })
+    )
+    await expect(sheet(page)).toContainText(
+      'This approval is off. Another approval on this device is still on: turn it off in Balance.'
+    )
+    await expect(sheet(page)).not.toContainText(
+      'Quick tips are off for this device.'
+    )
+  })
+
   test('declined in the wallet: never "nothing changed", and Confirm in wallet stays', async ({
     page,
   }) => {

@@ -114,3 +114,16 @@ describe('a failed request clears its own note only', () => {
     expect(sentKeyRequests(TAB, OTHER, storage)).toHaveLength(1)
   })
 })
+
+describe('one note per key', () => {
+  it('keeps the earlier request’s note and refuses another for the same key', () => {
+    const storage = memoryStorage()
+    expect(noteSentKey(TAB, READER, sent('aa'), storage)).toBe(true)
+    expect(
+      noteSentKey(TAB, READER, { ...sent('aa'), hash: 'later' }, storage)
+    ).toBe(false)
+    // The same request noted again is fine.
+    expect(noteSentKey(TAB, READER, sent('aa'), storage)).toBe(true)
+    expect(sentKeyRequests(TAB, READER, storage)).toEqual([sent('aa')])
+  })
+})

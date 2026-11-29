@@ -233,4 +233,30 @@ describe('a request priced in dollars', () => {
     // Stopping a key is not priced: it works with any price.
     await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
   })
+
+  it('refuses a price that is zero, negative or not a number, or read in the future', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    const amount = (BigInt(10) * XLM).toString()
+    for (const patch of [
+      { priceUsd: 0 },
+      { priceUsd: -1 },
+      { priceUsd: Number.NaN },
+      { fetchedAt: Date.now() + 24 * 3600_000 },
+      { fetchedAt: Number.NaN },
+    ]) {
+      await t.run(async (ctx) => {
+        const price = await ctx.db.query('xlmPriceCache').first()
+        await ctx.db.patch(price!._id, {
+          priceUsd: 0.12,
+          fetchedAt: Date.now(),
+          ...patch,
+        })
+      })
+      expect(
+        await errorCode(reader.mutation(api.tabs.prepareDeposit, { amount }))
+      ).toBe('TAB_PRICE_UNAVAILABLE')
+    }
+  })
 })
