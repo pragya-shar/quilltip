@@ -232,6 +232,31 @@ const isDocumentId: ArgCheck = (v) =>
     ? null
     : 'must be a document ID'
 
+/**
+ * Convex pagination options with exactly `numItems` (1 to `max`) and
+ * `cursor` (a page cursor or null), nothing else: no `maximumRowsRead`,
+ * `endCursor` or `id`.
+ */
+export function pageOptions(max: number): ArgCheck {
+  const count = integer(1, max)
+  return (v) => {
+    if (
+      !v ||
+      typeof v !== 'object' ||
+      Array.isArray(v) ||
+      Object.getPrototypeOf(v) !== Object.prototype
+    ) {
+      return 'must be an object with numItems and cursor'
+    }
+    const keys = Object.keys(v).sort()
+    if (keys.join(',') !== 'cursor,numItems') {
+      return 'must have exactly numItems and cursor'
+    }
+    const o = v as { numItems: unknown; cursor: unknown }
+    return count(o.numItems) ?? isCursor(o.cursor)
+  }
+}
+
 export const isNote: ArgCheck = (v) =>
   typeof v === 'string' && /^[\x20-\x7e]{1,500}$/.test(v)
     ? null
@@ -381,6 +406,12 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   'chain/indexer:ingestBackfill': {
     args: { events: isEventList },
     required: ['events'],
+  },
+  // Email lookup keys: one account per call, as the dry run lists it. It
+  // writes the key only, never an address.
+  'auth:applyEmailKey': {
+    args: { accountId: isDocumentId },
+    required: ['accountId'],
   },
 }
 
@@ -1304,7 +1335,14 @@ export function liveWindowWarning(
 }
 
 export type LiveWindowLogEntry = {
-  event: 'check' | 'allowed' | 'refused' | 'built' | 'finished' | 'dashboard'
+  event:
+    | 'check'
+    | 'allowed'
+    | 'refused'
+    | 'built'
+    | 'finished'
+    | 'dashboard'
+    | 'takeover'
   operation: string
   deployment?: string
   commit?: string
@@ -1315,6 +1353,8 @@ export type LiveWindowLogEntry = {
   sha256?: string
   /** The git tree the run's build was exported from and checked against. */
   tree?: string
+  /** takeover: the holder of the lock this run replaced (scripts/lib/live-lock.ts). */
+  replaced?: string
 }
 
 export function liveWindowLogPath(env: EnvLike, home = os.homedir()): string {
@@ -1338,6 +1378,7 @@ export function formatLiveWindowLogLine(
     exitCode: entry.exitCode ?? null,
     sha256: entry.sha256 ?? null,
     tree: entry.tree ?? null,
+    replaced: entry.replaced ?? null,
   })}\n`
 }
 

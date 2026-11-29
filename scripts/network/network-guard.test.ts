@@ -1423,6 +1423,7 @@ describe('window approval: the allowed operations', () => {
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
       'chain/tabReconcile:run',
+      'auth:applyEmailKey',
     ]
     for (const fn of LIVE_WINDOW_FUNCTIONS) {
       expect(windowCodes(['convex-run', fn])).toEqual(
@@ -1447,6 +1448,7 @@ describe('window approval: the allowed operations', () => {
       'earningsTotalsBackfill:reset',
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
+      'auth:applyEmailKey',
     ])
     expect(LIVE_WINDOW_OPERATIONS).toEqual([
       'deploy-dry-run',
@@ -1533,6 +1535,8 @@ describe('window approval: every runbook command', () => {
     ['chain/indexer:replayFrom', '{"fromLedger": 123456}'],
     ['chain/indexer:replayFrom', '{"fromLedger":123456,"gapBackfilled":true}'],
     ['chain/indexer:ingestBackfill', '{"events":[{"id":"0001"}]}'],
+    // Email normalization window: one account per call.
+    ['auth:applyEmailKey', `{"accountId":"${ROW_ID}"}`],
   ])('allows convex-run %s %s', (fn, json) => {
     const args =
       json === undefined ? ['convex-run', fn] : ['convex-run', fn, json]
@@ -1696,6 +1700,38 @@ describe('window approval: every runbook command', () => {
     ])
     expect(message).toContain('printable note')
     expect(message).not.toContain('SECRET-NOTE')
+  })
+})
+
+describe('window approval: the email lookup key step', () => {
+  it.each([
+    // Missing, extra or malformed arguments.
+    undefined,
+    '{}',
+    `{"accountId":"${ROW_ID}","to":"reader@example.test"}`,
+    `{"accountId":"${ROW_ID}","userId":"${ROW_ID}"}`,
+    '{"accountId":"Reader@Example.test"}',
+    '{"accountId":42}',
+    `{"accountIds":["${ROW_ID}"]}`,
+  ])('refuses apply with %s', (json) => {
+    const args =
+      json === undefined
+        ? ['convex-run', 'auth:applyEmailKey']
+        : ['convex-run', 'auth:applyEmailKey', json]
+    expect(windowCodes(args)).toEqual(['LIVE_WINDOW_OPERATION'])
+  })
+
+  it('refuses the plan and near names in the window', () => {
+    for (const fn of [
+      'auth:planEmailKeys',
+      'auth:applyemailkey',
+      'auth:applyEmailKey ',
+      'auth:applyEmailNormalization',
+    ]) {
+      expect(
+        windowCodes(['convex-run', fn, `{"accountId":"${ROW_ID}"}`])
+      ).toEqual(['LIVE_WINDOW_OPERATION'])
+    }
   })
 })
 
@@ -2178,6 +2214,51 @@ describe('window approval: backend guards on the live deployment', () => {
   })
 })
 
+/** A run lock for CLI tests: records calls, and can be held or stale. */
+function testLock(
+  events: string[] = [],
+  mode: 'free' | 'busy' | 'takeover' = 'free'
+) {
+  return (request: {
+    operation: string
+    deployment: string
+    takeOver: boolean
+  }) => {
+    events.push(
+      `lock ${request.deployment} ${request.operation}${request.takeOver ? ' take-over' : ''}`
+    )
+    if (mode === 'busy') {
+      throw new NetworkGuardError('live run lock', [
+        {
+          code: 'LIVE_LOCK_BUSY',
+          message:
+            'Another live run holds it: live-read read chain/config:getChainConfig, pid 4242 on host-a (user op) since 2026-12-15T02:59:00.000Z.',
+        },
+      ])
+    }
+    const holder = {
+      tool: 'live-window' as const,
+      operation: request.operation,
+      deployment: request.deployment,
+      pid: 1,
+      host: 'host-a',
+      user: 'op',
+      startedAt: '2026-12-15T03:00:00.000Z',
+      nonce: 'n',
+    }
+    return {
+      holder,
+      replaced:
+        mode === 'takeover'
+          ? { ...holder, tool: 'live-read' as const, pid: 4242 }
+          : null,
+      release: () => {
+        events.push('release')
+      },
+    }
+  }
+}
+
 describe('window CLI', () => {
   afterEach(() => vi.restoreAllMocks())
 
@@ -2191,10 +2272,12 @@ describe('window CLI', () => {
       spawn?: (args: string[]) => void
       stage?: (file: string) => { path: string; cleanup: () => void }
       buildFails?: boolean
+      lock?: 'free' | 'busy' | 'takeover'
     } = {}
   ) {
     const spawned: string[][] = []
     const built: string[] = []
+    const locked: string[] = []
     const logged: LiveWindowLogEntry[] = []
     const out: string[] = []
     for (const method of ['log', 'warn', 'error'] as const) {
@@ -2240,10 +2323,53 @@ describe('window CLI', () => {
         },
         sha256: sha256File,
         stage: options.stage ?? stageRestoreCopy,
+        lock: testLock(locked, options.lock),
       }
     )
-    return { code, spawned, logged, built, out: out.join('\n') }
+    return { code, spawned, logged, built, locked, out: out.join('\n') }
   }
+
+  it('takes the run lock before the build and releases it after, also on failure', () => {
+    const ok = cli(['run', 'env-set', 'CHAIN_V2_ENABLED', 'true'])
+    expect(ok.code).toBe(0)
+    expect(ok.locked).toEqual([
+      `lock ${LIVE} env-set CHAIN_V2_ENABLED`,
+      'release',
+    ])
+    const failed = cli(['run', 'deploy'], { buildFails: true })
+    expect(failed.locked).toEqual([`lock ${LIVE} deploy`, 'release'])
+    // Dashboard steps and dry checks send nothing and take no lock.
+    expect(cli(['run', 'pause']).locked).toEqual([])
+    expect(cli(['check', 'deploy']).locked).toEqual([])
+  })
+
+  it('runs nothing while another live run holds the lock', () => {
+    const result = cli(['run', 'deploy'], { lock: 'busy' })
+    expect(result.code).toBe(1)
+    expect(result.built).toEqual([])
+    expect(result.spawned).toEqual([])
+    expect(result.out).toContain('LIVE_LOCK_BUSY')
+    expect(result.out).toContain('pid 4242 on host-a')
+    expect(result.logged.map((e) => [e.event, e.codes ?? []])).toEqual([
+      ['refused', ['LIVE_LOCK_BUSY']],
+    ])
+  })
+
+  it('logs a takeover, and passes --take-over-lock on', () => {
+    const result = cli(
+      ['run', '--take-over-lock', 'env-set', 'CHAIN_V2_ENABLED', 'true'],
+      { lock: 'takeover' }
+    )
+    expect(result.code).toBe(0)
+    expect(result.locked[0]).toBe(
+      `lock ${LIVE} env-set CHAIN_V2_ENABLED take-over`
+    )
+    const takeover = result.logged.find((e) => e.event === 'takeover')
+    expect(takeover?.replaced).toContain('live-read')
+    expect(result.spawned).toEqual([['env', 'set', 'CHAIN_V2_ENABLED', 'true']])
+    // The flag is only read right after `run`.
+    expect(cli(['run', 'deploy', '--take-over-lock']).code).toBe(1)
+  })
 
   it('builds once per run from the approved commit, and runs nothing when the build fails', () => {
     const failed = cli(['run', 'deploy'], { buildFails: true })
@@ -2530,6 +2656,7 @@ describe('window log and local facts', () => {
       exitCode: null,
       sha256: null,
       tree: null,
+      replaced: null,
     })
     expect(
       guardError(() =>
@@ -2859,6 +2986,7 @@ describe('window approval: review gaps', () => {
         log: () => {},
         sha256: sha256File,
         stage: stageRestoreCopy,
+        lock: testLock(),
       }
     )
     vi.restoreAllMocks()
@@ -2888,6 +3016,7 @@ describe('window approval: review gaps', () => {
       log: () => {},
       sha256: sha256File,
       stage: stageRestoreCopy,
+      lock: testLock(),
     })
     vi.restoreAllMocks()
     expect(code).toBe(1)

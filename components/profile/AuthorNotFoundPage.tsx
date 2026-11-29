@@ -1,11 +1,9 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect } from 'react'
 import { FailurePageShell } from '@/components/error/FailurePageShell'
 import AppNavigation from '@/components/layout/AppNavigation'
 import { SiteFooter } from '@/components/layout/SiteFooter'
-import { WRITER_NOT_FOUND_TITLE } from '@/lib/seo/notFoundTitles'
 
 type AuthorNotFoundPageProps = {
   username: string
@@ -15,17 +13,8 @@ type AuthorNotFoundPageProps = {
 const ARTICLE_SEARCH_HREF = '/articles#reading-room-search'
 
 export function AuthorNotFoundPage({ username }: AuthorNotFoundPageProps) {
-  // The site 404 is prerendered with the general title, and this screen is
-  // chosen in the browser from the address (NotFoundScreen), so the page title
-  // is set here (#731).
-  useEffect(() => {
-    const previous = document.title
-    document.title = WRITER_NOT_FOUND_TITLE
-    return () => {
-      document.title = previous
-    }
-  }, [])
-
+  // The page title comes from where this screen is shown: the writer
+  // segment's metadata, or the site 404's one <title> (NotFoundScreen).
   return (
     <div className="failure-profile flex min-h-screen flex-col bg-ui-surface font-ui text-ui-foreground">
       <AppNavigation />

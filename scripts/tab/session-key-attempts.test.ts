@@ -1,9 +1,10 @@
 /**
- * Which WebCrypto failures select the fallback key, and which are retried
- * (#764). Only a definite "not supported" (no `subtle`, `NotSupportedError`)
- * or IndexedDB refusing the CryptoKey twice gives the extractable fallback;
- * any other failure is retried a bounded number of times, then the key step
- * fails with no key.
+ * Only protected keys (#764). A definite answer that this browser cannot
+ * hold one (no `subtle`, `NotSupportedError`, or IndexedDB refusing the
+ * CryptoKey twice) ends in PROTECTED_KEY_UNSUPPORTED with no key; any other
+ * failure is retried a bounded number of times, then ends in
+ * CRYPTO_UNAVAILABLE with no key. An in-page key is made only with the test
+ * option `forceFallback`.
  *
  * Every test here passes a `Crypto` that is not `globalThis.crypto`, so none
  * of them reads or fills the page's cached answer, and they pass in any
@@ -164,13 +165,18 @@ it('the numbers: 3 attempts, pauses of 100 then 200 ms', () => {
   expect(WEBCRYPTO_RETRY_PAUSE_MS).toBe(100)
 })
 
-describe('a definite "not supported" selects the fallback', () => {
+describe('a definite "not supported" makes no key: PROTECTED_KEY_UNSUPPORTED', () => {
   it('no subtle (an insecure context)', async () => {
     const noSubtle = {
       getRandomValues: crypto.getRandomValues.bind(crypto),
     } as unknown as Crypto
     expect(await supportsWebCryptoEd25519(noSubtle)).toBe(false)
-    expect(await generateWith(noSubtle)).toEqual(everywhere(NOBLE))
+    const { error, stored } = await failedGenerate(noSubtle)
+    expect(error).toMatchObject({
+      code: 'PROTECTED_KEY_UNSUPPORTED',
+      detail: ['1 check: unsupported'],
+    })
+    expect(stored).toEqual([])
   })
 
   for (const step of ['generateKey', 'sign', 'verify'] as const) {
@@ -179,7 +185,12 @@ describe('a definite "not supported" selects the fallback', () => {
         [step]: fail('NotSupportedError'),
       })
       expect(await supportsWebCryptoEd25519(fake)).toBe(false)
-      expect(await generateWith(fake)).toEqual(everywhere(NOBLE))
+      const { error, stored } = await failedGenerate(fake)
+      expect(error).toMatchObject({
+        code: 'PROTECTED_KEY_UNSUPPORTED',
+        detail: ['1 check: unsupported'],
+      })
+      expect(stored).toEqual([])
       // One check each: no retry after a definite answer.
       expect(calls[step]).toBe(2)
     })
@@ -335,11 +346,20 @@ describe('IndexedDB refusing the CryptoKey', () => {
     expect(calls.generateKey).toBe(4)
   })
 
-  it('twice: the fallback, as for an engine that cannot store a CryptoKey', async () => {
+  it('twice: no key, PROTECTED_KEY_UNSUPPORTED, as for an engine that cannot store a CryptoKey', async () => {
     const { crypto: fake, calls } = fakeCrypto({
       generateKey: unclonableOn(2, 4),
     })
-    expect(await generateWith(fake)).toEqual(everywhere(NOBLE))
+    const { error, stored } = await failedGenerate(fake)
+    expect(error).toMatchObject({
+      code: 'PROTECTED_KEY_UNSUPPORTED',
+      detail: [
+        '1 store: DataCloneError',
+        '2 store: DataCloneError',
+        'store: refused twice',
+      ],
+    })
+    expect(stored).toEqual([])
     expect(calls.generateKey).toBe(4)
   })
 
@@ -363,64 +383,39 @@ describe('IndexedDB refusing the CryptoKey', () => {
   })
 })
 
-describe("whenNoProtectedKey: 'reject': no key where none can be protected", () => {
-  const reject = { whenNoProtectedKey: 'reject' } as const
-
-  it('no subtle, and NotSupportedError from each step: PROTECTED_KEY_UNSUPPORTED, no key', async () => {
-    const engines = [
-      {
-        getRandomValues: crypto.getRandomValues.bind(crypto),
-      } as unknown as Crypto,
-      ...(['generateKey', 'sign', 'verify'] as const).map(
-        (step) => fakeCrypto({ [step]: fail('NotSupportedError') }).crypto
-      ),
-    ]
-    for (const engine of engines) {
-      const { error, stored } = await failedGenerate(engine, reject)
-      expect(error).toMatchObject({
-        code: 'PROTECTED_KEY_UNSUPPORTED',
-        detail: ['1 check: unsupported'],
-      })
-      expect(stored).toEqual([])
-    }
-  })
-
-  it('IndexedDB refusing the CryptoKey twice: PROTECTED_KEY_UNSUPPORTED, no key', async () => {
-    const { crypto: fake } = fakeCrypto({ generateKey: unclonableOn(2, 4) })
-    const { error, stored } = await failedGenerate(fake, reject)
-    expect(error).toMatchObject({
-      code: 'PROTECTED_KEY_UNSUPPORTED',
-      detail: [
-        '1 store: DataCloneError',
-        '2 store: DataCloneError',
-        'store: refused twice',
-      ],
-    })
-    expect(stored).toEqual([])
-  })
-
-  it('a failed attempt is still CRYPTO_UNAVAILABLE, not PROTECTED_KEY_UNSUPPORTED', async () => {
+describe('the in-page key only for test fixtures', () => {
+  it('a failed attempt is CRYPTO_UNAVAILABLE, not PROTECTED_KEY_UNSUPPORTED', async () => {
     const { crypto: fake } = fakeCrypto({ sign: fail('OperationError') })
-    const { error, stored } = await failedGenerate(fake, reject)
+    const { error, stored } = await failedGenerate(fake)
     expect(error).toMatchObject({ code: 'CRYPTO_UNAVAILABLE' })
     expect(stored).toEqual([])
   })
 
-  it('a supported engine still gets its protected key', async () => {
+  it('a supported engine gets its protected key', async () => {
     const { crypto: fake } = fakeCrypto()
-    const { store, reopen } = storeWith(fake, reject)
+    const { store, reopen } = storeWith(fake)
     const key = await store.generate(SCOPE)
     expect(await backendsOf(store, key, reopen)).toEqual(everywhere(WEBCRYPTO))
   })
 
-  it('forceFallback still makes the in-page key, for test fixtures', async () => {
-    const { crypto: fake } = fakeCrypto()
-    const { store, reopen } = storeWith(fake, {
-      ...reject,
-      forceFallback: true,
-    })
+  it('forceFallback makes the in-page key, readable everywhere as noble', async () => {
+    const { crypto: fake, calls } = fakeCrypto()
+    const { store, reopen } = storeWith(fake, { forceFallback: true })
     const key = await store.generate(SCOPE)
     expect(await backendsOf(store, key, reopen)).toEqual(everywhere(NOBLE))
+    expect(calls.generateKey).toBe(0)
+  })
+
+  it('without forceFallback, no answer or failure leads to an in-page key', async () => {
+    for (const fake of [
+      fakeCrypto({ generateKey: fail('NotSupportedError') }).crypto,
+      fakeCrypto({ sign: fail('OperationError') }).crypto,
+      fakeCrypto({ generateKey: unclonableOn(2, 4) }).crypto,
+    ]) {
+      const { error, stored } = await failedGenerate(fake)
+      expect(error).toBeInstanceOf(TabClientError)
+      expect(stored).toEqual([])
+    }
   })
 })
 

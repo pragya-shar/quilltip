@@ -4,8 +4,10 @@
  * keys, within a time limit.
  *
  * - One timer covers the whole step. At the limit the step rejects with
- *   `KeyStepTimeout`. The key store's own work keeps running: its IndexedDB
- *   transaction belongs to the store and is not aborted from here.
+ *   `KeyStepTimeout` and aborts the store's `generate`: no new WebCrypto
+ *   attempt starts and no key is stored after the limit (#764). A call
+ *   already running, such as an IndexedDB transaction, belongs to the store
+ *   and finishes on its own.
  * - A key that a timed-out step generated is deleted when it arrives, and
  *   this page never reuses it, also before the deletion commits. Its public
  *   key never left the browser, so the deletion is always safe.
@@ -63,11 +65,15 @@ export async function deviceKeyWithinLimit(input: {
 }): Promise<SessionKey> {
   const { store, scope } = input
   let timer: ReturnType<typeof setTimeout> | undefined
+  // At the limit the key store's attempts stop too: no new WebCrypto attempt
+  // starts and no key is stored after it (#764).
+  const stop = new AbortController()
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new KeyStepTimeout()),
-      input.limitMs ?? KEY_STEP_LIMIT_MS
-    )
+    timer = setTimeout(() => {
+      const timeout = new KeyStepTimeout()
+      stop.abort(timeout)
+      reject(timeout)
+    }, input.limitMs ?? KEY_STEP_LIMIT_MS)
   })
   try {
     const reuse = pendingLocalKey(
@@ -81,7 +87,7 @@ export async function deviceKeyWithinLimit(input: {
       : null
     let generated = false
     if (!key) {
-      const generating = store.generate(scope)
+      const generating = store.generate(scope, { signal: stop.signal })
       try {
         key = await Promise.race([generating, limit])
       } catch (error) {
