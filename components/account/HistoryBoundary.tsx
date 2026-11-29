@@ -1,7 +1,14 @@
 'use client'
 
 import { Component, type ReactNode } from 'react'
+import { HistoryNotice } from '@/components/account/HistoryNotice'
+import { TIP_HISTORY } from '@/lib/copy/tip-history'
 
+/**
+ * A tip history read that failed (`useQuery` throws its error). "Try again"
+ * mounts the reads anew: Convex drops a query when its last subscriber goes
+ * and asks the server again when one comes back.
+ */
 export class HistoryBoundary extends Component<
   { children: ReactNode },
   { failed: boolean }
@@ -13,17 +20,10 @@ export class HistoryBoundary extends Component<
   override render() {
     if (this.state.failed)
       return (
-        <div className="account-notice" role="alert">
-          <p>
-            Tip history couldn’t load. Your wallet settings are still available.
-          </p>
-          <button
-            className="account-text-link"
-            onClick={() => this.setState({ failed: false })}
-          >
-            Try again
-          </button>
-        </div>
+        <HistoryNotice
+          message={TIP_HISTORY.failed}
+          onRetry={() => this.setState({ failed: false })}
+        />
       )
     return this.props.children
   }
