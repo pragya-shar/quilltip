@@ -1150,28 +1150,36 @@ test.describe('the passkey button loads after the page', () => {
   })
 })
 
-test.describe('confirm it is you, over the screen', () => {
+test.describe('confirm it is you, over the sheet it was asked from', () => {
+  const changeSheet = (page: Page) => sheet(page, 'Where your earnings go')
   const changeButton = (page: Page) =>
-    page.getByRole('button', { name: 'Change where earnings go' })
+    changeSheet(page).getByRole('button', { name: 'Change where earnings go' })
   const confirmSheet = (page: Page) => sheet(page, 'Confirm it’s you')
+  const saves = (page: Page) =>
+    changeSheet(page).locator('[data-saves]').getAttribute('data-saves')
 
-  async function refused(page: Page, query = '') {
-    await page.goto(`/confirm?as-reader${query}`)
+  async function refused(page: Page) {
+    await page.goto('/confirm?as-reader')
+    await press(
+      page.getByRole('button', { name: 'Open where your earnings go' })
+    )
+    await settled(changeSheet(page))
     await press(changeButton(page))
     await expect(
-      page.getByText('To change where your earnings go, confirm it’s you.')
+      changeSheet(page).getByText(
+        'To change where your earnings go, confirm it’s you.'
+      )
     ).toBeVisible()
-    await expect(page.locator('[data-saves]')).toHaveAttribute(
-      'data-saves',
-      '0'
-    )
+    expect(await saves(page)).toBe('0')
   }
 
   test('the password of the signed-in account confirms; the change waits for its own press', async ({
     page,
   }) => {
     await refused(page)
-    await press(page.getByRole('button', { name: 'Confirm it’s you' }))
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
     const dialog = confirmSheet(page)
     await expect(dialog).toBeVisible()
     await settled(dialog)
@@ -1181,18 +1189,14 @@ test.describe('confirm it is you, over the screen', () => {
     await dialog.getByLabel('Password').fill(PASSWORD)
     await press(dialog.getByRole('button', { name: 'Confirm', exact: true }))
     await expect(dialog).toBeHidden()
-    await expect(page.getByText('Confirmed.')).toBeVisible()
-    // Focus is back on the change, and nothing was saved yet.
+    // The sheet it was asked from is still open, saying so, and nothing
+    // was saved yet: focus is on the change itself.
+    await expect(changeSheet(page)).toBeVisible()
+    await expect(changeSheet(page).getByText('Confirmed.')).toBeVisible()
     expect((await activeId(page)).text).toBe('Change where earnings go')
-    await expect(page.locator('[data-saves]')).toHaveAttribute(
-      'data-saves',
-      '0'
-    )
+    expect(await saves(page)).toBe('0')
     await press(changeButton(page))
-    await expect(page.locator('[data-saves]')).toHaveAttribute(
-      'data-saves',
-      '1'
-    )
+    await expect.poll(() => saves(page)).toBe('1')
     expect(
       await page.evaluate(
         () =>
@@ -1207,7 +1211,9 @@ test.describe('confirm it is you, over the screen', () => {
 
   test('a wrong password says so and confirms nothing', async ({ page }) => {
     await refused(page)
-    await press(page.getByRole('button', { name: 'Confirm it’s you' }))
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
     const dialog = confirmSheet(page)
     await settled(dialog)
     await dialog.getByLabel('Password').fill('not the password')
@@ -1216,51 +1222,19 @@ test.describe('confirm it is you, over the screen', () => {
     await expect(dialog).toBeVisible()
   })
 
-  test('closing it changes nothing, and a sheet open under it stays open', async ({
+  test('closing it changes nothing, and the sheet under it stays open', async ({
     page,
   }) => {
-    await page.goto('/confirm?as-reader')
-    await expect(changeButton(page)).toBeVisible()
-    await page.evaluate(() =>
-      (
-        window as unknown as { signinFixturePocket: () => void }
-      ).signinFixturePocket()
-    )
-    const under = page.getByRole('dialog')
-    await expect(under).toHaveCount(1)
-    await settled(under)
-    const underName = await under.getAttribute('aria-labelledby')
-    await page.evaluate(() =>
-      (
-        window as unknown as { signinFixtureConfirm: () => void }
-      ).signinFixtureConfirm()
-    )
-    const dialog = confirmSheet(page)
-    await expect(dialog).toBeVisible()
-    await settled(dialog)
-    await page.keyboard.press('Escape')
-    await expect(dialog).toBeHidden()
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            (window as unknown as { signinFixtureConfirmed: string | null })
-              .signinFixtureConfirmed
-        )
-      )
-      .toBe('cancelled')
-    await expect(
-      page.locator(`[role="dialog"][aria-labelledby="${underName}"]`)
-    ).toBeVisible()
-  })
-
-  test('closing it from the screen says nothing changed', async ({ page }) => {
     await refused(page)
-    await press(page.getByRole('button', { name: 'Confirm it’s you' }))
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
     const dialog = confirmSheet(page)
     await settled(dialog)
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
-    await expect(page.getByText('Nothing changed.')).toBeVisible()
+    await expect(changeSheet(page)).toBeVisible()
+    await expect(changeSheet(page).getByText('Nothing changed.')).toBeVisible()
+    expect(await saves(page)).toBe('0')
   })
 })

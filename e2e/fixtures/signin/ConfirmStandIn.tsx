@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { Button } from '../../../system/components/Button'
 import { Notice } from '../../../system/components/Notice'
+import { Sheet } from '../../../system/components/Sheet'
 import {
   ADDRESS_CHANGE_REFUSAL,
   CONFIRM_LABEL,
@@ -10,33 +11,22 @@ import {
   confirmItsYou,
   isSignInAgain,
 } from '../../../shell/confirmYou'
+import {
+  registerSheet,
+  type SheetComponentProps,
+} from '../../../shell/sheetRegistry'
 import { sheetStack } from '../../../shell/sheetStack'
 import { fixtureAuth } from './fakeAuth'
 
-// Stands in for a screen that changes where earnings go (Add money, the
+// Stands in for a sheet that changes where earnings go (Add money, the
 // editor's wallet): the change is refused on the session the page opened
 // with, as the server refuses an older session, and allowed once a new
-// sign-in was made. window.signinFixturePocket() opens the Pocket, a sheet
-// the confirm sheet must leave in place, and window.signinFixtureConfirm()
-// opens the confirm sheet over it. `data-saves` counts saved
-// changes.
+// sign-in was made. The confirm sheet opens over it and leaves it in
+// place. `data-saves` counts saved changes.
 const atLoad = fixtureAuth.signIns()
-// For the test of a sheet left in place: what the last call resolved to.
-const fixtureWindow = window as unknown as {
-  signinFixtureConfirm: () => void
-  signinFixtureConfirmed: string | null
-}
-fixtureWindow.signinFixtureConfirmed = null
-;(
-  window as unknown as { signinFixturePocket: () => void }
-).signinFixturePocket = () => void sheetStack.open('pocket')
-fixtureWindow.signinFixtureConfirm = () => {
-  void confirmItsYou().then((outcome) => {
-    fixtureWindow.signinFixtureConfirmed = outcome
-  })
-}
+const CHANGE_SHEET = 'fixture-earnings'
 
-export function ConfirmStandIn() {
+function ChangeBody() {
   const change = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
   const [refused, setRefused] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -56,10 +46,7 @@ export function ConfirmStandIn() {
     }
   }
   return (
-    <div className="qt-page" data-saves={saves}>
-      <h1 className="qt-heading" data-variant="title">
-        Where your earnings go
-      </h1>
+    <div className="qt-signin-sheet" data-saves={saves}>
       {note ? (
         <Notice tone="done" live>
           {note}
@@ -85,6 +72,28 @@ export function ConfirmStandIn() {
       ) : null}
       <Button variant="primary" ref={change} onClick={save}>
         Change where earnings go
+      </Button>
+    </div>
+  )
+}
+
+function ChangeSheet({ open, onClose }: SheetComponentProps) {
+  return (
+    <Sheet open={open} onClose={onClose} title="Where your earnings go">
+      <ChangeBody />
+    </Sheet>
+  )
+}
+registerSheet(CHANGE_SHEET, ChangeSheet)
+
+export function ConfirmStandIn() {
+  return (
+    <div className="qt-page">
+      <h1 className="qt-heading" data-variant="title">
+        Your wallet
+      </h1>
+      <Button variant="primary" onClick={() => sheetStack.open(CHANGE_SHEET)}>
+        Open where your earnings go
       </Button>
     </div>
   )
