@@ -105,6 +105,10 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = {
   // The prepare could not be reached: nothing was signed
   // (lib/tab-ui/tip-flow.ts).
   UNREACHABLE: 'refused',
+  // The signer asked for a fresh prepare twice: nothing was signed, and any
+  // earlier submit in that flow was refused by the server
+  // (lib/tab-ui/tip-flow.ts).
+  TAB_RETRY_EXHAUSTED: 'refused',
 }
 
 /** The outcome of a failure code: its row, else 'unknown'. */

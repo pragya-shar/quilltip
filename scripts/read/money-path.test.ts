@@ -178,6 +178,7 @@ describe('rule 3: what the reader is told after each outcome', () => {
       'EXPIRED_CONFIRMED',
       'UNREACHABLE',
       'STOPPED_key_missing',
+      'TAB_RETRY_EXHAUSTED',
     ])
       expect(tipOutcome(code), code).toBe('refused')
     // A throw or a missing receipt proves nothing: not known.
