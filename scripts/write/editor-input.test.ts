@@ -22,6 +22,7 @@ import {
 } from '@/lib/editor/extensions/PicturePlace'
 import { documentWords } from '@/lib/drafts/documentText'
 import { checkLimits } from '@/lib/drafts/limits'
+import { readerShowsExactly } from '@/lib/drafts/publishChecks'
 import { EMPTY_DOC, newLocalId } from '@/lib/drafts/record'
 import { MemoryStorage, freshStore } from './helpers'
 
@@ -670,5 +671,49 @@ describe('a pasted picture from another site', () => {
       sources
     )
     expect(out).toBe('<p></p>')
+  })
+})
+
+describe('what Publish checks is the stored form', () => {
+  it('a numbered list and a resized upload pass the reader-shows-exactly check once stored', () => {
+    const made = editor()
+    made.commands.setContent('<p>One</p>')
+    made.commands.selectAll()
+    made.commands.toggleOrderedList()
+    made.commands.insertContentAt(made.state.doc.content.size, {
+      type: 'resizableImage',
+      attrs: {
+        src: `${sources.storageOrigin}/api/storage/abc`,
+        alt: 'The ferry',
+        width: 320,
+        height: 200,
+      },
+    })
+    const raw = made.getJSON()
+    // The editor's own JSON holds defaults and nulls (start: 1,
+    // title: null); the session is handed the stored form, without them.
+    expect(readerShowsExactly(raw, sources)).toBe(false)
+    const stored = storedDoc(raw)
+    expect(stored.content?.[0]).toEqual({
+      type: 'orderedList',
+      content: [
+        {
+          type: 'listItem',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'One' }] },
+          ],
+        },
+      ],
+    })
+    expect(readerShowsExactly(stored, sources)).toBe(true)
+    // Content the reader would drop is still refused once stored.
+    const lost = storedDoc({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Kept.' }] },
+        { type: 'iframe', attrs: { src: 'https://elsewhere.example/' } },
+      ],
+    })
+    expect(readerShowsExactly(lost, sources)).toBe(false)
   })
 })
