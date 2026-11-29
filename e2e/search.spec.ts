@@ -1,0 +1,199 @@
+import { expect, test, type Page } from '@playwright/test'
+
+// Search (`/search?q=…`) on its fixture server: the real components,
+// rendered on the server and hydrated in the real shell. Fixture results:
+// "lamp" finds two articles, "zebra" none; `backend=down` fails the read.
+
+const noScript = (name: string) => name.endsWith('-no-script')
+const field = (page: Page) =>
+  page.getByRole('searchbox', { name: 'Search articles' })
+const results = (page: Page) =>
+  page.getByRole('region', { name: 'Articles' }).getByRole('listitem')
+
+test.describe('with no script', () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!noScript(info.project.name), 'Runs with JavaScript off')
+  })
+
+  test('the form is a plain GET: Enter loads the results page', async ({
+    page,
+  }) => {
+    await page.goto('/search')
+    await field(page).fill('lamp')
+    await field(page).press('Enter')
+    await expect(page).toHaveURL(/\/search\?q=lamp$/)
+    await expect(results(page)).toHaveCount(2)
+    await expect(
+      page.getByRole('link', { name: 'The Lamp on Orchard Street' })
+    ).toHaveAttribute('href', '/fixture-writer/the-lamp-on-orchard-street')
+  })
+
+  test('the first response holds the results for the query', async ({
+    request,
+  }) => {
+    const html = await (await request.get('/search?q=light')).text()
+    expect(html).toContain('The last keeper of the Ras al-Hadd light')
+    expect(html).not.toContain('<template id="B:')
+  })
+})
+
+test.describe('with script', () => {
+  test.beforeEach(({}, info) => {
+    test.skip(noScript(info.project.name), 'Runs with JavaScript on')
+  })
+
+  test('empty: the field, a hint, and no placeholder lists', async ({
+    page,
+  }) => {
+    await page.goto('/search')
+    await expect(field(page)).toBeVisible()
+    await expect(
+      page.getByText('Search articles by a word from the title or the text.')
+    ).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Articles' })).toHaveCount(0)
+    await expect(
+      page.getByRole('link', { name: 'Back to Today' })
+    ).toHaveAttribute('href', '/')
+  })
+
+  test('by keyboard: type, Enter, then Tab reaches the results', async ({
+    page,
+  }) => {
+    // WebKit's Tab skips links unless Alt is held, as Safari's own setting.
+    const tab =
+      page.context().browser()?.browserType().name() === 'webkit'
+        ? 'Alt+Tab'
+        : 'Tab'
+    await page.goto('/search')
+    // Skip link, back link, then the field: reached by Tab alone.
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press(tab)
+      if (await field(page).evaluate((el) => el === document.activeElement))
+        break
+    }
+    await expect(field(page)).toBeFocused()
+    await page.keyboard.type('light')
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/search\?q=light$/)
+    await expect(field(page)).toHaveValue('light')
+    await expect(results(page)).toHaveCount(1)
+    await field(page).focus()
+    await page.keyboard.press(tab)
+    await expect(page.getByRole('link', { name: 'Clear search' })).toBeFocused()
+    await page.keyboard.press(tab)
+    await expect(page.getByRole('button', { name: 'Search' })).toBeFocused()
+    await page.keyboard.press(tab)
+    await expect(
+      page.getByRole('link', {
+        name: 'The last keeper of the Ras al-Hadd light',
+      })
+    ).toBeFocused()
+  })
+
+  test('a tap anywhere on a result opens the article', async ({ page }) => {
+    await page.goto('/search?q=light')
+    const box = (await results(page).first().boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 12)
+    await expect(page).toHaveURL(/\/noor\/ras-al-hadd$/)
+  })
+
+  test('nothing found says so, with the query as text', async ({ page }) => {
+    await page.goto('/search?q=zebra')
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Nothing for “zebra”.' })
+    ).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Articles' })).toHaveCount(0)
+  })
+
+  test('a read that fails says so and offers to try the same search again', async ({
+    page,
+  }) => {
+    await page.goto('/search?q=lamp&backend=down')
+    await expect(
+      page.getByRole('heading', {
+        name: 'Search could not be loaded right now.',
+      })
+    ).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Try again' })).toHaveAttribute(
+      'href',
+      '/search?q=lamp'
+    )
+  })
+
+  test('a hostile query is text everywhere: no markup, no script', async ({
+    page,
+  }) => {
+    const hostile = '"><img src=x onerror="window.__ran=1">zebra'
+    await page.goto(`/search?q=${encodeURIComponent(hostile)}`)
+    await expect(field(page)).toHaveValue(hostile)
+    await expect(
+      page.getByRole('heading', { level: 2, name: `Nothing for “${hostile}”.` })
+    ).toBeVisible()
+    expect(await page.locator('main img').count()).toBe(0)
+    expect(
+      await page.evaluate(() => (window as { __ran?: number }).__ran)
+    ).toBeUndefined()
+  })
+
+  test('worst-case text: right to left where it is Arabic, clamped titles, no page scroll', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.goto('/search?q=worst')
+    await expect(results(page)).toHaveCount(2)
+    const rows = await page.evaluate(() =>
+      [...document.querySelectorAll('.qt-search__link, .qt-search__first')].map(
+        (node) => {
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const text = range.getBoundingClientRect()
+          const box = node.getBoundingClientRect()
+          return {
+            title: node.classList.contains('qt-search__link'),
+            arabic: /[\u0600-\u06FF]/.test(node.textContent ?? ''),
+            gap: Math.round(box.right - text.right),
+            lines: box.height / parseFloat(getComputedStyle(node).lineHeight),
+          }
+        }
+      )
+    )
+    const arabic = rows.filter((row) => row.arabic)
+    expect(arabic).toHaveLength(2)
+    for (const row of arabic) expect(row.gap).toBeLessThanOrEqual(1)
+    for (const row of rows)
+      expect(row.lines).toBeLessThanOrEqual(row.title ? 3.05 : 2.05)
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+  })
+
+  test('a long query is cut to 100 characters', async ({ page }) => {
+    await page.goto(`/search?q=${'lamp'.repeat(80)}`)
+    expect((await field(page).inputValue()).length).toBe(100)
+  })
+
+  test('landmarks: one main with a search region; a pushed screen has no bar', async ({
+    page,
+  }) => {
+    await page.goto('/search?q=lamp')
+    await expect(page.getByRole('main')).toHaveCount(1)
+    await expect(page.getByRole('search')).toHaveCount(1)
+    await expect(page.getByRole('banner')).toHaveCount(0)
+    await expect(page.getByRole('navigation')).toHaveCount(0)
+  })
+
+  for (const width of [360, 375, 390]) {
+    test(`no horizontal page scroll at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto(`/search?q=${'Unbreakablewordwithoutspaces'.repeat(3)}`)
+      await expect(page.getByRole('heading', { level: 2 })).toBeVisible()
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth
+        )
+      ).toBeLessThanOrEqual(0)
+    })
+  }
+})
