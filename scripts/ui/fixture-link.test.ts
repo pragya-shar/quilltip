@@ -14,12 +14,20 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import FixtureLink, { NEXT_LINK_ONLY_PROPS } from '../../e2e/fixtures/nft/link'
+import ShellFixtureLink from '../../e2e/fixtures/system/link'
 
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 g.IS_REACT_ACT_ENVIRONMENT = true
 
 const repo = path.resolve(import.meta.dirname, '../..')
 const STUB = 'e2e/fixtures/nft/link.tsx'
+/**
+ * The shell's fixtures (the new app's pages) share their own stand-in,
+ * which also gives `ref` and `useLinkStatus`; it takes Link's options off
+ * with the same list (`anchorProps`).
+ */
+const SHELL_STUB = 'e2e/fixtures/system/link.tsx'
+const STUBS = new Set([STUB, SHELL_STUB])
 
 /** Link props that are also anchor props; the stub passes these on. */
 const ANCHOR_PROPS = new Set([
@@ -69,7 +77,10 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('the fixture next/link stub', () => {
+describe.each([
+  [STUB, FixtureLink],
+  [SHELL_STUB, ShellFixtureLink],
+] as const)('the fixture next/link stub %s', (_stub, Stub) => {
   it('takes every Link option off before the <a>, without a React error', () => {
     const options = nextLinkOnlyProps()
     expect(options.length).toBeGreaterThan(0)
@@ -83,7 +94,7 @@ describe('the fixture next/link stub', () => {
     act(() => {
       root!.render(
         createElement(
-          FixtureLink,
+          Stub as typeof FixtureLink,
           {
             href: '/writer/article',
             className: 'card-link',
@@ -133,6 +144,12 @@ function resolvedTarget(file: string, target: string) {
   if (here) return path.join(path.dirname(file), here[1]!)
   const fromRoot = target.match(/\(root,\s*['"]([^'"]+)['"]/)
   if (fromRoot) return path.normalize(fromRoot[1]!)
+  // The shell's fixture servers: `here` is the server's folder, `system`
+  // the system fixture's (e2e/fixtures/system).
+  const fromHere = target.match(/\(here,\s*['"]([^'"]+)['"]/)
+  if (fromHere) return path.join(path.dirname(file), fromHere[1]!)
+  const fromSystem = target.match(/\(system,\s*['"]([^'"]+)['"]/)
+  if (fromSystem) return path.join('e2e/fixtures/system', fromSystem[1]!)
   const imported = target.match(/import\(\s*['"]([^'"]+)['"]/)
   if (imported) {
     const resolved = path.join(path.dirname(file), imported[1]!)
@@ -147,6 +164,9 @@ const MENTION = /next\\?\/link/
 /** Files that mention next/link without standing in for it, and why. */
 const NOT_STAND_INS: Record<string, string> = {
   [STUB]: 'the shared stub itself',
+  [SHELL_STUB]: "the shell's shared stub itself",
+  'e2e/fixtures/you/page.tsx':
+    'a comment that points at the stand-ins in its server.mjs',
   'scripts/ui/fixture-link.test.ts': 'this test',
   'scripts/perf/link-prefetch-guard.ts':
     "the #630 source guard: it reads the app's own next/link imports",
@@ -181,7 +201,7 @@ function problem(file: string, source: string) {
   const targets = wiredTargets(file, source)
   if (targets.length === 0)
     return `${file} mentions next/link, but no resolve hook or vi.mock in it points at ${STUB}`
-  const wrong = targets.filter((target) => target !== STUB)
+  const wrong = targets.filter((target) => !STUBS.has(target))
   if (wrong.length)
     return `${file} resolves next/link to ${wrong.join(', ')}, not ${STUB}`
   return undefined
@@ -193,7 +213,7 @@ const text = (file: string) => readFileSync(path.join(repo, file), 'utf8')
 describe('every next/link stand-in', () => {
   it('finds the fixture servers and unit mocks', () => {
     const wired = files.filter((file) => wiredTargets(file, text(file)).length)
-    expect(wired).toContain('e2e/fixtures/nft/server.mjs')
+    expect(wired).toContain('e2e/fixtures/system/server.mjs')
     expect(wired).toContain('e2e/fixtures/recovery/server.mjs')
     expect(wired).toContain('scripts/article-content/article-covers.test.tsx')
     expect(wired).toContain('scripts/beta/analytics-consent.test.ts')
@@ -251,7 +271,7 @@ describe('every next/link stand-in', () => {
 
   it('finds no other next/link stub file', () => {
     const stubs = sources('e2e').filter((file) => {
-      if (file === STUB) return false
+      if (STUBS.has(file)) return false
       return /export default function \w*Link\b/.test(text(file))
     })
     expect(stubs).toEqual([])

@@ -8670,6 +8670,38 @@ describe('tab tips that were never accepted (#706)', () => {
     expect(await pass(t)).toMatchObject({ expired: 0, kept: 0 })
   })
 
+  it('an expired tab tip that was never accepted moves no count, and a sync of its row changes nothing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { cents: 40 })
+    const prepared = await tipRow(t, p.prepareId)
+    const entries = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.query('tipCountEntries').collect()).filter(
+          (e) => e.rowId === String(p.prepareId)
+        )
+      )
+    const stats = () =>
+      t.run(async (ctx) => ctx.db.query('articleTipStats').collect())
+    const statsBefore = await stats()
+    expect(await entries()).toEqual([])
+
+    vi.setSystemTime(prepared.createdAt + LIFETIME_AND_MARGIN + 1)
+    expect(await pass(t)).toMatchObject({ expired: 1, kept: 0 })
+    expect((await tipRow(t, p.prepareId)).status).toBe('EXPIRED')
+    // The expiry writes no count, and none is owed: a tab tip counts only
+    // while its receipt is accepted or settled, and this one has none.
+    expect(await entries()).toEqual([])
+    expect(await stats()).toEqual(statsBefore)
+    expect(
+      await t.mutation(internal.counts.syncRow, {
+        source: 'tips',
+        rowId: String(p.prepareId),
+      })
+    ).toEqual({ changed: false, live: false, cents: 0 })
+    expect(await entries()).toEqual([])
+  })
+
   it('does not expire a tip whose submit is in flight at 299 s', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

@@ -138,7 +138,6 @@ describe('an article published without a receiving address', () => {
         })
       )
     ).toBe('ARTICLE_NOT_REGISTERED')
-
   })
 
   it('no public query presents it as taking tips', async () => {

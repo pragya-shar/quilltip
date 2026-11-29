@@ -584,7 +584,7 @@ describe('an outage', () => {
       expect(policy).not.toContain('unsafe-inline')
       const html = await response.text()
       expect(html).toContain(
-        '<h1>The articles could not be loaded right now.</h1>'
+        '<h1>This article could not be loaded right now.</h1>'
       )
       expect(policy).toContain(html.match(/nonce="([^"]+)"/)![1]!)
       expect(backend.reads).toBe(2)
