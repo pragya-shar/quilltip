@@ -567,7 +567,7 @@ test.describe('You rows at 375 and 412', () => {
 })
 
 // Quilltip never recovers money; an email restores the profile only.
-const ONLY_YOU = 'Only you can approve tips and withdrawals from your balance.'
+const ONLY_YOU = 'Only you can approve tips and withdrawals from money you add.'
 const NO_BACKUP =
   'If you lose every passkey and have no backup, this balance cannot be recovered.'
 

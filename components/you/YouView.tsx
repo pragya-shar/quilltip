@@ -26,9 +26,15 @@ import {
   YOU_PATH,
 } from './sheetIds'
 
-/** Said to every signed-in person, under Account. */
+/**
+ * Said to every signed-in person, under Account. True in every
+ * configuration the contract allows: a withdrawal and every tip from money
+ * the reader adds need the reader's own key. Practice money is narrower: a
+ * grantor's key alone can register a key that spends the gift, so the
+ * sentence names money you add, not the whole balance.
+ */
 export const ONLY_YOU =
-  'Only you can approve tips and withdrawals from your balance.'
+  'Only you can approve tips and withdrawals from money you add.'
 /** Added for a passkey account only; still true once a backup exists. */
 export const NO_BACKUP =
   'If you lose every passkey and have no backup, this balance cannot be recovered.'
