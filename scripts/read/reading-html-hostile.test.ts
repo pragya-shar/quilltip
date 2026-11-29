@@ -152,7 +152,7 @@ const SCHEMA_MARKS: Record<string, readonly string[]> = {
   underline: [],
   strike: [],
   code: [],
-  link: ['href', 'target', 'rel', 'class', 'title'],
+  link: ['href'],
 }
 
 /** A node of `type` with `attrs`, inside a parent that may hold it. */

@@ -1,6 +1,6 @@
 import { Extension, Node } from '@tiptap/core'
 import type { DOMOutputSpec } from '@tiptap/pm/model'
-import Link from '@tiptap/extension-link'
+import { createArticleLinkExtension } from '@/lib/tiptap/articleLink'
 import StarterKit from '@tiptap/starter-kit'
 import {
   ARTICLE_LINK_REL,
@@ -130,8 +130,9 @@ const ReadingAnchor = Extension.create({
 export function getReadingExtensions() {
   return [
     StarterKit.configure({ link: false, heading: { levels: [2, 3, 4] } }),
-    Link.configure({
-      openOnClick: false,
+    // The shared link mark (one attribute, `href`), with the reading
+    // view's own fixed attributes.
+    createArticleLinkExtension({ openOnClick: false }).configure({
       protocols: ['http', 'https', 'mailto'],
       HTMLAttributes: {
         rel: ARTICLE_LINK_REL,
