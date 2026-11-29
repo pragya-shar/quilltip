@@ -97,10 +97,4 @@ export const LEGACY_FONT_FALLBACK: readonly ({
     page: 'app/(legacy)/[username]/[slug]/page.tsx',
     gateMovement: true,
   },
-  {
-    name: 'guide',
-    path: '/guide',
-    page: 'app/(legacy)/guide/page.tsx',
-    gateMovement: true,
-  },
 ]

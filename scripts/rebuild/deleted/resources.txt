@@ -10,3 +10,5 @@ components/layout/resource-page.css
 components/legal
 components/analytics/AnalyticsPreferences.tsx
 e2e/support-contact.spec.ts
+app/(legacy)/guide
+app/(legacy)/status

@@ -1,4 +1,6 @@
 /* Resource pages (Help & Support, Contact, Privacy, Terms). Tokens only. */
+@layer base, components, surfaces;
+
 @layer surfaces {
   .qt-resource {
     padding-block-end: var(--qt-space-10);

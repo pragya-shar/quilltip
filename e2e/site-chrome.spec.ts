@@ -1,30 +1,26 @@
 import { test, expect } from '@playwright/test'
 
 // The resource pages (support, contact, privacy, terms) moved to the
-// application shell; their checks are e2e/resources.spec.ts. What remains
-// here is the legacy wallet help those pages used to link to.
+// application shell; their checks are e2e/resources.spec.ts. The old guide
+// and status pages now redirect to Help & Support; what remains here is the
+// legacy wallet help those pages used to lead to.
 
-test('status redirects to wallet practice while network guidance remains available', async ({
-  page,
-}) => {
-  await page.goto('/status')
-  await expect(page).toHaveURL(/\/wallet\/practice$/)
-  await expect(
-    page.getByRole('heading', {
-      name: 'Try your first wallet transfer.',
-      exact: true,
-    })
-  ).toBeVisible()
-  await expect(
-    page.getByRole('heading', { name: 'Platform Status', exact: true })
-  ).toHaveCount(0)
-})
-
-test('legacy guide reaches public wallet help and installation preserves the task', async ({
+test('the old guide and status pages land on Help & Support', async ({
   page,
 }) => {
   await page.goto('/guide')
-  await expect(page).toHaveURL(/\/wallet\/practice#wallet-help$/)
+  await expect(page).toHaveURL(/\/support#wallet$/)
+  await expect(
+    page.getByRole('heading', { name: 'Wallet and tipping help' })
+  ).toBeVisible()
+  await page.goto('/status')
+  await expect(page).toHaveURL(/\/support$/)
+})
+
+test('wallet help lists the wallets and keeps its place after a choice', async ({
+  page,
+}) => {
+  await page.goto('/wallet/practice#wallet-help')
   await expect(
     page.getByText(
       'Reading is free. A wallet is only needed to send or receive tips.',
