@@ -2416,3 +2416,46 @@ test('the check on a tipped line sits in the margin, never over the next sentenc
   expect(at.top).toBeGreaterThanOrEqual(at.lineTop - 1)
   expect(at.bottom).toBeLessThanOrEqual(at.lineBottom + 1)
 })
+
+test('marking any line never re-wraps its paragraph, at any phone width', async ({
+  page,
+}) => {
+  test.skip(touch(page) === false, 'Phone widths')
+  await open(page)
+  let changed: string[] = []
+  for (let width = 320; width <= 430; width += 6) {
+    await page.setViewportSize({ width, height: 800 })
+    // Each sentence of each one-text paragraph, wrapped in the chosen mark
+    // as the painter wraps it, then unwrapped: the paragraph's height must
+    // not change.
+    const found = await page.evaluate(() => {
+      const out: string[] = []
+      const body = document.getElementById('read-body')!
+      for (const p of Array.from(body.querySelectorAll('p'))) {
+        if (p.childNodes.length !== 1 || p.firstChild!.nodeType !== 3) continue
+        const text = p.firstChild!.textContent!
+        const ends: number[] = []
+        for (const m of text.matchAll(/[.!?]\s/g)) ends.push(m.index! + 1)
+        let start = 0
+        for (const end of [...ends, text.length]) {
+          const before = p.getBoundingClientRect().height
+          const middle = (p.firstChild as Text).splitText(start)
+          middle.splitText(end - start)
+          const mark = document.createElement('mark')
+          mark.className = 'qt-mark'
+          mark.dataset.state = 'chosen'
+          middle.replaceWith(mark)
+          mark.append(middle)
+          if (p.getBoundingClientRect().height !== before)
+            out.push(text.slice(start, end))
+          mark.replaceWith(middle)
+          p.normalize()
+          start = end + 1
+        }
+      }
+      return out
+    })
+    changed = changed.concat(found.map((s) => `${width}: ${s}`))
+  }
+  expect(changed).toEqual([])
+})

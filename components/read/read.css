@@ -131,9 +131,13 @@
     overflow-wrap: break-word;
     -webkit-tap-highlight-color: transparent;
   }
+  /* Plain wrapping, not "pretty": WebKit re-balances a pretty paragraph
+   * when a chosen or tipped line wraps part of it in a mark, so the words
+   * under the reader moved (94 of 1,792 sentence and width cases at 320 to
+   * 430 px; none with plain wrapping, in either engine). */
   .qt-read__prose p,
   .qt-read__prose li {
-    text-wrap: pretty;
+    text-wrap: wrap;
   }
   /* Each block of the writer's text takes its direction from its own first
    * letter: an Arabic paragraph runs right to left, its full stop at the
