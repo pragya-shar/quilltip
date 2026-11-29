@@ -62,7 +62,9 @@ import { retiredKeyIds } from '../forgetKeys'
 import { clearSentHash, keysThatCount, sentKeyRequests } from '../keyRequests'
 import {
   browserReservationDeps,
+  ScopeMismatch,
   cancelReservation,
+  promoteReservation,
   keysNotToReuse,
   releaseBound,
   requestSettled,
@@ -658,14 +660,22 @@ export function createLiveServices(
     hash: string,
     maxTime: number
   ) => {
-    const result = await reserveKey(deps, {
-      tab,
-      reader,
-      source,
-      request: { publicKey, hash, maxTime },
-      bound: () =>
-        boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
-    })
+    let result: Reservation
+    try {
+      result = await reserveKey(deps, {
+        tab,
+        reader,
+        source,
+        // Not sent yet: it counts only while this page holds the key.
+        request: { publicKey, hash, maxTime, approving: true },
+        bound: () =>
+          boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
+      })
+    } catch (error) {
+      if (error instanceof ScopeMismatch)
+        throw new StepError({ kind: 'not-ours' })
+      throw error
+    }
     if (result !== 'reserved')
       throw refusal(result, deps.locks() ? 'no-storage' : 'no-lock')
     reserved.set(hash, { key: publicKey.toLowerCase(), reader })
@@ -890,6 +900,19 @@ export function createLiveServices(
         reserved.delete(hash)
         cancelReservation(deps, c.tabContractId, source, prepared.key.publicKey)
       }
+      // Sent from here on: the note counts even if this page closes.
+      if (
+        prepared.key &&
+        !promoteReservation(
+          deps,
+          c.tabContractId,
+          source,
+          prepared.key.publicKey
+        )
+      ) {
+        refused()
+        throw refusal('busy')
+      }
       for (let attempt = 0; attempt < 6; attempt++) {
         let result: { status: string; hash?: string }
         try {
@@ -927,6 +950,20 @@ export function createLiveServices(
       } catch {
         // Stopped in Quilltip either way.
       }
+    },
+    drop(prepared, address) {
+      // A signature that came after the reader left is never sent: the
+      // key, and the reader's setup, are free again.
+      if (!prepared.key || prepared.payload.kind !== 'tx') return
+      const hash = prepared.payload.hash
+      if (!reserved.has(hash)) return
+      reserved.delete(hash)
+      cancelReservation(
+        deps,
+        deps.config().tabContractId,
+        address,
+        prepared.key.publicKey
+      )
     },
     async retireAfterBind(address) {
       // A bound key needs no hold: its note guards it until it is cleared.

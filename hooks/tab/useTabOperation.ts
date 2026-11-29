@@ -21,6 +21,7 @@ import {
   KeyReservationRefused,
   cancelReservation,
   keysNotToReuse,
+  promoteReservation,
   requestSettled,
   reserveKey,
   setupCheck,
@@ -447,10 +448,18 @@ export function useTabOperation(ctx: TabOperationContext) {
               publicKey: sendsKey,
               hash: `request:${services.newRequestId()}`,
               maxTime: req.maxTime,
+              // Not sent yet: it counts only while this page holds the key.
+              approving: true,
             },
           })
           if (reserved !== 'reserved') throw new KeyReservationRefused(reserved)
-          const outcome = await services.send(req, onStep)
+          const key = sendsKey
+          const outcome = await services.send(req, (step) => {
+            // Sent from here on: the note counts even if this page closes.
+            if (step === 'sending')
+              promoteReservation(deps, config.tabContractId, address, key)
+            onStep?.(step)
+          })
           // Not sent: the key is free again. Sent: the note stays until
           // the key is bound or its request can no longer be confirmed.
           if (outcome.status !== 'sent')

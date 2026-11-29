@@ -86,6 +86,8 @@ type World = {
   calls: string[]
   /** false: a browser without Web Locks. */
   locks?: boolean
+  /** The network's answer to a poll; SUCCESS by default. */
+  poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
   /** The browser, and this page of it: its locks and its storage. */
   browser: ReturnType<typeof browser>
   page: ReturnType<ReturnType<typeof browser>['open']>
@@ -179,7 +181,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
       onStep?.('sending')
       return { status: 'sent', hash: 'aa'.repeat(32) }
     },
-    poll: async () => 'SUCCESS',
+    poll: async () => world.poll ?? 'SUCCESS',
     keyStore: () => store,
     locksSupported: () => world.locks !== false,
     reservations: () => ({
@@ -494,6 +496,25 @@ describe('useTabOperation', () => {
       expect(next.publicKey.toLowerCase()).not.toBe(sent)
       // Its page holds the key until it is bound.
       expect(world.page.holding()).toContain(sentKeyLock(TAB, sent))
+    })
+
+    it('frees the key and the setup when the network reports the request failed', async () => {
+      const world = newWorld(openTab())
+      world.poll = 'FAILED'
+      await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual(['register_key'])
+      await new Promise((done) => setTimeout(done, 0))
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
+      expect(world.page.holding()).toEqual([])
+    })
+
+    it('marks the note sent once the send starts', async () => {
+      const world = newWorld(openTab())
+      world.poll = 'TIMEOUT'
+      await newKey(world, createSessionKeyStore(db))
+      const [note] = sentKeyRequests(TAB, READER, world.page.storage)
+      expect(note).toBeDefined()
+      expect(note).not.toHaveProperty('approving')
     })
 
     it('frees the key when the wallet declines', async () => {

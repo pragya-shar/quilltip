@@ -71,6 +71,8 @@ function harness(
     }>
     fee?: string
     signedHash?: string
+    /** The envelope's source account; the reader by default. */
+    source?: string
     connected?: string | null
     send?: { status: string; hash?: string }
     poll?: 'SUCCESS' | 'FAILED' | 'TIMEOUT'
@@ -129,7 +131,7 @@ function harness(
     }),
     parse: (signedXdr) => ({
       hash: signedXdr === 'SIGNED' ? (o.signedHash ?? envelopeHash) : 'x',
-      source: READER,
+      source: o.source ?? READER,
     }),
     send: async (signedXdr) => {
       sent.push(signedXdr)
@@ -1202,5 +1204,77 @@ describe('one reader’s setup with two keys in one page', () => {
     requestSettled(deps, 'aa'.repeat(32), 'TIMEOUT')
     await new Promise((done) => setTimeout(done, 0))
     expect(page.holding()).not.toContain(setupLock(TAB, READER))
+  })
+})
+
+describe('an approval the reader left', () => {
+  it('blocks nothing once its page has gone: nothing was sent', async () => {
+    const store = createSessionKeyStore({ indexedDB: new IDBFactory() })
+    const b = browser()
+    const [one, two] = [b.open(), b.open()]
+    const a = harness({ store, storage: one.storage, locks: one.locks })
+    const c = harness({
+      store,
+      storage: two.storage,
+      locks: two.locks,
+      hash: 'cc'.repeat(32),
+    })
+    const p = await a.services.prepare(addWithKey, READER)
+    // Approved, then the page closed before the send.
+    await a.services.approve(p, READER)
+    expect(sentKeyRequests(TAB, READER, one.storage)[0]).toMatchObject({
+      approving: true,
+    })
+    one.close()
+    two.sync()
+    expect(a.sent).toEqual([])
+    // Another tab may set up at once, with a key never sent.
+    const next = await c.services.prepare(addWithKey, READER)
+    expect(next.key).not.toBeNull()
+  })
+
+  it('counts while the approving page is open', async () => {
+    const store = createSessionKeyStore({ indexedDB: new IDBFactory() })
+    const b = browser()
+    const [one, two] = [b.open(), b.open()]
+    const a = harness({ store, storage: one.storage, locks: one.locks })
+    const c = harness({ store, storage: two.storage, locks: two.locks })
+    const p = await a.services.prepare(addWithKey, READER)
+    await a.services.approve(p, READER)
+    two.sync()
+    await expect(c.services.prepare(addWithKey, READER)).rejects.toMatchObject({
+      failure: { kind: 'refused', retry: false },
+    })
+  })
+
+  it('lets go of the reservation when the flow drops a late signature', async () => {
+    const page = browser().open()
+    const h = harness({ locks: page.locks })
+    const p = await h.services.prepare(addWithKey, READER)
+    await h.services.approve(p, READER)
+    h.services.drop(p, READER)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+    expect(page.holding()).toEqual([])
+    // A new set-up may start here at once.
+    await h.services.prepare(addWithKey, READER)
+  })
+
+  it('promotes the note at the send, so it counts after the page closes', async () => {
+    const h = harness()
+    const p = await h.services.prepare(addWithKey, READER)
+    const signed = await h.services.approve(p, READER)
+    await h.services.submit(signed, p)
+    expect(sentKeyRequests(TAB, READER, h.storage)[0]).not.toHaveProperty(
+      'approving'
+    )
+  })
+
+  it('refuses an envelope whose source is not the reader, before the wallet', async () => {
+    const h = harness({ source: 'G'.padEnd(56, 'X') })
+    const p = await h.services.prepare(addWithKey, READER)
+    expect(await code(h.services.approve(p, READER))).toBe('not-ours')
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
   })
 })

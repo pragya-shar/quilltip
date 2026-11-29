@@ -214,8 +214,9 @@ export function QuickTipsFlow({
       services
         .approve(prepared, reading.address)
         .then(async (signed) => {
-          // Cancelled while the wallet was open: never sent.
-          if (!isCurrent(n)) return
+          // Cancelled while the wallet was open: never sent, and its
+          // reservation goes.
+          if (!isCurrent(n)) return services.drop(prepared, reading.address!)
           setStep({ at: 'setting-up', prepared, slow: false, polled: null })
           const hash = await services.submit(signed, prepared)
           const result = await services.poll(

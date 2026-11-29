@@ -3,10 +3,14 @@ import { liveKeyGuards } from '@/lib/tab-ui/liveKeyGuards'
 import { deviceCauseOf } from '@/lib/addMoney/live/services'
 import {
   READER_LOCK_WAIT_MS,
+  ScopeMismatch,
   browserReservationDeps,
   cancelReservation,
+  promoteReservation,
   readerKeysLock,
+  releaseBound,
   reserveKey,
+  reservedHere,
   sentKeyLock,
   setupCheck,
   setupLock,
@@ -128,7 +132,7 @@ describe('reserving a device key', () => {
         request,
         bound: none,
       })
-    ).rejects.toThrow(/does not match the envelope source/)
+    ).rejects.toBeInstanceOf(ScopeMismatch)
     expect(page.holding()).toEqual([])
   })
 
@@ -210,6 +214,41 @@ describe('reserving a device key', () => {
     await new Promise((done) => setTimeout(done, READER_LOCK_WAIT_MS + 200))
     expect(signal.aborted).toBe(true)
   }, 10_000)
+})
+
+describe('confirming and releasing', () => {
+  it('refuses a new key at the reservation while another request may land', async () => {
+    const b = browser()
+    const [one, two] = [b.open(), b.open()]
+    await reserve(depsFor(one))
+    // Sent: the note counts whatever page holds the key.
+    promoteReservation(depsFor(one), TAB, READER, KEY)
+    one.close()
+    two.sync()
+    expect(
+      await reserve(depsFor(two), {
+        publicKey: 'cd'.repeat(32),
+        hash: 'bb'.repeat(32),
+      })
+    ).toBe('confirming')
+  })
+
+  it('lets go only of the bound keys of the reader', async () => {
+    const page = browser().open()
+    const deps = depsFor(page)
+    const old = {
+      publicKey: 'ef'.repeat(32),
+      hash: 'h0',
+      maxTime: 1_800_000_000,
+    }
+    expect(await reserve(deps, old)).toBe('reserved')
+    expect(await reserve(deps)).toBe('reserved')
+    releaseBound(deps, TAB, READER, new Set([KEY]))
+    await tick()
+    expect(reservedHere(page.locks)).toEqual(['ef'.repeat(32)])
+    expect(page.holding()).toContain(sentKeyLock(TAB, 'ef'.repeat(32)))
+    expect(page.holding()).not.toContain(sentKeyLock(TAB, KEY))
+  })
 })
 
 describe('the live wiring', () => {

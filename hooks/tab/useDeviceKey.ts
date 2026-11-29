@@ -183,6 +183,7 @@ export function useDeviceKey(
         services.reservations().storage()
       ).some(
         (r) =>
+          !r.approving &&
           stillConfirming(r, now) &&
           (localKeys ?? []).some(
             (k) =>

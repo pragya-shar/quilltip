@@ -425,6 +425,7 @@ export const emulatedServices: AddMoneyServices = {
     }
     return 'SUCCESS'
   },
+  drop() {},
   async retireAfterBind() {
     // The newest key this browser holds is kept; the older ones retire.
     const here = reading.keys.filter((k) => k.here && !k.revoked)

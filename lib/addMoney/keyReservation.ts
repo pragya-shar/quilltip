@@ -25,6 +25,16 @@
  * This page's reservations are kept in one registry here, and every place
  * that binds keys (Balance's device read, the older screens' key read)
  * calls `releaseBound`, so a bound key's holds always go.
+ *
+ * A note is written as `approving` before the wallet signs, and promoted
+ * at the send. An approving note counts only while a page holds its key,
+ * so a reader who leaves while the wallet is open blocks nothing.
+ *
+ * Known limits:
+ * - A page restored from the back-forward cache may trust a registry
+ *   whose locks the browser freed; the note still keeps the key from being
+ *   sent again.
+ * - A one-off storage failure reads as no storage until the next reading.
  */
 import {
   crossTabLockName,
@@ -38,6 +48,7 @@ import {
   CONFIRM_GRACE_MS,
   clearSentKey,
   noteSentKey,
+  promoteSentKey,
   sentKeyRequests,
   sentPublicKeys,
   stillConfirming,
@@ -97,22 +108,36 @@ export function keysNotToReuse(
   return sentPublicKeys(sentKeyRequests(tab, reader, deps.storage()))
 }
 
-/** A request of this reader's that may still register a key other than
- * `except` (lower case), its key not bound here. */
-function stillSettingUp(
+/**
+ * A request of this reader's that may still register a key other than
+ * `except` (lower case), its key not bound here. A request still being
+ * approved counts only while a page holds its key: a page that left while
+ * the wallet was open sent nothing. Run it under the reader's lock: a free
+ * key lock is taken and given back at once.
+ */
+async function stillSettingUp(
   deps: Pick<ReservationDeps, 'storage' | 'now'>,
+  locks: LockManagerLike,
   tab: string,
   reader: string,
   bound: ReadonlySet<string>,
   except: string | null
-): boolean {
+): Promise<boolean> {
   const now = deps.now()
-  return sentKeyRequests(tab, reader, deps.storage()).some(
+  const open = sentKeyRequests(tab, reader, deps.storage()).filter(
     (r) =>
       r.publicKey !== except &&
       !bound.has(r.publicKey) &&
       stillConfirming(r, now)
   )
+  for (const r of open) {
+    if (!r.approving) return true
+    const name = sentKeyLock(tab, r.publicKey)
+    const hold = await holdCrossTabLock(name, locks)
+    if (hold === 'taken') releaseCrossTabLock(name, locks)
+    else if (hold === 'held' || hold === 'mine') return true
+  }
+  return false
 }
 
 // ---------------------------------------------------------------------------
@@ -185,7 +210,7 @@ export async function setupCheck(
       if (hold === 'taken') releaseCrossTabLock(name, locks)
       if (hold === 'held') return 'in-progress' as const
       if (hold === 'unsupported') return 'busy' as const
-      if (stillSettingUp(deps, tab, reader, await bound(), null))
+      if (await stillSettingUp(deps, locks, tab, reader, await bound(), null))
         return 'confirming' as const
       return 'free' as const
     },
@@ -195,10 +220,20 @@ export async function setupCheck(
   return outcome.ran ? outcome.value : 'busy'
 }
 
+/** The envelope's source is not the reader whose key is reserved. */
+export class ScopeMismatch extends Error {
+  constructor() {
+    super('The key scope does not match the envelope source')
+    this.name = 'ScopeMismatch'
+  }
+}
+
 /**
  * Reserves `request.publicKey` for this request, before the wallet is
- * asked. `source` is the envelope's source account: it must be the reader
- * whose key this is, or nothing is reserved. Releases only what this call
+ * asked; note it with `approving: true`, and promote it at the send
+ * (`promoteReservation`). `source` is the envelope's source account: it
+ * must be the reader whose key this is, or nothing is reserved
+ * (`ScopeMismatch`). Releases only what this call
  * took. If the reader's lock is lost mid-way, waits for the step to end and
  * undoes what it did.
  */
@@ -215,8 +250,7 @@ export async function reserveKey(
   const { tab, reader, request } = input
   // A key is registered for the envelope's source: a scope for another
   // reader would note it, and lock it, under the wrong name.
-  if (input.source !== reader)
-    throw new Error('The key scope does not match the envelope source')
+  if (input.source !== reader) throw new ScopeMismatch()
   const locks = deps.locks()
   if (!locks || !deps.storage()) return 'cannot-keep'
   const keyName = sentKeyLock(tab, request.publicKey)
@@ -248,7 +282,9 @@ export async function reserveKey(
       )
     )
       return 'sent-elsewhere'
-    if (stillSettingUp(deps, tab, reader, await input.bound(), key))
+    if (
+      await stillSettingUp(deps, locks, tab, reader, await input.bound(), key)
+    )
       return 'confirming'
     // Noted before the wallet is asked: a request that may register this
     // key counts from now, even if this page closes.
@@ -280,6 +316,17 @@ export async function reserveKey(
   }
   // A lock manager exists: a failed request is this time only.
   return 'busy'
+}
+
+/** The request is being sent now: its note counts from here on, even if
+ * this page closes. False when the note could not be written. */
+export function promoteReservation(
+  deps: Pick<ReservationDeps, 'storage'>,
+  tab: string,
+  reader: string,
+  publicKey: string
+): boolean {
+  return promoteSentKey(tab, reader, publicKey, deps.storage())
 }
 
 /** The request will not be sent, or failed: its note and holds go. */
