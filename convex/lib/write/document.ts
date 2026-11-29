@@ -7,11 +7,20 @@
  *   form (`publishedDocument`): what the reading sanitiser returns, so no
  *   reader of the stored document gets a node, mark, link or image the
  *   reading view would not show.
+ * - Readability (publish): the reading form must lose nothing a reader would
+ *   see: every node, every character of text, every mark, every picture.
+ *   A document that would show less than the writer wrote is refused
+ *   (`document-not-readable`). Normalising is not a loss: an attribute
+ *   outside the allowlist or at its default is dropped, a dimension written
+ *   as digits becomes a number, a heading level outside 2 to 4 reads as 2,
+ *   `image` reads as `resizableImage`, an embed address is rebuilt from its
+ *   video id.
  */
 import type { JSONContent } from '@tiptap/core'
 import { articleReadingText, countWords } from '../../../lib/reading-time'
 import { UNREADABLE_PICTURE_REFUSAL } from '../../../lib/security/imageSourceRefusal'
 import {
+  READING_NODE_ALIASES,
   sanitizeReadingDoc,
   type ReadingSources,
 } from '../../../lib/tiptap/sanitizeReadingDoc'
@@ -147,6 +156,8 @@ export type PublishRefusal =
   /** A picture the reading view would not show (another site's, or another
    * deployment's storage): never dropped silently. */
   | 'image-not-allowed'
+  /** Text, a node or a mark the reading view would not show. */
+  | 'document-not-readable'
 
 /** The picture nodes of a document: the editor's images. */
 function pictureCount(content: unknown): number {
@@ -162,12 +173,93 @@ function pictureCount(content: unknown): number {
   return count
 }
 
+type Json = Record<string, unknown>
+
+const isJson = (value: unknown): value is Json =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Blocks that show nothing while empty; an empty one is not counted. */
+const EMPTY_BLOCKS = new Set([
+  'paragraph',
+  'heading',
+  'blockquote',
+  'bulletList',
+  'orderedList',
+  'listItem',
+  'codeBlock',
+])
+
+/**
+ * Text as a reader sees it, the way the sanitiser reads it: CRLF and CR as
+ * LF, no C0 controls other than tab and line feed, and no bidirectional
+ * controls (the sanitiser drops them from link text). Invisible either way,
+ * so a difference in them is no loss.
+ */
+const seenText = (text: string) =>
+  text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B-\u001F\u202A-\u202E\u2066-\u2069]/g, '')
+
+/** The mark types of a text node, sorted. */
+function markKey(marks: unknown): string {
+  if (!Array.isArray(marks)) return ''
+  const types = new Set<string>()
+  for (const mark of marks)
+    if (isJson(mark) && typeof mark.type === 'string') types.add(mark.type)
+  return [...types].sort().join(',')
+}
+
+/**
+ * What a reader sees of a document, in order: each text with its marks, each
+ * leaf node (picture, embed, break, rule, or any unknown one), and the
+ * opening and closing of each block that holds something. Attribute values
+ * are not part of it, except through the sanitiser dropping a node or mark
+ * whose address it refuses.
+ */
+function readingAtoms(content: unknown): string[] {
+  const atoms: string[] = []
+  const visit = (node: unknown) => {
+    if (!isJson(node) || typeof node.type !== 'string') return
+    const type = Object.prototype.hasOwnProperty.call(
+      READING_NODE_ALIASES,
+      node.type
+    )
+      ? READING_NODE_ALIASES[node.type]!
+      : node.type
+    if (type === 'text') {
+      const text = typeof node.text === 'string' ? seenText(node.text) : ''
+      if (text !== '') atoms.push(`text:${markKey(node.marks)}:${text}`)
+      return
+    }
+    const children = Array.isArray(node.content) ? node.content : []
+    if (children.length === 0) {
+      if (!EMPTY_BLOCKS.has(type)) atoms.push(`leaf:${type}`)
+      return
+    }
+    const before = atoms.length
+    atoms.push(`open:${type}`)
+    children.forEach(visit)
+    // A block whose children show nothing shows nothing.
+    if (atoms.length === before + 1 && EMPTY_BLOCKS.has(type)) atoms.pop()
+    else atoms.push(`close:${type}`)
+  }
+  visit(content)
+  return atoms
+}
+
+/** Whether the reading form shows everything the document holds. */
+export function showsEverything(content: unknown, reading: unknown): boolean {
+  const a = readingAtoms(content)
+  const b = readingAtoms(reading)
+  return a.length === b.length && a.every((atom, i) => atom === b[i])
+}
+
 /**
  * What a publish stores: the document's reading form, or why nothing is
- * stored. What the editor never makes (a script, a frame, an odd link) is
- * removed silently; a picture the reading view would not show refuses the
- * publish, with words, and so does a missing storage origin when a picture
- * needs it.
+ * stored. A picture the reading view would not show refuses the publish,
+ * with words, and so does a missing storage origin when a picture needs it;
+ * any other text, node or mark it would drop refuses it as
+ * `document-not-readable`. Only normalising is applied silently.
  */
 export function publishedDocument(
   content: unknown,
@@ -200,6 +292,10 @@ export function publishedDocument(
         : 'storage-not-configured',
     }
   }
+  // Anything else the reading view would drop: refused, never lost.
+  if (!showsEverything(content, reading)) {
+    return { ok: false, code: 'document-not-readable' }
+  }
   return { ok: true, content: reading }
 }
 
@@ -222,6 +318,8 @@ export function publishRefusalMessage(code: PublishRefusal): string {
       return 'Quilltip cannot publish pictures right now: a setting is missing. Your draft is kept. Nothing was published.'
     case 'image-not-allowed':
       return UNREADABLE_PICTURE_REFUSAL
+    case 'document-not-readable':
+      return 'Cannot publish: part of this article cannot be shown to readers as it is. Nothing was published.'
   }
 }
 
