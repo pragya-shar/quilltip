@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { useAuthActions, useAuthToken } from '@convex-dev/auth/react'
 import { useConvexAuth } from 'convex/react'
 import { Value } from 'convex/values'
@@ -146,7 +146,6 @@ export function useSignOutFrom(): string | null {
 }
 
 export function useAuth(): AuthContextType {
-  const router = useRouter()
   const { beginSignOut, awaitingConfirmation } = useAuthSession()
   const { signIn, signOut: convexSignOut } = useAuthActions()
   const { isAuthenticated, isLoading: authLoading } = useConvexAuth()
@@ -160,14 +159,20 @@ export function useAuth(): AuthContextType {
     userLoaded: userQuery !== undefined,
   })
 
+  const userId = userQuery?._id ?? null
   const signOut = useCallback(async () => {
-    // Held until the URL leaves this page, not until the sign-out call
-    // returns: the navigation can finish after the session ends (#608).
+    // Held until the URL leaves this page: the session ends first, and a
+    // guard must not send the reader to /login to come back here (#608).
     const from = window.location.pathname
     if (from !== '/login') beginSignOut(from)
-    router.replace('/login')
-    await convexSignOut()
-  }, [beginSignOut, convexSignOut, router])
+    // The shell's one sign-out (shell/signOut/legacy.ts), loaded now: the
+    // session ends, or ends on this device past the server's limit, and the
+    // cleanups run, before the page moves. A full page load, so no copy of
+    // the token stays in memory.
+    const { signOutFromLegacyPage } = await import('@/shell/signOut/legacy')
+    await signOutFromLegacyPage(convexSignOut, userId)
+    window.location.replace('/signin')
+  }, [beginSignOut, convexSignOut, userId])
 
   return {
     user: userQuery === undefined ? null : userQuery,

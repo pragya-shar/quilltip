@@ -425,6 +425,91 @@ test('signing out from the dashboard lands on sign in and stays', async ({
   await expect.poll(() => walletKeys(page)).toEqual([])
 })
 
+/**
+ * Holds this page's sign-out call (Convex Auth's `auth:signOut` action) on
+ * its way to the backend: for `ms`, or for good ('never', an unreachable
+ * server). A page that leaves in the meantime closes the socket, so a held
+ * call never arrives: the session it was to end stays on the server.
+ */
+async function holdSignOut(page: Page, hold: number | 'never') {
+  await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => {
+      if (
+        typeof message === 'string' &&
+        message.includes('"udfPath":"auth:signOut"')
+      ) {
+        if (hold === 'never') return
+        setTimeout(() => {
+          try {
+            server.send(message)
+          } catch {
+            // The page left and the socket closed: the call never arrives.
+          }
+        }, hold)
+        return
+      }
+      server.send(message)
+    })
+    server.onMessage((message) => ws.send(message))
+  })
+}
+
+/** Convex Auth's stored sign-in keys in this browser. */
+const storedSession = (page: Page) =>
+  page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith('__convexAuth'))
+  )
+
+async function signOutFromMenu(page: Page) {
+  await page.getByRole('button', { name: 'Open navigation menu' }).click()
+  await page
+    .getByRole('dialog', { name: 'Find your way' })
+    .getByRole('button', { name: 'Sign out', exact: true })
+    .click()
+}
+
+test.describe('signing out from a legacy page ends the session first', () => {
+  test('with the sign-out held 1 s on its way, lands on the sign-in form and a reload stays signed out', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 1_000)
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await signOutFromMenu(page)
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    // The server answered: no words about this device only.
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+  })
+
+  test('with the server unreachable, signs out on this device and says so', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    await signOutFromMenu(page)
+    // Past the server's limit (SIGN_OUT_SERVER_LIMIT_MS, 4 s), never stuck.
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    await expect(signInButton(page)).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    // Said once.
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+  })
+})
+
 /*
  * A returning reader whose stored token has expired, with the refresh token
  * still stored. The runner passes this run's throwaway signing key, so the

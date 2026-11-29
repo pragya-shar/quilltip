@@ -14,6 +14,10 @@
  *    sends a signed-out reader to sign in writes no return path
  *    (`signInHref` in shell/signIn.ts): the reader asked to leave, not to
  *    come back.
+ * 4. A sign-out always ends on this device. The server gets
+ *    SIGN_OUT_SERVER_LIMIT_MS to answer; past that, the stored sign-in is
+ *    erased here, the cleanups run, and the caller says so and moves with a
+ *    full page load, so no copy of the token stays in memory either.
  */
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
@@ -34,6 +38,32 @@ import {
 } from './state'
 
 export { SIGNED_IN_MARKER, isSigningOut, markSignedIn } from './state'
+
+/** How long a sign-out waits for the server before it ends on this device. */
+export const SIGN_OUT_SERVER_LIMIT_MS = 4_000
+
+/** Convex Auth's stored sign-in: the session token and the refresh token. */
+const STORED_SESSION_PREFIXES = ['__convexAuthJWT', '__convexAuthRefreshToken']
+
+/** Removes this browser's stored sign-in. */
+export function eraseStoredSession(storage: MarkerStorage | null) {
+  if (!storage) return
+  const keys: string[] = []
+  safely(() => {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i)
+      if (key && STORED_SESSION_PREFIXES.some((p) => key.startsWith(p)))
+        keys.push(key)
+    }
+  })
+  for (const key of keys) safely(() => storage.removeItem(key))
+}
+
+/**
+ * How a sign-out ended: 'confirmed' when the server answered in time;
+ * 'this-device' when it did not, and the stored sign-in was erased here.
+ */
+export type SignOutOutcome = 'confirmed' | 'this-device'
 
 /** The packages' cleanups, told what did not finish before sign-out. */
 const cleanUp = (after: SignOutAfter) =>
@@ -82,8 +112,9 @@ export async function signOutHere(
     | ((who: SignOutWho) => Promise<readonly string[]>)
     | null = SIGN_OUT_BEFORE.length > 0
     ? (person) => runBeforeSignOut(SIGN_OUT_BEFORE, person)
-    : null
-): Promise<void> {
+    : null,
+  serverLimitMs = SIGN_OUT_SERVER_LIMIT_MS
+): Promise<SignOutOutcome> {
   setSigningOut(true)
   const forget = () => forgetAllRememberedWallets(storage)
   const target = typeof window === 'undefined' ? null : window
@@ -96,8 +127,22 @@ export async function signOutHere(
     let unfinished: readonly string[] = []
     if (before && storage && hasAuthToken(storage))
       unfinished = await before(who).catch(() => [])
-    await signOut()
+    // Convex Auth erases the stored sign-in only after the server answers.
+    // A failure is treated as an answer, as the library does.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const answered = await Promise.race([
+      signOut().then(
+        () => true,
+        () => true
+      ),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), serverLimitMs)
+      }),
+    ])
+    clearTimeout(timer)
+    if (!answered) eraseStoredSession(storage)
     await settleSignedOut(storage, run, { unfinished })
+    return answered ? 'confirmed' : 'this-device'
   } finally {
     forget()
     target?.removeEventListener('pagehide', forget)

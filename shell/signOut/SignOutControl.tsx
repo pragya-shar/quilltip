@@ -6,6 +6,7 @@ import { Dialog } from '@/system/components/Dialog'
 import { browserStorage } from '@/lib/wallet/remembered-wallet'
 import { WARNING_LIMIT_MS, signOutWarnings, type SignOutWarning } from './index'
 import { signOutHere } from './session'
+import { noteSignedOutThisDevice } from './thisDevice'
 import { useSignOutViewer, type SignOutViewer } from './viewer'
 
 /** The signed-in user's id, or null when it is not known within `limitMs`. */
@@ -63,7 +64,16 @@ export function SignOutControl({
   const leave = async () => {
     setLeaving(true)
     try {
-      await signOutHere(signOut, browserStorage(), { userId: who.current })
+      const outcome = await signOutHere(signOut, browserStorage(), {
+        userId: who.current,
+      })
+      if (outcome === 'this-device') {
+        // Ended here only: said on the sign-in page, reached with a full
+        // page load so no copy of the token stays in memory.
+        noteSignedOutThisDevice()
+        window.location.replace('/signin')
+        return
+      }
       onSignedOut?.()
     } finally {
       setLeaving(false)
