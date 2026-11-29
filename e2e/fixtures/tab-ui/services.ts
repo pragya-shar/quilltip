@@ -159,7 +159,14 @@ export function createFixtureServices(params: {
         readyKeys.push(...(await makeReadyKeys(2)))
     },
     keyStepLimitMs: plan?.limitMs,
-    protectedKeySupport: protectedKeySupport(params.protectedKeys),
+    // The device key hook asks whether this browser can hold a protected key
+    // as the page loads (#764). A #764 state sets its answer. In `probe-hang`
+    // it gets its answer here too, so the library's support check, cached
+    // per page, stays for the key step to make: that is the check this plan
+    // stalls.
+    protectedKeySupport:
+      protectedKeySupport(params.protectedKeys) ??
+      (plan?.generate === 'probe-hang' ? async () => true : undefined),
     config: () => ({
       networkPassphrase: FIXTURE_PASSPHRASE,
       tabContractId: FIXTURE_TAB,
