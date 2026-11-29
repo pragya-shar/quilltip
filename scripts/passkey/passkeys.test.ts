@@ -1140,7 +1140,7 @@ describe('the deploy record', () => {
     )
     const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
     expect(await as.query(api.passkeys.myPasskey, {})).toMatchObject({
-      account: { stage: 'failed', contractId: null },
+      account: { stage: 'failed', contractId: null, keyScope: null },
     })
     expect(address).toBeTruthy()
   })
@@ -1449,6 +1449,7 @@ describe('the account address', () => {
         creationTransactionHash: 'ab'.repeat(32),
         creationLedger: 100,
       },
+      keyScope: { contractId: address, network: PASSPHRASE },
     })
     const after = await t.run((ctx) => ctx.db.get(row!._id))
     expect(after?.account?.creationTransactionHash).toBe('ab'.repeat(32))
@@ -1626,6 +1627,93 @@ describe('the account address', () => {
       contractId: null,
       stage: 'setting-up',
       birth: null,
+    })
+  })
+
+  describe("the device key's scope before the deploy", () => {
+    const rowFor = (t: T, userId: Id<'users'>) =>
+      t.run((ctx) =>
+        ctx.db
+          .query('passkeyCredentials')
+          .withIndex('by_user', (q) => q.eq('userId', userId))
+          .unique()
+      )
+
+    it('gives the account address from the moment it is written, never as the address', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = await rowFor(t, made.userId)
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const mine = await as.query(api.passkeys.myPasskey, {})
+      expect(mine?.account?.contractId).toBeNull()
+      expect(mine?.account?.keyScope).toEqual({
+        contractId: row!.account!.contractId,
+        network: PASSPHRASE,
+      })
+      // Not a receiving address: the user has none yet.
+      const user = await t.run((ctx) => ctx.db.get(made.userId))
+      expect(user?.stellarAddress).toBeUndefined()
+    })
+
+    it('follows the address when the account is given a new one', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = await rowFor(t, made.userId)
+      const next = StrKey.encodeContract(Buffer.alloc(32, 7))
+      await t.run((ctx) =>
+        ctx.db.patch(row!._id, {
+          account: { ...row!.account!, contractId: next },
+        })
+      )
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      expect(
+        (await as.query(api.passkeys.myPasskey, {}))?.account?.keyScope
+      ).toEqual({ contractId: next, network: PASSPHRASE })
+    })
+
+    it('is null for an account on another network, or a contract the records do not explain', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const row = await rowFor(t, made.userId)
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      await t.run((ctx) =>
+        ctx.db.patch(row!._id, {
+          account: { ...row!.account!, network: 'Another network' },
+        })
+      )
+      expect(
+        (await as.query(api.passkeys.myPasskey, {}))?.account?.keyScope
+      ).toBeNull()
+      await t.run((ctx) =>
+        ctx.db.patch(row!._id, {
+          account: {
+            ...row!.account!,
+            stage: 'failed',
+            error: 'NOT_OUR_CREATION',
+          },
+        })
+      )
+      expect(
+        (await as.query(api.passkeys.myPasskey, {}))?.account?.keyScope
+      ).toBeNull()
+    })
+
+    it('is null, and the query still answers, when the network setting is refused', async () => {
+      const t = newTest()
+      const made = await createAccount(t)
+      const as = t.withIdentity({ subject: `${made.userId}|${made.sessionId}` })
+      const saved = process.env.STELLAR_NETWORK
+      process.env.STELLAR_NETWORK = 'PUBLIC'
+      try {
+        const mine = await as.query(api.passkeys.myPasskey, {})
+        expect(mine?.account).toMatchObject({
+          stage: 'setting-up',
+          keyScope: null,
+        })
+      } finally {
+        if (saved === undefined) delete process.env.STELLAR_NETWORK
+        else process.env.STELLAR_NETWORK = saved
+      }
     })
   })
 
