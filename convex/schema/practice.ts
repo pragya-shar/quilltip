@@ -49,12 +49,23 @@ export const practiceTables = {
     /** The ledger it landed in, once sent. */
     ledger: v.optional(v.number()),
     error: v.optional(v.string()),
+    /**
+     * When the indexer saw this grant's event on chain (`SessionGranted` or
+     * `GiftGranted` with the same transaction), or when an operator closed
+     * the check by hand (`practiceStore.acknowledgeAlerts`, with `alertNote`).
+     * A `sent` grant without it after `INDEX_WAIT_MS` is an alert.
+     */
+    indexedAt: v.optional(v.number()),
+    alertNote: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_user', ['userId', 'createdAt'])
+    .index('by_reader', ['reader'])
+    .index('by_tx_hash', ['txHash'])
     .index('by_day_status', ['day', 'status'])
-    .index('by_status_updated', ['status', 'updatedAt']),
+    .index('by_status_updated', ['status', 'updatedAt'])
+    .index('by_status_indexed', ['status', 'indexedAt', 'updatedAt']),
 
   /**
    * The fresh value a gift key renewal signs (`lib/balance/renewal.ts`):
@@ -66,6 +77,38 @@ export const practiceTables = {
     nonce: v.string(),
     expiresAt: v.number(),
   }).index('by_user', ['userId']),
+
+  /**
+   * Practice money the treasury committed in all (base units): one row,
+   * `scope` `all`. Pending and sent grants count; a failed one is returned.
+   */
+  practiceTotals: defineTable({
+    scope: v.literal('all'),
+    givenStroops: v.string(),
+  }).index('by_scope', ['scope']),
+
+  /**
+   * A grant event on chain with no matching `practiceGrants` row (no row
+   * with its transaction, or one with another reader, kind or amount). Each
+   * one stops practice money (readiness `unexplained_grant`, and `reserve`
+   * refuses) until an operator acknowledges it.
+   */
+  practiceUnexplained: defineTable({
+    eventId: v.string(),
+    txHash: v.string(),
+    event: v.string(),
+    funder: v.string(),
+    reader: v.string(),
+    amount: v.string(),
+    ledger: v.number(),
+    /** Why it did not match: `no_record`, `reader`, `kind` or `amount`. */
+    reason: v.string(),
+    seenAt: v.number(),
+    acknowledgedAt: v.optional(v.number()),
+    note: v.optional(v.string()),
+  })
+    .index('by_event', ['eventId'])
+    .index('by_acknowledged', ['acknowledgedAt']),
 
   /** Practice money the treasury committed per UTC day (base units). */
   practiceDays: defineTable({

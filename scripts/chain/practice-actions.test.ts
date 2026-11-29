@@ -17,7 +17,7 @@ const node = vi.hoisted(() => ({
   get: 'success' as GetMode,
   closeTime: 0,
   oldestCloseTime: 0,
-  balance: '200000000000',
+  balance: '2000000000',
   grantor: true,
   rpcThrows: '',
   sent: [] as string[],
@@ -29,7 +29,7 @@ const node = vi.hoisted(() => ({
     this.get = 'success'
     this.closeTime = 0
     this.oldestCloseTime = 0
-    this.balance = '200000000000'
+    this.balance = '2000000000'
     this.grantor = true
     this.rpcThrows = ''
     this.sent = []
@@ -202,6 +202,58 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('the treasury key is its own, and open alerts stop grants', () => {
+  for (const name of [
+    'TAB_SETTLER_SECRET',
+    'TAB_ACCEPTOR_SECRET',
+    'SPONSOR_SECRET',
+  ]) {
+    it(`a treasury key equal to ${name}: not ready, and no grant is reserved or signed`, async () => {
+      const { t, as } = await setup()
+      vi.stubEnv(name, treasury.secret())
+      const r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.failed).toContain('key_shared')
+      const g = await first(as)
+      expect(g.code).toBe('PRACTICE_NOT_READY')
+      expect(await grants(t)).toEqual([])
+      expect(node.sent).toEqual([])
+    })
+  }
+
+  it('an unexplained grant on chain: readiness fails with its cause, and a grant is refused', async () => {
+    const { t, as } = await setup()
+    await t.run((ctx) =>
+      ctx.db.insert('practiceUnexplained', {
+        eventId: 'e1',
+        txHash: 'f'.repeat(64),
+        event: 'gift_granted',
+        funder: treasury.publicKey(),
+        reader: READER,
+        amount: '1',
+        ledger: 1,
+        reason: 'no_record',
+        seenAt: Date.now(),
+      })
+    )
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('unexplained_grant')
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+    expect(node.sent).toEqual([])
+  })
+
+  it('settings that cannot hold together are refused', async () => {
+    for (const over of [
+      { PRACTICE_MAX_TREASURY_STROOPS: '100000000' },
+      { PRACTICE_READER_DAILY_STROOPS: '4000000000' },
+      { PRACTICE_DAILY_BUDGET_STROOPS: '30000000000' },
+    ]) {
+      const { as } = await setup(over)
+      expect((await first(as)).code).toBe('PRACTICE_CONFIG_INVALID')
+    }
+  })
+})
+
 describe('the treasury readiness fails closed', () => {
   const cases: [
     string,
@@ -233,9 +285,17 @@ describe('the treasury readiness fails closed', () => {
       'a balance under the floor plus one gift',
       () => ({}),
       () => {
-        node.balance = '10000000001'
+        node.balance = '100000001'
       },
       'below_floor_plus_gift',
+    ],
+    [
+      'a balance above the ceiling',
+      () => ({}),
+      () => {
+        node.balance = '5000000001'
+      },
+      'above_ceiling',
     ],
   ]
 

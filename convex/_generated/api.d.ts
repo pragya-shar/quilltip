@@ -67,6 +67,7 @@ import type * as lib_chain_nftEventHandlers from "../lib/chain/nftEventHandlers.
 import type * as lib_chain_nftEvents from "../lib/chain/nftEvents.js";
 import type * as lib_chain_nftSchema from "../lib/chain/nftSchema.js";
 import type * as lib_chain_nftStore from "../lib/chain/nftStore.js";
+import type * as lib_chain_practiceMatch from "../lib/chain/practiceMatch.js";
 import type * as lib_chain_rpc from "../lib/chain/rpc.js";
 import type * as lib_chain_settleSchedule from "../lib/chain/settleSchedule.js";
 import type * as lib_chain_settlementStore from "../lib/chain/settlementStore.js";
@@ -242,6 +243,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/nftEvents": typeof lib_chain_nftEvents;
   "lib/chain/nftSchema": typeof lib_chain_nftSchema;
   "lib/chain/nftStore": typeof lib_chain_nftStore;
+  "lib/chain/practiceMatch": typeof lib_chain_practiceMatch;
   "lib/chain/rpc": typeof lib_chain_rpc;
   "lib/chain/settleSchedule": typeof lib_chain_settleSchedule;
   "lib/chain/settlementStore": typeof lib_chain_settlementStore;

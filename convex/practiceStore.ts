@@ -27,6 +27,7 @@ import {
   internalQuery,
   mutation,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server'
 import { renewalMessage } from '../lib/balance/renewal'
 import { verifyEd25519 } from './lib/chain/voucher'
@@ -56,12 +57,50 @@ async function dayRow(ctx: MutationCtx, day: string) {
     .unique()
 }
 
+async function totalRow(ctx: QueryCtx) {
+  return ctx.db
+    .query('practiceTotals')
+    .withIndex('by_scope', (q) => q.eq('scope', 'all'))
+    .unique()
+}
+
 async function addGiven(ctx: MutationCtx, day: string, delta: bigint) {
+  const clamp = (n: bigint) => (n < BigInt(0) ? BigInt(0) : n).toString()
   const row = await dayRow(ctx, day)
-  const next = (row ? BigInt(row.givenStroops) : BigInt(0)) + delta
-  const givenStroops = (next < BigInt(0) ? BigInt(0) : next).toString()
+  const givenStroops = clamp(
+    (row ? BigInt(row.givenStroops) : BigInt(0)) + delta
+  )
   if (row) await ctx.db.patch(row._id, { givenStroops })
   else await ctx.db.insert('practiceDays', { day, givenStroops })
+  const total = await totalRow(ctx)
+  const all = clamp((total ? BigInt(total.givenStroops) : BigInt(0)) + delta)
+  if (total) await ctx.db.patch(total._id, { givenStroops: all })
+  else
+    await ctx.db.insert('practiceTotals', { scope: 'all', givenStroops: all })
+}
+
+/**
+ * A `sent` grant whose event the indexer has not seen after this long is an
+ * alert (`PRACTICE_GRANT_NOT_INDEXED`, readiness `grant_not_indexed`).
+ */
+export const INDEX_WAIT_MS = 30 * 60_000
+
+/** Open alerts: unexplained grant events, and sent grants never indexed. */
+async function openAlerts(ctx: QueryCtx, now: number) {
+  const unexplained = await ctx.db
+    .query('practiceUnexplained')
+    .withIndex('by_acknowledged', (q) => q.eq('acknowledgedAt', undefined))
+    .take(20)
+  const unindexed = await ctx.db
+    .query('practiceGrants')
+    .withIndex('by_status_indexed', (q) =>
+      q
+        .eq('status', 'sent')
+        .eq('indexedAt', undefined)
+        .lt('updatedAt', now - INDEX_WAIT_MS)
+    )
+    .take(20)
+  return { unexplained, unindexed }
 }
 
 /** Practice calls per user that may reach the network, per hour and per day. */
@@ -239,6 +278,9 @@ export const reserve = internalMutation({
     passphrase: v.string(),
     chainEpoch: v.string(),
     dailyBudgetStroops: v.string(),
+    totalBudgetStroops: v.string(),
+    readerDailyStroops: v.string(),
+    readerTotalStroops: v.string(),
     now: v.number(),
   },
   handler: async (
@@ -262,6 +304,12 @@ export const reserve = internalMutation({
         'PRACTICE_NOT_PASSKEY',
         'Practice money goes to a passkey account.'
       )
+    }
+    // An unexplained grant on chain, or a sent grant never seen there,
+    // stops practice money until an operator acknowledges it.
+    const alerts = await openAlerts(ctx, args.now)
+    if (alerts.unexplained.length > 0 || alerts.unindexed.length > 0) {
+      practiceError('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
     const day = utcDay(args.now)
     const mine = (
@@ -348,6 +396,38 @@ export const reserve = internalMutation({
         practiceError(
           'PRACTICE_BUSY',
           "Today's practice money is given out. Come back tomorrow."
+        )
+      }
+      const total = await totalRow(ctx)
+      if (
+        (total ? BigInt(total.givenStroops) : BigInt(0)) + amount >
+        BigInt(args.totalBudgetStroops)
+      ) {
+        practiceError('PRACTICE_BUSY', 'Practice money is given out for now.')
+      }
+      // One reader's practice money, per day and in all: every grant of
+      // this user and every grant to this reader's address that did not fail.
+      const toReader = (
+        await ctx.db
+          .query('practiceGrants')
+          .withIndex('by_reader', (q) => q.eq('reader', reader))
+          .collect()
+      ).filter((g) => g.status !== 'failed')
+      const counted = new Map(
+        [...mine, ...toReader].map((g) => [String(g._id), g])
+      )
+      const sum = (rows: Iterable<{ amount: string }>) =>
+        [...rows].reduce((n, g) => n + BigInt(g.amount), BigInt(0))
+      const readerToday = sum(
+        [...counted.values()].filter((g) => g.day === day)
+      )
+      if (
+        readerToday + amount > BigInt(args.readerDailyStroops) ||
+        sum(counted.values()) + amount > BigInt(args.readerTotalStroops)
+      ) {
+        practiceError(
+          'PRACTICE_CAP_REACHED',
+          'You have had all the practice money there is for now.'
         )
       }
       // A gift raises the newest live granted key, so the reader keeps
@@ -569,5 +649,67 @@ export const deviceReplay = internalQuery({
       keyId: row.keyId ?? null,
       validUntil: row.validUntil ?? null,
     }
+  },
+})
+
+/** Counts of open alerts (`openAlerts`), for readiness and the cron's log. */
+export const alertState = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, args) => {
+    const { unexplained, unindexed } = await openAlerts(ctx, args.now)
+    return {
+      unexplained: unexplained.length,
+      unindexed: unindexed.length,
+      /** Public identifiers only: event ids and transaction hashes. */
+      unexplainedEvents: unexplained.map((u) => u.eventId),
+      unindexedHashes: unindexed.map((g) => g.txHash ?? ''),
+    }
+  },
+})
+
+/**
+ * Closes alerts after an operator has looked into them (internal): the
+ * unexplained grant events named, and the sent grants named by transaction
+ * hash whose event was never indexed. `note` says what was found.
+ *
+ *   bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["…"],"note":"…"}'
+ */
+export const acknowledgeAlerts = internalMutation({
+  args: {
+    eventIds: v.optional(v.array(v.string())),
+    txHashes: v.optional(v.array(v.string())),
+    note: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const note = args.note.trim().slice(0, 500)
+    if (!note) practiceError('PRACTICE_INVALID', 'A note is required.')
+    const now = Date.now()
+    let events = 0
+    let grants = 0
+    for (const eventId of args.eventIds ?? []) {
+      const row = await ctx.db
+        .query('practiceUnexplained')
+        .withIndex('by_event', (q) => q.eq('eventId', eventId))
+        .unique()
+      if (row && row.acknowledgedAt === undefined) {
+        await ctx.db.patch(row._id, { acknowledgedAt: now, note })
+        events++
+      }
+    }
+    for (const txHash of args.txHashes ?? []) {
+      const row = await ctx.db
+        .query('practiceGrants')
+        .withIndex('by_tx_hash', (q) => q.eq('txHash', txHash))
+        .first()
+      if (row && row.status === 'sent' && row.indexedAt === undefined) {
+        await ctx.db.patch(row._id, {
+          indexedAt: now,
+          alertNote: note,
+          updatedAt: now,
+        })
+        grants++
+      }
+    }
+    return { events, grants }
   },
 })

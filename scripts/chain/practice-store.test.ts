@@ -53,6 +53,9 @@ const args = (
     kind?: 'session' | 'gift' | 'key'
     now?: number
     budget?: bigint
+    total?: bigint
+    readerDaily?: bigint
+    readerTotal?: bigint
     devicePublicKey?: string
   } = {}
 ) => ({
@@ -63,6 +66,9 @@ const args = (
   passphrase: PASSPHRASE,
   chainEpoch: EPOCH,
   dailyBudgetStroops: (o.budget ?? AMOUNT * BigInt(100)).toString(),
+  totalBudgetStroops: (o.total ?? AMOUNT * BigInt(1000)).toString(),
+  readerDailyStroops: (o.readerDaily ?? AMOUNT * BigInt(10)).toString(),
+  readerTotalStroops: (o.readerTotal ?? AMOUNT * BigInt(100)).toString(),
   now: o.now ?? NOW,
 })
 
@@ -121,6 +127,24 @@ const reserve = async (
   return r
 }
 
+/**
+ * `finish`, and the indexer's match of the grant's event (`indexedAt`), so
+ * the sent grant is no alert in later days' reservations.
+ */
+async function finishSeen(
+  t: T,
+  a: {
+    grantId: Id<'practiceGrants'>
+    txHash: string
+    keyId?: number
+    ledger?: number
+    now: number
+  }
+) {
+  await t.mutation(internal.practiceStore.finish, a)
+  await t.run((ctx) => ctx.db.patch(a.grantId, { indexedAt: a.now }))
+}
+
 /** A reader whose first grant was sent, with key 0 indexed as granted. */
 async function started(
   t: T,
@@ -144,7 +168,7 @@ async function started(
     validUntil: key.validUntilLedger ?? LEDGER + 7 * 17_280,
     now: NOW - DAY,
   })
-  await t.mutation(internal.practiceStore.finish, {
+  await finishSeen(t, {
     grantId: r.grantId,
     txHash: 'first',
     keyId: 0,
@@ -243,7 +267,7 @@ describe('practice money limits', () => {
     expect(await code(reserve(t, args(id, { now: NOW + DAY })))).toBe(
       'PRACTICE_NOT_STARTED'
     )
-    await t.mutation(internal.practiceStore.finish, {
+    await finishSeen(t, {
       grantId: r.grantId,
       txHash: 'h',
       keyId: 0,
@@ -264,7 +288,7 @@ describe('practice money limits', () => {
     expect(await code(reserve(t, args(id, { now: NOW + DAY })))).toBe('ALLOWED')
   })
 
-  it('no other limit: many days in a row, and many accounts on one day', async () => {
+  it('no other limit below the caps: many days in a row, and many accounts on one day', async () => {
     const t = convexTest(schema, modules)
     const id = await started(t)
     for (let d = 0; d < 40; d++) {
@@ -349,7 +373,7 @@ describe('practice money limits', () => {
     expect((await t.run((ctx) => ctx.db.get(r.grantId)))?.status).toBe(
       'pending'
     )
-    await t.mutation(internal.practiceStore.finish, {
+    await finishSeen(t, {
       grantId: r.grantId,
       txHash: 'h',
       now: NOW,
@@ -746,5 +770,140 @@ describe('a per-user window before any network read', () => {
       'PRACTICE_RATE_LIMITED'
     )
     expect(await rows()).toBe(n)
+  })
+})
+
+describe('the caps on practice money (per reader, per day, in all)', () => {
+  it("per reader per day: a gift above the reader's daily cap is refused", async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    expect(
+      await code(reserve(t, args(id, { readerDaily: AMOUNT - BigInt(1) })))
+    ).toBe('PRACTICE_CAP_REACHED')
+    expect(await code(reserve(t, args(id, { readerDaily: AMOUNT })))).toBe(
+      'ALLOWED'
+    )
+  })
+
+  it('per reader in all: the first grant and later gifts count; a failed one does not', async () => {
+    const t = convexTest(schema, modules)
+    // The first grant (AMOUNT) was sent the day before.
+    const id = await started(t)
+    const readerTotal = AMOUNT * BigInt(3)
+    const r = await reserve(t, args(id, { readerTotal }))
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: r.grantId,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      force: true,
+      now: NOW,
+    })
+    expect(await code(reserve(t, args(id, { readerTotal })))).toBe('ALLOWED')
+    expect(
+      await code(reserve(t, args(id, { readerTotal, now: NOW + DAY })))
+    ).toBe('ALLOWED')
+    expect(
+      await code(reserve(t, args(id, { readerTotal, now: NOW + 2 * DAY })))
+    ).toBe('PRACTICE_CAP_REACHED')
+  })
+
+  it('per reader in all counts grants to the same address under another user', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    const reader = (await t.run((ctx) => ctx.db.get(id)))!.stellarAddress!
+    const other = await user(t, Keypair.random().publicKey())
+    await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: other,
+        reader,
+        kind: 'gift',
+        amount: AMOUNT.toString(),
+        day: '2026-11-01',
+        status: 'sent',
+        indexedAt: NOW,
+        createdAt: NOW,
+        updatedAt: NOW,
+      })
+    )
+    expect(
+      await code(reserve(t, args(id, { readerTotal: AMOUNT * BigInt(2) })))
+    ).toBe('PRACTICE_CAP_REACHED')
+  })
+
+  it('in all, for everyone: the total budget refuses past it, and a failed grant gives it back', async () => {
+    const t = convexTest(schema, modules)
+    const total = AMOUNT * BigInt(2)
+    const a = await reserve(t, args(await user(t), { kind: 'session', total }))
+    expect(
+      await code(
+        reserve(
+          t,
+          args(await user(t), { kind: 'session', total, now: NOW + DAY })
+        )
+      )
+    ).toBe('ALLOWED')
+    expect(
+      await code(
+        reserve(
+          t,
+          args(await user(t), { kind: 'session', total, now: NOW + 2 * DAY })
+        )
+      )
+    ).toBe('PRACTICE_BUSY')
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: a.grantId,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      now: NOW,
+    })
+    expect(
+      await code(
+        reserve(
+          t,
+          args(await user(t), { kind: 'session', total, now: NOW + 2 * DAY })
+        )
+      )
+    ).toBe('ALLOWED')
+  })
+
+  it('an open alert refuses every kind of grant before any limit is used', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    await t.run((ctx) =>
+      ctx.db.insert('practiceUnexplained', {
+        eventId: 'e1',
+        txHash: 'f'.repeat(64),
+        event: 'session_granted',
+        funder: Keypair.random().publicKey(),
+        reader: Keypair.random().publicKey(),
+        amount: '1',
+        ledger: 1,
+        reason: 'no_record',
+        seenAt: NOW,
+      })
+    )
+    for (const kind of ['gift', 'key'] as const) {
+      expect(
+        await code(reserve(t, args(id, { kind, devicePublicKey: device() })))
+      ).toBe('PRACTICE_NOT_READY')
+    }
+    await t.mutation(internal.practiceStore.acknowledgeAlerts, {
+      eventIds: ['e1'],
+      note: 'test',
+    })
+    expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
+  })
+
+  it('a sent grant never indexed refuses grants after the wait', async () => {
+    const t = convexTest(schema, modules)
+    const id = await started(t)
+    await t.run(async (ctx) => {
+      const first = (await ctx.db.query('practiceGrants').first())!
+      await ctx.db.patch(first._id, { indexedAt: undefined })
+    })
+    expect(await code(reserve(t, args(id)))).toBe('PRACTICE_NOT_READY')
+    await t.mutation(internal.practiceStore.acknowledgeAlerts, {
+      txHashes: ['first'],
+      note: 'test',
+    })
+    expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
   })
 })

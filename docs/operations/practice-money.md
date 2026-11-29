@@ -1,0 +1,84 @@
+# Practice money: caps, alerts and the treasury key
+
+Testnet practice money (`convex/practice.ts`, `convex/practiceStore.ts`)
+comes from the practice treasury through the Tab's grant entry points. A
+granted key spends gift only, so a reader's own money is never at stake.
+What is at stake is the treasury's money. These settings bound it.
+
+## Caps and budgets
+
+Every value is a positive integer. All of them except the floor and the
+ceiling are checked in the reservation (`practiceStore.reserve`), in the
+same transaction that records the grant, before the treasury signs anything
+and before any network read. A failed grant gives its amount back.
+
+| Setting                         | Default                 | First contact (one synthetic reader) | What it bounds                               |
+| ------------------------------- | ----------------------- | ------------------------------------ | -------------------------------------------- |
+| `PRACTICE_GIFT_CENTS`           | 500                     | 10                                   | each gift                                    |
+| `PRACTICE_KEY_DAYS`             | 7 (at most 7)           | 1                                    | a granted key's life                         |
+| `PRACTICE_READER_DAILY_STROOPS` | 1000000000 (100 XLM)    | the gift in stroops plus 10%         | one reader, per UTC day                      |
+| `PRACTICE_READER_TOTAL_STROOPS` | 3000000000 (300 XLM)    | twice the gift in stroops            | one reader, in all (by user and by address)  |
+| `PRACTICE_DAILY_BUDGET_STROOPS` | 5000000000 (500 XLM)    | the gift in stroops plus 10%         | everyone, per UTC day                        |
+| `PRACTICE_TOTAL_BUDGET_STROOPS` | 20000000000 (2,000 XLM) | twice the gift in stroops            | everyone, in all                             |
+| `PRACTICE_MIN_TREASURY_STROOPS` | 100000000 (10 XLM)      | 100000000                            | the floor: below it plus one gift, not ready |
+| `PRACTICE_MAX_TREASURY_STROOPS` | 5000000000 (500 XLM)    | the floor plus two gifts, rounded up | the ceiling: above it, not ready             |
+
+The settings must hold together: the ceiling above the floor, a reader's
+daily cap at most the reader's total, the daily budget at most the total
+budget. Otherwise every grant answers `PRACTICE_CONFIG_INVALID`.
+
+A reader past a cap gets `PRACTICE_CAP_REACHED`; a budget that is used up
+gives `PRACTICE_BUSY`.
+
+The contract does not limit grants per reader: it caps a granted key at the
+grant (`grant_session`) or at the gift (`grant_gift`), and a key's life at 7
+days. Per-reader limits are the server's.
+
+## The treasury's balance is the bound
+
+The server's caps bind the server's own code. A stolen treasury key does not
+go through that code: it can grant up to the treasury's balance. So fund the
+treasury in small top-ups and keep it under `PRACTICE_MAX_TREASURY_STROOPS`.
+Readiness fails (`above_ceiling`) when it is above.
+
+## The treasury key is its own
+
+Readiness fails (`key_shared`), and every grant is refused before anything
+is reserved, when the treasury's key is also the key of
+`TAB_SETTLER_SECRET`, `TAB_ACCEPTOR_SECRET`, `SPONSOR_SECRET` or
+`SPONSOR_PUBLIC_KEY`. Only public keys are compared.
+
+To make the treasury key, on the operator's own machine:
+
+1. Make a new key that is used for nothing else
+   (`stellar keys generate practice-treasury --network testnet`), and fund it
+   with no more than the ceiling.
+2. Set `PRACTICE_TREASURY_PUBLIC_KEY` to its public address, and
+   `PRACTICE_TREASURY_SECRET` to its secret in the Convex dashboard only.
+3. Have the Tab's admin grant it the `grantor` role.
+4. Run `practice:checkReadiness`: it must answer ready with no failed cause.
+
+## Alerts
+
+The indexer matches every `SessionGranted` and `GiftGranted` with the grant
+record of the same transaction.
+
+- **A grant on chain with no matching record** (no record with its
+  transaction, or one with another reader, kind or amount): the log has
+  `CHAIN_PRACTICE_GRANT_UNEXPLAINED` with the event id and transaction hash,
+  and the event is stored in `practiceUnexplained`.
+- **A sent record whose event was not seen** after 30 minutes
+  (`INDEX_WAIT_MS`): each `practice:reconcile` run logs
+  `PRACTICE_GRANT_NOT_INDEXED` with the transaction hashes.
+
+While either is open, readiness fails (`unexplained_grant`,
+`grant_not_indexed`) and every grant is refused (`PRACTICE_NOT_READY`).
+Treat an unexplained grant as a leaked treasury key until shown otherwise:
+unset `PRACTICE_GRANTS_ENABLED`, have the admin revoke the treasury's
+`grantor` role, and move the treasury's balance back. After looking into
+each one, close it with a note:
+
+```bash
+bunx convex run practiceStore:acknowledgeAlerts '{"eventIds":["<event id>"],"note":"<what was found>"}'
+bunx convex run practiceStore:acknowledgeAlerts '{"txHashes":["<hash>"],"note":"<what was found>"}'
+```

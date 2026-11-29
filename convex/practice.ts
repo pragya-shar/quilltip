@@ -56,6 +56,7 @@ import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { centsToStroops } from './lib/chain/tabLedger'
+import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import { assertBackendTestnet } from './lib/networkGuard'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
@@ -85,6 +86,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
+  'PRACTICE_CAP_REACHED',
 ] as const
 
 /** Ledgers per day at about 5 s each. */
@@ -128,19 +130,48 @@ export function practiceConfig(env: EnvLike = process.env) {
       'PRACTICE_CONFIG_INVALID',
       `PRACTICE_KEY_DAYS must be at most ${MAX_KEY_DAYS}.`
     )
-  return {
+  const stroops = (name: string, fallback: number) =>
+    BigInt(intSetting(env, name, fallback))
+  const cfg = {
     tabContractId: tab,
     treasuryPublicKey,
     giftCents: intSetting(env, 'PRACTICE_GIFT_CENTS', 500),
     keyDays,
-    /** Default 5,000 XLM a day for everyone. */
-    dailyBudgetStroops: BigInt(
-      intSetting(env, 'PRACTICE_DAILY_BUDGET_STROOPS', 50_000_000_000)
+    /** Practice money given per UTC day, for everyone. Default 500 XLM. */
+    dailyBudgetStroops: stroops('PRACTICE_DAILY_BUDGET_STROOPS', 5_000_000_000),
+    /** Practice money given in all, ever. Default 2,000 XLM. */
+    totalBudgetStroops: stroops(
+      'PRACTICE_TOTAL_BUDGET_STROOPS',
+      20_000_000_000
     ),
-    minTreasury: BigInt(
-      intSetting(env, 'PRACTICE_MIN_TREASURY_STROOPS', 10_000_000_000)
-    ),
+    /** One reader's practice money per UTC day. Default 100 XLM. */
+    readerDailyStroops: stroops('PRACTICE_READER_DAILY_STROOPS', 1_000_000_000),
+    /** One reader's practice money in all, ever. Default 300 XLM. */
+    readerTotalStroops: stroops('PRACTICE_READER_TOTAL_STROOPS', 3_000_000_000),
+    /** The treasury's floor. Default 10 XLM. */
+    minTreasury: stroops('PRACTICE_MIN_TREASURY_STROOPS', 100_000_000),
+    /**
+     * The treasury's ceiling: above it the treasury is not ready, since its
+     * balance is what a stolen treasury key can take. Default 500 XLM.
+     */
+    maxTreasury: stroops('PRACTICE_MAX_TREASURY_STROOPS', 5_000_000_000),
   }
+  if (cfg.maxTreasury <= cfg.minTreasury)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_MAX_TREASURY_STROOPS must be above PRACTICE_MIN_TREASURY_STROOPS.'
+    )
+  if (cfg.readerDailyStroops > cfg.readerTotalStroops)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_READER_DAILY_STROOPS must be at most PRACTICE_READER_TOTAL_STROOPS.'
+    )
+  if (cfg.dailyBudgetStroops > cfg.totalBudgetStroops)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_DAILY_BUDGET_STROOPS must be at most PRACTICE_TOTAL_BUDGET_STROOPS.'
+    )
+  return cfg
 }
 
 type Config = ReturnType<typeof practiceConfig>
@@ -164,6 +195,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
+  'PRACTICE_CAP_REACHED',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
 ])
@@ -257,6 +289,47 @@ function derivedPublicKey(): string | null {
     : null
 }
 
+/** The raw ed25519 public key (hex) of a Stellar address or secret, or null. */
+function rawKeyHex(value: string | undefined): string | null {
+  const v = value?.trim() ?? ''
+  try {
+    if (StrKey.isValidEd25519PublicKey(v)) {
+      return Buffer.from(StrKey.decodeEd25519PublicKey(v)).toString('hex')
+    }
+    if (StrKey.isValidEd25519SecretSeed(v)) {
+      return Buffer.from(Keypair.fromSecret(v).rawPublicKey()).toString('hex')
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/**
+ * Whether the treasury's key is also the settler's, the acceptor's or the
+ * sponsor's. Each must be its own key, so that one leaked value never both
+ * registers keys and cashes out. Compares public keys only.
+ */
+function sharedKey(treasuryPublicKey: string): boolean {
+  const treasury = rawKeyHex(treasuryPublicKey)
+  if (!treasury) return false
+  let acceptor: string | null = null
+  const acceptorSecret = process.env.TAB_ACCEPTOR_SECRET?.trim()
+  if (acceptorSecret) {
+    try {
+      acceptor = acceptorPublicKeyHex(acceptorSecret)
+    } catch {
+      acceptor = null
+    }
+  }
+  return [
+    rawKeyHex(process.env.TAB_SETTLER_SECRET),
+    acceptor,
+    rawKeyHex(process.env.SPONSOR_SECRET),
+    rawKeyHex(process.env.SPONSOR_PUBLIC_KEY),
+  ].includes(treasury)
+}
+
 /**
  * A hash of the settings and of the key the secret derives (its public
  * address). No digest of the secret itself is stored anywhere.
@@ -272,6 +345,7 @@ function fingerprint(
         tab: cfg.tabContractId,
         publicKey: cfg.treasuryPublicKey,
         floor: cfg.minTreasury.toString(),
+        ceiling: cfg.maxTreasury.toString(),
         gift: cfg.giftCents,
         rpc: rpcUrl,
         key: derived ?? 'invalid',
@@ -311,6 +385,12 @@ async function checkTreasury(
       fingerprint: fp,
     }
   }
+  if (sharedKey(cfg.treasuryPublicKey)) failed.push('key_shared')
+  const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+    now: Date.now(),
+  })
+  if (alerts.unexplained > 0) failed.push('unexplained_grant')
+  if (alerts.unindexed > 0) failed.push('grant_not_indexed')
   const net = rpcServer(chain.rpcUrl)
   const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
   if (!price) failed.push('price_unavailable')
@@ -323,6 +403,7 @@ async function checkTreasury(
       ? centsToStroops(cfg.giftCents, price.priceUsd)
       : BigInt(0)
     if (balance < cfg.minTreasury + gift) failed.push('below_floor_plus_gift')
+    if (balance > cfg.maxTreasury) failed.push('above_ceiling')
   } catch {
     failed.push('account_unreadable')
   }
@@ -513,6 +594,10 @@ async function grantSteps(
   state: { signed: boolean }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
+  // The treasury's key is its own, checked before anything else (no network).
+  if (sharedKey(cfg.treasuryPublicKey)) {
+    refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+  }
   const device = g.devicePublicKey
   if (
     (g.kind !== 'gift' || device !== undefined) &&
@@ -567,6 +652,9 @@ async function grantSteps(
     passphrase: chain.passphrase,
     chainEpoch: chain.chainEpoch,
     dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
+    totalBudgetStroops: cfg.totalBudgetStroops.toString(),
+    readerDailyStroops: cfg.readerDailyStroops.toString(),
+    readerTotalStroops: cfg.readerTotalStroops.toString(),
     now: Date.now(),
   })
   if ('refused' in reserved) {
@@ -760,7 +848,9 @@ const NO_HASH_AFTER_MS = 10 * 60_000
  * fails it; not found fails it only once the node's latest ledger closed
  * after the grant's upper time bound. A grant with no hash was never signed
  * (the hash is stored before the send) and fails after `NO_HASH_AFTER_MS`.
- * It runs while grants are off too, so no grant stays open.
+ * It runs while grants are off too, so no grant stays open. Each run also
+ * logs `PRACTICE_GRANT_NOT_INDEXED` while a sent grant's event has not been
+ * indexed after `practiceStore.INDEX_WAIT_MS`.
  */
 export const reconcile = internalAction({
   args: {},
@@ -772,6 +862,18 @@ export const reconcile = internalAction({
       return { checked: 0 }
     }
     const now = Date.now()
+    // A sent grant the indexer never saw, after `INDEX_WAIT_MS`.
+    const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+      now,
+    })
+    if (alerts.unindexed > 0) {
+      console.error(
+        JSON.stringify({
+          code: 'PRACTICE_GRANT_NOT_INDEXED',
+          txHashes: alerts.unindexedHashes,
+        })
+      )
+    }
     const open = await ctx.runQuery(internal.practiceStore.openGrants, {
       now,
       olderThanMs: 30_000,
