@@ -235,19 +235,20 @@ export const TURN_OFF_UNCONFIRMED =
   'Quick tips are off for this device in Quilltip. Your wallet did not confirm it on Stellar testnet, so it is not recorded there yet. ' +
   TURN_OFF_GAP
 
-/** The balance sheet's quick tips line. */
+/**
+ * The balance sheet's quick tips line, or null when the device row says
+ * it: the end time is shown once, on the row.
+ */
 export function balanceQuickTipsLine(
   state:
-    | { kind: 'ready'; until: string; renewSoon: boolean }
+    | { kind: 'ready'; renewSoon: boolean }
     | { kind: 'needs-setup' }
     | { kind: 'checking' }
     | { kind: 'unavailable' }
-): string {
+): string | null {
   switch (state.kind) {
     case 'ready':
-      return state.renewSoon
-        ? `Quick tips on this device end ${state.until}.`
-        : `Quick tips are on for this device until ${state.until}.`
+      return state.renewSoon ? 'Quick tips on this device end soon.' : null
     case 'needs-setup':
       return `Quick tips are not set up on this device. ${QUICK_TIPS_DEFINITION}`
     case 'checking':

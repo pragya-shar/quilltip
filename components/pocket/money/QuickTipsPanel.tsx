@@ -58,19 +58,12 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
   const rows = showAll ? all : short.rows
   // Keys a sign-out here asked Quilltip to stop, without a confirmation.
   const notStopped = reading.userId ? unconfirmedStops(reading.userId) : []
-  const line =
-    device.kind === 'ready'
-      ? balanceQuickTipsLine({
-          kind: 'ready',
-          until: keyUntil(device.validUntilLedger, reading.ledger) ?? '',
-          renewSoon: device.renewSoon,
-        })
-      : balanceQuickTipsLine(device)
+  const line = balanceQuickTipsLine(device)
   const openSetUp = (verb: 'set-up' | 'renew') =>
     sheetStack.open('quick-tips', { verb })
   return (
     <section className="qt-quick" aria-label="Quick tips">
-      <p className="qt-add__fine">{line}</p>
+      {line ? <p className="qt-add__fine">{line}</p> : null}
       {device.kind === 'needs-setup' ? (
         <Button
           variant="quiet"
@@ -123,7 +116,7 @@ export function QuickTipsPanel({ services }: { services: AddMoneyServices }) {
                             {OFF_WHEN_SIGNED_OUT}
                           </span>
                         ) : null}
-                        {until && !key.here ? (
+                        {until ? (
                           <span className="qt-quick__device-meta">
                             Ends {until}
                           </span>

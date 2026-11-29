@@ -266,9 +266,13 @@ test.describe('from the balance (B and C)', () => {
     page,
   }) => {
     await open(page, 'connected&device=ready', '/balance')
+    // One end time, on this device's row.
+    await expect(
+      page.locator('.qt-quick__device', { hasText: 'This device' })
+    ).toContainText(/Ends /)
     await expect(
       page.getByText(/Quick tips are on for this device until/)
-    ).toBeVisible()
+    ).toHaveCount(0)
     await press(page.getByRole('button', { name: 'Add money' }))
     await press(sheet(page).getByRole('button', { name: 'Review $10' }))
     await expect(
@@ -451,6 +455,9 @@ test.describe('turning quick tips off', () => {
     await expect(rows).toHaveCount(2)
     await expect(rows.first()).toContainText('This device')
     await expect(rows.first()).toContainText('Off when you sign out.')
+    await expect(rows.first()).toContainText(
+      /Ends \w{3} \d{1,2} \w{3}, \d{2}:\d{2}/
+    )
     await expect(rows.nth(1)).toContainText('Another device')
     await expect(rows.nth(1)).toContainText(
       /Ends \w{3} \d{1,2} \w{3}, \d{2}:\d{2}/
