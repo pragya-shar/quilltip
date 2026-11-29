@@ -51,22 +51,30 @@ let loopbackFree: Promise<boolean> | undefined
 
 /**
  * Whether this system lets 127.0.0.1 be bound on a port a "::" socket holds
- * (macOS: yes; Linux with Node's dual-stack "::": no). Asked once.
+ * (macOS: yes; Linux with Node's dual-stack "::": no). Asked once, on up to
+ * three fresh ports: one free answer settles it. A refusal alone is not
+ * proof, because another process can hold 127.0.0.1 on the very number the
+ * "::" socket got (on this Mac, Claude Code's own listeners did, which once
+ * made this answer "no" and left a test's port unheld).
  */
 function anyAddressLeavesLoopbackFree() {
   loopbackFree ??= (async () => {
-    const any = createServer()
-    const probe = createServer()
-    try {
-      const port = await listen(any, 0, undefined)
-      return await listen(probe, port, '127.0.0.1').then(
-        () => true,
-        () => false
-      )
-    } finally {
-      probe.close()
-      any.close()
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const any = createServer()
+      const probe = createServer()
+      try {
+        const port = await listen(any, 0, undefined)
+        const free = await listen(probe, port, '127.0.0.1').then(
+          () => true,
+          () => false
+        )
+        if (free) return true
+      } finally {
+        probe.close()
+        any.close()
+      }
     }
+    return false
   })()
   return loopbackFree
 }
