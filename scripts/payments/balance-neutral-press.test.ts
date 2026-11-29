@@ -349,6 +349,8 @@ describe('the neutral end', () => {
     expect(createOutbox().list(fake.user)).toEqual([])
     // The reader's own choice: a new tip.
     await act(async () => control().tipAgain?.())
+    // The surface's ordinary press follows the choice.
+    await act(async () => control().tip())
     await tick(100)
     expect(
       createOutbox()

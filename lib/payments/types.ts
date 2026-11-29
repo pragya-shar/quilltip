@@ -301,8 +301,9 @@ export type TipController = {
    * while not known, and when the last tip could not be confirmed. */
   tip(): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
-   * deliberate choice to tip again: a new tip. Does nothing in any other
-   * phase. */
+   * deliberate choice to tip again: the control leaves that state, and the
+   * surface's ordinary press that follows sends a new tip. Does nothing in
+   * any other phase. */
   tipAgain?(): Promise<void>
   reset(): void
   /** False while the balance, the device or the article check is loading. */

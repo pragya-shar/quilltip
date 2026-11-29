@@ -1248,12 +1248,13 @@ export function PaymentsEngine() {
         },
         tip,
         tipAgain: async () => {
-          // Only from "could not be confirmed", on the reader's own choice.
+          // Only from "could not be confirmed", on the reader's own choice:
+          // the control is ready for a new tip, which the next press sends
+          // through the surface's ordinary press.
           const now = phases.current[id] ?? { phase: 'idle' as const }
           if (now.phase !== 'unconfirmed') return
           phases.current[id] = { phase: 'idle' }
           setPhase({ phase: 'idle' })
-          await tip()
         },
         reset: () =>
           setTipState((all) => {

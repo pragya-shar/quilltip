@@ -642,7 +642,12 @@ export function TipBar({
         // After a tip that could not be confirmed here: the main button
         // opens Balance, and tipping again is the reader's separate choice.
         onShowBalance={() => sheetStack.open('pocket')}
-        onTipAgain={() => void tip.tipAgain?.()}
+        // Tipping again is an ordinary press: the bar's guard, target
+        // check and line capture all apply.
+        onTipAgain={() => {
+          void tip.tipAgain?.()
+          if (tip.amount) press(tip.amount)
+        }}
         onAddMoney={() => openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
