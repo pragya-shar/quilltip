@@ -5,9 +5,8 @@ export const TESTNET_NOTE =
   'Quilltip runs on Stellar testnet. Tips are practice money.'
 
 /**
- * The testnet line, in four places only: the foot of Today, the foot of
- * Balance, as fine print in the one sheet where money first comes in, and
- * the empty writer desk.
+ * The testnet line: once on every screen that shows money, and at the foot
+ * of Today, which names tipping. Never twice on one screen.
  * At 12 px, under the figures.
  */
 export function TestnetNote({ className }: { className?: string }) {

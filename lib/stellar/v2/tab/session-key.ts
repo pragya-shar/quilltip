@@ -4,10 +4,13 @@
  *
  * - A key is an ed25519 pair. With WebCrypto Ed25519 the private key is a
  *   non-extractable `CryptoKey`: scripts can use it but cannot read it.
- * - Where WebCrypto Ed25519 is missing, the fallback is `@noble/curves` with
- *   the 32-byte seed in IndexedDB. Such a key is `extractable: true`, and the
- *   caller passes that flag to `tabs.prepareOpen` / `prepareRegisterKey` so
- *   Convex and the UI can show it.
+ * - Quilltip makes only that protected key (#764). Where WebCrypto Ed25519
+ *   is missing, or IndexedDB cannot store the `CryptoKey`, `generate` makes
+ *   no key and rejects with `PROTECTED_KEY_UNSUPPORTED`; that browser tips
+ *   from the wallet. An in-page key (`@noble/curves`, the 32-byte seed in
+ *   IndexedDB, `extractable: true`) is made only for test fixtures, with
+ *   `forceFallback`. In-page keys made before this rule keep working: this
+ *   module still reads and signs with them until they expire or are revoked.
  * - Records are keyed by Tab contract, reader address and public key. A new
  *   key is pending (`keyIds: []`) until `bindKeyIds` matches it, by public
  *   key, to the `key_id` the chain assigned.
@@ -50,7 +53,7 @@ export type LocalSessionKeyInfo = {
   publicKey: string
   /** On-chain `key_id`s bound to this public key; empty while pending. */
   keyIds: number[]
-  /** True for the `@noble/curves` fallback: the seed is readable by scripts. */
+  /** True for an in-page `@noble/curves` key: the seed is readable by scripts. */
   extractable: boolean
   backend: SessionKeyBackend
   createdAt: number
@@ -117,9 +120,24 @@ export type KeyStatus =
 export type SessionKeyStoreOptions = TabDbOptions & {
   /** Defaults to `globalThis.crypto`. */
   crypto?: Crypto
-  /** Skip WebCrypto and use the fallback (tests and the fixture page). */
+  /**
+   * Test fixtures only: make an in-page `@noble/curves` key, readable by
+   * scripts. No product module sets it (scripts/tab/no-in-page-key.test.ts).
+   */
   forceFallback?: boolean
   now?: () => number
+  /** The pause between WebCrypto attempts. Tests pass a fake clock. */
+  sleep?: (ms: number) => Promise<void>
+}
+
+export type GenerateOptions = {
+  /**
+   * Stops `generate` between steps: no further attempt starts and no key is
+   * stored once it aborts. It rejects with the signal's reason. The key
+   * step aborts it at its time limit (lib/tab-ui/key-step.ts), so a late
+   * attempt cannot start a new one.
+   */
+  signal?: AbortSignal
 }
 
 function keyRef(tab: string, reader: string, keyId: number): string {
@@ -219,37 +237,143 @@ export function tabKeyState(input: {
   return statuses[0] ?? { status: 'none', keyId: null }
 }
 
-let webCryptoSupport: Promise<boolean> | null = null
+/**
+ * The answer of a WebCrypto Ed25519 check. `failed` is not an answer: the
+ * check did not finish, and the next check runs again (#764).
+ */
+type WebCryptoCheck =
+  | { kind: 'supported' }
+  | { kind: 'unsupported' }
+  | { kind: 'failed'; step: string; error: unknown }
+
+/** The first answer in this page; null until a check gives one. */
+let webCryptoSupport: boolean | null = null
 
 /**
- * True when this engine generates, uses and stores a non-extractable
- * WebCrypto Ed25519 key. Cached per page load.
+ * WebCrypto key attempts in one `generate` (#764). The one failure seen (CI,
+ * WebKit) passed on the next try, so two retries cover a passing failure;
+ * more would only delay the "try again" a reader can choose themselves.
  */
-export function supportsWebCryptoEd25519(
+export const WEBCRYPTO_ATTEMPTS = 3
+/**
+ * The pause before attempt 2; attempt 3 waits twice as long (100 then
+ * 200 ms). It gives a busy engine a moment; a passing failure needs no more.
+ * Added time in the worst case: 300 ms of pauses plus two more failed
+ * attempts, well inside the key step's 10 s limit (#700).
+ */
+export const WEBCRYPTO_RETRY_PAUSE_MS = 100
+
+/**
+ * True when this engine generates and uses a non-extractable WebCrypto
+ * Ed25519 key, false when it does not. Cached per page load once a check
+ * gives an answer. A check that fails for another reason is not an answer:
+ * it rejects with `CRYPTO_UNAVAILABLE`, nothing is cached, and the next call
+ * checks again. A check still running is not shared, so a check that never
+ * settles holds only its own caller (#700).
+ */
+export async function supportsWebCryptoEd25519(
   cryptoImpl: Crypto | undefined = globalThis.crypto
 ): Promise<boolean> {
-  if (cryptoImpl !== globalThis.crypto) return probe(cryptoImpl)
-  webCryptoSupport ??= probe(cryptoImpl)
-  return webCryptoSupport
+  const check = await checkWebCrypto(cryptoImpl)
+  if (check.kind === 'failed')
+    throw new TabClientError(
+      'CRYPTO_UNAVAILABLE',
+      'The WebCrypto Ed25519 check did not finish.',
+      check.error,
+      [`check.${check.step}: ${errorName(check.error) ?? 'unknown'}`]
+    )
+  return check.kind === 'supported'
 }
 
-async function probe(cryptoImpl: Crypto | undefined): Promise<boolean> {
+async function checkWebCrypto(
+  cryptoImpl: Crypto | undefined
+): Promise<WebCryptoCheck> {
+  const cached = cryptoImpl === globalThis.crypto
+  if (cached && webCryptoSupport !== null)
+    return { kind: webCryptoSupport ? 'supported' : 'unsupported' }
+  const check = await probe(cryptoImpl)
+  if (cached && check.kind !== 'failed')
+    webCryptoSupport ??= check.kind === 'supported'
+  return check
+}
+
+/**
+ * Only a definite "not supported" is `unsupported`: no `subtle` (an insecure
+ * context has none), or a `NotSupportedError`. That is what algorithm
+ * normalization gives for a name the engine does not know, in the spec and
+ * in each engine without Ed25519:
+ * - Spec: https://w3c.github.io/webcrypto/#algorithm-normalization-normalize-an-algorithm
+ *   (step 5: no match returns a NotSupportedError).
+ * - Chromium: third_party/blink/renderer/modules/crypto/normalize_algorithm.cc,
+ *   ParseAlgorithmDictionary, "Unrecognized name" as a NotSupportedError.
+ *   https://chromium.googlesource.com/chromium/src/+/HEAD/third_party/blink/renderer/modules/crypto/normalize_algorithm.cc
+ * - Firefox: dom/crypto/WebCryptoTask.cpp, an unknown name fails with
+ *   NS_ERROR_DOM_NOT_SUPPORTED_ERR.
+ *   https://searchfox.org/mozilla-central/source/dom/crypto/WebCryptoTask.cpp
+ * - WebKit: Source/WebCore/crypto/SubtleCrypto.cpp,
+ *   normalizeCryptoAlgorithmParameters returns NotSupportedError.
+ *   https://github.com/WebKit/WebKit/blob/main/Source/WebCore/crypto/SubtleCrypto.cpp
+ * - Cross-engine tests: WPT WebCryptoAPI/generateKey/failures.js, "Bad
+ *   algorithm" cases expect NotSupportedError.
+ * Ed25519 shipped in Chrome 137, Firefox 129 and Safari 17 (MDN
+ * browser-compat-data, api/SubtleCrypto.json). No engine is known to report
+ * an unknown algorithm with another error. Anything else, including a key
+ * that comes back extractable or a signature that does not verify, is a
+ * failed check, never a definite answer.
+ */
+async function probe(cryptoImpl: Crypto | undefined): Promise<WebCryptoCheck> {
+  const subtle = cryptoImpl?.subtle
+  if (
+    !subtle ||
+    typeof subtle.generateKey !== 'function' ||
+    typeof subtle.sign !== 'function' ||
+    typeof subtle.verify !== 'function'
+  )
+    return { kind: 'unsupported' }
+  let step = 'generateKey'
   try {
-    const subtle = cryptoImpl?.subtle
-    if (!subtle) return false
     const pair = (await subtle.generateKey({ name: 'Ed25519' }, false, [
       'sign',
       'verify',
     ])) as CryptoKeyPair
+    if (pair.privateKey.extractable !== false)
+      return {
+        kind: 'failed',
+        step: 'extractable',
+        error: new Error('The WebCrypto key came back extractable.'),
+      }
+    step = 'sign'
     const message = new Uint8Array([1])
     const signature = await subtle.sign('Ed25519', pair.privateKey, message)
-    return (
-      pair.privateKey.extractable === false &&
-      (await subtle.verify('Ed25519', pair.publicKey, signature, message))
-    )
-  } catch {
-    return false
+    step = 'verify'
+    if (!(await subtle.verify('Ed25519', pair.publicKey, signature, message)))
+      return {
+        kind: 'failed',
+        step: 'verify',
+        error: new Error('The WebCrypto signature did not verify.'),
+      }
+    return { kind: 'supported' }
+  } catch (error) {
+    return errorName(error) === 'NotSupportedError'
+      ? { kind: 'unsupported' }
+      : { kind: 'failed', step, error }
   }
+}
+
+function errorName(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null
+    ? (error as { name?: unknown }).name?.toString()
+    : undefined
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** Throws the signal's reason once it aborts. */
+function stopIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted)
+    throw signal.reason ?? new DOMException('Aborted', 'AbortError')
 }
 
 function isDataCloneError(error: unknown): boolean {
@@ -268,7 +392,10 @@ export type SessionKeyStore = {
    * `extractable` to `tabs.prepareOpen` or `tabs.prepareRegisterKey`, then
    * `open_session` / `register_key`; call `bindKeyIds` once Convex lists it.
    */
-  generate(scope: SessionKeyScope): Promise<SessionKey>
+  generate(
+    scope: SessionKeyScope,
+    generateOptions?: GenerateOptions
+  ): Promise<SessionKey>
   /**
    * Binds pending keys to the on-chain ids Convex reports, matching by public
    * key. Returns the keys that gained an id.
@@ -425,22 +552,83 @@ export function createSessionKeyStore(
   }
 
   const store: SessionKeyStore = {
-    async generate(scope) {
+    async generate(scope, generateOptions = {}) {
       checkScope(scope)
-      const useWebCrypto =
-        !options.forceFallback && (await supportsWebCryptoEd25519(cryptoImpl))
-      let record = await newRecord(scope, useWebCrypto)
-      try {
+      const { signal } = generateOptions
+      const sleep = options.sleep ?? pause
+      const inPageKey = async () => {
+        const record = await newRecord(scope, false)
+        stopIfAborted(signal)
         await put(record)
-      } catch (error) {
-        // An engine that generates the key but cannot store a CryptoKey in
-        // IndexedDB falls back rather than losing the key on reload.
-        if (record.backend !== 'webcrypto' || !isDataCloneError(error))
-          throw error
-        record = await newRecord(scope, false)
-        await put(record)
+        return handle(record)
       }
-      return handle(record)
+      stopIfAborted(signal)
+      // The in-page key: test fixtures only.
+      if (options.forceFallback) return inPageKey()
+      // Only the protected key (#764). A definite answer that this browser
+      // cannot hold it (no WebCrypto Ed25519, or IndexedDB twice refusing the
+      // CryptoKey) ends in PROTECTED_KEY_UNSUPPORTED. A failed attempt is
+      // tried again, up to WEBCRYPTO_ATTEMPTS, then ends in
+      // CRYPTO_UNAVAILABLE. Either way no key is made. `detail` names each
+      // attempt's step and error, never a key.
+      const detail: string[] = []
+      let lastError: unknown
+      let refusedClones = 0
+      // A browser that cannot hold a protected key gets none (#764).
+      const noProtectedKey = (reason: string): never => {
+        throw new TabClientError(
+          'PROTECTED_KEY_UNSUPPORTED',
+          'This browser cannot keep a protected quick-tip key.',
+          lastError,
+          [...detail, reason]
+        )
+      }
+      for (let attempt = 1; attempt <= WEBCRYPTO_ATTEMPTS; attempt++) {
+        if (attempt > 1) await sleep(WEBCRYPTO_RETRY_PAUSE_MS * (attempt - 1))
+        stopIfAborted(signal)
+        const check = await checkWebCrypto(cryptoImpl)
+        stopIfAborted(signal)
+        if (check.kind === 'unsupported')
+          return noProtectedKey(`${attempt} check: unsupported`)
+        if (check.kind === 'failed') {
+          lastError = check.error
+          detail.push(
+            `${attempt} check.${check.step}: ${errorName(check.error) ?? 'unknown'}`
+          )
+          continue
+        }
+        let record: KeyRecord
+        try {
+          record = await newRecord(scope, true)
+        } catch (error) {
+          lastError = error
+          detail.push(`${attempt} make: ${errorName(error) ?? 'unknown'}`)
+          continue
+        }
+        stopIfAborted(signal)
+        try {
+          await put(record)
+          return handle(record)
+        } catch (error) {
+          if (!isDataCloneError(error)) throw error
+          // An engine that generates the key but cannot store a CryptoKey
+          // in IndexedDB cannot keep a protected key across a reload.
+          // Engines seen to refuse it (all since fixed): Safari 10 in
+          // embedders without the key-wrapping callback (WebKit bug 162554,
+          // fixed 2016), service workers in WebKit (bug 183167, fixed 2024),
+          // older Firefox for some key types (Mozilla bug 1434898).
+          lastError = error
+          refusedClones += 1
+          detail.push(`${attempt} store: DataCloneError`)
+          if (refusedClones >= 2) return noProtectedKey('store: refused twice')
+        }
+      }
+      throw new TabClientError(
+        'CRYPTO_UNAVAILABLE',
+        'This browser could not make a device key. Try again.',
+        lastError,
+        detail
+      )
     },
 
     async bindKeyIds(scope, serverKeys) {
