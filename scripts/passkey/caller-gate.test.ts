@@ -191,6 +191,8 @@ describe('the signed caller key', () => {
       '1:2:3:4:5:6:7',
       '1:2:3:4:5:6:7:8:9',
       '1::2::3',
+      // "::" must stand for at least one group.
+      '1:2:3:4::5:6:7:8',
       '12345::1',
       'g::1',
       '',

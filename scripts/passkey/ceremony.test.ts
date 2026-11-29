@@ -733,11 +733,14 @@ describe('the lost passkey across a reload', () => {
       now: () => now,
       lost: store,
     })
+    expect(begin).not.toHaveBeenCalled()
     c.forgetLost()
     expect(store.held()).toBeNull()
     expect(c.lostCredential()).toBeNull()
-    await c.prepare()
+    // It fetches the next challenge itself, so the next tap can use it.
     expect(begin).toHaveBeenCalledTimes(1)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(c.hasFresh()).toBe(true)
     expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
     expect(startRegistration).toHaveBeenCalledTimes(1)
     c.dispose()
