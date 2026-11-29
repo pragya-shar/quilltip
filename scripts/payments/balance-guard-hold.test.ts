@@ -162,7 +162,7 @@ describe('a call the guard refuses inside the real tip flow', () => {
   })
 })
 
-describe('which kept entries wait for a press (M07)', () => {
+describe('which kept entries wait for a press', () => {
   const pair = 'user-a|session-3'
   const signed = { signature: 's' } as never
   it.each([
@@ -190,7 +190,7 @@ describe('which kept entries wait for a press (M07)', () => {
   })
 })
 
-describe('the guard before a prepare (M01)', () => {
+describe('the guard before a prepare', () => {
   it('makes no prepare once the session names someone else, and keeps the entry as pressed', async () => {
     const srv = server()
     const store = memoryStore()

@@ -14,7 +14,7 @@ import type { Cents, FoundTip, Money, TipPhase } from './types'
 /**
  * - `checking`: the signed voucher may have reached the server and no
  *   answer came; the same request is reconciled (lib/payments/reconcile.ts).
- * - `sent`: accepted, with its receipt when the server's read gave it.
+ * - `sent`: accepted, with its receipt when the server's answer gave it.
  * - `found`: a receipt exists for the request, and it is not this tip.
  * - `failed`: its code's outcome decides (`tipOutcome`): a refusal is
  *   final; any other code is still not known.

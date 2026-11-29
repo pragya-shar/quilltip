@@ -2,7 +2,7 @@
 /**
  * The real `PaymentsEngine` with a stand-in Convex client and signer: a tip
  * whose answer is lost after the server accepted it ends as Sent, by the
- * server's read of its own request id, with the same signed voucher and
+ * server's answer for its own request id, with the same signed voucher and
  * request id; a duplicate reference reads as Sent only when the stored
  * receipt is the tip the reader chose, else "found"; a confirmed refusal
  * ends it as refused; and until an answer comes, the tip stays not known,
@@ -132,7 +132,7 @@ vi.mock('convex/react', () => ({
       return async () => {
         throw new Error('the stand-in signer never calls the server')
       }
-    // The server's read by request id.
+    // The server's answer for its request id.
     return async ({ requestIds }: { requestIds: string[] }) => {
       const server = fake.server
       server.checks.push(requestIds)
@@ -236,7 +236,7 @@ async function mountEngine() {
 }
 
 function start(mode: typeof fake.mode) {
-  // Before the engine mounts, so its 10 s read is on the clock tests move.
+  // Before the engine mounts, so its 10 s question is on the clock tests move.
   vi.useFakeTimers({ shouldAdvanceTime: true })
   fake.user = `reader-r${++users}`
   fake.mode = mode
@@ -274,7 +274,7 @@ async function pressUntilChecking(): Promise<string> {
   return p.requestId
 }
 
-/** Lets the engine ask the server again (its read runs every 10 s). */
+/** Lets the engine ask the server again (it asks every 10 s). */
 async function nextCheck() {
   await act(async () => {
     vi.advanceTimersByTime(10_000)
@@ -308,7 +308,7 @@ describe('a tip whose answer was lost after the server accepted it', () => {
     // Not known: the entry and its signed voucher stay, nothing is refused.
     expect(outbox()).toHaveLength(1)
     expect(outbox()[0]!.submit?.signature).toBe('sig-1')
-    // The server had accepted it; its read by request id says so.
+    // The server had accepted it; its answer for the request id says so.
     fake.server.accepted.set(requestId, receipt(requestId))
     await nextCheck()
     await vi.waitFor(() => expect(phase()?.phase).toBe('sent'), {

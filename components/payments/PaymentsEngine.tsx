@@ -475,7 +475,7 @@ export function PaymentsEngine() {
   // (lib/payments/reconcile.ts): a signed tip, one past its window, or one
   // the server lists as accepted ends only on the server's answer, as sent
   // (when the receipt is this tip), found (another receipt) or a confirmed
-  // refusal. Asked again while any is open, one read at a time.
+  // refusal. Asked again while any is open, one question at a time.
   const recent = session?.recentRequestIds.join(',') ?? ''
   const checkIds = useMemo(() => {
     if (!session || session.status === 'none') return []

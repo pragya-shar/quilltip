@@ -72,7 +72,7 @@ export const OUTBOX_TTL_MS = 4.5 * 60 * 1000
 /**
  * Past this age an entry goes, for every user on the device, answered or
  * not: a shared device keeps no titles, names, lines or amounts for long.
- * Far beyond any prepare window, so the server's read has ended it first.
+ * Far beyond any prepare window, so the server's answer has ended it first.
  */
 export const OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const KEY = 'quilltip-balance-outbox'

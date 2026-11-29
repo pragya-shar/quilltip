@@ -121,7 +121,7 @@ describe('crossTabLocksSupported', () => {
   })
 })
 
-describe('what the read of the lock asked for', () => {
+describe('a lock lost, cancelled or refused, and its names', () => {
   it('says "lost", not done, when the lock is taken away after fn started', async () => {
     let finish!: () => void
     const stolen: LockManagerLike = {

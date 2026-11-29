@@ -448,7 +448,7 @@ describe('the real shell and engine', () => {
 
   it.each([
     [B, 'user-b'],
-    // The same reader in a new session (M08): its control state is new too.
+    // The same reader in a new session: its control state is new too.
     [A_AGAIN, 'user-a'],
   ])(
     'carry no control state of A’s into the session of %s, and send its press for it',
@@ -504,7 +504,7 @@ describe('the real shell and engine', () => {
         expect(fake.sends).toEqual([
           { requestId: expect.any(String), userId: nextUser },
         ])
-        // M15: the entry records the pair it was pressed under.
+        // The entry records the pair it was pressed under.
         expect(
           createOutbox()
             .list(nextUser)

@@ -161,7 +161,7 @@ describe('two tabs and one queued tip', () => {
     const seenByTwo = two.outbox.list(A.userId)[0]!
     one.queue.enqueue(entry())
     await one.queue.idle()
-    // The first tab's server read ended it and removed it.
+    // The server's answer in the first tab ended it and removed it.
     one.outbox.remove('req-1')
     two.queue.enqueue(seenByTwo)
     await two.queue.idle()
@@ -185,7 +185,7 @@ describe('two tabs and one queued tip', () => {
       { status: 'failed', code: 'NOT_SENT' },
     ])
     expect(lone.outbox.list(A.userId)).toHaveLength(0)
-    // Signed by an earlier page: kept, not known, for the server's read.
+    // Signed by an earlier page: kept, not known, for the server's answer.
     const signedEntry = entry({
       requestId: 'req-2',
       submit: { signature: 's' } as never,
@@ -199,7 +199,7 @@ describe('two tabs and one queued tip', () => {
 })
 
 /**
- * The order from the read of 780: tab 2 reads the local ledger, tab 1
+ * The order: tab 2 reads the local ledger, tab 1
  * submits and commits, tab 2's compare-and-set fails, it gets
  * `retry_prepare`, renames the shared entry and prepares a new request id,
  * which the server accepts as a second tip for one press.
@@ -287,7 +287,7 @@ function twoTabRace(locks: LockManagerLike | 'none') {
   return { one, two, accepted }
 }
 
-describe('the second acceptance from two tabs (read of 780, High 2)', () => {
+describe('a second acceptance from two tabs', () => {
   const runRace = async (locks: LockManagerLike | 'none') => {
     const race = twoTabRace(locks)
     race.one.outbox.put(entry(), true)

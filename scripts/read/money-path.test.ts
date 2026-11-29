@@ -150,7 +150,7 @@ describe('rule 3: what the reader is told after each outcome', () => {
     queue.enqueue(withSubmit)
     await queue.idle()
     expect(reports.at(-1)?.job).toEqual({ status: 'checking' })
-    // Kept for the server's read by its request id.
+    // Kept for the server's answer for its request id.
     expect(outbox.list('u')).toHaveLength(1)
     // A receipt exists for the reference: read before anything is said.
     expect(tipOutcome('TAB_DUPLICATE_REFERENCE')).toBe('unknown')

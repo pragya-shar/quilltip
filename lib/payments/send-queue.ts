@@ -19,7 +19,7 @@
  *    `maxErrors` attempts. A signed tip with no answer (a lost reply, a
  *    throw after the save, a code that is not a confirmed refusal, a
  *    duplicate reference) is reported `checking` and stays in the outbox:
- *    only the server's read by its request id ends it, as sent, found or
+ *    only the server's answer for its request id ends it, as sent, found or
  *    a confirmed refusal (lib/payments/reconcile.ts).
  * 3. **Bound to one reader.** A queue is created for one user id and reader
  *    address. A job runs only while the current session, the reader address
@@ -44,7 +44,7 @@
  *    request id); a tip another tab is running is skipped here, and read
  *    again from the outbox under the lock. A browser without such locks
  *    sends nothing: an unsigned tip is reported `NOT_SENT`, a signed one
- *    stays `checking` for the server's read.
+ *    stays `checking` for the server's answer.
  */
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
@@ -173,7 +173,7 @@ export function createSendQueue(
     const held = await lock(tipLockName(entry), () => run(entry))
     // 'held': another tab owns this tip, not a failure. 'lost': the lock
     // was taken away mid-run, so its outcome is not known here; the entry
-    // stays for the next resume and the server's read.
+    // stays for the next resume and the server's answer.
     if (held.ran || held.reason !== 'unsupported') return
     // No lock across tabs in this browser: nothing is sent from here.
     const fresh = find(entry.requestId)
@@ -251,7 +251,7 @@ export function createSendQueue(
       if (!bound()) return
       if (saved) {
         // It may have reached the server: leave it for resume, and for the
-        // server's read by its request id (lib/payments/reconcile.ts).
+        // server's answer for its request id (lib/payments/reconcile.ts).
         report(n >= maxErrors ? { status: 'checking' } : { status: 'sending' })
         return
       }
@@ -268,7 +268,7 @@ export function createSendQueue(
       return
     }
     // The signed voucher went and no answer came: not known until the
-    // server's read of this request ends it.
+    // server's answer for this request ends it.
     if (outcome.kind === 'unconfirmed') {
       report({ status: 'checking' })
       return
@@ -283,7 +283,7 @@ export function createSendQueue(
     if (outcome.kind === 'refused' && tipOutcome(outcome.code) !== 'refused') {
       // A code that is not a confirmed refusal (a duplicate reference, an
       // unlisted code): after a signed submit it may have been accepted, so
-      // the entry stays for the read by request id. With nothing signed,
+      // the entry stays for the answer for its request id. With nothing signed,
       // nothing left the device.
       if (saved) report({ status: 'checking' })
       else finishRefusal(NOT_SENT)

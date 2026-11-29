@@ -1,6 +1,6 @@
 /**
- * Ends a tip whose outcome this browser does not know, by the server's read
- * of its own request id (`tabs.checkTipRequests`). Pure, so the rules are
+ * Ends a tip whose outcome this browser does not know, by the server's answer
+ * for its own request id (`tabs.checkTipRequests`). Pure, so the rules are
  * unit-tested (`scripts/payments/balance-reconcile.test.ts`).
  *
  * Rules:

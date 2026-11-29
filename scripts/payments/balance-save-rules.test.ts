@@ -1,6 +1,5 @@
 /**
- * The save rules around a balance tip's signed voucher, from the read of
- * PR 780: a resend is never saved again, so a failed re-save never turns a
+ * The save rules around a balance tip's signed voucher: a resend is never saved again, so a failed re-save never turns a
  * voucher that left into "not charged"; a refusal made on the device ends
  * the flow instead of renaming a voucher that may be accepted; a rename
  * drops the old voucher; the outbox survives a value it cannot read, and a
@@ -101,7 +100,7 @@ function deps(o: {
 
 const lost = () => Promise.reject(new Error('network'))
 
-describe('a resend is never saved again (High 1)', () => {
+describe('a resend is never saved again', () => {
   it('saves the voucher once and resends it, even when a second save would fail', async () => {
     const { d, calls } = deps({
       submit: (n) => (n < 3 ? lost() : Promise.resolve(acceptedOf())),
@@ -198,7 +197,7 @@ describe('a resend is never saved again (High 1)', () => {
   })
 })
 
-describe('a refusal made on the device ends the flow (Medium)', () => {
+describe('a refusal made on the device ends the flow', () => {
   for (const code of ['NOT_THIS_READER', 'NOT_SENT'])
     it(`${code} on a submit never renames the voucher or prepares again`, async () => {
       const { d, calls } = deps({
@@ -249,8 +248,8 @@ describe('a refusal made on the device ends the flow (Medium)', () => {
   })
 })
 
-describe('rules the mutants of 780 showed untested', () => {
-  it('M1: after a failed save the flow asks for no new request id', async () => {
+describe('rules of the flow around a failed save or rename', () => {
+  it('after a failed save the flow asks for no new request id', async () => {
     const { d, calls } = deps({
       submit: () => Promise.resolve(acceptedOf()),
       save: () => false,
@@ -263,7 +262,7 @@ describe('rules the mutants of 780 showed untested', () => {
     expect(calls.renames).toEqual([])
   })
 
-  it('M7: a rename that cannot be saved stops the flow before a second prepare', async () => {
+  it('a rename that cannot be saved stops the flow before a second prepare', async () => {
     const { d, calls } = deps({
       submit: () => Promise.resolve(acceptedOf()),
       sign: (p, n) =>
@@ -280,8 +279,8 @@ describe('rules the mutants of 780 showed untested', () => {
   })
 })
 
-describe('the stored outbox (Low)', () => {
-  it('M8: a stored value it cannot read is no entries, and tips can be saved again', () => {
+describe('the stored outbox', () => {
+  it('a stored value it cannot read is no entries, and tips can be saved again', () => {
     for (const bad of ['{not json', '{"a":1}', '42']) {
       const store = memoryStore(bad)
       const outbox = createOutbox(store)
