@@ -497,20 +497,12 @@ export function resolvePaymentView(input: PaymentViewInput): PaymentView {
 // Settlement -------------------------------------------------------------------
 
 /**
- * A small tab pair is due 6 h after its oldest receipt and the settler runs
- * every 10 minutes (spec 3.8), so a tip is routinely unsettled just past
- * 6 h. The delay notice waits for 8 h: the due time plus two settler runs
- * and the transaction.
+ * When an accepted, unsettled tab tip is delayed: one rule for every
+ * screen, in `./settlement-delay`.
  */
-export const SETTLEMENT_DELAYED_AFTER_MS = 8 * 60 * 60 * 1000
-
-/** True when the oldest accepted, unsettled tab tip is late. */
-export function isSettlementDelayed(
-  oldestAcceptedAt: number | null,
-  now: number
-): boolean {
-  return (
-    oldestAcceptedAt !== null &&
-    now - oldestAcceptedAt > SETTLEMENT_DELAYED_AFTER_MS
-  )
-}
+export {
+  SETTLEMENT_DELAY_MIN_MS,
+  isSettlementDelayed,
+  settlementDelayAfterMs,
+  type SettlementTerms,
+} from './settlement-delay'

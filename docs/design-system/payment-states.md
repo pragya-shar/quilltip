@@ -462,8 +462,8 @@ condition there when the page loads) it is not announced.
 | Daily limit                  | Daily quick-tip limit reached                                                             | Tip from your wallet, or try again tomorrow.                                                                                                                                                                                                                     | Tip from wallet                    | secondary | info    |
 | No open tab                  | You don’t have an open tab                                                                | Open a tab to tip without a wallet prompt, or tip from your wallet.                                                                                                                                                                                              | Open a tab                         | secondary | info    |
 | Tab closing                  | Your tab is closing                                                                       | Quick tips are off until you add funds or the withdrawal finishes. Tip from your wallet instead.                                                                                                                                                                 | Tip from wallet                    | secondary | info    |
-| Settlement delayed, reader   | Settlement is taking longer than usual                                                    | Your tips are recorded and will settle. Nothing is lost.                                                                                                                                                                                                         | none                               |           | info    |
-| Settlement delayed, writer   | Settlement is taking longer than usual                                                    | These tips are recorded and will settle. You can also settle them yourself with your saved voucher.                                                                                                                                                              | Settle it yourself                 | secondary | info    |
+| Settlement delayed, reader   | Taking longer than usual                                                                  | Tips you sent are recorded. If one cannot complete, what was not paid stays in your balance.                                                                                                                                                                     | none                               |           | info    |
+| Settlement delayed, writer   | Taking longer than usual                                                                  | Tips sent to you are recorded. You can settle them yourself with your saved voucher.                                                                                                                                                                             | Settle it yourself                 | secondary | info    |
 | Basket item unavailable      | An article in your basket can’t take tips right now                                       | Remove it to send the rest. Nothing was sent.                                                                                                                                                                                                                    | Remove it                          | secondary | warning |
 | Withdrawal pending           | Your balance unlocks around {date} (without a date: Your withdrawal is waiting to unlock) | Your tab is closing. Tips you already sent settle first, and quick tips are off. Adding funds before then cancels the withdrawal.                                                                                                                                | none                               |           | info    |
 | Withdrawal ready             | Your balance is ready to withdraw                                                         | The waiting period is over. Withdraw to move it to your wallet.                                                                                                                                                                                                  | Withdraw {amount}                  | primary   | success |
@@ -499,11 +499,15 @@ When to show:
   `TAB_KEY_REVOKED`. **Session key missing** is for a key this browser had
   and lost, or the Tab contract's `KeyNotFound`.
 - **Settlement delayed:** `isSettlementDelayed(oldestAcceptedAt, now)`, true
-  when the oldest accepted, unsettled tab tip is older than 8 hours. The
-  threshold was set when a small pair was due at 6 hours. A tip now settles
-  about a minute after it is accepted
-  ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)),
-  so on these screens the notice comes hours after a settlement is late.
+  when the oldest accepted, unsettled tab tip has waited more than 5 minutes
+  (the settler's first lag alert), or more than the server's own expected
+  time where that is longer. It is one rule for every screen
+  (`lib/payments/settlement-delay.ts`): Balance, a writer's earnings and the
+  tab screens give the same answer for the same tip. A tip settles about a
+  minute after it is accepted
+  ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)).
+  Settlement that is switched off is paused, a state of its own, and never
+  shows this notice.
 - **Withdrawal pending:** the date comes from
   `formatDay(estimateLedgerTime(withdrawUnlockLedger, latest))`; ledger times
   vary, so the copy says "around".

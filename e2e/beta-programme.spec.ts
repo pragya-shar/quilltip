@@ -58,10 +58,11 @@ for (const viewport of [
       await page.getByLabel('Password', { exact: true }).fill(password!)
       await page.getByRole('button', { name: 'Sign in', exact: true }).click()
       await page.waitForURL((url) => url.pathname !== '/signin')
-      await page.goto('/dashboard/feedback')
+      await page.goto('/you')
+      await page.getByRole('button', { name: /^Send feedback/ }).click()
       await expect(
-        page.getByRole('link', { name: 'Feedback' })
-      ).toHaveAttribute('aria-current', 'page')
+        page.getByRole('dialog', { name: 'Send feedback' })
+      ).toBeVisible()
       await page.getByLabel('An idea or request').check()
       const message = page.getByLabel('Tell us more')
       await message.fill('short')
@@ -72,7 +73,9 @@ for (const viewport of [
       await message.fill('Playwright check: the feedback form works.')
       await message.press('ControlOrMeta+Enter')
       await expect(
-        page.getByRole('heading', { name: 'Thanks. We read every message.' })
+        page.getByRole('heading', {
+          name: 'Thanks. Your message is saved for the Quilltip team.',
+        })
       ).toBeFocused()
     })
   })

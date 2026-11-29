@@ -86,6 +86,8 @@ export type FixtureState = {
   tab: MyTab | null
   tips: TabTipRow[]
   settlementEnabled: boolean
+  /** How long settlement normally takes, as the server states it. */
+  settlementExpectedWithinMs: number
   /** `getTabSettlement.tabReady`: the settlement keys and the Tab are ready. */
   tabReady: boolean
   oldestUnsettledAt: number | null
@@ -210,6 +212,8 @@ export function baseState(scenario: string): FixtureState {
     tab: null,
     tips: [],
     settlementEnabled: true,
+    // The server's default: a run 15 s after acceptance, and a minute.
+    settlementExpectedWithinMs: 75_000,
     tabReady: true,
     oldestUnsettledAt: null,
     settleWindowEndsSoon: false,
@@ -346,6 +350,7 @@ export function activity(state: FixtureState): MyTabTips | null {
   if (!state.tab) return null
   return {
     settlementEnabled: state.settlementEnabled,
+    settlementExpectedWithinMs: state.settlementExpectedWithinMs,
     oldestUnsettledAt: state.oldestUnsettledAt,
     settleWindowEndsSoon: state.settleWindowEndsSoon,
     tips: [...state.tips].sort((a, b) => b.acceptedAt - a.acceptedAt),

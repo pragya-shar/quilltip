@@ -69,7 +69,7 @@ import {
 } from '../../lib/payments/failures'
 import {
   PAYMENT_FLOWS,
-  SETTLEMENT_DELAYED_AFTER_MS,
+  SETTLEMENT_DELAY_MIN_MS,
   deriveProgress,
   isSettlementDelayed,
   phaseFromBatch,
@@ -491,14 +491,17 @@ describe('resolvePaymentView: one precedence rule', () => {
 })
 
 describe('settlement delay', () => {
-  test('waits past the 6 h due time and two settler runs', () => {
+  test('waits 5 minutes, the one rule every screen shares', () => {
     const now = Date.UTC(2026, 10, 27, 12)
-    const hours = (h: number) => now - h * 60 * 60 * 1000
-    expect(SETTLEMENT_DELAYED_AFTER_MS).toBe(8 * 60 * 60 * 1000)
-    expect(isSettlementDelayed(hours(6.2), now)).toBe(false)
-    expect(isSettlementDelayed(hours(7.9), now)).toBe(false)
-    expect(isSettlementDelayed(hours(8.1), now)).toBe(true)
+    const minutes = (m: number) => now - m * 60 * 1000
+    expect(SETTLEMENT_DELAY_MIN_MS).toBe(5 * 60 * 1000)
+    // A tip settles in about a minute; a lost run or two is not a delay.
+    expect(isSettlementDelayed(minutes(2), now)).toBe(false)
+    expect(isSettlementDelayed(minutes(5), now)).toBe(false)
+    expect(isSettlementDelayed(minutes(5) - 1, now)).toBe(true)
+    expect(isSettlementDelayed(minutes(20), now)).toBe(true)
     expect(isSettlementDelayed(null, now)).toBe(false)
+    // The rest of the rule: scripts/payments/settlement-delay.test.ts.
   })
 })
 

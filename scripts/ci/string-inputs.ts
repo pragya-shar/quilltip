@@ -70,9 +70,9 @@ export const STRING_INPUTS: readonly StringInput[] = [
   // Files of those shapes that read nothing: a first read must be listed.
   { from: 'e2e/fixtures/tab/server.mjs', constructs: 0, why: 'reads no file' },
   {
-    from: 'e2e/fixtures/avatar/server.mjs',
-    constructs: 0,
-    why: 'reads no file',
+    from: 'e2e/fixtures/you/server.mjs',
+    constructs: 2,
+    why: 'photos from public/images and fonts from system/fonts: serverLiterals adds both',
   },
   {
     from: 'e2e/fixtures/article-images/server.mjs',
