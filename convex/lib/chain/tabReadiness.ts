@@ -19,7 +19,11 @@
  *   address holds the Tab's `settler` role;
  * - `TAB_ACCEPTOR_SECRET` parses as acceptance parses it, and its public
  *   key (`acceptorPublicKeyHex`, the derivation acceptance uses) is one of
- *   the Tab's acceptor keys.
+ *   the Tab's acceptor keys;
+ * - where the refresh read the token the Tab holds (`tabTokenContractId`,
+ *   its own `config().token`), it is `TOKEN_CONTRACT_ID`. Otherwise a tip
+ *   would be priced in one token and paid in another. A row on which it was
+ *   never read keeps the meaning it had before the token was read.
  *
  * It does not include `CHAIN_V2_ENABLED`, so it can be read before the
  * switch-on; tab features need both.
@@ -86,6 +90,7 @@ export const TAB_READINESS_CAUSES = [
   'acceptor_unset',
   'acceptor_malformed',
   'acceptor_not_listed',
+  'token_mismatch',
 ] as const
 export type TabReadinessCause = (typeof TAB_READINESS_CAUSES)[number]
 
@@ -174,6 +179,17 @@ export function evaluateTabReadiness(
   else if (acceptor.status === 'malformed') causes.push('acceptor_malformed')
   else if (acceptorKeys && !acceptorKeys.includes(acceptor.value)) {
     causes.push('acceptor_not_listed')
+  }
+
+  // The Tab holds another token than the settings name: its amounts would
+  // be priced and shown in one token and paid in the other.
+  if (
+    current &&
+    config.tabTokenContractId !== undefined &&
+    chain.tokenContractId &&
+    config.tabTokenContractId !== chain.tokenContractId
+  ) {
+    causes.push('token_mismatch')
   }
 
   return { ready: causes.length === 0, causes }

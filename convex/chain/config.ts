@@ -331,25 +331,12 @@ export const refreshChainConfig = internalAction({
       ? await attempt(() => readTabConfig(rpc, chain, chain.tabContractId!))
       : undefined
     const tabAcceptorKeys = tabConfig?.acceptorKeys
-    // What the Tab holds, from its own config: the token check compares it
-    // (`stateFromChainConfig`), never the settings' word.
+    // What the Tab holds, from its own config. Readiness compares it with
+    // TOKEN_CONTRACT_ID (cause `token_mismatch`, logged below with the other
+    // causes), and so does the per-token check (`stateFromChainConfig`).
     const tabTokenContractId = tabConfig?.token
     if (tabConfig && tabTokenContractId === undefined) {
       errors.push('config: token is not a contract address')
-    }
-    if (
-      tabTokenContractId !== undefined &&
-      chain.tokenContractId &&
-      tabTokenContractId !== chain.tokenContractId
-    ) {
-      // Both are public contract addresses; nothing secret.
-      console.error(
-        JSON.stringify({
-          code: 'TAB_TOKEN_MISMATCH',
-          tabTokenContractId,
-          tokenContractId: chain.tokenContractId,
-        })
-      )
     }
     // Every part of the Tab's state that readiness uses was read in this
     // refresh: it counts as read when the refresh began.

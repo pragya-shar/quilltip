@@ -215,6 +215,11 @@ const CASES: Array<{
     cause: 'acceptor_not_listed',
     setUp: async () => void vi.stubEnv('TAB_ACCEPTOR_SECRET', 'ef'.repeat(32)),
   },
+  {
+    // The Tab's own config says it holds another token than the settings.
+    cause: 'token_mismatch',
+    setUp: (t) => patchConfig(t, { tabTokenContractId: CORE }),
+  },
 ]
 
 describe('tab tip readiness (#692)', () => {
@@ -641,26 +646,24 @@ describe('tab tip readiness (#692)', () => {
     ])
     expectNoSecret(errors.mock.calls.flat().map(String).join('\n'))
 
-    // A Tab that holds another token than the settings name: logged, and
-    // the row keeps what the Tab holds. Tab tips today do not read it; the
-    // token check does (`stateFromChainConfig`).
+    // A Tab that holds another token than the settings name: not ready, and
+    // the refresh logs the cause; the row keeps what the Tab holds.
     vi.stubEnv('TAB_SETTLER_SECRET', SETTLER.secret())
     vi.stubEnv('TAB_ACCEPTOR_SECRET', ACCEPTOR_SEED)
     tabToken = CORE
     errors.mockClear()
     await t.action(internal.chain.config.refreshChainConfig, {})
     const mismatch = () =>
-      errors.mock.calls
-        .map((c) => String(c[0]))
-        .filter((l) => l.includes('TAB_TOKEN_MISMATCH'))
-        .map((l) => JSON.parse(l))
-    expect(mismatch()).toEqual([
-      {
-        code: 'TAB_TOKEN_MISMATCH',
-        tabTokenContractId: CORE,
-        tokenContractId: TOKEN,
-      },
+      codes().filter((l) => l.includes('TAB_NOT_READY_TOKEN_MISMATCH'))
+    expect(mismatch().map((l) => JSON.parse(l))).toEqual([
+      { code: 'TAB_NOT_READY_TOKEN_MISMATCH', source: 'refresh' },
     ])
+    expect((await t.query(api.chain.config.getChainConfig, {})).tabReady).toBe(
+      false
+    )
+    expect(
+      (await t.query(internal.chain.tabReadiness.read, {})).causes
+    ).toEqual(['token_mismatch'])
     const other = await t.run(
       async (ctx) => (await ctx.db.query('chainConfig').first())!
     )
@@ -676,7 +679,15 @@ describe('tab tip readiness (#692)', () => {
     expect(kept2.tabTokenContractId).toBe(CORE)
     expect(kept2.tabAcceptorKeys).toEqual([ACCEPTOR_PUBLIC])
     expect(kept2.lastError).toContain('config: token is not a contract address')
+    // The token read last still counts: not ready until a read says otherwise.
+    expect(mismatch()).toHaveLength(1)
+    tabToken = TOKEN
+    errors.mockClear()
+    await t.action(internal.chain.config.refreshChainConfig, {})
     expect(mismatch()).toEqual([])
+    expect((await t.query(api.chain.config.getChainConfig, {})).tabReady).toBe(
+      true
+    )
   })
 })
 

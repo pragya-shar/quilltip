@@ -205,12 +205,12 @@ export function contractTokenCheck(
   return state.tokenContractId === token.sac ? 'ok' : 'mismatch'
 }
 
-/** The causes of `evaluateTabReadiness`, and the token check's own. */
-export const TOKEN_READINESS_CAUSES = [
-  ...TAB_READINESS_CAUSES,
-  'token_mismatch',
-] as const
-export type TokenReadinessCause = TabReadinessCause | 'token_mismatch'
+/**
+ * The causes of `evaluateTabReadiness`, which ends with the token check's
+ * own (`token_mismatch`).
+ */
+export const TOKEN_READINESS_CAUSES = TAB_READINESS_CAUSES
+export type TokenReadinessCause = TabReadinessCause
 
 export type TokenReadiness = {
   tokenId: TokenId
@@ -252,7 +252,9 @@ export function tokenReadiness(
   if (check === 'unread' && !causes.includes('config_missing')) {
     causes.push('config_missing')
   }
-  if (check === 'mismatch') causes.push('token_mismatch')
+  if (check === 'mismatch' && !causes.includes('token_mismatch')) {
+    causes.push('token_mismatch')
+  }
   causes.sort(
     (a, b) =>
       TOKEN_READINESS_CAUSES.indexOf(a) - TOKEN_READINESS_CAUSES.indexOf(b)

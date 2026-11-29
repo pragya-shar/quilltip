@@ -15,6 +15,7 @@ const CAUSE_TEXT: Record<string, string> = {
   acceptor_unset: 'TAB_ACCEPTOR_SECRET is not set',
   acceptor_malformed: 'TAB_ACCEPTOR_SECRET does not parse',
   acceptor_not_listed: 'Acceptor key is not a Tab acceptor key',
+  token_mismatch: 'The Tab holds another token than TOKEN_CONTRACT_ID',
 }
 
 const RUNBOOK =
