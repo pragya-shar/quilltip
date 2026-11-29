@@ -36,6 +36,7 @@ type Snapshot = {
   settlement: TabSettlementView
   earnings: MyTabEarnings | null
   waiting: FixtureWaitingTip[]
+  waitingFails?: boolean
   claimable: string
   clock: LedgerClock
   rpcDown: boolean
@@ -114,6 +115,7 @@ export function createFixtureServices(params: {
   const keyStore = () => (store ??= createSessionKeyStore())
 
   const signer = { current: null as string | null }
+  let waitingFailed = false
 
   return {
     snapshot: () => snapshot,
@@ -136,8 +138,17 @@ export function createFixtureServices(params: {
     },
     useMyWaitingTabTips: (pages) => {
       const s = ready(useSnapshot())
+      // As a Convex query: a read that failed keeps its error until the
+      // screen drops its reads (no pages asked) and asks again.
+      if (pages.length === 0) {
+        waitingFailed = false
+        return []
+      }
       if (!s) return pages.map(() => undefined)
       if (!s.address) return pages.map(() => null)
+      if (s.waitingFails) waitingFailed = true
+      if (waitingFailed)
+        return pages.map(() => new Error('The waiting tips read failed.'))
       // `tabActivity.getMyWaitingTabTips` over the stand-in rows: newest
       // first by (acceptedAt, creationTime), below the cursor.
       const sorted = [...s.waiting].sort(

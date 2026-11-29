@@ -1261,6 +1261,33 @@ const S: Scenario[] = [
       ),
   },
   {
+    id: 'collect-waiting-error',
+    title: 'Collect: the waiting tips could not be read',
+    view: 'collect',
+    device: 'none',
+    seed: (s) => {
+      waiting(
+        s,
+        Array.from({ length: 6 }, (_, i) => waitingTip(i))
+      )
+      s.waitingFails = true
+    },
+  },
+  {
+    id: 'collect-waiting-far',
+    title:
+      'Collect: waiting tips behind more empty pages than the list reads at once',
+    view: 'collect',
+    device: 'none',
+    seed: (s) =>
+      waiting(
+        s,
+        Array.from({ length: 143 }, (_, i) =>
+          waitingTip(i, i < 140 ? { inactive: true } : {})
+        )
+      ),
+  },
+  {
     id: 'collect-waiting-none',
     title: 'Collect: earnings, nothing waiting to settle',
     view: 'collect',

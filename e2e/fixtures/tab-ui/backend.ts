@@ -97,6 +97,8 @@ export type FixtureState = {
    * `_creationTime`, which orders tips accepted in the same millisecond.
    */
   waiting: FixtureWaitingTip[]
+  /** Every read of the waiting tips fails (a failed query keeps failing until read again). */
+  waitingFails: boolean
   claimable: string
   clock: LedgerClock
   /** How old the latest ledger read is, in ms (#671). */
@@ -214,6 +216,7 @@ export function baseState(scenario: string): FixtureState {
     settleWindowEndsSoon: false,
     earnings: null,
     waiting: [],
+    waitingFails: false,
     claimable: '0',
     clock: { sequence: LEDGER, closedAt: NOW },
     rpcDown: false,

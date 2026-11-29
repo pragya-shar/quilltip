@@ -95,6 +95,8 @@ const EXPECT: Record<string, string | RegExp> = {
   'collect-waiting-one': 'Tips waiting to settle',
   'collect-waiting-long': 'Tips waiting to settle',
   'collect-waiting-gaps': 'Tips waiting to settle',
+  'collect-waiting-error': 'Tips waiting to settle',
+  'collect-waiting-far': 'Tips waiting to settle',
   'collect-waiting-none': 'Ready to collect',
   'collect-ready': 'Ready to collect',
   'collect-nothing': 'Nothing to collect yet',

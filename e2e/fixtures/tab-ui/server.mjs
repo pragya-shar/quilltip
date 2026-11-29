@@ -150,6 +150,7 @@ async function api(url, request) {
         },
         earnings: state.earnings,
         waiting: state.waiting,
+        waitingFails: state.waitingFails,
         claimable: state.claimable,
         clock: {
           ...state.clock,

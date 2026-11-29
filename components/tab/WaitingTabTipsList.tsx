@@ -67,12 +67,26 @@ export function WaitingTabTipsList({
   // arrive above them: it asks for 20 plus the tips above its first row.
   const [firstLimit, setFirstLimit] = useState(PAGE)
   const firstRow = useRef<string | null>(null)
+  // "Try again" after a failed read drops the reads for one render, so each
+  // is asked afresh (a failed query keeps its error while it is read).
+  const [rereading, setRereading] = useState(false)
   const results = services.useMyWaitingTabTips(
-    starts.map((before, i) => ({ before, limit: i === 0 ? firstLimit : PAGE }))
+    rereading
+      ? []
+      : starts.map((before, i) => ({
+          before,
+          limit: i === 0 ? firstLimit : PAGE,
+        }))
   )
-  // A page whose read restarts (a new limit) keeps its last answer meanwhile.
+  useEffect(() => {
+    if (rereading) setRereading(false)
+  }, [rereading])
+  // A page whose read restarts (a new limit, a retry) keeps its last answer
+  // meanwhile, so the screen does not flash while it loads.
   const last = useRef<PageResult[]>([])
-  const pages = results.map((r, i) => (r === undefined ? last.current[i] : r))
+  const pages = rereading
+    ? last.current
+    : results.map((r, i) => (r === undefined ? last.current[i] : r))
   last.current = pages
 
   const failed = pages.some((p) => p instanceof Error)
@@ -129,6 +143,35 @@ export function WaitingTabTipsList({
   // "Show more" stays (inactive) while its search runs, so focus stays on it.
   const showMoreButton =
     rows.length > 0 ? !!next || searching : !!next && !searching
+  // Empty pages in a row reached the bound: more may follow further back.
+  const furtherBack =
+    !failed &&
+    !!next &&
+    lastRead?.tips.length === 0 &&
+    autoRun.current >= MAX_EMPTY_PAGES
+
+  // A retry runs until every read it asked for answered afresh; the button
+  // stays (inactive) meanwhile and the status line says how it ended.
+  const retryAsked = useRef(false)
+  const answered = !rereading && results.every((r) => r !== undefined)
+  const retrying = retryAsked.current && !answered
+  const retry = () => {
+    if (retrying) return
+    retryAsked.current = true
+    setRereading(true)
+  }
+  // The result is said politely, also when it is the same text as before.
+  useEffect(() => {
+    if (!retryAsked.current || !answered) return
+    retryAsked.current = false
+    const text = failed
+      ? COLLECT.waitingError
+      : rows.length > 0
+        ? COLLECT.shown(rows.length)
+        : COLLECT.waitingEmpty
+    setStatus('')
+    setTimeout(() => setStatus(text), 50)
+  }, [answered, failed, rows.length])
 
   const showMore = () => {
     if (!next || searching) return
@@ -223,7 +266,19 @@ export function WaitingTabTipsList({
     >
       <p className="tab-subtle">{COLLECT.waitingListNote}</p>
       {failed ? (
-        <p className="tab-subtle">{COLLECT.waitingError}</p>
+        <>
+          <p className="tab-subtle">{COLLECT.waitingError}</p>
+          <div className="tab-actions">
+            <button
+              type="button"
+              className="tab-secondary"
+              aria-disabled={retrying || undefined}
+              onClick={retry}
+            >
+              {COLLECT.retry}
+            </button>
+          </div>
+        </>
       ) : rows.length > 0 ? (
         <ul ref={listRef} className="tab-list tab-waiting-list">
           {rows.map((tip) => (
@@ -239,6 +294,7 @@ export function WaitingTabTipsList({
           {COLLECT.waitingEmpty}
         </p>
       ) : null}
+      {furtherBack ? <p className="tab-subtle">{COLLECT.furtherBack}</p> : null}
       {showMoreButton && !failed ? (
         <div className="tab-actions">
           <button

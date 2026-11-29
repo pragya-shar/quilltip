@@ -143,7 +143,7 @@ async function watchStatus(page: Page) {
 const engine = (page: Page) =>
   page.context().browser()?.browserType().name() ?? 'unknown'
 
-for (const width of [375, 768, 1440]) {
+for (const width of [320, 375, 768, 1440]) {
   test(`lists the tips behind "Waiting for settlement": settling and short, not paid yet, testnet, nothing about the reader (#740, ${width} px)`, async ({
     page,
   }) => {
@@ -354,6 +354,61 @@ for (const width of [375, 1440]) {
       )
     ).toBe(false)
     expect(await axe(page)).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
+for (const width of [320, 375, 1440]) {
+  test(`a failed read offers Try again: focus stays on it while the read still fails, and the status says how each try ended (#740, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await open(page, 'collect-waiting-error', width)
+    await toggle(page).click()
+    await expect(region(page).getByText(COLLECT.waitingError)).toBeVisible()
+    await expect(rows(page)).toHaveCount(0)
+    const again = region(page).getByRole('button', { name: COLLECT.retry })
+    const said = await watchStatus(page)
+    await again.focus()
+    await page.keyboard.press('Enter')
+    await expect.poll(said).toEqual([COLLECT.waitingError])
+    await expect(again).toBeFocused()
+    const tree = await panel(page).locator('.tab-waiting').ariaSnapshot()
+    console.log(
+      `aria tree, failed read, ${test.info().project.name}, ${width} px:\n${tree}`
+    )
+    expect(await axe(page)).toEqual([])
+    await shot(page, 'collect-waiting-error', width)
+    // The read works again: the next try shows the tips and says how many.
+    await page.evaluate(() =>
+      (
+        window as unknown as {
+          tabFixture: { control(p: unknown): Promise<unknown> }
+        }
+      ).tabFixture.control({ waitingFails: false })
+    )
+    await page.waitForTimeout(400)
+    await expect(rows(page)).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    await expect(rows(page)).toHaveCount(6)
+    await expect.poll(said).toEqual([COLLECT.waitingError, COLLECT.shown(6)])
+    await expect(toggle(page)).toBeFocused()
+    expect(errors).toEqual([])
+  })
+
+  test(`after the bound of empty pages, a line says more tips are further back, and Show more goes on (#740, ${width} px)`, async ({
+    page,
+  }) => {
+    const errors = await open(page, 'collect-waiting-far', width)
+    await toggle(page).click()
+    await expect(region(page).getByText(COLLECT.furtherBack)).toBeVisible()
+    await expect(more(page)).toBeVisible()
+    await expect(rows(page)).toHaveCount(0)
+    await expect(region(page).getByText(COLLECT.waitingEmpty)).toHaveCount(0)
+    expect(await axe(page)).toEqual([])
+    await shot(page, 'collect-waiting-far', width)
+    await more(page).click()
+    await expect(rows(page)).toHaveCount(3)
+    await expect(region(page).getByText(COLLECT.furtherBack)).toHaveCount(0)
     expect(errors).toEqual([])
   })
 }

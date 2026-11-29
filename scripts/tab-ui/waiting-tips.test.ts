@@ -45,7 +45,15 @@ function tip(i: number, o: Partial<Tip> = {}): Tip {
 
 /** `getMyWaitingTabTips` over a list that the test changes. */
 function backend(initial: Tip[], pendingNet = '1') {
-  const world = { tips: initial, pendingNet, reads: [] as string[] }
+  const world = {
+    tips: initial,
+    pendingNet,
+    reads: [] as string[],
+    fails: false,
+  }
+  // As a Convex query: a failed read keeps its error until the reads are
+  // dropped (no pages asked) and asked again.
+  let failed = false
   const listeners = new Set<() => void>()
   const page = ({
     before,
@@ -85,11 +93,17 @@ function backend(initial: Tip[], pendingNet = '1') {
         () => version
       )
       world.reads.push(pages.map((p) => p.limit).join(','))
+      if (pages.length === 0) {
+        failed = false
+        return []
+      }
+      if (world.fails) failed = true
+      if (failed) return pages.map(() => new Error('read failed'))
       return pages.map(page)
     },
   } as unknown as TabServices
   const change = (
-    patch: Partial<Pick<typeof world, 'tips' | 'pendingNet'>>
+    patch: Partial<Pick<typeof world, 'tips' | 'pendingNet' | 'fails'>>
   ) => {
     Object.assign(world, patch)
     version += 1
@@ -306,6 +320,7 @@ describe('the writer’s waiting tab tips (#740)', () => {
     expect(b.world.reads.at(-1)?.split(',')).toHaveLength(MAX_EMPTY_PAGES + 1)
     expect(rowIds()).toEqual([])
     expect(container.textContent).not.toContain(COLLECT.waitingEmpty)
+    expect(container.textContent).toContain(COLLECT.furtherBack)
     const more = button(COLLECT.more)!
     expect(more.getAttribute('aria-disabled')).toBeNull()
     act(() => more.focus())
@@ -314,6 +329,36 @@ describe('the writer’s waiting tab tips (#740)', () => {
     expect(rowIds()).toEqual([`r${empties}`, `r${empties + 1}`])
     expect(b.world.reads.at(-1)?.split(',')).toHaveLength(MAX_EMPTY_PAGES + 3)
     expect(status()).toBe(COLLECT.shown(2))
+    expect(container.textContent).not.toContain(COLLECT.furtherBack)
+    expect(COLLECT.shown(1)).toBe('Showing 1 waiting tip')
+  })
+
+  it('a failed read offers Try again: focus stays on it while the read still fails, and the status says how each try ended', async () => {
+    const b = backend([tip(0), tip(1), tip(2)])
+    b.world.fails = true
+    const draw = show(b)
+    click(toggle())
+    await settle()
+    expect(container.textContent).toContain(COLLECT.waitingError)
+    expect(rowIds()).toEqual([])
+    const again = button(COLLECT.retry)!
+    act(() => again.focus())
+    // Still failing: the button stays, with focus, and the error is said.
+    click(again)
+    await act(async () => new Promise((r) => setTimeout(r, 80)))
+    expect(document.activeElement).toBe(button(COLLECT.retry))
+    expect(status()).toBe(COLLECT.waitingError)
+    // The read works again; a try reads afresh and shows the rows.
+    b.change({ fails: false })
+    draw()
+    await settle()
+    expect(rowIds()).toEqual([])
+    click(button(COLLECT.retry))
+    await act(async () => new Promise((r) => setTimeout(r, 80)))
+    expect(rowIds()).toEqual(['r0', 'r1', 'r2'])
+    expect(button(COLLECT.retry)).toBeUndefined()
+    expect(status()).toBe(COLLECT.shown(3))
+    expect(document.activeElement).toBe(toggle())
   })
 
   it('without native scroll anchoring, keeps the first visible row in place when a tip above it settles', async () => {
