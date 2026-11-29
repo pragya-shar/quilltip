@@ -567,16 +567,16 @@ test.describe('You rows at 375 and 412', () => {
 })
 
 // Quilltip never recovers money; an email restores the profile only.
-const NEVER_MOVES = 'Quilltip can never move your money.'
+const ONLY_YOU = 'Only you can approve tips and withdrawals from your balance.'
 const NO_BACKUP =
   'If you lose every passkey and have no backup, this balance cannot be recovered.'
 
-test('under Account, every account is told Quilltip can never move its money', async ({
+test('under Account, every account is told only it can approve tips and withdrawals', async ({
   page,
 }) => {
   await open(page)
   const account = page.locator('section[aria-labelledby="you-account"]')
-  await expect(account.locator('.qt-you__money')).toHaveText(NEVER_MOVES)
+  await expect(account.locator('.qt-you__money')).toHaveText(ONLY_YOU)
   await expect(page.getByText(NO_BACKUP)).toHaveCount(0)
   await expect(page.locator('.qt-you')).not.toContainText(/email/i)
 })
@@ -587,7 +587,7 @@ test('a passkey account is also told what losing every passkey means', async ({
   await open(page, 'passkey')
   const account = page.locator('section[aria-labelledby="you-account"]')
   await expect(account.locator('.qt-you__money')).toHaveText(
-    `${NEVER_MOVES} ${NO_BACKUP}`
+    `${ONLY_YOU} ${NO_BACKUP}`
   )
   // No way to add a backup passkey is offered until one exists.
   await expect(page.getByText(/backup passkey/i)).toHaveCount(0)

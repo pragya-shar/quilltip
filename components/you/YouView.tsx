@@ -27,7 +27,8 @@ import {
 } from './sheetIds'
 
 /** Said to every signed-in person, under Account. */
-export const NEVER_MOVES = 'Quilltip can never move your money.'
+export const ONLY_YOU =
+  'Only you can approve tips and withdrawals from your balance.'
 /** Added for a passkey account only; still true once a backup exists. */
 export const NO_BACKUP =
   'If you lose every passkey and have no backup, this balance cannot be recovered.'
@@ -37,7 +38,7 @@ export const NO_BACKUP =
  * name, handle, line) edits in a sheet; Sign out is the shell's control
  * (it says first what sign-out would strand, then runs the cleanups);
  * Delete account opens a sheet that says what deleting means; under it,
- * one sentence on money (NEVER_MOVES, and NO_BACKUP for a passkey
+ * one sentence on money (ONLY_YOU, and NO_BACKUP for a passkey
  * account). Send feedback, last, opens a sheet. Only settings that work
  * are listed.
  *
@@ -162,7 +163,7 @@ export function YouView() {
           onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
         />
         <p className="qt-you__plain qt-you__money">
-          {view.passkeyAccount ? `${NEVER_MOVES} ${NO_BACKUP}` : NEVER_MOVES}
+          {view.passkeyAccount ? `${ONLY_YOU} ${NO_BACKUP}` : ONLY_YOU}
         </p>
       </section>
 
