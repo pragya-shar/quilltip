@@ -27,6 +27,7 @@ vi.mock('convex/react', async () => {
       if (name === 'users:getCurrentUser')
         return { _id: 'u1', name: 'Kim', username: 'kim' }
       if (name === 'walletLink:getMyWalletLink') return { state: 'none' }
+      if (name === 'passkeys:myPasskey') return null
       if (name === 'publishing:registrationState')
         return { state: 'unavailable', published: false }
       if (name === 'articles:getArticleById') return h.row

@@ -63,6 +63,10 @@ const result = await Bun.build({
         build.onResolve({ filter: /^@convex-dev\/auth\/react$/ }, () => ({
           path: path.join(system, 'auth-react.ts'),
         }))
+        // The passkey tips stand-ins: driven by the tests (passkeyTips.ts).
+        build.onResolve({ filter: /^@\/hooks\/write\/passkeyTips$/ }, () => ({
+          path: path.join(here, 'passkeyTips.ts'),
+        }))
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))
@@ -212,6 +216,17 @@ Bun.serve({
         s.chainOutcome = url.searchParams.get('outcome')
       if (url.searchParams.has('payoutOutdated'))
         s.payoutOutdated = url.searchParams.get('payoutOutdated') === '1'
+      return json({ ok: true })
+    }
+    if (url.pathname === '/__passkey') {
+      s.passkeys ??= new Map()
+      if (url.searchParams.has('stage'))
+        s.passkeys.set(
+          url.searchParams.get('user') ?? user,
+          url.searchParams.get('stage')
+        )
+      if (url.searchParams.has('retry'))
+        s.passkeyRetry = url.searchParams.get('retry') !== '0'
       return json({ ok: true })
     }
     if (url.pathname === '/__permanent') {

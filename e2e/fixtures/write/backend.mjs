@@ -252,6 +252,22 @@ const queries = {
     return isAuthor ? { ...rest, writerNotes } : rest
   },
   'permanentStorage:isEnabled': (s) => s.permanentStorage,
+  // The writer's passkey account (`/__passkey`): none by default.
+  'passkeys:myPasskey': (s, user) => {
+    const stage = user ? s.passkeys?.get(user) : undefined
+    if (!stage || stage === 'none') return null
+    return {
+      backedUp: true,
+      account:
+        stage === 'wallet'
+          ? null
+          : {
+              contractId: stage === 'ready' ? 'CFIXTURE' : null,
+              stage,
+              birth: null,
+            },
+    }
+  },
   'walletLink:getMyWalletLink': (s, user) => {
     const u = user && s.users.get(user)
     if (!u) return null
@@ -324,6 +340,13 @@ const queries = {
 }
 
 const mutations = {
+  // Setting the account up again (`/__passkey?retry=0` refuses it).
+  'passkeyAccountStore:retryMyAccount': (s, user) => {
+    needUser(s, user)
+    if (s.passkeyRetry === false) return false
+    s.passkeys?.set(user, 'setting-up')
+    return true
+  },
   'write:saveDraft': (s, user, args) => {
     if (!user || !s.users.has(user)) refuse('not-signed-in')
     const title = args.title ?? ''

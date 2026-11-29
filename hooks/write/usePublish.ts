@@ -34,6 +34,8 @@ import {
   SIGNED_OUT_TIPS,
   tipsBeforePublishing,
 } from '@/lib/drafts/tipsRegistrar'
+import { WRITER_SHARE } from '@/lib/drafts/writerShare'
+import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -130,12 +132,23 @@ export function usePublish(props: PublishProps) {
   // Signed out, the account is not known yet, and whether this deployment
   // takes tips is said with the account's state: no promise until then.
   const signedOut = user === null
+  // A passkey writer turns tips on with the passkey after publishing; the
+  // sheet says the one line true either way (design: Publish keeps it).
+  const passkey = useMyPasskeyAccount()
+  const passkeyWriter =
+    passkey.stage === 'setting-up' ||
+    passkey.stage === 'ready' ||
+    passkey.stage === 'failed'
   const tipsWords = signedOut
     ? SIGNED_OUT_TIPS
-    : tipsBeforePublishing(
-        serverId ? registration : undefined,
-        link === undefined ? undefined : link?.state === 'verified'
-      )
+    : passkey.stage === undefined
+      ? undefined
+      : passkeyWriter
+        ? `You keep ${WRITER_SHARE} of every tip.`
+        : tipsBeforePublishing(
+            serverId ? registration : undefined,
+            link === undefined ? undefined : link?.state === 'verified'
+          )
   // What an earlier editor set on the draft, which Write does not edit: a
   // cover image and tags, both kept unless the writer removes them here.
   const row = useQuery(

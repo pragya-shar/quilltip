@@ -3553,3 +3553,136 @@ test.describe('a refusal that names a part', () => {
     await control('/__refuse?name=write:publish')
   })
 })
+
+test.describe('a passkey writer turns tips on', () => {
+  /** Publishes as Kim, whose account the fixture plays as a passkey
+   * account at `stage`; returns the Published sheet. */
+  async function publishWithPasskey(
+    context: BrowserContext,
+    page: Page,
+    stage: 'setting-up' | 'ready' | 'failed',
+    tips: 'on' | 'off' = 'on'
+  ) {
+    await signIn(context, 'u1')
+    await context.addCookies([
+      { name: 'qt_passkey_tips', value: tips, url: BASE },
+    ])
+    await control(`/__passkey?user=u1&stage=${stage}`)
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'It was a good shelf. Oak.')
+    await expect(status(page)).toHaveText('Saved')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    return sheet
+  }
+  const turnOn = (sheet: Locator) =>
+    sheet.getByRole('button', { name: /^(Turn on tips|Checking…)$/ })
+  const store = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __turnOnTips: { runs: number } }).__turnOnTips
+    )
+  const setTips = (page: Page, state: string) =>
+    page.evaluate(
+      (state) =>
+        (
+          window as unknown as { __setTurnOnTips: (s: string) => void }
+        ).__setTurnOnTips(state),
+      state
+    )
+
+  test('where passkey writers cannot turn tips on yet: one line, no button, no wallet', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready', 'off')
+    await expect(
+      sheet.getByText(
+        'Tips are not on for passkey accounts yet. When they are, you keep 97.5% of every tip.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveCount(0)
+    await expect(sheet.getByText(/wallet|receiving address/i)).toHaveCount(0)
+    await expect(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    ).toBeVisible()
+  })
+
+  test('the account opening: the button waits and a tap opens nothing', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'setting-up')
+    await expect(
+      sheet.getByText(
+        'Your account is opening. Tips can be turned on in a moment.'
+      )
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveAttribute('aria-disabled', 'true')
+    await settle(page)
+    // A finger can still tap it: nothing opens.
+    const waiting = await centre(turnOn(sheet))
+    await page.mouse.click(waiting.x, waiting.y)
+    expect((await store(page)).runs).toBe(0)
+    // The account opens: the same button becomes usable.
+    await control('/__passkey?user=u1&stage=ready')
+    await expect(turnOn(sheet)).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('checking, then ready: a tap while checking opens nothing; then one approval, checking, On', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'ready')
+    await setTips(page, 'checking')
+    await expect(turnOn(sheet)).toHaveText('Checking…')
+    await settle(page)
+    const checking = await centre(turnOn(sheet))
+    await page.mouse.click(checking.x, checking.y)
+    expect((await store(page)).runs).toBe(0)
+    await setTips(page, 'ready')
+    await expect(turnOn(sheet)).toHaveText('Turn on tips')
+    await settle(page)
+    await turnOn(sheet).click()
+    expect((await store(page)).runs).toBe(1)
+    await expect(
+      sheet.getByText(
+        'Turning on tips. Your passkey approves one thing: register “The shelf” for tips. Stellar testnet. No money moves.'
+      )
+    ).toBeVisible()
+    await setTips(page, 'confirming')
+    await expect(
+      sheet.getByText('Checking that tips are on. This can take a minute.')
+    ).toBeVisible()
+    await setTips(page, 'on')
+    await expect(
+      sheet.getByText('Tips: On. You keep 97.5% of every tip.')
+    ).toBeVisible()
+    await expect(turnOn(sheet)).toHaveCount(0)
+    await expect(sheet.getByText(/wallet/i)).toHaveCount(0)
+  })
+
+  test('the account did not open: Try again; refused, the line says later and the button goes', async ({
+    context,
+    page,
+  }) => {
+    const sheet = await publishWithPasskey(context, page, 'failed')
+    await expect(
+      sheet.getByText(
+        'Your account did not open. Your article is live; tips can wait.'
+      )
+    ).toBeVisible()
+    await control('/__passkey?retry=0')
+    await press(page, sheet.getByRole('button', { name: 'Try again' }))
+    await expect(
+      sheet.getByText('Try again later. Your article stays published.')
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Try again' })).toHaveCount(
+      0
+    )
+    expect((await account()).articles[0]!.published).toBe(true)
+  })
+})
