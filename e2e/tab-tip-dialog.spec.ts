@@ -1358,8 +1358,17 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         last = key
       }
     }
+    // The tab section's phase on each painted frame, kept apart from the
+    // geometry (it changes when only the words do).
+    const phases: string[] = []
+    ;(window as unknown as { __tabPhases: typeof phases }).__tabPhases = phases
     const tick = () => {
       sample()
+      const phase =
+        document
+          .querySelector('.tip-dialog .tip-v2-form > .tip-tab')
+          ?.getAttribute('data-phase') ?? ''
+      if (phase && phases[phases.length - 1] !== phase) phases.push(phase)
       requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
@@ -1541,9 +1550,15 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
               .map((f) => f.g)
               .filter((g): g is NonNullable<Geometry> => !!g)
             expect(gate.released).toBe('after a loading frame')
-            // The loading bars and the form were both recorded.
+            // The loading bars, the form and the result were all painted.
             expect(all.some((g) => g.loading)).toBe(true)
             expect(all.some((g) => g.field >= 0)).toBe(true)
+            expect(
+              await page.evaluate(
+                () =>
+                  (window as unknown as { __tabPhases: string[] }).__tabPhases
+              )
+            ).toContain('result')
             // One top in every frame, from the bars to the result.
             expect([...new Set(all.map((g) => g.dialog))]).toEqual([
               all[0]!.dialog,
