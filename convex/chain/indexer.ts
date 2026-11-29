@@ -33,6 +33,7 @@ import {
   ingestEvents,
   logIndexerAlert,
   redispatchPending,
+  returnErrorRows,
   saveCursor,
   stopCursor,
   type ContractRoles,
@@ -587,7 +588,36 @@ export const redispatch = internalMutation({
     const chain = readChainEnv()
     return redispatchPending(ctx, {
       roles: rolesOf(chain),
+      chainEpoch: chain.chainEpoch,
       limit: Math.min(Math.max(1, args.limit ?? 200), 500),
+      now: Date.now(),
+    })
+  },
+})
+
+/**
+ * Returns stored `error` events to `pending` after their handler is fixed,
+ * so `redispatch` dispatches them again; fences each Tab event's account
+ * until a reconciliation. Without `apply` it is a dry run that lists them.
+ *
+ *   bunx convex run chain/indexer:returnErrors '{}'
+ *   bunx convex run chain/indexer:returnErrors '{"eventIds":["…"],"apply":true}'
+ */
+export const returnErrors = internalMutation({
+  args: {
+    eventIds: v.optional(v.array(v.string())),
+    limit: v.optional(v.number()),
+    apply: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    return returnErrorRows(ctx, {
+      roles: rolesOf(chain),
+      network: chain.network,
+      chainEpoch: chain.chainEpoch,
+      ...(args.eventIds ? { eventIds: args.eventIds } : {}),
+      limit: Math.min(Math.max(1, args.limit ?? 100), 500),
+      apply: args.apply === true,
       now: Date.now(),
     })
   },

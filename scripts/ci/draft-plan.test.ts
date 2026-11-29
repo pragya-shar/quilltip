@@ -10,7 +10,14 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { draftPlan, fullPlan, modeFor, outputs, type RunEvent } from './plan'
+import {
+  draftPlan,
+  draftState,
+  fullPlan,
+  modeFor,
+  outputs,
+  type RunEvent,
+} from './plan'
 
 const root = path.join(__dirname, '../..')
 const bun = process.env.npm_execpath?.includes('bun')
@@ -147,6 +154,178 @@ describe('the workflow command, against the planner as it was', () => {
   }, 60_000)
 })
 
+describe('the draft state: the API answer, else the event', () => {
+  it('takes the answer of the first step when it is true or false', () => {
+    expect(draftState(true, 'false')).toEqual({ draft: false, source: 'api' })
+    expect(draftState(false, 'true')).toEqual({ draft: true, source: 'api' })
+  })
+
+  it('takes the event flag for no answer or any other value', () => {
+    for (const read of [undefined, '', 'null', 'False', 'True', '0', ' false'])
+      for (const payload of [true, false])
+        expect(draftState(payload, read), String(read)).toEqual({
+          draft: payload,
+          source: 'event',
+        })
+  })
+})
+
+describe('the workflow command, with the draft state from the first step', () => {
+  const range = ['--base', 'HEAD~1', '--head', 'HEAD']
+  const prEvent = (draft: boolean, now: string) => [
+    '--event',
+    'pull_request',
+    '--draft',
+    String(draft),
+    '--full-label',
+    'false',
+    '--attempt',
+    '1',
+    '--draft-now',
+    now,
+  ]
+  const DRAFT_SET =
+    'app=false\ncontracts=false\ncontracts_integration=false\nfixtures=[]\n'
+
+  it('event says draft, API says ready: the plan of the changes, and draft=false', () => {
+    const run = cli([...prEvent(true, 'false'), ...range])
+    expect(run.outputs).toBe(`${cli(range).outputs}draft=false\n`)
+    expect(run.stdout).toContain('Draft: no (from the API).')
+    expect(run.stdout).not.toContain('a draft pull request')
+  }, 180_000)
+
+  it('event says ready, API says draft: the draft set, and draft=true', () => {
+    const run = cli([...prEvent(false, 'true'), ...range])
+    expect(run.outputs).toBe(`${DRAFT_SET}draft=true\n`)
+    expect(run.stdout).toContain('Draft: yes (from the API).')
+  }, 60_000)
+
+  it('no answer from the API: the event decides, so a draft event gets the draft set', () => {
+    const run = cli([...prEvent(true, ''), ...range])
+    expect(run.outputs).toBe(`${DRAFT_SET}draft=true\n`)
+    expect(run.stdout).toContain('Draft: yes (from the event).')
+  }, 60_000)
+
+  it('a push writes no draft output', () => {
+    const run = cli([
+      '--event',
+      'push',
+      '--draft',
+      'false',
+      '--full-label',
+      'false',
+      '--attempt',
+      '1',
+      '--draft-now',
+      '',
+      ...range,
+    ])
+    expect(run).toEqual(cli(['--full', '--reason', 'push']))
+  }, 60_000)
+})
+
+/** The `run:` script of the first step after `marker` in `yaml`. */
+function stepScript(yaml: string, marker: string): string {
+  const lines = yaml.slice(yaml.indexOf(marker)).split('\n')
+  const start = lines.findIndex((l) => l.trim() === 'run: |')
+  const indent = lines[start]!.indexOf('run:') + 2
+  const body: string[] = []
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() !== '' && line.search(/\S/) < indent) break
+    body.push(line.slice(indent))
+  }
+  return body.join('\n')
+}
+
+describe("the draft step's script, run with a stand-in gh", () => {
+  const ci = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8')
+  const script = stepScript(ci, "- name: Read the pull request's draft state")
+  /** Runs the step with `gh` printing `answer` and exiting `code`. */
+  const step = (answer: string, code = 0) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'draft-step-'))
+    const out = path.join(dir, 'out')
+    const calls = path.join(dir, 'calls')
+    try {
+      const gh = `gh() { echo "$*" >>"${calls}"; printf '%s\\n' "$GH_ANSWER"; return ${code}; }`
+      const run = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', `${gh}\n${script}`],
+        {
+          encoding: 'utf8',
+          env: {
+            NODE_ENV: 'test',
+            PATH: process.env.PATH,
+            GITHUB_OUTPUT: out,
+            GH_ANSWER: answer,
+            REPO: 'owner/repo',
+            PULL: '7',
+            GH_TOKEN: 'test-token',
+          },
+        }
+      )
+      const read = (f: string) => {
+        try {
+          return readFileSync(f, 'utf8')
+        } catch {
+          return ''
+        }
+      }
+      return { status: run.status, output: read(out), calls: read(calls) }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('asks for the one pull request and writes its answer', () => {
+    expect(step('false')).toEqual({
+      status: 0,
+      output: 'draft=false\n',
+      calls: 'api repos/owner/repo/pulls/7 --jq .draft\n',
+    })
+    expect(step('true').output).toBe('draft=true\n')
+  })
+
+  it('writes nothing for any other answer, or when gh fails', () => {
+    for (const answer of [
+      'null',
+      '',
+      'False',
+      '0',
+      'true false',
+      '{"draft":false}',
+    ])
+      expect(step(answer), answer).toMatchObject({ status: 0, output: '' })
+    // A refused request (403 and the like) whose body still says false.
+    expect(step('false', 1)).toMatchObject({ status: 0, output: '' })
+  })
+
+  it('runs first, alone with the token, ends on a hang, and never stops the job', () => {
+    const changes = ci.slice(
+      ci.indexOf('\n  changes:'),
+      ci.indexOf('\n  quality:')
+    )
+    const first = changes.indexOf('    steps:\n      # ')
+    const draftStep = changes.indexOf(
+      "- name: Read the pull request's draft state"
+    )
+    // Before the checkout and before any step that runs bun.
+    expect(draftStep).toBeGreaterThan(first)
+    expect(draftStep).toBeLessThan(changes.indexOf('uses: actions/checkout'))
+    expect(draftStep).toBeLessThan(changes.indexOf('bun '))
+    const block = changes.slice(
+      draftStep,
+      changes.indexOf('uses: actions/checkout')
+    )
+    expect(block).toContain("if: github.event_name == 'pull_request'")
+    expect(block).toContain('continue-on-error: true')
+    expect(block).toContain('timeout-minutes: 1')
+    // The token is in this step's env and nowhere else in the workflow.
+    expect(block).toContain('GH_TOKEN: ${{ github.token }}')
+    expect(ci.match(/GH_TOKEN|github\.token/g)).toHaveLength(2)
+    expect(changes).toContain('DRAFT_NOW: ${{ steps.draft.outputs.draft }}')
+  })
+})
+
 describe('ci.yml', () => {
   const ci = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8')
 
@@ -157,30 +336,35 @@ describe('ci.yml', () => {
     expect(ci).toContain(
       '--event "$EVENT_NAME" --draft "$DRAFT" --full-label "$FULL_LABEL" \\'
     )
+    expect(ci).toContain('--draft-now "$DRAFT_NOW" --base HEAD^1 --head HEAD')
   })
 
-  it('fails Required on every draft run', () => {
+  it('reads the draft state with pull-requests: read, and hands it to Required', () => {
+    const changes = ci.slice(ci.indexOf('  changes:'), ci.indexOf('  quality:'))
+    expect(changes).toMatch(
+      /permissions:\n\s+contents: read\n(\s+#.*\n)*\s+pull-requests: read\n/
+    )
+    expect(changes).toContain('draft: ${{ steps.plan.outputs.draft }}')
+  })
+
+  it('gives Required the draft flag What changed used and the event flag as they are', () => {
+    // The script decides (run below); the expressions only pass values on.
     const required = ci.slice(ci.indexOf('  required:'))
     expect(required).toContain(
-      "DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}"
+      "IS_PR: ${{ github.event_name == 'pull_request' }}"
     )
-    expect(required).toMatch(
-      /if \[ "\$DRAFT" = "true" \]; then\n\s+echo "[^"]+"\n\s+failed=1\n\s+fi/
+    expect(required).toContain('PLAN_DRAFT: ${{ needs.changes.outputs.draft }}')
+    expect(required).toContain(
+      'EVENT_DRAFT: ${{ github.event.pull_request.draft == true }}'
     )
+    expect(required).not.toMatch(/\bDRAFT: \$\{\{/)
   })
 })
 
 describe("Required's script, run", () => {
   const ci = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8')
   const required = ci.slice(ci.indexOf('\n  required:'))
-  const lines = required.split('\n')
-  const start = lines.findIndex((l) => l.trim() === 'run: |')
-  const indent = lines[start]!.indexOf('run:') + 2
-  const body: string[] = []
-  for (const line of lines.slice(start + 1)) {
-    if (line.trim() !== '' && line.search(/\S/) < indent) break
-    body.push(line.slice(indent))
-  }
+  const body = [stepScript(required, '- name: Check required CI jobs')]
   const passed = {
     CHANGES_RESULT: 'success',
     QUALITY_RESULT: 'success',
@@ -215,24 +399,39 @@ describe("Required's script, run", () => {
     PLAN_FIXTURES: '[]',
   }
   const run = (env: Record<string, string>) =>
-    spawnSync('bash', ['-c', body.join('\n')], {
+    spawnSync('bash', ['-eo', 'pipefail', '-c', body.join('\n')], {
       encoding: 'utf8',
       env: { ...process.env, ...env },
     })
 
-  it('passes a ready pull request whose jobs passed', () => {
-    expect(run({ ...passed, DRAFT: 'false' }).status).toBe(0)
+  const ready = { IS_PR: 'true', PLAN_DRAFT: 'false', EVENT_DRAFT: 'true' }
+
+  it('passes a ready pull request whose jobs passed, or whose plan skipped jobs', () => {
+    expect(run({ ...passed, ...ready }).status).toBe(0)
+    expect(run({ ...draftRun, ...ready }).status).toBe(0)
   })
 
-  it('passes a ready pull request whose plan skipped jobs', () => {
-    expect(run({ ...draftRun, DRAFT: 'false' }).status).toBe(0)
+  it('passes a push, whatever the draft values say', () => {
+    for (const PLAN_DRAFT of ['', 'true'])
+      expect(
+        run({ ...passed, IS_PR: 'false', PLAN_DRAFT, EVENT_DRAFT: 'false' })
+          .status
+      ).toBe(0)
   })
 
-  it('fails a draft, whatever ran', () => {
-    for (const env of [draftRun, passed]) {
-      const result = run({ ...env, DRAFT: 'true' })
-      expect(result.status).toBe(1)
-      expect(result.stdout).toContain('A draft pull request')
-    }
+  it('fails closed: only a "false" from What changed, or with none an event "false", is ready', () => {
+    for (const PLAN_DRAFT of ['false', 'true', '', 'False', 'null', '0', 'yes'])
+      for (const EVENT_DRAFT of ['true', 'false', '']) {
+        const draft =
+          PLAN_DRAFT !== 'false' &&
+          !(PLAN_DRAFT === '' && EVENT_DRAFT === 'false')
+        for (const env of [draftRun, passed]) {
+          const result = run({ ...env, IS_PR: 'true', PLAN_DRAFT, EVENT_DRAFT })
+          const label = `${PLAN_DRAFT}/${EVENT_DRAFT}`
+          expect(result.status, label).toBe(draft ? 1 : 0)
+          if (draft)
+            expect(result.stdout, label).toContain('A draft pull request')
+        }
+      }
   })
 })
