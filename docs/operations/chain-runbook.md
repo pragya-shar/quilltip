@@ -229,7 +229,7 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    that no handler records, do not block it. If a range was missed, backfill it first
    ([Indexer behind retention](#indexer-behind-retention)): the backfilled
    event releases the reserve the normal way.
-2. Dry run for the reader. It writes nothing:
+2. Dry run for the reader. It writes nothing and schedules nothing:
 
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
@@ -241,9 +241,14 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    it to one pair.
 
    One call makes at most 50 contract reads and starts none after 5
-   minutes. For a reader with more keys and pairs it returns `continuing`,
-   and the read goes on in scheduled calls from the same snapshot. The result of the last call is in the
-   Convex function logs, on the line `tabReconcile.run result`.
+   minutes. For a reader with more keys
+   and pairs it returns `continuing` with a `resume` value. Call it again
+   with the same arguments plus that value, and repeat until another status
+   comes back; each call goes on from the same snapshot:
+
+   ```bash
+   bunx convex run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'
+   ```
 
    The RPC reads the contract only at the newest ledger, and the indexer
    applies the newest ledger once a minute. So the call that finishes the
@@ -255,8 +260,15 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 3. Apply, with a note for the record:
 
    ```bash
-   bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'
+   bunx convex run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'
    ```
+
+   `runApply` runs the applying reconciliation and, while it answers
+   `continuing`, goes on by itself through the scheduler. The result of the
+   last call is in the Convex function logs, on the line
+   `tabReconcile.run result`. `run` with `"apply":true` applies too, but
+   like the dry run it never schedules: for a reader with more keys and
+   pairs, call it again with each `resume`.
 
    It applies the contract's balance as the account's balance at the end of
    the ledger it read, and marks each pair's `[0, paid]` as indexed.
@@ -352,8 +364,8 @@ an event of the reader is `error`, or `pending` at or before the ledger it
 read.
 
 The cron `reconcile fenced tab accounts` (every 5 minutes,
-`chain/tabReconcile:reconcileFenced`) starts that reconciliation, with
-`apply`, for up to 5 fenced readers of the current network and chain epoch a
+`chain/tabReconcile:reconcileFenced`) starts that reconciliation
+(`chain/tabReconcile:runApply`) for up to 5 fenced readers of the current network and chain epoch a
 call, oldest fence first among the first 1,000. Each fence gets 6 tries:
 the first at once, the next after 10 minutes, then 20, 40, 80 and 160
 minutes. A refused try writes nothing and leaves the fence. Every
@@ -478,7 +490,8 @@ bunx convex run chain/tabOutside:listOpen '{}'
    (`/ops/chain` lists it). Note the function (`settle_own` or `settle`) and
    the event's `key_id`, `cumulative`, `paid_after`, `gross` and `by_writer`.
 2. Read the contract state for the reader with the reconciliation dry run,
-   which writes nothing:
+   which writes nothing and schedules nothing (repeat it with each `resume`
+   while it answers `continuing`):
 
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…"}'

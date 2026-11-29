@@ -444,6 +444,60 @@ test.describe('a phone too short for the whole opening', () => {
   })
 })
 
+test.describe('a wide screen', () => {
+  for (const width of [1280, 1440]) {
+    test(`at ${width}, More to read is a side column beside the opening`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/')
+      const opening = (await page.getByRole('article').boundingBox())!
+      const more = (await page
+        .getByRole('region', { name: 'More to read' })
+        .boundingBox())!
+      // Beside it, at least the gap apart, starting near the opening's top.
+      expect(more.x).toBeGreaterThanOrEqual(opening.x + opening.width + 40)
+      expect(more.y).toBeLessThan(opening.y + opening.height / 2)
+      expect(Math.round(more.width)).toBe(360)
+      // The opening keeps a full reading measure, and no more.
+      expect(opening.width).toBeGreaterThanOrEqual(544)
+      expect(opening.width).toBeLessThanOrEqual(680)
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - innerWidth
+        )
+      ).toBeLessThanOrEqual(0)
+    })
+  }
+
+  test('at 1024, beside the rail, the opening keeps its measure in one column', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 900 })
+    await page.goto('/')
+    const opening = (await page.getByRole('article').boundingBox())!
+    const more = (await page
+      .getByRole('region', { name: 'More to read' })
+      .boundingBox())!
+    expect(opening.width).toBeGreaterThanOrEqual(544)
+    expect(more.y).toBeGreaterThan(opening.y + opening.height)
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+  })
+
+  test('on a phone, More to read stays under the opening', async ({ page }) => {
+    await page.goto('/')
+    const opening = (await page.getByRole('article').boundingBox())!
+    const more = (await page
+      .getByRole('region', { name: 'More to read' })
+      .boundingBox())!
+    expect(more.y).toBeGreaterThan(opening.y + opening.height)
+  })
+})
+
 test.describe('the shell over Today', () => {
   test('a tap just after the balance sheet closes is held, and a later one opens the article', async ({
     page,
@@ -688,6 +742,35 @@ test('offline: a note over the top edge, and the text stays where it is', async 
   await context.setOffline(false)
   await expect(page.getByText('Offline. Reading still works.')).toHaveCount(0)
 })
+
+// Today is a size container on every width (the side column follows the
+// page's width). Inline-size containment does not make it the containing
+// block of a fixed element, so the offline note stays at the top of the
+// screen while the page scrolls under it.
+for (const width of [390, 1280, 1440]) {
+  test(`offline at ${width}: the note stays at the top edge while the page scrolls`, async ({
+    page,
+    context,
+  }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto('/')
+    const before = await titleTop(page)
+    await context.setOffline(true)
+    const note = page
+      .getByRole('status')
+      .filter({ hasText: 'Offline. Reading still works.' })
+    await expect(note).toBeVisible()
+    expect(await titleTop(page)).toBe(before)
+    const top = async () => (await note.boundingBox())!.y
+    const at = await top()
+    expect(at).toBeLessThanOrEqual(1)
+    await page.evaluate(() => scrollBy(0, 1000))
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(900)
+    expect(await top()).toBe(at)
+    await expect(note).toBeInViewport()
+    await context.setOffline(false)
+  })
+}
 
 test('stored text goes into the page as text, never as markup', async ({
   page,

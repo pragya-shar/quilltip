@@ -121,6 +121,9 @@ function stateDigest(
       account.settledUnindexed ?? '0',
       account.balanceEventId ?? null,
       account.settledSinceBalance,
+      // A gift that moved since the snapshot makes the read's gift stale.
+      account.gift ?? '0',
+      account.giftEventId ?? null,
     ],
     v: vouchers
       .map((row) => [
@@ -559,11 +562,15 @@ export type ReconcileResult =
       detail: string
     }
   | {
-      /** `run` read part of the chain and continues in another invocation. */
+      /**
+       * `run` read part of the chain: call it again with `resume` (a dry
+       * run's caller does; `runApply` schedules it for an applying run).
+       */
       status: 'continuing'
       invocation: number
       marksRead: number
       pairsRead: number
+      resume: Resume
     }
   | {
       status: 'nothing_to_do' | 'dry_run' | 'applied'
@@ -989,6 +996,29 @@ type Snapshot = {
 
 type Continuing = Extract<ReconcileResult, { status: 'continuing' }>
 
+/** Where a read that goes on in another invocation of `run` continues. */
+type Resume = {
+  snapshot: Snapshot
+  progress: ReadProgress
+  invocation: number
+  /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
+  attempt: number
+}
+
+const resumeValidator = v.object({
+  snapshot: v.object({
+    tabAccountId: v.id('tabAccounts'),
+    readerAddress: v.string(),
+    tabContractId: v.string(),
+    digest: v.string(),
+    pairs: v.array(pairValidator),
+    unmarkedKeyIds: v.array(v.number()),
+  }),
+  progress: readProgressValidator,
+  invocation: v.number(),
+  attempt: v.number(),
+})
+
 export type ReconcileSteps = {
   snapshot: () => Promise<Snapshot | null>
   /**
@@ -1070,13 +1100,14 @@ export async function reconcileWhenIndexed(
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"…"}'
  *
- * `keyId` and `writer` limit it to one pair. Without `apply` it is a dry run.
- * One invocation makes at most `CALLS_PER_RUN` view calls. A reader with
- * more keys and pairs returns `continuing`, and the read goes on in a
- * scheduled invocation from the same snapshot; the result of the last one
- * is in the function logs (`tabReconcile.run result`). The invocation that
- * finishes the read can take up to `INDEXER_WAIT_MS` while it waits for the
- * indexer.
+ * `keyId` and `writer` limit it to one pair. Without `apply` it is a dry run
+ * and writes nothing. One invocation makes at most `CALLS_PER_RUN` view
+ * calls and never schedules anything. A reader with more keys and pairs
+ * gets `continuing` with a `resume` value: call `run` again with the same
+ * arguments plus that `resume`, until another status comes back. For an
+ * applying run, `runApply` does that through the scheduler. The invocation
+ * that finishes the read can take up to `INDEXER_WAIT_MS` while it waits
+ * for the indexer.
  */
 export const run = internalAction({
   args: {
@@ -1085,28 +1116,8 @@ export const run = internalAction({
     writer: v.optional(v.string()),
     apply: v.optional(v.boolean()),
     note: v.optional(v.string()),
-    /**
-     * Started by `reconcileFenced`: every invocation's result goes to the
-     * logs (`tabReconcile.run result`), since nobody reads the return value.
-     */
-    automatic: v.optional(v.boolean()),
-    /** Set by `run` itself when it continues a read. */
-    resume: v.optional(
-      v.object({
-        snapshot: v.object({
-          tabAccountId: v.id('tabAccounts'),
-          readerAddress: v.string(),
-          tabContractId: v.string(),
-          digest: v.string(),
-          pairs: v.array(pairValidator),
-          unmarkedKeyIds: v.array(v.number()),
-        }),
-        progress: readProgressValidator,
-        invocation: v.number(),
-        /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
-        attempt: v.number(),
-      })
-    ),
+    /** The `resume` of the previous invocation's `continuing` answer. */
+    resume: v.optional(resumeValidator),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
     const startedAt = Date.now()
@@ -1133,27 +1144,16 @@ export const run = internalAction({
     let attempt = resume?.attempt ?? 0
     let snapshots = 0
     let reads = 0
-    const continueWith = async (
+    const continueWith = (
       snap: Snapshot,
       progress: ReadProgress
-    ): Promise<Continuing> => {
-      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
-        reader: args.reader,
-        // A run limited to one pair stays limited to it.
-        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
-        ...(args.writer !== undefined ? { writer: args.writer } : {}),
-        ...(args.apply !== undefined ? { apply: args.apply } : {}),
-        ...(args.note ? { note: args.note } : {}),
-        ...(args.automatic ? { automatic: true } : {}),
-        resume: { snapshot: snap, progress, invocation, attempt },
-      })
-      return {
-        status: 'continuing',
-        invocation,
-        marksRead: progress.marksRead,
-        pairsRead: progress.paid.length,
-      }
-    }
+    ): Continuing => ({
+      status: 'continuing',
+      invocation,
+      marksRead: progress.marksRead,
+      pairsRead: progress.paid.length,
+      resume: { snapshot: snap, progress, invocation, attempt },
+    })
     let result: ReconcileResult
     try {
       result = await reconcileWhenIndexed(
@@ -1239,10 +1239,7 @@ export const run = internalAction({
       )
       throw error
     }
-    if (
-      (invocation > 1 || args.automatic === true) &&
-      result.status !== 'continuing'
-    ) {
+    if (invocation > 1 && result.status !== 'continuing') {
       console.log(
         'tabReconcile.run result',
         JSON.stringify({ reader: args.reader, invocation, result })
@@ -1326,9 +1323,8 @@ export const reconcileFenced = internalMutation({
           })
         )
       }
-      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
+      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: account.readerAddress,
-        apply: true,
         automatic: true,
         note: `automatic, order fence ${fence.reason}, try ${tries}`,
       })
@@ -1340,6 +1336,56 @@ export const reconcileFenced = internalMutation({
       )
     }
     return { off: false, started }
+  },
+})
+
+/**
+ * An applying reconciliation of any size (internal):
+ *
+ *   bunx convex run chain/tabReconcile:runApply '{"reader":"G…","note":"…"}'
+ *
+ * Runs `run` with `apply` and, while it answers `continuing`, schedules
+ * itself with that `resume`, so a read with more keys and pairs than one
+ * invocation goes on from the same snapshot. A run limited to one pair
+ * (`keyId`, `writer`) stays limited to it. The last invocation's result is
+ * in the function logs (`tabReconcile.run result`).
+ */
+export const runApply = internalAction({
+  args: {
+    reader: v.string(),
+    keyId: v.optional(v.number()),
+    writer: v.optional(v.string()),
+    note: v.optional(v.string()),
+    /**
+     * Started by `reconcileFenced`: the first invocation's result goes to
+     * the logs too (`run` logs the later ones), since nobody reads it.
+     */
+    automatic: v.optional(v.boolean()),
+    resume: v.optional(resumeValidator),
+  },
+  handler: async (ctx, args): Promise<ReconcileResult> => {
+    const { automatic, ...rest } = args
+    const result: ReconcileResult = await ctx.runAction(
+      internal.chain.tabReconcile.run,
+      { ...rest, apply: true }
+    )
+    if (automatic && !args.resume && result.status !== 'continuing') {
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({ reader: args.reader, invocation: 1, result })
+      )
+    }
+    if (result.status === 'continuing') {
+      await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
+        reader: args.reader,
+        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+        ...(args.writer !== undefined ? { writer: args.writer } : {}),
+        ...(args.note ? { note: args.note } : {}),
+        ...(automatic ? { automatic: true } : {}),
+        resume: result.resume,
+      })
+    }
+    return result
   },
 })
 

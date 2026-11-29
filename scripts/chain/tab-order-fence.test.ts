@@ -43,6 +43,7 @@ import {
   WRITER,
   XLM,
   account,
+  dryRunToEnd,
   errorCode,
   ev,
   i128,
@@ -66,8 +67,12 @@ const Z = BigInt(0)
 const START = LEDGER + 1000
 import missingView from './fixtures/tab-missing-view-testnet.json'
 
-/** The testnet RPC's answer for `gift` on the Tab from before grants. */
-const MISSING = missingView.gift.error
+/**
+ * The testnet RPC's answer for `gift` on the Tab from before grants,
+ * verbatim (`fixtures/tab-missing-view-testnet.json`, read-only, with the
+ * request, the whole response and the text the view call throws).
+ */
+const MISSING = missingView.gift.response.result.error
 /** The same refusal from a host that adds diagnostics. */
 const MISSING_WITH_DIAGNOSTICS =
   'HostError: Error(WasmVm, MissingValue): trying to invoke non-existent contract function'
@@ -790,7 +795,12 @@ describe('a Tab contract without the grant views', () => {
     }
   )
 
-  it('matches the testnet answer and the diagnostic text, and nothing else', () => {
+  it('matches the testnet answers and the diagnostic text, and nothing else', () => {
+    for (const view of [missingView.gift, missingView.is_granted_key]) {
+      expect(isMissingFunction(new Error(view.readViewThrows!))).toBe(true)
+      expect(view.response.result.error).toBe(MISSING)
+    }
+    expect(missingView.config.readViewThrows).toBeNull()
     expect(isMissingFunction(new Error(`gift: ${MISSING}`))).toBe(true)
     expect(
       isMissingFunction(new Error(`gift: ${MISSING_WITH_DIAGNOSTICS}`))
@@ -826,10 +836,9 @@ describe('a reconciliation that fails part way', () => {
     })
     const results = resultLines()
     chainAt(BigInt((await account(t)).confirmedBalance), { failAt: 75 })
-    await t.action(internal.chain.tabReconcile.run, { reader: READER })
-    await t
-      .finishAllScheduledFunctions(() => vi.runAllTimers())
-      .catch(() => undefined)
+    await expect(dryRunToEnd(t, { reader: READER })).rejects.toThrow(
+      /503|simulateTransaction/
+    )
     const lines = results()
     expect(lines).toHaveLength(1)
     expect(lines[0]).toMatchObject({ reader: READER, invocation: 2 })
@@ -856,12 +865,7 @@ describe('a run limited to one pair', () => {
       ledger: (n) => START + (n >= 63 ? 10 : 0),
     })
     const results = resultLines()
-    await t.action(internal.chain.tabReconcile.run, {
-      reader: READER,
-      keyId: 0,
-      writer: WRITER,
-    })
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    await dryRunToEnd(t, { reader: READER, keyId: 0, writer: WRITER })
     const [last] = results()
     expect(last.invocation).toBeGreaterThan(1)
     expect(last.result.pairs.map((p: { keyId: number }) => p.keyId)).toEqual([
@@ -1297,16 +1301,14 @@ describe('the automatic reconciliation at size and over time', () => {
     const rpc = chainAt(BigInt((await account(t)).confirmedBalance), {
       clockStep: 20_000,
     })
-    const results = resultLines()
     const r = await t.action(internal.chain.tabReconcile.run, {
       reader: READER,
     })
     expect(r.status).toBe('continuing')
     expect(rpc.calls()).toBeLessThanOrEqual(READ_TIME_MS / 20_000 + 1)
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
-    const [last] = results()
-    expect(last.invocation).toBeGreaterThan(1)
-    expect(['nothing_to_do', 'dry_run']).toContain(last.result.status)
+    const answers = await dryRunToEnd(t, { reader: READER })
+    expect(answers.length).toBeGreaterThan(1)
+    expect(['nothing_to_do', 'dry_run']).toContain(answers.at(-1)!.status)
   })
 })
 
@@ -1327,9 +1329,8 @@ describe('a Tab upgraded during a read', () => {
     // The read starts again in the next invocation.
     expect(
       (
-        await t.action(internal.chain.tabReconcile.run, {
+        await t.action(internal.chain.tabReconcile.runApply, {
           reader: READER,
-          apply: true,
         })
       ).status
     ).toBe('continuing')
@@ -1365,5 +1366,36 @@ describe('an undecodable Tab event', () => {
       apply: true,
     })
     expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
+  })
+})
+
+describe('a gift that moves after the snapshot', () => {
+  it('makes the reconciliation refuse CHANGED', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, GIFT)
+    await fencedAt(t, 'backfill')
+    const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, { gift: (GIFT * BigInt(2)).toString() })
+    })
+    const a = await account(t)
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap.tabAccountId,
+      digest: snap.digest,
+      pairs: snap.pairs,
+      chain: {
+        ledger: START + 10,
+        balance: a.confirmedBalance,
+        gift: GIFT.toString(),
+        granted: [],
+        marksRead: snap.unmarkedKeyIds,
+        paid: snap.pairs.map((p) => ({ ...p, paid: '0' })),
+      },
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'refused', reason: 'CHANGED' })
   })
 })
