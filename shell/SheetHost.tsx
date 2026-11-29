@@ -16,10 +16,6 @@ import {
   modalDepth,
   modalHistory,
 } from '@/system/modalHistory'
-import {
-  prepareReadingFaces,
-  upgradeAtPageChange,
-} from '@/system/readingFaceUpgrade'
 import { isAddressInView, settleAddressInView } from './address'
 import { appHistory } from './appHistory'
 import { firstPage } from './firstPage'
@@ -29,6 +25,9 @@ import { preloadWhenIdle } from '@/system/lazyPart'
 import { sheetStack } from './sheetStack'
 import { useSheets } from './useSheets'
 import { useWide } from './useWide'
+
+// Reading faces upgrade on a later navigation, once a face is ready.
+let faceUpgrade: typeof import('@/system/readingFaceUpgrade') | undefined
 
 /**
  * Renders the sheet stack, mounted once in the shell beside the content.
@@ -97,12 +96,31 @@ export function SheetHost() {
   // A change of the address inside the view (shell/address.ts) is no change
   // of page: no face switch, no closing of the sheets.
   useLayoutEffect(() => {
-    upgradeAtPageChange(
+    faceUpgrade?.upgradeAtPageChange(
       pathname !== lastPath.current && !isAddressInView(pathname),
       sheetsOnScreen.current
     )
   }, [pathname])
-  useEffect(() => prepareReadingFaces(), [pathname])
+  useEffect(() => {
+    if (faceUpgrade) return faceUpgrade.prepareReadingFaces()
+    let active = true
+    const prepare = () => {
+      void import('@/system/readingFaceUpgrade').then(
+        (module) => {
+          if (!active) return
+          faceUpgrade = module
+          module.prepareReadingFaces()
+        },
+        () => {} // The page keeps its current font if the chunk is unavailable.
+      )
+    }
+    if (document.readyState === 'complete') prepare()
+    else window.addEventListener('load', prepare, { once: true })
+    return () => {
+      active = false
+      window.removeEventListener('load', prepare)
+    }
+  }, [pathname])
   useEffect(() => {
     const sameView = isAddressInView(pathname)
     settleAddressInView()

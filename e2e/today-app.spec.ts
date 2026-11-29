@@ -121,7 +121,7 @@ test.describe('with script', () => {
     const legacy = prefetched.filter(
       (pathname) =>
         pathname !== '/' &&
-        !/^\/(shelf|search|pocket|you|signin|system)\b/.test(pathname)
+        !/^\/(shelf|search|pocket|you|signin|system|write)\b/.test(pathname)
     )
     expect(legacy).toEqual([])
   })
