@@ -219,37 +219,105 @@ export function tabKeyState(input: {
   return statuses[0] ?? { status: 'none', keyId: null }
 }
 
-let webCryptoSupport: Promise<boolean> | null = null
+/**
+ * The answer of a WebCrypto Ed25519 check. `failed` is not an answer: the
+ * check did not finish, and the next check runs again (#764).
+ */
+type WebCryptoCheck =
+  | { kind: 'supported' }
+  | { kind: 'unsupported' }
+  | { kind: 'failed'; error: unknown }
+
+/** The first answer in this page; null until a check gives one. */
+let webCryptoSupport: boolean | null = null
+
+/** WebCrypto key attempts in one `generate` (#764). */
+export const WEBCRYPTO_ATTEMPTS = 3
+/** The pause before a second attempt; the third waits twice as long. */
+export const WEBCRYPTO_RETRY_PAUSE_MS = 100
 
 /**
- * True when this engine generates, uses and stores a non-extractable
- * WebCrypto Ed25519 key. Cached per page load.
+ * True when this engine generates and uses a non-extractable WebCrypto
+ * Ed25519 key, false when it does not. Cached per page load once a check
+ * gives an answer. A check that fails for another reason is not an answer:
+ * it rejects with `CRYPTO_UNAVAILABLE`, nothing is cached, and the next call
+ * checks again. A check still running is not shared, so a check that never
+ * settles holds only its own caller (#700).
  */
-export function supportsWebCryptoEd25519(
+export async function supportsWebCryptoEd25519(
   cryptoImpl: Crypto | undefined = globalThis.crypto
 ): Promise<boolean> {
-  if (cryptoImpl !== globalThis.crypto) return probe(cryptoImpl)
-  webCryptoSupport ??= probe(cryptoImpl)
-  return webCryptoSupport
+  const check = await checkWebCrypto(cryptoImpl)
+  if (check.kind === 'failed')
+    throw new TabClientError(
+      'CRYPTO_UNAVAILABLE',
+      'The WebCrypto Ed25519 check did not finish.',
+      check.error
+    )
+  return check.kind === 'supported'
 }
 
-async function probe(cryptoImpl: Crypto | undefined): Promise<boolean> {
+async function checkWebCrypto(
+  cryptoImpl: Crypto | undefined
+): Promise<WebCryptoCheck> {
+  const cached = cryptoImpl === globalThis.crypto
+  if (cached && webCryptoSupport !== null)
+    return { kind: webCryptoSupport ? 'supported' : 'unsupported' }
+  const check = await probe(cryptoImpl)
+  if (cached && check.kind !== 'failed')
+    webCryptoSupport ??= check.kind === 'supported'
+  return check
+}
+
+/**
+ * Only a definite "not supported" is `unsupported`: no `subtle` (also an
+ * insecure context), or a `NotSupportedError`, which the WebCrypto spec's
+ * algorithm normalization gives for a name the engine does not know.
+ * Anything else, including a key that comes back extractable or a signature
+ * that does not verify, is a failed check.
+ */
+async function probe(cryptoImpl: Crypto | undefined): Promise<WebCryptoCheck> {
+  const subtle = cryptoImpl?.subtle
+  if (
+    !subtle ||
+    typeof subtle.generateKey !== 'function' ||
+    typeof subtle.sign !== 'function' ||
+    typeof subtle.verify !== 'function'
+  )
+    return { kind: 'unsupported' }
   try {
-    const subtle = cryptoImpl?.subtle
-    if (!subtle) return false
     const pair = (await subtle.generateKey({ name: 'Ed25519' }, false, [
       'sign',
       'verify',
     ])) as CryptoKeyPair
+    if (pair.privateKey.extractable !== false)
+      return {
+        kind: 'failed',
+        error: new Error('The WebCrypto key came back extractable.'),
+      }
     const message = new Uint8Array([1])
     const signature = await subtle.sign('Ed25519', pair.privateKey, message)
-    return (
-      pair.privateKey.extractable === false &&
-      (await subtle.verify('Ed25519', pair.publicKey, signature, message))
-    )
-  } catch {
-    return false
+    if (!(await subtle.verify('Ed25519', pair.publicKey, signature, message)))
+      return {
+        kind: 'failed',
+        error: new Error('The WebCrypto signature did not verify.'),
+      }
+    return { kind: 'supported' }
+  } catch (error) {
+    return errorName(error) === 'NotSupportedError'
+      ? { kind: 'unsupported' }
+      : { kind: 'failed', error }
   }
+}
+
+function errorName(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null
+    ? (error as { name?: unknown }).name?.toString()
+    : undefined
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 function isDataCloneError(error: unknown): boolean {
@@ -427,20 +495,50 @@ export function createSessionKeyStore(
   const store: SessionKeyStore = {
     async generate(scope) {
       checkScope(scope)
-      const useWebCrypto =
-        !options.forceFallback && (await supportsWebCryptoEd25519(cryptoImpl))
-      let record = await newRecord(scope, useWebCrypto)
-      try {
+      const fallback = async () => {
+        const record = await newRecord(scope, false)
         await put(record)
-      } catch (error) {
-        // An engine that generates the key but cannot store a CryptoKey in
-        // IndexedDB falls back rather than losing the key on reload.
-        if (record.backend !== 'webcrypto' || !isDataCloneError(error))
-          throw error
-        record = await newRecord(scope, false)
-        await put(record)
+        return handle(record)
       }
-      return handle(record)
+      if (options.forceFallback) return fallback()
+      // The fallback key is readable by scripts, so only a definite answer
+      // selects it: the engine has no WebCrypto Ed25519, or IndexedDB twice
+      // refuses to store the CryptoKey. A failed attempt is tried again, up
+      // to WEBCRYPTO_ATTEMPTS, and then the step fails with no key (#764).
+      let lastError: unknown
+      let refusedClones = 0
+      for (let attempt = 1; attempt <= WEBCRYPTO_ATTEMPTS; attempt++) {
+        if (attempt > 1) await pause(WEBCRYPTO_RETRY_PAUSE_MS * (attempt - 1))
+        const check = await checkWebCrypto(cryptoImpl)
+        if (check.kind === 'unsupported') return fallback()
+        if (check.kind === 'failed') {
+          lastError = check.error
+          continue
+        }
+        let record: KeyRecord
+        try {
+          record = await newRecord(scope, true)
+        } catch (error) {
+          lastError = error
+          continue
+        }
+        try {
+          await put(record)
+          return handle(record)
+        } catch (error) {
+          if (!isDataCloneError(error)) throw error
+          // An engine that generates the key but cannot store a CryptoKey
+          // in IndexedDB falls back rather than losing the key on reload.
+          lastError = error
+          refusedClones += 1
+          if (refusedClones >= 2) return fallback()
+        }
+      }
+      throw new TabClientError(
+        'CRYPTO_UNAVAILABLE',
+        'This browser could not make a device key. Try again.',
+        lastError
+      )
     },
 
     async bindKeyIds(scope, serverKeys) {

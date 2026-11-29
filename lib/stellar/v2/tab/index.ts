@@ -10,6 +10,8 @@ export {
 export {
   ACCEPT_MARGIN_LEDGERS,
   DAY_LEDGERS,
+  WEBCRYPTO_ATTEMPTS,
+  WEBCRYPTO_RETRY_PAUSE_MS,
   createSessionKeyStore,
   sessionKeyStatus,
   supportsWebCryptoEd25519,

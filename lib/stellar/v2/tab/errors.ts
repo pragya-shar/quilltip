@@ -7,7 +7,7 @@
 export type TabClientErrorCode =
   /** IndexedDB is missing, blocked, or failed. */
   | 'STORAGE_UNAVAILABLE'
-  /** Neither WebCrypto Ed25519 nor the fallback can produce a key. */
+  /** No key: no secure random source, or every WebCrypto attempt failed. */
   | 'CRYPTO_UNAVAILABLE'
   /** The session key record is not in this browser. */
   | 'KEY_NOT_FOUND'
