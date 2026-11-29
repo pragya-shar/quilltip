@@ -375,9 +375,11 @@ test.describe('delete account reads the balance from the shell', () => {
   test('a converted balance reads about', async ({ page }) => {
     const sheet = await deleteSheet(page, 'balance=1840&converted=1')
     const figure = sheet.locator('.qt-money')
-    await expect(figure.locator('.qt-money__approx')).toHaveText('≈')
+    await expect(figure.locator('[aria-hidden="true"]').first()).toHaveText(
+      '≈$18.40'
+    )
     await expect(figure.locator('.qt-visually-hidden')).toHaveText(
-      'about $18.40'
+      'about 18 dollars 40'
     )
   })
 
