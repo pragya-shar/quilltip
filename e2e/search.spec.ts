@@ -104,7 +104,11 @@ test.describe('with script', () => {
     expect(
       await page.evaluate(() => (window as { __same?: number }).__same)
     ).toBe(1)
-    await expect(page.getByRole('status')).toHaveText('2 writers')
+    // Heard once the results settle (the shell's toast region is a status
+    // too, so the count is found by its words).
+    await expect(
+      page.getByRole('status').filter({ hasText: 'writers' })
+    ).toHaveText('2 writers, 1 article')
   })
 
   test('the last results stay until the next ones arrive', async ({ page }) => {
