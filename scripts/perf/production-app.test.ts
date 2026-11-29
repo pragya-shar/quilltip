@@ -3,7 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from 'child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
-import { tmpdir } from 'os'
+import { loadavg, tmpdir } from 'os'
 import { join } from 'path'
 import { lookup } from 'dns/promises'
 import { listenOnFreePort } from './listen-on-free-port'
@@ -137,7 +137,36 @@ function childAndPorts(ports: number[]) {
   return [
     `child: pid ${child?.pid ?? '?'}, exit code ${child?.exitCode ?? 'none'}, signal ${child?.signalCode ?? 'none'}, ${group}`,
     ...listeners,
+    machineLoad(),
   ]
+}
+
+/** How busy the machine is: load, processes, node processes, TCP listeners. */
+function machineLoad() {
+  const count = (command: string, args: string[], match?: RegExp) => {
+    try {
+      const lines = execFileSync(command, args, {
+        encoding: 'utf8',
+        timeout: 5000,
+      })
+        .split('\n')
+        .slice(1)
+        .filter(Boolean)
+      return match
+        ? lines.filter((line) => match.test(line)).length
+        : lines.length
+    } catch {
+      return '?'
+    }
+  }
+  return [
+    `machine: load ${loadavg()
+      .map((n) => n.toFixed(2))
+      .join(' ')}`,
+    `${count('ps', ['-axo', 'pid,comm'])} processes`,
+    `${count('ps', ['-axo', 'pid,comm'], /node|bun/)} node or bun`,
+    `${count('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'])} TCP listeners`,
+  ].join(', ')
 }
 
 beforeEach(() => {
