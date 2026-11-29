@@ -1,4 +1,5 @@
 import { lazyPart } from '@/system/lazyPart'
+import { SheetLayerPart } from '../sheetLayerPart'
 
 /**
  * The balance's frame (the wide panel, and the body inside the sheet),
@@ -16,6 +17,7 @@ export const PocketBodyPart = lazyPart(() =>
 
 /** Starts loading the balance's frame; safe to call many times. */
 export function warmPocketFrame() {
+  SheetLayerPart.preload()
   PocketPanelPart.preload()
   PocketBodyPart.preload()
 }

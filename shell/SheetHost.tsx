@@ -2,7 +2,6 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
-import { Sheet } from '@/system/components/Sheet'
 import { watchInputModality } from '@/system/inputModality'
 import {
   MODAL_ENTRY_EVENT,
@@ -17,10 +16,8 @@ import { isAddressInView, settleAddressInView } from './address'
 import { appHistory } from './appHistory'
 import { firstPage } from './firstPage'
 import { PocketBodyPart, PocketPanelPart } from './pocket/pocketFrame'
+import { SheetLayerPart } from './sheetLayerPart'
 import { preloadWhenIdle } from '@/system/lazyPart'
-import { sheetFor } from './sheetRegistry'
-import { declaredSheet } from './sheets'
-import { LazySheet } from './sheets/LazySheet'
 import { sheetStack } from './sheetStack'
 import { useSheets } from './useSheets'
 import { useWide } from './useWide'
@@ -40,9 +37,11 @@ export function SheetHost() {
   useEffect(() => watchInputModality(), [])
   // The balance's frame is not in the first load; it loads when idle.
   useEffect(() => {
+    const layer = preloadWhenIdle(SheetLayerPart)
     const panel = preloadWhenIdle(PocketPanelPart)
     const body = preloadWhenIdle(PocketBodyPart)
     return () => {
+      layer()
       panel()
       body()
     }
@@ -105,53 +104,11 @@ export function SheetHost() {
     if (pathname !== lastPath.current && !sameView) sheetStack.closeAll()
     lastPath.current = pathname
   }, [pathname])
-  return (
-    <>
-      {entries.map((entry) => {
-        const close = () => sheetStack.close(entry.id)
-        switch (entry.id) {
-          case 'pocket':
-            return wide ? (
-              <PocketPanelPart.Part
-                key={entry.key}
-                open={entry.open}
-                onClose={close}
-              />
-            ) : (
-              <Sheet
-                key={entry.key}
-                open={entry.open}
-                onClose={close}
-                title="Balance"
-              >
-                <PocketBodyPart.Part />
-              </Sheet>
-            )
-          default: {
-            // A sheet registered by loaded code, else one declared to load
-            // on demand (shell/sheets), else nothing.
-            const Registered = sheetFor(entry.id)
-            if (Registered)
-              return (
-                <Registered
-                  key={entry.key}
-                  open={entry.open}
-                  onClose={close}
-                  props={entry.props}
-                />
-              )
-            return declaredSheet(entry.id) ? (
-              <LazySheet
-                key={entry.key}
-                id={entry.id}
-                open={entry.open}
-                onClose={close}
-                props={entry.props}
-              />
-            ) : null
-          }
-        }
-      })}
-    </>
-  )
+  // Drawing a sheet is not in the first load: the layer loads when the
+  // page is idle, when an opener is pointed at or focused (warmSheet), or
+  // with the first sheet. The history and focus rules above are here from
+  // the first paint.
+  return entries.length > 0 ? (
+    <SheetLayerPart.Part entries={entries} wide={wide} />
+  ) : null
 }
