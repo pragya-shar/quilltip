@@ -172,7 +172,7 @@ test.describe('the main path: one prompt', () => {
       'A passkey gives you a Quilltip account and $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
     )
     await expect(sheet(page)).toContainText(
-      'Quilltip runs on Stellar testnet. Tips are practice money.'
+      'Quilltip runs on Stellar testnet. Tips have no cash value.'
     )
     await expect(
       sheet(page).getByRole('button', { name: 'I have an account' })
