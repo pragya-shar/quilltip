@@ -1,0 +1,146 @@
+import { readFileSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+import { build, type Plugin } from 'esbuild'
+import { describe, expect, it } from 'vitest'
+
+/**
+ * Each fixture build that stands in for `convex/react` bundles product code
+ * against one runtime file. When product code imports a name that runtime
+ * lacks (#740: `useQueries`), the fixture server fails to build and its CI
+ * shard fails before a test runs. This test bundles each such build's entry
+ * with esbuild over the same stand-ins and fails on the missing export.
+ *
+ * The stand-in patterns are read from each server file, not copied: the
+ * `convex/react` pattern maps to the runtime; any other `@/` pattern there is
+ * a stand-in too and is not followed. Packages are not followed. A
+ * `bun run test:e2e:fixture-builds` run starts every real server instead.
+ */
+
+const root = path.resolve(import.meta.dirname, '../..')
+const fixtures = path.join(root, 'e2e/fixtures')
+
+/** Each build that maps `convex/react` to a runtime: its entry and runtime. */
+const BUILDS = [
+  {
+    server: 'article-images/server.mjs',
+    entry: 'article-images/page.tsx',
+    runtime: 'article-images/runtime.ts',
+  },
+  {
+    server: 'article-tips/server.mjs',
+    entry: 'article-tips/page.tsx',
+    runtime: 'article-tips/runtime.ts',
+  },
+  {
+    server: 'avatar/server.mjs',
+    entry: 'avatar/page.tsx',
+    runtime: 'avatar/runtime.ts',
+  },
+  {
+    server: 'nft/server.mjs',
+    entry: 'nft/page.tsx',
+    runtime: 'nft/runtime.ts',
+  },
+  {
+    server: 'nft-v2/server.mjs',
+    entry: 'nft-v2/page.tsx',
+    runtime: 'nft-v2/runtime.ts',
+  },
+  {
+    server: 'tab-ui/server.mjs',
+    entry: 'tab-ui/dialog.tsx',
+    runtime: 'tips-v2/runtime.ts',
+  },
+  {
+    server: 'tips-v2/server.mjs',
+    entry: 'tips-v2/page.tsx',
+    runtime: 'tips-v2/runtime.ts',
+  },
+  {
+    server: 'tips-v2/server-split.mjs',
+    entry: 'tips-v2/page.tsx',
+    runtime: 'tips-v2/runtime.ts',
+  },
+  {
+    server: 'wallet/server.mjs',
+    entry: 'wallet/page.tsx',
+    runtime: 'wallet/runtime.ts',
+  },
+] as const
+
+const CONVEX_PATTERN = /\/\^\(convex\\\/react[^\n]*?\)\$\//g
+const PRODUCT_PATTERN = /filter:\s*(\/\^@\\\/[^\n]*?\$\/)/g
+
+/** A regex literal's source, as written in the server file, as a RegExp. */
+const literal = (text: string) => new RegExp(text.slice(1, -1))
+
+function servers(): string[] {
+  return readdirSync(fixtures, { withFileTypes: true })
+    .filter((dir) => dir.isDirectory())
+    .flatMap((dir) =>
+      readdirSync(path.join(fixtures, dir.name))
+        .filter((file) => /^server.*\.mjs$/.test(file))
+        .map((file) => `${dir.name}/${file}`)
+    )
+}
+
+function standIns(server: string): Plugin {
+  const source = readFileSync(path.join(fixtures, server), 'utf8')
+  const convex = [...source.matchAll(CONVEX_PATTERN)].map((m) => literal(m[0]))
+  const product = [...source.matchAll(PRODUCT_PATTERN)].map((m) =>
+    literal(m[1]!)
+  )
+  const runtime = path.join(
+    fixtures,
+    BUILDS.find((b) => b.server === server)!.runtime
+  )
+  return {
+    name: 'fixture-stand-ins',
+    setup(b) {
+      b.onResolve({ filter: /.*/ }, (args) => {
+        if (convex.some((re) => re.test(args.path))) return { path: runtime }
+        if (product.some((re) => re.test(args.path)))
+          return { path: args.path, external: true }
+        if (/^(\.|\/|@\/)/.test(args.path)) return undefined
+        return { path: args.path, external: true }
+      })
+    },
+  }
+}
+
+describe('fixture runtimes standing in for convex/react', () => {
+  it('lists every server build that maps convex/react', () => {
+    const counted = servers().flatMap((server) => {
+      const source = readFileSync(path.join(fixtures, server), 'utf8')
+      return [...source.matchAll(CONVEX_PATTERN)].map(() => server)
+    })
+    expect(counted.sort()).toEqual(BUILDS.map((b) => b.server).sort())
+  })
+
+  it.each(BUILDS)(
+    '$server: $runtime exports every name the bundled code imports',
+    async ({ server, entry }) => {
+      const result = await build({
+        entryPoints: [path.join(fixtures, entry)],
+        absWorkingDir: root,
+        bundle: true,
+        write: false,
+        platform: 'browser',
+        format: 'esm',
+        jsx: 'automatic',
+        logLevel: 'silent',
+        loader: {
+          '.css': 'empty',
+          '.svg': 'empty',
+          '.png': 'empty',
+          '.woff2': 'empty',
+        },
+        plugins: [standIns(server)],
+      }).catch((error: { errors?: { text: string }[] }) => ({
+        errors: error.errors ?? [{ text: String(error) }],
+      }))
+      expect(result.errors.map((e) => e.text)).toEqual([])
+    },
+    60_000
+  )
+})
