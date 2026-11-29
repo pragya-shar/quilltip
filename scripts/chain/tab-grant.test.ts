@@ -20,6 +20,7 @@ import {
   LEDGER,
   READER,
   as,
+  type Seeded,
   VALID_UNTIL,
   XLM,
   account,
@@ -800,5 +801,65 @@ describe('the first minute: a tip right after the grant', () => {
     await finish(t, grantId)
     expect(await figure(t, s)).toBe(400)
     expect(await receiptStatuses(t)).toEqual(['ACCEPTED'])
+  })
+})
+
+describe('practice money started, in the balance session', () => {
+  const started = async (t: ReturnType<typeof convexTest>, s: Seeded) =>
+    (await as(t, s.readerId).query(api.balance.session, {}))!.practice.started
+  const grantRow = (
+    t: ReturnType<typeof convexTest>,
+    s: Seeded,
+    kind: 'session' | 'gift',
+    status: 'pending' | 'sent' | 'failed'
+  ) =>
+    t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId: s.readerId,
+        reader: READER,
+        kind,
+        amount: GIFT.toString(),
+        cents: 500,
+        day: '2026-11-28',
+        status,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+
+  it('is false for a reader who only added their own money', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    expect(await started(t, s)).toBe(false)
+  })
+
+  it('is true from the first sent grant, before the index holds the account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await grantRow(t, s, 'session', 'pending')
+    await grantRow(t, s, 'session', 'failed')
+    await grantRow(t, s, 'gift', 'sent')
+    expect(await started(t, s)).toBe(false)
+    await grantRow(t, s, 'session', 'sent')
+    const view = await as(t, s.readerId).query(api.balance.session, {})
+    expect(view!.status).toBe('none')
+    expect(view!.practice.started).toBe(true)
+  })
+
+  it('is true from an indexed granted key with no grant row, and stays true after the gift is spent', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    expect(await started(t, s)).toBe(true)
+    await ingest(
+      t,
+      ev.tabSettled({
+        keyId: 0,
+        cumulative: GIFT,
+        paidAfter: GIFT,
+        gross: GIFT,
+      })
+    )
+    expect((await account(t)).gift).toBe('0')
+    expect(await started(t, s)).toBe(true)
   })
 })

@@ -54,6 +54,27 @@ async function cursorClock(
 }
 
 /**
+ * Whether practice money started for this user: the first grant was sent
+ * (a `session` grant row), or the index holds one of the reader's keys as
+ * granted. It stays true after the gift is spent: neither the row nor the
+ * key's mark is ever undone.
+ */
+async function practiceStarted(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  keys: Array<{ granted?: boolean }> = []
+): Promise<boolean> {
+  if (keys.some((k) => k.granted === true)) return true
+  const grants = ctx.db
+    .query('practiceGrants')
+    .withIndex('by_user', (q) => q.eq('userId', userId))
+  for await (const g of grants) {
+    if (g.kind === 'session' && g.status === 'sent') return true
+  }
+  return false
+}
+
+/**
  * The cached price when prepare would still price a tip with it (younger
  * than `TAB_PRICE_MAX_AGE_MS`), else null: a limit is never stated from a
  * price that no tip can use.
@@ -73,6 +94,8 @@ function priceForTips(
  *   `pendingCents`: accepted tips not yet paid on chain, at their own cents.
  * - `recentRequestIds`: the newest accepted tips' request ids, so the client
  *   drops an optimistic tip from this same snapshot, never counting it twice.
+ * - `practice.started`: practice money started for this reader (the first
+ *   grant was sent, or a granted key is indexed); true after it is spent.
  * - `ledger`: the indexer's latest ledger, for device-key expiry without a
  *   Stellar RPC read.
  * - `settlement`: whether settlement is on and how long it normally takes,
@@ -130,6 +153,7 @@ export const session = query({
         devices: [],
         recentRequestIds: [] as string[],
         onChain: false,
+        practice: { started: await practiceStarted(ctx, me.userId) },
       }
 
     // The one definition of spendable (it can be negative: shown as 0).
@@ -249,6 +273,7 @@ export const session = query({
       onChain:
         account.balanceEventId !== undefined ||
         account.statusEventId !== undefined,
+      practice: { started: await practiceStarted(ctx, me.userId, keys) },
     }
   },
 })
