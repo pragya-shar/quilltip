@@ -39,7 +39,7 @@ await prepareOpen({
   publicKey: key.info.publicKey,
   validUntil,
   spendLimit,
-  extractable: key.info.extractable, // true only for the fallback
+  extractable: key.info.extractable, // false: generate makes protected keys
 })
 // Build Tab.open_session (or register_key), simulate, wallet signs, send.
 // Once getMyTab lists the key:
@@ -118,14 +118,15 @@ currentLedger)` does the same for a loaded key.
 
 Expected outcomes are results, not exceptions. `TabClientError` has a `code`:
 
-| Code                  | Meaning                                                      |
-| --------------------- | ------------------------------------------------------------ |
-| `STORAGE_UNAVAILABLE` | IndexedDB is missing or blocked (some private modes).        |
-| `CRYPTO_UNAVAILABLE`  | No WebCrypto and no secure random source.                    |
-| `KEY_NOT_FOUND`       | `markUnusable` on a key this browser does not hold.          |
-| `INVALID_INPUT`       | Malformed argument.                                          |
-| `LEDGER_CONFLICT`     | An acceptance does not extend this browser's signed history. |
-| `NOT_CONFIGURED`      | `NEXT_PUBLIC_TAB_CONTRACT_ID` is not set.                    |
+| Code                        | Meaning                                                      |
+| --------------------------- | ------------------------------------------------------------ |
+| `STORAGE_UNAVAILABLE`       | IndexedDB is missing or blocked (some private modes).        |
+| `CRYPTO_UNAVAILABLE`        | No secure random source, or WebCrypto failed every attempt.  |
+| `PROTECTED_KEY_UNSUPPORTED` | This browser cannot make or store a protected key.           |
+| `KEY_NOT_FOUND`             | `markUnusable` on a key this browser does not hold.          |
+| `INVALID_INPUT`             | Malformed argument.                                          |
+| `LEDGER_CONFLICT`           | An acceptance does not extend this browser's signed history. |
+| `NOT_CONFIGURED`            | `NEXT_PUBLIC_TAB_CONTRACT_ID` is not set.                    |
 
 ## How the UI presents each state
 
@@ -224,10 +225,29 @@ vouchers this browser signed can be promoted, so this adds no exposure.
   sign with the key handle. The bound is Convex acceptance (daily and per-tip
   limits), the key's `spend_limit`, and its lifetime (spec 3.5, item 7).
   Keep the default lifetime and spend limit small.
-- **Fallback keys are extractable.** Where WebCrypto Ed25519 is missing, or the
-  engine cannot store a `CryptoKey` in IndexedDB, the seed sits in IndexedDB
-  and a script in the origin can read it. Pass `extractable: true` to Convex,
-  and the UI may show it.
+- **Protected keys only.** `generate` makes only the non-extractable
+  WebCrypto key (#764). Where WebCrypto Ed25519 is missing (no
+  `crypto.subtle`, or a `NotSupportedError`), or IndexedDB refuses the
+  `CryptoKey` with `DataCloneError` twice, it makes no key and rejects with
+  `PROTECTED_KEY_UNSUPPORTED`: that browser tips from the wallet. Any other
+  WebCrypto failure is a failed attempt: `generate` tries again, up to
+  `WEBCRYPTO_ATTEMPTS`, then rejects with `CRYPTO_UNAVAILABLE` and stores no
+  key. A storage error other than `DataCloneError` (a full disk, a blocked
+  database) is not retried: `generate` rejects with it at once and stores no
+  key.
+- **The support check.** `supportsWebCryptoEd25519` caches only an answer,
+  never a failed check, which it rejects with `CRYPTO_UNAVAILABLE`: "not
+  known yet", never "unsupported". The error's `detail` lists each failed
+  attempt's step and error name, never key material.
+  `generate(scope, { signal })` stops between steps once the signal aborts:
+  no further attempt starts and no key is stored. The key step aborts it at
+  its time limit.
+- **In-page keys.** The `@noble/curves` key keeps its 32-byte seed in
+  IndexedDB, where a script in the origin can read it (`extractable: true`).
+  Only test fixtures make one, with `forceFallback`; no product module sets it
+  (`scripts/tab/no-in-page-key.test.ts`). In-page keys made before #764 keep
+  working: the store reads and signs with them until they expire or are
+  revoked, and nothing here deletes or revokes them.
 - **Eviction.** Clearing site data, or Safari's 7-day eviction without a visit,
   removes the key and the ledger together. The tab shows `missing`; the reader
   registers a new key. Funds are not affected.

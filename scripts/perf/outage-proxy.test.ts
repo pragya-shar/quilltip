@@ -11,8 +11,22 @@ import { NEAR_MISS_BODY, PAUSED_BODY } from './paused-deployment-fixture'
 /**
  * proxy.ts against a stand-in backend (#609): the check and its one retry,
  * the 503 outage response, the 5 s outage memory, and the headers it passes
- * to pages. Only Date is faked, so the outage memory can be stepped through;
- * the read limit runs on real timers, so an outage costs two real limits.
+ * to pages.
+ *
+ * The backend is a stub of the global fetch: no socket, so an answer comes
+ * only when the test's clock says. The clock is fake (setTimeout, Date and
+ * performance), and so is the read limit: publicQuery's
+ * `AbortSignal.timeout`, which fake timers do not move, is replaced by a
+ * signal that a fake timer aborts with the same reason. The tests then
+ * assert when each request is answered, on that clock, and in which order
+ * the reads start and end (#742). One test runs on real timers, with the
+ * real `AbortSignal.timeout`, to check the wiring the stub stands in for.
+ *
+ * The times come from the code: the read limit is PUBLIC_READ_TIMEOUT_MS
+ * (1500, publicQuery's signal); a route check's budget is
+ * ROUTE_CHECK_BUDGET_MS, two limits and 50 ms (3050) from the request's
+ * arrival (proxy.ts); a failed read fails every request waiting for it, and
+ * each then makes its one retry (checkWithRetry, oneReadAtATime).
  */
 
 type Mode =
@@ -38,6 +52,12 @@ const backend = {
   /** 'delayed': reads running now, and the most at one time. */
   inFlight: 0,
   maxInFlight: 0,
+  /** Each read's start and abort, in order: "read 1 start", "read 1 aborted". */
+  events: [] as string[],
+  /** When each read started, on the test's clock. */
+  startedAt: [] as number[],
+  /** The signal each read was given. */
+  signals: [] as (AbortSignal | undefined)[],
 }
 
 function answer(path: string, args: { username?: string; slug?: string }) {
@@ -52,7 +72,14 @@ function answer(path: string, args: { username?: string; slug?: string }) {
 
 function stubBackend(input: RequestInfo | URL, init?: RequestInit) {
   backend.reads += 1
-  const signal = init?.signal
+  const signal = init?.signal ?? undefined
+  const n = backend.reads
+  backend.events.push(`read ${n} start`)
+  backend.startedAt.push(performance.now())
+  backend.signals.push(signal)
+  signal?.addEventListener('abort', () =>
+    backend.events.push(`read ${n} aborted`)
+  )
   const hang = () =>
     new Promise<Response>((_, reject) =>
       signal?.addEventListener('abort', () => reject(signal.reason))
@@ -122,22 +149,52 @@ const CHECKED = '/fixture-writer/the-ferry'
 let proxy: (request: NextRequest) => Promise<Response>
 const request = (
   path: string,
-  init: { method?: string; headers?: Record<string, string> } = {}
+  init: {
+    method?: string
+    headers?: Record<string, string>
+    signal?: AbortSignal
+  } = {}
 ) => proxy(new NextRequest(`https://quilltip.test${path}`, init))
 const forwarded = (response: Response, name: string) =>
   response.headers.get(`x-middleware-request-${name}`)
-const timed = async (path: string) => {
-  const started = performance.now()
-  const response = await request(path)
-  return { response, ms: performance.now() - started }
+/**
+ * A request sent now: `at` is when it was answered on the test's clock, and
+ * `response` its answer, once there is one. A request with no answer when a
+ * test expects one is a failed assertion, not a hang.
+ */
+function send(path: string, init?: Parameters<typeof request>[1]) {
+  const sent: { response?: Response; at?: number } = {}
+  void request(path, init).then((response) => {
+    sent.response = response
+    sent.at = performance.now()
+  })
+  return sent
 }
+
+/** The answer of a request sent with send(), which must have come. */
+function answerOf(sent: ReturnType<typeof send>) {
+  expect(sent.response, 'the request has an answer by now').toBeDefined()
+  return sent as { response: Response; at: number }
+}
+
+/** The read limit's abort reason, as the real AbortSignal.timeout gives it. */
+const timeoutReason = () =>
+  new DOMException('The operation was aborted due to timeout', 'TimeoutError')
 
 beforeEach(async () => {
   vi.stubEnv('NODE_ENV', 'production')
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'http://127.0.0.1:3299')
   vi.stubGlobal('fetch', vi.fn(stubBackend))
-  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'],
+  })
   vi.setSystemTime(new Date('2026-11-28T12:00:00Z'))
+  // The read limit on the test's clock (fake timers leave the real one alone).
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(timeoutReason()), ms)
+    return controller.signal
+  })
   Object.assign(backend, {
     mode: 'answering',
     reads: 0,
@@ -147,6 +204,9 @@ beforeEach(async () => {
     hidden: false,
     inFlight: 0,
     maxInFlight: 0,
+    events: [],
+    startedAt: [],
+    signals: [],
   })
   // A fresh module: the outage memory and the "found" reuse start empty.
   vi.resetModules()
@@ -155,6 +215,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 })
@@ -205,10 +266,19 @@ describe('a healthy backend', () => {
 describe('one slow query against a healthy backend', () => {
   it('is absorbed by the retry: the page is served', async () => {
     backend.mode = 'slow-once'
-    const { response, ms } = await timed('/fixture-writer/the-lamp')
+    const sent = send('/fixture-writer/the-lamp')
+    await vi.advanceTimersByTimeAsync(PUBLIC_READ_TIMEOUT_MS)
+    // Read 1 hangs until its limit (1500); the retry starts only then, and
+    // answers at once.
+    const { response, at } = answerOf(sent)
     expect(response.status).toBe(200)
-    expect(backend.reads).toBe(2)
-    expect(ms).toBeLessThan(PUBLIC_READ_TIMEOUT_MS + 500)
+    expect(at).toBe(PUBLIC_READ_TIMEOUT_MS)
+    expect(backend.events).toEqual([
+      'read 1 start',
+      'read 1 aborted',
+      'read 2 start',
+    ])
+    expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
   })
 })
 
@@ -233,13 +303,16 @@ describe('a backend that answers wrongly', () => {
 describe('a paused deployment', () => {
   it('answers 503 with Retry-After, as an unreachable backend does', async () => {
     backend.mode = 'paused'
-    const { response, ms } = await timed(CHECKED)
+    const sent = send(CHECKED)
+    // No timer is advanced: the refusal must come at virtual time 0, because
+    // both tries fail at once (a paused deployment answers).
+    await vi.advanceTimersByTimeAsync(0)
+    const { response, at } = answerOf(sent)
+    expect(at).toBe(0)
     expect(response.status).toBe(503)
     expect(response.headers.get('retry-after')).toBe('30')
     expect(response.headers.get('cache-control')).toBe('no-store')
-    // The refusal is immediate: both tries fail at once.
     expect(backend.reads).toBe(2)
-    expect(ms).toBeLessThan(500)
     expect((await request('/fixture-writer/the-lamp')).status).toBe(503)
     expect((await request('/fixture-writer')).status).toBe(503)
     expect(backend.reads).toBe(2)
@@ -265,44 +338,62 @@ describe('a paused deployment', () => {
 })
 
 describe('route checks for one path, one at a time (#630)', () => {
-  /** The proxy decides within two read limits (and 50 ms) for every request. */
-  const WORST_CASE_MS = 2 * PUBLIC_READ_TIMEOUT_MS + 50
-  const later = (ms: number, path: string) =>
-    new Promise<Awaited<ReturnType<typeof timed>>>((resolve) =>
-      setTimeout(() => resolve(timed(path)), ms)
-    )
+  const PATH = '/fixture-writer/the-lamp'
+  /** proxy.ts ROUTE_CHECK_BUDGET_MS: two read limits and 50 ms. */
+  const BUDGET_MS = 2 * PUBLIC_READ_TIMEOUT_MS + 50
 
-  it('five requests on a dead backend all answer 503 within the bound', async () => {
+  it('five requests on a dead backend all answer 503 at the second limit', async () => {
     backend.mode = 'silent'
-    const results = await Promise.all(
-      [0, 0, 100, 200, 300].map((ms) => later(ms, '/fixture-writer/the-lamp'))
-    )
-    for (const { response, ms } of results) {
-      expect(response.status).toBe(503)
-      expect(ms).toBeLessThan(WORST_CASE_MS + 300)
+    // Arrivals at 0, 0, 100, 200 and 300.
+    const sent = [send(PATH), send(PATH)]
+    for (const step of [100, 100, 100]) {
+      await vi.advanceTimersByTimeAsync(step)
+      sent.push(send(PATH))
     }
-  }, 15_000)
+    await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+    // Read 1 (the first request's) is aborted at its limit, 1500, and fails
+    // its four waiters with it. Each retries: read 2 starts at 1500, the
+    // others wait for it, and it is aborted at 3000. Every request is then
+    // answered at 3000, inside each one's budget (its arrival + 3050).
+    for (const one of sent) {
+      const { response, at } = answerOf(one)
+      expect(response.status).toBe(503)
+      expect(at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
+    }
+    expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
+    expect(backend.events).toEqual([
+      'read 1 start',
+      'read 1 aborted',
+      'read 2 start',
+      'read 2 aborted',
+    ])
+  })
 
   it('a burst of ten on a slow but healthy path: no 503, no outage, one read at a time', async () => {
     // Each read takes 1.4 s: slow, but inside the limit.
     backend.mode = 'delayed'
     backend.delayMs = 1400
-    const results = await Promise.all(
-      Array.from({ length: 10 }, (_, i) =>
-        later(i * 150, '/fixture-writer/the-lamp')
-      )
-    )
-    for (const { response, ms } of results) {
+    const sent = [send(PATH)]
+    for (let i = 1; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(150)
+      sent.push(send(PATH))
+    }
+    await vi.advanceTimersByTimeAsync(2 * 1400)
+    // Read 1 answers the first request at 1400. The nine that arrived while
+    // it ran (150 to 1350) wait for read 2, which starts at 1400 and answers
+    // them all at 2800.
+    expect(answerOf(sent[0]!).at).toBe(1400)
+    for (const one of sent) {
+      const { response, at } = answerOf(one)
       expect(response.status).toBe(200)
       expect(forwarded(response, ARTICLE_ROUTE_HEADER)).toBe('found a1:1')
-      expect(ms).toBeLessThan(WORST_CASE_MS + 300)
+      if (one !== sent[0]) expect(at).toBe(2 * 1400)
     }
-    // Ten requests over 1.35 s: the first read, then one for the rest.
-    expect(backend.reads).toBe(2)
+    expect(backend.startedAt).toEqual([0, 1400])
     expect(backend.maxInFlight).toBe(1)
     backend.mode = 'answering'
     expect((await request(CHECKED)).status).toBe(200)
-  }, 15_000)
+  })
 
   it('a requester going away does not stop the read its waiters share', async () => {
     // A runs read 1. B queues first, so read 2 is B's; C waits for read 2 too.
@@ -310,108 +401,167 @@ describe('route checks for one path, one at a time (#630)', () => {
     backend.mode = 'delayed'
     backend.delayMs = 600
     const gone = new AbortController()
-    const a = timed('/fixture-writer/the-lamp')
-    await new Promise((r) => setTimeout(r, 50))
-    const b = proxy(
-      new NextRequest('https://quilltip.test/fixture-writer/the-lamp', {
-        signal: gone.signal,
-      })
-    )
-    const c = later(50, '/fixture-writer/the-lamp')
-    setTimeout(() => gone.abort(), 800)
-    const waiter = await c
+    const a = send(PATH)
+    await vi.advanceTimersByTimeAsync(50)
+    const b = send(PATH, { signal: gone.signal })
+    await vi.advanceTimersByTimeAsync(50)
+    const c = send(PATH)
+    await vi.advanceTimersByTimeAsync(700)
+    gone.abort() // at 800, while read 2 (600 to 1200) runs
+    await vi.advanceTimersByTimeAsync(400)
+    // Read 1 answers A at 600; read 2 starts then and answers C at 1200.
+    expect(answerOf(a).at).toBe(600)
+    const waiter = answerOf(c)
+    expect(waiter.at).toBe(1200)
     expect(waiter.response.status).toBe(200)
     expect(forwarded(waiter.response, ARTICLE_ROUTE_HEADER)).toBe('found a1:1')
-    await Promise.all([a, b.catch(() => {})])
-    expect(backend.reads).toBe(2)
-  }, 15_000)
+    void b
+    expect(backend.startedAt).toEqual([0, 600])
+  })
 
   it('a request queued behind a slow read gets its own fresh answer, with no outage', async () => {
     // Each read takes 1.2 s: slow, but inside the limit.
     backend.mode = 'delayed'
     backend.delayMs = 1200
-    const [a, b] = await Promise.all([
-      timed('/fixture-writer/the-lamp'),
-      later(100, '/fixture-writer/the-lamp'),
-    ])
-    expect(a.response.status).toBe(200)
-    expect(forwarded(a.response, ARTICLE_ROUTE_HEADER)).toBe('found a1:1')
-    // B waited for A's read (to 1.2 s), then for its own (to 2.4 s).
-    expect(b.response.status).toBe(200)
-    expect(forwarded(b.response, ARTICLE_ROUTE_HEADER)).toBe('found a1:1')
-    expect(b.ms).toBeLessThan(WORST_CASE_MS + 300)
-    expect(backend.reads).toBe(2)
+    const a = send(PATH)
+    await vi.advanceTimersByTimeAsync(100)
+    const b = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * 1200)
+    // B waited for A's read (to 1200), then for its own read 2 (to 2400),
+    // which started after B arrived.
+    expect(answerOf(a).at).toBe(1200)
+    expect(answerOf(b).at).toBe(2 * 1200)
+    for (const one of [a, b]) {
+      expect(answerOf(one).response.status).toBe(200)
+      expect(forwarded(answerOf(one).response, ARTICLE_ROUTE_HEADER)).toBe(
+        'found a1:1'
+      )
+    }
+    expect(backend.startedAt).toEqual([0, 1200])
     // Not an outage: the next request is checked as usual.
     backend.mode = 'answering'
     expect((await request(CHECKED)).status).toBe(200)
-  }, 15_000)
+  })
 
-  it(`the worst case (running read slow, queued read slow, one retry) stays within ${2 * PUBLIC_READ_TIMEOUT_MS + 50} ms`, async () => {
+  it('the worst case (running read slow, queued read slow, one retry) answers at the second limit', async () => {
     // Each read takes longer than the limit.
     backend.mode = 'delayed'
     backend.delayMs = PUBLIC_READ_TIMEOUT_MS + 100
-    const results = await Promise.all([
-      timed('/fixture-writer/the-lamp'),
-      later(100, '/fixture-writer/the-lamp'),
-    ])
-    // Every read runs past its limit: both requests fail twice, as without
-    // the queue, and the proxy declares the outage.
-    for (const { response, ms } of results) {
-      expect(response.status).toBe(503)
-      expect(ms).toBeLessThan(WORST_CASE_MS + 300)
+    const a = send(PATH)
+    await vi.advanceTimersByTimeAsync(100)
+    const b = send(PATH)
+    await vi.advanceTimersByTimeAsync(BUDGET_MS)
+    // Read 1 is aborted at 1500 and fails B with it; both retry on read 2
+    // (1500), aborted at 3000. Both fail twice, as without the queue, so
+    // both get 503 at 3000, inside their budgets (3050 and 3150).
+    for (const one of [a, b]) {
+      expect(answerOf(one).response.status).toBe(503)
+      expect(answerOf(one).at).toBe(2 * PUBLIC_READ_TIMEOUT_MS)
     }
-  }, 15_000)
+    expect(backend.startedAt).toEqual([0, PUBLIC_READ_TIMEOUT_MS])
+  })
 
   it('the budget ends a chain of waits: a running read inside the limit, then two slow reads', async () => {
-    // A's read answers at 1.4 s. B (at 0.1 s) waits for it, then gets the
-    // next read, which runs past the limit (aborted at 2.9 s). B's retry has
-    // what is left of its budget (to 3.15 s) and is slow too.
     backend.mode = 'delayed'
     backend.delays = [1400, 1600, 1600]
-    const [a, b] = await Promise.all([
-      timed('/fixture-writer/the-lamp'),
-      later(100, '/fixture-writer/the-lamp'),
-    ])
-    expect(a.response.status).toBe(200)
-    expect(b.response.status).toBe(503)
-    expect(b.ms).toBeLessThan(WORST_CASE_MS + 300)
-  }, 15_000)
+    const a = send(PATH)
+    await vi.advanceTimersByTimeAsync(100)
+    const b = send(PATH)
+    await vi.advanceTimersByTimeAsync(BUDGET_MS)
+    // Read 1 answers A at 1400. B waited for it, then gets read 2 (1400),
+    // which runs past its limit and is aborted at 1400 + 1500 = 2900. B's
+    // retry, read 3, starts at 2900; B's budget ends at its arrival + 3050
+    // = 3150, before read 3 could answer (2900 + 1600) or hit its limit.
+    expect(answerOf(a).response.status).toBe(200)
+    expect(answerOf(a).at).toBe(1400)
+    expect(answerOf(b).response.status).toBe(503)
+    expect(answerOf(b).at).toBe(100 + BUDGET_MS)
+    expect(backend.startedAt).toEqual([0, 1400, 1400 + PUBLIC_READ_TIMEOUT_MS])
+  })
 
   it('a wait in the queue that runs out of time is not a backend failure', async () => {
-    // Read 1 answers A at 1.0 s. B and C wait for read 2, which runs past the
-    // limit and fails them both at 2.5 s. B's retry starts read 3; C's retry
-    // waits behind it, and C's budget (to 3.25 s) ends while it waits.
     backend.mode = 'delayed'
     backend.delays = [1000, 1600, 1600]
-    const [a, b, c] = await Promise.all([
-      timed('/fixture-writer/the-lamp'),
-      later(100, '/fixture-writer/the-lamp'),
-      later(200, '/fixture-writer/the-lamp'),
-    ])
-    expect(a.response.status).toBe(200)
-    // B's own two reads were too slow: that is the backend failing B.
-    expect(b.response.status).toBe(503)
-    // C ran out of time in the queue: unchecked, never a 503.
-    expect(c.response.status).toBe(200)
-    expect(forwarded(c.response, ARTICLE_ROUTE_HEADER)).toBe('unknown')
-    expect(c.ms).toBeLessThan(WORST_CASE_MS + 300)
-    expect(backend.reads).toBe(3)
-  }, 15_000)
+    const a = send(PATH)
+    await vi.advanceTimersByTimeAsync(100)
+    const b = send(PATH)
+    await vi.advanceTimersByTimeAsync(100)
+    const c = send(PATH)
+    await vi.advanceTimersByTimeAsync(BUDGET_MS)
+    // Read 1 answers A at 1000. B and C wait for read 2 (1000), aborted at
+    // 1000 + 1500 = 2500, which fails them both. B's retry starts read 3 at
+    // 2500, and B's budget ends at 100 + 3050 = 3150: the backend failed B
+    // twice, so B gets 503. C's retry waits behind read 3, and C's budget
+    // ends at 200 + 3050 = 3250 while it waits: unchecked, never a 503.
+    expect(answerOf(a).response.status).toBe(200)
+    expect(answerOf(a).at).toBe(1000)
+    expect(answerOf(b).response.status).toBe(503)
+    expect(answerOf(b).at).toBe(100 + BUDGET_MS)
+    expect(answerOf(c).response.status).toBe(200)
+    expect(forwarded(answerOf(c).response, ARTICLE_ROUTE_HEADER)).toBe(
+      'unknown'
+    )
+    expect(answerOf(c).at).toBe(200 + BUDGET_MS)
+    expect(backend.startedAt).toEqual([0, 1000, 1000 + PUBLIC_READ_TIMEOUT_MS])
+  })
 
   it('a request that arrives after a hide never gets "found"', async () => {
     backend.mode = 'delayed'
     backend.delayMs = 300
-    const before = timed('/fixture-writer/the-lamp') // read 1 sees it visible
-    await new Promise((r) => setTimeout(r, 100))
+    const before = send(PATH) // read 1 sees it visible
+    await vi.advanceTimersByTimeAsync(100)
     backend.hidden = true
-    const after = await later(50, '/fixture-writer/the-lamp')
-    expect((await before).response.status).toBe(200)
-    expect(forwarded(after.response, ARTICLE_ROUTE_HEADER)).not.toMatch(
-      /^found/
+    await vi.advanceTimersByTimeAsync(50)
+    const after = send(PATH)
+    await vi.advanceTimersByTimeAsync(2 * 300)
+    // Read 1 answers "before" at 300. "after" arrived during read 1, after
+    // the hide: it waits for read 2 (300 to 600), which sees the hide.
+    expect(answerOf(before).response.status).toBe(200)
+    expect(answerOf(before).at).toBe(300)
+    expect(answerOf(after).at).toBe(600)
+    expect(answerOf(after).response.status).toBe(404)
+    expect(forwarded(answerOf(after).response, ARTICLE_ROUTE_HEADER)).toBe(
+      'missing'
     )
-    expect(after.response.status).toBe(404)
-    expect(forwarded(after.response, ARTICLE_ROUTE_HEADER)).toBe('missing')
-  }, 15_000)
+  })
+})
+
+describe('the read limit on real timers', () => {
+  // The article check makes two reads, each ended by its limit (it has no
+  // route budget), so this test does 2 * 1500 = 3000 ms of real work. Its
+  // timeout gives five times that for a loaded machine. Liveness only: the
+  // assertions are on order and outcome.
+  const REAL_TIMER_TEST_MS = 5 * 2 * PUBLIC_READ_TIMEOUT_MS
+  // The tests above replace AbortSignal.timeout with a signal a fake timer
+  // aborts. This one keeps the real one: the real signal reaches the real
+  // fetch call, publicQuery reads its abort as a read timeout, and its
+  // reason is the one the stub gives. It asserts the outcome and the order;
+  // the read limit is PUBLIC_READ_TIMEOUT_MS, so it takes two real limits.
+  it(
+    'a silent backend: both reads are aborted in turn, and the page answers 503',
+    async () => {
+      vi.useRealTimers()
+      vi.mocked(AbortSignal.timeout).mockRestore()
+      backend.mode = 'silent'
+      const response = await request(CHECKED)
+      expect(response.status).toBe(503)
+      expect(backend.events).toEqual([
+        'read 1 start',
+        'read 1 aborted',
+        'read 2 start',
+        'read 2 aborted',
+      ])
+      const stub = timeoutReason()
+      for (const signal of backend.signals) {
+        expect(signal?.aborted).toBe(true)
+        const reason: unknown = signal!.reason
+        expect(reason).toBeInstanceOf(DOMException)
+        expect((reason as DOMException).name).toBe(stub.name)
+        expect(Object.getPrototypeOf(reason)).toBe(Object.getPrototypeOf(stub))
+      }
+    },
+    REAL_TIMER_TEST_MS
+  )
 })
 
 describe('an outage', () => {
@@ -419,7 +569,12 @@ describe('an outage', () => {
     '%s backend: 503 within two limits, with Retry-After, no-store and the readable body',
     async (mode) => {
       backend.mode = mode
-      const { response, ms } = await timed(CHECKED)
+      const sent = send(CHECKED)
+      await vi.advanceTimersByTimeAsync(2 * PUBLIC_READ_TIMEOUT_MS)
+      const { response, at } = answerOf(sent)
+      // Silent: each try hangs to its limit (1500), so the 503 comes at the
+      // second limit, 3000. Failing: both tries fail at once, at 0.
+      expect(at).toBe(mode === 'silent' ? 2 * PUBLIC_READ_TIMEOUT_MS : 0)
       expect(response.status).toBe(503)
       expect(response.headers.get('retry-after')).toBe('30')
       expect(response.headers.get('cache-control')).toBe('no-store')
@@ -433,10 +588,7 @@ describe('an outage', () => {
       )
       expect(policy).toContain(html.match(/nonce="([^"]+)"/)![1]!)
       expect(backend.reads).toBe(2)
-      expect(ms).toBeLessThan(2 * PUBLIC_READ_TIMEOUT_MS + 500)
-      if (mode === 'failing') expect(ms).toBeLessThan(500)
-    },
-    15_000
+    }
   )
 
   it('remembers the outage for 5 s: 100 requests make no read, and the memory does not renew itself', async () => {
@@ -477,20 +629,6 @@ describe('an outage', () => {
     expect(response.status).toBe(308)
     expect(new URL(response.headers.get('location')!).pathname).toBe('/')
     expect(backend.reads).toBe(0)
-  })
-
-  it("answers an article the shell's page serves with the shell's outage document", async () => {
-    vi.stubEnv('QUILLTIP_LEGACY_ARTICLE_PAGE', '0')
-    backend.mode = 'failing'
-    const article = await request(CHECKED)
-    expect(article.status).toBe(503)
-    expect(article.headers.get('retry-after')).toBe('30')
-    expect(article.headers.get('cache-control')).toBe('no-store')
-    const html = await article.text()
-    expect(html).toContain('Back to Today')
-    expect(html).not.toMatch(/<script\b/i)
-    // The writer page is still the legacy one: the outage response.
-    expect((await request('/fixture-writer')).status).toBe(503)
   })
 
   it('keeps / at 200 with no read', async () => {

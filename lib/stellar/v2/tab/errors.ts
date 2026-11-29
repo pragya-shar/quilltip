@@ -7,8 +7,14 @@
 export type TabClientErrorCode =
   /** IndexedDB is missing, blocked, or failed. */
   | 'STORAGE_UNAVAILABLE'
-  /** Neither WebCrypto Ed25519 nor the fallback can produce a key. */
+  /** No key: no secure random source, or every WebCrypto attempt failed. */
   | 'CRYPTO_UNAVAILABLE'
+  /**
+   * This browser cannot make or store a protected (non-extractable) key, so
+   * it gets no quick-tip key and tips from the wallet. Trying again does not
+   * help (#764).
+   */
+  | 'PROTECTED_KEY_UNSUPPORTED'
   /** The session key record is not in this browser. */
   | 'KEY_NOT_FOUND'
   /** The caller passed a malformed value. */
@@ -20,11 +26,22 @@ export type TabClientErrorCode =
 
 export class TabClientError extends Error {
   readonly code: TabClientErrorCode
+  /**
+   * Plain facts for a report, such as each failed attempt's step and error
+   * name. Never key material.
+   */
+  readonly detail: readonly string[]
 
-  constructor(code: TabClientErrorCode, message: string, cause?: unknown) {
+  constructor(
+    code: TabClientErrorCode,
+    message: string,
+    cause?: unknown,
+    detail: readonly string[] = []
+  ) {
     super(message, cause === undefined ? undefined : { cause })
     this.name = 'TabClientError'
     this.code = code
+    this.detail = detail
   }
 }
 
