@@ -1,39 +1,26 @@
 /**
- * The Share sheet's id, props and words (the sharing loop). One sheet for a
- * line, an article and a writer's page: a line gets its own address,
- * `/p/<code>`, made as the sheet opens; an article or a page shares its own
- * address and makes no code. The body is `sheets/ShareLine.tsx`.
+ * The Share sheet of a line (the sharing loop): the line, its writer and
+ * article, Share and Copy link. The line gets its own address, `/p/<code>`,
+ * made as the sheet opens. An article or a writer's page has no sheet: its
+ * Share calls `shareLink` from `@/system/shareLink` in the press. The body
+ * is `sheets/ShareLine.tsx`.
  */
 
 export const SHARE_SHEET = 'read-share'
 
-export type ShareLineProps =
-  | {
-      kind: 'line'
-      articleId: string
-      /** The chosen line: the offsets the tip's prepare sends. */
-      passage: { startOffset: number; endOffset: number; text: string }
-      writerName: string
-      articleTitle: string
-      /** The article's own address with the line's anchor
-       * (`/{user}/{slug}#s-{p}-{k}`): shared when no code can be made. */
-      fallbackHref: string
-    }
-  | {
-      kind: 'article' | 'page'
-      writerName: string
-      /** The address to share (`/{user}/{slug}`, `/{user}`). */
-      href: string
-    }
-
-/** The sheet's title. */
-export function shareTitle(props: Pick<ShareLineProps, 'kind'>): string {
-  return props.kind === 'line'
-    ? 'Share this line'
-    : props.kind === 'article'
-      ? 'Share this article'
-      : 'Share this page'
+export type ShareLineProps = {
+  articleId: string
+  /** The chosen line: the offsets the tip's prepare sends. */
+  passage: { startOffset: number; endOffset: number; text: string }
+  /** The writer's full name. */
+  writerName: string
+  articleTitle: string
+  /** The article's own address with the line's anchor
+   * (`/{user}/{slug}#s-{p}-{k}`): shared when no code can be made. */
+  fallbackHref: string
 }
+
+export const SHARE_LINE_TITLE = 'Share this line'
 
 export const SHARE_LINE_NOTE = 'The link opens the article at this line.'
 
@@ -44,5 +31,5 @@ export function shareLineText(line: string, writerName: string): string {
 }
 
 /** How long the sheet waits for a line's code before it shares the
- * article's own link instead. */
+ * article's own link, with the line's anchor, instead. */
 export const SHARE_CODE_WAIT_MS = 1500

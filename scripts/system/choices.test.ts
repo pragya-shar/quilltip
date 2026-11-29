@@ -9,6 +9,8 @@ import {
   COPY_BY_HAND_LABEL,
   COPY_LINK_TOAST,
   CopyLinkChoice,
+  LINK_COPIED,
+  LINK_COPIED_MS,
 } from '@/system/components/CopyLinkChoice'
 import { dismissToast, toastStore } from '@/system/toast'
 
@@ -270,5 +272,35 @@ describe('Choices', () => {
     expect(toastStore.get()).toMatchObject([COPY_LINK_TOAST])
     expect(host.querySelector('input')).toBeNull()
     expect(errors).not.toHaveBeenCalled()
+  })
+
+  it('confirms in its own words for 2 s with confirm="label", no toast', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    act(() =>
+      root.render(
+        createElement(
+          CopyLinkChoice,
+          { href: ADDRESS, confirm: 'label' },
+          'Copy link'
+        )
+      )
+    )
+    await press(buttonNamed('Copy link'))
+    expect(host.querySelector('button')?.textContent).toBe(LINK_COPIED)
+    expect(host.querySelector('[aria-live]')?.textContent).toBe(LINK_COPIED)
+    expect(toastStore.get()).toEqual([])
+    act(() => vi.advanceTimersByTime(LINK_COPIED_MS))
+    expect(host.querySelector('button')?.textContent).toBe('Copy link')
+    vi.useRealTimers()
+  })
+
+  it('ignores presses while its address is being made', async () => {
+    act(() =>
+      root.render(createElement(CopyLinkChoice, { href: null }, 'Copy link'))
+    )
+    const button = buttonNamed('Copy link')
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    await press(button)
+    expect(writeText).not.toHaveBeenCalled()
   })
 })
