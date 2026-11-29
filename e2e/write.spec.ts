@@ -1558,6 +1558,48 @@ test.describe('publishing', () => {
     await expect(status(page)).toHaveText('Saved')
   }
 
+  test('on a phone, a newcomer goes from the empty desk to a published article and never meets a wallet', async ({
+    context,
+    page,
+  }, testInfo) => {
+    test.skip(!testInfo.project.name.endsWith('-390'), 'A phone journey')
+    const walletCode: string[] = []
+    page.on('request', (request) => {
+      if (/wallet|walletconnect|freighter|albedo|xbull/i.test(request.url()))
+        walletCode.push(new URL(request.url()).pathname)
+    })
+    // Every step: no word of a wallet on the screen, and no wallet dialog.
+    const noWallet = async (step: string) => {
+      await expect(page.getByText(/wallet/i), step).toHaveCount(0)
+      await expect(
+        page.getByRole('dialog', { name: /wallet/i }),
+        step
+      ).toHaveCount(0)
+    }
+    await signIn(context, 'u5')
+    await page.goto('/write')
+    await noWallet('the empty desk')
+    await press(page, page.getByRole('link', { name: 'New article' }).first())
+    await expect(body(page)).toBeVisible()
+    await title(page).fill('The shelf')
+    await typeInBody(
+      page,
+      'It was a good shelf. Oak, put up by someone who meant it.'
+    )
+    await expect(status(page)).toHaveText('Saved')
+    await noWallet('the editor')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await noWallet('the Publish sheet')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    await noWallet('published')
+    expect((await account()).articles[0]!.published).toBe(true)
+    expect(walletCode).toEqual([])
+  })
+
   test('a first article asks for a name and a link, then goes live with the line card and Copy link', async ({
     browserName,
     context,

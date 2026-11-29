@@ -64,6 +64,16 @@ function makeState() {
         'u4',
         { _id: 'u4', name: 'Theo Marsh', username: 'theo', verified: false },
       ],
+      // A newcomer: no name, a generated handle, no receiving address.
+      [
+        'u5',
+        {
+          _id: 'u5',
+          name: '',
+          username: 'q5555555555abcdef012',
+          verified: false,
+        },
+      ],
     ]),
     articles: new Map(),
     /** `${author}:${clientId}` to the draft a create made. */
