@@ -1393,6 +1393,10 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
   const DOUBLE = 'html{font-size:32px!important}'
 
   for (const [width, large] of [
+    // The no-tab line wraps to three lines here on macOS too, and to two
+    // without its link, so a placeholder of the wrong height fails on every
+    // engine, not only with Linux font metrics.
+    [300, true],
     [320, true],
     [375, false],
     [768, false],
