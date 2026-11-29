@@ -8,7 +8,7 @@ import { showToast } from '../toast'
 import { GallerySection } from './GallerySection'
 import { PressCount } from './PressCount'
 import { Specimen } from './Specimen'
-import { amounts, money } from './samples'
+import { amounts, aroundDollar, money } from './samples'
 import { useDemoTip } from './useDemoTip'
 
 const noop = () => {}
@@ -53,6 +53,13 @@ export function MoneySection() {
           size="xl"
           label="Ready to tip"
         />
+      </Specimen>
+      <Specimen name="Under a dollar, one size" wide>
+        <div className="qt-gallery__row" data-around-dollar="">
+          {aroundDollar.map((value) => (
+            <MoneyFigure key={value.display} value={value} size="l" />
+          ))}
+        </div>
       </Specimen>
       <Specimen name="Large amount">
         <MoneyFigure value={money.large} size="m" />
@@ -146,17 +153,6 @@ export function MoneySection() {
           recipient="Tomás"
         />
       </Specimen>
-      <Specimen name="Amount control with its word">
-        <TipControl
-          state={{ phase: 'idle' }}
-          amount={money.one}
-          amounts={amounts}
-          onAmountChange={noop}
-          onTip={noop}
-          recipient="Tomás"
-          amountControl="labelled"
-        />
-      </Specimen>
       <Specimen name="Refused, then another amount chosen">
         <TipControl
           state={{ phase: 'failed', amount: money.three }}
@@ -177,7 +173,6 @@ export function MoneySection() {
           onTip={noop}
           recipient="Tomás"
           target="passage"
-          onClearTarget={noop}
         />
       </Specimen>
       <Specimen name="Holding">
@@ -236,6 +231,21 @@ export function MoneySection() {
           amounts={amounts}
           onAmountChange={noop}
           onTip={noop}
+          recipient="Tomás"
+        />
+      </Specimen>
+      <Specimen name="Needs money, the longest label">
+        <TipControl
+          state={{
+            phase: 'needs-funds',
+            amount: { cents: 1000, display: '$10.00', short: '$10' },
+            available: { cents: 40, display: '$0.40' },
+          }}
+          amount={{ cents: 1000, display: '$10.00', short: '$10' }}
+          amounts={amounts}
+          onAmountChange={noop}
+          onTip={noop}
+          onAddMoney={noop}
           recipient="Tomás"
         />
       </Specimen>

@@ -40,12 +40,8 @@ import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import { useResumedIntent } from '@/hooks/read/useResumedIntent'
 import { takeLiveArrival } from './liveArrival'
 import { paintPassages, type PaintedSpan } from './paintPassages'
-import {
-  READ_BODY_ID,
-  READ_KEYS_ID,
-  READ_MARGIN_ID,
-  type IslandArticle,
-} from './readModel'
+import { READ_BODY_ID, READ_KEYS_ID, READ_MARGIN_ID } from './readIds'
+import type { IslandArticle } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
 import { readerMoved } from './readingInput'

@@ -59,7 +59,10 @@ const STATUS_TEXT: Record<ActivityStatus, string> = {
   sending: 'Sending',
   pending: 'On its way',
   done: '',
-  failed: 'Did not go through. You were not charged.',
+  // No promise about money here: a row is a failure the server recorded,
+  // and the surface that knows says what it cost (a confirmed refusal: "You
+  // were not charged").
+  failed: 'Did not go through.',
 }
 
 /**

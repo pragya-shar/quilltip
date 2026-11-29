@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import { cx } from '../cx'
+import { MoneyDigits } from './MoneyDigits'
 import {
   figureState,
+  spokenValue,
   type FigureStatus,
   type MoneyValue,
 } from '../money/figure'
@@ -30,7 +32,9 @@ type MoneyFigureProps = {
 /**
  * A dollar amount, exactly as the money layer wrote it: "$18.40",
  * "$0.0975", or "≈ $17.28" for a converted figure. At the serif sizes the
- * cents, and any further digits, draw raised and smaller. Figures are tabular,
+ * cents, and any further digits, draw raised and smaller, from $1 up; under
+ * a dollar the whole figure is one size ("$0.975"), so a writer's first
+ * earnings never read as a big "$0". Figures are tabular,
  * so a changing amount never shifts its neighbours. Until the server
  * answers, a skeleton holds the space; when payments are down, the figure
  * says so. It never draws a placeholder zero.
@@ -56,7 +60,9 @@ export function MoneyFigure({
   const figure =
     state.kind === 'value' ? (
       <span className="qt-money__figure">
-        <span aria-hidden="true" className="qt-money__digits">
+        <MoneyDigits
+          shown={`${state.parts.approx ? '≈' : ''}${drawnSign}${state.parts.symbol}${state.parts.whole}${state.parts.fraction}`}
+        >
           {state.parts.approx ? (
             <span className="qt-money__approx">≈</span>
           ) : null}
@@ -68,10 +74,11 @@ export function MoneyFigure({
           {state.parts.fraction ? (
             <span className="qt-money__fraction">{state.parts.fraction}</span>
           ) : null}
-        </span>
+        </MoneyDigits>
         <span className="qt-visually-hidden">
           {spokenSign}
-          {state.parts.spoken}
+          {/* In words, as a screen reader should say it: "97.5 cents". */}
+          {(value && spokenValue(value)) ?? state.parts.spoken}
         </span>
       </span>
     ) : state.kind === 'loading' ? (
@@ -90,6 +97,9 @@ export function MoneyFigure({
       data-size={size}
       data-tone={tone}
       data-state={state.kind}
+      data-under-dollar={
+        (state.kind === 'value' && state.parts.whole === '0') || undefined
+      }
       aria-busy={state.kind === 'loading' || undefined}
     >
       {figure}

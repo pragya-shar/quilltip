@@ -22,7 +22,8 @@ import { LiveBoundary } from './LiveBoundary'
 import type { LiveTipProps, LiveTipValue } from './LiveTip'
 import { loadLiveTip } from './liveTipLoader'
 import type { PaintedSpan } from './paintPassages'
-import { READ_BODY_ID, type IslandArticle } from './readModel'
+import { READ_BODY_ID } from './readIds'
+import type { IslandArticle } from './readModel'
 import { TipBar, type SentTip } from './TipBar'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { useHeldTip } from './useHeldTip'
@@ -248,7 +249,6 @@ export function ReaderIsland({
           heldPhase={heldPhase}
           onRetryLive={loadLive}
           passage={passage}
-          onClear={clear}
           kept={Boolean(keptHere)}
           keepPending={keepPending}
           onKeepChange={(next) => void onKeepChange(next)}

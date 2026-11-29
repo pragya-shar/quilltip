@@ -74,7 +74,6 @@ type TipBarProps = {
   heldPhase?: TipPhase | null
   onRetryLive?: () => void
   passage: ChosenLine | null
-  onClear: () => void
   /** Whether the chosen line is kept, and a save is under way. */
   kept: boolean
   keepPending: boolean
@@ -200,7 +199,6 @@ export function TipBar({
   heldPhase = null,
   onRetryLive = () => {},
   passage,
-  onClear,
   kept,
   keepPending,
   onKeepChange,
@@ -626,7 +624,6 @@ export function TipBar({
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}
         target={passage ? 'passage' : 'article'}
-        onClearTarget={passage ? onClear : undefined}
         unavailable={words}
         // Before the layer has loaded there is one amount and no other.
         allowOther={live !== null}
