@@ -194,13 +194,20 @@ export const snapshot = internalQuery({
   },
 })
 
-/** Whether the server's copy shows a gift, a gift event or a granted key. */
+/**
+ * Whether the server's copy shows that a grant reached this reader: a gift,
+ * a grant event handled (`grantSeenAt`, set only by the grant handlers; a
+ * reconciliation's own `giftEventId` does not count), or a granted key.
+ * Not covered: grant events missing from the server's copy together with a
+ * node that misreports the old code; and a revoked granted key keeps its
+ * mark, so it still counts.
+ */
 async function serverHasGrants(
   ctx: QueryCtx,
   account: Doc<'tabAccounts'>
 ): Promise<boolean> {
   if (BigInt(account.gift ?? '0') > BigInt(0)) return true
-  if (account.giftEventId !== undefined) return true
+  if (account.grantSeenAt !== undefined) return true
   const granted = await ctx.db
     .query('tabSessionKeys')
     .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))

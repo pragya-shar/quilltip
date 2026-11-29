@@ -884,10 +884,7 @@ describe('a Tab contract without the grant views', () => {
   })
 
   it('a reader whose server copy shows a gift or a granted key never reads as the old code', async () => {
-    for (const mirror of [
-      { gift: '5' },
-      { giftEventId: '0000000000000000001-0000000000' },
-    ]) {
+    for (const mirror of [{ gift: '5' }, { grantSeenAt: 1 }]) {
       const t = convexTest(schema, modules)
       const s = await seed(t)
       await tip(t, s, { cents: 10, keyId: 0 })
@@ -920,6 +917,48 @@ describe('a Tab contract without the grant views', () => {
     await t.run(async (ctx) => {
       const key = (await ctx.db.query('tabSessionKeys').first())!
       await ctx.db.patch(key._id, { granted: true })
+    })
+    chainAt(BigInt((await account(t)).confirmedBalance), { noGrantViews: true })
+    await expect(
+      t.action(internal.chain.tabReconcile.runApply, { reader: READER })
+    ).rejects.toThrow(/server's copy/)
+  })
+
+  it("a reconciliation's own gift event id is not a grant: the old-code reading still applies (HG1)", async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    await fencedAt(t, 'backfill')
+    // As an earlier reconciliation leaves it: a made-up end-of-ledger id
+    // and gift "0".
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, {
+        gift: '0',
+        giftEventId: endOfLedgerEventId(START - 1),
+      })
+    })
+    chainAt(BigInt((await account(t)).confirmedBalance), { noGrantViews: true })
+    const r = await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+    })
+    expect(r.status).toBe('applied')
+    expect((await account(t)).orderFence).toBeUndefined()
+  })
+
+  it('a grant event marks the account for good: after the gift is spent, the old-code reading still stops (HG2)', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    expect((await account(t)).grantSeenAt).toEqual(expect.any(Number))
+    await fencedAt(t, 'backfill')
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      // The gift is spent and no key is left marked granted.
+      await ctx.db.patch(a._id, { gift: '0' })
+      for (const k of await ctx.db.query('tabSessionKeys').collect()) {
+        await ctx.db.patch(k._id, { granted: false })
+      }
     })
     chainAt(BigInt((await account(t)).confirmedBalance), { noGrantViews: true })
     await expect(

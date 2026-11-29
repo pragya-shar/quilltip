@@ -243,6 +243,13 @@ export const tabTables = {
      */
     giftEventId: v.optional(v.string()),
     /**
+     * When a grant event (`SessionGranted`, `GiftGranted`, `GrantKeyRaised`)
+     * was first handled for this account. Only the grant handlers set it;
+     * a reconciliation never does. Unset on every account from before it:
+     * grants were never on.
+     */
+    grantSeenAt: v.optional(v.number()),
+    /**
      * Set by `Withdrawn`, whose balance is the mirror's gift: while
      * `balanceEventId` is still this event, a granted settlement older than it
      * that arrives late was not in that gift, and lowers the balance too.
