@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
@@ -97,6 +98,16 @@ type TipBarProps = {
   /** Holds the band under a drawn line (the engine's `holdBand`); `ms`
    * is the expected wait. */
   holdBand?: (span: ChosenLine, options?: { ms?: number }) => BandHold | null
+  /** One fine line under the dock's row (the writer page: where the tip
+   * goes). */
+  note?: ReactNode
+  /**
+   * The bar is away from its article (the writer page's dock): no line
+   * engine runs here to resume a signed-out tip, so sign-in carries no
+   * intent, and the note carries the testnet line in place of the bar's
+   * own.
+   */
+  away?: boolean
   /**
    * The article's state is not known now (its live read failed): no new
    * tip is offered. A tip already on its way keeps its own phase.
@@ -222,6 +233,8 @@ export function TipBar({
   onArrivalDone = () => {},
   resumeCeiling = null,
   holdBand = () => null,
+  note = null,
+  away = false,
   closed = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
@@ -431,25 +444,28 @@ export function TipBar({
           }
         : null
       const intent =
-        kind === 'tip'
-          ? intentCeiling
-            ? tipIntent({
-                path: article.href,
-                articleId: article.id,
-                passage: linePassage,
-                // A ceiling, never an order: the public offer, or before
-                // the money layer has loaded, the one the server stated.
-                amount: intentCeiling,
-                writer: article.writer.name,
-              })
-            : null
-          : linePassage
-            ? keepIntent({
-                path: article.href,
-                articleId: article.id,
-                passage: linePassage,
-              })
-            : null
+        // Away from the article nothing resumes it: sign in, and tip again.
+        away
+          ? null
+          : kind === 'tip'
+            ? intentCeiling
+              ? tipIntent({
+                  path: article.href,
+                  articleId: article.id,
+                  passage: linePassage,
+                  // A ceiling, never an order: the public offer, or before
+                  // the money layer has loaded, the one the server stated.
+                  amount: intentCeiling,
+                  writer: article.writer.name,
+                })
+              : null
+            : linePassage
+              ? keepIntent({
+                  path: article.href,
+                  articleId: article.id,
+                  passage: linePassage,
+                })
+              : null
       if (openSignIn(intent ?? undefined)) return
       if (intent) {
         saveIntent(intent)
@@ -833,8 +849,9 @@ export function TipBar({
           the dock's rows, from the first paint (shown or hidden by the
           session mark set before paint), on every visit. On the reader's
           own article, or once tips prove off, it keeps its room unseen, so
-          the bar never changes size under the reader. */}
-      {article.tippable !== false ? (
+          the bar never changes size under the reader. Away from the
+          article (the writer page) its note carries the line. */}
+      {article.tippable !== false && !away ? (
         // The system's testnet line (`TestnetNote`'s class), with marks.
         <p
           className="qt-testnet qt-read__testnet-first"
@@ -923,6 +940,7 @@ export function TipBar({
           {control}
         </div>
       </div>
+      {note ? <p className="qt-read__dock-note">{note}</p> : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>

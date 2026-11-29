@@ -103,6 +103,7 @@ const live = (tip: TipController): LiveTipValue => ({
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
   outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
   keyHold: 'unknown',
+  keyCause: null,
 })
 
 let root: Root
@@ -320,5 +321,73 @@ describe("Add money carries the chosen line's Keep", () => {
     render({ kept: false, passage: null })
     addMoney()
     expect(opened.map((o) => 'keepLine' in o.props)).toEqual([false, false])
+  })
+})
+
+describe('away from the article (the writer page dock)', () => {
+  const signedOutLive = () =>
+    live(
+      controller({
+        unavailable: 'signed-out',
+        amount: null,
+        signedOut: {
+          signedOut: true,
+          amount: money(100),
+          amounts: [money(100)],
+        } as never,
+      })
+    )
+  const signIn = () =>
+    act(() =>
+      (
+        [
+          ...host.querySelectorAll(
+            '[data-when="held"] a, [data-when="held"] button'
+          ),
+        ].find((el) => /Tip/.test(el.textContent ?? '')) as HTMLElement
+      ).click()
+    )
+  beforeEach(() => {
+    reading.value = {
+      auth: 'signed-out',
+      available: null,
+      status: 'signed-out',
+    }
+  })
+
+  it('sign-in carries no intent away from the article, and one on it', async () => {
+    const { sheetStack } = await import('@/shell/sheetStack')
+    const opened: Record<string, unknown>[] = []
+    vi.spyOn(sheetStack, 'open').mockImplementation(((
+      id: string,
+      props: Record<string, unknown>
+    ) => {
+      if (id === 'sign-in') opened.push(props)
+      return true
+    }) as never)
+    // The intent code loads on the press: real time.
+    vi.useRealTimers()
+    render({ live: signedOutLive(), passage: null, away: false })
+    signIn()
+    await vi.waitFor(() => expect(opened).toHaveLength(1))
+    expect((opened[0]!.intent as { kind: string }).kind).toBe('tip')
+    render({ away: true })
+    await new Promise((done) => setTimeout(done, 450))
+    signIn()
+    await vi.waitFor(() => expect(opened).toHaveLength(2))
+    expect(opened[1]!.intent).toBeUndefined()
+    vi.restoreAllMocks()
+  })
+
+  it("the bar's testnet line is not drawn, and the note is", () => {
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    render({ away: true, note: 'Tips go to Tomás.' })
+    expect(host.querySelector('.qt-read__testnet-first')).toBeNull()
+    expect(host.querySelector('.qt-read__dock-note')?.textContent).toBe(
+      'Tips go to Tomás.'
+    )
+    render({ away: false, note: null })
+    expect(host.querySelector('.qt-read__testnet-first')).not.toBeNull()
+    expect(host.querySelector('.qt-read__dock-note')).toBeNull()
   })
 })
