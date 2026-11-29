@@ -7,7 +7,6 @@ import { enrichWithUser } from './lib/enrich'
 import { getStellarNetwork } from './lib/constants'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { readChainEnv } from './lib/chain/env'
-import { roundCents } from './lib/authorEarnings'
 import {
   lifetimeFigures,
   previousFigures,
@@ -22,6 +21,7 @@ import {
   notUnacceptedTabRow,
   sentPageOptions,
   contractVersionOf,
+  countedTipStats,
   countsAsPaid,
   ownTipFields,
   paidToExpectedAuthor,
@@ -103,18 +103,13 @@ export const getArticleTipStats = query({
         .take(AGGREGATE_LIMIT + 1),
       chainArticleFor(ctx.db, args.articleId),
     ])
-    const complete = rows.length <= AGGREGATE_LIMIT
-    const tips = rows.slice(0, AGGREGATE_LIMIT).filter(countsAsPaid)
+    const { tips, count, amountCents, complete } = countedTipStats(rows)
 
     const byVersion = { v1: 0, v2: 0 }
-    let totalAmountCents = 0
-    for (const tip of tips) {
-      byVersion[contractVersionOf(tip)] += 1
-      totalAmountCents += tip.amountCents
-    }
+    for (const tip of tips) byVersion[contractVersionOf(tip)] += 1
     return {
-      totalTips: tips.length,
-      totalAmountUsd: roundCents(totalAmountCents) / 100,
+      totalTips: count,
+      totalAmountUsd: amountCents / 100,
       uniqueTippers: new Set(tips.map((tip) => tip.tipperId)).size,
       byVersion,
       totalsBaseUnits: registeredTotals(chainArticle),
