@@ -332,7 +332,12 @@ export const tabTables = {
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
     .index('by_reconcile_required', ['reconcileRequired.since'])
-    .index('by_order_fence', ['orderFence.since']),
+    .index('by_order_fence', ['orderFence.since'])
+    .index('by_epoch_order_fence', [
+      'network',
+      'chainEpoch',
+      'orderFence.since',
+    ]),
 
   tabSessionKeys: defineTable({
     network: chainNetworkValidator,

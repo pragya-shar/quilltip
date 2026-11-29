@@ -941,7 +941,8 @@ export async function fenceForRetry(
 
 /** The reader a Tab event names: second topic, third for grant events. */
 export function eventReader(doc: Doc<'chainEvents'>): string | null {
-  const grant = doc.type === 'session_granted' || doc.type === 'gift_granted'
+  const name = eventName(doc)
+  const grant = name === 'session_granted' || name === 'gift_granted'
   const raw = doc.topics[grant ? 2 : 1]
   return typeof raw === 'string' &&
     (StrKey.isValidEd25519PublicKey(raw) || StrKey.isValidContract(raw))
@@ -954,7 +955,17 @@ export function eventReader(doc: Doc<'chainEvents'>): string | null {
  * for `claimed`, whose address is a writer's and changes no tab account.
  */
 export function accountReader(doc: Doc<'chainEvents'>): string | null {
-  return doc.type === 'claimed' ? null : eventReader(doc)
+  return eventName(doc) === 'claimed' ? null : eventReader(doc)
+}
+
+/**
+ * The event's name: its type, or for an undecodable event whose topics
+ * decoded, the first topic.
+ */
+function eventName(doc: Doc<'chainEvents'>): string {
+  return doc.type === 'undecodable' && typeof doc.topics[0] === 'string'
+    ? doc.topics[0]
+    : doc.type
 }
 
 /** The latest position already recorded on this account, including before lastEventId existed. */

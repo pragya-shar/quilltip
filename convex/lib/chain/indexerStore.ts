@@ -10,7 +10,7 @@
  */
 import type { Doc } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
-import { StrKey } from '@stellar/stellar-sdk'
+import { StrKey, scValToNative, xdr } from '@stellar/stellar-sdk'
 import { bytesToHex } from './ids'
 import {
   EventDecodeError,
@@ -159,6 +159,17 @@ async function dispatch(
   return result
 }
 
+/** An event's topics, decoded and stored as values, or null. */
+function decodeTopics(topic: string[]): unknown[] | null {
+  try {
+    return topic.map((t) =>
+      toStoredValue(scValToNative(xdr.ScVal.fromXdr(t, 'base64')))
+    )
+  } catch {
+    return null
+  }
+}
+
 function handledFor(result: HandlerResult): Doc<'chainEvents'>['handled'] {
   return result === 'done'
     ? 'done'
@@ -243,7 +254,11 @@ export async function ingestEvents(
       decoded = decodeRpcEvent(raw)
     } catch (error) {
       if (!(error instanceof EventDecodeError)) throw error
-      await ctx.db.insert('chainEvents', {
+      // The topics alone may still decode: they name the event and its
+      // reader, so the reader's account is fenced and a reconciliation of
+      // it refuses while this row is `error`.
+      const topics = decodeTopics(raw.topic)
+      const id = await ctx.db.insert('chainEvents', {
         network: args.network,
         chainEpoch: args.chainEpoch,
         eventId: raw.id,
@@ -252,10 +267,20 @@ export async function ingestEvents(
         ledgerCloseTime: closeTimeSeconds(raw.ledgerClosedAt),
         txHash: raw.txHash,
         type: 'undecodable',
-        topics: raw.topic,
+        topics: topics ?? raw.topic,
         data: raw.value,
         handled: 'error',
       })
+      if (role === 'tab' && topics) {
+        const doc = (await ctx.db.get(id))!
+        const reader = await fenceEventAccount(
+          ctx,
+          doc,
+          'undecodable',
+          args.now
+        )
+        if (reader && args.fence) fenced.add(reader)
+      }
       result.byResult.error = (result.byResult.error ?? 0) + 1
       continue
     }

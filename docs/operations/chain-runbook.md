@@ -240,9 +240,9 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    amount it would mark as indexed. Add `"keyId"` and `"writer"` to limit
    it to one pair.
 
-   One call makes at most 50 contract reads. For a reader with more keys
-   and pairs it returns `continuing`, and the read goes on in scheduled
-   calls from the same snapshot. The result of the last call is in the
+   One call makes at most 50 contract reads and starts none after 5
+   minutes. For a reader with more keys and pairs it returns `continuing`,
+   and the read goes on in scheduled calls from the same snapshot. The result of the last call is in the
    Convex function logs, on the line `tabReconcile.run result`.
 
    The RPC reads the contract only at the newest ledger, and the indexer
@@ -313,12 +313,13 @@ The tab mirror is exact only when a reader's Tab events are handled in
 chain order. When they may not be, the account is fenced (`orderFence`) and
 the indexer logs `CHAIN_TAB_ORDER_FENCE` with the reason:
 
-| Reason              | What set it                                                                                                                                                                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backfill`          | `chain/indexer:ingestBackfill` (the backfill script) handled events of this reader. The script prints the readers it fenced.                                                       |
-| `out_of_order`      | An event of this reader was handled for the first time after a newer one (`tabAccounts.lastEventId`): a re-dispatch of an event stored before its handler, or a replay over a gap. |
-| `handler_error`     | A handler threw on an event of this reader (`CHAIN_INDEXER_HANDLER_ERROR`). The event is stored as `error`; later events of the reader still apply.                                |
-| `grant_without_key` | A `SessionGranted` was handled before the `KeyRegistered` of its key.                                                                                                              |
+| Reason              | What set it                                                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backfill`          | `chain/indexer:ingestBackfill` (the backfill script) handled events of this reader. The script prints the readers it fenced.                                                                  |
+| `out_of_order`      | An event of this reader was handled for the first time after a newer one (`tabAccounts.lastEventId`): a re-dispatch of an event stored before its handler, or a replay over a gap.            |
+| `handler_error`     | A handler threw on an event of this reader (`CHAIN_INDEXER_HANDLER_ERROR`). The event is stored as `error`; later events of the reader still apply.                                           |
+| `grant_without_key` | A `SessionGranted` was handled before the `KeyRegistered` of its key.                                                                                                                         |
+| `undecodable`       | A Tab event of this reader could not be decoded (its topics could). It is stored as `undecodable` and `error`; a reconciliation refuses while it stands. Find the cause before anything else. |
 
 A fenced reader sees the tab tip refused with `TAB_RECONCILE_PENDING` ("The
 tab balance is being checked against Stellar. Tip from your wallet for
@@ -353,12 +354,16 @@ read.
 The cron `reconcile fenced tab accounts` (every 5 minutes,
 `chain/tabReconcile:reconcileFenced`) starts that reconciliation, with
 `apply`, for up to 5 fenced readers of the current network and chain epoch a
-call. Each fence gets 6 tries: the first at once, the next after 10 minutes,
-then 20, 40, 80 and 160 minutes. A refused try writes nothing and
-leaves the fence. The list shows the tries started (`autoTries`). After the
-last, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY` and the reader waits for
-an operator: find the refusal on the `tabReconcile.run result` line, fix its
-cause and run the correction by hand. Accounts marked `reconcileRequired`
+call, oldest fence first among the first 1,000. Each fence gets 6 tries:
+the first at once, the next after 10 minutes, then 20, 40, 80 and 160
+minutes. A refused try writes nothing and leaves the fence. Every
+invocation of an automatic try writes its result on the
+`tabReconcile.run result` line. The list shows the tries started
+(`autoTries`). After the last, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY`
+and the reader waits for an operator: find the refusal on the result line,
+fix its cause and run the correction by hand. When 1,000 fences of the
+epoch are waiting and none is due, the log has
+`CHAIN_TAB_FENCE_AUTO_SCAN_FULL`. Accounts marked `reconcileRequired`
 alone are not reconciled automatically. `TAB_FENCE_AUTO_RECONCILE=off`
 stops the cron.
 

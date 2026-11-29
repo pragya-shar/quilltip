@@ -217,6 +217,14 @@ export type ChainRead = {
 /** View calls in one invocation of `run`; the rest continue in another. */
 export const CALLS_PER_RUN = 50
 
+/**
+ * Time one invocation spends on view calls before it continues in the next
+ * one. With one call in flight (`RPC_TIMEOUT_MS`) and the wait for the
+ * indexer (`INDEXER_WAIT_MS`) it stays below Convex's 10-minute action
+ * limit, so the invocation can still write its result line.
+ */
+export const READ_TIME_MS = 300_000
+
 /** Account reads that change, or pairs read before L0, before `run` stops. */
 export const READ_ATTEMPTS = 3
 
@@ -401,6 +409,8 @@ function restart(p: ReadProgress): ReadProgress {
     paid: [],
     pairLedger: 0,
     restarts: p.restarts + 1,
+    // The contract may have been upgraded since: ask again.
+    grantViews: undefined,
   }
 }
 
@@ -425,10 +435,13 @@ export async function advanceRead(
   pairs: Pair[],
   unmarkedKeyIds: number[],
   progress: ReadProgress,
-  budget: number = CALLS_PER_RUN
+  budget: number = CALLS_PER_RUN,
+  /** Epoch ms after which no new call starts (`READ_TIME_MS`). */
+  deadline: number = Infinity
 ): Promise<{ progress: ReadProgress } | { read: ChainRead }> {
   if (budget < 2) throw new Error('advanceRead: the budget is below 2 calls')
   let calls = 0
+  const timeLeft = () => Date.now() < deadline
   const view: View = (method, args) => {
     calls++
     return viewAt(rpc, chain.passphrase, tabContractId, method, args)
@@ -436,7 +449,7 @@ export async function advanceRead(
   const readerArg = new Address(reader).toScVal()
   const p: ReadProgress = { ...progress, granted: [...progress.granted] }
 
-  while (p.marksRead < unmarkedKeyIds.length && calls < budget) {
+  while (p.marksRead < unmarkedKeyIds.length && calls < budget && timeLeft()) {
     const keyId = unmarkedKeyIds[p.marksRead]!
     const read = await grantView(view, p, 'is_granted_key', [
       readerArg,
@@ -453,13 +466,13 @@ export async function advanceRead(
   if (p.marksRead < unmarkedKeyIds.length) return { progress: p }
 
   if (!p.start) {
-    if (budget - calls < 2) return { progress: p }
+    if (budget - calls < 2 || !timeLeft()) return { progress: p }
     const start = await readAccountAndGift(view, readerArg, p)
     if (!start) return { progress: restart(p) }
     p.start = start
   }
 
-  while (p.paid.length < pairs.length && calls < budget) {
+  while (p.paid.length < pairs.length && calls < budget && timeLeft()) {
     const pair = pairs[p.paid.length]!
     const read = await view('paid', [
       readerArg,
@@ -475,7 +488,18 @@ export async function advanceRead(
   }
   if (p.paid.length < pairs.length) return { progress: p }
 
-  if (budget - calls < 2) return { progress: p }
+  const closing = p.grantViews === false ? 3 : 2
+  if (budget - calls < closing || !timeLeft()) return { progress: p }
+  // Read as a Tab without the grant views: a contract upgraded since then
+  // answers `gift` now, and the reads start again.
+  if (p.grantViews === false) {
+    try {
+      await view('gift', [readerArg])
+      return { progress: restart(p) }
+    } catch (error) {
+      if (!isMissingFunction(error)) throw error
+    }
+  }
   const end = await readAccountAndGift(view, readerArg, p)
   if (
     !end ||
@@ -1061,6 +1085,11 @@ export const run = internalAction({
     writer: v.optional(v.string()),
     apply: v.optional(v.boolean()),
     note: v.optional(v.string()),
+    /**
+     * Started by `reconcileFenced`: every invocation's result goes to the
+     * logs (`tabReconcile.run result`), since nobody reads the return value.
+     */
+    automatic: v.optional(v.boolean()),
     /** Set by `run` itself when it continues a read. */
     resume: v.optional(
       v.object({
@@ -1080,10 +1109,25 @@ export const run = internalAction({
     ),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
-    const chain = readChainEnv()
-    const rpc = createBackendRpcClient()
+    const startedAt = Date.now()
     const resume = args.resume
     const invocation = (resume?.invocation ?? 0) + 1
+    let chain: ChainEnv
+    let rpc: RpcClient
+    try {
+      chain = readChainEnv()
+      rpc = createBackendRpcClient()
+    } catch (error) {
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({
+          reader: args.reader,
+          invocation,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      )
+      throw error
+    }
     // A snapshot after the first is a new attempt; reads in one invocation
     // after the first wait for the next invocation, so it keeps its budget.
     let attempt = resume?.attempt ?? 0
@@ -1100,6 +1144,7 @@ export const run = internalAction({
         ...(args.writer !== undefined ? { writer: args.writer } : {}),
         ...(args.apply !== undefined ? { apply: args.apply } : {}),
         ...(args.note ? { note: args.note } : {}),
+        ...(args.automatic ? { automatic: true } : {}),
         resume: { snapshot: snap, progress, invocation, attempt },
       })
       return {
@@ -1150,7 +1195,9 @@ export const run = internalAction({
               snap.readerAddress,
               snap.pairs,
               snap.unmarkedKeyIds,
-              from
+              from,
+              CALLS_PER_RUN,
+              startedAt + READ_TIME_MS
             )
             return 'progress' in step
               ? continueWith(snap, step.progress)
@@ -1192,7 +1239,10 @@ export const run = internalAction({
       )
       throw error
     }
-    if (invocation > 1 && result.status !== 'continuing') {
+    if (
+      (invocation > 1 || args.automatic === true) &&
+      result.status !== 'continuing'
+    ) {
       console.log(
         'tabReconcile.run result',
         JSON.stringify({ reader: args.reader, invocation, result })
@@ -1208,8 +1258,12 @@ export const AUTO_TRIES = 6
 export const AUTO_BACKOFF_MS = 10 * 60 * 1000
 /** Readers one `reconcileFenced` call starts. */
 export const AUTO_PER_CALL = 5
-/** Fenced accounts one call looks at, oldest fence first. */
-const AUTO_SCAN = 200
+/**
+ * Fenced accounts of the current network and chain epoch one call looks
+ * at, oldest fence first. A full scan that starts nothing is logged
+ * (`CHAIN_TAB_FENCE_AUTO_SCAN_FULL`): that many fences wait for an operator.
+ */
+export const AUTO_SCAN = 1000
 
 type OrderFence = NonNullable<Doc<'tabAccounts'>['orderFence']>
 
@@ -1238,24 +1292,27 @@ export const reconcileFenced = internalMutation({
     if (process.env.TAB_FENCE_AUTO_RECONCILE?.trim() === 'off') {
       return { off: true, started: [] as string[] }
     }
-    const fenced = await ctx.db
+    const started: string[] = []
+    const anyFenced = await ctx.db
       .query('tabAccounts')
       .withIndex('by_order_fence', (q) => q.gt('orderFence.since', 0))
-      .take(AUTO_SCAN)
-    const started: string[] = []
-    if (fenced.length === 0) return { off: false, started }
+      .first()
+    if (!anyFenced) return { off: false, started }
     const chain = readChainEnv()
+    const fenced = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_epoch_order_fence', (q) =>
+        q
+          .eq('network', chain.network)
+          .eq('chainEpoch', chain.chainEpoch)
+          .gt('orderFence.since', 0)
+      )
+      .take(AUTO_SCAN)
     const now = Date.now()
     for (const account of fenced) {
       if (started.length >= AUTO_PER_CALL) break
       const fence = account.orderFence
       if (!fence || !autoReconcileDue(fence, now)) continue
-      if (
-        account.network !== chain.network ||
-        account.chainEpoch !== chain.chainEpoch
-      ) {
-        continue
-      }
       const tries = (fence.autoTries ?? 0) + 1
       await ctx.db.patch(account._id, {
         orderFence: { ...fence, autoTries: tries, autoAt: now },
@@ -1272,9 +1329,15 @@ export const reconcileFenced = internalMutation({
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
         reader: account.readerAddress,
         apply: true,
+        automatic: true,
         note: `automatic, order fence ${fence.reason}, try ${tries}`,
       })
       started.push(account.readerAddress)
+    }
+    if (started.length === 0 && fenced.length === AUTO_SCAN) {
+      console.error(
+        JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_SCAN_FULL', AUTO_SCAN })
+      )
     }
     return { off: false, started }
   },

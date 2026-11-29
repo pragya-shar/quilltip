@@ -16,7 +16,9 @@ import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import {
   AUTO_BACKOFF_MS,
+  AUTO_SCAN,
   AUTO_TRIES,
+  READ_TIME_MS,
   UNHANDLED_SCAN,
   autoReconcileDue,
   endOfLedgerEventId,
@@ -611,6 +613,10 @@ function chainAt(
     missingViews?: string[]
     /** `config` fails too (no such contract, or a node fault). */
     configFails?: string
+    /** With `noGrantViews`: the views answer from this call on (an upgrade). */
+    upgradedAt?: number
+    /** Milliseconds the clock moves at each call. */
+    clockStep?: number
   } = {}
 ) {
   const tab: FakeTab = {
@@ -633,6 +639,8 @@ function chainAt(
         n++
         return { httpStatus: 503 }
       }
+      if (o.clockStep) vi.setSystemTime(Date.now() + o.clockStep)
+      const call = n
       const view = answerView(
         tab,
         (params as { transaction: string }).transaction,
@@ -641,6 +649,7 @@ function chainAt(
       methods.push(view.method)
       if (
         o.noGrantViews &&
+        (o.upgradedAt === undefined || call < o.upgradedAt) &&
         (o.missingViews ?? ['gift', 'is_granted_key']).includes(view.method)
       ) {
         return { latestLedger: view.ledger, error: o.missingText ?? MISSING }
@@ -687,12 +696,14 @@ describe('a Tab contract without the grant views', () => {
     // The mark of key 0 finds the view missing; `config` answers and `gift`
     // is missing too, so the contract is the Tab from before grants. No
     // grant view is called again.
+    // The close asks `gift` once more, in case of an upgrade.
     expect(rpc.methods).toEqual([
       'is_granted_key',
       'config',
       'gift',
       'account',
       'paid',
+      'gift',
       'account',
     ])
   })
@@ -719,6 +730,7 @@ describe('a Tab contract without the grant views', () => {
       'config',
       'is_granted_key',
       'paid',
+      'gift',
       'account',
     ])
   })
@@ -1225,5 +1237,133 @@ describe('events the reconciliation cannot prove', () => {
     })
     expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
     expect((await account(t)).orderFence).toBeDefined()
+  })
+})
+
+describe('the automatic reconciliation at size and over time', () => {
+  it('reaches a fence of the current epoch behind more fences of an older one', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await fencedAt(t, 'backfill')
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...base } = a
+      void _id
+      void _creationTime
+      for (let i = 0; i < 250; i++) {
+        await ctx.db.insert('tabAccounts', {
+          ...base,
+          readerAddress: Keypair.random().publicKey(),
+          chainEpoch: 'an-older-epoch',
+          orderFence: { since: 1 + i, reason: 'backfill' },
+        })
+      }
+    })
+    chainAt(BigInt((await account(t)).confirmedBalance))
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toEqual({ off: false, started: [READER] })
+    expect(AUTO_SCAN).toBeGreaterThanOrEqual(1000)
+  })
+
+  it('an automatic try that is refused at its first invocation writes its result line', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    await fencedAt(t, 'handler_error')
+    chainAt(BigInt((await account(t)).confirmedBalance), { gift: () => GIFT })
+    const results = resultLines()
+    await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(results()).toEqual([
+      expect.objectContaining({
+        reader: READER,
+        invocation: 1,
+        result: expect.objectContaining({
+          status: 'refused',
+          reason: 'EVENTS_UNHANDLED',
+        }),
+      }),
+    ])
+  })
+
+  it('starts no view call after READ_TIME_MS in one invocation, and goes on in the next', async () => {
+    const t = convexTest(schema, modules)
+    await keysAndPairs(t, 60, 2)
+    // Each call takes 20 s: 15 calls fill the time.
+    const rpc = chainAt(BigInt((await account(t)).confirmedBalance), {
+      clockStep: 20_000,
+    })
+    const results = resultLines()
+    const r = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(r.status).toBe('continuing')
+    expect(rpc.calls()).toBeLessThanOrEqual(READ_TIME_MS / 20_000 + 1)
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const [last] = results()
+    expect(last.invocation).toBeGreaterThan(1)
+    expect(['nothing_to_do', 'dry_run']).toContain(last.result.status)
+  })
+})
+
+describe('a Tab upgraded during a read', () => {
+  it('a read that began on the code without grant views starts again when gift answers at the close', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await fencedAt(t, 'backfill')
+    // Calls 0 to 3 see the old code (mark, config, gift, opening account);
+    // the gift view answers from call 4, the opening read's gift.
+    const rpc = chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+      upgradedAt: 5,
+      gift: () => XLM,
+    })
+    const results = resultLines()
+    // The read starts again in the next invocation.
+    expect(
+      (
+        await t.action(internal.chain.tabReconcile.run, {
+          reader: READER,
+          apply: true,
+        })
+      ).status
+    ).toBe('continuing')
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(results().at(-1)?.result.status).toBe('applied')
+    expect((await account(t)).gift).toBe(XLM.toString())
+    expect(rpc.methods.filter((m) => m === 'gift').length).toBeGreaterThan(2)
+  })
+})
+
+describe('an undecodable Tab event', () => {
+  it('fences the reader its topics name, and the reconciliation refuses while it stands', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const [bad] = tx(ev.deposited(READER, XLM, GIFT + XLM))
+    await t.run((ctx) =>
+      ingestEvents(ctx, { ...env(), events: [{ ...bad!, value: '!!!!' }] })
+    )
+    const row = await t.run(async (ctx) =>
+      (await ctx.db.query('chainEvents').collect()).find(
+        (e) => e.type === 'undecodable'
+      )
+    )
+    expect(row).toMatchObject({ handled: 'error' })
+    expect(row!.topics[1]).toBe(READER)
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'undecodable',
+    })
+    await far(t)
+    chainAt(BigInt((await account(t)).confirmedBalance), { gift: () => GIFT })
+    const r = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+      apply: true,
+    })
+    expect(r).toMatchObject({ status: 'refused', reason: 'EVENTS_UNHANDLED' })
   })
 })
