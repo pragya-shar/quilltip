@@ -30,6 +30,7 @@ export type Scenario =
   | 'no-balance'
   | 'unavailable'
   | 'failed'
+  | 'failed-unknown'
   | 'needs-funds'
   | 'no-price'
   | 'own-article'
@@ -184,14 +185,26 @@ async function tip(target: TipTarget) {
   set({ phase: { phase: 'sending', requestId, amount } })
   let ok: boolean
   try {
-    ok = scenario === 'failed' ? false : await post(entry)
+    ok =
+      scenario === 'failed' || scenario === 'failed-unknown'
+        ? false
+        : await post(entry)
   } catch {
     // No answer (a reload, a lost connection): the outcome is unknown, so
     // the tip stays in the outbox and stays "Sending".
     return
   }
   writeOutbox(readOutbox().filter((e) => e.requestId !== requestId))
-  if (!ok) return set({ phase: { phase: 'failed', code: 'FIXTURE', amount } })
+  // `failed`: a confirmed refusal (nothing was charged). `failed-unknown`:
+  // a signed tip with no answer, which may yet be accepted.
+  if (!ok)
+    return set({
+      phase: {
+        phase: 'failed',
+        code: scenario === 'failed' ? 'TAB_DAILY_LIMIT' : 'UNCONFIRMED',
+        amount,
+      },
+    })
   set({
     available: state.available - entry.cents,
     phase: { phase: 'sent', requestId, amount },

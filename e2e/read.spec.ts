@@ -490,8 +490,13 @@ test('the receipt sheet keeps focus inside and gives it back', async ({
 test('a drag across a paragraph selects and never pays', async ({ page }) => {
   test.skip(touch(page), 'Mouse drags on the desktop projects')
   await open(page)
-  const from = await pointAt(page, 'Two pesos')
-  const to = await pointAt(page, 'peso for the bus')
+  // One scroll, then both points once the page and the header are still: a
+  // header that hides changes the scroll padding a second scroll would use.
+  await pointAt(page, 'Two pesos')
+  await headerAtRest(page)
+  await settled(page)
+  const from = await pointAt(page, 'Two pesos', { scroll: false })
+  const to = await pointAt(page, 'peso for the bus', { scroll: false })
   await page.mouse.move(from.x - 30, from.y)
   await page.mouse.down()
   await page.mouse.move(to.x, to.y, { steps: 12 })
@@ -672,6 +677,23 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await expect(
     page.locator('.qt-read__dock').getByRole('button', { name: /^Try again/ })
   ).toHaveAccessibleName('Try again: tip $1')
+})
+
+test('a tip not known yet is being checked: no Try again, no "not charged", lines still free', async ({
+  page,
+}) => {
+  await open(page, '&pay=failed-unknown')
+  await press(page, tipButton(page))
+  const dock = page.locator('.qt-read__dock')
+  await expect(dock).toContainText('Checking your tip')
+  await expect(dock.getByRole('button', { name: 'In Balance' })).toBeVisible()
+  await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
+  await expect(page.getByText('You were not charged.')).toHaveCount(0)
+  // Reading goes on: a line can still be chosen.
+  await tapLine(page, 'rarely remembers')
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.quote
+  )
 })
 
 test('the reader comes back to their place, with a tick and nothing chosen', async ({
