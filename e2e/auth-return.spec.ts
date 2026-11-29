@@ -641,9 +641,11 @@ test('a toast raised before the toaster loads goes into a live region that alrea
     }).observe(document, { childList: true, subtree: true })
   })
 
-  await page.goto(loginUrl('/settings/profile'))
+  // `/settings/profile` is an alias: it replaces itself with `/settings` once
+  // the reader is signed in, so only `/settings` is a settled URL to assert.
+  await page.goto(loginUrl('/settings'))
   await signIn(page)
-  await expect(page).toHaveURL('/settings/profile', { timeout: PROMPT_MS })
+  await expect(page).toHaveURL('/settings', { timeout: PROMPT_MS })
   await expect(page.getByLabel('Display name', { exact: true })).toBeVisible()
   expect(held, 'the toaster chunk was requested and held').toBeGreaterThan(0)
   const region = page.getByRole('region', { name: /Notifications/ })
