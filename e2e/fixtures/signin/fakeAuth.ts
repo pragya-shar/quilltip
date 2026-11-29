@@ -200,6 +200,14 @@ const currentUser = () =>
     ? { _id: 'user-reader', email: state.email }
     : null
 export function useQuery(fn?: FunctionReference<'query'>) {
+  // The throwing read fails the way convex's useQuery does for an error, so
+  // the failing-read test catches a form that goes back to it.
+  if (
+    params.get('passkey-registration') === 'error' &&
+    fn &&
+    getFunctionName(fn) === 'passkeys:registrationIsOpen'
+  )
+    throw new Error('Could not find public function')
   const wanted = (() => {
     try {
       return fn ? getFunctionName(fn) === 'users:getCurrentUser' : false
