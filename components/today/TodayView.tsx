@@ -94,7 +94,7 @@ export function TodayView({
           </p>
         ) : null}
         {/* Every state of Today names tipping (the line under the wordmark),
-          so every state says once that tips are practice money. */}
+          so every state says once that tips have no cash value. */}
         <TestnetNote className="qt-today__testnet" />
       </div>
     </div>
