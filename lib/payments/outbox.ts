@@ -43,9 +43,17 @@ export type OutboxEntry = {
   createdAt: number
   meta: TipMeta
   submit?: SignedSubmit
+  /** The user and session in which the reader last pressed Send. */
+  pressedFor?: string
   /** Kept unsigned through an account switch away: never sent by itself
    * again, only when its reader presses Send on it. */
   waiting?: true
+}
+
+/** A signed request can be replayed by its reader. An unsigned request
+ * from an older or unknown session needs a fresh press. */
+export function waitsForReader(entry: OutboxEntry, pair: string): boolean {
+  return !entry.submit && (entry.waiting === true || entry.pressedFor !== pair)
 }
 
 /** Prepared tips expire after 5 minutes on the server; stop just before. */
