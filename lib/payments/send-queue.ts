@@ -46,6 +46,7 @@
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
 import {
+  crossTabLockName,
   withCrossTabLock,
   type CrossTabLockResult,
 } from '@/lib/browser/crossTabLock'
@@ -101,7 +102,7 @@ export type SendQueueDeps = {
 /** The lock a tip's job holds: one name for the tip, whatever its request
  * id becomes after a fresh prepare. */
 export const tipLockName = (entry: OutboxEntry) =>
-  `quilltip:tip:${entry.originId ?? entry.requestId}`
+  crossTabLockName('tip', entry.originId ?? entry.requestId)
 
 export type SendQueue = {
   binding: QueueBinding
@@ -167,7 +168,10 @@ export function createSendQueue(
   async function job(entry: OutboxEntry): Promise<void> {
     if (!bound()) return
     const held = await lock(tipLockName(entry), () => run(entry))
-    if (held.ran || held.reason === 'held') return
+    // 'held': another tab owns this tip, not a failure. 'lost': the lock
+    // was taken away mid-run, so its outcome is not known here; the entry
+    // stays for the next resume and the server's answer.
+    if (held.ran || held.reason !== 'unsupported') return
     // No lock across tabs in this browser: nothing is sent from here.
     const fresh = find(entry.requestId)
     if (!fresh || !bound()) return

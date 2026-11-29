@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  crossTabLockName,
   crossTabLocksSupported,
   withCrossTabLock,
   type LockManagerLike,
@@ -34,7 +35,7 @@ describe('withCrossTabLock', () => {
       async () => void order.push('second in'),
       { locks }
     )
-    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 5))
     open()
     await Promise.all([first, second])
     expect(order).toEqual(['first in', 'first out', 'second in'])
@@ -115,5 +116,136 @@ describe('crossTabLocksSupported', () => {
       if (had) Object.defineProperty(nav, 'locks', had)
       else delete (nav as { locks?: unknown }).locks
     }
+  })
+})
+
+describe('a lock lost, cancelled or refused, and its names', () => {
+  it('says "lost", not done, when the lock is taken away after fn started', async () => {
+    let finish!: () => void
+    const stolen: LockManagerLike = {
+      request: async (_name, _o, callback) => {
+        void callback({})
+        // Another context steals it: the request rejects while fn runs.
+        throw new DOMException('stolen', 'AbortError')
+      },
+    }
+    let ended = false
+    const out = await withCrossTabLock(
+      'n',
+      () =>
+        new Promise<void>((r) => {
+          finish = () => {
+            ended = true
+            r()
+          }
+        }),
+      { locks: stolen }
+    )
+    expect(out).toEqual({ ran: false, reason: 'lost' })
+    expect(ended).toBe(false)
+    finish()
+  })
+
+  it('says "lost" when the request ends before fn does', async () => {
+    let finish!: () => void
+    const early: LockManagerLike = {
+      request: async (_name, _o, callback) => {
+        void callback({})
+      },
+    }
+    const out = await withCrossTabLock(
+      'n',
+      () => new Promise<void>((r) => (finish = r)),
+      { locks: early }
+    )
+    expect(out).toEqual({ ran: false, reason: 'lost' })
+    finish()
+  })
+
+  it('a plain waiter runs fn again after the holder ends; ifAvailable does not', async () => {
+    const locks = createWebLocks()
+    let runs = 0
+    let release!: () => void
+    const first = withCrossTabLock(
+      'n',
+      () =>
+        new Promise<void>((r) => {
+          runs++
+          release = r
+        }),
+      { locks }
+    )
+    await new Promise((r) => setTimeout(r, 5))
+    const skipped = await withCrossTabLock('n', async () => void runs++, {
+      ifAvailable: true,
+      locks,
+    })
+    const waiter = withCrossTabLock('n', async () => void runs++, { locks })
+    release()
+    await Promise.all([first, waiter])
+    expect(skipped).toEqual({ ran: false, reason: 'held' })
+    expect(runs).toBe(2)
+  })
+
+  it('ends a wait on its signal, without running fn', async () => {
+    const locks = createWebLocks()
+    let release!: () => void
+    const holder = withCrossTabLock(
+      'n',
+      () => new Promise<void>((r) => (release = r)),
+      { locks }
+    )
+    await new Promise((r) => setTimeout(r, 5))
+    const stop = new AbortController()
+    let ran = false
+    const waiting = withCrossTabLock('n', async () => void (ran = true), {
+      locks,
+      signal: stop.signal,
+    })
+    stop.abort()
+    expect(await waiting).toEqual({ ran: false, reason: 'aborted' })
+    expect(ran).toBe(false)
+    release()
+    await holder
+  })
+
+  it('is "unsupported" when navigator.locks throws or has no request', async () => {
+    const nav = globalThis.navigator as { locks?: unknown }
+    const had = Object.getOwnPropertyDescriptor(nav, 'locks')
+    let ran = false
+    const fn = async () => void (ran = true)
+    try {
+      Object.defineProperty(nav, 'locks', {
+        get() {
+          throw new Error('SecurityError')
+        },
+        configurable: true,
+      })
+      expect(crossTabLocksSupported()).toBe(false)
+      expect(await withCrossTabLock('n', fn)).toEqual({
+        ran: false,
+        reason: 'unsupported',
+      })
+      Object.defineProperty(nav, 'locks', { value: {}, configurable: true })
+      expect(crossTabLocksSupported()).toBe(false)
+      expect(await withCrossTabLock('n', fn)).toEqual({
+        ran: false,
+        reason: 'unsupported',
+      })
+      expect(ran).toBe(false)
+    } finally {
+      if (had) Object.defineProperty(nav, 'locks', had)
+      else delete (nav as { locks?: unknown }).locks
+    }
+  })
+
+  it('builds names whose parts cannot run together', () => {
+    expect(crossTabLockName('tip', 'r-1')).toBe('quilltip:tip:r-1')
+    expect(crossTabLockName('tab-key', 'a|b', 'c')).not.toBe(
+      crossTabLockName('tab-key', 'a', 'b|c')
+    )
+    expect(crossTabLockName('tab-key', 'C1', 'G2')).toBe(
+      'quilltip:tab-key:C1|G2'
+    )
   })
 })
