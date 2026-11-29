@@ -7,6 +7,7 @@ export const suites: readonly FixtureSuite[] = [
     // show at once and roll back, the handle rule, sign-out and the honest
     // delete-account sheet. Phone in Chromium and WebKit (its own config).
     name: 'you',
+    shard: 'account',
     server: 'e2e/fixtures/you/server.mjs',
     port: 4280,
     spec: 'e2e/you.spec.ts',
