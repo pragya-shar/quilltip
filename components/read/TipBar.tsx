@@ -89,6 +89,11 @@ type TipBarProps = {
   onArrivalDone?: () => void
   /** A resumed tip intent's ceiling, in cents, after sign-in. */
   resumeCeiling?: number | null
+  /**
+   * The article's state is not known now (its live read failed): no new
+   * tip is offered. A tip already on its way keeps its own phase.
+   */
+  closed?: boolean
 }
 
 /** Presses this close together are one. A press just after a sheet or
@@ -207,6 +212,7 @@ export function TipBar({
   arrivalArmed = false,
   onArrivalDone = () => {},
   resumeCeiling = null,
+  closed = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
@@ -542,6 +548,13 @@ export function TipBar({
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
     held = notTippableLine
+  } else if (closed && !busy && state.phase === 'idle') {
+    // Fail closed: nothing that moves money while the article is unknown.
+    held = (
+      <p className="qt-read__dock-line" role="status">
+        Tipping is not available now.
+      </p>
+    )
   } else if (signedOut) {
     held = signInLink
   } else if (heldPhase && heldPhase.phase !== 'idle' && 'amount' in heldPhase) {
@@ -652,6 +665,7 @@ export function TipBar({
   const sendable =
     !signedOut &&
     !notTippable &&
+    !closed &&
     tip.unavailable === null &&
     tip.blocked === null &&
     tip.amount !== null &&
