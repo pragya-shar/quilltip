@@ -420,6 +420,13 @@ export function createFlow(deps: Deps) {
 
     /** Whether this start asks for the gift of a signed-in reader. */
     signedInStart: () => signedInStart,
+    /** Whether "Try again" would try nothing: an expired or twice
+     * unanswered registration, and no sign-in in the services. */
+    retryEnded: () =>
+      !account &&
+      !accountOpening &&
+      (accountExpired || (accountUnknown && resent)) &&
+      !services.signInWithPasskey,
     /** Whether "Try again" signs in first (a system prompt). Never while
      * the first call is still in flight: Try again then waits for it. */
     retrySignsIn: () =>

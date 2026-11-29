@@ -304,10 +304,24 @@ describe('true words on every view', () => {
       await act(async () => flow.create())
       await settle()
       // The first Try again sends the registration once more, no prompt.
-      expect(buttons(el)).not.toContain('Sign in and tip $1')
+      const first = { notice: notice(el), buttons: buttons(el) }
       await act(async () => flow.retry())
       await settle()
-      expect(buttons(el)).toContain('Sign in and tip $1')
+      expect({
+        first,
+        second: { notice: notice(el), buttons: buttons(el) },
+      }).toEqual({
+        first: {
+          notice:
+            'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.',
+          buttons: ['Try again', 'Keep reading'],
+        },
+        second: {
+          notice:
+            'Your account could not be confirmed. Your passkey is saved, and you can sign in with it. Nothing was sent.',
+          buttons: ['Sign in and tip $1', 'Keep reading'],
+        },
+      })
     } finally {
       delete services.signInWithPasskey
     }

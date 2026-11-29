@@ -104,8 +104,12 @@ export const words = {
 
   // When the account or the gift did not come through.
   accountFailedTitle: 'Your account did not open',
+  // The first unknown outcome: Try again sends the registration once more.
   accountFailed:
-    'Your passkey is saved. Stellar testnet did not confirm the account, and nothing was sent. Try again in a moment.',
+    'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.',
+  // A second unknown outcome, or an expired one: Try again signs in.
+  accountUnconfirmed:
+    'Your account could not be confirmed. Your passkey is saved, and you can sign in with it. Nothing was sent.',
   accountsPaused:
     'New accounts are paused right now, so no account was made. Nothing was sent.',
   // The passkey's registration ran out of time before the account opened.

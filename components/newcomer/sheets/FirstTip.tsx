@@ -288,9 +288,11 @@ export default function FirstTipBody({
           <p className="qt-newcomer__notice">
             {view.reason === 'paused'
               ? words.accountsPaused
-              : view.reason === 'expired'
-                ? words.accountExpired
-                : words.accountFailed}
+              : flow.retrySignsIn()
+                ? words.accountUnconfirmed
+                : view.reason === 'expired'
+                  ? words.accountExpired
+                  : words.accountFailed}
           </p>
           <div className="qt-newcomer__actions">
             {view.reason === 'paused' ? (
@@ -305,10 +307,10 @@ export default function FirstTipBody({
             ) : (
               <>
                 {/* A passkey sign-in may run from this tap: nothing awaited.
-                    An expired registration with no sign-in offers no Try
-                    again: a new passkey could make a second account. */}
-                {view.reason === 'expired' &&
-                !flow.retrySignsIn() ? null : flow.retrySignsIn() ? (
+                    A registration that Try again cannot send or sign in
+                    with offers no Try again: a new passkey could make a
+                    second account. */}
+                {flow.retryEnded() ? null : flow.retrySignsIn() ? (
                   <Button
                     variant="primary"
                     size="l"
@@ -324,7 +326,7 @@ export default function FirstTipBody({
                   </Button>
                 )}
                 <Button variant="quiet" size="l" block onClick={close}>
-                  {words.notNow}
+                  {words.keepReading}
                 </Button>
               </>
             )}
