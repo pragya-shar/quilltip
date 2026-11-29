@@ -53,6 +53,11 @@ test('You lists what works and nothing else', async ({ page }) => {
   await expect(
     page.getByRole('button', { name: 'Delete account' })
   ).toBeVisible()
+  // Send feedback is the last row, with no heading of its own.
+  await expect(page.locator('.qt-you .qt-row').last()).toContainText(
+    'Send feedback'
+  )
+  await expect(page.getByRole('heading', { name: 'Quilltip' })).toHaveCount(0)
   // No section for what has no backend yet.
   for (const words of [
     /passkey/i,
@@ -509,14 +514,14 @@ test('a handle edited by hand stops following the name', async ({ page }) => {
 
 // The phone widths around 390 that the projects do not run: 375 (small
 // iPhone) and 412 (common Android). Run once per engine, from the 390
-// project, at both seeds. Every row of You is inside the page with no
+// project, at each seed. Every row of You is inside the page with no
 // sideways scroll, at least 56 px tall, and shows its fixed words whole.
 test.describe('You rows at 375 and 412', () => {
   test.beforeEach(({}, testInfo) => {
     test.skip(!testInfo.project.name.endsWith('-390'), 'once per engine')
   })
   for (const width of [375, 412])
-    for (const seed of ['signed-in', 'new'])
+    for (const seed of ['signed-in', 'new', 'passkey'])
       test(`at ${width}, ${seed}: every row fits`, async ({ page }) => {
         await page.setViewportSize({ width, height: 812 })
         await open(page, seed)
@@ -559,4 +564,32 @@ test.describe('You rows at 375 and 412', () => {
           .evaluate((el) => el.getBoundingClientRect().right)
         expect(head).toBeLessThanOrEqual(width)
       })
+})
+
+// Quilltip never recovers money; an email restores the profile only.
+const NEVER_MOVES = 'Quilltip can never move your money.'
+const NO_BACKUP =
+  'If you lose every passkey and have no backup, this balance cannot be recovered.'
+
+test('under Account, every account is told Quilltip can never move its money', async ({
+  page,
+}) => {
+  await open(page)
+  const account = page.locator('section[aria-labelledby="you-account"]')
+  await expect(account.locator('.qt-you__money')).toHaveText(NEVER_MOVES)
+  await expect(page.getByText(NO_BACKUP)).toHaveCount(0)
+  await expect(page.locator('.qt-you')).not.toContainText(/email/i)
+})
+
+test('a passkey account is also told what losing every passkey means', async ({
+  page,
+}) => {
+  await open(page, 'passkey')
+  const account = page.locator('section[aria-labelledby="you-account"]')
+  await expect(account.locator('.qt-you__money')).toHaveText(
+    `${NEVER_MOVES} ${NO_BACKUP}`
+  )
+  // No way to add a backup passkey is offered until one exists.
+  await expect(page.getByText(/backup passkey/i)).toHaveCount(0)
+  await expect(page.locator('.qt-you')).not.toContainText(/email/i)
 })

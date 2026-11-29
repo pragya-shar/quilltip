@@ -26,12 +26,20 @@ import {
   YOU_PATH,
 } from './sheetIds'
 
+/** Said to every signed-in person, under Account. */
+export const NEVER_MOVES = 'Quilltip can never move your money.'
+/** Added for a passkey account only; still true once a backup exists. */
+export const NO_BACKUP =
+  'If you lose every passkey and have no backup, this balance cannot be recovered.'
+
 /**
  * You: who you are on Quilltip and your account. The profile (photo,
  * name, handle, line) edits in a sheet; Sign out is the shell's control
  * (it says first what sign-out would strand, then runs the cleanups);
- * Delete account opens a sheet that says what deleting means. Send
- * feedback opens a sheet. Only settings that work are listed.
+ * Delete account opens a sheet that says what deleting means; under it,
+ * one sentence on money (NEVER_MOVES, and NO_BACKUP for a passkey
+ * account). Send feedback, last, opens a sheet. Only settings that work
+ * are listed.
  *
  * A new account has no name and a handle Quilltip made up: until the
  * person chooses, the page says "Your account" and asks them to choose,
@@ -135,21 +143,10 @@ export function YouView() {
         )}
       </section>
 
-      <section className="qt-you__section" aria-labelledby="you-help">
-        <Heading level={2} variant="section" id="you-help">
-          Quilltip
-        </Heading>
-        <ListRow
-          title="Send feedback"
-          subtitle="What broke, what confused you, or what you’d like next."
-          onPress={() => sheetStack.open(FEEDBACK_SHEET)}
-        />
-      </section>
-
-      {/* A passkey account with no backup gets, here, one plain line on
-          what losing the passkey means, and later a way to add a backup
-          passkey; both arrive with passkey accounts. An email never
-          recovers money, so nothing here may say it does. */}
+      {/* Quilltip never recovers money: an email restores the profile
+          only. A passkey account is told that losing every passkey loses
+          the balance; the row to add a backup passkey arrives with that
+          ceremony. */}
       <section className="qt-you__section" aria-labelledby="you-account">
         <Heading level={2} variant="section" id="you-account">
           Account
@@ -164,7 +161,16 @@ export function YouView() {
           title={<span className="qt-you__danger">Delete account</span>}
           onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
         />
+        <p className="qt-you__plain qt-you__money">
+          {view.passkeyAccount ? `${NEVER_MOVES} ${NO_BACKUP}` : NEVER_MOVES}
+        </p>
       </section>
+
+      <ListRow
+        title="Send feedback"
+        subtitle="What broke, what confused you, or what you’d like next."
+        onPress={() => sheetStack.open(FEEDBACK_SHEET)}
+      />
     </div>
   )
 }

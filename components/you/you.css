@@ -41,6 +41,11 @@
     margin: 0;
     color: var(--qt-ink-2);
   }
+  .qt-you__money {
+    margin-block-start: var(--qt-space-3);
+    padding-inline: var(--qt-space-1);
+    text-wrap: pretty;
+  }
   .qt-you__form,
   .qt-you__delete {
     display: flex;
