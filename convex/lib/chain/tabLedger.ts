@@ -1392,6 +1392,144 @@ async function patchTipRow(
 }
 
 // ---------------------------------------------------------------------------
+// Tab tips that were never accepted (#706)
+
+/**
+ * Time after `TAB_PREPARE_TTL_MS` before a prepared tab tip is expired. A
+ * submit is refused once `now > createdAt + TAB_PREPARE_TTL_MS`, so after
+ * this margin no submit can still accept the tip.
+ */
+export const TAB_UNACCEPTED_MARGIN_MS = 300_000
+/** `failureReason` of a prepared tab tip that expired without acceptance. */
+export const TAB_NOT_ACCEPTED = 'TAB_NOT_ACCEPTED'
+/**
+ * Index rows read in one expiry step (one page of one table). The scan reads
+ * no other tip rows, so a step reads at most this many rows from
+ * `by_status_created` plus one `tabReceipts` lookup per tab row in the page,
+ * whatever the size of `tips` and `highlightTips`.
+ */
+export const TAB_UNACCEPTED_PAGE = 100
+
+/**
+ * How far back before the cutoff a scheduled pass looks. A stale tab row is
+ * caught within one cron interval (10 minutes) of crossing the cutoff, so a
+ * day is ample; a row the pass keeps or passes falls out of the window after
+ * a day. An operator can pass a wider window once (`lookbackMs`).
+ */
+export const TAB_UNACCEPTED_LOOKBACK_MS = 24 * 60 * 60 * 1000
+/** Pages read per table in one pass: 5 × 100 = 500 index rows at most. */
+export const TAB_UNACCEPTED_MAX_PAGES = 5
+/**
+ * The daily catch-up pass: no lower bound on the window (every `PREPARED`
+ * row older than the cutoff, back to the first one), so a row left behind
+ * while the 10-minute job did not run (a paused deployment, an outage, a
+ * broken deploy) is expired within a day of the job running again. It reads
+ * newest first, so the rows of the latest gap come first and rows that stay
+ * `PREPARED` for good (kept rows, wallet rows the recheck flags) sit at the
+ * old end. Its calls read the same pages of 100, at most 50 pages (5,000
+ * index rows) per table per day. Rows that stay `PREPARED` are re-read every
+ * day, so the cap sets the daily cost however large that pile grows; with
+ * newest first it does not limit which stale rows are reached. The cap
+ * warning fires on any day it is reached; a larger backlog is the operator
+ * run's job (`maxPages` as an argument).
+ */
+export const TAB_UNACCEPTED_SWEEP = {
+  lookbackMs: Number.MAX_SAFE_INTEGER,
+  maxPages: 50,
+  order: 'desc',
+} as const
+
+/** Rows created before this can no longer be accepted (`createdAt < cutoff`). */
+export function unacceptedTabTipCutoff(now: number): number {
+  return now - TAB_PREPARE_TTL_MS - TAB_UNACCEPTED_MARGIN_MS
+}
+
+export type UnacceptedTabTipsPage = {
+  /** Index rows this page read (at most `numItems`). */
+  read: number
+  expired: number
+  /** Tab rows still `PREPARED` that have a receipt: left alone, and logged. */
+  kept: Array<Id<'tips'> | Id<'highlightTips'>>
+  /** Where the next page starts, or null when the table is done. */
+  continueCursor: string | null
+}
+
+/**
+ * One page of the expiry of tab tips that were prepared but never accepted
+ * (#706). Prepare reserves nothing and every refused submit rolls back, so a
+ * tab row still `PREPARED` after `TAB_PREPARE_TTL_MS` plus
+ * `TAB_UNACCEPTED_MARGIN_MS` moved no value and can no longer be accepted:
+ * it becomes `EXPIRED` with `TAB_NOT_ACCEPTED`.
+ *
+ * The page is `numItems` rows of `by_status_created` with status `PREPARED`
+ * and `from <= createdAt < cutoff`, oldest first, with no filter, so the
+ * read is bounded by `numItems`. Rows of other channels (wallet tips
+ * awaiting the submission recheck) and rows that are kept are read and
+ * passed: the cursor moves past them, so they never use up a later page.
+ *
+ * A row is kept when it has a `tabReceiptId` or a receipt for its
+ * `clientRef`. Acceptance writes the receipt and sets the row `ACCEPTED` in
+ * one mutation, so a kept row means the row and its receipt are out of step
+ * (for example after a partial restore); the caller logs it.
+ */
+export async function expireUnacceptedTabTipsPage(
+  ctx: MutationCtx,
+  args: {
+    table: 'tips' | 'highlightTips'
+    from: number
+    cutoff: number
+    cursor: string | null
+    numItems: number
+    now: number
+    /** `asc` (oldest first) for the 10-minute job, `desc` for the sweep. */
+    order: 'asc' | 'desc'
+  }
+): Promise<UnacceptedTabTipsPage> {
+  const page = await ctx.db
+    .query(args.table)
+    .withIndex('by_status_created', (q) =>
+      q
+        .eq('status', 'PREPARED')
+        .gte('createdAt', args.from)
+        .lt('createdAt', args.cutoff)
+    )
+    .order(args.order)
+    .paginate({ cursor: args.cursor, numItems: args.numItems })
+  let expired = 0
+  const kept: UnacceptedTabTipsPage['kept'] = []
+  for (const row of page.page as TipRow[]) {
+    if (row.channel !== 'tab' || row.status !== 'PREPARED') continue
+    const receipt =
+      row.tabReceiptId ??
+      (row.clientRef
+        ? await ctx.db
+            .query('tabReceipts')
+            .withIndex('by_client_ref', (q) =>
+              q.eq('clientRef', row.clientRef!)
+            )
+            .first()
+        : null)
+    if (receipt) {
+      kept.push(row._id)
+      continue
+    }
+    await patchTipRow(ctx, row._id, {
+      status: 'EXPIRED',
+      failureReason: TAB_NOT_ACCEPTED,
+      processedAt: args.now,
+      updatedAt: args.now,
+    })
+    expired += 1
+  }
+  return {
+    read: page.page.length,
+    expired,
+    kept,
+    continueCursor: page.isDone ? null : page.continueCursor,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Earnings (section 6.2)
 
 function addToRecord(
