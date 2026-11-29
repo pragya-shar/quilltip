@@ -1,0 +1,119 @@
+// The site route in front of the link check before sign-up
+// (app/api/handles/check/route.ts): same origin only, a bounded body, the
+// caller's address only as a signed keyed hash, and nothing in the answer
+// but the status or a code.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getFunctionName } from 'convex/server'
+
+const sent = vi.hoisted(() => ({
+  calls: [] as { name: string; args: Record<string, unknown> }[],
+  answer: (async () => ({ status: 'available' })) as () => Promise<unknown>,
+}))
+vi.mock('convex/browser', () => ({
+  ConvexHttpClient: class {
+    mutation(fn: never, args: Record<string, unknown>) {
+      sent.calls.push({ name: getFunctionName(fn), args })
+      return sent.answer()
+    }
+  },
+}))
+
+import { POST } from '../../app/api/handles/check/route'
+
+const KEYS = ['NEXT_PUBLIC_CONVEX_URL', 'PASSKEY_GATE_SECRET']
+let saved: Record<string, string | undefined> = {}
+beforeEach(() => {
+  saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
+  process.env.NEXT_PUBLIC_CONVEX_URL = 'https://backend.example.test'
+  process.env.PASSKEY_GATE_SECRET = 'test-gate-secret-0123456789abcdef'
+  sent.calls = []
+  sent.answer = async () => ({ status: 'available' })
+})
+afterEach(() => {
+  for (const k of KEYS) {
+    if (saved[k] === undefined) delete process.env[k]
+    else process.env[k] = saved[k]
+  }
+})
+
+const request = (body: string, headers: Record<string, string> = {}) =>
+  new Request('https://app.example.test/api/handles/check', {
+    method: 'POST',
+    body,
+    headers: {
+      host: 'app.example.test',
+      origin: 'https://app.example.test',
+      'sec-fetch-site': 'same-origin',
+      'x-vercel-forwarded-for': '203.0.113.7',
+      ...headers,
+    },
+  })
+const json = async (response: Response) => [
+  response.status,
+  await response.json(),
+]
+
+describe('POST /api/handles/check', () => {
+  it('asks the check with a signed caller key, never the address, and answers the status only', async () => {
+    sent.answer = async () => ({ status: 'taken', extra: 'not passed on' })
+    expect(await json(await POST(request('{"handle":"Mara"}')))).toEqual([
+      200,
+      { status: 'taken' },
+    ])
+    expect(sent.calls).toHaveLength(1)
+    const { name, args } = sent.calls[0]!
+    expect(name).toBe('handles:checkHandleSignedOut')
+    expect(args.handle).toBe('Mara')
+    const gate = args.gate as { caller: string; at: number; mac: string }
+    expect(gate.caller).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(JSON.stringify(args)).not.toContain('203.0.113')
+  })
+
+  it('refuses another origin and asks nothing', async () => {
+    const others: Record<string, string>[] = [
+      { origin: 'https://elsewhere.example' },
+      { 'sec-fetch-site': 'cross-site' },
+    ]
+    for (const headers of others) {
+      const response = await POST(request('{"handle":"Mara"}', headers))
+      expect(response.status).toBe(403)
+    }
+    expect(sent.calls).toEqual([])
+  })
+
+  it('refuses a body that is not one handle, or too long, and asks nothing', async () => {
+    for (const body of [
+      'not json',
+      '{"handle":5}',
+      '{}',
+      JSON.stringify({ handle: 'a'.repeat(600) }),
+    ])
+      expect((await POST(request(body))).status).toBe(400)
+    expect(sent.calls).toEqual([])
+  })
+
+  it('passes on RATE_LIMITED, and any other failure is CHECK_UNAVAILABLE', async () => {
+    sent.answer = async () => {
+      throw Object.assign(new Error('x'), { data: { code: 'RATE_LIMITED' } })
+    }
+    expect(await json(await POST(request('{"handle":"Mara"}')))).toEqual([
+      200,
+      { code: 'RATE_LIMITED' },
+    ])
+    sent.answer = async () => {
+      throw Object.assign(new Error('Server Error: secret detail'), {
+        data: { code: 'SOMETHING', detail: 'x' },
+      })
+    }
+    expect(await json(await POST(request('{"handle":"Mara"}')))).toEqual([
+      200,
+      { code: 'CHECK_UNAVAILABLE' },
+    ])
+  })
+
+  it('without a secret it sends no key (the backend decides; only a local one answers)', async () => {
+    delete process.env.PASSKEY_GATE_SECRET
+    await POST(request('{"handle":"Mara"}'))
+    expect(sent.calls[0]!.args).toEqual({ handle: 'Mara' })
+  })
+})
