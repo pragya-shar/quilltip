@@ -19,6 +19,7 @@ const node = vi.hoisted(() => ({
   oldestCloseTime: 0,
   balance: '2000000000',
   grantor: true,
+  minDeposit: BigInt(10_000_000),
   rpcThrows: '',
   sent: [] as string[],
   simulated: [] as string[],
@@ -31,6 +32,7 @@ const node = vi.hoisted(() => ({
     this.oldestCloseTime = 0
     this.balance = '2000000000'
     this.grantor = true
+    this.minDeposit = BigInt(10_000_000)
     this.rpcThrows = ''
     this.sent = []
     this.simulated = []
@@ -74,7 +76,14 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
             : m.xdr.ScVal.scvVoid()
           : name === 'grant_session' || name === 'grant_gift'
             ? m.nativeToScVal(0, { type: 'u32' })
-            : m.xdr.ScVal.scvVoid()
+            : name === 'config'
+              ? m.xdr.ScVal.scvMap([
+                  new m.xdr.ScMapEntry({
+                    key: m.xdr.ScVal.scvSymbol('min_deposit'),
+                    val: m.nativeToScVal(node.minDeposit, { type: 'i128' }),
+                  }),
+                ])
+              : m.xdr.ScVal.scvVoid()
       return {
         _parsed: true,
         id: '1',
@@ -254,6 +263,16 @@ describe('the treasury key is its own, and open alerts stop grants', () => {
   })
 })
 
+describe("a gift just above the Tab's min_deposit", () => {
+  it('is ready with the warning gift_near_min_deposit', async () => {
+    // 15 cents at 0.1273 USD is about 1.18 XLM: above 1 XLM, under 1.25.
+    const { t } = await setup({ PRACTICE_GIFT_CENTS: '15' })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('gift_near_min_deposit')
+  })
+})
+
 describe('the treasury readiness fails closed', () => {
   const cases: [
     string,
@@ -288,6 +307,20 @@ describe('the treasury readiness fails closed', () => {
         node.balance = '100000001'
       },
       'below_floor_plus_gift',
+    ],
+    [
+      "a gift below the Tab's min_deposit at the current price",
+      () => ({ PRACTICE_GIFT_CENTS: '10' }),
+      () => {},
+      'gift_below_min_deposit',
+    ],
+    [
+      'a Tab config that cannot be read',
+      () => ({}),
+      () => {
+        node.minDeposit = BigInt(0)
+      },
+      'config_unreadable',
     ],
     [
       'a balance above the ceiling',
@@ -325,7 +358,7 @@ describe('the treasury readiness fails closed', () => {
     const r = await t.action(internal.practice.checkReadiness, {})
     expect(r).toMatchObject({ ready: true, failed: [] })
     expect(r?.warnings).toEqual(['no_confirmed_grant_yet'])
-    expect(node.simulated).toEqual(['has_role'])
+    expect(node.simulated).toEqual(['has_role', 'config'])
     expect(node.sent).toEqual([])
     await t.mutation(internal.sponsorStore.recordReadiness, {
       service: 'sponsor',

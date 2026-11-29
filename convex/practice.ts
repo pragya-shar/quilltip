@@ -439,6 +439,46 @@ async function checkTreasury(
   } catch {
     failed.push('simulation_failed')
   }
+  try {
+    // The Tab refuses a gift below its `min_deposit` (`BelowMinimumDeposit`):
+    // the gift at the current price must reach it, with a margin of 25%
+    // for the price to move before a warning.
+    const account = await net.getAccount(cfg.treasuryPublicKey)
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: chain.passphrase,
+    })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: cfg.tabContractId,
+          function: 'config',
+          args: [],
+        })
+      )
+      .setTimeout(60)
+      .build()
+    const sim = await net.simulateTransaction(tx)
+    const retval = rpc.Api.isSimulationError(sim)
+      ? undefined
+      : (sim as rpc.Api.SimulateTransactionSuccessResponse).result?.retval
+    const config = retval
+      ? (scValToNative(retval) as { min_deposit?: unknown } | null)
+      : null
+    const minDeposit =
+      config && config.min_deposit !== undefined
+        ? BigInt(String(config.min_deposit))
+        : BigInt(0)
+    if (minDeposit <= BigInt(0)) failed.push('config_unreadable')
+    else if (price) {
+      const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+      if (gift < minDeposit) failed.push('gift_below_min_deposit')
+      else if (gift * BigInt(4) < minDeposit * BigInt(5)) {
+        warnings.push('gift_near_min_deposit')
+      }
+    }
+  } catch {
+    failed.push('config_unreadable')
+  }
   const last = await ctx.runQuery(internal.practiceStore.lastGoodGrant, {})
   if (last === null) warnings.push('no_confirmed_grant_yet')
   return { ready: failed.length === 0, failed, warnings, fingerprint: fp }

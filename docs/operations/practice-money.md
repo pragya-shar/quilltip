@@ -12,16 +12,16 @@ ceiling are checked in the reservation (`practiceStore.reserve`), in the
 same transaction that records the grant, before the treasury signs anything
 and before any network read. A failed grant gives its amount back.
 
-| Setting                         | Default                 | First contact (one synthetic reader) | What it bounds                               |
-| ------------------------------- | ----------------------- | ------------------------------------ | -------------------------------------------- |
-| `PRACTICE_GIFT_CENTS`           | 500                     | 10                                   | each gift                                    |
-| `PRACTICE_KEY_DAYS`             | 7 (at most 7)           | 1                                    | a granted key's life                         |
-| `PRACTICE_READER_DAILY_STROOPS` | 1000000000 (100 XLM)    | the gift in stroops plus 10%         | one reader, per UTC day                      |
-| `PRACTICE_READER_TOTAL_STROOPS` | 3000000000 (300 XLM)    | twice the gift in stroops            | one reader, in all (by user and by address)  |
-| `PRACTICE_DAILY_BUDGET_STROOPS` | 5000000000 (500 XLM)    | the gift in stroops plus 10%         | everyone, per UTC day                        |
-| `PRACTICE_TOTAL_BUDGET_STROOPS` | 20000000000 (2,000 XLM) | twice the gift in stroops            | everyone, in all                             |
-| `PRACTICE_MIN_TREASURY_STROOPS` | 100000000 (10 XLM)      | 100000000                            | the floor: below it plus one gift, not ready |
-| `PRACTICE_MAX_TREASURY_STROOPS` | 5000000000 (500 XLM)    | the floor plus two gifts, rounded up | the ceiling: above it, not ready             |
+| Setting                         | Default                 | First contact (one synthetic reader)                                 | What it bounds                               |
+| ------------------------------- | ----------------------- | -------------------------------------------------------------------- | -------------------------------------------- |
+| `PRACTICE_GIFT_CENTS`           | 500                     | `ceil(125 × price)`: at least 1 XLM                                  | each gift                                    |
+| `PRACTICE_KEY_DAYS`             | 7 (at most 7)           | 2: no tip in a key's last day                                        | a granted key's life                         |
+| `PRACTICE_READER_DAILY_STROOPS` | 1000000000 (100 XLM)    | one gift at a 25% lower price (g)                                    | one reader, per UTC day                      |
+| `PRACTICE_READER_TOTAL_STROOPS` | 3000000000 (300 XLM)    | g                                                                    | one reader, in all (by user and by address)  |
+| `PRACTICE_DAILY_BUDGET_STROOPS` | 5000000000 (500 XLM)    | g                                                                    | everyone, per UTC day                        |
+| `PRACTICE_TOTAL_BUDGET_STROOPS` | 20000000000 (2,000 XLM) | g                                                                    | everyone, in all                             |
+| `PRACTICE_MIN_TREASURY_STROOPS` | 100000000 (10 XLM)      | 100000000                                                            | the floor: below it plus one gift, not ready |
+| `PRACTICE_MAX_TREASURY_STROOPS` | 5000000000 (500 XLM)    | the funding (floor + 2g + two grant fees), rounded up to a whole XLM | the ceiling: above it, not ready             |
 
 The settings must hold together: the ceiling above the floor, a reader's
 daily cap at most the reader's total, the daily budget at most the total
@@ -33,6 +33,17 @@ gives `PRACTICE_BUSY`.
 The contract does not limit grants per reader: it caps a granted key at the
 grant (`grant_session`) or at the gift (`grant_gift`), and a key's life at 7
 days. Per-reader limits are the server's.
+
+## The gift and the Tab's minimum deposit
+
+The Tab refuses a gift below its `min_deposit` (1 XLM on testnet). Readiness
+reads `config()` and fails (`gift_below_min_deposit`) when
+`PRACTICE_GIFT_CENTS` at the cached price is below it, and warns
+(`gift_near_min_deposit`) when it is less than 25% above it, since a rise in
+the price makes the gift smaller in XLM. An unreadable `config` fails
+readiness (`config_unreadable`). For a first contact, set
+`PRACTICE_GIFT_CENTS` to `ceil(125 × price)`: at least 1 XLM even after a 25%
+rise.
 
 ## The treasury's balance is the bound
 
