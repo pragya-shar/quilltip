@@ -33,7 +33,10 @@ export function WriterDock({
 }) {
   if (useOwnPage(userId) !== false) return null
   return (
+    // One island per article: a press held for one writer's article is
+    // never sent for another's, whatever the router keeps mounted.
     <ReaderIsland
+      key={article.id}
       article={article}
       tip={tip}
       lines={false}

@@ -81,3 +81,25 @@ test('an unknown handle is a real 404, titled for a writer, never indexed', asyn
   expect(html).toContain('<title>Writer not found · Quilltip</title>')
   expect(html).toMatch(/<meta name="robots" content="noindex/)
 })
+
+test('a reserved word with no page is a 404 with one title, never indexed', async ({
+  request,
+}) => {
+  const response = await request.get('/today')
+  expect(response.status()).toBe(404)
+  const html = await response.text()
+  const titles = [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => m[1])
+  expect(titles[0]).toBe('Writer not found · Quilltip')
+  expect(html).toMatch(/<meta name="robots" content="noindex/)
+})
+
+test('an unknown article under a known writer is a 404, never indexed', async ({
+  request,
+}) => {
+  const response = await request.get('/fixture-writer/no-such-article')
+  expect(response.status()).toBe(404)
+  const html = await response.text()
+  const head = html.slice(0, html.indexOf('</head>'))
+  expect(head).toMatch(/<title>Page not found · Quilltip<\/title>/)
+  expect(head).toMatch(/<meta name="robots" content="noindex/)
+})
