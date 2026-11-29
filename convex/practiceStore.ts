@@ -285,12 +285,11 @@ export const reserve = internalMutation({
       practiceError('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
     }
     const day = utcDay(args.now)
-    const mine = (
-      await ctx.db
-        .query('practiceGrants')
-        .withIndex('by_user', (q) => q.eq('userId', args.userId))
-        .collect()
-    ).filter((g) => g.status !== 'failed')
+    const allMine = await ctx.db
+      .query('practiceGrants')
+      .withIndex('by_user', (q) => q.eq('userId', args.userId))
+      .collect()
+    const mine = allMine.filter((g) => g.status !== 'failed')
     const first = mine.find((g) => g.kind === 'session')
     if (args.kind === 'session' && first) {
       practiceError(
@@ -402,12 +401,18 @@ export const reserve = internalMutation({
       // A gift raises the newest live granted key, so the reader keeps
       // tipping with no new key; with none, it comes with a new key.
       if (args.kind === 'gift') {
-        const live = await liveGrantedKey(
-          ctx,
-          reader,
-          args.chainEpoch,
-          args.now
+        // A raise the Tab refused today at its key cap (`PRACTICE_KEY_CAP`)
+        // comes with a new key instead.
+        const keyCapped = allMine.some(
+          (g) =>
+            g.kind === 'gift' &&
+            g.day === day &&
+            g.status === 'failed' &&
+            g.error === 'PRACTICE_KEY_CAP'
         )
+        const live = keyCapped
+          ? null
+          : await liveGrantedKey(ctx, reader, args.chainEpoch, args.now)
         if (live) {
           raiseKeyId = live.keyId
         } else if (args.devicePublicKey) {

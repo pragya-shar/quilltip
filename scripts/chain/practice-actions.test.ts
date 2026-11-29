@@ -23,6 +23,8 @@ const node = vi.hoisted(() => ({
   /** The Tab's grant limits; null when none are set. */
   grantLimits: BigInt(1_000_000_000_000) as bigint | null,
   configThrows: false,
+  /** A contract error code for a grant simulation: every one, or raises only. */
+  tabRefuses: null as null | { code: number; raiseOnly?: boolean },
   rpcThrows: '',
   sent: [] as string[],
   simulated: [] as string[],
@@ -38,6 +40,7 @@ const node = vi.hoisted(() => ({
     this.minDeposit = BigInt(10_000_000)
     this.grantLimits = BigInt(1_000_000_000_000)
     this.configThrows = false
+    this.tabRefuses = null
     this.rpcThrows = ''
     this.sent = []
     this.simulated = []
@@ -72,6 +75,27 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       node.simulated.push(name)
       if (name === 'config' && node.configThrows) {
         throw new Error('socket hang up')
+      }
+      if (
+        node.tabRefuses &&
+        (name === 'grant_session' || name === 'grant_gift')
+      ) {
+        const args = (
+          func!.invokeContract as {
+            args: import('@stellar/stellar-sdk').xdr.ScVal[]
+          }
+        ).args
+        const key = name === 'grant_gift' ? m.scValToNative(args[3]!) : null
+        const raise = Array.isArray(key) && key[0] === 'Raise'
+        if (!node.tabRefuses.raiseOnly || raise) {
+          return {
+            id: '1',
+            latestLedger: 1000,
+            events: [],
+            _parsed: true,
+            error: `HostError: Error(Contract, #${node.tabRefuses.code})`,
+          }
+        }
       }
       if (func?.type === 'hostFunctionTypeInvokeContract') {
         const args = (func.invokeContract as { args: unknown[] }).args
@@ -541,6 +565,114 @@ describe('practice money while the old Tab setting is set', () => {
     expect(g.code).toBe('PRACTICE_NOT_READY')
     expect(await grants(t)).toEqual([])
     expect(node.sent).toEqual([])
+  })
+})
+
+describe("the Tab's grant refusals as the server's own", () => {
+  it.each([
+    [53, 'PRACTICE_NOT_READY'],
+    [54, 'PRACTICE_BUSY'],
+    [55, 'PRACTICE_CAP_REACHED'],
+    [57, 'PRACTICE_NOT_READY'],
+  ])(
+    'code %i at the simulation answers %s and gives the reservation back',
+    async (code, answer) => {
+      const { t, as } = await setup()
+      node.tabRefuses = { code }
+      const g = await first(as)
+      expect(g.code).toBe(answer)
+      expect((await grants(t))[0]).toMatchObject({ status: 'failed' })
+      expect(await given(t)).toEqual(['0'])
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  /** A reader whose first grant was yesterday, with a live granted key 0. */
+  async function liveKey(s: Awaited<ReturnType<typeof setup>>) {
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    const chain = readChainEnv()
+    await s.t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { day: '2000-01-01', indexedAt: Date.now() })
+      }
+      await ctx.db.insert('chainCursor', {
+        network: 'TESTNET',
+        chainEpoch: chain.chainEpoch,
+        lastLedger: 1000,
+        lastLedgerCloseTime: Math.floor(Date.now() / 1000),
+        latestLedger: 1000,
+        oldestLedger: 1,
+        lagLedgers: 0,
+        status: 'OK',
+        updatedAt: Date.now(),
+      } as never)
+      const account = await ctx.db.insert('tabAccounts', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        userId: user._id,
+        readerAddress: READER,
+        tabContractId: TAB,
+        settledSinceBalance: [],
+        confirmedBalance: '50000000',
+        gift: '50000000',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: '2026-11-27',
+        status: 'OPEN',
+        pendingKeys: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      await ctx.db.insert('tabSessionKeys', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        tabAccountId: account,
+        keyId: 0,
+        publicKey: DEVICE,
+        validUntilLedger: 1000 + 100_000,
+        spendLimit: '50000000',
+        spentOnChain: '0',
+        acceptedTotal: '0',
+        revoked: false,
+        extractable: false,
+        granted: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    })
+  }
+
+  it('a raise refused at the key cap comes with a new key at once, when the browser presents one', async () => {
+    const s = await setup()
+    await liveKey(s)
+    node.tabRefuses = { code: 56, raiseOnly: true }
+    const g = await outcome(
+      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+    )
+    expect(g.code).toBe('ALLOWED')
+    const gifts = (await grants(s.t)).filter((r) => r.kind === 'gift')
+    expect(gifts.map((r) => [r.status, r.error ?? null])).toEqual([
+      ['failed', 'PRACTICE_KEY_CAP'],
+      ['sent', null],
+    ])
+    const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+    const key = scValToNative(sent.args[3] as xdr.ScVal)
+    expect(key[0]).toBe('New')
+  })
+
+  it('without a device key it asks for one, and the next gift comes with a new key', async () => {
+    const s = await setup()
+    await liveKey(s)
+    node.tabRefuses = { code: 56, raiseOnly: true }
+    const g = await outcome(s.as.action(api.practice.grantDaily, {}))
+    expect(g.code).toBe('PRACTICE_KEY_NEEDED')
+    const again = await outcome(
+      s.as.action(api.practice.grantDaily, { devicePublicKey: 'ef'.repeat(32) })
+    )
+    expect(again.code).toBe('ALLOWED')
+    const sent = node.calls.filter((c) => c.name === 'grant_gift').at(-1)!
+    expect(scValToNative(sent.args[3] as xdr.ScVal)[0]).toBe('New')
   })
 })
 

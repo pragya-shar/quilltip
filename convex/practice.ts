@@ -662,7 +662,21 @@ async function grant(
 ): Promise<GrantResult> {
   const state: { signed: boolean } = { signed: false }
   try {
-    return await grantSteps(ctx, userId, g, state)
+    try {
+      return await grantSteps(ctx, userId, g, state)
+    } catch (error) {
+      // A raise refused at the Tab's key cap, with a device key at hand:
+      // once more, now with a new key (the reservation sees why it failed).
+      if (
+        g.kind === 'gift' &&
+        g.devicePublicKey &&
+        !state.signed &&
+        codeOf(error) === 'PRACTICE_KEY_NEEDED'
+      ) {
+        return await grantSteps(ctx, userId, g, state)
+      }
+      throw error
+    }
   } catch (error) {
     throw await report(ctx, error, state.signed)
   }
@@ -876,6 +890,10 @@ async function grantSteps(
     }
   } catch (error) {
     const code = codeOf(error)
+    const tab = tabRefusal(error)
+    // A raise the Tab refused at its key cap: the reservation closes with a
+    // code that makes the next gift today come with a new key.
+    const keyCap = tab === 56 && raiseKeyId !== null
     // Closed here only when the outcome is known: the node refused the
     // envelope, the network answered FAILED, or nothing was signed yet.
     // Anything else after signing waits for the reconciler.
@@ -886,13 +904,59 @@ async function grantSteps(
     ) {
       await ctx.runMutation(internal.practiceStore.fail, {
         grantId,
-        error: code ?? 'PRACTICE_FAILED',
+        error: keyCap ? 'PRACTICE_KEY_CAP' : (code ?? 'PRACTICE_FAILED'),
         force: true,
         now: Date.now(),
       })
     }
+    if (keyCap) {
+      throw new ConvexError({
+        code: 'PRACTICE_KEY_NEEDED',
+        message: 'Practice money needs a new device key on this phone.',
+      })
+    }
+    const mapped = tab !== null ? TAB_REFUSALS[tab] : undefined
+    if (mapped) throw new ConvexError(mapped)
     throw error
   }
+}
+
+/**
+ * The Tab's grant refusals (`TabError` 53 to 57) as the server's own: what
+ * the reservation would have refused had it known the Tab's limits.
+ */
+const TAB_REFUSALS: Record<number, PracticeErrorData> = {
+  53: {
+    code: 'PRACTICE_NOT_READY',
+    message: 'The practice treasury is not ready.',
+  },
+  54: {
+    code: 'PRACTICE_BUSY',
+    message: "Today's practice money is given out. Come back tomorrow.",
+  },
+  55: {
+    code: 'PRACTICE_CAP_REACHED',
+    message: 'You have had all the practice money there is for now.',
+  },
+  56: {
+    code: 'PRACTICE_CAP_REACHED',
+    message: 'You have had all the practice money there is for now.',
+  },
+  57: {
+    code: 'PRACTICE_NOT_READY',
+    message: 'The practice treasury is not ready.',
+  },
+}
+
+/** The Tab's contract error code in a refused simulation or transaction, or null. */
+function tabRefusal(error: unknown): number | null {
+  const code = codeOf(error)
+  if (code !== 'SPONSOR_SIMULATION_FAILED' && code !== 'SPONSOR_TX_FAILED') {
+    return null
+  }
+  const text = error instanceof Error ? error.message : String(error)
+  const m = /Error\(Contract, #(\d+)\)/.exec(text)
+  return m ? Number(m[1]) : null
 }
 
 /** The first practice money, with this device's key capped at the gift. */
