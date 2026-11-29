@@ -562,7 +562,7 @@ async function acceptRow(
       voucherSignature: a.signature,
       acceptorPublicKey: bytesToHex(publicKeyOf(acceptorSeed)),
       acceptanceSignature: '00'.repeat(64),
-      // Older than 6 hours, so the pair is due.
+      // Hours past the due age, so the pair is due.
       acceptedAt: now - 7 * 3600 * 1000,
       createdAt: now,
       updatedAt: now,

@@ -13,7 +13,13 @@ import type {
   SettleCandidate,
   SettlementFinish,
 } from './settler'
-import { EXPIRING_LEDGERS, SETTLEMENT_CONFIRMED } from './settler'
+import {
+  EXPIRING_LEDGERS,
+  MAX_PARK_RETURNS,
+  PARK_RETRY_MS,
+  PARK_RETURNS_PER_RUN,
+  SETTLEMENT_CONFIRMED,
+} from './settler'
 import { SKIP_REASONS } from './tabEventHandlers'
 import {
   applyPairPayment,
@@ -49,6 +55,7 @@ function candidateOf(
     oldestUnsettledAt: v.oldestUnsettledAt ?? null,
     accountStatus: account?.status ?? null,
     settleBy: v.settleBy ?? 0,
+    ...(v.parked ? { parked: true } : {}),
   }
 }
 
@@ -244,6 +251,123 @@ export async function noteSettlementAttempt(
   })
 }
 
+/**
+ * Parks a pair that a confirmed settlement neither paid nor skipped for a
+ * reason this step handles. Sent again at once it would be skipped again, in
+ * every run, ahead of pairs that can settle. Parked, it takes no place in a
+ * batch. Its money is not changed: the receipts stay accepted and the
+ * reader's reservation stays.
+ *
+ * The cause may pass, or be a fault in reading the transaction, so a parked
+ * pair gets a slow, bounded way back (`returnParkedPairs`): no sooner than
+ * `PARK_RETRY_MS` after it was parked, at most `MAX_PARK_RETURNS` times,
+ * and always after every pair that was never parked. The reader's deposit
+ * returns it as well. After the last return it stays parked; if nothing
+ * changes before the key's settle window ends, its receipts become `UNPAID`
+ * like any pair's. The count is on the row, so it survives any restart.
+ */
+async function parkUnsettled(
+  ctx: MutationCtx,
+  voucher: Doc<'tabVouchers'>,
+  reason: 'NOT_ACCEPTED' | 'UNKNOWN',
+  now: number
+): Promise<void> {
+  const returns = voucher.parked?.returns ?? 0
+  await ctx.db.patch(voucher._id, {
+    settlementId: undefined,
+    parked: {
+      since: voucher.parked?.since ?? now,
+      returns,
+      retryAt: returns < MAX_PARK_RETURNS ? now + PARK_RETRY_MS : null,
+      reason,
+    },
+  })
+  await refreshSettleQueue(ctx, voucher._id, now, { block: true })
+  console.error(
+    JSON.stringify({
+      code: 'TAB_SETTLER_PAIR_PARKED',
+      voucherId: voucher._id,
+      reason,
+      returns,
+    })
+  )
+}
+
+/**
+ * Puts back in the queue the parked pairs whose time has come: at most
+ * `PARK_RETURNS_PER_RUN` a call, each counted on its row. Called by the
+ * fallback run only. Returns how many it put back.
+ */
+export async function returnParkedPairs(
+  ctx: MutationCtx,
+  chain: Chain,
+  now: number
+): Promise<number> {
+  const rows = await ctx.db
+    .query('tabVouchers')
+    .withIndex('by_parked_retry', (q) =>
+      q.gt('parked.retryAt', 0).lte('parked.retryAt', now)
+    )
+    .take(PARK_RETURNS_PER_RUN)
+  let returned = 0
+  for (const v of rows) {
+    const parked = v.parked!
+    const waiting =
+      v.settleQueue === 'blocked' &&
+      v.state === 'ACTIVE' &&
+      v.chainEpoch === chain.chainEpoch &&
+      v.tabContractId === chain.tabContractId &&
+      parked.returns < MAX_PARK_RETURNS
+    await ctx.db.patch(v._id, {
+      parked: {
+        ...parked,
+        retryAt: null,
+        returns: waiting ? parked.returns + 1 : parked.returns,
+      },
+      updatedAt: now,
+    })
+    if (!waiting) continue
+    await refreshSettleQueue(ctx, v._id, now, { unblock: true })
+    returned++
+  }
+  return returned
+}
+
+/** Rows one `parkedPairs` read looks at. */
+export const PARKED_SCAN = 200
+
+/**
+ * The pairs parked now, oldest first: how many (of at most `PARKED_SCAN`
+ * read), when the oldest was parked, and how many have used every return.
+ */
+export async function parkedPairs(
+  ctx: QueryCtx,
+  chain: Chain
+): Promise<{
+  count: number
+  oldestSince: number | null
+  exhausted: number
+  more: boolean
+}> {
+  const rows = await ctx.db
+    .query('tabVouchers')
+    .withIndex('by_parked_since', (q) => q.gt('parked.since', 0))
+    .take(PARKED_SCAN)
+  const parked = rows.filter(
+    (v) =>
+      v.settleQueue === 'blocked' &&
+      v.state === 'ACTIVE' &&
+      v.chainEpoch === chain.chainEpoch
+  )
+  return {
+    count: parked.length,
+    oldestSince: parked[0]?.parked!.since ?? null,
+    exhausted: parked.filter((v) => v.parked!.returns >= MAX_PARK_RETURNS)
+      .length,
+    more: rows.length === PARKED_SCAN,
+  }
+}
+
 async function release(
   ctx: MutationCtx,
   settlement: Doc<'tabSettlements'>,
@@ -288,6 +412,8 @@ export async function finishSettlement(
   let fee = BigInt(0)
   let settled = 0
   let skipped = 0
+  /** Pairs of this settlement that an outcome named. */
+  const answered = new Set<string>()
   for (const o of result.outcomes) {
     const account = await tabAccountForReader(
       ctx,
@@ -297,6 +423,7 @@ export async function finishSettlement(
     const voucher = account
       ? await tabVoucher(ctx, account._id, o.keyId, o.writer)
       : null
+    if (voucher) answered.add(voucher._id)
     if (o.kind === 'settled') {
       settled++
       gross += BigInt(o.gross)
@@ -318,6 +445,10 @@ export async function finishSettlement(
           sourceLedger: result.ledger,
           now,
         })
+        // Paid in full after a return: it is no longer parked.
+        if (voucher.parked && BigInt(o.paidAfter) >= BigInt(o.cumulative)) {
+          await ctx.db.patch(voucher._id, { parked: undefined })
+        }
       }
       continue
     }
@@ -347,7 +478,19 @@ export async function finishSettlement(
         sourceLedger: result.ledger,
         now,
       })
+    } else {
+      // A skip this step does not handle (`NOT_ACCEPTED`, or a reason code
+      // it does not know).
+      await parkUnsettled(ctx, voucher, reason, now)
     }
+  }
+  // A pair the transaction carried and no outcome named.
+  for (const id of settlement.voucherIds) {
+    if (answered.has(id)) continue
+    const voucher = await ctx.db.get(id)
+    if (!voucher || voucher.settlementId !== settlementId) continue
+    await ctx.db.patch(id, { lastSkipReason: 'UNKNOWN', updatedAt: now })
+    await parkUnsettled(ctx, voucher, 'UNKNOWN', now)
   }
   await ctx.db.patch(settlementId, {
     status: SETTLEMENT_CONFIRMED,

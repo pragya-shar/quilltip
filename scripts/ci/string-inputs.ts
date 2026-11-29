@@ -61,12 +61,24 @@ const SETUP_FILE = 'vitest setupFiles'
 export const STRING_INPUTS: readonly StringInput[] = [
   // Fixture suites.
   { from: 'e2e/fixtures/*/server.mjs', constructs: 1, why: SERVER },
+  // The tip fixture built with code splitting, in the tip-code-split suite.
+  {
+    from: 'e2e/fixtures/tips-v2/server-split.mjs',
+    constructs: 1,
+    why: SERVER,
+  },
   // Files of those shapes that read nothing: a first read must be listed.
   { from: 'e2e/fixtures/tab/server.mjs', constructs: 0, why: 'reads no file' },
   {
     from: 'e2e/fixtures/avatar/server.mjs',
     constructs: 0,
     why: 'reads no file',
+  },
+  {
+    from: 'e2e/fixtures/article-images/server.mjs',
+    constructs: 2,
+    to: ['public/images/quilltip-cover.jpg'],
+    why: 'the cover image it serves, and public/ at request time',
   },
   {
     from: 'e2e/fixtures/balance/playwright.config.ts',
@@ -79,6 +91,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
     from: 'scripts/run-fixture-e2e.ts',
     constructs: 2,
     why: 'starts each suite server and Playwright, both inputs already',
+  },
+  {
+    from: 'e2e/article-images.spec.ts',
+    constructs: 1,
+    to: ['public/images/quilltip-cover.jpg'],
+    why: 'the cover image it uploads',
   },
   { from: 'e2e/wallet-connect.spec.ts', constructs: 1, why: AXE },
   { from: 'e2e/wallet-coverage.spec.ts', constructs: 1, why: AXE },
@@ -96,9 +114,12 @@ export const STRING_INPUTS: readonly StringInput[] = [
   },
   {
     from: 'lib/routing/legacyWriterPage.ts',
-    constructs: 1,
-    paths: ['app/(legacy)/[username]/page.tsx'],
-    why: 'whether the legacy writer page exists',
+    constructs: 2,
+    paths: [
+      'app/(legacy)/[username]/(writer)/page.tsx',
+      'app/(legacy)/[username]/[slug]/page.tsx',
+    ],
+    why: 'whether the legacy writer and article pages exist',
   },
   // Contracts (local network).
   ...[

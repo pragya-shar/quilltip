@@ -88,7 +88,12 @@ export function createHeaderOnScroll(y = 0) {
       const dy = y - lastY
       if (y <= 0 || y >= max - 1) shown = true
       else if (dy > DOWN_PX && y > height) shown = false
-      else if (dy < 0 && gesture && !selecting) shown = true
+      // Up, from the last scroll event: the same step that ends the wait
+      // for the gesture's own scroll, so a gesture can never end (a scroll
+      // end in the same frame) before its first step up has been judged.
+      // The place counted for hiding may lag a scroll down that eased out
+      // in small steps.
+      else if (step < 0 && gesture && !selecting) shown = true
       if (Math.abs(dy) > DOWN_PX || dy < 0 || y <= 0) lastY = y
       return shown || focused
     },

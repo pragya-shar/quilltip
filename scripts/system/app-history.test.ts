@@ -18,6 +18,76 @@ describe('the app history behind the header back control', () => {
     expect(h.canGoBack()).toBe(false)
   })
 
+  it('an open sheet’s own entry is counted, so a replace after it stays a replace', () => {
+    const h = createAppHistory()
+    h.arrive('/shelf', 1)
+    // A sheet opens: one more entry at the same page.
+    h.sync(2)
+    // The page renames its address in place (shell/address.ts).
+    h.arrive('/shelf-renamed', 2)
+    expect(h.canGoBack()).toBe(false)
+    expect(h.pages()).toEqual(['/shelf-renamed'])
+    // A real push after it still counts.
+    h.arrive('/today', 3)
+    expect(h.canGoBack()).toBe(true)
+  })
+
+  it('a sheet opened and closed by its own control leaves one page, and a replace stays one', () => {
+    const h = createAppHistory()
+    h.arrive('/shelf', 1)
+    h.sync(2) // the sheet's entry
+    // Closed by its own control: the entry is marked closed in place
+    // (replaceState), so the history keeps its length.
+    h.arrive('/shelf-renamed', 2)
+    expect(h.pages()).toEqual(['/shelf-renamed'])
+    expect(h.canGoBack()).toBe(false)
+  })
+
+  it('a page reached after a sheet was open on the page before goes back to it', () => {
+    const h = createAppHistory()
+    h.arrive('/shelf', 1)
+    h.sync(2) // a sheet opened on Shelf, then closed
+    h.arrive('/writer/article', 3) // a link: a real push
+    expect(h.pages()).toEqual(['/shelf', '/writer/article'])
+    expect(h.canGoBack()).toBe(true)
+    // The browser's Back: it steps over the closed sheet entry to Shelf,
+    // and after any Back the header's back is the link form again.
+    h.popstate()
+    h.arrive('/shelf', 3)
+    expect(h.pages()).toEqual(['/shelf'])
+    expect(h.canGoBack()).toBe(false)
+  })
+
+  it('a sheet closed by the browser’s Back, then a link: the new page is a push', () => {
+    const h = createAppHistory()
+    h.arrive('/a', 1)
+    h.sync(2) // a sheet opens on A: its own entry
+    // The browser's Back closes it: the same page, one entry back. The
+    // history keeps its length (the sheet's entry is now forward of here).
+    h.step(-1)
+    // A link to B: the push drops the forward entry and adds B, so the
+    // history's length is 2 again.
+    h.arrive('/b', 2)
+    expect(h.pages()).toEqual(['/a', '/b'])
+    expect(h.canGoBack()).toBe(true)
+  })
+
+  it('without the step, that link would look like a replace and lose the page before', () => {
+    const h = createAppHistory()
+    h.arrive('/a', 1)
+    h.sync(2)
+    h.arrive('/b', 2)
+    expect(h.pages()).toEqual(['/b'])
+    expect(h.canGoBack()).toBe(false)
+  })
+
+  it('without the count, the same replace looks like a push', () => {
+    const h = createAppHistory()
+    h.arrive('/shelf', 1)
+    h.arrive('/shelf-renamed', 2)
+    expect(h.canGoBack()).toBe(true)
+  })
+
   it('arrived from an external link, then Shelf, then the browser Back', () => {
     const h = createAppHistory()
     h.arrive('/a', 2) // the entry behind is the other site

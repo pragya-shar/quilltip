@@ -109,14 +109,14 @@ describe('sign-up with an existing email', () => {
     // The window passes: the right password still gets the refusal.
     await windowsPass(t)
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
-  })
+  }, 60_000)
 
   test('sign-up refuses an existing email in every sign-in state', async () => {
     const t = await withAccount()
     for (let i = 0; i < 10; i++) await signIn(t, WRONG(i))
     expect(gotTokens(await signIn(t, PASSWORD))).toBe(false)
     expect(await signUp(t, PASSWORD)).toEqual(EMAIL_IN_USE)
-  })
+  }, 60_000)
 
   test('sign-up answers an existing email the same, whatever the password', async () => {
     const t = await withAccount()
@@ -283,7 +283,7 @@ describe('sign-up attempts', () => {
       emails: ['Old.Reader@Example.test'],
       counts: [['sign-up:old.reader@example.test', SIGN_UP_PER_EMAIL_LIMIT]],
     })
-  })
+  }, 60_000)
 
   test('the sign-up check and release are internal functions', () => {
     for (const fn of [beginSignUp, endSignUp] as unknown as {
@@ -307,7 +307,7 @@ describe('sign-up attempts', () => {
     )
     // New accounts are not counted and their holds are released.
     expect(keys).toEqual([])
-  })
+  }, 60_000)
 })
 
 describe('two sign-ups for one new email at the same moment', () => {

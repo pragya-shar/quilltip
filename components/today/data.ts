@@ -1,7 +1,11 @@
 import { unstable_cache } from 'next/cache'
-import { fetchQuery } from 'convex/nextjs'
 import { api } from '@/convex/_generated/api'
-import { withinReadLimit } from '@/shell/public/boundedRead'
+import { publicQuery } from '@/lib/seo/publicQuery'
+import {
+  PUBLIC_READ_FILL_MS,
+  READ_LIMIT_MS,
+  withinReadLimit,
+} from '@/shell/public/boundedRead'
 import type { TodayData, TodayResult } from './types'
 
 const MINUTE_MS = 60_000
@@ -14,15 +18,19 @@ const MINUTE_MS = 60_000
  * the hour's own articles are read up to the moment rendered, so a newly
  * published article shows within a minute when the list has room (or opens
  * Today when nothing older exists), and joins the hour's order at the next
- * UTC hour. Only answers are stored: a failed read throws inside, and a
- * late one is cut off outside, so "unreachable" is never cached.
+ * UTC hour. Only answers are stored, so "unreachable" is never cached. The
+ * page stops waiting at the read limit, but the cached read may still finish
+ * and fill the cache for the next visitors, up to `PUBLIC_READ_FILL_MS`, when
+ * its request is aborted (`publicQuery`).
  */
 const REUSE_SECONDS = 60
 
 /** Keyed by the minute only: one entry per minute, whoever asks. */
 const cachedOpening = unstable_cache(
   async (minute: number): Promise<TodayResult> =>
-    fetchQuery(api.today.opening, { at: minute * MINUTE_MS }),
+    publicQuery(PUBLIC_READ_FILL_MS, api.today.opening, {
+      at: minute * MINUTE_MS,
+    }),
   ['today-opening-v2'],
   { revalidate: REUSE_SECONDS }
 )
@@ -41,14 +49,15 @@ export async function readToday(
 ): Promise<TodayData> {
   const minute = Math.floor(now / MINUTE_MS)
   try {
-    const result = await withinReadLimit(
+    // With a skip list the answer is for this request only: a late one is
+    // of no use, so the read is aborted at the limit itself.
+    const result =
       skip.length === 0
-        ? cachedOpening(minute)
-        : fetchQuery(api.today.opening, {
+        ? await withinReadLimit(cachedOpening(minute))
+        : await publicQuery(READ_LIMIT_MS, api.today.opening, {
             at: minute * MINUTE_MS,
             exclude: [...skip],
           })
-    )
     return { status: 'ready', result }
   } catch (error) {
     console.error('Today opening read failed', error)
