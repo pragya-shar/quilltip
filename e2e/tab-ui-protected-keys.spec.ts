@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { expectFixtureReady } from './fixtures/tab-ui/ready'
+import { SCENARIOS } from './fixtures/tab-ui/scenarios'
 import { contrastScan, surfaceColours } from './helpers/lightSurface'
 import { installVarialEmulator } from './helpers/varialEmulator'
 
@@ -107,9 +108,13 @@ async function backend(page: Page): Promise<{ calls: string[] }> {
  * top of the page: each by its accessible name.
  */
 async function keyboardOrder(page: Page): Promise<string[]> {
-  await page.evaluate(() => {
-    ;(document.activeElement as HTMLElement | null)?.blur()
+  const previousTabIndex = await page.evaluate(() => {
+    // A blur leaves the browser's Tab starting point on the autofocus field.
+    const previous = document.body.getAttribute('tabindex')
+    document.body.tabIndex = -1
+    document.body.focus()
     window.scrollTo(0, 0)
+    return previous
   })
   const names: string[] = []
   for (let i = 0; i < 40; i++) {
@@ -137,11 +142,13 @@ async function keyboardOrder(page: Page): Promise<string[]> {
     }
     names.push(step.name)
   }
-  await page.evaluate(() =>
+  await page.evaluate((previous) => {
     document
       .querySelectorAll<HTMLElement>('[data-keyboard-seen]')
       .forEach((el) => delete el.dataset.keyboardSeen)
-  )
+    if (previous === null) document.body.removeAttribute('tabindex')
+    else document.body.setAttribute('tabindex', previous)
+  }, previousTabIndex)
   return names
 }
 
@@ -293,6 +300,11 @@ async function checkScreen(page: Page, screen: Screen) {
   for (const name of screen.withholds)
     await expect(button(scope, name)).toHaveCount(0)
 }
+
+test('every protected-key fixture has a screen expectation', () => {
+  const states = [...SCENARIOS.keys()].filter((id) => id.startsWith('protect-'))
+  expect(SCREENS.map((screen) => screen.state).sort()).toEqual(states.sort())
+})
 
 // --- Each screen at every width ---------------------------------------------
 
@@ -459,7 +471,16 @@ for (const width of WIDTHS) {
     const field = dialog.getByLabel('Other amount')
     await field.fill('2.50')
     await section.getByRole('button', { name: 'Tip from wallet' }).click()
-    // Focus moves to the wallet tip with the same amount; nothing is sent.
+    // The emulator is available, but the app has not connected to it yet.
+    const connect = dialog.getByRole('button', { name: 'Connect wallet' })
+    await expect(connect).toBeFocused()
+    await expect(field).toHaveValue('2.50')
+    expect((await backend(page)).calls).toEqual([])
+    await connect.click()
+    await page
+      .getByRole('dialog', { name: 'Choose a wallet' })
+      .getByRole('button', { name: /^Varial/ })
+      .click()
     const send = dialog.getByRole('button', { name: 'Send $2.50 tip' })
     await expect(send).toBeFocused()
     await expect(field).toHaveValue('2.50')

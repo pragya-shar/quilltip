@@ -73,6 +73,15 @@ type AddResult =
   | { ok: false; title: string; detail: string }
   | null
 
+function focusWalletAction(actions: HTMLDivElement | null) {
+  if (!actions) return
+  const control = actions.querySelector<HTMLElement>(
+    'button:not([disabled]), a[href]'
+  )
+  const target = control ?? actions
+  target.focus()
+}
+
 /**
  * The v2 tip dialog body: amount, wallet gate, progress and result, on the
  * payment kit (docs/design-system/tip-flows.md). The server record decides
@@ -205,6 +214,11 @@ export function TipDialogV2({
       ? flowCondition.gate.kind
       : walletGate.kind
   useEffect(() => {
+    // Wallet discovery can finish after the reader chooses Tip from wallet.
+    // Hand off only if they are still waiting in the wallet action group.
+    if (walletActionsRef.current === document.activeElement) {
+      focusWalletAction(walletActionsRef.current)
+    }
     // The wallet picker returns focus inside the dialog, not to the gate, so
     // the gate's own hand-off cannot run; finish it here.
     if (gateKind === 'ready' && gateActed.current) {
@@ -623,11 +637,7 @@ export function TipDialogV2({
             onInvalidAmount={onTabInvalidAmount}
             onDone={onDone}
             // Focus only: the amount and passage stay, no wallet prompt.
-            onTipFromWallet={() =>
-              walletActionsRef.current
-                ?.querySelector<HTMLElement>('button, a[href]')
-                ?.focus()
-            }
+            onTipFromWallet={() => focusWalletAction(walletActionsRef.current)}
           />
 
           {tabOwns ? null : (
@@ -668,7 +678,13 @@ export function TipDialogV2({
                 </details>
               ) : null}
 
-              <div ref={walletActionsRef} className="tip-actions">
+              <div
+                ref={walletActionsRef}
+                role="group"
+                aria-label={TAB_TIP_DIALOG.walletHeading}
+                tabIndex={-1}
+                className="tip-actions"
+              >
                 <WalletGate
                   state={gate}
                   // With the tab ready, its send is the one primary action.
