@@ -30,7 +30,7 @@ for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: 844 })
     await page.goto(`/${missingWriter}`)
     await expect(
-      page.getByRole('heading', { name: 'Profile unavailable' })
+      page.getByRole('heading', { name: 'No writer by that name.' })
     ).toBeVisible()
     await expect(
       page.getByText(`@${missingWriter}`, { exact: true })

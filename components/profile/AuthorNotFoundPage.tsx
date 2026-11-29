@@ -32,7 +32,7 @@ export function AuthorNotFoundPage({ username }: AuthorNotFoundPageProps) {
       <main className="flex flex-1 flex-col">
         <FailurePageShell
           label="Writer not found"
-          heading={<h1 className="failure-heading">Profile unavailable</h1>}
+          heading={<h1 className="failure-heading">No writer by that name.</h1>}
           description={
             <>
               <p>
@@ -49,11 +49,11 @@ export function AuthorNotFoundPage({ username }: AuthorNotFoundPageProps) {
           }
           actions={
             <>
-              <Link href="/articles" className="failure-action">
-                Browse articles
-              </Link>
-              <Link href={ARTICLE_SEARCH_HREF} className="failure-link">
+              <Link href={ARTICLE_SEARCH_HREF} className="failure-action">
                 Search for articles
+              </Link>
+              <Link href="/articles" className="failure-link">
+                Browse articles
               </Link>
               <Link href="/" className="failure-link">
                 Go home
