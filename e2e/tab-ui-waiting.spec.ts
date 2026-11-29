@@ -16,6 +16,10 @@ import { expectFixtureReady } from './fixtures/tab-ui/ready'
 
 const SHOTS = process.env.TAB_UI_SCREENSHOTS
 
+/**
+ * Saves the open list. Its names end in `-open`: the state loop in
+ * tab-ui.spec.ts saves each closed state under the state id.
+ */
 async function shot(page: Page, id: string, width: number) {
   if (!SHOTS || page.context().browser()?.browserType().name() !== 'chromium')
     return
@@ -259,7 +263,7 @@ for (const width of [375, 1440]) {
     expect(all.slice(19, 21)).toEqual(['waiting-19', 'waiting-20'])
     expect(await said()).toEqual([COLLECT.shown(40), COLLECT.shown(45)])
     expect(await axe(page)).toEqual([])
-    await shot(page, 'collect-waiting-long', width)
+    await shot(page, 'collect-waiting-long-open', width)
     expect(errors).toEqual([])
   })
 
@@ -377,7 +381,7 @@ for (const width of [320, 375, 1440]) {
       `aria tree, failed read, ${test.info().project.name}, ${width} px:\n${tree}`
     )
     expect(await axe(page)).toEqual([])
-    await shot(page, 'collect-waiting-error', width)
+    await shot(page, 'collect-waiting-error-open', width)
     // The read works again: the next try shows the tips and says how many.
     await page.evaluate(() =>
       (
@@ -405,7 +409,7 @@ for (const width of [320, 375, 1440]) {
     await expect(rows(page)).toHaveCount(0)
     await expect(region(page).getByText(COLLECT.waitingEmpty)).toHaveCount(0)
     expect(await axe(page)).toEqual([])
-    await shot(page, 'collect-waiting-far', width)
+    await shot(page, 'collect-waiting-far-open', width)
     await more(page).click()
     await expect(rows(page)).toHaveCount(3)
     await expect(region(page).getByText(COLLECT.furtherBack)).toHaveCount(0)
