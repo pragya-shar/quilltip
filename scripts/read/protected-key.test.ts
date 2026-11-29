@@ -145,26 +145,28 @@ describe('keyCheckOf: the cause of a "no"', () => {
 })
 
 describe('the choices sheet names the cause', () => {
-  it('no Web Locks', () => {
-    expect(noteOf('no-lock', true)).toBe(
-      'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
+  it('a store that does not open: site data, with no claim of a private window', () => {
+    expect(noteOf('no-storage', true)).toBe(
+      'This browser cannot save what tipping needs on this device. Your balance stays as it is. Allowing site data for Quilltip, or another browser, may fix this.'
     )
-    expect(noteOf('no-lock', false)).toBe(
-      'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
+    expect(noteOf('no-storage', false)).toBe(
+      'This browser cannot save what tipping needs on this device. Allowing site data for Quilltip, or another browser, may fix this.'
     )
   })
-  it('a store that does not open: the general words, no claim of a private window', () => {
-    expect(noteOf('no-storage', true)).toBe(noteOf(null, true))
-    expect(noteOf('no-storage', false)).toBe(noteOf(null, false))
-    expect(noteOf('no-storage', true)).not.toMatch(/private/i)
+  it('no Web Locks, an engine that cannot, or no known cause: an updated browser', () => {
+    for (const cause of ['no-lock', null] as const) {
+      expect(noteOf(cause, true)).toBe(
+        'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
+      )
+      expect(noteOf(cause, false)).toBe(
+        'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
+      )
+    }
   })
-  it('no known cause keeps the general words', () => {
-    expect(noteOf(null, true)).toBe(
-      'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
-    )
-    expect(noteOf(null, false)).toBe(
-      'This browser cannot tip from a balance. In a normal window of an updated browser you can add money and tip.'
-    )
+  it('no sentence names a private window or a normal one', () => {
+    for (const cause of ['no-lock', 'no-storage', null] as const)
+      for (const funded of [true, false])
+        expect(noteOf(cause, funded)).not.toMatch(/private|normal window/i)
   })
 })
 

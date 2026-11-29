@@ -19,15 +19,15 @@ import { lineAddress } from './lineAddress'
 /** What the sheet says: by cause when it is known, and whether the
  * balance covers this tip. */
 export function noteOf(cause: NoKeyTipProps['cause'], funded: boolean): string {
-  if (cause === 'no-lock')
+  // A store that does not open: the one thing the reader can try.
+  if (cause === 'no-storage')
     return funded
-      ? 'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
-      : 'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
-  // An engine that cannot make the key, a store that does not open, or no
-  // known cause: the general words.
+      ? 'This browser cannot save what tipping needs on this device. Your balance stays as it is. Allowing site data for Quilltip, or another browser, may fix this.'
+      : 'This browser cannot save what tipping needs on this device. Allowing site data for Quilltip, or another browser, may fix this.'
+  // No Web Locks, an engine that cannot make the key, or no known cause.
   return funded
-    ? 'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
-    : 'This browser cannot tip from a balance. In a normal window of an updated browser you can add money and tip.'
+    ? 'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
+    : 'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
 }
 
 export default function NoKeyTip({
