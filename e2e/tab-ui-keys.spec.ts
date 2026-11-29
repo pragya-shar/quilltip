@@ -253,13 +253,14 @@ async function keyStepReport(page: Page): Promise<string> {
 /**
  * The values in a key-step report that could be key material: any 64-hex
  * value, in either case, that is not in `allowed` (the public keys the store
- * gave and the transaction hashes the stand-in gave, lowercase), and any
- * Stellar secret seed in strkey form (`S` and 55 base32 characters), which
- * is never allowed.
+ * gave and the transaction hashes the stand-in gave, lowercase); any longer
+ * hex run, such as a seed and its public key written together (128 hex),
+ * which is never allowed; and any Stellar secret seed in strkey form (`S`
+ * and 55 base32 characters), never allowed either.
  */
 function strayKeyValues(report: string, allowed: Set<string>): string[] {
-  const hex = (report.match(/\b[0-9a-f]{64}\b/gi) ?? []).filter(
-    (value) => !allowed.has(value.toLowerCase())
+  const hex = (report.match(/\b[0-9a-f]{64,}\b/gi) ?? []).filter(
+    (value) => value.length > 64 || !allowed.has(value.toLowerCase())
   )
   const seeds = report.match(/\bS[A-Z2-7]{55}\b/g) ?? []
   return [...hex, ...seeds]
@@ -338,7 +339,7 @@ async function expectKeyTimedOut(
   ).toBeFocused()
 }
 
-test('the key-step report check names a 64-hex value in either case that is no given public key or transaction hash, and any secret seed (#700)', () => {
+test('the key-step report check names a 64-hex value in either case that is no given public key or transaction hash, any longer hex run and any secret seed (#700)', () => {
   const key = 'ab'.repeat(32)
   const hash = `${'0'.repeat(63)}1`
   const other = 'cd'.repeat(32)
@@ -357,6 +358,11 @@ test('the key-step report check names a 64-hex value in either case that is no g
   expect(
     strayKeyValues(`${report}\nkeyStepLog: ${other.toUpperCase()}`, allowed)
   ).toEqual([other.toUpperCase()])
+  // A seed and the given public key written as one 128-hex run.
+  const joined = `${'ef'.repeat(32)}${key}`
+  expect(strayKeyValues(`${report}\nsecret: ${joined}`, allowed)).toEqual([
+    joined,
+  ])
   // A Stellar secret seed in strkey form (not a real key).
   const seed = `S${'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.repeat(2).slice(0, 55)}`
   expect(strayKeyValues(`${report}\nseed: ${seed}`, allowed)).toEqual([seed])
