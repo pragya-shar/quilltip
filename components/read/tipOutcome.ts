@@ -86,8 +86,9 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = {
   // A receipt exists for this reference, and differs from this submit:
   // read it before saying anything (phaseAfterReceipt).
   TAB_DUPLICATE_REFERENCE: 'unknown',
-  // The signed voucher was sent; no answer came. The page reconciles it
-  // with the same request.
+  // The signed voucher was sent; no answer came. It may yet be accepted:
+  // the bar says it is checking. Moving it to Sent when the server lists it
+  // is the money layer's work (its reconcile), not yet in this tree.
   UNCONFIRMED: 'unknown',
   // Inferred, not confirmed: a tip missing from the newest receipts after
   // its window. It may have been accepted.

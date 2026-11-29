@@ -190,6 +190,26 @@ describe('rule 3: what the reader is told after each outcome', () => {
   })
 })
 
+describe("rule 3, the money layer's half: a tip being checked reaches Sent", () => {
+  // Expected to fail until the money layer moves a not-known failure on
+  // when its reconcile lists the request (its own change, not yet in this
+  // tree). Then this passes and the `fails` mark must go.
+  it.fails(
+    'a "sent" job for a control in a not-known failure makes it Sent',
+    () => {
+      const failed = onJob(
+        { phase: 'sending', requestId: 'r1', amount: tipAmount(100) },
+        { status: 'failed', code: 'UNCONFIRMED' }
+      )
+      expect(tipOutcome('UNCONFIRMED')).toBe('unknown')
+      expect(onJob(failed, { status: 'sent' })).toMatchObject({
+        phase: 'sent',
+        requestId: 'r1',
+      })
+    }
+  )
+})
+
 describe('rule 4: figures and limits', () => {
   it('a $1.00 tip splits $0.975 and $0.025, written exactly', () => {
     const share = writerShareCents(100)

@@ -25,6 +25,7 @@ import type { PaintedSpan } from './paintPassages'
 import { READ_BODY_ID, type IslandArticle } from './readModel'
 import { TipBar, type SentTip } from './TipBar'
 import type { TipFirstPaint } from './tipFirstPaint'
+import { useHeldTip } from './useHeldTip'
 
 /**
  * The lines (choosing, marks, the tick, anchors, the place, resumed
@@ -110,11 +111,16 @@ export function ReaderIsland({
   const [liveFailed, setLiveFailed] = useState(false)
   // A new boundary for each load, so Try again draws the code afresh.
   const [liveRun, setLiveRun] = useState(0)
+  // A tip on its way when the code throws stays "checking" (useHeldTip).
+  const held = useHeldTip(setLiveValue)
+  const onLive = held.onLive
+  const heldPhase = held.phase
   const liveThrew = useCallback(() => {
+    held.threw()
     setLiveValue(null)
     setLive(null)
     setLiveFailed(true)
-  }, [])
+  }, [held])
   const loadLive = useCallback(() => {
     setLiveFailed(false)
     setLiveRun((run) => run + 1)
@@ -230,7 +236,7 @@ export function ReaderIsland({
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
         <LiveBoundary key={liveRun} onError={liveThrew}>
-          <Live article={article} passage={passage} onLive={setLiveValue} />
+          <Live article={article} passage={passage} onLive={onLive} />
         </LiveBoundary>
       ) : null}
       {tip.control ? (
@@ -239,6 +245,7 @@ export function ReaderIsland({
           firstPaint={tip}
           live={live}
           liveFailed={liveFailed}
+          heldPhase={heldPhase}
           onRetryLive={loadLive}
           passage={passage}
           onClear={clear}

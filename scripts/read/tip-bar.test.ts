@@ -370,6 +370,61 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       expect(sent).toHaveLength(0)
     })
 
+  it('a tip being checked that is accepted later is Sent for its own line, after a press elsewhere', () => {
+    failedAfter('UNCONFIRMED', 'r9')
+    expect(text()).toContain('Checking your tip')
+    // The reader chooses another line and presses there.
+    const other = { ...LINE, text: 'Another.', startOffset: 40, endOffset: 48 }
+    const otherTip = controller({ target: lineTarget(other) })
+    render({ live: live(otherTip), passage: other })
+    act(() => vi.advanceTimersByTime(500))
+    press()
+    expect(otherTip.tip).toHaveBeenCalledTimes(1)
+    // The money layer then lists the first tip as accepted.
+    render({
+      live: live(
+        controller({
+          target: lineTarget(LINE),
+          state: { phase: 'sent', requestId: 'r9', amount: money(100) },
+        })
+      ),
+      passage: LINE,
+    })
+    expect(text()).toContain('Sent')
+    expect(sent).toHaveLength(1)
+    // The mark and the receipt name the line that tip was sent for.
+    expect(sent[0]).toMatchObject({ requestId: 'r9', passage: LINE })
+  })
+
+  it('signed out, a phase left from another account locks no line and offers no Balance', () => {
+    reading.value = { auth: 'signed-out', available: null, status: 'ready' }
+    const locks: boolean[] = []
+    render({
+      onLockChange: (on) => void locks.push(on),
+      live: live(
+        controller({
+          unavailable: 'signed-out',
+          state: { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) },
+        })
+      ),
+    })
+    expect(locks.at(-1)).toBe(false)
+    expect(
+      [...host.querySelectorAll('button')].some(
+        (b) => b.textContent === 'In Balance'
+      )
+    ).toBe(false)
+    render({
+      live: live(
+        controller({
+          unavailable: 'signed-out',
+          state: { phase: 'sending', requestId: 'r1', amount: money(100) },
+        })
+      ),
+    })
+    expect(locks.at(-1)).toBe(false)
+  })
+
   for (const code of [
     'TAB_DAILY_LIMIT',
     'TAB_KEY_EXPIRED',
@@ -389,6 +444,31 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       expect(failed.tip).toHaveBeenCalledTimes(1)
       expect(sent).toHaveLength(0)
     })
+})
+
+describe('a throw in the lazy code while a tip is on its way', () => {
+  it('keeps "Checking your tip", takes no press, and Try again only reloads the code', () => {
+    const retries: number[] = []
+    render({
+      live: null,
+      liveFailed: true,
+      heldPhase: { phase: 'sending', requestId: 'r1', amount: money(100) },
+      onRetryLive: () => void retries.push(1),
+    })
+    expect(text()).toContain('Checking your tip $1.00')
+    expect(text()).not.toContain('did not load')
+    expect(text()).not.toContain('not charged')
+    expect(button()).toBeNull()
+    const retry = host.querySelector<HTMLElement>(
+      '[aria-label="Load tipping again"]'
+    )!
+    act(() => retry.click())
+    expect(retries).toEqual([1])
+    // Reloaded, the control is drawn idle: still checking, still no press.
+    render({ live: live(controller()), liveFailed: false })
+    expect(text()).toContain('Checking your tip $1.00')
+    expect(button()).toBeNull()
+  })
 })
 
 describe('rule 4: the button names its amount', () => {
