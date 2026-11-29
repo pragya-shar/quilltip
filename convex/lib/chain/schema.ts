@@ -300,6 +300,13 @@ export const tabTables = {
          */
         autoTries: v.optional(v.number()),
         autoAt: v.optional(v.number()),
+        /**
+         * When the next automatic try is due; 0 when no try is left. Unset
+         * on a fence no automatic try has seen yet, which is due at once.
+         */
+        autoDue: v.optional(v.number()),
+        /** An automatic try runs until this time unless it ends first. */
+        autoRunUntil: v.optional(v.number()),
       })
     ),
     /**
@@ -333,9 +340,10 @@ export const tabTables = {
     .index('by_unindexed_since', ['settledUnindexedSince'])
     .index('by_reconcile_required', ['reconcileRequired.since'])
     .index('by_order_fence', ['orderFence.since'])
-    .index('by_epoch_order_fence', [
+    .index('by_epoch_auto_due', [
       'network',
       'chainEpoch',
+      'orderFence.autoDue',
       'orderFence.since',
     ]),
 

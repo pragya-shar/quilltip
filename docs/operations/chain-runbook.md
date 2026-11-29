@@ -426,12 +426,16 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    longer appears in the list.
 
 On a Tab deployed before the grant views (`gift`, `is_granted_key`) the
-read takes the reader's gift as 0 and marks no key, but only when the RPC
-names the missing function for that Tab in its diagnostic events, `config`
+read takes the reader's gift as 0 and marks no key, but only when the
+server setting `TAB_PRE_GRANT_WASM` is exactly
+`2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f` (the
+SHA-256 of that code's Wasm), the RPC names the missing function for that Tab in its diagnostic events, `config`
 answers, the other grant view is missing too, and `gift` is still missing at
 a ledger at or after the closing read. Anything else stops the read; a node
 behind the closing read starts the reads again. No call carries that
-decision into the next one.
+decision into the next one. Set the setting only while that code is
+deployed, and unset it before the Tab is upgraded: from then on a node that
+still answers with the old code stops the read instead of lifting a fence.
 
 It refuses, and writes nothing, when it cannot prove the release:
 
@@ -526,25 +530,31 @@ The cron `reconcile fenced tab accounts` (every 5 minutes,
 `TAB_FENCE_AUTO_RECONCILE` is exactly `on`. Unset, or any other value, it
 starts nothing, so a deploy turns nothing on by itself. While on, it starts
 that reconciliation (`chain/tabReconcile:runApply`) for up to 5 fenced
-readers of the current network and chain epoch a call, oldest fence first
-among the first 1,000. Each fence gets 6 tries: the first at once, the next
-after 10 minutes, then 20, 40, 80 and 160 minutes. A refused try writes
+readers of the current network and chain epoch a call, whose next try is
+due (`orderFence.autoDue`), the earliest due first. Each fence gets 6
+tries: the first at once, the next after 10 minutes, then 20, 40, 80 and
+160 minutes. A fence with no try left (`autoDue` 0) leaves the scan, so it
+never holds back a newer fence. A try holds its fence while it runs
+(`autoRunUntil`, 15 minutes, renewed by each call of the try and released
+when it ends), so two tries of one fence never overlap. A refused try writes
 nothing and leaves the fence. The last call of each automatic try (the one
 that does not answer `continuing`) writes its result on the
 `tabReconcile.run result` line, and so does a call refused
 `RESUME_MISMATCH`. The list shows the tries started (`autoTries`). When the
 sixth try fails, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY` and the reader
 waits for an operator: find the refusal on the result line, fix its cause
-and run the correction by hand. When 1,000 fences of the epoch are waiting
-and none is due, the log has `CHAIN_TAB_FENCE_AUTO_SCAN_FULL`. Accounts
+and run the correction by hand. When 100 fences or more are due at once, the
+log has `CHAIN_TAB_FENCE_AUTO_BACKLOG`: fences wait longer than their
+backoff (5 readers a call is 60 an hour). Accounts
 marked `reconcileRequired` alone are not reconciled automatically.
 
-Before a rollback to code from before this cron, in this order (older
-code refuses `orderFence.autoTries` and `orderFence.autoAt` when its schema
-is pushed, and the cron writes them again while it is on):
+Before a rollback to code from before this cron or before due times, in
+this order (older code refuses `orderFence.autoTries`, `autoAt`, `autoDue`
+and `autoRunUntil` when its schema is pushed; every new fence has `autoDue`,
+and the cron writes the others again while it is on):
 
 1. Unset `TAB_FENCE_AUTO_RECONCILE` (any value but `on` stops the cron).
-2. Clear the two fields on every fenced account (below). The fences stay.
+2. Clear the four fields on every fenced account (below). The fences stay.
 3. Roll back.
 
 ```bash

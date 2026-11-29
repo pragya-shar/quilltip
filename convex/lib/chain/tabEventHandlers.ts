@@ -888,7 +888,8 @@ async function fence(
     })
   )
   await ctx.db.patch(account._id, {
-    orderFence: { since: now, reason },
+    // The first automatic try is due at once.
+    orderFence: { since: now, reason, autoDue: now },
     updatedAt: now,
   })
 }
@@ -917,8 +918,8 @@ export async function fenceEventAccount(
  * Before an `error` row of a Tab event is dispatched again: its account is
  * fenced (`handler_error`), also when the error is older than the fence on
  * handler errors. An account already fenced keeps its fence and gets its
- * automatic reconciliation tries back (`autoTries`), since the retry may be
- * what lets a reconciliation finish. Returns the reader, or null when there
+ * automatic reconciliation tries back (`autoTries`), due at once, since the
+ * retry may be what lets a reconciliation finish. Returns the reader, or null when there
  * is no such account.
  */
 export async function fenceForRetry(
@@ -931,9 +932,15 @@ export async function fenceForRetry(
   const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
   if (!account) return null
   if (account.orderFence) {
-    const { since, reason } = account.orderFence
+    const { since, reason, autoRunUntil } = account.orderFence
     await ctx.db.patch(account._id, {
-      orderFence: { since, reason },
+      // A try that still runs keeps its hold.
+      orderFence: {
+        since,
+        reason,
+        autoDue: now,
+        ...(autoRunUntil !== undefined ? { autoRunUntil } : {}),
+      },
       updatedAt: now,
     })
   } else {

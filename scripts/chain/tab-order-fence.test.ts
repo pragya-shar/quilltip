@@ -19,8 +19,11 @@ import {
   forgetCodeDecision,
   NEW_READ,
   AUTO_BACKOFF_MS,
+  AUTO_HOLD_MS,
+  AUTO_PER_CALL,
   AUTO_SCAN,
   AUTO_TRIES,
+  PRE_GRANT_TAB_WASM,
   READ_TIME_MS,
   RECONCILE_ATTEMPTS,
   UNHANDLED_SCAN,
@@ -807,6 +810,43 @@ describe('a Tab contract without the grant views', () => {
   })
 
   it.each([
+    ['unset', ''],
+    ['another hash', '0'.repeat(64)],
+    ['a word', 'on'],
+  ])(
+    'reads missing views as a fault unless TAB_PRE_GRANT_WASM names the old code (%s): the read stops and the fence stays',
+    async (_name, value) => {
+      const t = convexTest(schema, modules)
+      const s = await seed(t)
+      await tip(t, s, { cents: 10, keyId: 0 })
+      await far(t)
+      await fencedAt(t, 'backfill')
+      chainAt(BigInt((await account(t)).confirmedBalance), {
+        noGrantViews: true,
+      })
+      vi.stubEnv('TAB_PRE_GRANT_WASM', value)
+      await expect(
+        t.action(internal.chain.tabReconcile.runApply, { reader: READER })
+      ).rejects.toThrow(/TAB_PRE_GRANT_WASM/)
+      expect((await account(t)).orderFence).toMatchObject({
+        reason: 'backfill',
+      })
+      expect(await errorCode(tip(t, s, { cents: 10, keyId: 0 }))).toBe(
+        'TAB_RECONCILE_PENDING'
+      )
+    }
+  )
+
+  it('TAB_PRE_GRANT_WASM is the hash of the old Tab in the test data', async () => {
+    const { createHash } = await import('node:crypto')
+    const { readFileSync } = await import('node:fs')
+    const wasm = readFileSync('contracts/tab/testdata/tab_v3_2773ff1e.wasm')
+    expect(createHash('sha256').update(wasm).digest('hex')).toBe(
+      PRE_GRANT_TAB_WASM
+    )
+  })
+
+  it.each([
     [
       'one grant view missing, the other answering (code with the views)',
       { missingViews: ['is_granted_key'] },
@@ -1078,6 +1118,7 @@ describe('error rows go back to pending', () => {
     expect((await account(t)).orderFence).toEqual({
       since: 1,
       reason: 'backfill',
+      autoDue: expect.any(Number),
     })
   })
 
@@ -1185,7 +1226,14 @@ describe('fenced readers are reconciled automatically', () => {
       autoTries,
       autoAt,
     })
-    expect(autoReconcileDue({ since: 0, reason: 'backfill' }, 0)).toBe(true)
+    expect(autoReconcileDue({ since: 5, reason: 'backfill' }, 5)).toBe(true)
+    expect(autoReconcileDue({ since: 5, reason: 'backfill' }, 4)).toBe(false)
+    const dated = { since: 0, reason: 'backfill', autoDue: 7 }
+    expect(autoReconcileDue(dated, 6)).toBe(false)
+    expect(autoReconcileDue(dated, 7)).toBe(true)
+    expect(autoReconcileDue({ ...dated, autoRunUntil: 8 }, 7)).toBe(false)
+    expect(autoReconcileDue({ ...dated, autoRunUntil: 8 }, 8)).toBe(true)
+    expect(autoReconcileDue({ ...dated, autoDue: 0 }, 9)).toBe(false)
     expect(autoReconcileDue(fence(1), AUTO_BACKOFF_MS - 1)).toBe(false)
     expect(autoReconcileDue(fence(1), AUTO_BACKOFF_MS)).toBe(true)
     expect(autoReconcileDue(fence(2), 2 * AUTO_BACKOFF_MS - 1)).toBe(false)
@@ -1356,7 +1404,6 @@ describe('the automatic reconciliation at size and over time', () => {
     expect(
       await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
     ).toEqual({ off: false, started: [READER] })
-    expect(AUTO_SCAN).toBeGreaterThanOrEqual(1000)
   })
 
   it('an automatic try that is refused at its first invocation writes its result line', async () => {
@@ -1958,7 +2005,7 @@ describe("the cron's switch, cap and alerts", () => {
     expect(alerts.filter((l) => l.includes('LAST_TRY'))).toHaveLength(1)
   })
 
-  it('logs a full scan that starts nothing', async () => {
+  it('1,000 fences without tries left do not hold back a new fence', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
     await t.run(async (ctx) => {
@@ -1966,7 +2013,35 @@ describe("the cron's switch, cap and alerts", () => {
       const { _id, _creationTime, ...base } = a
       void _id
       void _creationTime
-      for (let i = 0; i < AUTO_SCAN; i++) {
+      for (let i = 0; i < 1000; i++) {
+        await ctx.db.insert('tabAccounts', {
+          ...base,
+          readerAddress: Keypair.random().publicKey(),
+          orderFence: {
+            since: 1 + i,
+            reason: 'backfill',
+            autoTries: AUTO_TRIES,
+            autoAt: 1 + i,
+            autoDue: 0,
+          },
+        })
+      }
+    })
+    await fencedAt(t, 'backfill', { autoDue: Date.now() })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toEqual({ off: false, started: [READER] })
+  })
+
+  it('fences from before due times get one: those without tries left leave the scan, a new fence then starts', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...base } = a
+      void _id
+      void _creationTime
+      for (let i = 0; i < AUTO_SCAN + 10; i++) {
         await ctx.db.insert('tabAccounts', {
           ...base,
           readerAddress: Keypair.random().publicKey(),
@@ -1979,14 +2054,119 @@ describe("the cron's switch, cap and alerts", () => {
         })
       }
     })
+    await fencedAt(t, 'backfill', { autoTries: 1, autoAt: Date.now() })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [] })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [] })
+    const fences = await t.run(async (ctx) =>
+      (await ctx.db.query('tabAccounts').collect()).map((a) => a.orderFence)
+    )
+    expect(fences.filter((f) => f?.autoDue === 0)).toHaveLength(AUTO_SCAN + 10)
+    expect((await account(t)).orderFence?.autoDue).toBe(
+      Date.now() + AUTO_BACKOFF_MS
+    )
+    vi.advanceTimersByTime(AUTO_BACKOFF_MS)
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toEqual({ off: false, started: [READER] })
+  })
+
+  it('logs a backlog when a full page of fences is due', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...base } = a
+      void _id
+      void _creationTime
+      for (let i = 0; i < AUTO_SCAN; i++) {
+        await ctx.db.insert('tabAccounts', {
+          ...base,
+          readerAddress: Keypair.random().publicKey(),
+          orderFence: { since: 1 + i, reason: 'backfill', autoDue: 1 + i },
+        })
+      }
+    })
     const alerts: string[] = []
     vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
       alerts.push(a.map(String).join(' '))
     })
+    const r = await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    expect(r.started).toHaveLength(AUTO_PER_CALL)
+    expect(alerts.filter((l) => l.includes('AUTO_BACKLOG'))).toHaveLength(1)
+  })
+
+  it('a try that still runs holds its fence: the next starts after it ends, or after the hold', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    await fencedAt(t, 'handler_error')
+    chainAt(BigInt((await account(t)).confirmedBalance), { gift: () => GIFT })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [READER] })
+    const t0 = (await account(t)).orderFence!.autoAt!
+    expect((await account(t)).orderFence).toMatchObject({
+      autoTries: 1,
+      autoDue: t0 + AUTO_BACKOFF_MS,
+      autoRunUntil: t0 + AUTO_HOLD_MS,
+    })
+    // The try has not run yet: its backoff passes, the hold does not.
+    vi.setSystemTime(t0 + AUTO_BACKOFF_MS)
     expect(
       await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
     ).toMatchObject({ started: [] })
-    expect(alerts.filter((l) => l.includes('SCAN_FULL'))).toHaveLength(1)
+    expect((await account(t)).orderFence).toMatchObject({
+      autoTries: 1,
+      autoDue: t0 + AUTO_HOLD_MS,
+    })
+    // A try that never released its hold: the next starts when it ends.
+    vi.setSystemTime(t0 + AUTO_HOLD_MS)
+    expect(
+      await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    ).toMatchObject({ started: [READER] })
+    expect((await account(t)).orderFence?.autoTries).toBe(2)
+  })
+
+  it('a try releases its hold when it ends, and the fence is due after its backoff', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    await fencedAt(t, 'handler_error')
+    chainAt(BigInt((await account(t)).confirmedBalance), { gift: () => GIFT })
+    await t.mutation(internal.chain.tabReconcile.reconcileFenced, {})
+    const t0 = (await account(t)).orderFence!.autoAt!
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const fence = (await account(t)).orderFence!
+    expect(fence.autoRunUntil).toBeUndefined()
+    expect(fence).toMatchObject({ autoTries: 1, autoDue: t0 + AUTO_BACKOFF_MS })
+  })
+
+  it('renews and releases a hold only on a fence that has one', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await fencedAt(t, 'backfill', { autoTries: 1, autoRunUntil: 5 })
+    await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
+      reader: READER,
+      until: 9,
+    })
+    expect((await account(t)).orderFence?.autoRunUntil).toBe(9)
+    await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
+      reader: READER,
+    })
+    expect((await account(t)).orderFence).not.toHaveProperty('autoRunUntil')
+    await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
+      reader: READER,
+      until: 9,
+    })
+    expect((await account(t)).orderFence).not.toHaveProperty('autoRunUntil')
   })
 
   it('reads no chain setting when nothing is fenced', async () => {
@@ -2018,7 +2198,12 @@ describe("clearing the cron's fields before a rollback", () => {
   it('counts them in a dry run, removes them with apply, and keeps every fence', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
-    await fencedAt(t, 'backfill', { autoTries: 3, autoAt: 1 })
+    await fencedAt(t, 'backfill', {
+      autoTries: 3,
+      autoAt: 1,
+      autoDue: 2,
+      autoRunUntil: 3,
+    })
     const dry = await t.mutation(internal.chain.tabReconcile.clearAutoTries, {})
     expect(dry).toMatchObject({
       apply: false,

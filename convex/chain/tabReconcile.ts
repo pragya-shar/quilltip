@@ -380,9 +380,28 @@ async function isPreGrantTab(
 }
 
 /**
+ * SHA-256 of the Tab's Wasm from before the grant work (the deployed
+ * testnet code; `contracts/tab/testdata/tab_v3_2773ff1e.wasm`).
+ */
+export const PRE_GRANT_TAB_WASM =
+  '2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f'
+
+/**
+ * Whether the operator declared that the Tab runs the code from before the
+ * grant work: `TAB_PRE_GRANT_WASM` is exactly `PRE_GRANT_TAB_WASM`. Only
+ * then may missing grant views read as no gift and no marks; otherwise the
+ * read stops. Unset it before the Tab is upgraded, so that an RPC answer
+ * from the old code after the upgrade can never lift a fence.
+ */
+export function preGrantTabDeclared(): boolean {
+  return process.env.TAB_PRE_GRANT_WASM?.trim() === PRE_GRANT_TAB_WASM
+}
+
+/**
  * A grant view (`gift`, `is_granted_key`), or null when the contract is the
- * Tab from before the grant work (`isPreGrantTab`, checked once per read):
- * `p.grantViews` records the answer for the rest of the read.
+ * Tab from before the grant work (`isPreGrantTab`, checked once per read,
+ * and `preGrantTabDeclared`): `p.grantViews` records the answer for the
+ * rest of the read.
  */
 async function grantView(
   view: View,
@@ -402,6 +421,11 @@ async function grantView(
       isMissingFunction(error, method, contractId) &&
       (await isPreGrantTab(view, method, args[0]!, contractId))
     ) {
+      if (!preGrantTabDeclared()) {
+        throw new Error(
+          'The Tab has no grant views and TAB_PRE_GRANT_WASM does not name the code from before them; the read stops.'
+        )
+      }
       p.grantViews = false
       return null
     }
@@ -1383,31 +1407,62 @@ export const AUTO_BACKOFF_MS = 10 * 60 * 1000
 /** Readers one `reconcileFenced` call starts. */
 export const AUTO_PER_CALL = 5
 /**
- * Fenced accounts of the current network and chain epoch one call looks
- * at, oldest fence first. A full scan that starts nothing is logged
- * (`CHAIN_TAB_FENCE_AUTO_SCAN_FULL`): that many fences wait for an operator.
+ * How long an automatic try holds its fence from the next try
+ * (`orderFence.autoRunUntil`). Each invocation of the try renews the hold;
+ * the try's end releases it. One invocation lasts at most about 6 minutes.
  */
-export const AUTO_SCAN = 1000
+export const AUTO_HOLD_MS = 15 * 60 * 1000
+/**
+ * Due fences of the current network and chain epoch one call reads, the
+ * earliest due first. A full page is logged
+ * (`CHAIN_TAB_FENCE_AUTO_BACKLOG`): fences wait longer than their backoff.
+ */
+export const AUTO_SCAN = 100
 
 type OrderFence = NonNullable<Doc<'tabAccounts'>['orderFence']>
 
-/** Whether an automatic reconciliation of this fence is due at `now`. */
-export function autoReconcileDue(fence: OrderFence, now: number): boolean {
-  const tries = fence.autoTries ?? 0
-  if (tries >= AUTO_TRIES) return false
-  if (tries === 0) return true
-  return now - (fence.autoAt ?? 0) >= AUTO_BACKOFF_MS * 2 ** (tries - 1)
+/**
+ * When the next automatic try of a fence is due after `tries` tries (at
+ * least one), the last started at `at`; 0 when no try is left.
+ */
+export function nextAutoDue(tries: number, at: number): number {
+  if (tries >= AUTO_TRIES) return 0
+  return at + AUTO_BACKOFF_MS * 2 ** (tries - 1)
 }
 
 /**
- * Cron: starts `run` with `apply` for fenced readers of the current network
- * and chain epoch, at most `AUTO_PER_CALL` a call, each fence at most
- * `AUTO_TRIES` times with a doubling wait. A reconciliation refuses what it
+ * When a fence's next automatic try is due (0: no try left). A fence
+ * written before due times gets it from its tries; untried, it is due.
+ */
+export function autoDueOf(fence: OrderFence): number {
+  if (fence.autoDue !== undefined) return fence.autoDue
+  const tries = fence.autoTries ?? 0
+  if (tries === 0) return Math.max(fence.since, 1)
+  return nextAutoDue(tries, fence.autoAt ?? 0)
+}
+
+/** Whether an automatic reconciliation of this fence is due at `now`. */
+export function autoReconcileDue(fence: OrderFence, now: number): boolean {
+  if (fence.autoRunUntil !== undefined && fence.autoRunUntil > now) {
+    return false
+  }
+  const due = autoDueOf(fence)
+  return due > 0 && due <= now
+}
+
+/**
+ * Cron: starts `runApply` for fenced readers of the current network and
+ * chain epoch whose next try is due (`orderFence.autoDue`), the earliest
+ * due first, at most `AUTO_PER_CALL` a call, each fence at most
+ * `AUTO_TRIES` times with a doubling wait. A fence whose try still runs
+ * (`autoRunUntil`) waits for that try. A reconciliation refuses what it
  * cannot prove and then writes nothing, so a try that is refused (an event
  * of the reader still `pending` or `error`, an account that moved) only
  * leaves the fence. The try is counted on the fence before `run` starts.
- * `chain/indexer:returnErrors` gives a fence its tries back. Accounts marked
- * `reconcileRequired` alone are left to an operator.
+ * `chain/indexer:returnErrors` gives a fence its tries back. Accounts
+ * marked `reconcileRequired` alone are left to an operator. A fence with
+ * no due time (written before due times) is read in a second range and
+ * gets one.
  * It runs only while `TAB_FENCE_AUTO_RECONCILE` is exactly `on`; unset, it
  * starts nothing.
  */
@@ -1424,23 +1479,54 @@ export const reconcileFenced = internalMutation({
       .first()
     if (!anyFenced) return { off: false, started }
     const chain = readChainEnv()
-    const fenced = await ctx.db
+    const now = Date.now()
+    const due = await ctx.db
       .query('tabAccounts')
-      .withIndex('by_epoch_order_fence', (q) =>
+      .withIndex('by_epoch_auto_due', (q) =>
         q
           .eq('network', chain.network)
           .eq('chainEpoch', chain.chainEpoch)
+          .gt('orderFence.autoDue', 0)
+          .lte('orderFence.autoDue', now)
+      )
+      .take(AUTO_SCAN)
+    const undated = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_epoch_auto_due', (q) =>
+        q
+          .eq('network', chain.network)
+          .eq('chainEpoch', chain.chainEpoch)
+          .eq('orderFence.autoDue', undefined)
           .gt('orderFence.since', 0)
       )
       .take(AUTO_SCAN)
-    const now = Date.now()
-    for (const account of fenced) {
-      if (started.length >= AUTO_PER_CALL) break
+    for (const account of [...due, ...undated]) {
       const fence = account.orderFence
-      if (!fence || !autoReconcileDue(fence, now)) continue
+      if (!fence) continue
+      if (started.length >= AUTO_PER_CALL || !autoReconcileDue(fence, now)) {
+        // Leave the due range until the try that runs ends; give a fence
+        // from before due times its due time.
+        const dueAt = autoDueOf(fence)
+        const held =
+          fence.autoRunUntil !== undefined && fence.autoRunUntil > now
+        const next =
+          held && dueAt !== 0 ? Math.max(dueAt, fence.autoRunUntil!) : dueAt
+        if (next !== fence.autoDue) {
+          await ctx.db.patch(account._id, {
+            orderFence: { ...fence, autoDue: next },
+          })
+        }
+        continue
+      }
       const tries = (fence.autoTries ?? 0) + 1
       await ctx.db.patch(account._id, {
-        orderFence: { ...fence, autoTries: tries, autoAt: now },
+        orderFence: {
+          ...fence,
+          autoTries: tries,
+          autoAt: now,
+          autoDue: nextAutoDue(tries, now),
+          autoRunUntil: now + AUTO_HOLD_MS,
+        },
       })
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: account.readerAddress,
@@ -1450,9 +1536,9 @@ export const reconcileFenced = internalMutation({
       })
       started.push(account.readerAddress)
     }
-    if (started.length === 0 && fenced.length === AUTO_SCAN) {
+    if (due.length === AUTO_SCAN) {
       console.error(
-        JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_SCAN_FULL', AUTO_SCAN })
+        JSON.stringify({ code: 'CHAIN_TAB_FENCE_AUTO_BACKLOG', AUTO_SCAN })
       )
     }
     return { off: false, started }
@@ -1460,9 +1546,43 @@ export const reconcileFenced = internalMutation({
 })
 
 /**
+ * Renews (`until`) or releases (no `until`) the hold of an automatic try on
+ * the reader's fence (internal; `runApply` calls it). A fence the try
+ * lifted, or one with no hold, is left as it is.
+ */
+export const holdAutoRun = internalMutation({
+  args: { reader: v.string(), until: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const chain = readChainEnv()
+    const accounts = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_reader', (q) => q.eq('readerAddress', args.reader))
+      .collect()
+    for (const account of accounts) {
+      if (
+        account.network !== chain.network ||
+        account.chainEpoch !== chain.chainEpoch
+      ) {
+        continue
+      }
+      const fence = account.orderFence
+      if (!fence || fence.autoRunUntil === undefined) continue
+      const { autoRunUntil: _held, ...rest } = fence
+      await ctx.db.patch(account._id, {
+        orderFence:
+          args.until === undefined
+            ? rest
+            : { ...rest, autoRunUntil: args.until },
+      })
+    }
+  },
+})
+
+/**
  * Before a rollback to code from before the automatic reconciliation
- * (internal): removes `orderFence.autoTries` and `orderFence.autoAt` from
- * fenced accounts, which older code refuses when its schema is pushed. The
+ * (internal): removes `orderFence.autoTries`, `autoAt`, `autoDue` and
+ * `autoRunUntil` from fenced accounts, which older code refuses when its
+ * schema is pushed. The
  * fence itself stays. Without `apply` it is a dry run that counts them.
  * One page per call; repeat with `cursor` until `isDone`.
  *
@@ -1483,7 +1603,14 @@ export const clearAutoTries = internalMutation({
     for (const account of page.page) {
       const fence = account.orderFence
       if (!fence) continue
-      if (fence.autoTries === undefined && fence.autoAt === undefined) continue
+      if (
+        fence.autoTries === undefined &&
+        fence.autoAt === undefined &&
+        fence.autoDue === undefined &&
+        fence.autoRunUntil === undefined
+      ) {
+        continue
+      }
       withFields++
       if (args.apply === true) {
         await ctx.db.patch(account._id, {
@@ -1536,6 +1663,14 @@ export const runApply = internalAction({
           reader: args.reader,
         })
       )
+    // An automatic try releases its hold on the fence when it ends.
+    const release = async () => {
+      if (automatic) {
+        await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
+          reader: args.reader,
+        })
+      }
+    }
     let result: ReconcileResult
     try {
       result = await ctx.runAction(internal.chain.tabReconcile.run, {
@@ -1544,6 +1679,7 @@ export const runApply = internalAction({
       })
     } catch (error) {
       if (lastTry) lastTryFailed()
+      await release()
       throw error
     }
     if (automatic && !args.resume && result.status !== 'continuing') {
@@ -1553,7 +1689,15 @@ export const runApply = internalAction({
       )
     }
     if (lastTry && result.status === 'refused') lastTryFailed()
-    if (result.status === 'continuing') {
+    if (result.status !== 'continuing') {
+      await release()
+    } else {
+      if (automatic) {
+        await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
+          reader: args.reader,
+          until: Date.now() + AUTO_HOLD_MS,
+        })
+      }
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: args.reader,
         ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
