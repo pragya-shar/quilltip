@@ -1305,6 +1305,12 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
    * Before the page loads: the tip dialog's geometry on every animation
    * frame, kept when it changes. Positions are in the dialog's content (its
    * scroll aside); the dialog's own top is in the viewport.
+   *
+   * WebKit can stop calling animation frames for a while (seen in the Linux
+   * image while the dialog's loading bars show). So a change to the page is
+   * also recorded, but only when no animation frame has run for 100 ms: a
+   * change read at once can be a layout the browser never paints (two
+   * changes a few milliseconds apart, before one frame).
    */
   function recordFrames() {
     const frames: { t: number; g: Geometry }[] = []
@@ -1344,16 +1350,35 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         walletTitle: at(form?.querySelector('.tip-wallet-title')),
       }
     }
-    const tick = () => {
+    const sample = () => {
       const g = read()
       const key = JSON.stringify(g)
       if (key !== last) {
         frames.push({ t: performance.now(), g })
         last = key
       }
+    }
+    let lastFrame = performance.now()
+    const tick = () => {
+      lastFrame = performance.now()
+      sample()
       requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
+    let checking = false
+    new MutationObserver(() => {
+      if (checking) return
+      checking = true
+      setTimeout(() => {
+        checking = false
+        if (performance.now() - lastFrame > 100) sample()
+      }, 120)
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    })
   }
   /** The frames since the form first showed. */
   const formFrames = async (page: Page) =>
