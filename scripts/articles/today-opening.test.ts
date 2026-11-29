@@ -1259,3 +1259,86 @@ describe('the opening is an article a reader can tip', () => {
     expect(result.opening!.articleId).toBe(ok)
   })
 })
+
+describe('today.opening on the reading form', () => {
+  test('shows the words the page shows: no control the reading view drops', async () => {
+    const RLE = String.fromCharCode(0x202b)
+    const PDF = String.fromCharCode(0x202c)
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'pasted')
+      const content = body(12, 3, 'pasted ')
+      // Pasted right-to-left text in a link in the first paragraph.
+      const first = content.content[0] as { content: unknown[] }
+      first.content.unshift({
+        type: 'text',
+        text: `Go ${RLE}here${PDF} `,
+        marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+      })
+      await article(ctx, id, 'pasted', 'pasted', NOW - 24 * HOUR, { content })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    const shown = result.opening!.paragraphs.join(' ')
+    expect(shown).toContain('Go here')
+    expect(shown).not.toMatch(/[‪-‮]/)
+  })
+})
+
+describe('today.opening on the reading form, every path', () => {
+  const RLE = String.fromCharCode(0x202b)
+  const PDF = String.fromCharCode(0x202c)
+  const CONTROLS = /[‪-‮⁦-⁩]/
+  const pasted = {
+    type: 'text',
+    text: `Go ${RLE}here${PDF} `,
+    marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+  }
+
+  test('the one-paragraph fallback shows the words the page shows', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'single')
+      const content = body(1, 3, 'single ')
+      ;(content.content[0] as { content: unknown[] }).content.unshift(pasted)
+      await article(ctx, id, 'single', 'single', NOW - 24 * HOUR, { content })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening).not.toBeNull()
+    expect(result.opening!.paragraphs.join(' ')).toContain('Go here')
+    expect(result.opening!.paragraphs.join(' ')).not.toMatch(CONTROLS)
+  })
+
+  test('the shorter openings show the words the page shows', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'shorter')
+      const content = body(12, 3, 'shorter ')
+      // In the second paragraph: past every shorter cut, inside a peek.
+      ;(content.content[1] as { content: unknown[] }).content.unshift(pasted)
+      await article(ctx, id, 'shorter', 'shorter', NOW - 24 * HOUR, {
+        content,
+      })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    const cuts = result.opening!.shorter ?? []
+    expect(cuts.length).toBeGreaterThan(0)
+    expect(JSON.stringify(cuts)).not.toMatch(CONTROLS)
+    expect(JSON.stringify(result.opening)).not.toMatch(CONTROLS)
+  })
+
+  test('an article past the reading limits does not open Today', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'huge')
+      const content = body(3, 3, 'huge ')
+      ;(content.content[0] as { content: unknown[] }).content.push({
+        type: 'text',
+        text: ` ${'a'.repeat(50_001)}`,
+      })
+      await article(ctx, id, 'huge', 'huge', NOW - 24 * HOUR, { content })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening).toBeNull()
+    expect(result.more).toEqual([])
+  })
+})

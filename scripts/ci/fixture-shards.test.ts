@@ -164,6 +164,7 @@ describe('Forcing the full plan', () => {
     DRAFT: 'false',
     FULL_LABEL: 'false',
     RUN_ATTEMPT: '1',
+    PULL: '7',
   }
 
   it('reads the ci-full label and the draft flag from the pull request', () => {
@@ -175,15 +176,15 @@ describe('Forcing the full plan', () => {
     )
   })
 
-  it('hands the event, the draft flag, the label and the attempt to the planner', () => {
+  it('hands the event, the draft flag, the label, the attempt and the pull request to the planner', () => {
     // The choice itself is `modeFor` (scripts/ci/draft-plan.test.ts).
     const command = (env: Record<string, string>) =>
-      `scripts/ci/plan.ts --github --event ${env.EVENT_NAME} --draft ${env.DRAFT} --full-label ${env.FULL_LABEL} --attempt ${env.RUN_ATTEMPT} --base HEAD^1 --head HEAD`
+      `scripts/ci/plan.ts --github --event ${env.EVENT_NAME} --draft ${env.DRAFT} --full-label ${env.FULL_LABEL} --attempt ${env.RUN_ATTEMPT} --pull ${env.PULL} --base HEAD^1 --head HEAD`
     for (const env of [
       pr,
       { ...pr, FULL_LABEL: 'true' },
       { ...pr, RUN_ATTEMPT: '2' },
-      { ...pr, EVENT_NAME: 'push', DRAFT: 'false' },
+      { ...pr, EVENT_NAME: 'push', DRAFT: 'false', PULL: '' },
       { ...pr, DRAFT: 'true' },
     ])
       expect(plan(env)).toBe(command(env))
