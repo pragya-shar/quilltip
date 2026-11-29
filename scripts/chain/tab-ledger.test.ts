@@ -82,7 +82,7 @@ import {
   ev,
   eventId,
   i128,
-  ingest,
+  ingestAnyOrder as ingest,
   modules,
   prepare,
   receiptStatuses,

@@ -309,12 +309,13 @@ describe('waiting for the indexer before the check (#648)', () => {
 
   it('returns a read that goes on in another invocation as is: no wait, no check', async () => {
     const { steps, log } = fake({ covered: () => 0, results: [] })
-    const continuing: ReconcileResult = {
+    const continuing = {
       status: 'continuing',
       invocation: 1,
       marksRead: 50,
       pairsRead: 0,
-    }
+      resume: {},
+    } as unknown as Extract<ReconcileResult, { status: 'continuing' }>
     steps.readChain = async () => continuing
     expect(await reconcileWhenIndexed(steps)).toEqual(continuing)
     expect(log).toMatchObject({ snapshots: 1, checked: [], sleeps: [] })

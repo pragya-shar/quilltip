@@ -1,6 +1,8 @@
 # cargo-fuzz targets for the Tab contract (`docs/architecture/v2/08-testing-and-deployment.md`, section 8.1).
 # Outside the contracts workspace: cargo-fuzz needs a nightly toolchain.
-# Run from this directory: cargo +nightly fuzz run settle_vouchers -- -max_total_time=600
+# Run from this directory: RUSTFLAGS='--cfg curve25519_dalek_backend="serial"' cargo +nightly fuzz run settle_vouchers -- -max_total_time=600
+# The cfg keeps curve25519-dalek off its AVX-512 backend (RUSTSEC-2026-0620) on
+# any x86_64 run, a scheduled one included. cargo-fuzz appends RUSTFLAGS to its own.
 [package]
 name = "quilltip-tab-fuzz"
 version = "0.0.0"
