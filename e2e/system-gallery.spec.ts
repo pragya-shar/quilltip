@@ -1521,30 +1521,33 @@ test('a toast lets every tap through but its action', async ({ page }) => {
   await expect(again).toHaveCount(0)
 })
 
-test('links to articles prefetch on intent, never on sight', async ({
+test('links to articles never prefetch: not on sight, pointer, touch or focus; a click goes there', async ({
   page,
 }) => {
   await open(page)
   const links = page.locator('[data-article-links] a')
   await links.first().scrollIntoViewIfNeeded()
   await page.waitForTimeout(400)
-  const prefetched = () =>
-    page.evaluate(
-      () =>
-        (window as unknown as { __prefetched?: string[] }).__prefetched ?? []
-    )
-  // Four article links in view, and no route check for any of them.
-  expect((await prefetched()).filter((h) => h.startsWith('/tomas/'))).toEqual(
-    []
-  )
-  // Intent on one: that one, once.
-  if (hasTouch()) await links.nth(1).dispatchEvent('touchstart')
-  else await links.nth(1).hover()
-  await expect
-    .poll(async () =>
-      (await prefetched()).filter((h) => h.startsWith('/tomas/'))
-    )
-    .toEqual(['/tomas/lamp'])
+  const prefetched = async () =>
+    (
+      await page.evaluate(
+        () =>
+          (window as unknown as { __prefetched?: string[] }).__prefetched ?? []
+      )
+    ).filter((h) => h.startsWith('/tomas/'))
+  // Four article links in view: no read for any of them.
+  expect(await prefetched()).toEqual([])
+  // Pointer over one, a touch on another, keyboard focus on a third:
+  // still none (each would run the route check and read the article).
+  await links.nth(0).hover()
+  await links.nth(1).dispatchEvent('touchstart')
+  await links.nth(2).focus()
+  await page.waitForTimeout(400)
+  expect(await prefetched()).toEqual([])
+  // The click goes to the article. (Here next/link is a plain link; the
+  // production check e2e/page-journey.spec.ts shows it is one document.)
+  await links.nth(1).click()
+  await expect(page).toHaveURL(/\/tomas\/lamp$/)
 })
 
 test('Enter held on an amount chooses once and leaves the tray closed', async ({

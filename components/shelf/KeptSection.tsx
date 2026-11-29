@@ -26,6 +26,9 @@ export function KeptSection({
   now: number
   onRemove: (line: KeptLine) => void
 }) {
+  // Shown only with rows (or while they load): the empty Shelf speaks for
+  // all of them.
+  if (view.status === 'ready' && view.items.length === 0) return null
   return (
     <section className="qt-shelf__section" aria-labelledby="shelf-kept">
       <Heading level={2} variant="section" id="shelf-kept">
@@ -35,10 +38,6 @@ export function KeptSection({
         <div className="qt-shelf__loading" aria-busy="true">
           <Skeleton shape="block" height="5rem" />
         </div>
-      ) : view.items.length === 0 ? (
-        <p className="qt-shelf__empty">
-          Lines you keep while reading land here.
-        </p>
       ) : (
         <ul className="qt-shelf__list">
           {view.items.map((line) => {
