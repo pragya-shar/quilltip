@@ -17,6 +17,7 @@ import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { installWebLocks } from '../browser/webLocks'
+import { freshWebLocks } from './freshLocks'
 import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import {
   shellController,
@@ -156,7 +157,7 @@ afterEach(async () => {
   forgetEngineMemory()
   // A new browser for the next test: no lock left held by a send that
   // never ends.
-  installWebLocks(true)
+  freshWebLocks()
   await act(async () => root?.unmount())
   root = null
   detach?.()

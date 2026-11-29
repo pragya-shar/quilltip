@@ -17,6 +17,7 @@ import { paymentsStore } from '../../lib/payments/store'
 import type { BalanceView } from '../../lib/payments/types'
 import { A, B, storageEvent, writeToken } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
+import { freshWebLocks } from './freshLocks'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -37,7 +38,7 @@ let root: Root | null = null
 afterEach(async () => {
   // A new browser for the next test: no lock left held by a send that
   // never ends.
-  installWebLocks(true)
+  freshWebLocks()
   await act(async () => root?.unmount())
   root = null
   window.localStorage.clear()

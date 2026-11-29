@@ -371,6 +371,8 @@ export const paymentsStore = {
    * switch: the engine sends it once, if the session still names them. */
   sendWaiting(requestId: string) {
     if (state.waitingSends.some((w) => w.requestId === requestId)) return
+    // The pair the token names at this press, read now.
+    paymentsStore.readSession()
     set({
       waitingSends: [...state.waitingSends, { requestId, pair: state.session }],
     })

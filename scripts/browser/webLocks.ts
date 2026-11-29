@@ -22,6 +22,12 @@ export function createWebLocks() {
       options: { ifAvailable?: boolean; signal?: AbortSignal },
       callback: Callback
     ): Promise<unknown> {
+      // As Web Locks do: a signal never goes with ifAvailable.
+      if (options.signal && options.ifAvailable)
+        throw new DOMException(
+          'signal cannot be used with steal or ifAvailable',
+          'NotSupportedError'
+        )
       if (options.signal?.aborted)
         throw new DOMException('aborted', 'AbortError')
       if (held.has(name)) {

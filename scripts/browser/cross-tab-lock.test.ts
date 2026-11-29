@@ -211,6 +211,22 @@ describe('a lock lost, cancelled or refused, and its names', () => {
     await holder
   })
 
+  it('drops the signal with ifAvailable, which Web Locks refuse together', async () => {
+    const locks = createWebLocks()
+    const signal = new AbortController().signal
+    // The stand-in refuses the pair, as the real API does.
+    await expect(
+      locks.request('n', { ifAvailable: true, signal }, () => 1)
+    ).rejects.toThrow('signal cannot be used')
+    expect(
+      await withCrossTabLock('n', async () => 7, {
+        ifAvailable: true,
+        signal,
+        locks,
+      })
+    ).toEqual({ ran: true, value: 7 })
+  })
+
   it('is "unsupported" when navigator.locks throws or has no request', async () => {
     const nav = globalThis.navigator as { locks?: unknown }
     const had = Object.getOwnPropertyDescriptor(nav, 'locks')
