@@ -19,15 +19,23 @@ import { Keypair } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import {
+  ACCOUNTS_PER_CALLER_DAY,
+  ACCOUNTS_PER_CALLER_HOUR,
+  CALLER_DAY_MS,
   CALLER_WINDOW_MS,
+  CHALLENGES_PER_CALLER,
   GATE_MAX_AGE_MS,
-  REGISTRATIONS_PER_CALLER,
   callerKey,
   openGate,
   signGate,
 } from '../../convex/lib/passkey/callerGate'
 import { ADDS_PER_USER, CHALLENGES_PER_WINDOW } from '../../convex/passkeys'
-import { callerAddress, sameOrigin } from '../../lib/passkey/callerAddress'
+import {
+  callerGroup,
+  networkGroup,
+  sameOrigin,
+} from '../../lib/passkey/callerAddress'
+import { createCredential } from './authenticator'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const SECRET = 'test-gate-secret-0123456789abcdef'
@@ -51,6 +59,7 @@ const KEYS = [
   'CONVEX_CLOUD_URL',
   'SPONSOR_PUBLIC_KEY',
   'PASSKEY_REGISTRATION',
+  'PASSKEY_ADD',
   'PASSKEY_GATE_SECRET',
 ]
 let saved: Record<string, string | undefined> = {}
@@ -59,6 +68,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout'] })
   process.env.SPONSOR_PUBLIC_KEY = Keypair.random().publicKey()
   process.env.PASSKEY_REGISTRATION = 'open'
+  process.env.PASSKEY_ADD = 'open'
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -141,24 +151,53 @@ describe('the signed caller key', () => {
     expect(await openGate({}, undefined, false, now)).toEqual({ ok: false })
   })
 
-  it('reads the platform header first, then the others', () => {
+  it("names a caller only on Vercel, from Vercel's own header", () => {
     const h = (o: Record<string, string>) => new Headers(o)
+    const vercel = { VERCEL: '1' }
+    const all = {
+      'x-forwarded-for': '198.51.100.1, 10.0.0.1',
+      'x-real-ip': '198.51.100.2',
+      'x-vercel-forwarded-for': '198.51.100.3',
+    }
+    expect(callerGroup(h(all), vercel)).toBe('v4:198.51.100.3')
+    // Anywhere else a client could name any address: no caller, no key.
+    expect(callerGroup(h(all), {})).toBeNull()
+    expect(callerGroup(h(all), { VERCEL: 'true' })).toBeNull()
+    // On Vercel, the other headers alone never name a caller.
     expect(
-      callerAddress(
-        h({
-          'x-forwarded-for': '198.51.100.1, 10.0.0.1',
-          'x-real-ip': '198.51.100.2',
-          'x-vercel-forwarded-for': '198.51.100.3',
-        })
+      callerGroup(
+        h({ 'x-real-ip': '198.51.100.2', 'x-forwarded-for': '198.51.100.1' }),
+        vercel
       )
-    ).toBe('198.51.100.3')
-    expect(callerAddress(h({ 'x-real-ip': '198.51.100.2' }))).toBe(
-      '198.51.100.2'
-    )
-    expect(callerAddress(h({ 'x-forwarded-for': '198.51.100.1, x' }))).toBe(
-      '198.51.100.1'
-    )
-    expect(callerAddress(h({}))).toBe('unknown')
+    ).toBeNull()
+    expect(callerGroup(h({}), vercel)).toBeNull()
+    expect(
+      callerGroup(h({ 'x-vercel-forwarded-for': 'not an address' }), vercel)
+    ).toBeNull()
+  })
+
+  it('groups an IPv6 caller by its /64, and keeps IPv4 as it is', () => {
+    const a = networkGroup('2001:db8:1:2:aaaa:bbbb:cccc:dddd')
+    expect(a).toBe('v6:2001:db8:1:2::/64')
+    expect(networkGroup('2001:0db8:0001:0002::1')).toBe(a)
+    expect(networkGroup('2001:DB8:1:2::')).toBe(a)
+    expect(networkGroup('2001:db8:1:3::1')).not.toBe(a)
+    expect(networkGroup('::1')).toBe('v6:0:0:0:0::/64')
+    expect(networkGroup('fe80::1%en0')).toBe('v6:fe80:0:0:0::/64')
+    expect(networkGroup('::ffff:203.0.113.7')).toBe('v4:203.0.113.7')
+    expect(networkGroup('203.0.113.7')).toBe('v4:203.0.113.7')
+    for (const bad of [
+      '203.0.113.256',
+      '1:2:3:4:5:6:7',
+      '1:2:3:4:5:6:7:8:9',
+      '1::2::3',
+      '12345::1',
+      'g::1',
+      '',
+      'unknown',
+    ]) {
+      expect(networkGroup(bad)).toBeNull()
+    }
   })
 })
 
@@ -223,10 +262,12 @@ describe('beginRegistration on a hosted deployment', () => {
     ).toBe('PASSKEY_UNAVAILABLE')
   })
 
-  it(`counts ${REGISTRATIONS_PER_CALLER} per caller per hour; another caller is not blocked`, async () => {
+  it(`issues ${CHALLENGES_PER_CALLER} challenges per caller per hour; another caller is not blocked`, async () => {
+    expect(CHALLENGES_PER_CALLER).toBe(120)
+    expect(CALLER_WINDOW_MS).toBe(60 * 60_000)
     hosted()
     const t = newTest()
-    for (let i = 0; i < REGISTRATIONS_PER_CALLER; i++) {
+    for (let i = 0; i < CHALLENGES_PER_CALLER; i++) {
       expect(await code(begin(t, '203.0.113.7'))).toBeNull()
     }
     expect(await code(begin(t, '203.0.113.7'))).toBe('PASSKEY_BUSY_NETWORK')
@@ -259,6 +300,109 @@ describe('beginRegistration on a hosted deployment', () => {
         .collect()
     )
     expect(mine).toHaveLength(0)
+  })
+
+  /** A registration from `address`, through the gate, to its answer. */
+  async function register(t: T, address: string) {
+    const begun = await begin(t, address)
+    const made = await createCredential({
+      challenge: begun.options.challenge,
+      origin: SITE,
+      rpId: new URL(SITE).hostname,
+      userHandle: begun.options.user.id,
+    })
+    return () =>
+      t.action(api.auth.signIn, {
+        provider: 'passkey',
+        params: {
+          flow: 'register',
+          challengeId: begun.challengeId,
+          response: JSON.stringify(made.response),
+        },
+      })
+  }
+  const users = (t: T) =>
+    t.run(async (ctx) => (await ctx.db.query('users').collect()).length)
+
+  it(`makes ${ACCOUNTS_PER_CALLER_HOUR} accounts per caller per hour, then refuses before the sheet`, async () => {
+    expect(ACCOUNTS_PER_CALLER_HOUR).toBe(3)
+    hosted()
+    const t = newTest()
+    for (let i = 0; i < ACCOUNTS_PER_CALLER_HOUR; i++) {
+      expect(await code((await register(t, '203.0.113.7'))())).toBeNull()
+    }
+    expect(await users(t)).toBe(ACCOUNTS_PER_CALLER_HOUR)
+    // Before the sheet: no challenge, so no passkey is made for nothing.
+    const challenges = await t.run(
+      async (ctx) => (await ctx.db.query('passkeyChallenges').collect()).length
+    )
+    expect(await code(begin(t, '203.0.113.7'))).toBe('PASSKEY_BUSY_NETWORK')
+    expect(
+      await t.run(
+        async (ctx) =>
+          (await ctx.db.query('passkeyChallenges').collect()).length
+      )
+    ).toBe(challenges)
+    // Another caller is not blocked.
+    expect(await code((await register(t, '203.0.113.9'))())).toBeNull()
+  })
+
+  it('counts an account when it is made: answers begun together stop at the count', async () => {
+    hosted()
+    const t = newTest()
+    const sends = []
+    for (let i = 0; i < ACCOUNTS_PER_CALLER_HOUR + 1; i++) {
+      sends.push(await register(t, '203.0.113.7'))
+    }
+    for (const send of sends.slice(0, -1)) expect(await code(send())).toBeNull()
+    expect(await code(sends.at(-1)!())).toBe('PASSKEY_BUSY_NETWORK')
+    expect(await users(t)).toBe(ACCOUNTS_PER_CALLER_HOUR)
+    // The refused account counted nothing against the caps for everyone.
+    const all = await t.run((ctx) =>
+      ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) => q.eq('key', 'passkey-accounts:hour'))
+        .unique()
+    )
+    expect(all?.count).toBe(ACCOUNTS_PER_CALLER_HOUR)
+  })
+
+  it(`allows ${ACCOUNTS_PER_CALLER_DAY} accounts per caller per day`, async () => {
+    expect(ACCOUNTS_PER_CALLER_DAY).toBe(10)
+    expect(CALLER_DAY_MS).toBe(24 * 60 * 60_000)
+    hosted()
+    const t = newTest()
+    const caller = await callerKey(SECRET, 'v4:203.0.113.7')
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: `passkey-accounts-caller:day:${caller}`,
+        windowStart: Date.now() - CALLER_DAY_MS + 60_000,
+        count: ACCOUNTS_PER_CALLER_DAY,
+      })
+    )
+    expect(await code(begin(t, 'v4:203.0.113.7'))).toBe('PASSKEY_BUSY_NETWORK')
+    await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) =>
+          q.eq('key', `passkey-accounts-caller:day:${caller}`)
+        )
+        .unique()
+      await ctx.db.patch(row!._id, {
+        count: ACCOUNTS_PER_CALLER_DAY - 1,
+      })
+    })
+    expect(await code((await register(t, 'v4:203.0.113.7'))())).toBeNull()
+    expect(await code(begin(t, 'v4:203.0.113.7'))).toBe('PASSKEY_BUSY_NETWORK')
+  })
+
+  it('stores the caller key on the challenge, never the address', async () => {
+    hosted()
+    const t = newTest()
+    const begun = await begin(t, '203.0.113.7')
+    const row = await t.run((ctx) => ctx.db.get(begun.challengeId))
+    expect(row?.caller).toBe(await callerKey(SECRET, '203.0.113.7'))
+    expect(JSON.stringify(row)).not.toContain('203.0.113')
   })
 })
 
@@ -320,6 +464,7 @@ describe('pruneLimits', () => {
       for (const key of [
         'passkey-register:old',
         'passkey-add:old',
+        'passkey-accounts-caller:day:old',
         'passkey-challenge:all',
         'passkey-accounts:day',
       ]) {
@@ -331,7 +476,7 @@ describe('pruneLimits', () => {
         count: 1,
       })
     })
-    expect(await t.mutation(internal.passkeys.pruneLimits, {})).toBe(2)
+    expect(await t.mutation(internal.passkeys.pruneLimits, {})).toBe(3)
     const left = await t.run(async (ctx) =>
       (await ctx.db.query('rateLimits').collect()).map((r) => r.key).sort()
     )

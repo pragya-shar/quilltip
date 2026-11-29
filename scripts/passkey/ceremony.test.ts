@@ -612,6 +612,275 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
   })
 })
 
+/** A store in memory, as a tab's session store would keep it. */
+function memoryStore(start: string | null = null) {
+  let id = start
+  return {
+    read: vi.fn(() => id),
+    write: vi.fn((next: string) => {
+      id = next
+    }),
+    clear: vi.fn(() => {
+      id = null
+    }),
+    held: () => id,
+  }
+}
+
+describe('the lost passkey across a reload', () => {
+  const ID = 'AAAAAAAAAAAAAAAAAAAAAA'
+  const lostError = () =>
+    Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
+
+  it('keeps the lost passkey; a new ceremony after a reload makes none and offers it', async () => {
+    startRegistration.mockResolvedValue({ id: ID, rawId: ID })
+    const store = memoryStore()
+    const first = createCeremony('register', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    await first.prepare()
+    signIn.mockRejectedValueOnce(lostError())
+    await first.run()
+    expect(store.held()).toBe(ID)
+    first.dispose()
+
+    // The reload: a new ceremony on the same store.
+    begin.mockClear()
+    const again = createCeremony('register', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    expect(again.lostCredential()).toBe(ID)
+    expect(again.hasFresh()).toBe(true)
+    await again.prepare()
+    expect(begin).not.toHaveBeenCalled()
+    expect(await again.run()).toEqual({
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: ID,
+    })
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    expect(signIn).toHaveBeenCalledTimes(1)
+    again.dispose()
+  })
+
+  it('clears it when the answer makes the account, or is refused', async () => {
+    startRegistration.mockResolvedValue({ id: ID, rawId: ID })
+    const made = memoryStore()
+    const c = createCeremony('register', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: made,
+    })
+    await c.prepare()
+    signIn.mockRejectedValueOnce(lostError())
+    await c.run()
+    expect(made.held()).toBe(ID)
+    expect(await c.run()).toEqual({ ok: true, credentialId: ID })
+    expect(made.held()).toBeNull()
+    c.dispose()
+
+    const refused = memoryStore()
+    const d = createCeremony('register', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: refused,
+    })
+    await d.prepare()
+    signIn.mockRejectedValueOnce(lostError())
+    signIn.mockRejectedValueOnce(
+      Object.assign(new Error('x'), {
+        data: { code: 'ACCOUNTS_PAUSED', message: 'x' },
+      })
+    )
+    await d.run()
+    expect(refused.held()).toBe(ID)
+    await d.run()
+    expect(refused.held()).toBeNull()
+    d.dispose()
+  })
+
+  it('a sign-in ceremony never reads or writes it', async () => {
+    const store = memoryStore(ID)
+    const c = createCeremony('signIn', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    expect(c.lostCredential()).toBeNull()
+    await c.prepare()
+    signIn.mockRejectedValueOnce(lostError())
+    await c.run()
+    expect(store.read).not.toHaveBeenCalled()
+    expect(store.write).not.toHaveBeenCalled()
+    expect(store.clear).not.toHaveBeenCalled()
+    c.dispose()
+  })
+
+  it('forgetLost lets the next tap make a new passkey, with a new challenge', async () => {
+    const store = memoryStore(ID)
+    const c = createCeremony('register', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    c.forgetLost()
+    expect(store.held()).toBeNull()
+    expect(c.lostCredential()).toBeNull()
+    await c.prepare()
+    expect(begin).toHaveBeenCalledTimes(1)
+    expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    c.dispose()
+  })
+
+  describe('the sign-in bound to it', () => {
+    const notRecognized = () =>
+      Object.assign(new Error('x'), {
+        data: { code: 'PASSKEY_NOT_RECOGNIZED', message: 'x' },
+      })
+    async function bound(store: ReturnType<typeof memoryStore>, answerId = ID) {
+      const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+      startAuthentication.mockResolvedValue({ id: answerId, rawId: answerId })
+      const flow = createPasskeyFlow('signIn', {
+        convex: {
+          mutation: vi.fn(async () => ({
+            challengeId: 's1',
+            expiresAt: Date.now() + 5 * 60_000,
+            options: { challenge: 'sch1' },
+          })),
+        },
+        signIn,
+        credentialId: ID,
+        lost: store,
+      })
+      await flow.prepare()
+      return flow
+    }
+
+    it('not recognized: that passkey made no account here, and is forgotten', async () => {
+      const store = memoryStore(ID)
+      const flow = await bound(store)
+      signIn.mockRejectedValueOnce(notRecognized())
+      expect(await flow.run()).toEqual({
+        ok: false,
+        failure: { kind: 'refused', code: 'PASSKEY_NOT_RECOGNIZED' },
+        credentialId: ID,
+        noAccount: true,
+      })
+      expect(store.held()).toBeNull()
+      flow.dispose()
+    })
+
+    it('signed in: the passkey is no longer lost', async () => {
+      const store = memoryStore(ID)
+      const flow = await bound(store)
+      expect(await flow.run()).toEqual({ ok: true, credentialId: ID })
+      expect(store.held()).toBeNull()
+      flow.dispose()
+    })
+
+    it('another refusal, or an answer from another passkey, keeps it', async () => {
+      const store = memoryStore(ID)
+      const flow = await bound(store)
+      signIn.mockRejectedValueOnce(
+        Object.assign(new Error('x'), {
+          data: { code: 'RATE_LIMITED', message: 'x' },
+        })
+      )
+      const r = await flow.run()
+      expect(r && !r.ok && r.noAccount).toBeFalsy()
+      expect(store.held()).toBe(ID)
+      flow.dispose()
+
+      const other = await bound(store, 'BBBBBBBBBBBBBBBBBBBBBB')
+      signIn.mockRejectedValueOnce(notRecognized())
+      const s = await other.run()
+      expect(s && !s.ok && s.noAccount).toBeFalsy()
+      expect(store.held()).toBe(ID)
+      other.dispose()
+    })
+  })
+})
+
+describe('the session store for the lost passkey', () => {
+  const ID = 'AAAAAAAAAAAAAAAAAAAAAA'
+  function fakeStorage() {
+    const map = new Map<string, string>()
+    return {
+      map,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    }
+  }
+
+  it('keeps a credential id for a day, and only an id', async () => {
+    const { sessionLostStore, LOST_MAX_AGE_MS } =
+      await import('../../lib/passkey/lostPasskey')
+    expect(LOST_MAX_AGE_MS).toBe(24 * 60 * 60_000)
+    let at = 1_800_000_000_000
+    const storage = fakeStorage()
+    const store = sessionLostStore(storage, () => at)
+    store.write(ID)
+    expect(store.read()).toBe(ID)
+    expect([...storage.map.values()].join()).not.toMatch(/response|challenge/)
+    at += LOST_MAX_AGE_MS - 1
+    expect(store.read()).toBe(ID)
+    at += 1
+    expect(store.read()).toBeNull()
+    expect(storage.map.size).toBe(0)
+    // Not a credential id: never kept.
+    store.write('short')
+    store.write('has spaces in it, not base64url')
+    expect(storage.map.size).toBe(0)
+    store.write(ID)
+    store.clear()
+    expect(store.read()).toBeNull()
+  })
+
+  it('drops what it cannot read, a time from the future, and survives blocked storage', async () => {
+    const { sessionLostStore } = await import('../../lib/passkey/lostPasskey')
+    const at = 1_800_000_000_000
+    const storage = fakeStorage()
+    const store = sessionLostStore(storage, () => at)
+    for (const raw of [
+      'not json',
+      JSON.stringify({ id: ID }),
+      JSON.stringify({ id: ID, at: at + 1 }),
+      JSON.stringify({ id: 'short', at }),
+    ]) {
+      storage.map.set('quilltip:passkey:lost', raw)
+      expect(store.read()).toBeNull()
+      expect(storage.map.size).toBe(0)
+    }
+    const blocked = sessionLostStore({
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => {
+        throw new Error('blocked')
+      },
+      removeItem: () => {
+        throw new Error('blocked')
+      },
+    })
+    expect(() => blocked.write(ID)).not.toThrow()
+    expect(blocked.read()).toBeNull()
+    expect(() => blocked.clear()).not.toThrow()
+    expect(sessionLostStore(null).read()).toBeNull()
+  })
+})
+
 describe('the ceremony margins', () => {
   it('uses a held challenge only with 30 s left', () => {
     expect(USE_MARGIN_MS).toBe(30_000)

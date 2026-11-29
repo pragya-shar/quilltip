@@ -25,6 +25,7 @@ import {
   type PasskeyResult,
   type Prepared,
 } from './ceremony'
+import { sessionLostStore, type LostStore } from './lostPasskey'
 
 /**
  * The parts of a Convex client this needs. Pass a `ConvexHttpClient`, not
@@ -47,9 +48,14 @@ export type PasskeyFlow = {
    * Creating: the passkey just made whose answer was lost (the run ended
    * `unknown`), or null. While set, `run()` makes no passkey: sign in with
    * this one (`createPasskeyFlow('signIn', { credentialId })`), which finds
-   * the account if it was made.
+   * the account if it was made. Kept across a reload in this tab.
    */
   lostCredential(): string | null
+  /**
+   * Creating: forget the lost passkey after a sign-in bound to it answered
+   * `noAccount`; the next tap may make a new passkey.
+   */
+  forgetLost(): void
   run(): Promise<PasskeyResult> | null
   dispose(): void
 }
@@ -73,9 +79,13 @@ export function createPasskeyFlow(
      * its outcome was not known: `PasskeyResult.credentialId`).
      */
     credentialId?: string
+    /** Where the lost passkey's id is kept; this tab's session by default. */
+    lost?: LostStore
   }
 ): PasskeyFlow {
+  const lost = deps.lost ?? sessionLostStore()
   const ceremony = createCeremony(kind, {
+    lost,
     // Async, so a client that throws makes a rejected fetch (retried by
     // the tap), never an exception in the caller's mount.
     begin: async (origin) =>
@@ -94,16 +104,44 @@ export function createPasskeyFlow(
     prepare: () => ceremony.prepare(),
     hasFresh: () => ceremony.hasFresh(),
     lostCredential: () => ceremony.lostCredential(),
+    forgetLost: () => ceremony.forgetLost(),
     run() {
       const started = ceremony.run()
       if (!started) return null
       return started.then((result) => {
         if (result.ok) signInSession.markSignedIn()
-        return result
+        return deps.credentialId
+          ? bound(result, deps.credentialId, lost)
+          : result
       })
     },
     dispose: () => ceremony.dispose(),
   }
+}
+
+/**
+ * A sign-in bound to the lost passkey: signed in, it is no longer lost; not
+ * recognized (with that passkey's own answer), it made no account here.
+ * Either way the kept id is cleared.
+ */
+function bound(
+  result: PasskeyResult,
+  credentialId: string,
+  lost: LostStore
+): PasskeyResult {
+  if (result.ok) {
+    if (lost.read() === credentialId) lost.clear()
+    return result
+  }
+  if (
+    result.failure.kind === 'refused' &&
+    result.failure.code === 'PASSKEY_NOT_RECOGNIZED' &&
+    result.credentialId === credentialId
+  ) {
+    if (lost.read() === credentialId) lost.clear()
+    return { ...result, noAccount: true }
+  }
+  return result
 }
 
 /**

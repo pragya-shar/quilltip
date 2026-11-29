@@ -69,6 +69,7 @@ beforeAll(async () => {
   process.env.SITE_URL = ORIGIN
   process.env.SPONSOR_PUBLIC_KEY = SPONSOR
   process.env.PASSKEY_REGISTRATION = 'open'
+  process.env.PASSKEY_ADD = 'open'
 })
 
 // Scheduled functions (the deploy) wait: each test drives the store itself.
@@ -671,6 +672,7 @@ describe('limits', () => {
             },
             userHandle: 'h',
             username: null,
+            caller: null,
             rpId: RP,
             salt,
           })

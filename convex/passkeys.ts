@@ -56,8 +56,11 @@ import {
 import type { Doc, Id } from './_generated/dataModel'
 import { consumeFixedWindow, peekFixedWindow } from './lib/fixedWindowLimit'
 import {
+  ACCOUNTS_PER_CALLER_DAY,
+  ACCOUNTS_PER_CALLER_HOUR,
+  CALLER_DAY_MS,
   CALLER_WINDOW_MS,
-  REGISTRATIONS_PER_CALLER,
+  CHALLENGES_PER_CALLER,
   openGate,
 } from './lib/passkey/callerGate'
 import { WALLET_LINKED } from './passkeyAccountStore'
@@ -127,6 +130,24 @@ const ACCOUNT_CAPS = [
   ['passkey-accounts:hour', ACCOUNTS_PER_HOUR, 60 * 60_000],
   ['passkey-accounts:day', ACCOUNTS_PER_DAY, 24 * 60 * 60_000],
 ] as const
+
+const ACCOUNT_CALLER_PREFIX = 'passkey-accounts-caller:'
+
+/** The account counts of one caller (`beginRegistration`'s caller key). */
+function callerAccountCaps(caller: string) {
+  return [
+    [
+      `${ACCOUNT_CALLER_PREFIX}hour:${caller}`,
+      ACCOUNTS_PER_CALLER_HOUR,
+      CALLER_WINDOW_MS,
+    ],
+    [
+      `${ACCOUNT_CALLER_PREFIX}day:${caller}`,
+      ACCOUNTS_PER_CALLER_DAY,
+      CALLER_DAY_MS,
+    ],
+  ] as const
+}
 
 type Purpose = Doc<'passkeyChallenges'>['purpose']
 type ErrorData = { code: string; message: string }
@@ -203,6 +224,7 @@ async function issue(
   extra: {
     userHandle?: string
     username?: string
+    caller?: string
     userId?: Id<'users'>
     sessionId?: Id<'authSessions'>
   } = {}
@@ -323,26 +345,41 @@ export const beginRegistration = mutation({
       fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
     }
     if (opened.caller) {
+      // Before the sheet: a caller past its accounts is told so now, and
+      // its device is not left with a passkey for nothing.
+      for (const [key, max, ms] of callerAccountCaps(opened.caller)) {
+        if (!(await peekFixedWindow(ctx, key, max, ms)).ok) {
+          fail(
+            'PASSKEY_BUSY_NETWORK',
+            'Too many new accounts from this network right now.'
+          )
+        }
+      }
       const mine = await consumeFixedWindow(
         ctx,
         `${CALLER_LIMIT_PREFIX}${opened.caller}`,
-        REGISTRATIONS_PER_CALLER,
+        CHALLENGES_PER_CALLER,
         CALLER_WINDOW_MS
       )
       if (!mine.ok) {
         fail(
           'PASSKEY_BUSY_NETWORK',
-          'Too many new accounts from this network right now.'
+          'Too many requests from this network right now.'
         )
       }
     }
+    // The caps are checked here and counted when the account is made, so
+    // the answers in flight (a challenge lasts five minutes) can pass a cap
+    // by a few accounts; each one still costs only one deploy fee.
     const userHandle = newUserHandle()
     const username = await newReaderHandle(ctx)
     const { cfg, challengeId, challenge, expiresAt } = await issue(
       ctx,
       'register',
       args.origin,
-      { userHandle, username }
+      opened.caller
+        ? { userHandle, username, caller: opened.caller }
+        : { userHandle, username }
     )
     // The passkey is saved under the handle the account will have.
     // The account gets the handle; the passkey is saved as "Quilltip".
@@ -449,7 +486,7 @@ export const beginAddPasskey = mutation({
     options: creationOptionsValidator,
   }),
   handler: async (ctx, args) => {
-    registrationOpen()
+    addsOpen()
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
@@ -471,6 +508,11 @@ export const beginAddPasskey = mutation({
     // when the passkey will get a payment account.
     if (!isStellarAddressVerified(user, readChainEnv().passphrase)) {
       accountDeployer()
+      for (const [key, max, ms] of ACCOUNT_CAPS) {
+        if (!(await peekFixedWindow(ctx, key, max, ms)).ok) {
+          fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
+        }
+      }
     }
     const userHandle = newUserHandle()
     const { cfg, challengeId, challenge, expiresAt } = await issue(
@@ -534,6 +576,7 @@ export const consumeChallenge = internalMutation({
       rpId: row.rpId,
       userHandle: row.userHandle ?? null,
       username: row.username ?? null,
+      caller: row.caller ?? null,
     }
   },
 })
@@ -565,6 +608,23 @@ export function registrationOpen(
 ) {
   if (env.PASSKEY_REGISTRATION !== 'open') {
     fail('PASSKEY_UNAVAILABLE', 'Passkeys are not set up here.')
+  }
+}
+
+/**
+ * The switch for adding a passkey to an account that has a password, closed
+ * by default: open only when the deployment also sets `PASSKEY_ADD=open`,
+ * exactly. An add is not behind the caller gate (it is a signed-in step,
+ * and the gate's route knows no session), so while it is closed a password
+ * sign-up cannot be turned into a passkey account the sponsor pays for.
+ * Opened, an add that makes an account counts against the same caps.
+ */
+export function addsOpen(
+  env: Record<string, string | undefined> = process.env
+) {
+  registrationOpen(env)
+  if (env.PASSKEY_ADD !== 'open') {
+    fail('PASSKEY_UNAVAILABLE', 'Adding a passkey is not open here.')
   }
 }
 
@@ -605,6 +665,16 @@ async function refuseKnownCredential(ctx: MutationCtx, credentialId: string) {
     .first()
   if (known || account) {
     fail('CREDENTIAL_IN_USE', 'That passkey is already in use.')
+  }
+}
+
+/** Counts one new account against the caps for everyone. */
+async function countAccount(ctx: MutationCtx) {
+  for (const [key, max, ms] of ACCOUNT_CAPS) {
+    const limit = await consumeFixedWindow(ctx, key, max, ms)
+    if (!limit.ok) {
+      fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
+    }
   }
 }
 
@@ -665,6 +735,8 @@ export const createAccount = internalMutation({
     userHandle: v.string(),
     /** The handle the passkey was saved under (`beginRegistration`). */
     username: v.union(v.string(), v.null()),
+    /** The caller key the challenge was issued to, if one was counted. */
+    caller: v.union(v.string(), v.null()),
     rpId: v.string(),
     salt: saltValidator,
   },
@@ -675,12 +747,19 @@ export const createAccount = internalMutation({
     // A credential id already known, under any key, is never registered
     // again: that would be its owner's account.
     await refuseKnownCredential(ctx, args.verified.credentialId)
-    for (const [key, max, ms] of ACCOUNT_CAPS) {
-      const limit = await consumeFixedWindow(ctx, key, max, ms)
-      if (!limit.ok) {
-        fail('ACCOUNTS_PAUSED', 'New accounts are paused. Try again later.')
+    // Counted here, when the account is made, not when a challenge is
+    // issued: a screen left open renews challenges without using them.
+    if (args.caller) {
+      for (const [key, max, ms] of callerAccountCaps(args.caller)) {
+        if (!(await consumeFixedWindow(ctx, key, max, ms)).ok) {
+          fail(
+            'PASSKEY_BUSY_NETWORK',
+            'Too many new accounts from this network right now.'
+          )
+        }
       }
     }
+    await countAccount(ctx)
     const now = Date.now()
     // Free when the challenge was issued; taken since only by a rare race,
     // and then the account gets another (the passkey keeps its saved name).
@@ -725,7 +804,7 @@ export const attachPasskey = internalMutation({
   },
   returns: v.object({ withAccount: v.boolean() }),
   handler: async (ctx, args) => {
-    registrationOpen()
+    addsOpen()
     checkSalt(args.salt)
     const user = await ctx.db.get(args.userId)
     if (!user) fail('NOT_SIGNED_IN', 'Sign in first.')
@@ -739,6 +818,8 @@ export const attachPasskey = internalMutation({
       user,
       readChainEnv().passphrase
     )
+    // An account costs a deploy fee, whichever way it is made.
+    if (withAccount) await countAccount(ctx)
     await insertCredential(
       ctx,
       args.userId,
@@ -842,6 +923,7 @@ export async function authorizePasskey(
         verified,
         userHandle: issued.userHandle!,
         username: issued.username,
+        caller: issued.caller,
         rpId: issued.rpId,
         salt: newAccountSalt(),
       })
@@ -910,7 +992,7 @@ export const addPasskey = action({
     try {
       // Before the password check and the challenge: a closed switch writes
       // nothing.
-      registrationOpen()
+      addsOpen()
       // At the moment of adding, not only when it started: the session still
       // exists and is young, and the person proves a credential the account
       // already has. A stolen token alone cannot plant a key.
@@ -1092,7 +1174,13 @@ export const pruneLimits = internalMutation({
     const cutoff = Date.now() - 24 * 60 * 60 * 1000
     let removed = 0
     let full = false
-    for (const prefix of [CALLER_LIMIT_PREFIX, ADD_LIMIT_PREFIX]) {
+    // A row a day old is past its window: the longest one, a caller's
+    // accounts per day, is a day.
+    for (const prefix of [
+      CALLER_LIMIT_PREFIX,
+      ADD_LIMIT_PREFIX,
+      ACCOUNT_CALLER_PREFIX,
+    ]) {
       // Old rows only, a page at a time; a full page runs again, so rows
       // still in use ahead of old ones never hide them for ever.
       const rows = await ctx.db
