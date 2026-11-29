@@ -2427,10 +2427,12 @@ test('a funded reader on a browser without key storage gets choices, not a set-u
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText(LINES.gate)
   await expect(sheet).toContainText('to Tomás Reyes')
-  // The store cannot open, as in a private window: the sheet says so.
+  // The store cannot open: the general words, with no claim of a
+  // private window.
   await expect(sheet).toContainText(
-    'A private window cannot tip from your balance. Your balance stays as it is. Open this line in a normal window to tip.'
+    'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
   )
+  await expect(sheet).not.toContainText('private window')
   // Never a wallet prompt, quick tips, a lost balance or the testnet line.
   await expect(sheet).not.toContainText(
     /wallet|quick tips|lost|locked|testnet/i

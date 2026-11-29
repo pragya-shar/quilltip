@@ -7,11 +7,12 @@ import type { DeviceKind } from '@/lib/payments/types'
  * can use and never read (a non-extractable WebCrypto Ed25519 key kept in
  * IndexedDB).
  * - `checking`: the check runs.
- * - `no`: only from evidence, twice: the key store could not be opened, or
- *   the engine failed the key check, on a first try and on a fresh second
- *   try 300 ms later. One failure is not "cannot".
+ * - `no`: only from evidence, twice: the engine answered that it cannot
+ *   make the key, or the key store could not be opened, on a first try and
+ *   on a fresh second try 300 ms later. One failure is not "cannot".
  * - `yes`: the store opens and the engine passes.
- * - `unknown`: not checked (the device state is not read, or it is ready).
+ * - `unknown`: not checked (the device state is not read, or it is ready),
+ *   or a check threw on both tries, which proves nothing.
  * Nothing is kept past this page load.
  */
 export type KeyHold = 'checking' | 'yes' | 'no' | 'unknown'
@@ -27,7 +28,8 @@ export type KeyChecks = {
   wait: (ms: number) => Promise<void>
 }
 
-const liveChecks: KeyChecks = {
+/** The browser's own checks (exported for tests). */
+export const liveKeyChecks: KeyChecks = {
   store: () =>
     openTabDb().then(
       () => true,
@@ -43,14 +45,34 @@ const liveChecks: KeyChecks = {
   wait: (ms) => new Promise((done) => setTimeout(done, ms)),
 }
 
-/** A check that must fail twice, 300 ms apart, the second time fresh. */
+/** One try of a check: true, false (a definite answer), or a throw, which
+ * proves nothing either way. A check that throws before its promise counts
+ * the same. */
+type Try = 'pass' | 'fail' | 'threw'
+function tryOnce(check: () => Promise<boolean>): Promise<Try> {
+  return Promise.resolve()
+    .then(check)
+    .then(
+      (ok) => (ok ? 'pass' : 'fail'),
+      () => 'threw' as const
+    )
+}
+
+/**
+ * A check tried twice, 300 ms apart, the second time fresh: it passes when
+ * either try passes; it fails only when both tries answer "no"; anything
+ * else (a throw on either try) is not known.
+ */
 async function twice(
   check: (fresh: boolean) => Promise<boolean>,
   wait: KeyChecks['wait']
-): Promise<boolean> {
-  if (await check(false)) return true
+): Promise<Try> {
+  const first = await tryOnce(() => check(false))
+  if (first === 'pass') return 'pass'
   await wait(KEY_CHECK_RETRY_MS)
-  return check(true)
+  const second = await tryOnce(() => check(true))
+  if (second === 'pass') return 'pass'
+  return first === 'fail' && second === 'fail' ? 'fail' : 'threw'
 }
 
 /** Why the money layer could not use this device's key store, when it
@@ -60,37 +82,50 @@ export type DeviceCause = 'no-lock' | 'no-storage' | null | undefined
 
 /**
  * Why this browser cannot hold the key, when the evidence says: no Web
- * Locks (the layer's cause), or a key store that cannot open (as in a
- * private window). Null when the engine failed the key check, or with no
- * "no" answer.
+ * Locks (the layer's cause), or a key store that does not open although
+ * the engine can make the key (site data blocked, a full disk, a private
+ * window). Null when the engine itself cannot (an older browser), or with
+ * no "no" answer.
  */
-export type KeyCause = 'no-lock' | 'private' | null
+export type KeyCause = 'no-lock' | 'no-storage' | null
 
 export type KeyCheck = { hold: Exclude<KeyHold, 'checking'>; cause: KeyCause }
 
+const UNKNOWN: KeyCheck = { hold: 'unknown', cause: null }
+
+/**
+ * The answer, never a rejection: a check that throws is a failed try, and
+ * a check that throws on both tries is not known ("unknown": the set-up
+ * stays). The engine is checked first, so an engine that cannot make the
+ * key is told so in the general words, whatever its store does.
+ */
 export async function keyCheckOf(
   deviceKind: DeviceKind | null | undefined,
-  checks: KeyChecks = liveChecks,
+  checks: KeyChecks = liveKeyChecks,
   cause: DeviceCause = null
 ): Promise<KeyCheck> {
-  if (deviceKind === null || deviceKind === undefined)
-    return { hold: 'unknown', cause: null }
-  if (deviceKind === 'ready' || deviceKind === 'unchecked')
-    return { hold: 'unknown', cause: null }
+  if (deviceKind === null || deviceKind === undefined) return UNKNOWN
+  if (deviceKind === 'ready' || deviceKind === 'unchecked') return UNKNOWN
   if (deviceKind === 'storage-unavailable' && cause === 'no-lock')
     return { hold: 'no', cause: 'no-lock' }
-  // The money layer reads any error of its key store as
-  // `storage-unavailable`: the store is opened again here before "no".
-  if (!(await twice(() => checks.store(), checks.wait)))
-    return { hold: 'no', cause: 'private' }
-  if (!(await twice(checks.engine, checks.wait)))
-    return { hold: 'no', cause: null }
-  return { hold: 'yes', cause: null }
+  try {
+    const engine = await twice(checks.engine, checks.wait)
+    if (engine === 'threw') return UNKNOWN
+    if (engine === 'fail') return { hold: 'no', cause: null }
+    // The money layer reads any error of its key store as
+    // `storage-unavailable`: the store is opened again here before "no".
+    // A store that throws (no IndexedDB at all) is a store that cannot open.
+    const store = await twice(() => checks.store(), checks.wait)
+    if (store === 'pass') return { hold: 'yes', cause: null }
+    return { hold: 'no', cause: 'no-storage' }
+  } catch {
+    return UNKNOWN
+  }
 }
 
 export async function keyHoldOf(
   deviceKind: DeviceKind | null | undefined,
-  checks: KeyChecks = liveChecks,
+  checks: KeyChecks = liveKeyChecks,
   cause: DeviceCause = null
 ): Promise<Exclude<KeyHold, 'checking'>> {
   return (await keyCheckOf(deviceKind, checks, cause)).hold

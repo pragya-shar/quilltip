@@ -112,20 +112,30 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   useEffect(() => {
     if (!needsCheck || deviceKind === null) return
     let current = true
-    void keyCheckOf(deviceKind, undefined, deviceCause).then(
-      ({ hold, cause }) => {
+    // keyCheckOf never rejects; the catch is a last guard, so the bar can
+    // never be left checking.
+    void keyCheckOf(deviceKind, undefined, deviceCause)
+      .catch(() => ({ hold: 'unknown' as const, cause: null }))
+      .then(({ hold, cause }) => {
         if (current) setChecked({ kind: deviceKind, hold, cause })
-      }
-    )
+      })
     return () => {
       current = false
     }
   }, [needsCheck, deviceKind, deviceCause])
-  const shownHold: KeyHold = !needsCheck
-    ? 'unknown'
-    : checked?.kind === deviceKind
-      ? checked.hold
-      : 'checking'
+  // The bar offers the set-up, but the device reading has not come: the
+  // answer is not known yet, so a press waits for it.
+  const deviceLoading =
+    tip.unavailable === 'device' &&
+    deviceKind === null &&
+    balance.device === 'loading'
+  const shownHold: KeyHold = deviceLoading
+    ? 'checking'
+    : !needsCheck
+      ? 'unknown'
+      : checked?.kind === deviceKind
+        ? checked.hold
+        : 'checking'
   const keyCause: KeyCause =
     shownHold === 'no' && checked ? checked.cause : null
   useEffect(

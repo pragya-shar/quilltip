@@ -18,19 +18,13 @@ import { lineAddress } from './lineAddress'
  */
 /** What the sheet says: by cause when it is known, and whether the
  * balance covers this tip. */
-export function noteOf(
-  cause: NoKeyTipProps['cause'],
-  funded: boolean,
-  onLine: boolean
-): string {
+export function noteOf(cause: NoKeyTipProps['cause'], funded: boolean): string {
   if (cause === 'no-lock')
     return funded
       ? 'This browser cannot tip from your balance. Your balance stays as it is, and an updated browser can tip from it.'
       : 'This browser cannot tip from a balance. In an updated browser you can add money and tip.'
-  if (cause === 'private')
-    return funded
-      ? `A private window cannot tip from your balance. Your balance stays as it is. Open this ${onLine ? 'line' : 'article'} in a normal window to tip.`
-      : 'A private window cannot tip from a balance. In a normal window you can add money and tip.'
+  // An engine that cannot make the key, a store that does not open, or no
+  // known cause: the general words.
   return funded
     ? 'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
     : 'This browser cannot tip from a balance. In a normal window of an updated browser you can add money and tip.'
@@ -56,7 +50,7 @@ export default function NoKeyTip({
           </>
         ) : null
       }
-      note={noteOf(props.cause, props.funded, onLine)}
+      note={noteOf(props.cause, props.funded)}
       dismissLabel="Keep reading"
       onDismiss={close}
     >
