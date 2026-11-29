@@ -343,11 +343,10 @@ test.describe('every money scenario', () => {
         await expect(root.locator('.qt-pocket__rows > li')).toHaveCount(
           want.rows
         )
-      const text = (await root.innerText()).replace(/\s+/g, ' ')
-      for (const t of want.texts ?? [])
-        if (typeof t === 'string') expect(text).toContain(t)
-        else expect(await root.innerText()).toMatch(t)
-      for (const t of want.absent ?? []) expect(text).not.toMatch(t)
+      for (const expected of want.texts ?? [])
+        await expect(root).toContainText(expected, { useInnerText: true })
+      for (const absent of want.absent ?? [])
+        await expect(root).not.toContainText(absent, { useInnerText: true })
       // The first release offers no control that does nothing.
       await expect(root.getByRole('button', { name: /Add money/ })).toHaveCount(
         0
