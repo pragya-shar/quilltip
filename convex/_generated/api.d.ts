@@ -78,7 +78,10 @@ import type * as lib_chain_tabEventHandlers from "../lib/chain/tabEventHandlers.
 import type * as lib_chain_tabLedger from "../lib/chain/tabLedger.js";
 import type * as lib_chain_tabOutside from "../lib/chain/tabOutside.js";
 import type * as lib_chain_tabReadiness from "../lib/chain/tabReadiness.js";
+import type * as lib_chain_tipPlan from "../lib/chain/tipPlan.js";
 import type * as lib_chain_tipPrepare from "../lib/chain/tipPrepare.js";
+import type * as lib_chain_tokenShares from "../lib/chain/tokenShares.js";
+import type * as lib_chain_tokens from "../lib/chain/tokens.js";
 import type * as lib_chain_verify from "../lib/chain/verify.js";
 import type * as lib_chain_voucher from "../lib/chain/voucher.js";
 import type * as lib_counts_public from "../lib/counts/public.js";
@@ -237,7 +240,10 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/tabLedger": typeof lib_chain_tabLedger;
   "lib/chain/tabOutside": typeof lib_chain_tabOutside;
   "lib/chain/tabReadiness": typeof lib_chain_tabReadiness;
+  "lib/chain/tipPlan": typeof lib_chain_tipPlan;
   "lib/chain/tipPrepare": typeof lib_chain_tipPrepare;
+  "lib/chain/tokenShares": typeof lib_chain_tokenShares;
+  "lib/chain/tokens": typeof lib_chain_tokens;
   "lib/chain/verify": typeof lib_chain_verify;
   "lib/chain/voucher": typeof lib_chain_voucher;
   "lib/counts/public": typeof lib_counts_public;
