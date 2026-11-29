@@ -879,6 +879,7 @@ describe('registration verification', () => {
     const s = await seed(t)
     const p = await prepare(t, s)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         rpcEvent(
           registered({
@@ -911,6 +912,7 @@ describe('registration verification', () => {
       reason: 'send_error',
     })
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         rpcEvent(
           registered({
@@ -1159,6 +1161,7 @@ describe('author change', () => {
     ]
     const p = await prepare(t, s, splits)
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         rpcEvent(
           registered({
@@ -1204,6 +1207,7 @@ describe('author change', () => {
   it('refuses an accept signed by an address that was not proposed', async () => {
     const { t, s, reg } = await moveSetup()
     await t.mutation(internal.chain.indexer.ingestBackfill, {
+      inChainOrder: true,
       events: [
         rpcEvent(
           proposed({

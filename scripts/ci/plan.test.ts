@@ -307,6 +307,7 @@ describe('Required in ci.yml', () => {
     CONTRACTS_INTEGRATION_RESULT: 'success',
     E2E_FIXTURES_RESULT: 'success',
     E2E_AUTH_RESULT: 'success',
+    E2E_AUTH_WEBKIT_RESULT: 'success',
   }
   const required = (env: Record<string, string>) =>
     spawnSync('bash', ['-c', script], {
@@ -339,6 +340,11 @@ describe('Required in ci.yml', () => {
       0
     )
     expect(required({ PLAN_APP: '', PERF_BUDGET_RESULT: 'skipped' })).toBe(1)
+    expect(
+      required({ PLAN_APP: 'false', E2E_AUTH_WEBKIT_RESULT: 'skipped' })
+    ).toBe(0)
+    expect(required({ E2E_AUTH_WEBKIT_RESULT: 'skipped' })).toBe(1)
+    expect(required({ E2E_AUTH_WEBKIT_RESULT: 'failure' })).toBe(1)
   })
 
   it('fails when a job failed or was cancelled, planned or not', () => {

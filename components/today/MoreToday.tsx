@@ -43,7 +43,7 @@ export function MoreToday({ items }: { items: TodayMoreItem[] }) {
             <p className="qt-today__item-meta">
               <Avatar name={item.author.name} size={24} decorative />
               <span className="qt-today__item-by">
-                {item.author.name}
+                <bdi>{item.author.name}</bdi>
                 <span aria-hidden="true"> · </span>
                 <span className="qt-visually-hidden">, </span>
                 {item.readMinutes} min

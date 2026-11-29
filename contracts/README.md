@@ -70,6 +70,10 @@ npx prettier --write contracts/shared/test-vectors.json
 | `tab/testdata/upgrade_probe.wasm` | Upgrade test fixture: this crate built with `--features upgrade-probe` (`src/probe.rs`)      |
 | `tab/fuzz/`                       | cargo-fuzz targets `settle_vouchers` and `voucher_decode` (own workspace, nightly toolchain) |
 
+`tab/testdata/tab_v3_2773ff1e.wasm` is the old-state upgrade fixture: the
+Tab code deployed on testnet before grants, read from the network (SHA-256
+`2773ff1e…`).
+
 The resource figures at the maximum batch print with:
 
 ```bash

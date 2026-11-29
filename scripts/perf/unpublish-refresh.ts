@@ -55,6 +55,7 @@ const BASE_URL = process.env.PERF_BASE_URL ?? `http://127.0.0.1:${APP_PORT}`
 const CACHE_SECONDS = 60
 
 const PROSE = READING.prose
+const OLD_TEXT = 'The original writer left a blue notebook on the windowsill.'
 const NEW_TEXT = 'A different article now lives at this address.'
 const RENAMED = `${FIXTURE_WRITER}-renamed`
 const FALLBACK_TEXT = 'could not be loaded right now'
@@ -178,11 +179,11 @@ async function afterOutage() {
 }
 
 /** Loads a published article twice, so its copy is cached. */
-async function warm(label: string, path: string) {
+async function warm(label: string, path: string, expectedText = PROSE) {
   for (let i = 0; i < 2; i++)
     await expectLoad(`${label}, published`, path, 'page', {
       status: 200,
-      has: [PROSE],
+      has: [expectedText],
     })
 }
 
@@ -333,13 +334,16 @@ async function main() {
 
     // Deleted, and the slug taken by another article.
     const replaced = fixtureArticlePath(5)
-    await warm('replace', replaced)
+    // Other published articles share the fixture opening and can appear in Read more.
+    // Use prose unique to this article to detect a stale response after replacement.
+    replaceFixtureArticle('fixture-article-5', OLD_TEXT)
+    await warm('replace', replaced, OLD_TEXT)
     replaceFixtureArticle('fixture-article-5', NEW_TEXT)
     for (const kind of ['page', 'navigation'] as const)
       await expectLoad('slug taken by another article', replaced, kind, {
         status: 200,
         has: [NEW_TEXT],
-        lacks: [PROSE],
+        lacks: [OLD_TEXT],
       })
 
     // The writer changed handle: the old addresses redirect. The proxy

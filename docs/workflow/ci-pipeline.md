@@ -133,9 +133,13 @@ from `import.meta.url`, a template `import()`, a child process.
   under another name, `fs.cpSync`, `realpathSync`, and
   `createRequire().resolve`.
 - A problem in the shard list (a shard naming a missing suite, a suite whose
-  server is gone, a shard with no suite, a suite in no shard) makes What
-  changed plan everything, run the suites in no shard as one more shard, and
-  print each problem with the entry to change.
+  server is gone, a shard with no suite, a suite that names a shard of its
+  own which does not list it, a suite in no shard) makes What changed plan
+  everything, run the suites in no shard as one more shard, and print each
+  problem with the entry to change.
+- A surface suite runs in the shard `surfaces` unless it names a shard of its
+  own (`shard` in `e2e/suites/<package>.ts`), for a suite too long to share
+  that shard's 15 minutes. `@surfaces` then leaves it out; `add-money` is one.
 
 ## Run the same steps locally
 

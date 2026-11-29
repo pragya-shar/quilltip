@@ -115,12 +115,15 @@ export type PaymentsState = {
   registrations: Record<string, TipRegistration>
   /** Taps made before the engine was ready, by control id. */
   queuedTaps: Record<string, QueuedTap>
-  /** Controls whose early tap waited too long and was dropped: nothing was
-   * sent, and the control says so until its next press. */
+  /** Controls whose early tap was dropped (it waited past 3 s, or its
+   * amount is not offered): nothing was sent, and the control says so
+   * until its next press. */
   missedTaps: Record<string, true>
   watches: { writer: number; earnings: number }
   /** Mounted payments shells (the root layout mounts one). */
   shells: number
+  /** Waiting tips their reader pressed Send on, for the engine to send. */
+  waitingSends: string[]
   /** The user and session the server answered for, `<userId>|<sessionId>`,
    * claimed by the engine (`claim`) before it publishes; null when none. */
   owner: string | null
@@ -149,6 +152,7 @@ let state: PaymentsState = {
   registrations: {},
   watches: { writer: 0, earnings: 0 },
   shells: 0,
+  waitingSends: [],
   session: null,
 }
 
@@ -355,6 +359,18 @@ export const paymentsStore = {
     const { [id]: _taken, ...rest } = state.queuedTaps
     set({ queuedTaps: rest })
     return tap
+  },
+  /** A taken tap was not sent (its amount is not offered): the control
+   * says nothing was sent until its next press. */
+  missTap(id: string) {
+    set({ missedTaps: { ...state.missedTaps, [id]: true } })
+  },
+  /** The reader pressed Send on a tip kept waiting through an account
+   * switch: the engine sends it once, if the session still names them. */
+  sendWaiting(requestId: string) {
+    if (state.waitingSends.includes(requestId)) return
+    set({ waitingSends: [...state.waitingSends, requestId] })
+    engineWanted?.()
   },
   /** The control was pressed again: it no longer says nothing was sent. */
   clearMissed(id: string) {

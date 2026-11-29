@@ -1,0 +1,95 @@
+/**
+ * You in the real application shell, rendered in the browser: the route
+ * (app/(app)/(signed-in)/you/page.tsx), its sheets and the shell's
+ * sign-out watch. The backend, Convex hooks, auth actions, the photo upload,
+ * next/link and next/navigation are stand-ins (see server.mjs).
+ *
+ *   ?seed=signed-in (default) | signed-out | new   a fresh backend (new: an
+ *   account as sign-up makes it, with no name and a made-up handle)
+ *   ?balance=<cents>[&converted=1]            the balance the shell reads
+ *   /                                         a stand-in Today, for sign-out
+ */
+import { createRoot } from 'react-dom/client'
+import '../../../system/system.css'
+import '../../../shell/shell.css'
+import '../system/fixture.css'
+import { ToastRegion } from '../../../system/components/ToastRegion'
+import { AppShell } from '../../../shell/AppShell'
+import { SheetHost } from '../../../shell/SheetHost'
+import { SignOutWatch } from '../../../shell/SignOutWatch'
+import {
+  BalanceSourceContext,
+  type BalanceReading,
+} from '../../../shell/balance'
+import YouRoute from '../../../app/(app)/(signed-in)/you/page'
+import * as backend from './backend'
+
+declare global {
+  interface Window {
+    __you: {
+      state: () => backend.YouState
+      latency: (ms: number) => void
+      failNext: (name: string) => void
+      failUpload: () => void
+      feedbackSent: (n: number) => void
+    }
+  }
+}
+
+const params = new URLSearchParams(location.search)
+const seed = params.get('seed')
+// ?balance=<cents>[&converted=1]: the shell's reading shows that balance,
+// written as the money layer writes it. Without it, no figure is known.
+const balanceCents = params.get('balance')
+const held =
+  balanceCents === null
+    ? null
+    : {
+        cents: Number(balanceCents),
+        display: '$' + (Number(balanceCents) / 100).toFixed(2),
+        converted: params.get('converted') === '1',
+      }
+if (seed) {
+  backend.reset((s) => {
+    if (seed === 'signed-out') s.user = null
+    if (seed === 'new' && s.user)
+      s.user = { ...s.user, name: '', username: 'q1af2e7b996544ff888a' }
+  })
+  history.replaceState(null, '', location.pathname)
+}
+window.__you = {
+  state: () => backend.current(),
+  latency: (ms) => backend.update((s) => void (s.latencyMs = ms)),
+  failNext: (name) => backend.update((s) => void (s.failNext = name)),
+  failUpload: () => backend.update((s) => void (s.failUpload = true)),
+  feedbackSent: (n) => backend.update((s) => void (s.feedbackThisHour = n)),
+}
+
+const useReading = (): BalanceReading =>
+  backend.current().user
+    ? held
+      ? { auth: 'signed-in', available: held, status: 'ready' }
+      : { auth: 'signed-in', available: null, status: 'unavailable' }
+    : { auth: 'signed-out', available: null, status: 'unavailable' }
+
+createRoot(document.getElementById('root')!).render(
+  <BalanceSourceContext.Provider value={useReading}>
+    <AppShell
+      beside={
+        <>
+          <SheetHost />
+          <ToastRegion />
+          <SignOutWatch />
+        </>
+      }
+    >
+      {location.pathname === '/you' ? (
+        <YouRoute />
+      ) : (
+        <main>
+          <h1>Today</h1>
+        </main>
+      )}
+    </AppShell>
+  </BalanceSourceContext.Provider>
+)

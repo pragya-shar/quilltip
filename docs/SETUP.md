@@ -216,7 +216,7 @@ the article will be stored permanently.
   for new and existing emails. Mark entries invited with
   `waitlist:invite` (dry run unless `"apply": true`) and send the invitation
   yourself. A new account with the same email marks the entry `joined`.
-- **Feedback:** signed-in people send feedback from `/dashboard/feedback`
+- **Feedback:** signed-in people send feedback from Send feedback on `/you`
   (5 per person per hour). Read it with `feedback:listRecent`.
 - **Usage metrics:** `betaMetrics:getUsageMetrics` is an internal action for
   people with deployment access. It reads each table in pages and excludes
@@ -420,22 +420,6 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 bunx playwright test e2e/site-chrome.s
 Install Playwright's Chromium browser if the runner requests it. See
 [playwright.config.ts](../playwright.config.ts) for defaults and
 [behavioral QA](workflow/qa-checklist.md) for evidence requirements.
-
-The console test command runs both the live public-page console suite and all
-seven article selection regressions:
-
-```bash
-PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 bun run test:e2e:eng-224
-```
-
-Start a production build (`bun run build`, then `bun run start`) at the selected
-URL first; development-mode console messages intentionally fail the live suite.
-Neither suite requires sign-in credentials. The selection regressions use
-isolated DOM fixtures and can also run without an app server or backend:
-
-```bash
-bunx playwright test e2e/article-console-selection.spec.ts
-```
 
 Signed-in navigation coverage lives in `e2e/account-navigation.spec.ts`. Run it
 against a frontend configured for a **development** Convex deployment, using a

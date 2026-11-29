@@ -10,8 +10,11 @@ export type AuthMode = 'sign-in' | 'create'
 export type AuthFailure = {
   field: 'email' | 'password' | null
   message: string
-  /** Set when creating an account met an email that already has one. */
-  code?: 'email-in-use'
+  /**
+   * `email-in-use` when creating an account met an email that already has
+   * one; a passkey failure's code otherwise (`passkeySignInFailure`).
+   */
+  code?: 'email-in-use' | (string & {})
 }
 
 /**

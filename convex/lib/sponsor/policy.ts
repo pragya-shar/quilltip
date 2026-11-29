@@ -509,9 +509,9 @@ export function accountConstructorArgs(
 
 /**
  * Reads the verified signer key (hex: the 65-byte uncompressed P-256 public
- * key, then the credential id). The policy does not tie the credential id to
- * the address: the salt is the caller's, and `expectedContractId` names the
- * address.
+ * key, then the credential id). The address is the sponsor's own creation
+ * at `expectedContractId`; the salt in it is the caller's, and only the
+ * sponsor can create at that address.
  */
 function signerKeyBytes(hex: string): Buffer {
   const min = (P256_KEY_BYTES + MIN_CREDENTIAL_ID_BYTES) * 2
@@ -587,8 +587,9 @@ export function checkDeployPayload(args: {
       'The payload does not create the expected account.'
     )
   }
-  // The deployer is public, so the code and address alone do not make an
-  // account ours: its only signer must be the passkey that was verified.
+  // The deployer is the sponsor, but code and address alone still do not
+  // make an account the person's: its only signer must be the passkey that
+  // was verified.
   const signerKey = signerKeyBytes(args.signerKey)
   const expectedArgs = accountConstructorArgs(args.verifier, signerKey)
   const gotArgs = create.constructorArgs

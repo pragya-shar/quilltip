@@ -49,6 +49,21 @@ crons.interval(
   internal.walletLink.pruneWalletChallenges
 )
 
+crons.interval(
+  'prune passkey challenges',
+  { hours: 6 },
+  internal.passkeys.pruneChallenges,
+  {}
+)
+
+// Restart passkey account deploys whose attempt died while it held the row.
+crons.interval(
+  'sweep stuck passkey deploys',
+  { minutes: 10 },
+  internal.passkeyAccountStore.sweepStuckDeploys,
+  {}
+)
+
 // Refresh the XLM/USD price cache. The browser reads the cached value via
 // xlmPrice.getCachedXlmPrice rather than calling Coingecko/Coincap/Binance/
 // Kraken directly, which collapses the CSP allowlist and amortises oracle
@@ -146,6 +161,24 @@ crons.interval(
   'check sponsor readiness',
   { minutes: 10 },
   internal.sponsor.checkReadiness,
+  {}
+)
+
+// Practice money: close grants from the network's answer (convex/practice.ts
+// reconcile). It runs while grants are off too, so no grant stays open.
+crons.interval(
+  'reconcile practice grants',
+  { minutes: 2 },
+  internal.practice.reconcile,
+  {}
+)
+
+// Practice treasury readiness (convex/practice.ts checkReadiness): the key,
+// the grantor role, the floor plus one gift, recorded with a time.
+crons.interval(
+  'check practice treasury readiness',
+  { minutes: 10 },
+  internal.practice.checkReadiness,
   {}
 )
 

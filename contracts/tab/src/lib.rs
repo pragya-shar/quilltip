@@ -18,12 +18,15 @@ mod storage;
 mod test;
 
 #[cfg(not(feature = "upgrade-probe"))]
-pub use contract::{QuillTipTab, QuillTipTabClient, ROLE_PAUSER, ROLE_SETTLER, ROLE_UPGRADER};
+pub use contract::{
+    QuillTipTab, QuillTipTabClient, ROLE_GRANTOR, ROLE_PAUSER, ROLE_SETTLER, ROLE_UPGRADER,
+};
 pub use errors::TabError;
 pub use storage::{
-    ReaderAccount, SessionKey, SettleSummary, TabConfig, Voucher, MAX_ACCEPTOR_KEYS,
-    MAX_KEY_LIFETIME, MAX_SETTLE_BATCH, SCHEMA_VERSION, SETTLE_GRACE, SKIP_KEY_EXPIRED,
-    SKIP_KEY_UNKNOWN, SKIP_NOT_ACCEPTED, SKIP_SHORTFALL, SKIP_STALE, WITHDRAW_DELAY,
+    GiftKey, ReaderAccount, SessionKey, SettleSummary, TabConfig, Voucher, MAX_ACCEPTOR_KEYS,
+    MAX_GRANT_KEY_LIFETIME, MAX_KEY_LIFETIME, MAX_SETTLE_BATCH, SCHEMA_VERSION, SETTLE_GRACE,
+    SKIP_KEY_EXPIRED, SKIP_KEY_UNKNOWN, SKIP_NOT_ACCEPTED, SKIP_SHORTFALL, SKIP_STALE,
+    WITHDRAW_DELAY,
 };
 
 soroban_sdk::contractmeta!(key = "name", val = "quilltip-tab");

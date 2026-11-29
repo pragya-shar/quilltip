@@ -252,7 +252,10 @@ function eventXdr(spec: NftEventSpec, contractId = NFT): string {
 }
 
 async function ingest(t: T, events: RawRpcEvent[]) {
-  return t.mutation(internal.chain.indexer.ingestBackfill, { events })
+  return t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
+    events,
+  })
 }
 
 async function v2Rows(t: T) {

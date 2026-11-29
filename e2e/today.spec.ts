@@ -96,6 +96,10 @@ test.describe('first visit, signed out', () => {
   test('opens on the article: title, byline, a sentence, Read more', async ({
     page,
   }) => {
+    // Tall enough for the whole opening with any fonts: at 844 it fits by
+    // about 20 px, and a platform with wider fallback fonts shows a shorter
+    // cut (checked in "a phone too short for the whole opening").
+    await page.setViewportSize({ width: 390, height: 1000 })
     await page.goto('/')
     const opening = page.getByRole('article')
     await expect(
@@ -106,7 +110,7 @@ test.describe('first visit, signed out', () => {
     ).toHaveAttribute('href', '/fixture-writer')
     await expect(opening.getByText(SENTENCE)).toBeVisible()
     await expect(
-      opening.getByRole('link', { name: /^Read more: / })
+      opening.getByRole('link', { name: `Read more: ${TITLE}`, exact: true })
     ).toHaveAttribute(
       'href',
       // It continues where the opening stopped: paragraph 2 of the article.
@@ -194,13 +198,13 @@ test.describe('first visit, signed out', () => {
     await page.goto('/')
     const more = page.getByRole('region', { name: 'More to read' })
     const items = more.getByRole('listitem')
-    await expect(items).toHaveCount(8)
+    await expect(items).toHaveCount(12)
     await expect(
       page.getByText('You are up to date. New writing arrives through the day.')
     ).toBeVisible()
     const link = items.first().getByRole('link', { name: /^Read more: / })
     const href = await link.getAttribute('href')
-    expect(href).toMatch(/^\/fixture-writer\/fixture-article-\d$/)
+    expect(href).toMatch(/^\/fixture-writer\/fixture-article-\d+$/)
     // A real tap on the title, which the link's box covers.
     const title = items.first().getByRole('heading', { level: 3 })
     await title.scrollIntoViewIfNeeded()
@@ -290,13 +294,16 @@ test('worst-case text: right to left where it is Arabic, three title lines at mo
       )
     )
   for (const lines of titleLines) expect(lines).toBeLessThanOrEqual(3.05)
-  // Markup in a title shows as text.
-  await expect(
-    page.getByRole('heading', {
-      level: 3,
-      name: '<b>Bold</b> &amp; **not bold**',
-    })
-  ).toBeVisible()
+  // The twelve fixture articles cycle through seven titles. Both copies
+  // of the title with markup render those characters as text.
+  const markupTitles = page.getByRole('heading', {
+    level: 3,
+    name: '<b>Bold</b> &amp; **not bold**',
+    exact: true,
+  })
+  await expect(markupTitles).toHaveCount(2)
+  for (const title of await markupTitles.all())
+    await expect(title).toBeVisible()
 })
 
 test.describe('a phone too short for the whole opening', () => {
@@ -365,7 +372,46 @@ test.describe('a phone too short for the whole opening', () => {
   }
 
   test('a phone that fits it shows the whole opening', async ({ page }) => {
+    // Tall enough with any fonts (see the first visit's test).
+    await page.setViewportSize({ width: 390, height: 1000 })
     await page.goto('/')
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.hasAttribute('data-today-fit')
+      )
+    ).toBe(false)
+    await expect(
+      page.getByRole('article').getByRole('link', { name: /^Read more: / })
+    ).toHaveAttribute(
+      'href',
+      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+    )
+  })
+
+  test('an arrival from inside the app fits the opening too, and clears an old level', async ({
+    page,
+  }) => {
+    // Font metrics vary by platform. A client arrival must choose the
+    // same cut as a fresh visit at this size, even with a different old cut.
+    await page.setViewportSize({ width: 360, height: 640 })
+    await page.goto('/?title=long')
+    const root = page.locator('html')
+    await expect(root).toHaveAttribute('data-today-fit', /^[123]$/)
+    const fresh = (await root.getAttribute('data-today-fit'))!
+    const stale = fresh === '3' ? '1' : '3'
+    await page.goto(`/?arrive=client&stale=${stale}&title=long`)
+    const readMore = page
+      .getByRole('article')
+      .getByRole('link', { name: /^Read more: / })
+    await expect(readMore).toBeVisible()
+    await expect(root).toHaveAttribute('data-today-fit', fresh)
+    const box = (await readMore.boundingBox())!
+    const bar = (await page.locator('.qt-navbar__list').boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
+    // Tall enough: the old level goes, and the whole opening shows.
+    await page.setViewportSize({ width: 390, height: 1000 })
+    await page.goto('/?arrive=client&stale=3')
+    await expect(page.getByRole('article')).toBeVisible()
     expect(
       await page.evaluate(() =>
         document.documentElement.hasAttribute('data-today-fit')

@@ -53,11 +53,27 @@ export type SettlementState = 'accepted' | 'on-chain' | 'not-paid'
 export type NotPaidReason = 'shortfall' | 'expired' | 'rejected' | 'reset'
 
 /** Why this reader cannot tip from the balance here and now. */
+/** This device's quick-tip state in detail (`DeviceKeyView['kind']`). */
+export type DeviceKind =
+  | 'ready'
+  | 'pending'
+  | 'none'
+  | 'other-device'
+  | 'gone'
+  | 'expired'
+  | 'revoked'
+  | 'stopped'
+  | 'storage-unavailable'
+  | 'unchecked'
+
 export type UnavailableReason =
   | 'signed-out'
   | 'no-balance'
   | 'closing'
   | 'device'
+  /** This device holds an approval that cannot be checked yet (no ledger
+   * read): tipping waits, and nothing asks for a new approval. */
+  | 'device-checking'
   | 'own-article'
   | 'not-tippable'
   | 'settlement-off'
@@ -103,7 +119,15 @@ export type BalanceView = {
   pending: Money | null
   /** This device holds a key that can tip without a prompt. */
   deviceReady: boolean
-  device: 'loading' | 'ready' | 'needs-setup' | 'unavailable'
+  /** `checking`: this device holds an approval, but no ledger could be
+   * read to check its end; it waits rather than ask for a new one. */
+  device: 'loading' | 'checking' | 'ready' | 'needs-setup' | 'unavailable'
+  /**
+   * Why the device is in that state (`lib/tab-ui/key-plan.ts`
+   * `DeviceKeyView['kind']`: `none`, `expired`, `pending`, ...), for the tip
+   * button's words ("Set up to tip $1", "Renew to tip $1"). Null until read.
+   */
+  deviceKind?: DeviceKind | null
   limits: {
     perTip: Money
     dailyLeft: Money
@@ -164,6 +188,9 @@ export type ActivityItem = {
   at: number
   /** Accepted, not on chain, and older than settlement normally takes. */
   lagging: boolean
+  /** A tip kept unsent through an account switch: it waits for its
+   * reader to send it (`paymentsStore.sendWaiting`). */
+  waiting?: true
   txHash: string | null
   /** The exact token amounts, for the detail view. */
   exact: { token: 'XLM'; gross: string; net: string } | null
@@ -216,6 +243,13 @@ export type EarningsView = {
 }
 
 export type TipController = {
+  /**
+   * The target this controller sends for, when it sends: computed from the
+   * control's registration, so for a moment after the control's target
+   * changes it can still be the previous one. A control compares it with
+   * what it shows before it sends. Absent on controllers that never send.
+   */
+  target?: TipTarget
   state: TipPhase
   /** The amount the tip button states and sends; null when none fits. */
   amount: Money | null
@@ -231,10 +265,12 @@ export type TipController = {
   /** Signed in and the payments code is still loading: show the control. */
   warming: boolean
   /** A tap waits for the payments code; it is sent once, when ready, if
-   * that is within 3 s. */
+   * that is within 3 s and its amount is offered then. */
   queued: boolean
-  /** A tap waited more than 3 s for the payments code and was dropped:
-   * nothing was sent. True until the control is pressed again. */
+  /** An early tap was dropped and nothing was sent: it waited more than
+   * 3 s, or the amount pressed is not offered when the control is ready.
+   * True until the control is pressed again. A control blocked for another
+   * reason keeps that reason instead. */
   missed: boolean
   /** Null when this reader can tip here from the balance. */
   unavailable: UnavailableReason | null
@@ -272,7 +308,9 @@ export type OwnTipsView = {
 
 export type PaymentsRuntime = {
   useBalance(): BalanceView
-  useTip(target: TipTarget, meta: TipMeta): TipController
+  /** `id`: a control id the caller keeps across remounts (one per target),
+   * so a control drawn again reads the same phase. */
+  useTip(target: TipTarget, meta: TipMeta, id?: string): TipController
   useActivity(role: 'reader' | 'writer'): ActivityView
   useEarnings(): EarningsView
   /** This reader's own tips on an article with a tip control on the page. */

@@ -3,7 +3,7 @@
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
 import { ConvexReactClient } from 'convex/react'
 import type { ReactNode } from 'react'
-import { AuthSessionProvider } from '@/components/providers/AuthContext'
+import { AuthSessionProvider } from '@/components/providers/AuthSessionProvider'
 import { BalanceSourceContext } from './balance'
 import { useLiveBalance } from './liveBalance'
 import { LiveSignOutViewer } from './signOut/liveViewer'

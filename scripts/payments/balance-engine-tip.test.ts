@@ -12,7 +12,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import { PaymentsEngine } from '../../components/payments/PaymentsEngine'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
-import { shellController, viewsOf } from '../../lib/payments/runtime'
+import {
+  shellController,
+  shellRuntime,
+  viewsOf,
+} from '../../lib/payments/runtime'
 import { paymentsStore } from '../../lib/payments/store'
 import type { TipController, TipTarget } from '../../lib/payments/types'
 import { tokenNames } from './sessionToken'
@@ -22,6 +26,10 @@ import { tokenNames } from './sessionToken'
 
 const fake = vi.hoisted(() => ({
   user: 'reader-1',
+  /** The signer answers `checking` while the session has no ledger. */
+  checkWithLedger: false,
+  /** How often the engine asked the signer to retire older keys. */
+  retires: 0,
   /** What the signer was asked to send, in order. */
   sends: [] as {
     requestId: string
@@ -119,7 +127,14 @@ vi.mock('convex/react', () => ({
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({
     scope: { tabContractId: 'CTAB', readerAddress },
-    deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
+    deviceState: async (_devices: unknown, clock: unknown) =>
+      fake.checkWithLedger && !clock
+        ? { state: 'checking', keyId: null, view: 'unchecked' }
+        : { state: 'ready', keyId: 1, view: 'ready' },
+    retireAfterBind: async () => {
+      fake.retires++
+      return []
+    },
     send: (entry: OutboxEntry) => {
       fake.sends.push({
         requestId: entry.requestId,
@@ -212,6 +227,7 @@ afterEach(async () => {
   paymentsStore.setSession(null)
   answers.overrides.clear()
   answers.auth.isAuthenticated = true
+  fake.checkWithLedger = false
   detach?.()
   detach = null
   document.body.innerHTML = ''
@@ -312,6 +328,23 @@ describe('whose figures the engine publishes', () => {
 })
 
 describe('PaymentsEngine tip()', () => {
+  it('names the target each controller sends for, and follows a new one', async () => {
+    start()
+    const first = line('Line A', 0)
+    paymentsStore.register('control', { target: first, meta })
+    await mountEngine()
+    expect((await readyTip('control')).target).toEqual(first)
+    // The control's line changes: the next controller says so.
+    const second = line('Line B', 20)
+    await act(async () =>
+      paymentsStore.register('control', { target: second, meta })
+    )
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.control?.target).toEqual(second),
+      { timeout: 3000 }
+    )
+  })
+
   it('sends one tip for two calls in the same tick', async () => {
     start()
     paymentsStore.register('control', { target: line('Line A', 0), meta })
@@ -402,5 +435,188 @@ describe('PaymentsEngine tip()', () => {
       passage: lineA.kind === 'passage' ? lineA.passage : null,
     })
     expect(paymentsStore.get().queuedTaps.control).toBeUndefined()
+  })
+
+  it('sends nothing for a press made before it loaded when the amount pressed is not offered, and says so', async () => {
+    start()
+    // The reader's ladder tops out below the $1 on the button.
+    const session = answers.of('balance:session', fake.user) as {
+      limits: Record<string, unknown>
+    }
+    answers.overrides.set('balance:session', {
+      ...session,
+      limits: { ...session.limits, perTipCents: 50 },
+    })
+    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    await shellController('control').tip()
+    expect(paymentsStore.get().queuedTaps.control?.cents).toBe(100)
+
+    await mountEngine()
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
+      { timeout: 3000 }
+    )
+    expect(await settle()).toHaveLength(0)
+    expect(paymentsStore.get().queuedTaps.control).toBeUndefined()
+    expect(paymentsStore.get().tips.control?.missed).toBe(true)
+  })
+
+  it('keeps the daily-limit reason, not "nothing sent", for a press made before it loaded', async () => {
+    start()
+    // Today's limit is reached: the control is blocked for that reason.
+    const session = answers.of('balance:session', fake.user) as {
+      limits: Record<string, unknown>
+    }
+    answers.overrides.set('balance:session', {
+      ...session,
+      // Today's UTC day, so the test holds on any date.
+      limits: {
+        ...session.limits,
+        acceptedDay: new Date().toISOString().slice(0, 10),
+        acceptedTodayCents: 500,
+      },
+    })
+    paymentsStore.register('control', { target: line('Line A', 0), meta })
+    await shellController('control').tip()
+
+    await mountEngine()
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
+      { timeout: 3000 }
+    )
+    expect(await settle()).toHaveLength(0)
+    expect(paymentsStore.get().tips.control?.blocked).toBe('daily')
+    expect(paymentsStore.get().tips.control?.missed).toBe(false)
+  })
+})
+
+describe('a control id kept across a remount', () => {
+  /** A tip control drawn by `useTip`, as a surface's lazy code draws it. */
+  function Control({
+    id,
+    target,
+    tipMeta = meta,
+  }: {
+    id?: string
+    target: TipTarget
+    tipMeta?: typeof meta
+  }) {
+    shellRuntime.useTip(target, tipMeta, id)
+    return null
+  }
+  function mountControl(id: string | undefined, target: TipTarget) {
+    const el = document.createElement('div')
+    document.body.append(el)
+    const control = createRoot(el)
+    act(() => control.render(h(Control, { id, target })))
+    return control
+  }
+
+  it('keeps a "sending" phase when the control is drawn again with the same id', async () => {
+    start()
+    const target = line('Line A', 0)
+    let control = mountControl('kept', target)
+    await mountEngine()
+    const tip = await readyTip('kept')
+    await act(async () => tip.tip())
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
+      timeout: 3000,
+    })
+    expect(paymentsStore.get().tips.kept!.state.phase).toBe('sending')
+    // The control's code is unmounted and drawn again (a throw, Try again).
+    act(() => control.unmount())
+    expect(paymentsStore.get().registrations.kept).toBeUndefined()
+    control = mountControl('kept', target)
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.kept?.state.phase).toBe('sending'),
+      { timeout: 3000 }
+    )
+    expect(await settle()).toHaveLength(1)
+    act(() => control.unmount())
+  })
+
+  it('keeps a press queued before the engine through a new meta, and sends it once', async () => {
+    start()
+    const target = line('Line A', 0)
+    const el = document.createElement('div')
+    document.body.append(el)
+    const control = createRoot(el)
+    act(() => control.render(h(Control, { id: 'early', target })))
+    // Pressed while the engine is not there yet: queued.
+    await shellController('early').tip()
+    const pressed = paymentsStore.get().queuedTaps.early!
+    expect(pressed).toBeDefined()
+    // The surface draws again with a new meta object.
+    act(() =>
+      control.render(h(Control, { id: 'early', target, tipMeta: { ...meta } }))
+    )
+    expect(paymentsStore.get().queuedTaps.early).toBe(pressed)
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
+      timeout: 3000,
+    })
+    expect(await settle()).toHaveLength(1)
+    expect(fake.sends[0]!.requestId).toBe(pressed.requestId)
+    act(() => control.unmount())
+  })
+
+  it('leaves no registration behind when a control unmounts', () => {
+    start()
+    const a = mountControl(undefined, line('Line A', 0))
+    const b = mountControl(undefined, line('Line B', 20))
+    expect(Object.keys(paymentsStore.get().registrations)).toHaveLength(2)
+    act(() => a.unmount())
+    act(() => b.unmount())
+    expect(Object.keys(paymentsStore.get().registrations)).toHaveLength(0)
+  })
+})
+
+describe('a device whose approval cannot be checked yet', () => {
+  it('retires older keys after it reads the device, with no sheet open', async () => {
+    start()
+    fake.retires = 0
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.retires).toBeGreaterThan(0), {
+      timeout: 3000,
+    })
+  })
+
+  it('waits as checking with no setup asked and nothing sent, then turns ready when a ledger answers', async () => {
+    start()
+    fake.checkWithLedger = true
+    const base = answers.of('balance:session', fake.user) as Record<
+      string,
+      unknown
+    >
+    answers.overrides.set('balance:session', { ...base, ledger: null })
+    await mountEngine()
+    const id = 'control'
+    paymentsStore.register(id, { target: line('A checked line.', 0), meta })
+    await vi.waitFor(
+      () => {
+        const s = paymentsStore.get()
+        expect({
+          device: s.balance?.device,
+          kind: s.balance?.deviceKind,
+          unavailable: s.tips[id]?.unavailable,
+        }).toEqual({
+          device: 'checking',
+          kind: 'unchecked',
+          unavailable: 'device-checking',
+        })
+      },
+      { timeout: 3000 }
+    )
+    await act(async () => {
+      await paymentsStore.get().tips[id]!.tip()
+    })
+    expect(fake.sends).toHaveLength(0)
+    // The indexer's ledger arrives: the same approval is ready, unasked.
+    answers.overrides.set('balance:session', { ...base })
+    await act(async () => root!.render(h(PaymentsEngine)))
+    const tip = await readyTip(id)
+    expect(paymentsStore.get().balance?.deviceKind).toBe('ready')
+    expect(tip.unavailable).toBeNull()
+    expect(fake.sends).toHaveLength(0)
   })
 })

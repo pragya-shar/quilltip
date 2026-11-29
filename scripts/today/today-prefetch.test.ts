@@ -91,6 +91,32 @@ beforeAll(async () => {
   )
 })
 
+test('an earlier opening still renders its paragraphs and its continuation link', async () => {
+  const { TodayOpening } = await import('@/components/today/TodayOpening')
+  const html = renderToStaticMarkup(
+    createElement(TodayOpening, {
+      article: {
+        articleId: 'test-article',
+        title: 'Morning at the station',
+        href: '/ada/morning',
+        readMoreHref: '/ada/morning#s-2-0',
+        author: { name: 'Ada', username: 'ada' },
+        publishedAt: Date.UTC(2026, 10, 28),
+        readMinutes: 4,
+        paragraphs: ['The train came early.'],
+        continues: true,
+        peek: 'At the platform',
+        minutesLeft: 3,
+      },
+    })
+  )
+  expect(html).toContain('The train came early.')
+  expect(html).toContain('At the platform')
+  expect(html).toContain('href="/ada/morning#s-2-0"')
+  expect(html).toContain('Read more: Morning at the station')
+  expect(html).not.toContain('data-fits=')
+})
+
 test('the old layout still serves writers and the desk, so the rule applies', () => {
   expect(tree.writer).toBe(true)
   expect(tree.segments).toContain('write')
@@ -114,4 +140,13 @@ test('a rendered Today links each page the old layout serves with a plain link',
   )
   // Not drawn by next/link, so no client navigation and no prefetch.
   for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+})
+
+test('the opening’s Read more is named after its article, in one hidden span', () => {
+  // Screen readers hear "Read more: {title}", like the list's links; the
+  // visible "Read more" is hidden from them, so no space slips in before
+  // the colon.
+  expect(markup).toContain(
+    '<span aria-hidden="true">Read more</span><span class="qt-visually-hidden">Read more: What the ledger kept</span>'
+  )
 })
