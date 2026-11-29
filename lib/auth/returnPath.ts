@@ -1,17 +1,19 @@
 import { getSafeReturnPath } from './safeReturnPath'
 
+const BASE = 'https://quilltip.invalid'
+
 /**
  * Where a person goes back to after signing in: a path on this site and
  * nothing else. Refused, with the fallback returned instead: anything that
  * is not a string, longer than RETURN_PATH_MAX, with control characters,
  * not starting with one "/", starting "//" or "/\" (another host to a
- * browser), carrying a scheme ("https:", "javascript:"), any backslash, or
- * any of these once percent-decoded (up to three times, as browsers and
+ * browser), carrying a scheme ("https:", "javascript:"), any backslash, a
+ * path that resolves, as a browser resolves it, off this site or to a
+ * pathname starting "//" ("/..//evil.example", "/%2e%2e//evil.example"),
+ * or any of these once percent-decoded (up to three times, as browsers and
  * servers may decode again).
  */
 export const RETURN_PATH_MAX = 512
-
-const BASE = 'https://quilltip.invalid'
 
 function safeOnce(path: string): boolean {
   if (path.length === 0 || path.length > RETURN_PATH_MAX) return false
@@ -23,13 +25,13 @@ function safeOnce(path: string): boolean {
   if (path.startsWith('//')) return false
   if (path.includes('\\')) return false
   if (/^\/*[a-z][a-z0-9+.-]*:/i.test(path)) return false
+  // Also once resolved: "/..//evil.example" resolves to "//evil.example".
   try {
     const url = new URL(path, BASE)
-    if (url.origin !== BASE) return false
+    return url.origin === BASE && !url.pathname.startsWith('//')
   } catch {
     return false
   }
-  return true
 }
 
 export function sameSitePath(raw: unknown, fallback = '/'): string {

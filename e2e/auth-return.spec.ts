@@ -884,6 +884,28 @@ test('someone signed in who opens sign-in goes straight back', async ({
   await expect(page).toHaveURL('/shelf')
 })
 
+test('a return path that resolves to another site goes home instead', async ({
+  page,
+}) => {
+  await page.goto(loginUrl('/shelf'))
+  await signIn(page)
+  await page.waitForURL((url) => url.pathname === '/shelf')
+  const origin = new URL(page.url()).origin
+  // Each resolves, once the browser removes its dot segments, to
+  // "//evil.example": signed in, /signin would leave at once.
+  for (const returnTo of [
+    '/..//evil.example/x',
+    '/%2e%2e//evil.example/x',
+    '/a/..//evil.example',
+  ]) {
+    await page.goto(loginUrl(returnTo))
+    await page.waitForURL((url) => url.pathname === '/', {
+      timeout: PROMPT_MS,
+    })
+    expect(new URL(page.url()).origin, returnTo).toBe(origin)
+  }
+})
+
 test('a sign-in in another tab is picked up without a reload', async ({
   context,
 }) => {

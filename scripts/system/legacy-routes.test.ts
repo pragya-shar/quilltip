@@ -214,6 +214,15 @@ describe('going back after a sign-in: inside the app only to the shell', () => {
     )
     expect(resolvedPath('/pocket/%2e%2e/write')).toBe('/write')
     expect(resolvedPath('//evil.example/x')).toBeNull()
+    for (const href of [
+      '/..//evil.example/x',
+      '/%2e%2e//evil.example/x',
+      '/a/..//evil.example',
+      '/.//evil.example',
+      '/.\t.//evil.example',
+      '/x\ny',
+    ])
+      expect(resolvedPath(href), href).toBeNull()
     expect(resolvedPath('https://evil.example/')).toBeNull()
   })
 

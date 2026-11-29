@@ -45,8 +45,30 @@ export function getSafeReturnPath(
     return fallback
   }
 
+  // The text checks above read the path as written. A browser resolves it
+  // first: dot segments are removed, so `/.//host` becomes `//host`. Check
+  // the resolved destination too.
+  let resolved: URL
+  try {
+    resolved = new URL(trimmed, RESOLVE_BASE)
+  } catch {
+    return fallback
+  }
+  if (resolved.origin !== RESOLVE_BASE) {
+    return fallback
+  }
+  if (
+    !resolved.pathname.startsWith('/') ||
+    resolved.pathname.startsWith('//')
+  ) {
+    return fallback
+  }
+
   return trimmed
 }
+
+/** A stand-in origin for resolving a return path; never requested. */
+const RESOLVE_BASE = 'https://return-path.invalid'
 
 /**
  * Reads the post-auth return path from `redirect`, then `returnTo`, then

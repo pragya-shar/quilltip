@@ -49,13 +49,23 @@ const RESOLVE_BASE = 'https://shell.invalid'
 /**
  * A same-site path as the browser will resolve it: dot segments, encoded
  * dots and doubled slashes resolved, as pathname, search and hash. Null for
- * anything that is not a path on this site.
+ * anything that is not a path on this site, holds a control character, or
+ * resolves to a pathname starting "//".
  */
 export function resolvedPath(href: string): string | null {
   if (!href.startsWith('/')) return null
+  // The URL parser drops tabs and line breaks before it resolves: refused
+  // here, so "/.\t./" is never read as "/../".
+  for (const char of href) {
+    const code = char.charCodeAt(0)
+    if (code < 32 || code === 127) return null
+  }
   try {
     const url = new URL(href, RESOLVE_BASE)
     if (url.origin !== RESOLVE_BASE) return null
+    // "/..//evil.example" resolves to the pathname "//evil.example": as a
+    // link, another site.
+    if (url.pathname.startsWith('//')) return null
     return `${url.pathname}${url.search}${url.hash}`
   } catch {
     return null
