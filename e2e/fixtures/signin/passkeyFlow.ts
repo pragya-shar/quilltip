@@ -4,25 +4,44 @@
 //   ?passkey-load=gate       the load waits until the test calls
 //                            window.passkeyFixture.release()
 //   ?passkey-load=fail-once  the first load fails, the next succeeds
+//   ?passkey-challenge=gate  the challenge (prepare) waits until the test
+//                            calls window.passkeyFixture.releaseChallenge()
 // Otherwise it loads at once. A run counts one ceremony
 // (window.passkeyFixture.ceremonies) and ends as the person closing the
 // system sheet, so the page says nothing and stays.
 type Fixture = {
   loads: number
+  challenges: number
   ceremonies: number
   release: () => void
+  releaseChallenge: () => void
 }
 
-const mode = new URLSearchParams(location.search).get('passkey-load')
+const query = new URLSearchParams(location.search)
+const mode = query.get('passkey-load')
+const challengeGated = query.get('passkey-challenge') === 'gate'
 let release = () => {}
 const gate = new Promise<void>((resolve) => {
   release = resolve
 })
-const fixture: Fixture = { loads: 0, ceremonies: 0, release: () => release() }
+let releaseChallenge = () => {}
+const challengeGate = new Promise<void>((resolve) => {
+  releaseChallenge = resolve
+})
+const fixture: Fixture = {
+  loads: 0,
+  challenges: 0,
+  ceremonies: 0,
+  release: () => release(),
+  releaseChallenge: () => releaseChallenge(),
+}
 ;(window as unknown as { passkeyFixture: Fixture }).passkeyFixture = fixture
 
 const flow = {
-  prepare: async () => ({}),
+  prepare() {
+    fixture.challenges += 1
+    return challengeGated ? challengeGate.then(() => ({})) : Promise.resolve({})
+  },
   run() {
     fixture.ceremonies += 1
     return Promise.resolve({ ok: false, failure: { kind: 'cancelled' } })

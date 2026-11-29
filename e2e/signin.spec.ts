@@ -978,6 +978,56 @@ test.describe('the passkey button loads after the page', () => {
       ).passkeyFixture
       return { loads: f.loads, ceremonies: f.ceremonies }
     })
+  const challenges = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { passkeyFixture?: { challenges: number } })
+          .passkeyFixture?.challenges ?? 0
+    )
+  const loaded = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { passkeyFixture?: { loads: number } })
+          .passkeyFixture?.loads ?? 0
+    )
+
+  test('nothing of the passkey loads, and nothing is asked, while the session check is going', async ({
+    page,
+  }) => {
+    await page.goto('/signin?auth-loading')
+    await expect(passkey(page)).toHaveAttribute('aria-busy', 'true')
+    // Long enough for a load to have started if anything asked for it.
+    await page.waitForTimeout(500)
+    expect(await loaded(page)).toBe(0)
+    expect(await challenges(page)).toBe(0)
+    await page.evaluate(() =>
+      (
+        window as unknown as { signinFixtureAuth: { settle: () => void } }
+      ).signinFixtureAuth.settle()
+    )
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    expect(await loaded(page)).toBe(1)
+    expect(await challenges(page)).toBe(1)
+  })
+
+  test('busy until the challenge is held, then one press opens one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-challenge=gate')
+    await expect.poll(() => loaded(page)).toBe(1)
+    // The code is here, its challenge is not: still busy.
+    await expect(passkey(page)).toHaveAttribute('aria-busy', 'true')
+    await page.evaluate(() =>
+      (
+        window as unknown as {
+          passkeyFixture: { releaseChallenge: () => void }
+        }
+      ).passkeyFixture.releaseChallenge()
+    )
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await press(passkey(page))
+    await expect.poll(() => fixture(page)).toEqual({ loads: 1, ceremonies: 1 })
+  })
 
   test('busy while it loads, the email form works meanwhile, and one ready press opens one ceremony', async ({
     page,
