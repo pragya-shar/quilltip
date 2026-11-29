@@ -238,6 +238,13 @@ CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=up
 unset LIVE_READ_KEY
 ```
 
+A `run` takes the same per-deployment lock as the window tool
+([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+while a window or another read run holds it, the run is refused with the
+holder's details. Use `run --take-over-lock <function> …` only for a lock
+from another host whose run you know has ended. The lock cannot see a run on
+another machine.
+
 `check` lists the functions, or checks one command with
 `check <function> '<json>'`, and sends nothing. Run the tool with Bun
 directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,

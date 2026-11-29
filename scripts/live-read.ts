@@ -40,6 +40,12 @@ import {
   readLiveWindowFacts,
   type LiveWindowLogEntry,
 } from './lib/live-window'
+import {
+  TAKE_OVER_LOCK_FLAG,
+  acquireLiveLock,
+  describeHolder,
+  type LiveLock,
+} from './lib/live-lock'
 import { prepareWindowBuild, type WindowBuild } from './lib/live-window-build'
 import { NetworkGuardError } from './lib/network-guard'
 
@@ -55,6 +61,15 @@ export type LiveReadDeps = {
   close: () => void
   /** Append one log line; throws NetworkGuardError when it cannot. */
   log: (entry: LiveWindowLogEntry, now: Date) => void
+  /**
+   * The run lock for the deployment (scripts/lib/live-lock.ts), shared with
+   * the window tool. Throws NetworkGuardError when another run holds it.
+   */
+  lock: (request: {
+    operation: string
+    deployment: string
+    takeOver: boolean
+  }) => LiveLock
 }
 
 /** Read the local facts: the checkout, the clock and the `.env*` files. */
@@ -114,12 +129,13 @@ function defaultDeps(env: EnvLike): LiveReadDeps {
         now
       )
     },
+    lock: (request) => acquireLiveLock({ tool: 'live-read', ...request }),
   }
 }
 
 const USAGE = `Usage:
   bun scripts/live-read.ts check [<function> [json]]
-  bun scripts/live-read.ts run <function> [json]`
+  bun scripts/live-read.ts run [--take-over-lock] <function> [json]`
 
 function decisionFields(decision: LiveReadDecision) {
   return {
@@ -181,7 +197,10 @@ export function runLiveReadCli(
   env: EnvLike = process.env,
   deps: LiveReadDeps = defaultDeps(env)
 ): number {
-  const [command, ...args] = argv
+  const [command, ...rest] = argv
+  // `run --take-over-lock …`: take over a lock held from another host.
+  const takeOver = command === 'run' && rest[0] === TAKE_OVER_LOCK_FLAG
+  const args = takeOver ? rest.slice(1) : rest
   if (command === 'check') {
     const result = decide(args.length > 0 ? args : null, env, deps)
     if (!result) return 1
@@ -211,11 +230,46 @@ export function runLiveReadCli(
   const { decision, facts } = result
   const request = decision.request
   if (!request) return 1
-  if (!log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now))
+
+  // One live run at a time: taken before the build, released at the end.
+  let lock: LiveLock
+  try {
+    lock = deps.lock({
+      operation: describeLiveReadArgs(args),
+      deployment: decision.deployment,
+      takeOver,
+    })
+  } catch (error) {
+    if (!(error instanceof NetworkGuardError)) throw error
+    console.error(`${error.message}\nNothing was run.`)
+    log(
+      deps,
+      { event: 'refused', ...decisionFields(decision), codes: error.codes },
+      deps.facts().now
+    )
     return 1
-  console.warn(liveReadWarning(decision))
+  }
 
   try {
+    if (lock.replaced) {
+      const replaced = describeHolder(lock.replaced)
+      console.warn(`Took over the run lock from ${replaced}.`)
+      if (
+        !log(
+          deps,
+          { event: 'takeover', ...decisionFields(decision), replaced },
+          deps.facts().now
+        )
+      ) {
+        return 1
+      }
+    }
+    if (
+      !log(deps, { event: 'allowed', ...decisionFields(decision) }, facts.now)
+    ) {
+      return 1
+    }
+    console.warn(liveReadWarning(decision))
     let tree: string
     try {
       tree = deps.build(decision.commit).tree
@@ -274,6 +328,7 @@ export function runLiveReadCli(
     return run.status ?? 1
   } finally {
     deps.close()
+    lock.release()
   }
 }
 
