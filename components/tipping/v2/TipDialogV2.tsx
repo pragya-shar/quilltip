@@ -492,7 +492,7 @@ export function TipDialogV2({
   ) : null
 
   // The form waits, briefly, for the tab's shape (TAB_SHAPE_WAIT_MS).
-  if (holdForm) return <TipDialogLoading />
+  if (holdForm) return <TipDialogLoading forTab />
 
   return (
     <div className="tip-v2-body">

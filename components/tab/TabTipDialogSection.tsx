@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   PaymentNotice,
@@ -168,11 +168,14 @@ export function TabTipDialogSection({
           : 'unavailable'
 
   // While the tab can send, the dialog's presets follow its maximum at the
-  // current price; a stale price offers no tab maximum.
+  // current price; a stale price offers no tab maximum. The dialog hears the
+  // maximum and the phase before the browser paints (#701): a tab that
+  // answers late would otherwise show, for a frame, the refusal of a preset
+  // the maximum is about to lower.
   const max = ready && limits ? tabTipMaxOf(limits, now) : null
   const maxCents = max?.cents ?? null
   const tipMax = max?.stroops ?? null
-  useEffect(
+  useLayoutEffect(
     () =>
       onMaxChange?.(
         maxCents !== null && tipMax !== null
@@ -181,8 +184,8 @@ export function TabTipDialogSection({
       ),
     [maxCents, tipMax, onMaxChange]
   )
-  useEffect(() => onPhaseChange?.(phase), [phase, onPhaseChange])
-  useEffect(() => () => onMaxChange?.(null), [onMaxChange])
+  useLayoutEffect(() => onPhaseChange?.(phase), [phase, onPhaseChange])
+  useLayoutEffect(() => () => onMaxChange?.(null), [onMaxChange])
 
   // A refusal answered the amount it was sent with; a new amount clears it.
   const sentAmount = useRef<number | null>(null)
