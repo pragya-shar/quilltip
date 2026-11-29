@@ -49,10 +49,16 @@ export async function tipRequestStates(
       out.push({ requestId, state: 'unknown' })
       continue
     }
-    const receipt = await ctx.db
+    let receipt = await ctx.db
       .query('tabReceipts')
       .withIndex('by_request', (q) => q.eq('requestId', requestId))
       .first()
+    // Receipts written before they carried the request id: the row names
+    // its receipt.
+    if (!receipt && row?.tabReceiptId) {
+      const id = ctx.db.normalizeId('tabReceipts', row.tabReceiptId)
+      receipt = id ? await ctx.db.get(id) : null
+    }
     if (receipt) {
       const owner = await ctx.db.get(receipt.tipRowId)
       if (!owner || owner.tipperId !== args.userId) {
@@ -79,6 +85,11 @@ export async function tipRequestStates(
     }
     if (!row) {
       out.push({ requestId, state: 'none' })
+      continue
+    }
+    // Accepted, but its receipt cannot be read here: nothing is concluded.
+    if (row.status === 'ACCEPTED' || row.tabReceiptId) {
+      out.push({ requestId, state: 'unknown' })
       continue
     }
     const ended =

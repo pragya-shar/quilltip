@@ -12,8 +12,10 @@ import {
   SERVER_WINDOW_MS,
   conclude,
   entriesToCheck,
+  idsToCheck,
   receiptMatches,
   type AcceptedFacts,
+  type RequestAnswer,
 } from '../../lib/payments/reconcile'
 import { onJob, onTap, tipLabel } from '../../lib/payments/tip-machine'
 import type { TipPhase } from '../../lib/payments/types'
@@ -41,6 +43,9 @@ const facts = (over: Partial<AcceptedFacts> = {}): AcceptedFacts => ({
   ...over,
 })
 const SIGNED = { signature: 's' } as never
+/** One answer, as the server gives a list of them. */
+const end = (e: OutboxEntry, a: RequestAnswer | undefined, now: number) =>
+  conclude(e, new Map(a ? [[a.requestId, a]] : []), now)
 
 describe('which entries are asked about', () => {
   it('asks about signed, old and listed entries, not a fresh unsigned one', () => {
@@ -61,7 +66,7 @@ describe('which entries are asked about', () => {
 describe('what an answer ends', () => {
   it('Sent, with its receipt, when the receipt is this tip', () => {
     expect(
-      conclude(
+      end(
         entry(),
         { requestId: 'r1', state: 'accepted', receipt: facts() },
         NOW
@@ -77,14 +82,14 @@ describe('what an answer ends', () => {
       facts({ passage: { startOffset: 5, endOffset: 8 } }),
     ]) {
       expect(receiptMatches(entry(), other)).toBe(false)
-      const ended = conclude(
+      const ended = end(
         entry(),
         { requestId: 'r1', state: 'accepted', receipt: other },
         NOW
       )
       expect(ended?.job.status).toBe('found')
     }
-    const found = conclude(
+    const found = end(
       entry(),
       {
         requestId: 'r1',
@@ -112,39 +117,29 @@ describe('what an answer ends', () => {
 
   it('a confirmed refusal only on "closed", or with nothing prepared after the server window', () => {
     expect(
-      conclude(entry(), { requestId: 'r1', state: 'closed' }, NOW)?.job
+      end(entry(), { requestId: 'r1', state: 'closed' }, NOW)?.job
     ).toEqual({
       status: 'failed',
       code: EXPIRED_CONFIRMED,
     })
     expect(tipOutcome(EXPIRED_CONFIRMED)).toBe('refused')
     // Nothing prepared yet: a prepare may still be on its way.
-    expect(
-      conclude(entry(), { requestId: 'r1', state: 'none' }, NOW)
-    ).toBeNull()
+    expect(end(entry(), { requestId: 'r1', state: 'none' }, NOW)).toBeNull()
     const late = entry({ createdAt: NOW - SERVER_WINDOW_MS - 1 })
-    expect(
-      conclude(late, { requestId: 'r1', state: 'none' }, NOW)?.job
-    ).toEqual({
+    expect(end(late, { requestId: 'r1', state: 'none' }, NOW)?.job).toEqual({
       status: 'failed',
       code: EXPIRED_CONFIRMED,
     })
   })
 
   it('keeps the entry on "open", "unknown", no answer or another id’s answer', () => {
-    expect(
-      conclude(entry(), { requestId: 'r1', state: 'open' }, NOW)
-    ).toBeNull()
-    expect(
-      conclude(entry(), { requestId: 'r1', state: 'unknown' }, NOW)
-    ).toBeNull()
-    expect(conclude(entry(), undefined, NOW)).toBeNull()
-    expect(
-      conclude(entry(), { requestId: 'r2', state: 'closed' }, NOW)
-    ).toBeNull()
+    expect(end(entry(), { requestId: 'r1', state: 'open' }, NOW)).toBeNull()
+    expect(end(entry(), { requestId: 'r1', state: 'unknown' }, NOW)).toBeNull()
+    expect(end(entry(), undefined, NOW)).toBeNull()
+    expect(end(entry(), { requestId: 'r2', state: 'closed' }, NOW)).toBeNull()
     // A receipt with no amount cannot be named: still not known.
     expect(
-      conclude(
+      end(
         entry(),
         {
           requestId: 'r1',
@@ -231,5 +226,103 @@ describe('the control while a tip is not known', () => {
     }
     expect(onTap(found, 100, ready, 'r3').send).toBe(true)
     expect(tipLabel(found, tipAmount(100), true)).toBe('Tip this line $1')
+  })
+})
+
+describe('a signed tip, and a tip renamed by a fresh prepare', () => {
+  const late = NOW - SERVER_WINDOW_MS - 1
+  it('"none" never ends a signed tip as refused, however old', () => {
+    expect(
+      end(
+        entry({ submit: SIGNED, createdAt: late }),
+        { requestId: 'r1', state: 'none' },
+        NOW
+      )
+    ).toBeNull()
+  })
+
+  it('asks about the first id of a renamed tip too, and once', () => {
+    const renamed = entry({
+      requestId: 'fresh-1',
+      originId: 'pressed-1',
+      submit: SIGNED,
+    })
+    expect(idsToCheck([renamed, renamed], new Set(), NOW)).toEqual([
+      'pressed-1',
+      'fresh-1',
+    ])
+    // Listed as accepted under its first id: asked about even unsigned.
+    const unsigned = entry({ requestId: 'fresh-2', originId: 'pressed-2' })
+    expect(idsToCheck([unsigned], new Set(['pressed-2']), NOW)).toEqual([
+      'pressed-2',
+      'fresh-2',
+    ])
+  })
+
+  it('ends as Sent when the server accepted the voucher under the first id', () => {
+    const renamed = entry({
+      requestId: 'fresh-1',
+      originId: 'pressed-1',
+      submit: SIGNED,
+      createdAt: late,
+    })
+    const answers = new Map<string, RequestAnswer>([
+      [
+        'pressed-1',
+        { requestId: 'pressed-1', state: 'accepted', receipt: facts() },
+      ],
+      ['fresh-1', { requestId: 'fresh-1', state: 'none' }],
+    ])
+    expect(conclude(renamed, answers, NOW)).toEqual({
+      requestId: 'fresh-1',
+      job: { status: 'sent', receiptId: 'rc1' },
+    })
+  })
+
+  it('is refused only with proof for every id it has had', () => {
+    const renamed = entry({
+      requestId: 'fresh-1',
+      originId: 'pressed-1',
+      createdAt: late,
+    })
+    const closed = (id: string): RequestAnswer => ({
+      requestId: id,
+      state: 'closed',
+    })
+    expect(
+      conclude(renamed, new Map([['fresh-1', closed('fresh-1')]]), NOW)
+    ).toBeNull()
+    expect(
+      conclude(
+        renamed,
+        new Map([
+          ['fresh-1', closed('fresh-1')],
+          [
+            'pressed-1',
+            { requestId: 'pressed-1', state: 'open' } as RequestAnswer,
+          ],
+        ]),
+        NOW
+      )
+    ).toBeNull()
+    expect(
+      conclude(
+        renamed,
+        new Map([
+          ['fresh-1', closed('fresh-1')],
+          ['pressed-1', closed('pressed-1')],
+        ]),
+        NOW
+      )?.job
+    ).toEqual({ status: 'failed', code: EXPIRED_CONFIRMED })
+  })
+
+  it('matches the line by both ends', () => {
+    expect(
+      receiptMatches(
+        entry(),
+        facts({ passage: { startOffset: 4, endOffset: 9 } })
+      )
+    ).toBe(false)
   })
 })

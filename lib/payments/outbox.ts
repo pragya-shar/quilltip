@@ -181,6 +181,19 @@ export function createOutbox(
     return kept
   }
 
+  // Entries past their age go from storage too, not only from what is read.
+  try {
+    const raw = store?.getItem(KEY)
+    const kept = storedEntries()
+    if (raw && kept) {
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length !== kept.length)
+        store!.setItem(KEY, JSON.stringify(kept))
+    }
+  } catch {
+    // Unreadable or blocked: the next write replaces it.
+  }
+
   if (typeof window !== 'undefined') {
     // Another tab of this site changed the outbox.
     window.addEventListener('storage', (event) => {

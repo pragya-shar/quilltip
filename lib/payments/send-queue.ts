@@ -171,10 +171,16 @@ export function createSendQueue(
   async function job(entry: OutboxEntry): Promise<void> {
     if (!bound()) return
     const held = await lock(tipLockName(entry), () => run(entry))
-    // 'held': another tab owns this tip, not a failure. 'lost': the lock
+    if (held.ran) return
+    // 'held': another tab owns this tip, not a failure; this tab says it is
+    // being checked, and learns the end from the server. 'lost': the lock
     // was taken away mid-run, so its outcome is not known here; the entry
     // stays for the next resume and the server's answer.
-    if (held.ran || held.reason !== 'unsupported') return
+    if (held.reason === 'held' || held.reason === 'lost') {
+      if (bound()) deps.report(entry.requestId, { status: 'checking' })
+      return
+    }
+    if (held.reason !== 'unsupported') return
     // No lock across tabs in this browser: nothing is sent from here.
     const fresh = find(entry.requestId)
     if (!fresh || !bound()) return

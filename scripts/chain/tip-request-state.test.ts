@@ -10,7 +10,10 @@ import { describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import { TAB_PREPARE_TTL_MS } from '../../convex/lib/chain/tabLedger'
-import { TIP_CLOSED_MARGIN_MS } from '../../convex/lib/chain/tipRequestState'
+import {
+  TIP_CLOSED_MARGIN_MS,
+  TIP_REQUEST_CHECK_MAX,
+} from '../../convex/lib/chain/tipRequestState'
 import {
   HIGHLIGHT,
   T0,
@@ -70,6 +73,8 @@ describe('checkTipRequests', () => {
     vi.setSystemTime(at + TAB_PREPARE_TTL_MS + 1)
     // The window ended, but a submit already running may still finish.
     expect(await check()).toBe('open')
+    vi.setSystemTime(at + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS - 1_000)
+    expect(await check()).toBe('open')
     vi.setSystemTime(at + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1_000)
     expect(await check()).toBe('closed')
     vi.setSystemTime(T0)
@@ -103,5 +108,77 @@ describe('checkTipRequests', () => {
     await expect(
       t.mutation(api.tabs.checkTipRequests, { requestIds: ['x'] })
     ).rejects.toThrow()
+  })
+})
+
+describe('checkTipRequests, its edges', () => {
+  const rowOf = async (t: ReturnType<typeof convexTest>, requestId: string) =>
+    t.run(async (ctx) =>
+      ctx.db
+        .query('tips')
+        .withIndex('by_request', (q) => q.eq('requestId', requestId))
+        .first()
+    )
+  const stateOf = async (
+    t: ReturnType<typeof convexTest>,
+    s: Awaited<ReturnType<typeof seed>>,
+    requestId: string
+  ) =>
+    (
+      await as(t, s.readerId).mutation(api.tabs.checkTipRequests, {
+        requestIds: [requestId],
+      })
+    )[0]
+
+  it('answers closed at once for a row that is no longer PREPARED, inside the window', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await prepare(t, s, { requestId: 'voided-1' })
+    const row = await rowOf(t, 'voided-1')
+    await t.run((ctx) => ctx.db.patch(row!._id, { status: 'EXPIRED' }))
+    expect((await stateOf(t, s, 'voided-1'))?.state).toBe('closed')
+  })
+
+  it('answers accepted from the row when the receipt carries no request id', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { requestId: 'older-1' })
+    await submit(t, s, p)
+    await t.run(async (ctx) => {
+      const receipt = await ctx.db
+        .query('tabReceipts')
+        .withIndex('by_request', (q) => q.eq('requestId', 'older-1'))
+        .first()
+      await ctx.db.patch(receipt!._id, { requestId: undefined })
+    })
+    expect((await stateOf(t, s, 'older-1'))?.state).toBe('accepted')
+  })
+
+  it('concludes nothing for an accepted row whose receipt cannot be read', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { requestId: 'lost-receipt-1' })
+    await submit(t, s, p)
+    await t.run(async (ctx) => {
+      const receipt = await ctx.db
+        .query('tabReceipts')
+        .withIndex('by_request', (q) => q.eq('requestId', 'lost-receipt-1'))
+        .first()
+      await ctx.db.delete(receipt!._id)
+    })
+    expect((await stateOf(t, s, 'lost-receipt-1'))?.state).toBe('unknown')
+  })
+
+  it('answers at most fifty request ids, each once', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const ids = Array.from({ length: 60 }, (_, i) => `many-${i}`)
+    const answers = await as(t, s.readerId).mutation(
+      api.tabs.checkTipRequests,
+      { requestIds: [...ids, ids[0]!] }
+    )
+    expect(TIP_REQUEST_CHECK_MAX).toBe(50)
+    expect(answers).toHaveLength(50)
+    expect(answers.map((a) => a.requestId)).toEqual(ids.slice(0, 50))
   })
 })

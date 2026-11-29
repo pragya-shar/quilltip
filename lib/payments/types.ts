@@ -206,6 +206,9 @@ export type ActivityItem = {
   /** A tip kept unsent through an account switch: it waits for its
    * reader to send it (`paymentsStore.sendWaiting`). */
   waiting?: true
+  /** Signed and sent, with no answer yet past the first moments: its
+   * outcome is not known until the server answers for its request id. */
+  checking?: true
   txHash: string | null
   /** The exact token amounts, for the detail view. */
   exact: { token: 'XLM'; gross: string; net: string } | null

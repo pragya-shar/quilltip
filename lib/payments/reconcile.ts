@@ -15,10 +15,11 @@
  *    line. Otherwise it is "found": the receipt's own facts, and nothing
  *    marked as sent for the article on this page.
  * 3. **Refused only when confirmed.** "Closed" (prepared, not accepted, its
- *    window ended on the server's clock) ends it as `EXPIRED_CONFIRMED`. With
- *    nothing prepared under the id, the entry ends the same way only once it
- *    is older than the server's window and its margin, so a prepare still
- *    on its way is never called refused.
+ *    window ended on the server's clock) for every id the tip has had ends
+ *    it as `EXPIRED_CONFIRMED`. "None" (nothing prepared under the id) is
+ *    proof only for a tip with no signed voucher, once it is older than the
+ *    server's window and its margin, so a prepare still on its way is never
+ *    called refused, and a signed voucher never is.
  * 4. **Which entries are asked about.** Signed entries (a voucher may have
  *    left the device), entries past this browser's window, and entries the
  *    server lists as accepted. An unsigned entry inside its window belongs
@@ -80,6 +81,13 @@ export function foundTipOf(receipt: AcceptedFacts): FoundTip | null {
   }
 }
 
+/** Every request id a tip has had: its first (`originId`) and its own. */
+export function idsOf(entry: OutboxEntry): string[] {
+  return entry.originId && entry.originId !== entry.requestId
+    ? [entry.originId, entry.requestId]
+    : [entry.requestId]
+}
+
 /** The entries to ask the server about now (rule 4). */
 export function entriesToCheck(
   entries: OutboxEntry[],
@@ -90,38 +98,70 @@ export function entriesToCheck(
     (e) =>
       !!e.submit ||
       now - e.createdAt > OUTBOX_TTL_MS ||
-      listedAccepted.has(e.requestId)
+      idsOf(e).some((id) => listedAccepted.has(id))
   )
 }
 
-/** What an answer ends, if anything (rules 1 to 3). Null keeps the entry. */
-export function conclude(
+/** The request ids to ask about for these entries, each tip's first id too. */
+export function idsToCheck(
+  entries: OutboxEntry[],
+  listedAccepted: ReadonlySet<string>,
+  now: number
+): string[] {
+  return [
+    ...new Set(entriesToCheck(entries, listedAccepted, now).flatMap(idsOf)),
+  ]
+}
+
+/** Whether an answer proves that no voucher under that id can be accepted. */
+function provesNone(
   entry: OutboxEntry,
   answer: RequestAnswer | undefined,
   now: number
+): boolean {
+  if (!answer) return false
+  if (answer.state === 'closed') return true
+  // Nothing prepared under the id: proof only for a tip with no signed
+  // voucher, once the server's window and its margin have passed. A signed
+  // voucher belongs to a prepare, so "none" for it proves nothing.
+  return (
+    answer.state === 'none' &&
+    !entry.submit &&
+    now - entry.createdAt > SERVER_WINDOW_MS
+  )
+}
+
+/**
+ * What the answers end, if anything (rules 1 to 3). Null keeps the entry.
+ * Every id the tip has had is asked about: an acceptance under any of them
+ * ends it, and a refusal needs proof for all of them.
+ */
+export function conclude(
+  entry: OutboxEntry,
+  answers: ReadonlyMap<string, RequestAnswer>,
+  now: number
 ): Conclusion | null {
-  if (!answer || answer.requestId !== entry.requestId) return null
   const { requestId } = entry
-  switch (answer.state) {
-    case 'accepted': {
-      if (receiptMatches(entry, answer.receipt))
-        return {
-          requestId,
-          job: { status: 'sent', receiptId: answer.receipt.receiptId },
-        }
-      const found = foundTipOf(answer.receipt)
-      // A receipt with no amount cannot be named: it stays not known.
-      return found
-        ? { requestId, job: { status: 'found', receipt: found } }
-        : null
-    }
-    case 'closed':
-      return { requestId, job: { status: 'failed', code: EXPIRED_CONFIRMED } }
-    case 'none':
-      return now - entry.createdAt > SERVER_WINDOW_MS
-        ? { requestId, job: { status: 'failed', code: EXPIRED_CONFIRMED } }
-        : null
-    default:
-      return null
+  const ids = idsOf(entry)
+  const accepted = ids
+    .map((id) => answers.get(id))
+    .find(
+      (a): a is Extract<RequestAnswer, { state: 'accepted' }> =>
+        a?.state === 'accepted'
+    )
+  if (accepted) {
+    if (receiptMatches(entry, accepted.receipt))
+      return {
+        requestId,
+        job: { status: 'sent', receiptId: accepted.receipt.receiptId },
+      }
+    const found = foundTipOf(accepted.receipt)
+    // A receipt with no amount cannot be named: it stays not known.
+    return found
+      ? { requestId, job: { status: 'found', receipt: found } }
+      : null
   }
+  if (ids.every((id) => provesNone(entry, answers.get(id), now)))
+    return { requestId, job: { status: 'failed', code: EXPIRED_CONFIRMED } }
+  return null
 }

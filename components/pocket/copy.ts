@@ -34,6 +34,13 @@ export function rowWords(item: ActivityItem): RowWords {
           short: 'Waiting for you',
           long: 'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.',
         }
+      // Signed and sent, its answer lost: no promise about money either way.
+      if (item.checking)
+        return {
+          status: 'sending',
+          short: 'Checking your tip',
+          long: 'Checking your tip. Nothing new is sent for it.',
+        }
       return {
         status: 'sending',
         short: 'Sending',
