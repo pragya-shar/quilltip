@@ -347,7 +347,7 @@ describe('ci.yml', () => {
     expect(changes).toContain('draft: ${{ steps.plan.outputs.draft }}')
   })
 
-  it("gives Required the plan's value and the event's flag as they are", () => {
+  it('gives Required the draft flag What changed used and the event flag as they are', () => {
     // The script decides (run below); the expressions only pass values on.
     const required = ci.slice(ci.indexOf('  required:'))
     expect(required).toContain(
@@ -419,7 +419,7 @@ describe("Required's script, run", () => {
       ).toBe(0)
   })
 
-  it('fails closed: only the plan\'s "false", or with no plan value the event\'s "false", is ready', () => {
+  it('fails closed: only a "false" from What changed, or with none an event "false", is ready', () => {
     for (const PLAN_DRAFT of ['false', 'true', '', 'False', 'null', '0', 'yes'])
       for (const EVENT_DRAFT of ['true', 'false', '']) {
         const draft =
