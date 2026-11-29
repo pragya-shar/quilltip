@@ -114,7 +114,10 @@ test.describe('with script', () => {
     const item = reading(page).getByRole('listitem').first()
     await expect(item).toContainText(`“${PLACE.sentence}”`)
     await expect(item).toContainText('46% read')
-    await expect(item).toContainText('left yesterday')
+    // The day the reader left it, as a day: "46% read · Yesterday".
+    await expect(item.locator('.qt-shelf__meta')).toHaveText(
+      /^46% read · , Yesterday$/
+    )
     // A tap on the row's text opens the article.
     const rowBox = await row.evaluate((a) => {
       const r = a.closest('li')!.getBoundingClientRect()
@@ -270,7 +273,7 @@ test.describe('with script', () => {
     )
     await expect(
       tips(page).getByText(
-        'Quilltip runs on Stellar testnet. Tips are practice money.',
+        'Quilltip runs on Stellar testnet. Tips have no cash value.',
         { exact: true }
       )
     ).toHaveCount(1)
@@ -395,15 +398,12 @@ test.describe('with script', () => {
   test('honest states: empty, or not loading', async ({ page }) => {
     await seed(page, [PLACE])
     await page.goto('/shelf?auth=signed-in&tips=empty&kept=empty')
-    await expect(tips(page)).toContainText(
-      'Lines you tip land here, each with its receipt.'
-    )
-    await expect(
-      tips(page).getByRole('button', { name: 'All in Balance' })
-    ).toHaveCount(0)
-    await expect(kept(page)).toContainText(
-      'Lines you keep while reading land here.'
-    )
+    // A section with no rows is not drawn: Reading has one, so the
+    // empty Shelf does not show either.
+    await expect(reading(page).getByRole('listitem')).toHaveCount(1)
+    await expect(tips(page)).toHaveCount(0)
+    await expect(kept(page)).toHaveCount(0)
+    await expect(page.getByText('Your shelf fills itself.')).toHaveCount(0)
 
     // Not loaded: said once, with Try again; this browser's rows stay.
     await page.goto('/shelf?auth=signed-in&tips=unavailable&kept=unavailable')
@@ -523,6 +523,27 @@ test.describe('with script', () => {
         name: 'Shelf',
       })
     ).toHaveAttribute('aria-current', 'page')
+  })
+
+  test('a long tipped line shows whole words, three lines at most', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/shelf?auth=signed-in&long=1')
+    const line = tips(page).locator('.qt-shelf__line').first()
+    await expect(line).toBeVisible()
+    const at = await line.evaluate((node) => ({
+      text: node.textContent ?? '',
+      lines:
+        node.getBoundingClientRect().height /
+        parseFloat(getComputedStyle(node).lineHeight),
+    }))
+    // The whole line is in the page; the clamp only hides what is past
+    // the third line.
+    expect(at.text).toContain(
+      'on the last page she wrote what it had all been for.'
+    )
+    expect(at.lines).toBeLessThanOrEqual(3.05)
   })
 
   test('worst-case text: right to left where it is Arabic, three title lines at most', async ({

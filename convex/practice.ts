@@ -249,6 +249,15 @@ type Readiness = {
   fingerprint: string
 }
 
+/**
+ * Whether `TAB_PRE_GRANT_WASM` is set to anything: the server then reads a
+ * Tab without grant views as the code from before grants. No grant may be
+ * made while it is set.
+ */
+function preGrantWasmSet(): boolean {
+  return (process.env.TAB_PRE_GRANT_WASM?.trim() ?? '') !== ''
+}
+
 /** The public address the treasury secret derives, or null when it does not parse. */
 function derivedPublicKey(): string | null {
   const raw = process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
@@ -311,6 +320,9 @@ async function checkTreasury(
       fingerprint: fp,
     }
   }
+  // Practice money needs the Tab with the grant views; the setting for the
+  // code from before them must be unset (`chain/tabReconcile`).
+  if (preGrantWasmSet()) failed.push('pre_grant_wasm_set')
   const net = rpcServer(chain.rpcUrl)
   const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
   if (!price) failed.push('price_unavailable')
@@ -513,6 +525,10 @@ async function grantSteps(
   state: { signed: boolean }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
+  // Never while the server reads the Tab as the code from before grants.
+  if (preGrantWasmSet()) {
+    refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+  }
   const device = g.devicePublicKey
   if (
     (g.kind !== 'gift' || device !== undefined) &&

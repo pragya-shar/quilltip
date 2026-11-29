@@ -285,7 +285,7 @@ test('the article reads in full with its title, byline and end', async ({
   ).toContainText('$18.40')
   await expect(
     page.locator('.qt-read__dock .qt-read__testnet-first')
-  ).toHaveText('Quilltip runs on Stellar testnet. Tips are practice money.')
+  ).toHaveText('Quilltip runs on Stellar testnet. Tips have no cash value.')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -424,7 +424,7 @@ test('a tip on a line is sent once, keeps the line in view, and has a receipt', 
   await expect(sheet).toContainText('To Tomás$0.975 (97.5%)')
   await expect(sheet).toContainText('To Quilltip$0.025 (2.5%)')
   await expect(sheet).toContainText(
-    'Quilltip runs on Stellar testnet. Tips are practice money.'
+    'Quilltip runs on Stellar testnet. Tips have no cash value.'
   )
   await expect(sheet.locator('[data-modal-title]')).toBeFocused()
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
@@ -1026,7 +1026,7 @@ test('the body is a labelled region whose keys are named once they work, and the
 test('the testnet sentence is above the bar before the first tip on this device, and stays on the next load', async ({
   page,
 }) => {
-  const SENTENCE = 'Quilltip runs on Stellar testnet. Tips are practice money.'
+  const SENTENCE = 'Quilltip runs on Stellar testnet. Tips have no cash value.'
   const line = page.locator('.qt-read__dock .qt-read__testnet-first')
   await open(page)
   // Before any press that moves value, for a reader with a balance.
@@ -2561,8 +2561,8 @@ async function recordCopies(page: Page) {
   })
 }
 
-/** A browser whose key store cannot open (a private window without
- * storage): every IndexedDB open fails. */
+/** A browser whose key store cannot open (site data blocked): every
+ * IndexedDB open fails. */
 async function blockKeyStore(page: Page) {
   await page.addInitScript(() => {
     IDBFactory.prototype.open = function () {
@@ -2600,10 +2600,12 @@ test('a funded reader on a browser without key storage gets choices, not a set-u
   await expect(sheet).toBeVisible()
   await expect(sheet).toContainText(LINES.gate)
   await expect(sheet).toContainText('to Tomás Reyes')
-  // The store cannot open, as in a private window: the sheet says so.
+  // The store cannot open: what the reader can try, with no claim of a
+  // private window.
   await expect(sheet).toContainText(
-    'A private window cannot tip from your balance. Your balance stays as it is. Open this line in a normal window to tip.'
+    'This browser cannot save what tipping needs on this device. Your balance stays as it is. Allowing site data for Quilltip, or another browser, may fix this.'
   )
+  await expect(sheet).not.toContainText('private window')
   // Never a wallet prompt, quick tips, a lost balance or the testnet line.
   await expect(sheet).not.toContainText(
     /wallet|quick tips|lost|locked|testnet/i

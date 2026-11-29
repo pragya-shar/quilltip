@@ -309,6 +309,7 @@ describe('publishing.registrationState: an article published without an address'
       },
     })
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })

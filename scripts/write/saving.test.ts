@@ -1,0 +1,695 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { JSONContent } from '@tiptap/core'
+import {
+  DraftSession,
+  announcedKind,
+  sendWaitingDrafts,
+  statusSentence,
+  statusWords,
+  type AccountRow,
+  type SessionOptions,
+} from '../../lib/drafts/session'
+import { documentWords } from '../../lib/drafts/documentText'
+import { readEmergency, type DeviceStore } from '../../lib/drafts/deviceStore'
+import { EMERGENCY_KEY, newLocalId } from '../../lib/drafts/record'
+import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
+
+/** Lets IndexedDB (which runs on real macrotasks) finish its work. */
+async function settle() {
+  for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r))
+}
+async function tick(ms: number) {
+  await settle()
+  await vi.advanceTimersByTimeAsync(ms)
+  await settle()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+type Setup = {
+  store: DeviceStore
+  storage: MemoryStorage
+  account: FakeAccount
+  events: string[]
+  options: (over?: Partial<SessionOptions>) => SessionOptions
+}
+
+async function setup(): Promise<Setup> {
+  const storage = new MemoryStorage()
+  const { store } = await freshStore(storage)
+  const account = new FakeAccount('u1')
+  const events: string[] = []
+  // Record, in order, what the device stored and what the account was asked.
+  const write = store.write.bind(store)
+  store.write = async (record, expected) => {
+    const result = await write(record, expected)
+    if (result.ok) events.push(`device:${documentWords(record.doc)}`)
+    return result
+  }
+  account.onSave = (request) =>
+    events.push(`account:${documentWords(request.content)}`)
+  return {
+    store,
+    storage,
+    account,
+    events,
+    options: (over = {}) => ({
+      store,
+      storage,
+      userId: 'u1',
+      account,
+      ...over,
+    }),
+  }
+}
+
+const newDraft = (s: Setup, over: Partial<SessionOptions> = {}) =>
+  DraftSession.open(s.options(over), { kind: 'local', localId: newLocalId() })
+
+async function accountDraft(s: Setup, content: JSONContent) {
+  const { id } = await s.account.save({
+    localId: newLocalId(),
+    id: null,
+    baseUpdatedAt: null,
+    clientId: null,
+    title: 'River',
+    content,
+  })
+  s.account.calls = []
+  s.events.length = 0
+  const session = await DraftSession.open(s.options(), {
+    kind: 'account',
+    serverId: id,
+  })
+  await session.applyAccountRow(s.account.row(id))
+  await settle()
+  return { id, session }
+}
+
+describe('the order of the layers', () => {
+  it('a change reaches the device on the next task, so On this device is true when it shows', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Kettle', doc: doc('The kettle knows.') })
+    expect(session.status.kind).toBe('unsent')
+    await tick(0)
+    expect((await s.store.get(session.localId))?.doc).toEqual(
+      doc('The kettle knows.')
+    )
+  })
+
+  it('a page hidden before that write: the words are in the emergency slot at once', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Kettle', doc: doc('The kettle knows.') })
+    // No task has run: the device write has not started.
+    expect(session.pageHidden()).toBe(true)
+    expect(s.storage.getItem(EMERGENCY_KEY)).toContain('The kettle knows.')
+  })
+
+  it('stores each change on the device before the account is asked for it', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Kettle', doc: doc('one') })
+    await tick(2_000)
+    session.change({ doc: doc('one two') })
+    await session.saveNow()
+    await settle()
+    for (const words of ['one', 'one two']) {
+      const device = s.events.indexOf(`device:${words}`)
+      const asked = s.events.indexOf(`account:${words}`)
+      expect(asked, words).toBeGreaterThan(-1)
+      expect(device, words).toBeGreaterThan(-1)
+      expect(device, words).toBeLessThan(asked)
+    }
+    expect(session.status.kind).toBe('saved')
+  })
+
+  it('asks the account only after a slow device write has finished', async () => {
+    const s = await setup()
+    const write = s.store.write.bind(s.store)
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    s.store.write = async (record, expected) => {
+      await gate
+      return write(record, expected)
+    }
+    const session = await newDraft(s)
+    session.change({ title: 'Kettle', doc: doc('slow disk') })
+    await tick(2_000)
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    open()
+    await tick(0)
+    await tick(2_000)
+    expect(s.events).toEqual(['device:slow disk', 'account:slow disk'])
+  })
+
+  it('writes the emergency copy at once when the page hides', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Kettle', doc: doc('typed just now') })
+    expect(session.pageHidden()).toBe(true)
+    expect(readEmergency(s.storage)?.doc).toEqual(doc('typed just now'))
+  })
+
+  it('guards leaving only while the device lacks the latest words', async () => {
+    const s = await setup()
+    const session = await newDraft(s, { account: null, userId: null })
+    expect(session.needsLeaveGuard).toBe(false)
+    session.change({ doc: doc('a') })
+    expect(session.needsLeaveGuard).toBe(true)
+    await tick(300)
+    expect(session.needsLeaveGuard).toBe(false)
+  })
+})
+
+describe('one draft per account row', () => {
+  it('a save that times out stays pending: the next save waits for it and no second article is made', async () => {
+    const s = await setup()
+    s.account.mode = 'hang'
+    const session = await newDraft(s)
+    session.change({ title: 'Slow', doc: doc('first') })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(1)
+    await tick(30_000)
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'offline',
+    })
+    session.change({ doc: doc('first second') })
+    await tick(2_000)
+    await tick(30_000)
+    // Still the one create; nothing else sent while it is unanswered.
+    expect(s.account.calls).toHaveLength(1)
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    await tick(2_000)
+    expect(s.account.creates).toBe(1)
+    expect(s.account.rows.size).toBe(1)
+    const [row] = [...s.account.rows.values()]
+    expect(documentWords(row!.content)).toBe('first second')
+    expect(session.serverId).toBe(row!.id)
+    expect(session.status.kind).toBe('saved')
+  })
+
+  it('a create whose answer was lost in a reload is sent again with the same client id: one article, the latest words', async () => {
+    const s = await setup()
+    // The create lands; the page reloads before its answer arrives.
+    s.account.mode = 'drop'
+    const before = await newDraft(s)
+    before.change({ title: 'Lost answer', doc: doc('words') })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(1)
+    expect(s.account.rows.size).toBe(1)
+    s.account.mode = 'ok'
+    const after = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: before.localId,
+    })
+    after.change({ doc: doc('words more') })
+    await tick(2_000)
+    await tick(0)
+    const creates = s.account.calls.filter((c) => c.id === null)
+    expect(creates.map((c) => c.clientId)).toEqual([
+      before.localId,
+      before.localId,
+    ])
+    expect(s.account.creates).toBe(1)
+    expect(s.account.rows.size).toBe(1)
+    expect(documentWords(s.account.row(after.serverId!)!.content)).toBe(
+      'words more'
+    )
+    expect(after.status.kind).toBe('saved')
+    expect(after.notice).toBeNull()
+  })
+
+  it('every update names the account revision it started from', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('v1'))
+    const base = s.account.row(id)!.updatedAt
+    session.change({ doc: doc('v2') })
+    await tick(2_000)
+    session.change({ doc: doc('v3') })
+    await tick(2_000)
+    const updates = s.account.calls.filter((c) => c.id === id)
+    expect(updates.map((c) => c.baseUpdatedAt)).toEqual([
+      base,
+      expect.any(Number),
+    ])
+    expect(updates[1]!.baseUpdatedAt).toBeGreaterThan(base)
+    expect(updates.every((c) => c.clientId === null)).toBe(true)
+  })
+
+  it('an update that times out is never overtaken by a later one', async () => {
+    const s = await setup()
+    const { session } = await accountDraft(s, doc('v1'))
+    s.account.mode = 'hang'
+    session.change({ doc: doc('v2') })
+    await tick(2_000)
+    await tick(30_000)
+    session.change({ doc: doc('v3') })
+    await tick(2_000)
+    expect(s.account.calls.map((c) => documentWords(c.content))).toEqual(['v2'])
+    s.account.mode = 'ok'
+    s.account.release()
+    await tick(0)
+    await tick(2_000)
+    expect(s.account.calls.map((c) => documentWords(c.content))).toEqual([
+      'v2',
+      'v3',
+    ])
+    expect(documentWords(s.account.row(session.serverId!)!.content)).toBe('v3')
+  })
+})
+
+describe('the account fails', () => {
+  it('keeps the words on the device, says so, and saves once the account answers', async () => {
+    const s = await setup()
+    s.account.mode = 'refuse'
+    const session = await newDraft(s)
+    session.change({ title: 'Offline', doc: doc('kept here') })
+    await tick(2_000)
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'failed',
+    })
+    expect(statusWords(session.status)).toBe('On this device')
+    expect(statusSentence(session.status)).toBe(
+      'Saved on this device. Not yet saved to your account. Trying again.'
+    )
+    expect((await s.store.get(session.localId))?.doc).toEqual(doc('kept here'))
+    s.account.mode = 'ok'
+    await tick(2_000)
+    expect(session.status.kind).toBe('saved')
+    expect(s.account.rows.size).toBe(1)
+  })
+})
+
+describe('no silent overwrite', () => {
+  it('a change made elsewhere while this editor has unsaved words: both are kept', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('shared start'))
+    session.change({ doc: doc('this device text') })
+    s.account.editElsewhere(id, 'River', doc('other device text'))
+    await session.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    expect(session.notice).toEqual({
+      kind: 'kept-both',
+      title: 'River (this device)',
+    })
+    expect(documentWords(s.account.row(id)!.content)).toBe('other device text')
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
+    expect(texts.sort()).toEqual(['other device text', 'this device text'])
+    expect(session.serverId).not.toBe(id)
+  })
+
+  it('a change made elsewhere while nothing is unsaved here is shown, not saved back', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('old'))
+    const replaced: string[] = []
+    session.setReplaceHandler((d) => replaced.push(documentWords(d)))
+    s.account.editElsewhere(id, 'River', doc('newer elsewhere'))
+    await session.applyAccountRow(s.account.row(id))
+    await tick(2_000)
+    expect(replaced).toEqual(['newer elsewhere'])
+    expect(s.account.calls).toHaveLength(0)
+    expect(s.account.rows.size).toBe(1)
+  })
+
+  it('an update over a change made elsewhere that this editor has not heard of is refused: both are kept', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('start'))
+    // Another device saves; this editor's subscription has not delivered it.
+    s.account.editElsewhere(id, 'River', doc('saved elsewhere'))
+    session.change({ doc: doc('typed here') })
+    await tick(2_000)
+    await tick(0)
+    expect(documentWords(s.account.row(id)!.content)).toBe('saved elsewhere')
+    expect(session.notice?.kind).toBe('kept-both')
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
+    expect(texts.sort()).toEqual(['saved elsewhere', 'typed here'])
+  })
+
+  it('when the base must be read and the read fails, the update waits: a failed read is not an absence', async () => {
+    const s = await setup()
+    s.account.mode = 'drop'
+    const before = await newDraft(s)
+    before.change({ title: 'Lost answer', doc: doc('words') })
+    await tick(2_000)
+    s.account.mode = 'ok'
+    s.account.reads = false
+    const after = await DraftSession.open(s.options(), {
+      kind: 'local',
+      localId: before.localId,
+    })
+    after.change({ doc: doc('words more') })
+    await tick(2_000)
+    await tick(0)
+    expect(after.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'failed',
+    })
+    expect(after.notice).toBeNull()
+    expect(s.account.calls.filter((c) => c.id !== null)).toHaveLength(0)
+    s.account.reads = true
+    await tick(2_000)
+    await tick(0)
+    expect(after.status.kind).toBe('saved')
+    expect(s.account.rows.size).toBe(1)
+    expect(documentWords(s.account.row(after.serverId!)!.content)).toBe(
+      'words more'
+    )
+  })
+
+  it('two tabs typing in one draft on one device: both texts are kept', async () => {
+    const s = await setup()
+    const { id, session: a } = await accountDraft(s, doc('start'))
+    const b = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    await b.applyAccountRow(s.account.row(id))
+    a.change({ doc: doc('tab a') })
+    await tick(300)
+    b.change({ doc: doc('tab b') })
+    await tick(300)
+    expect(b.notice?.kind).toBe('kept-both')
+    const onDevice = (await s.store.list())
+      .map((r) => documentWords(r.doc))
+      .sort()
+    expect(onDevice).toEqual(['tab a', 'tab b'])
+    await tick(2_000)
+    await a.applyAccountRow(s.account.row(id))
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
+    expect(texts.sort()).toEqual(['tab a', 'tab b'])
+  })
+
+  it('opening: a device copy ahead of an unchanged account copy is sent', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('base'))
+    s.account.mode = 'refuse'
+    session.change({ doc: doc('base and more') })
+    await tick(2_000)
+    await session.close()
+    await session.settled()
+    s.account.mode = 'ok'
+    const reopened = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    expect(documentWords(reopened.editorDoc)).toBe('base and more')
+    await reopened.applyAccountRow(s.account.row(id))
+    await tick(0)
+    await settle()
+    expect(reopened.notice).toBeNull()
+    expect(documentWords(s.account.row(id)!.content)).toBe('base and more')
+    expect(s.account.rows.size).toBe(1)
+  })
+
+  it('opening: device and account both changed since the base: both kept', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, doc('base'))
+    s.account.mode = 'refuse'
+    session.change({ doc: doc('device words') })
+    await tick(2_000)
+    await session.close()
+    await session.settled()
+    s.account.mode = 'ok'
+    s.account.editElsewhere(id, 'River', doc('account words'))
+    const reopened = await DraftSession.open(s.options(), {
+      kind: 'account',
+      serverId: id,
+    })
+    await reopened.applyAccountRow(s.account.row(id))
+    await tick(0)
+    await settle()
+    expect(reopened.notice?.kind).toBe('kept-both')
+    const texts = [...s.account.rows.values()].map((r) =>
+      documentWords(r.content)
+    )
+    expect(texts.sort()).toEqual(['account words', 'device words'])
+  })
+})
+
+describe('what a save sends', () => {
+  it('sends the title and the document only, so excerpt, tags, cover image and notes are never touched', async () => {
+    const s = await setup()
+    const kept = {
+      excerpt: 'An excerpt',
+      tags: ['rivers', 'winter'],
+      coverImage: 'https://example.com/cover.jpg',
+      writerNotes: 'remember the bridge',
+    }
+    const { id, session } = await accountDraft(s, doc('text'))
+    s.account.setKept(id, kept)
+    session.change({ doc: doc('text changed') })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(1)
+    expect(Object.keys(s.account.calls[0]!).sort()).toEqual([
+      'baseUpdatedAt',
+      'clientId',
+      'content',
+      'id',
+      'localId',
+      'title',
+    ])
+    expect(s.account.row(id)!.kept).toEqual(kept)
+  })
+
+  it('sends nothing for a change that leaves the text as the account has it', async () => {
+    const s = await setup()
+    const { session } = await accountDraft(s, doc('text'))
+    session.setShareLine({ text: 'text' })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    expect(session.status.kind).toBe('saved')
+    expect((await s.store.get(session.localId))?.shareLine).toEqual({
+      text: 'text',
+    })
+  })
+
+  it('keeps a draft past the limits on the device and says why', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    const big = 'x'.repeat(900_000)
+    session.change({ title: 'Big', doc: doc(...big.match(/.{1,40000}/g)!) })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'too-large',
+      limit: 'size',
+    })
+    expect((await s.store.get(session.localId))?.rev).toBe(1)
+  })
+
+  it('keeps a single paragraph past the reading limit on the device', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Long', doc: doc('y'.repeat(60_000)) })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    expect(session.status).toMatchObject({ reason: 'too-large', limit: 'text' })
+  })
+})
+
+describe('signed out', () => {
+  it('keeps the draft on this device only, and sends it only after the writer adds it', async () => {
+    const s = await setup()
+    const session = await newDraft(s, { userId: null, account: null })
+    expect(statusWords(session.status)).toBe('New draft')
+    session.change({ title: 'Morning', doc: doc('signed out words') })
+    await tick(2_000)
+    expect(session.status.kind).toBe('device')
+    expect(statusWords(session.status)).toBe('On this device')
+    expect(statusSentence(session.status)).toBe(
+      'Saved on this device. Publishing signs you in and keeps it in your account.'
+    )
+    const stored = await s.store.get(session.localId)
+    expect(stored?.ownerId).toBeNull()
+    // Signing in alone moves nothing (a shared computer).
+    session.setAccount('u1', s.account)
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    await session.addToAccount()
+    await settle()
+    expect(s.account.creates).toBe(1)
+    expect((await s.store.get(session.localId))?.ownerId).toBe('u1')
+    expect(session.status.kind).toBe('saved')
+  })
+
+  it('does not show a draft that belongs to another account', async () => {
+    const s = await setup()
+    const mine = await newDraft(s)
+    mine.change({ doc: doc('mine') })
+    await tick(300)
+    const asOther = await DraftSession.open(s.options({ userId: 'u2' }), {
+      kind: 'local',
+      localId: mine.localId,
+    })
+    expect(asOther.foreign).toBe(true)
+    const signedOut = await DraftSession.open(
+      s.options({ userId: null, account: null }),
+      { kind: 'local', localId: mine.localId }
+    )
+    expect(signedOut.foreign).toBe(true)
+  })
+})
+
+describe('opening never drops words', () => {
+  const withFootnote: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Before.' }] },
+      { type: 'footnote', content: [{ type: 'text', text: 'A note.' }] },
+    ],
+  }
+
+  it('holds a draft the editor would cut short, sends nothing, and keeps the original', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, withFootnote)
+    expect(session.held).toBe(true)
+    expect(session.status).toMatchObject({
+      kind: 'device-only',
+      reason: 'held',
+    })
+    session.change({ doc: doc('typed while held') })
+    await tick(2_000)
+    expect(s.account.calls).toHaveLength(0)
+    expect(s.account.row(id)!.content).toEqual(withFootnote)
+    expect((await s.store.findByServerId(id))?.original).toEqual(withFootnote)
+  })
+
+  it('Keep editing saves the editable part; the original stays on the device', async () => {
+    const s = await setup()
+    const { id, session } = await accountDraft(s, withFootnote)
+    await session.keepEditing()
+    await tick(0)
+    await settle()
+    expect(documentWords(s.account.row(id)!.content)).toBe('Before.')
+    expect((await s.store.findByServerId(id))?.original).toEqual(withFootnote)
+  })
+})
+
+describe('the device refuses', () => {
+  it('falls back to the emergency copy when IndexedDB refuses a write', async () => {
+    const s = await setup()
+    s.store.write = async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
+    })
+    const session = await newDraft(s, { account: null, userId: null })
+    session.change({ title: 'Q', doc: doc('in the slot') })
+    await tick(300)
+    expect(readEmergency(s.storage)?.doc).toEqual(doc('in the slot'))
+    expect(session.status.kind).toBe('device')
+    expect(session.needsLeaveGuard).toBe(false)
+  })
+
+  it('says Not saved when both refuse, and guards leaving until the account has the words', async () => {
+    const s = await setup()
+    s.store.write = async () => ({
+      ok: false,
+      reason: 'failed',
+      error: new Error('quota'),
+    })
+    s.storage.refuse = true
+    s.account.mode = 'refuse'
+    const session = await newDraft(s)
+    session.change({ title: 'Q', doc: doc('nowhere yet') })
+    await tick(2_000)
+    expect(statusWords(session.status)).toBe('Not saved')
+    expect(statusSentence(session.status)).toBe(
+      'Not saved. Keep this page open and try again.'
+    )
+    expect(announcedKind(session.status)).toBe('not-saved')
+    expect(session.needsLeaveGuard).toBe(true)
+    s.account.mode = 'ok'
+    await tick(2_000)
+    expect(session.status.kind).toBe('saved')
+    expect(session.needsLeaveGuard).toBe(false)
+  })
+})
+
+describe('drafts waiting on this device', () => {
+  it('are sent to the account later, after checking its copy', async () => {
+    const s = await setup()
+    s.account.mode = 'refuse'
+    const session = await newDraft(s)
+    session.change({ title: 'Later', doc: doc('waiting') })
+    await tick(2_000)
+    await session.close()
+    await session.settled()
+    s.account.mode = 'ok'
+    const sent = await sendWaitingDrafts({
+      store: s.store,
+      userId: 'u1',
+      account: s.account,
+      readRow: async (id) => s.account.row(id) as AccountRow | null,
+      open: new Set(),
+      storage: s.storage,
+    })
+    expect(sent).toBe(1)
+    expect(s.account.rows.size).toBe(1)
+    const record = await s.store.get(session.localId)
+    expect(record?.syncedRev).toBe(record?.rev)
+  })
+
+  it('are left alone when it is not known which drafts are open', async () => {
+    const s = await setup()
+    const sent = await sendWaitingDrafts({
+      store: s.store,
+      userId: 'u1',
+      account: s.account,
+      readRow: async () => null,
+      open: null,
+    })
+    expect(sent).toBe(0)
+  })
+})
+
+describe('after publishing', () => {
+  it('removes this device’s copy once the account holds it, and writes nothing again', async () => {
+    const s = await setup()
+    const session = await newDraft(s)
+    session.change({ title: 'Live', doc: doc('published words') })
+    await tick(2_000)
+    expect(session.status.kind).toBe('saved')
+    await session.forget()
+    expect(await s.store.get(session.localId)).toBeNull()
+    expect(session.locked).toBe(true)
+    session.change({ doc: doc('typed after') })
+    session.pageHidden()
+    await session.close()
+    await tick(2_000)
+    expect(await s.store.get(session.localId)).toBeNull()
+    expect(s.account.calls).toHaveLength(1)
+  })
+
+  it('keeps the copy when the account does not hold the latest words', async () => {
+    const s = await setup()
+    s.account.mode = 'refuse'
+    const session = await newDraft(s)
+    session.change({ title: 'Live', doc: doc('not there yet') })
+    await tick(2_000)
+    await session.forget()
+    expect((await s.store.get(session.localId))?.doc).toEqual(
+      doc('not there yet')
+    )
+  })
+})

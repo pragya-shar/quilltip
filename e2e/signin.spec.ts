@@ -1149,3 +1149,196 @@ test.describe('the passkey button loads after the page', () => {
     await expect.poll(() => fixture(page)).toEqual({ loads: 2, ceremonies: 1 })
   })
 })
+
+// While passkeys cannot be made here a newcomer has none: the email form
+// leads, and the passkey stays under it for people who already have one.
+// When the switch is open the passkey leads. The order is the one known at
+// the form's first paint (`?first-paint=` stands in for the /signin page's
+// server read) and never changes after it.
+test.describe('the order of the ways in follows the passkey switch', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithWebAuthn)
+  })
+  const passkey = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in with a passkey' })
+  const submit = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in', exact: true })
+  const primaries = (page: Page) =>
+    page.locator('.qt-signin [data-variant="primary"]')
+  const above = async (page: Page, a: Locator, b: Locator) => {
+    const [boxA, boxB] = [await a.boundingBox(), await b.boundingBox()]
+    return boxA!.y + boxA!.height <= boxB!.y
+  }
+  const answered = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { registrationAnswered: boolean })
+          .registrationAnswered
+    )
+  const ceremonies = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { passkeyFixture: { ceremonies: number } })
+          .passkeyFixture.ceremonies
+    )
+  async function emailLeads(page: Page) {
+    await expect(passkey(page)).toBeVisible()
+    await expect(submit(page)).toHaveAttribute('data-variant', 'primary')
+    await expect(primaries(page)).toHaveCount(1)
+    await expect(passkey(page)).toHaveAttribute('data-variant', 'quiet')
+    const leadIn = page.getByText('Already have a passkey?')
+    await expect(leadIn).toBeVisible()
+    await expect(page.getByText('Or with your email')).toHaveCount(0)
+    expect(await above(page, submit(page), leadIn)).toBe(true)
+    expect(await above(page, leadIn, passkey(page))).toBe(true)
+    // The email field still comes first for the keyboard.
+    await expect(
+      page.locator('.qt-signin input, .qt-signin button').first()
+    ).toHaveAccessibleName('Email')
+  }
+
+  for (const [name, search] of [
+    ['closed', '?first-paint=closed'],
+    ['not known at mount, not answered', '?passkey-registration=pending'],
+    ['not known at mount, and the read fails', '?passkey-registration=error'],
+  ] as const) {
+    test(`${name}: the email form leads, and the passkey is quiet under it`, async ({
+      page,
+    }) => {
+      await page.goto(`/signin${search}`)
+      await emailLeads(page)
+    })
+  }
+
+  test('open at the first paint: the passkey leads, above the email form, and nothing moves', async ({
+    page,
+  }) => {
+    await page.goto('/signin?first-paint=open&passkey-registration=open')
+    await expect(passkey(page)).toHaveAttribute('data-variant', 'primary')
+    await expect(primaries(page)).toHaveCount(1)
+    await expect(submit(page)).toHaveAttribute('data-variant', 'secondary')
+    await expect(page.getByText('Or with your email')).toBeVisible()
+    await expect(page.getByText('Already have a passkey?')).toHaveCount(0)
+    const email = page.getByLabel('Email')
+    expect(await above(page, passkey(page), email)).toBe(true)
+    const before = (await email.boundingBox())!.y
+    await page.waitForTimeout(500)
+    expect((await email.boundingBox())!.y).toBe(before)
+  })
+
+  test('an open answer that arrives after the first paint moves nothing, and a press meanwhile runs one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-registration=late-open')
+    await emailLeads(page)
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    // Marks this button, to see it is the same one after the answer.
+    await passkey(page).evaluate((el) => {
+      ;(el as unknown as { kept: boolean }).kept = true
+    })
+    const email = page.getByLabel('Email')
+    const before = (await email.boundingBox())!.y
+    expect(await answered(page)).toBe(false)
+    await press(passkey(page))
+    await expect.poll(() => answered(page)).toBe(true)
+    await emailLeads(page)
+    expect((await email.boundingBox())!.y).toBe(before)
+    expect(
+      await passkey(page).evaluate(
+        (el) => (el as unknown as { kept?: boolean }).kept === true
+      )
+    ).toBe(true)
+    await expect.poll(() => ceremonies(page)).toBe(1)
+    await page.waitForTimeout(300)
+    expect(await ceremonies(page)).toBe(1)
+  })
+})
+
+test.describe('confirm it is you, over the sheet it was asked from', () => {
+  const changeSheet = (page: Page) => sheet(page, 'Where your earnings go')
+  const changeButton = (page: Page) =>
+    changeSheet(page).getByRole('button', { name: 'Change where earnings go' })
+  const confirmSheet = (page: Page) => sheet(page, 'Confirm it’s you')
+  const saves = (page: Page) =>
+    changeSheet(page).locator('[data-saves]').getAttribute('data-saves')
+
+  async function refused(page: Page) {
+    await page.goto('/confirm?as-reader')
+    await press(
+      page.getByRole('button', { name: 'Open where your earnings go' })
+    )
+    await settled(changeSheet(page))
+    await press(changeButton(page))
+    await expect(
+      changeSheet(page).getByText(
+        'To change where your earnings go, confirm it’s you.'
+      )
+    ).toBeVisible()
+    expect(await saves(page)).toBe('0')
+  }
+
+  test('the password of the signed-in account confirms; the change waits for its own press', async ({
+    page,
+  }) => {
+    await refused(page)
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
+    const dialog = confirmSheet(page)
+    await expect(dialog).toBeVisible()
+    await settled(dialog)
+    // The email is the signed-in one, shown, not a field to change.
+    await expect(dialog).toContainText(`Signed in as ${EMAIL}`)
+    await expect(dialog.getByRole('textbox', { name: 'Email' })).toHaveCount(0)
+    await dialog.getByLabel('Password').fill(PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Confirm', exact: true }))
+    await expect(dialog).toBeHidden()
+    // The sheet it was asked from is still open, saying so, and nothing
+    // was saved yet: focus is on the change itself.
+    await expect(changeSheet(page)).toBeVisible()
+    await expect(changeSheet(page).getByText('Confirmed.')).toBeVisible()
+    expect((await activeId(page)).text).toBe('Change where earnings go')
+    expect(await saves(page)).toBe('0')
+    await press(changeButton(page))
+    await expect.poll(() => saves(page)).toBe('1')
+    // Confirmed on the session held: no new sign-in was made.
+    expect(
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            signinFixtureState: () => { signIns: number; confirmed?: boolean }
+          }
+        ).signinFixtureState()
+      )
+    ).toMatchObject({ signIns: 0, confirmed: true })
+  })
+
+  test('a wrong password says so and confirms nothing', async ({ page }) => {
+    await refused(page)
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
+    const dialog = confirmSheet(page)
+    await settled(dialog)
+    await dialog.getByLabel('Password').fill('not the password')
+    await press(dialog.getByRole('button', { name: 'Confirm', exact: true }))
+    await expect(dialog).toContainText('That password does not match.')
+    await expect(dialog).toBeVisible()
+  })
+
+  test('closing it changes nothing, and the sheet under it stays open', async ({
+    page,
+  }) => {
+    await refused(page)
+    await press(
+      changeSheet(page).getByRole('button', { name: 'Confirm it’s you' })
+    )
+    const dialog = confirmSheet(page)
+    await settled(dialog)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(changeSheet(page)).toBeVisible()
+    await expect(changeSheet(page).getByText('Nothing changed.')).toBeVisible()
+    expect(await saves(page)).toBe('0')
+  })
+})

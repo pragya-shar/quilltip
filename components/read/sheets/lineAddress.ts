@@ -9,7 +9,14 @@ export function lineAddress(
   articleHref: string,
   anchor: string | null
 ): string {
-  const home = new URL('/', origin)
+  let home: URL
+  try {
+    home = new URL('/', origin)
+  } catch {
+    // No origin to build on (an opaque origin, "null"): only this site's
+    // root, as a path.
+    return '/'
+  }
   let url: URL
   try {
     url = new URL(articleHref, origin)

@@ -50,6 +50,7 @@ const flow = {
     })
   },
   hasFresh: () => held,
+  lostCredential: () => null,
   run() {
     // A challenge is used once.
     held = false
