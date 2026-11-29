@@ -429,9 +429,14 @@ test.describe('when it stops', () => {
     await expect(
       sheet(page).getByRole('heading', { name: 'Your account did not open' })
     ).toBeVisible()
-    await expect(sheet(page)).toContainText('Your passkey is saved.')
-    await expect(sheet(page)).toContainText('nothing was sent')
+    await expect(sheet(page).locator('.qt-newcomer__notice')).toHaveText(
+      'Stellar testnet has not confirmed your account yet. Your passkey is saved. Nothing was sent.'
+    )
+    await expect(
+      sheet(page).getByRole('button', { name: 'Keep reading' })
+    ).toBeVisible()
     await expect(caption(page)).toHaveText('132 tips')
+    // Sent once more, with no prompt.
     await sheet(page).getByRole('button', { name: 'Try again' }).tap()
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
     expect(await prompts(page)).toEqual(['create'])
