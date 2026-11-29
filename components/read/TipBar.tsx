@@ -296,6 +296,9 @@ export function TipBar({
     const now = Date.now()
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
+    // Nothing new while the article's state is unknown (a "Try again"
+    // after a refusal included).
+    if (closed) return
     // A double press is not two tips. (The second tap of a double tap that
     // closed a sheet above the bar is held by the shell's press guard.)
     if (pressed.current && now - pressed.current.at < PRESS_GUARD_MS) return
@@ -548,7 +551,14 @@ export function TipBar({
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
     held = notTippableLine
-  } else if (closed && !busy && state.phase === 'idle') {
+  } else if (
+    closed &&
+    !busy &&
+    state.phase !== 'sending' &&
+    state.phase !== 'sent'
+  ) {
+    // Not on its way: idle, or a refusal or a stop that would offer
+    // Try again. A tip on its way keeps its own phase to the end.
     // Fail closed: nothing that moves money while the article is unknown.
     held = (
       <p className="qt-read__dock-line" role="status">
