@@ -39,6 +39,8 @@ export default defineConfig({
       'scripts/article-content/*.test.{ts,tsx}',
       // Convex default-runtime code bundled as Convex bundles it.
       'scripts/convex-runtime/*.test.ts',
+      // Browse ranking (#818): the pure ranking and the comparison script.
+      'scripts/ranking/*.test.ts',
     ],
   },
 })
