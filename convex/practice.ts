@@ -575,7 +575,54 @@ async function grantSteps(
       message: 'This renewal could not be checked. Try again.',
     })
   }
-  const { grantId, reader, raiseKeyId, newKey } = reserved
+  const { grantId, reader, raiseKeyId, newKey, deployed } = reserved
+  const reservation: Reservation = {
+    grantId,
+    kind: g.kind,
+    reader,
+    amount,
+    raiseKeyId,
+    newKey,
+    devicePublicKey: device ?? null,
+  }
+  if (!deployed) {
+    // Reserved now; sent once the passkey account's deploy is recorded
+    // (the sponsor's own confirmed submit), never before it.
+    await ctx.scheduler.runAfter(
+      DEPLOY_WAIT_STEP_MS,
+      internal.practice.sendWhenDeployed,
+      { grantId, attempt: 1 }
+    )
+    throw new ConvexError({ code: 'PRACTICE_PENDING', message: WAITING })
+  }
+  return sendGrant(ctx, cfg, reservation, state)
+}
+
+/** A reservation the treasury signs and sends (`sendGrant`). */
+type Reservation = {
+  grantId: Id<'practiceGrants'>
+  kind: GrantArgs['kind']
+  reader: string
+  amount: bigint
+  raiseKeyId: number | null
+  newKey: boolean
+  devicePublicKey: string | null
+}
+
+/** Sends a reserved grant: the key's life, readiness, then the treasury's signed call. */
+async function sendGrant(
+  ctx: ActionCtx,
+  cfg: Config,
+  r: Reservation,
+  state: { signed: boolean }
+): Promise<GrantResult> {
+  const { grantId, reader, raiseKeyId, newKey, amount } = r
+  const device = r.devicePublicKey ?? undefined
+  const g = { kind: r.kind, devicePublicKey: device } as {
+    kind: GrantArgs['kind']
+    devicePublicKey: string
+  }
+  const chain = readChainEnv()
   const hooks: SendHooks = {
     onSigned: async (hash, _fee, maxTime) => {
       await ctx.runMutation(internal.practiceStore.markSigned, {
@@ -693,6 +740,77 @@ async function grantSteps(
     throw error
   }
 }
+
+/** The wait between checks for a passkey account's recorded deploy. */
+const DEPLOY_WAIT_STEP_MS = 15_000
+/**
+ * Checks before a grant reserved for an account that is not deployed is
+ * closed as failed: 36 checks, 9 minutes, inside the reconciler's
+ * 10-minute limit for a grant that was never signed.
+ */
+const DEPLOY_WAIT_CHECKS = 36
+
+/**
+ * Sends a grant reserved before its passkey account's deploy was recorded
+ * (internal, scheduled by the grant): once `passkeyAccountOf` reports the
+ * account deployed at the reserved address. A reservation that was signed,
+ * finished or failed meanwhile is left alone. An account row that no
+ * longer names the address, or a deploy that is not recorded within the
+ * wait, closes the reservation as failed and gives its amount back.
+ */
+export const sendWhenDeployed = internalAction({
+  args: { grantId: v.id('practiceGrants'), attempt: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const state = { signed: false }
+    const fail = (error: string) =>
+      ctx.runMutation(internal.practiceStore.fail, {
+        grantId: args.grantId,
+        error,
+        force: true,
+        now: Date.now(),
+      })
+    try {
+      const chain = readChainEnv()
+      const r = await ctx.runQuery(internal.practiceStore.reservedGrant, {
+        grantId: args.grantId,
+        passphrase: chain.passphrase,
+      })
+      if (!r) return
+      if (r.gone) return void (await fail('PRACTICE_NOT_PASSKEY'))
+      if (!r.deployed) {
+        if (args.attempt >= DEPLOY_WAIT_CHECKS) {
+          return void (await fail('PRACTICE_DEPLOY_WAIT'))
+        }
+        await ctx.scheduler.runAfter(
+          DEPLOY_WAIT_STEP_MS,
+          internal.practice.sendWhenDeployed,
+          { grantId: args.grantId, attempt: args.attempt + 1 }
+        )
+        return
+      }
+      await sendGrant(
+        ctx,
+        practiceConfig(),
+        {
+          grantId: args.grantId,
+          kind: r.kind,
+          reader: r.reader,
+          amount: BigInt(r.amount),
+          raiseKeyId: r.raiseKeyId,
+          newKey:
+            r.kind !== 'gift' ||
+            (r.devicePublicKey !== null && r.raiseKeyId === null),
+          devicePublicKey: r.devicePublicKey,
+        },
+        state
+      )
+    } catch (error) {
+      // `sendGrant` closes what it knows; the rest is for the operator log.
+      if (!state.signed) await fail(codeOf(error) ?? 'PRACTICE_FAILED')
+      await report(ctx, error, state.signed)
+    }
+  },
+})
 
 /** The first practice money, with this device's key capped at the gift. */
 export const grantFirst = action({

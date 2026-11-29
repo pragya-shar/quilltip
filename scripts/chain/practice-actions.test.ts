@@ -202,6 +202,135 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('a grant before the passkey account is deployed', () => {
+  /** The user has a passkey account row at READER, not yet deployed. */
+  async function notDeployed(t: T, stage: 'pending' | 'deploying' = 'pending') {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.patch(user._id, {
+        stellarAddress: null,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+      })
+      await ctx.db.insert('passkeyCredentials', {
+        userId: user._id,
+        credentialId: 'cred-1',
+        publicKey: 'pk',
+        publicKeyRaw: 'pk-raw',
+        userHandle: 'handle',
+        rpId: 'localhost',
+        counter: 0,
+        backupEligible: true,
+        backedUp: true,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        account: {
+          contractId: READER,
+          salt: '00',
+          deployer: Keypair.random().publicKey(),
+          network: PASSPHRASE,
+          stage,
+          attempts: 1,
+          updatedAt: Date.now(),
+        },
+        createdAt: Date.now(),
+        lastUsedAt: Date.now(),
+      })
+    })
+  }
+  /** The deploy is recorded: the account is the user's verified address. */
+  async function deployed(t: T) {
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.query('users').first())!
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'deployed' },
+      })
+      await ctx.db.patch(user._id, {
+        stellarAddress: READER,
+        stellarAddressVerifiedAt: Date.now(),
+        stellarAddressVerifiedNetwork: PASSPHRASE,
+      })
+    })
+  }
+  const continuations = (t: T) =>
+    t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.name.includes('sendWhenDeployed')
+      )
+    )
+
+  it('reserves at once, sends nothing, answers pending, and schedules the send', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_PENDING')
+    const rows = await grants(t)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ status: 'pending', reader: READER })
+    expect(rows[0]!.txHash).toBeUndefined()
+    expect(node.sent).toEqual([])
+    expect(node.simulated).toEqual([])
+    expect(await continuations(t)).toHaveLength(1)
+    // Asking again: still pending, no second reservation.
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect(await grants(t)).toHaveLength(1)
+  })
+
+  it('the continuation sends only once the deploy is recorded, then the grant answers again', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    // Not deployed yet: it waits and checks again.
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    expect(node.sent).toEqual([])
+    expect((await continuations(t)).length).toBeGreaterThanOrEqual(2)
+    await deployed(t)
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 2 })
+    expect(node.sent).toHaveLength(1)
+    expect(node.calls.find((c) => c.name === 'grant_session')).toBeDefined()
+    const row = (await grants(t))[0]!
+    expect(row.status).toBe('sent')
+    // The same browser asking again gets that grant.
+    const again = await first(as)
+    expect(again.code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+  })
+
+  it('a deploy that is not recorded within the wait closes the reservation and gives its amount back', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t, 'deploying')
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 36 })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_DEPLOY_WAIT',
+    })
+    expect(await given(t)).toEqual(['0'])
+    expect(node.sent).toEqual([])
+  })
+
+  it('an account row that no longer names the reserved address closes it', async () => {
+    const { t, as } = await setup()
+    await notDeployed(t)
+    await first(as)
+    const grantId = (await grants(t))[0]!._id
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('passkeyCredentials').first())!
+      await ctx.db.patch(row._id, {
+        account: { ...row.account!, stage: 'conflict' },
+      })
+    })
+    await t.action(internal.practice.sendWhenDeployed, { grantId, attempt: 1 })
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'PRACTICE_NOT_PASSKEY',
+    })
+    expect(node.sent).toEqual([])
+  })
+})
+
 describe('the treasury readiness fails closed', () => {
   const cases: [
     string,

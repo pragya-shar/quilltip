@@ -37,6 +37,7 @@ import {
   tabKey,
 } from './lib/chain/tabLedger'
 import { verifiedStellarAddress } from './lib/walletVerification'
+import { passkeyAccountOf } from './lib/passkey/accountOf'
 
 /** A granted key is raised only with this many ledgers (about 5 minutes) left. */
 export const RAISE_MARGIN_LEDGERS = 60
@@ -251,12 +252,26 @@ export const reserve = internalMutation({
         raiseKeyId: number | null
         /** True when the call registers a new granted key for `devicePublicKey`. */
         newKey: boolean
+        /** False while the passkey account's deploy is not recorded yet. */
+        deployed: boolean
       }
     /** Answered without throwing, so what it used up stays used. */
     | { refused: 'PRACTICE_RENEWAL_INVALID' }
   > => {
     const user = await ctx.db.get(args.userId)
-    const reader = verifiedStellarAddress(user, args.passphrase)
+    // The reader is the user's passkey account: its verified address once
+    // the deploy is recorded, or the account row before that, so the grant
+    // is reserved at once and sent once the account is deployed.
+    const verified = verifiedStellarAddress(user, args.passphrase)
+    const passkey =
+      verified && StrKey.isValidContract(verified)
+        ? null
+        : await passkeyAccountOf(ctx, args.userId, args.passphrase)
+    const reader =
+      verified && StrKey.isValidContract(verified)
+        ? verified
+        : (passkey?.contractId ?? null)
+    const deployed = passkey === null || passkey.deployed
     if (!reader || !StrKey.isValidContract(reader)) {
       practiceError(
         'PRACTICE_NOT_PASSKEY',
@@ -400,7 +415,7 @@ export const reserve = internalMutation({
       createdAt: args.now,
       updatedAt: args.now,
     })
-    return { grantId, reader, raiseKeyId, newKey }
+    return { grantId, reader, raiseKeyId, newKey, deployed }
   },
 })
 
@@ -568,6 +583,33 @@ export const deviceReplay = internalQuery({
       amount: row.amount,
       keyId: row.keyId ?? null,
       validUntil: row.validUntil ?? null,
+    }
+  },
+})
+
+/**
+ * A grant reserved while the passkey account was not deployed yet, as the
+ * continuation needs it (internal): null unless it is still pending and
+ * unsigned.
+ */
+export const reservedGrant = internalQuery({
+  args: { grantId: v.id('practiceGrants'), passphrase: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.grantId)
+    if (!row || row.status !== 'pending' || row.txHash) return null
+    const account = await passkeyAccountOf(ctx, row.userId, args.passphrase)
+    return {
+      kind: row.kind,
+      reader: row.reader,
+      amount: row.amount,
+      devicePublicKey: row.devicePublicKey ?? null,
+      raiseKeyId: row.keyId ?? null,
+      // The account row must still name the reserved address.
+      deployed:
+        account !== null &&
+        account.contractId === row.reader &&
+        account.deployed,
+      gone: account === null || account.contractId !== row.reader,
     }
   },
 })
