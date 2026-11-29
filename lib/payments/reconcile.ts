@@ -74,11 +74,26 @@ export function receiptMatches(
 /** The receipt's own facts, as "Previous tip found" names them. */
 export function foundTipOf(receipt: AcceptedFacts): FoundTip | null {
   if (receipt.amountCents === null) return null
-  const title = receipt.articleTitle ? `“${receipt.articleTitle}”` : null
+  return foundTipFrom({
+    amountCents: receipt.amountCents,
+    writerName: receipt.writerName,
+    articleTitle: receipt.articleTitle,
+    onLine: receipt.passage !== null,
+  })
+}
+
+/** What "Previous tip found" says, from an accepted tip's own facts. */
+export function foundTipFrom(facts: {
+  amountCents: number
+  writerName: string | null
+  articleTitle: string | null
+  onLine: boolean
+}): FoundTip {
+  const title = facts.articleTitle ? `“${facts.articleTitle}”` : null
   return {
-    amount: tipAmount(receipt.amountCents),
-    writerName: receipt.writerName ?? 'the writer',
-    targetLabel: title && receipt.passage ? `a line of ${title}` : title,
+    amount: tipAmount(facts.amountCents),
+    writerName: facts.writerName ?? 'the writer',
+    targetLabel: title && facts.onLine ? `a line of ${title}` : title,
   }
 }
 

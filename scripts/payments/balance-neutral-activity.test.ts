@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 /**
  * The real PaymentsEngine with a stand-in Convex client and signer. Before a
- * tip another tab ran ends as not confirmed, the reader's own activity: an
- * accepted tip to the same article, line and amount ends it as Sent.
+ * tip another tab ran ends as not confirmed, the reader's own activity: a
+ * row under one of this tip's ids ends it as Sent; an accepted tip to the
+ * same article, line and amount under no id of it ends it as "Previous tip
+ * found", with that row's facts.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -334,21 +336,47 @@ async function wake(after: number) {
 }
 const show = () => control().state as { phase: string; code?: string }
 
+/** An accepted row in the reader's own activity, to this article's line,
+ * for $1, after the press. */
+const rowOf = (requestId: string | null) => ({
+  id: `row-${requestId ?? 'none'}`,
+  requestId,
+  role: 'reader',
+  counterparty: { name: 'Mara Lind', username: 'mara' },
+  article: { id: ARTICLE, title: 'Twenty grams' },
+  passage: 'Line A',
+  amountCents: 100,
+  at: Date.now() + 1,
+})
+
 describe('the neutral end', () => {
-  it('takes an accepted tip to the same article, line and amount in the reader’s activity as this one', async () => {
+  it('reads an accepted tip to the same article, line and amount, with no id of this tip, as found, never Sent', async () => {
     await pressWhileOtherTabHoldsIt()
     otherTabRunsWhileFrozen()
     releaseOther?.()
-    // The server's activity lists an accepted tip with no id this tab knows.
-    answers.page.results = [
-      {
-        requestId: null,
-        article: { id: ARTICLE },
-        passage: 'Line A',
-        amountCents: 100,
-        at: Date.now() + 1,
-      },
-    ]
+    answers.page.results = [rowOf(null)]
+    await wake(DAY + 1_000)
+    const state = control().state as {
+      phase: string
+      receipt?: {
+        amount: { cents: number }
+        writerName: string
+        targetLabel: string | null
+      }
+    }
+    expect(state.phase).toBe('found')
+    expect(state.receipt).toMatchObject({
+      amount: { cents: 100 },
+      writerName: 'Mara Lind',
+      targetLabel: 'a line of “Twenty grams”',
+    })
+  }, 60000)
+
+  it('reads a row under this press’s own id as Sent', async () => {
+    await pressWhileOtherTabHoldsIt()
+    otherTabRunsWhileFrozen()
+    releaseOther?.()
+    answers.page.results = [rowOf('pressed-1')]
     await wake(DAY + 1_000)
     expect(show().phase).toBe('sent')
   }, 60000)

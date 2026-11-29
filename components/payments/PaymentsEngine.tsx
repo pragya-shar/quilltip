@@ -48,6 +48,7 @@ import {
   PREPARE_KEY,
   SERVER_WINDOW_MS,
   conclude,
+  foundTipFrom,
   idsOf,
   idsToCheck,
   keysOf,
@@ -1020,16 +1021,31 @@ export function PaymentsEngine() {
           // Not every id is known here, and no id the tip may have had can
           // still be accepted. Before saying it cannot be confirmed, the
           // reader's own activity: an accepted tip to the same article,
-          // line and amount since the press is taken as this tip, with its
-          // receipt. Otherwise it cannot be found out here: not a refusal,
-          // and the questions stop.
+          // line and amount since the press may be another press (another
+          // device, another tab), so it is never this tip's Sent. When it
+          // is the only such row, either it is this tip or this tip was not
+          // accepted, so "Previous tip found", stated from that row's own
+          // facts, is true either way. With none, or with more than one
+          // (one may be this tip under an id this tab never saw), it cannot
+          // be found out here: not a refusal, and the questions stop.
           if (
             !t.complete &&
             at - t.entry.createdAt > OUTBOX_TTL_MS + SERVER_WINDOW_MS
           ) {
-            const same = activity.find((e) => sameTip(e, t.entry))
-            for (const id of t.ids)
-              setJob(id, same ? { status: 'sent' } : { status: 'unconfirmed' })
+            const matches = activity.filter((e) => sameTip(e, t.entry))
+            const same = matches.length === 1 ? matches[0] : undefined
+            const ended: JobStatus = same
+              ? {
+                  status: 'found',
+                  receipt: foundTipFrom({
+                    amountCents: same.amountCents,
+                    writerName: same.counterparty.name,
+                    articleTitle: same.article.title,
+                    onLine: same.passage !== null,
+                  }),
+                }
+              : { status: 'unconfirmed' }
+            for (const id of t.ids) setJob(id, ended)
           }
         }
       })
