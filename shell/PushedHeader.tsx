@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon } from '@/system/components/Icon'
 import { BackIcon, CloseIcon } from '@/system/icons'
 import { appHistory } from './appHistory'
+import { clearHeaderRoom, writeHeaderRoom } from './headerRoom'
 
 /** How long `onBack` may take before the screen leaves anyway. */
 export const ON_BACK_LIMIT_MS = 800
@@ -47,7 +48,10 @@ type PushedHeaderProps = {
  * at the end, and whenever focus is in it. It sits over the page, so
  * showing and hiding never moves the text. `--qt-pushed-header-h` on
  * <html> is its visible height (0 while hidden), and the page's
- * `scroll-padding-top` adds it, so anchors land clear of it.
+ * `scroll-padding-top` adds it, so anchors land clear of it. Nothing in the
+ * header may be taller than the hit height (`--qt-hit`): the styles count
+ * that much from the first paint, and a taller header re-aims a landing
+ * once its height is known.
  */
 export function PushedHeader({
   fallbackHref,
@@ -66,11 +70,7 @@ export function PushedHeader({
   useEffect(() => {
     const node = header.current
     if (!node) return
-    const root = document.documentElement
-    root.style.setProperty(
-      '--qt-pushed-header-h',
-      `${Math.round(node.offsetHeight)}px`
-    )
+    writeHeaderRoom(node, true)
     let stop: (() => void) | undefined
     let gone = false
     void import('./headerOnScroll').then(({ watchHeader }) => {
@@ -80,7 +80,7 @@ export function PushedHeader({
     return () => {
       gone = true
       stop?.()
-      root.style.removeProperty('--qt-pushed-header-h')
+      clearHeaderRoom()
     }
   }, [])
   const leave = () => {

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Route } from '@playwright/test'
 
 // Crossing from the legacy pages into the application shell is a full page
 // load (two root layouts). A light or dark choice stored by the legacy pages
@@ -55,39 +55,55 @@ test('with no stored choice, the system setting decides', async ({ page }) => {
   ).toBe('dark')
 })
 
-test('the pushed header has its room before any script, and its watch keeps it', async ({
-  browser,
-  page,
-}) => {
-  // With no script, only the styles give the page its scroll padding: an
-  // anchor the page opens on (Read more) lands clear of the header at once.
-  const plain = await browser.newContext({
-    javaScriptEnabled: false,
-    viewport: page.viewportSize(),
+// A larger browser text size: the root size gives a fractional hit height
+// (2.75rem at 17 px is 46.75 px), which a rounded height would miss by a
+// fraction of a pixel and re-aim the landing.
+for (const rootPx of [16, 17]) {
+  test(`at a ${rootPx} px root, the pushed header has its room before any script, and its watch keeps it`, async ({
+    browser,
+    page,
+  }) => {
+    const sized = async (route: Route) => {
+      const response = await route.fetch()
+      const body = (await response.text()).replace(
+        '</head>',
+        `<style>:root{font-size:${rootPx}px}</style></head>`
+      )
+      await route.fulfill({ response, body })
+    }
+    // With no script, only the styles give the page its scroll padding: an
+    // anchor the page opens on (Read more) lands clear of the header at once.
+    const plain = await browser.newContext({
+      javaScriptEnabled: false,
+      viewport: page.viewportSize(),
+    })
+    await plain.route('**/system/reading', sized)
+    const still = await plain.newPage()
+    await still.goto('/system/reading')
+    const header = still.locator('.qt-pushed__header')
+    const height = (await header.boundingBox())!.height
+    const before = await still
+      .locator('html')
+      .evaluate((root) => getComputedStyle(root).scrollPaddingTop)
+    await plain.close()
+    expect(height, 'the hit height at this root').toBeCloseTo(2.75 * rootPx, 2)
+    expect(parseFloat(before), 'room for the header').toBeGreaterThanOrEqual(
+      height
+    )
+    // With scripts, once the header's watch runs, the room is the same, so
+    // nothing re-aims the landing and the words never move.
+    await page.route('**/system/reading', sized)
+    await page.goto('/system/reading')
+    await expect(page.locator('.qt-pushed__header')).toHaveAttribute(
+      'data-watching',
+      ''
+    )
+    const after = await page
+      .locator('html')
+      .evaluate((root) => getComputedStyle(root).scrollPaddingTop)
+    expect(after, 'the watch changes no room').toBe(before)
   })
-  const still = await plain.newPage()
-  await still.goto('/system/reading')
-  const header = still.locator('.qt-pushed__header')
-  const height = Math.round((await header.boundingBox())!.height)
-  const before = await still
-    .locator('html')
-    .evaluate((root) => getComputedStyle(root).scrollPaddingTop)
-  await plain.close()
-  expect(parseFloat(before), 'room for the header').toBeGreaterThanOrEqual(
-    height
-  )
-  // With scripts, once the header's watch runs, the room is the same, so
-  // nothing re-aims the landing and the words never move.
-  await page.goto('/system/reading')
-  await expect(page.locator('.qt-pushed__header')).toHaveAttribute(
-    'data-watching',
-    ''
-  )
-  const after = await page
-    .locator('html')
-    .evaluate((root) => getComputedStyle(root).scrollPaddingTop)
-  expect(after, 'the watch changes no room').toBe(before)
-})
+}
 
 test('before scripts run, a held session shows Balance, never Sign in, at the same width', async ({
   page,
