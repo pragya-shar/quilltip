@@ -100,6 +100,7 @@ describe('ordinary return paths are kept as written', () => {
   it.each([
     '/search?q=100%25&u=%2Fx',
     '/articles?q=%2F%5C%25%00',
+    '/articles?q=%7F',
     '/writer/an-article#%2F%25%5C%0A',
     '/writer/an-article?u=%252F#x%2Fy',
   ])('keeps %s, whose query or hash holds encoded characters', (path) => {
@@ -136,6 +137,7 @@ describe('values that are not a path on this site are refused', () => {
     '/\u0000/other.example',
     'javascript:alert(1)',
     'data:text/html,x',
+    '/write?q=\u007f',
   ])('refuses %j', (path) => {
     expect(getSafeReturnPath(path, FALLBACK)).toBe(FALLBACK)
   })
@@ -179,6 +181,30 @@ describe('paths that resolve to two leading slashes are refused (#814)', () => {
     (path) => {
       expect(destination(path).pathname.startsWith('//')).toBe(false)
       expect(getSafeReturnPath(path, FALLBACK)).toBe(path)
+    }
+  )
+
+  // `trim()` also removes whitespace that a URL parser keeps (U+00A0,
+  // U+2028, U+FEFF, U+3000), so the path that is resolved must be the
+  // trimmed one, the one returned. Resolved untrimmed, these would read as
+  // `/%C2%A0//…` and pass, and the browser would go to `//…`.
+  it.each([
+    ' /.//other.example',
+    ' /%2e//other.example',
+    '/.//other.example ',
+    '/%2e//other.example ',
+    '\u00a0/.//other.example',
+    '\u00a0/%2e//other.example',
+    '\u2028/.//other.example',
+    '\ufeff/%2e//other.example',
+    '\u3000/.//other.example',
+    '/.//other.example\u00a0',
+    '\t/.//other.example',
+  ])(
+    'refuses %j, whitespace around a path that resolves to two leading slashes',
+    (path) => {
+      expect(destination(path.trim()).pathname.startsWith('//')).toBe(true)
+      expect(getSafeReturnPath(path, FALLBACK)).toBe(FALLBACK)
     }
   )
 
@@ -261,6 +287,15 @@ describe('every accepted path lands on this site with one leading slash', () => 
 describe('every consumer goes through the check', () => {
   const reader = (record: Record<string, string>) => ({
     get: (name: string) => record[name] ?? null,
+  })
+
+  it('the sign-in page reads redirect, then returnTo, then next', () => {
+    const all = { redirect: '/a', returnTo: '/b', next: '/c' }
+    expect(resolveAuthReturnPath(reader(all))).toBe('/a')
+    expect(resolveAuthReturnPath(reader({ returnTo: '/b', next: '/c' }))).toBe(
+      '/b'
+    )
+    expect(resolveAuthReturnPath(reader({ next: '/c' }))).toBe('/c')
   })
 
   it('the sign-in page falls through an unsafe value to the next one', () => {
