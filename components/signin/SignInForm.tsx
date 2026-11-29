@@ -2,7 +2,7 @@
 
 import './signin.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { useQuery } from 'convex/react'
+import { useQuery_experimental } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
@@ -17,6 +17,10 @@ import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from './afterSignInSheet'
 import { PasskeyChoice } from './PasskeyChoice'
 import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
+import {
+  knownPasskeyRegistration,
+  rememberPasskeyRegistration,
+} from '@/lib/auth/passkeyRegistration'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
@@ -61,8 +65,15 @@ export function SignInForm({
   onModeChange,
   onSignedIn,
   returnTo,
+  passkeyRegistration,
 }: {
   initialMode?: AuthMode
+  /**
+   * Whether passkeys can be made here, when the page knew it before this
+   * form's first paint (the /signin page reads it on the server). Without
+   * it the form takes what this page load already knows, else closed.
+   */
+  passkeyRegistration?: boolean
   /**
    * Starts the fields' ids. They are fixed, not generated: a press held
    * before the page script runs is matched to the fields React draws by
@@ -82,11 +93,31 @@ export function SignInForm({
   const [waiting, setWaiting] = useState(false)
   // Signing in where passkeys work, the passkey leads only while passkeys
   // can be made here: closed, a newcomer has none, so the email form leads
-  // and the passkey stays below it for people who already have one. Until
-  // the server answers, the first paint's order (the email form) stays.
-  const registrationOpen = useQuery(api.passkeys.registrationIsOpen, {})
+  // and the passkey stays below it for people who already have one. The
+  // order is chosen once, at mount, from what is known by the first paint;
+  // an answer that arrives later never moves the fields or the passkey
+  // button (it would remount it mid-press). Not known counts as closed.
+  const [passkeyLeads] = useState(
+    () => (passkeyRegistration ?? knownPasskeyRegistration()) === true
+  )
   const passkeyFirst =
-    usePasskeySupported() && mode === 'sign-in' && registrationOpen === true
+    usePasskeySupported() && mode === 'sign-in' && passkeyLeads
+  // Read for the next form this page load opens. The non-throwing read: a
+  // backend without the function (deployed apart from the site) or any
+  // error counts as closed, and never takes the screen down.
+  const registration = useQuery_experimental({
+    query: api.passkeys.registrationIsOpen,
+    args: mode === 'sign-in' ? {} : 'skip',
+  })
+  const answered =
+    registration.status === 'success' ? registration.data === true : undefined
+  useEffect(() => {
+    if (passkeyRegistration !== undefined)
+      rememberPasskeyRegistration(passkeyRegistration)
+  }, [passkeyRegistration])
+  useEffect(() => {
+    if (answered !== undefined) rememberPasskeyRegistration(answered)
+  }, [answered])
   const { submit, pending } = usePasswordAuth()
   const passkeyChoice =
     mode === 'sign-in' ? (

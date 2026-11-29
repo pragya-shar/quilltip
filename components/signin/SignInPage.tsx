@@ -73,10 +73,13 @@ const HEADINGS: Record<AuthMode, string> = {
 export function SignInPage({
   returnTo,
   initialMode,
+  passkeyRegistration,
   children,
 }: {
   returnTo: string
   initialMode: AuthMode
+  /** Whether passkeys can be made here, read on the server. */
+  passkeyRegistration?: boolean
   children?: ReactNode
 }) {
   const phase = useAuthPhase()
@@ -134,6 +137,7 @@ export function SignInPage({
           <>
             <SignInForm
               initialMode={initialMode}
+              passkeyRegistration={passkeyRegistration}
               onModeChange={setMode}
               onSignedIn={() => goBack('push')}
               returnTo={destination}

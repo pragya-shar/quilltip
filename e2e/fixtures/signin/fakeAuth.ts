@@ -194,38 +194,91 @@ export function useConvex() {
 }
 
 // The signed-in person's own row (users.getCurrentUser), for the confirm
-// sheet, and the passkey registration switch (passkeys.registrationIsOpen:
-// closed, as on the backend by default; `?passkey-registration=open` opens
-// it, `=pending` never answers). Every other query has no answer.
+// sheet; every other query has no answer.
 const currentUser = () =>
   state.authenticated && state.email
     ? { _id: 'user-reader', email: state.email }
     : null
-const registration = params.get('passkey-registration')
-const answers: Record<string, () => unknown> = {
-  'users:getCurrentUser': currentUser,
-  'passkeys:registrationIsOpen': () =>
-    registration === 'pending' ? undefined : registration === 'open',
-}
 export function useQuery(fn?: FunctionReference<'query'>) {
-  const answer = (() => {
+  const wanted = (() => {
     try {
-      return fn ? answers[getFunctionName(fn)] : undefined
+      return fn ? getFunctionName(fn) === 'users:getCurrentUser' : false
     } catch {
-      return undefined
+      return false
     }
   })()
-  const value = useSyncExternalStore(
+  const user = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => (wanted ? JSON.stringify(currentUser()) : 'undefined')
+  )
+  return user === 'undefined' ? undefined : JSON.parse(user)
+}
+
+// The passkey registration switch (passkeys.registrationIsOpen), through
+// the non-throwing read. `?passkey-registration=`: unset or `closed`
+// answers false; `open` answers true; `pending` never answers; `error`
+// fails as a backend without the function does; `late-open` answers true
+// after 1.5 s (window.registrationAnswered turns true then).
+const registration = params.get('passkey-registration')
+let registrationAnswered = registration !== 'late-open'
+;(window as unknown as { registrationAnswered: boolean }).registrationAnswered =
+  registrationAnswered
+if (!registrationAnswered)
+  window.setTimeout(() => {
+    registrationAnswered = true
+    ;(
+      window as unknown as { registrationAnswered: boolean }
+    ).registrationAnswered = true
+    for (const listener of listeners) listener()
+  }, 1500)
+type QueryState =
+  | { status: 'pending' }
+  | { status: 'success'; data: unknown }
+  | { status: 'error'; error: Error }
+function registrationState(): QueryState {
+  if (registration === 'pending' || !registrationAnswered)
+    return { status: 'pending' }
+  if (registration === 'error')
+    return {
+      status: 'error',
+      error: new Error('Could not find public function'),
+    }
+  return {
+    status: 'success',
+    data: registration === 'open' || registration === 'late-open',
+  }
+}
+const PENDING: QueryState = { status: 'pending' }
+let lastState: QueryState = PENDING
+export function useQuery_experimental({
+  query,
+  args,
+}: {
+  query: FunctionReference<'query'>
+  args: unknown
+}): QueryState {
+  const wanted = (() => {
+    try {
+      return getFunctionName(query) === 'passkeys:registrationIsOpen'
+    } catch {
+      return false
+    }
+  })()
+  return useSyncExternalStore(
     (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     () => {
-      const v = answer?.()
-      return v === undefined ? 'undefined' : JSON.stringify(v)
+      if (!wanted || args === 'skip') return PENDING
+      const next = registrationState()
+      if (JSON.stringify(next) !== JSON.stringify(lastState)) lastState = next
+      return lastState
     }
   )
-  return value === 'undefined' ? undefined : JSON.parse(value)
 }
 
 export function usePaginatedQuery() {
