@@ -202,6 +202,12 @@ type FunctionShape = {
   required?: readonly string[]
   /** Extra rule across arguments, for example a note with every apply. */
   rule?: (args: Readonly<Record<string, unknown>>) => string | null
+  /**
+   * Log-safe stand-in for the JSON arguments in the request detail (window
+   * log, warning, check output). Only for a function whose arguments name a
+   * person; every other function shows its arguments as given.
+   */
+  detail?: (args: Readonly<Record<string, unknown>>) => string
 }
 
 const isBoolean: ArgCheck = (v) =>
@@ -231,6 +237,20 @@ const isDocumentId: ArgCheck = (v) =>
   typeof v === 'string' && /^[a-z0-9]{16,64}$/.test(v)
     ? null
     : 'must be a document ID'
+
+/**
+ * An email address: printable ASCII without spaces, one "@" between a
+ * local part and a domain with a dot, at most 254 characters. Only
+ * testAccounts:setTestAccount takes one; the refusal never echoes it.
+ */
+const isEmailAddress: ArgCheck = (v) =>
+  typeof v === 'string' &&
+  v.length <= 254 &&
+  /^[\x21-\x3f\x41-\x7e]+@[\x21-\x2d\x2f-\x3f\x41-\x7e]+(\.[\x21-\x2d\x2f-\x3f\x41-\x7e]+)+$/.test(
+    v
+  )
+    ? null
+    : 'must be an email address'
 
 /**
  * Convex pagination options with exactly `numItems` (1 to `max`) and
@@ -412,6 +432,25 @@ export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   'auth:applyEmailKey': {
     args: { accountId: isDocumentId },
     required: ['accountId'],
+  },
+  // QA: set the server-side test flag on one account, by user ID or by
+  // address. Setting only: the flag must be literally true, so this tool
+  // cannot clear it. The detail names the key, never the ID or address.
+  'testAccounts:setTestAccount': {
+    args: {
+      userId: isDocumentId,
+      email: isEmailAddress,
+      isTestAccount: isTrue,
+    },
+    required: ['isTestAccount'],
+    rule: (a) =>
+      (a.userId === undefined) === (a.email === undefined)
+        ? 'needs exactly one of userId and email'
+        : null,
+    detail: (a) =>
+      a.userId !== undefined
+        ? '{"userId":"<id>","isTestAccount":true}'
+        : '{"email":"<address>","isTestAccount":true}',
   },
 }
 
@@ -694,11 +733,16 @@ export function parseLiveWindowRequest(
         JSON.parse(argsJson) as Record<string, unknown>
       )
       if (shapeRefusal) return refuse(`convex-run: ${shapeRefusal}.`)
+      const safeArgs = LIVE_WINDOW_FUNCTION_SHAPES[fn]?.detail
       return {
         request: {
           operation,
           convexArgs: ['run', fn, argsJson],
-          detail: `convex-run ${fn} ${argsJson}`,
+          detail: `convex-run ${fn} ${
+            safeArgs
+              ? safeArgs(JSON.parse(argsJson) as Record<string, unknown>)
+              : argsJson
+          }`,
         },
       }
     }
