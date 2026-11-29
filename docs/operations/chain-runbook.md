@@ -258,7 +258,11 @@ of the accounts without a key (1,000), so sign-in, sign-up and reset are
 correct before, during and after this step; the step only makes those reads
 fewer. It writes the key and nothing else, so the release that carries the
 key can be deployed ahead of it, and a code rollback leaves every address as
-it was.
+it was. A rollback deploy must keep the `authAccounts` schema with
+`emailKey` and its index: keys exist from the first sign-up after the deploy,
+and Convex refuses a schema that stored documents do not match. Deploy the
+earlier functions with that schema (a rollback commit prepared with the
+release).
 
 1. Deploy the release that carries the key.
 2. Run the dry run, page by page, with the
@@ -274,22 +278,36 @@ it was.
    only, never into an issue, a pull request, a commit or a shared chat.
    Each row has `accountId`, `storedId`, `key`, `keyed` and `sharesKey`.
 
-3. For each row with `keyed: false`, a window operation with exactly its
-   account id
+3. Choose the accounts to key, offline, from the saved pages:
+
+   ```bash
+   bun scripts/email-keys-plan.ts <private folder>/email-keys-*.json
+   ```
+
+   It prints counts and account ids only, never an address. An account is
+   listed only when it has no key and no other account, keyed or not, has
+   its key. Two accounts not yet keyed that differ only by case both show
+   `sharesKey: false` in the dry run, so do not choose from that field
+   alone. The helper groups all pages by key, and every account in a group
+   of two or more is left for review. It exits with 1 until the last page
+   (`isDone`) is among the files.
+
+4. For each listed id, a window operation with exactly that id
    ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
 
    ```bash
    bun scripts/live-window.ts run convex-run auth:applyEmailKey '{"accountId":"<accountId>"}'
    ```
 
-   It answers `keyed`, or `shared` when another account already has the same
-   key (two addresses that differ only by case: each still opens with its
-   exact address, and the owner decides about them), or `already-keyed`,
-   `not-password` or `missing` without writing. Running it again answers
-   `already-keyed`. Signed-in people stay signed in.
+   It writes the key and nothing else, and answers `keyed`. `shared`
+   should not occur for a listed id; if it does, stop and review.
+   `already-keyed`, `not-password` and `missing` write nothing, and running
+   it again answers `already-keyed`. Signed-in people stay signed in.
 
-4. Run the dry run again: every row is `keyed: true`. Rows with
-   `sharesKey: true` are for the owner to decide by hand.
+5. Run the dry run and the helper again into new files. Check: `To key: 0`,
+   and `keyed` equals the accounts less those in shared keys. The shared
+   keys are for the owner to decide by hand; each address in a group still
+   opens with its exact spelling.
 
 ## Stale settlement reserves
 
