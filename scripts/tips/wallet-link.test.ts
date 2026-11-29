@@ -673,10 +673,17 @@ describe('a change of the receiving address needs a fresh session', () => {
     })
   }
 
-  it('asks for a challenge on a session up to ten minutes old, and not one ms older', async () => {
+  // The edge is tested one ms either side: a session's _creationTime is a
+  // fraction of a ms, and the test backend moves its clock by up to a ms per
+  // write, so "exactly ten minutes" cannot be pinned to the ms.
+  it('asks for a challenge on a session a ms under ten minutes old, and not one a ms over', async () => {
     const t = convexTest(schema, modules)
     const writer = await newUser(t, 'writer')
-    await ageSessionTo(t, writer, FRESH_SESSION_MAX_AGE_MS)
+    await ageSessionTo(t, writer, FRESH_SESSION_MAX_AGE_MS - 1)
+    // The age, read from the stored session, is under the limit by about a ms.
+    const under = FRESH_SESSION_MAX_AGE_MS - (await sessionAge(t, writer))
+    expect(under).toBeGreaterThan(0)
+    expect(under).toBeLessThanOrEqual(1)
     await expect(
       as(t, writer).mutation(api.walletLink.createWalletChallenge, {
         address: Keypair.random().publicKey(),
@@ -684,6 +691,9 @@ describe('a change of the receiving address needs a fresh session', () => {
       })
     ).resolves.toMatchObject({ challengeId: expect.any(String) })
     await ageSessionTo(t, writer, FRESH_SESSION_MAX_AGE_MS + 1)
+    const over = (await sessionAge(t, writer)) - FRESH_SESSION_MAX_AGE_MS
+    expect(over).toBeGreaterThan(0)
+    expect(over).toBeLessThanOrEqual(1)
     await expect(
       as(t, writer).mutation(api.walletLink.createWalletChallenge, {
         address: Keypair.random().publicKey(),

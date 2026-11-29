@@ -1783,10 +1783,13 @@ describe('a change of the receiving address needs a fresh session, for every kin
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
   })
 
-  it('a password account: ten minutes after sign-in yes, one ms later SIGN_IN_AGAIN', async () => {
+  // One ms either side of ten minutes: a session's _creationTime is a
+  // fraction of a ms and the test backend's clock moves by up to a ms per
+  // write, so the exact edge cannot be pinned.
+  it('a password account: a ms under ten minutes after sign-in yes, a ms over SIGN_IN_AGAIN', async () => {
     const t = newTest()
     const who = await passwordAccount(t)
-    vi.setSystemTime((await born(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS)
+    vi.setSystemTime((await born(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS - 1)
     expect(await link(t, who)).toBeNull()
     expect(await clear(t, who)).toBeNull()
     vi.setSystemTime((await born(t, who)) + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
@@ -1794,12 +1797,12 @@ describe('a change of the receiving address needs a fresh session, for every kin
     expect(await clear(t, who)).toBe('SIGN_IN_AGAIN')
   })
 
-  it('a passkey account: SIGN_IN_AGAIN on an older session, before any other answer', async () => {
+  it('a passkey account: told its address never changes, before any sign-in-again', async () => {
     const t = newTest()
     const made = await createAccount(t)
     vi.setSystemTime((await born(t, made)) + ADD_PASSKEY_SESSION_MAX_AGE_MS + 1)
-    expect(await link(t, made)).toBe('SIGN_IN_AGAIN')
-    expect(await clear(t, made)).toBe('SIGN_IN_AGAIN')
+    expect(await link(t, made)).toBe('ADDRESS_IS_ACCOUNT')
+    expect(await clear(t, made)).toMatch(/cannot be removed/)
     // A new passkey sign-in is fresh; the address is still the account's own.
     const { run } = await signInWith(t, made.credential)
     const again = subject(

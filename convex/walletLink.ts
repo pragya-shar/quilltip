@@ -11,8 +11,10 @@
  *    and links the address as verified.
  *
  * Both steps need a fresh session (`lib/freshSession.ts`): an older one gets
- * `SIGN_IN_AGAIN`, for every kind of account, before anything else is
- * checked. A refused verify still uses the challenge up.
+ * `SIGN_IN_AGAIN`, for every kind of account. A passkey account, whose
+ * address can never change, gets `ADDRESS_IS_ACCOUNT` first, so it is not
+ * sent to sign in again for nothing. A refused verify still uses the
+ * challenge up.
  *
  * A challenge is used once: the first verification attempt marks it used
  * whatever the outcome. Verification failures are returned, not thrown, so
@@ -122,9 +124,6 @@ export const createWalletChallenge = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new ConvexError('NOT_AUTHENTICATED')
-    if (!(await hasFreshSession(ctx, userId))) {
-      throw new ConvexError(SIGN_IN_AGAIN)
-    }
     const address = args.address.trim()
     if (!isValidAccountAddress(address)) {
       throw new ConvexError('INVALID_ADDRESS')
@@ -136,6 +135,9 @@ export const createWalletChallenge = mutation({
     // A passkey account's address is the account itself (see accountOf.ts).
     if (await hasPasskeyAccount(ctx, userId)) {
       throw new ConvexError('ADDRESS_IS_ACCOUNT')
+    }
+    if (!(await hasFreshSession(ctx, userId))) {
+      throw new ConvexError(SIGN_IN_AGAIN)
     }
     const limit = await consumeFixedWindow(
       ctx,
@@ -206,6 +208,11 @@ export const verifyWalletChallenge = mutation({
       await ctx.db.patch(challenge._id, { usedAt: now, outcome })
     }
 
+    // A passkey account's address never changes: that answer comes first.
+    if (await hasPasskeyAccount(ctx, userId)) {
+      await settle('ADDRESS_IS_ACCOUNT')
+      return fail('ADDRESS_IS_ACCOUNT')
+    }
     if (!(await hasFreshSession(ctx, userId, now))) {
       await settle(SIGN_IN_AGAIN)
       return fail(SIGN_IN_AGAIN)
