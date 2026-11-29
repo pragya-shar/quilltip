@@ -50,6 +50,11 @@ export const MIN_PARAGRAPHS = 2
  * fit the first screen, above the bar. */
 export const OPENING_WORDS = 90
 
+/** An article opens Today only with at least this many words after what
+ * the opening shows, so Read more has a real article to give, with lines
+ * to tip. Articles shorter than that stay in More to read. */
+export const MIN_WORDS_AFTER_OPENING = 200
+
 /** Below this many words the opening goes on into the next paragraph, cut
  * at a sentence, so it is never one short line under the fade. */
 export const OPENING_MIN_WORDS = 40
