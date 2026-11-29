@@ -25,6 +25,9 @@ const plugins = [
       build.onResolve({ filter: /^next\/link$/ }, () => ({
         path: path.join(root, 'e2e/fixtures/system/link.tsx'),
       }))
+      build.onResolve({ filter: /^@\/lib\/addMoney\/live\/services$/ }, () => ({
+        path: path.join(root, 'e2e/fixtures/system/no-add-money.ts'),
+      }))
       // The receipt sheet is the Pocket's, declared in shell/sheets: its
       // body loads from a stand-in that names the item it was opened for.
       build.onResolve(
