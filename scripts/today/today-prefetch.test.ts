@@ -117,12 +117,12 @@ test('an earlier opening still renders its paragraphs and its continuation link'
   expect(html).not.toContain('data-fits=')
 })
 
-test('the old layout still serves writers and the desk, so the rule applies', () => {
-  expect(tree.writer).toBe(true)
+test('the old layout serves the desk, and writers moved to the new shell', () => {
+  expect(tree.writer).toBe(false)
   expect(tree.segments).toContain('write')
 })
 
-test('a rendered Today links each page the old layout serves with a plain link', () => {
+test('a rendered Today prefetches none of the pages it links', () => {
   const links = [...markup.matchAll(/<a\b[^>]*>/g)].map((m) => m[0])
   const pages = links
     .map((tag) => ({
@@ -138,8 +138,10 @@ test('a rendered Today links each page the old layout serves with a plain link',
       '/ama/noon',
     ])
   )
-  // Not drawn by next/link, so no client navigation and no prefetch.
-  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+  // A plain link (a page the old layout serves) or next/link with
+  // prefetch off (a page in this shell): nothing is prefetched on render.
+  for (const link of pages)
+    expect(['none', 'false'], link.href).toContain(link.prefetch)
 })
 
 test('the opening’s Read more is named after its article, in one hidden span', () => {

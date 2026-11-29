@@ -89,7 +89,7 @@ beforeAll(async () => {
   )
 })
 
-test('a rendered Shelf links each page the old layout serves with a plain link', () => {
+test('a rendered Shelf prefetches none of the pages it links', () => {
   const pages = [...markup.matchAll(/<a\b[^>]*>/g)]
     .map((m) => ({
       href: /href="([^"]*)"/.exec(m[0])?.[1] ?? '',
@@ -100,6 +100,8 @@ test('a rendered Shelf links each page the old layout serves with a plain link',
     '/priya/notes-on-a-borrowed-kitchen',
     '/noor/ras-al-hadd?highlight=keptfixture0001',
   ])
-  // Not drawn by next/link, so no client navigation and no prefetch.
-  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+  // A plain link (a page the old layout serves) or next/link with
+  // prefetch off (a page in this shell): nothing is prefetched on render.
+  for (const link of pages)
+    expect(['none', 'false'], link.href).toContain(link.prefetch)
 })

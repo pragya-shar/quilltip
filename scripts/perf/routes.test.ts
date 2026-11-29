@@ -118,6 +118,7 @@ describe('measured routes from scripts/perf/routes', () => {
   // no budget changes without one.
   const UNACCOUNTED_KB: Record<string, number> = {
     '/pocket': 187,
+    '/[username]': 195,
     '/[username]/[slug]': 195,
     '/shelf': 195,
     '/signin': 190,
