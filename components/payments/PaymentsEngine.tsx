@@ -864,7 +864,10 @@ function unavailableOf(
   if (balance.status === 'signed-out') return 'signed-out'
   if (balance.status === 'none') return 'no-balance'
   if (balance.status === 'closing') return 'closing'
-  if (!balance.settlement.enabled) return 'settlement-off'
+  // Off, not ready, or the Tab state too old to accept a tip: paused, said
+  // before a press (the server would refuse with TAB_NOT_READY).
+  if (!balance.settlement.enabled || balance.settlement.accepting === false)
+    return 'settlement-off'
   if (balance.device === 'checking') return 'device-checking'
   if (!balance.deviceReady) return 'device'
   return null
