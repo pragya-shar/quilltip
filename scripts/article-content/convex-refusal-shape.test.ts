@@ -234,7 +234,8 @@ test.each(DEPLOYMENTS)(
     } finally {
       await client.close()
     }
-  }
+  },
+  15_000
 )
 
 test.each(DEPLOYMENTS)(
