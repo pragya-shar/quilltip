@@ -86,9 +86,10 @@ export type KeyProtection = 'supported' | 'unsupported' | undefined
 /**
  * The device view once the protected-key answer is in (#764). In a browser
  * that cannot hold a protected key, every view without a usable key here
- * becomes `unprotected`. A key this browser still holds and can use (ready,
- * unchecked, pending) keeps its view until it stops, and so does
- * `storage-unavailable`. Without an answer nothing changes.
+ * becomes `unprotected`, and so does `pending`: a pending key there is an
+ * in-page key, which is never registered now. A registered key this browser
+ * still holds and can use (ready, unchecked) keeps its view until it stops,
+ * and so does `storage-unavailable`. Without an answer nothing changes.
  */
 export function withKeyProtection(
   view: DeviceKeyView,
@@ -97,6 +98,7 @@ export function withKeyProtection(
   if (protection !== 'unsupported') return view
   switch (view.kind) {
     case 'none':
+    case 'pending':
     case 'other-device':
     case 'gone':
     case 'expired':
@@ -171,13 +173,17 @@ export function localKeyIds(
   return (localKeys ?? []).flatMap((k) => k.keyIds)
 }
 
-/** The pending key to reuse after a failed or cancelled wallet step. */
+/**
+ * The pending key to reuse after a failed or cancelled wallet step. Never an
+ * in-page (extractable) key: a key registered from now on is protected
+ * (#764), so the key step makes a new one instead.
+ */
 export function pendingLocalKey(
   localKeys: LocalSessionKeyInfo[]
 ): LocalSessionKeyInfo | null {
   return (
     [...localKeys]
-      .filter((k) => k.keyIds.length === 0 && !k.unusable)
+      .filter((k) => k.keyIds.length === 0 && !k.unusable && !k.extractable)
       .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null
   )
 }
