@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { api } from '@/convex/_generated/api'
 import { compressImage, uploadAvatarFile } from '@/lib/upload'
+import { convexErrorMessage } from '@/lib/feedback/convexErrorMessage'
 
 interface ProfileAvatarEditorProps {
   avatar?: string | null
@@ -22,12 +23,6 @@ interface ProfileAvatarEditorProps {
   username: string
 }
 
-/**
- * The photo on a writer's own page: upload one (stored in this
- * deployment's file storage, set through the upload the person owns) or
- * remove it. There is no image address to paste: an avatar shows only an
- * image this deployment stores.
- */
 export function ProfileAvatarEditor({
   avatar,
   name,
@@ -72,7 +67,7 @@ export function ProfileAvatarEditor({
       toast.success('Profile photo removed')
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : 'Could not remove profile photo'
+        convexErrorMessage(err) ?? 'Could not remove your photo. Try again.'
       )
     } finally {
       setIsRemoving(false)
@@ -82,78 +77,89 @@ export function ProfileAvatarEditor({
   const hasPhoto = Boolean(avatar?.trim())
 
   return (
-    <div className="relative inline-flex shrink-0">
-      <UserAvatar
-        src={avatar}
-        alt={name || username}
-        name={name || username}
-        className="profile-avatar"
-        fallbackClassName="profile-avatar-fallback"
-      />
+    <>
+      <div className="relative inline-flex shrink-0">
+        <UserAvatar
+          src={avatar}
+          alt={name || username}
+          name={name || username}
+          className="profile-avatar"
+          fallbackClassName="profile-avatar-fallback"
+        />
 
-      <DropdownMenu
-        open={menuOpen}
-        onOpenChange={(open) => {
-          if (!open || !isBusy) setMenuOpen(open)
-        }}
-      >
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-disabled={isBusy}
-            className="profile-photo-trigger"
-            aria-label="Change profile photo"
-            aria-busy={isBusy}
-          >
-            {isBusy ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Camera className="h-4 w-4" />
-            )}
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="profile-photo-menu">
-          <DropdownMenuItem
-            className="cursor-pointer gap-2"
-            disabled={isBusy}
-            onSelect={(ev) => {
-              ev.preventDefault()
-              setMenuOpen(false)
-              fileInputRef.current?.click()
-            }}
-          >
-            <ImageUp className="h-4 w-4" />
-            Upload photo
-          </DropdownMenuItem>
-          {hasPhoto ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="cursor-pointer gap-2 text-ui-danger focus:text-ui-danger"
-                disabled={isBusy}
-                onSelect={(ev) => {
-                  ev.preventDefault()
-                  setMenuOpen(false)
-                  void handleRemovePhoto()
-                }}
-              >
-                <ImageOff className="h-4 w-4" />
-                Remove photo
-              </DropdownMenuItem>
-            </>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={(open) => {
+            if (!open || !isBusy) setMenuOpen(open)
+          }}
+        >
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              // Stays focusable during an upload or a removal, so focus stays.
+              aria-disabled={isBusy}
+              className="profile-photo-trigger"
+              aria-label="Change profile photo"
+              aria-busy={isBusy}
+            >
+              {isUploading || isRemoving ? (
+                <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
+              ) : (
+                <Camera className="h-4 w-4" />
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="profile-photo-menu">
+            <DropdownMenuItem
+              className="cursor-pointer gap-2"
+              disabled={isBusy}
+              onSelect={(ev) => {
+                ev.preventDefault()
+                setMenuOpen(false)
+                fileInputRef.current?.click()
+              }}
+            >
+              <ImageUp className="h-4 w-4" />
+              Upload photo
+            </DropdownMenuItem>
+            {hasPhoto ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  className="cursor-pointer gap-2 text-ui-danger focus:text-ui-danger"
+                  disabled={isBusy}
+                  onSelect={(ev) => {
+                    ev.preventDefault()
+                    setMenuOpen(false)
+                    void handleRemovePhoto()
+                  }}
+                >
+                  <ImageOff className="h-4 w-4" />
+                  Remove photo
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
 
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/gif,image/webp"
-        className="sr-only"
-        tabIndex={-1}
-        aria-hidden
-        onChange={handleFileChange}
-      />
-    </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/gif,image/webp"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden
+          onChange={handleFileChange}
+        />
+        {/* Announced once while it runs; the result comes as a toast. */}
+        <span role="status" className="sr-only">
+          {isUploading
+            ? 'Uploading your photo…'
+            : isRemoving
+              ? 'Removing your photo…'
+              : ''}
+        </span>
+      </div>
+    </>
   )
 }

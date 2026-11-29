@@ -87,7 +87,6 @@ export const updateProfile = mutation({
       const message = profileBioError(bio)
       if (message) throw new ConvexError(message)
     }
-
     const updates: {
       name?: string
       bio?: string

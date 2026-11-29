@@ -32,6 +32,7 @@ import {
   SWEEP_RUNS_PER_DAY,
   canonicalCode,
   shareCodeSecret,
+  shareCodeOf,
 } from '../../convex/shares'
 import crons from '../../convex/crons'
 import {
@@ -776,7 +777,9 @@ describe('reconcileArticle and the article paths', () => {
       quote: null,
       passageId: null,
     })
-  })
+    // Every article path and its scheduled clean-up run here, about half a
+    // second on an idle machine: a loaded one can pass the 5 s default.
+  }, 30_000)
 
   test('hiding a reviewed article clears its quotes', async () => {
     const { t, ids, reader } = await setup()
@@ -1257,5 +1260,22 @@ describe('sweep', () => {
         1
       )
     )
+  })
+})
+
+describe('shareCodeOf', () => {
+  test('only a code of the share alphabet and length, before any lookup', () => {
+    expect(shareCodeOf(' ABCDEFGH ')).toBe('abcdefgh')
+    for (const value of [
+      '',
+      'abcdefg',
+      'abcdefghj',
+      'abcdefg1',
+      'abcdefgl',
+      'a'.repeat(63) + '\u{1F600}',
+      'abcdefg\u{1F600}',
+      'x'.repeat(10_000),
+    ])
+      expect(shareCodeOf(value), value.slice(0, 20)).toBeNull()
   })
 })

@@ -242,6 +242,24 @@
   height: 16px;
   margin-top: 2px;
 }
+/*
+ * The amount's hint and error share one box (#658): the error covers the
+ * hint, and an unseen copy of the longest error keeps the box's height, so
+ * the buttons under the field do not move when the error appears. The
+ * hidden hint stays in the field's description for screen readers.
+ */
+.tip-v2-field-note {
+  display: grid;
+  margin-top: 6px;
+}
+.tip-v2-field-note > p {
+  grid-area: 1 / 1;
+  margin-top: 0;
+}
+.tip-v2-field-note > .tip-hint[data-covered],
+.tip-v2-field-note > [data-sizer] {
+  visibility: hidden;
+}
 .tip-dialog .tip-input[aria-invalid='true'] {
   border-color: var(--ui-danger);
 }
@@ -285,6 +303,36 @@
   display: grid;
   gap: 12px;
 }
+/* Tip code failed to load: the tip control says so; the article stays. */
+.tip-v2-code-failed-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.tip-v2-code-failed-inline .tip-v2-retry {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.tip-v2-code-failed {
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.tip-v2-code-failed .tip-v2-retry {
+  justify-self: start;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-weight: 600;
+}
 
 /*
  * Two ways to send the dialog's amount (issue #546): "From your tab" and
@@ -319,6 +367,11 @@
   font: 600 15px/1.4 var(--ui-font);
 }
 .tip-tab-free {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 2px 10px;
   color: var(--ui-muted-foreground);
   font-size: 14px;
   font-variant-numeric: tabular-nums;

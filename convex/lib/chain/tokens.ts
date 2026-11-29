@@ -1,0 +1,156 @@
+/**
+ * The tokens of this deployment, for the ledger: the registry
+ * (`lib/tokens/registry.ts`) read with the backend's own settings.
+ *
+ * A reader holds a balance per token, each in that token's balance
+ * contract. Every ledger row already names its contract (`tabContractId`),
+ * so a row's token is the token of its contract: rows written before a
+ * second contract existed read as the first contract's token with no data
+ * step.
+ *
+ * Settings: `BALANCE_CONTRACTS` lists one contract per token. Without it,
+ * `TAB_CONTRACT_ID` and `TOKEN_CONTRACT_ID` describe one token. That token
+ * is priced and limited as XLM unless its token contract is a registered
+ * token's, exactly as the ledger treated it before tokens: a deployment or
+ * a test with one balance contract changes in nothing.
+ *
+ * Nothing here reads the network. The network guard runs first
+ * (`readChainEnv`).
+ */
+import { ConvexError } from 'convex/values'
+import { StrKey } from '@stellar/stellar-sdk'
+import {
+  TokenConfigError,
+  activeTokens,
+  nativeEntry,
+  registryFor,
+  tokenById,
+  type ActiveToken,
+  type TokenId,
+} from '../../../lib/tokens/registry'
+import { readChainEnv } from './env'
+
+type EnvLike = Record<string, string | undefined>
+
+/** A token this deployment holds balances in. */
+export type HeldToken = ActiveToken & { balanceContract: string }
+
+function invalid(message: string): never {
+  throw new ConvexError({ code: 'CHAIN_CONFIG_INVALID', message })
+}
+
+/**
+ * Every token of the deployment, in drawing order, each with its balance
+ * contract (null when it has none). Throws `CHAIN_CONFIG_INVALID` when the
+ * settings name an unknown token, a malformed contract, or disagree.
+ */
+export function deploymentTokens(env: EnvLike = process.env): ActiveToken[] {
+  const chain = readChainEnv(env)
+  const listed = env.BALANCE_CONTRACTS?.trim()
+  const registry = registryFor(chain.network)
+  // One contract, and a token contract the registry does not know: the
+  // native asset at that contract, as before tokens.
+  if (
+    !listed &&
+    chain.tokenContractId &&
+    !registry.some((t) => t.sac === chain.tokenContractId)
+  ) {
+    return [
+      {
+        ...nativeEntry(chain.network, chain.tokenContractId),
+        balanceContract: chain.tabContractId,
+      },
+    ]
+  }
+  try {
+    return activeTokens({
+      network: chain.network,
+      balanceContracts: listed,
+      tabContractId: chain.tabContractId,
+      tokenContractId: chain.tokenContractId,
+      isContractId: StrKey.isValidContract,
+    })
+  } catch (error) {
+    if (error instanceof TokenConfigError) invalid(error.message)
+    throw error
+  }
+}
+
+const isHeld = (t: ActiveToken): t is HeldToken => t.balanceContract !== null
+
+/** The tokens a reader can hold a balance in. */
+export function heldDeploymentTokens(env: EnvLike = process.env): HeldToken[] {
+  return deploymentTokens(env).filter(isHeld)
+}
+
+/** Every balance contract of the deployment: what the indexer follows. */
+export function balanceContractIds(env: EnvLike = process.env): string[] {
+  return heldDeploymentTokens(env).map((t) => t.balanceContract)
+}
+
+/**
+ * The token of `TAB_CONTRACT_ID`: what a request that names no token means,
+ * so callers from before tokens keep their meaning. Null when the
+ * deployment has no balance contract, or only the list setting and no
+ * single contract.
+ */
+export function defaultToken(env: EnvLike = process.env): HeldToken | null {
+  const chain = readChainEnv(env)
+  if (!chain.tabContractId) return null
+  return (
+    heldDeploymentTokens(env).find(
+      (t) => t.balanceContract === chain.tabContractId
+    ) ?? null
+  )
+}
+
+/**
+ * The token of a ledger row, by the contract the row names. Null for a row
+ * of a contract this deployment no longer lists: such a row is of no token
+ * and takes part in nothing.
+ */
+export function tokenOfRow(
+  tokens: readonly ActiveToken[],
+  row: { tabContractId: string }
+): HeldToken | null {
+  const token = tokens.find((t) => t.balanceContract === row.tabContractId)
+  return token && isHeld(token) ? token : null
+}
+
+/**
+ * The token a tip request is in: the named one, or the default. Refuses a
+ * token the registry does not know (`TAB_TOKEN_UNKNOWN`) and one with no
+ * balance contract here (`TAB_TOKEN_UNAVAILABLE`).
+ *
+ * Call it first, before any other read: a request is in a token of this
+ * server's own registry or it is refused, and nothing a client sends is
+ * ever used as a token, a contract or a price.
+ */
+export function requireTipToken(
+  tokenId: TokenId | undefined,
+  env: EnvLike = process.env
+): HeldToken {
+  const tokens = deploymentTokens(env)
+  if (tokenId === undefined) {
+    const token = defaultToken(env)
+    if (token) return token
+    throw new ConvexError({
+      code: 'CHAIN_CONFIG_MISSING',
+      message: 'TAB_CONTRACT_ID is not set.',
+    })
+  }
+  const token = tokenById(tokens, tokenId)
+  if (!token) {
+    throw new ConvexError({
+      code: 'TAB_TOKEN_UNKNOWN',
+      message: 'This token is not known here.',
+    })
+  }
+  if (!isHeld(token)) {
+    throw new ConvexError({
+      code: 'TAB_TOKEN_UNAVAILABLE',
+      message: 'Balances in this token are not available here.',
+    })
+  }
+  return token
+}

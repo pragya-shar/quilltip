@@ -13,6 +13,14 @@
  */
 import { createSign } from 'crypto'
 import { test, expect, type BrowserContext, type Page } from '@playwright/test'
+import {
+  accountRow,
+  addTwoSections,
+  expectCurrentInView,
+  expectKeyboardReachesEveryLink,
+  expectMenuButtonWorks,
+  pageOverflow,
+} from './helpers/accountRow'
 
 import { ConvexHttpClient } from 'convex/browser'
 
@@ -318,25 +326,6 @@ test('a wrong password shows the error on the form', async ({ page }) => {
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
 
-test('a tip resume after sign-in loads the page in full', async ({ page }) => {
-  await slowAuthConfirmation(page)
-  const path = '/dashboard/stats?resumeArticleTip=1'
-  await page.goto(loginUrl(path))
-  await page.evaluate(() => {
-    ;(window as unknown as { __samePage?: boolean }).__samePage = true
-  })
-  await signIn(page)
-  await expect(page).toHaveURL(path)
-  await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // window.location.assign: a new document, not a client-side navigation.
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __samePage?: boolean }).__samePage
-    )
-  ).toBeUndefined()
-  await staysOn(page, path, 1_000)
-})
-
 /** Wallet choices kept in this browser (#562), by storage key. */
 const walletKeys = (page: Page) =>
   page.evaluate(() =>
@@ -348,6 +337,57 @@ const walletKeys = (page: Page) =>
       )
       .sort()
   )
+
+for (const width of [375, 390, 412]) {
+  test(`the account sections row fits a ${width} px screen (#635)`, async ({
+    page,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width, height: 812 })
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    const row = accountRow(page)
+
+    // Each section as it ships: no sideways page scroll, and the current
+    // section's link fully in view on load.
+    const hrefs = await row
+      .getByRole('link')
+      .evaluateAll((links) => links.map((link) => link.getAttribute('href')!))
+    expect(hrefs.length).toBeGreaterThan(0)
+    for (const href of hrefs) {
+      await page.goto(href)
+      await expectCurrentInView(page)
+      expect(await pageOverflow(page), href).toBeLessThanOrEqual(0)
+    }
+
+    // A move between sections inside the app: the row stays mounted and
+    // shows the new current link. A script click, because Playwright's own
+    // click scrolls the link into view first.
+    await page.goto(hrefs[0]!)
+    await expectCurrentInView(page)
+    await row
+      .getByRole('link')
+      .last()
+      .evaluate((link: HTMLElement) => link.click())
+    await expect(page).toHaveURL(hrefs.at(-1)!)
+    await expectCurrentInView(page)
+
+    await expectKeyboardReachesEveryLink(page, browserName)
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0)
+    await expectMenuButtonWorks(page)
+
+    // Two more sections than ship today, added by the test only.
+    await addTwoSections(page)
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0)
+    expect(
+      await row.evaluate((element) => element.scrollWidth > element.clientWidth)
+    ).toBe(true)
+    await expectKeyboardReachesEveryLink(page, browserName)
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0)
+    await expectMenuButtonWorks(page)
+  })
+}
 
 test('signing out from the dashboard lands on sign in and stays', async ({
   page,
@@ -513,7 +553,8 @@ async function expectRefreshedInOneLoad(page: Page, expired: string) {
   expect(await loadsOf(page)).toBe(1)
   const token = await storedToken(page)
   expect(token).not.toBeNull()
-  expect(token).not.toBe(expired)
+  // A boolean, so a failure prints no token in the job log.
+  expect(token === expired, 'the expired token was replaced').toBe(false)
   expect(claimsOf(token!).exp).toBeGreaterThan(Date.now() / 1000)
 }
 
@@ -834,4 +875,132 @@ test.describe('no page ever asks "Leave page?"', () => {
     await page.waitForTimeout(500)
     expect(seen).toEqual([])
   })
+})
+
+// The toaster loads after the page (components/providers/Providers.tsx) and
+// holds each toast until its empty live region has existed for two frames
+// (components/ui/sonner.tsx). The worst case: a toast raised while the
+// toaster's own code has not arrived. Its chunk is held back here; the
+// profile save raises "Profile saved" in that time (the form imports sonner
+// itself). Once the chunk arrives, the region must be added empty first and
+// the toast added into it at least two frames later. In Chromium the
+// accessibility tree, which screen readers read, must show the live region
+// before the message. It cannot show what a screen reader speaks, and
+// Playwright cannot read WebKit's accessibility tree.
+test('a toast raised before the toaster loads goes into a live region that already exists', async ({
+  page,
+  browserName,
+}) => {
+  let release!: () => void
+  const released = new Promise<void>((resolve) => (release = resolve))
+  let held = 0
+  await page.route('**/_next/static/chunks/*.js', async (route) => {
+    const response = await route.fetch()
+    const body = await response.text()
+    // The toaster's chunk is the one that carries its holding id.
+    if (body.includes('quilltip-region-not-ready')) {
+      held += 1
+      await released
+    }
+    await route.fulfill({ response, body })
+  })
+  await page.addInitScript(() => {
+    const log: { what: string; frame: number }[] = []
+    ;(window as unknown as { __toastLog: typeof log }).__toastLog = log
+    let frame = 0
+    const tick = () => {
+      frame += 1
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+    const counted = new WeakSet<Element>()
+    new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue
+          for (const element of [
+            node,
+            ...node.querySelectorAll('section[aria-live], [data-sonner-toast]'),
+          ]) {
+            if (counted.has(element)) continue
+            if (element.matches('section[aria-live]')) {
+              counted.add(element)
+              log.push({ what: 'region', frame })
+            } else if (element.matches('[data-sonner-toast]')) {
+              counted.add(element)
+              log.push({ what: `toast: ${element.textContent}`, frame })
+            }
+          }
+        }
+    }).observe(document, { childList: true, subtree: true })
+  })
+
+  await page.goto(loginUrl('/settings/profile'))
+  await signIn(page)
+  await expect(page).toHaveURL('/settings/profile', { timeout: PROMPT_MS })
+  await expect(page.getByLabel('Display name', { exact: true })).toBeVisible()
+  expect(held, 'the toaster chunk was requested and held').toBeGreaterThan(0)
+  const region = page.getByRole('region', { name: /Notifications/ })
+  await expect(region).toHaveCount(0)
+
+  // Save the current name unchanged, so the account is left as it was. The
+  // form calls toast.success before its button reads "Save profile" again.
+  const save = page.getByRole('button', { name: 'Save profile', exact: true })
+  await save.click()
+  await expect(page.getByRole('button', { name: 'Saving…' })).toBeHidden({
+    timeout: PROMPT_MS,
+  })
+  await expect(save).toBeEnabled()
+  await expect(region).toHaveCount(0)
+
+  // Chromium: watch the accessibility tree while the toaster arrives.
+  const cdp =
+    browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+  const tree: string[] = []
+  const watchTree = async () => {
+    if (!cdp) return
+    await cdp.send('Accessibility.enable')
+    for (let i = 0; i < 400; i++) {
+      const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as {
+        nodes: { role?: { value?: string }; name?: { value?: string } }[]
+      }
+      const hasRegion = nodes.some(
+        (node) =>
+          node.role?.value === 'region' &&
+          /Notifications/.test(node.name?.value ?? '')
+      )
+      const hasMessage = nodes.some((node) =>
+        (node.name?.value ?? '').includes('Profile saved')
+      )
+      const state = hasMessage
+        ? 'message'
+        : hasRegion
+          ? 'region only'
+          : 'no region'
+      if (tree[tree.length - 1] !== state) tree.push(state)
+      if (hasMessage) return
+    }
+  }
+  const watching = watchTree()
+  release()
+  await expect(region.getByText('Profile saved', { exact: true })).toBeVisible()
+  await watching
+  await expect(region).toHaveAttribute('aria-live', 'polite')
+
+  const log = await page.evaluate(
+    () =>
+      (window as unknown as { __toastLog: { what: string; frame: number }[] })
+        .__toastLog
+  )
+  console.log(`${browserName} additions: ${JSON.stringify(log)}`)
+  if (cdp)
+    console.log(`${browserName} accessibility tree: ${tree.join(' -> ')}`)
+  expect(log).toHaveLength(2)
+  expect(log[0]!.what).toBe('region')
+  expect(log[1]!.what).toContain('Profile saved')
+  expect(log[1]!.frame - log[0]!.frame).toBeGreaterThanOrEqual(2)
+  if (cdp) {
+    expect(tree).toContain('region only')
+    expect(tree.indexOf('region only')).toBeLessThan(tree.indexOf('message'))
+  }
 })

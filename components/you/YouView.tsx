@@ -11,6 +11,7 @@ import { Heading } from '@/system/components/Heading'
 import { ListRow } from '@/system/components/ListRow'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
+import { ARTICLE_LINK_PREFETCH } from '@/lib/articles/linkPrefetch'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { sheetStack } from '@/shell/sheetStack'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
@@ -103,8 +104,12 @@ export function YouView() {
           <p className="qt-you__name">
             {named ? profile.name : 'Your account'}
           </p>
+          {/* A writer link does not prefetch (#630). */}
           {chosen ? (
-            <TextLink href={`/${encodeURIComponent(profile.username)}`}>
+            <TextLink
+              href={`/${encodeURIComponent(profile.username)}`}
+              prefetch={ARTICLE_LINK_PREFETCH}
+            >
               {`${SITE_HOST}/${profile.username}`}
             </TextLink>
           ) : null}

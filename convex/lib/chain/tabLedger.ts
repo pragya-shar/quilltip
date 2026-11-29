@@ -18,6 +18,7 @@ import { ConvexError } from 'convex/values'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
+import { evaluateTabReadiness } from './tabReadiness'
 import {
   creditAuthorEarnings,
   newRowTotalsFields,
@@ -33,6 +34,7 @@ import {
   verifiedStellarAddress,
 } from '../walletVerification'
 import { syncPaidPart, syncReceiptMoney, type PaidPart } from './balanceFigures'
+import { syncTipCountsForReceipt } from '../counts/sync'
 import { requireChainV2Enabled, type ChainEnv } from './env'
 import { BPS_DENOMINATOR, FEE_BPS } from './fees'
 import { highlightIdHex, isHexOfLength, newClientRefHex } from './ids'
@@ -417,6 +419,11 @@ export async function checkTabTip(
     .first()
   if (!config || config.chainEpoch !== chain.chainEpoch || !config.minTip) {
     tabError('CHAIN_CONFIG_MISSING', 'The chain configuration is not loaded.')
+  }
+  // Keys, settlement and the Tab's state: the same check the screens read
+  // (`tabReady`), so a tip is not prepared or accepted that cannot settle.
+  if (!evaluateTabReadiness(args.env ?? process.env, config).ready) {
+    tabError('TAB_NOT_READY', 'Quick tips are unavailable right now.')
   }
   const minTip = BigInt(config.minTip)
   // No limit is ever computed without the tip's price.
@@ -1497,6 +1504,8 @@ async function creditTabPaidRange(
       token: voucher.tokenContractId,
       now: Date.now(),
     })
+    // The paid part counts even if the rest of the tip is never paid.
+    await syncTipCountsForReceipt(ctx, receipt._id)
     if (!row) continue
     await creditTabTipTotals(
       ctx,
@@ -1535,10 +1544,20 @@ export function receiptNet(
 }
 
 /**
- * Brings the running money figures (`balanceFigures.ts`) in step with the
- * receipt's current status. Acceptance and every status change call it.
+ * Brings the running money figures (`balanceFigures.ts`) and the tip counts
+ * (`convex/lib/counts/sync.ts`) in step with the receipt's current status.
+ * Acceptance and every status change call it.
  */
 export async function syncReceiptMoneyFor(
+  ctx: MutationCtx,
+  receiptId: Id<'tabReceipts'>,
+  now: number
+): Promise<void> {
+  await syncReceiptMoneyOnly(ctx, receiptId, now)
+  await syncTipCountsForReceipt(ctx, receiptId, now)
+}
+
+async function syncReceiptMoneyOnly(
   ctx: MutationCtx,
   receiptId: Id<'tabReceipts'>,
   now: number
