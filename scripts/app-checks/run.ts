@@ -11,8 +11,6 @@ import { startProductionApp } from '../perf/production-app'
 import { APP_CHECKS } from './index'
 
 const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
-const APP_PORT = Number(process.env.APP_CHECK_PORT ?? 3197)
-const BASE_URL = `http://127.0.0.1:${APP_PORT}`
 
 function run(command: readonly string[], env: NodeJS.ProcessEnv) {
   return new Promise<number>((resolve) => {
@@ -30,7 +28,9 @@ async function main(): Promise<number> {
   const selected = APP_CHECKS.filter((c) => !only || c.name === only)
   if (selected.length === 0) throw new Error(`No check named ${only}`)
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL)
+  // APP_CHECK_PORT names the app's port; unset, the app picks one.
+  const app = await startProductionApp({ portVar: 'APP_CHECK_PORT', backend })
+  const BASE_URL = app?.baseUrl ?? process.env.PERF_BASE_URL ?? ''
   const failed: string[] = []
   try {
     for (const path of ['/system/reading', '/system/unreachable']) {
