@@ -1288,9 +1288,10 @@ export class DraftSession {
     // nobody, written signed out). Another account's answer, even "no such
     // draft for me", never reads, forks or removes it: it stays as it is
     // for its writer.
+    // It is not reconciled either: when its writer signs in in this tab,
+    // their account's first copy is heard as a first copy.
     if (this.ownedByAnother) {
-      if (!this.reconciled) {
-        this.reconciled = true
+      if (this.loading) {
         this.loading = false
         this.onChange()
       }
