@@ -378,6 +378,11 @@ describe('no tracked setting opens it', () => {
   it('is opened by the local test runner only for a local site', () => {
     const run = readFileSync('scripts/auth-e2e/run.ts', 'utf8')
     expect(run).toMatch(/\['PASSKEY_REGISTRATION', 'open'\]/)
-    expect(run).toMatch(/const baseURL = `http:\/\/127\.0\.0\.1:\$\{appPort\}`/)
+    // The site is the app the runner starts, at 127.0.0.1 only.
+    expect(run).toMatch(/const baseURL = app\.baseUrl\n/)
+    const helper = readFileSync('scripts/perf/production-app.ts', 'utf8')
+    expect(helper.match(/const baseUrl = .*/g)).toEqual([
+      'const baseUrl = `http://127.0.0.1:${port ?? 0}`',
+    ])
   })
 })

@@ -262,6 +262,11 @@ export type TabRefusal =
   | { kind: 'tips-unavailable'; reason: TipsUnavailableReason }
   /** A plain refusal: the server accepted nothing; the start form stays. */
   | { kind: 'refused'; copy: CopyBlock }
+  /**
+   * This browser cannot make or keep a protected quick-tip key, so the key
+   * step made none (#764). Set by the tab operation, not by a Convex code.
+   */
+  | { kind: 'key-unprotected' }
 
 export type TabNotice =
   | { kind: 'insufficient-balance'; source: 'tab' }
