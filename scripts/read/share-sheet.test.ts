@@ -151,4 +151,27 @@ describe('the Share sheet of a line', () => {
     expect(host.querySelectorAll('button')).toHaveLength(1)
     expect(button('Copy link').dataset.variant).toBe('primary')
   })
+
+  it('never shares an address off the site, whatever the fallback says', async () => {
+    for (const fallbackHref of [
+      '//evil.example/x',
+      '/\\evil.example/x',
+      'javascript:alert(1)',
+    ]) {
+      act(() =>
+        root.render(
+          createElement(ShareLine, {
+            props: { ...props, fallbackHref },
+            close: () => {},
+          })
+        )
+      )
+      created.at(-1)!.reject(new Error('offline'))
+      await settle()
+      act(() => vi.advanceTimersByTime(1500))
+      act(() => button('Share').click())
+      expect(shared, fallbackHref).toEqual([])
+      act(() => root.render(null))
+    }
+  })
 })

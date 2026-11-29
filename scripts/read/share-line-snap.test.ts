@@ -15,11 +15,17 @@ import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 // line's offsets (the same ones the tip's prepare sends) to `shares.create`,
 // which snaps them to whole sentences of the stored article. Here every line
 // the page cuts, from the reading HTML the server renders, goes through
-// create's own steps (`readShareable`, then `sentenceRange`): the server's
-// sentences are exactly the page's line, never a neighbour or a part: the
-// same offsets, and the same words once both are written the rule's way
-// (the stored quote is NFC with one space per run of white space; the page
-// keeps the text as the reader sees it).
+// create's own steps (`readShareable`, then `sentenceRange`): for the
+// documents below the server's sentences are exactly the page's line, never
+// a neighbour or a part: the same offsets, and the same words once both are
+// written the rule's way (the stored quote is NFC with one space per run of
+// white space; the page keeps the text as the reader sees it).
+//
+// Not covered: `identifyRange`, the 500-character cap and the signed-out
+// one-sentence rule. Known gap, below as expected failures: the page counts
+// the text of the reading HTML, which is sanitised, and the server counts
+// the stored document, which is not; where the two differ, the lines after
+// the difference snap to other sentences.
 
 type Doc = { type: 'doc'; content?: unknown[] }
 
@@ -162,6 +168,84 @@ describe('a shared line is the line the reader chose', () => {
         expect(vector.name).toMatch(/combining marks/)
         return
       }
+      for (const line of lineSentences(root))
+        expect(created(content, line), line.text).toEqual(same(line, 1))
+    })
+  }
+})
+
+const p = (...content: unknown[]) => ({ type: 'paragraph', content })
+const t = (text: string, marks?: unknown[]) =>
+  marks ? { type: 'text', text, marks } : { type: 'text', text }
+
+// The known gap: documents whose reading HTML and stored text differ.
+const DIFFERING: [string, Doc][] = [
+  [
+    'link text holding directional controls',
+    {
+      type: 'doc',
+      content: [
+        p(
+          t('Go \u202Bhere\u202C', [
+            { type: 'link', attrs: { href: 'https://example.com' } },
+          ]),
+          t(' now. Second sentence. Third one.')
+        ),
+      ],
+    },
+  ],
+  [
+    'an image inside a paragraph',
+    {
+      type: 'doc',
+      content: [
+        p(
+          t('First one.'),
+          { type: 'image', attrs: { src: '/images/a.png' } },
+          t('Second one.')
+        ),
+      ],
+    },
+  ],
+  [
+    'text directly inside a quote',
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'blockquote',
+          content: [t('Loose text. '), p(t('Quoted line.'))],
+        },
+        p(t('Body line. Last.')),
+      ],
+    },
+  ],
+  [
+    'a block the reading page does not draw',
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'table',
+          content: [
+            {
+              type: 'tableRow',
+              content: [
+                { type: 'tableCell', content: [p(t('Cell text. More.'))] },
+              ],
+            },
+          ],
+        },
+        p(t('Real line. Next line.')),
+      ],
+    },
+  ],
+]
+
+describe('known gap: the reading HTML and the stored text differ', () => {
+  for (const [name, content] of DIFFERING) {
+    it.fails(`a line snaps to another sentence after ${name}`, () => {
+      const root = mount(content)!
       for (const line of lineSentences(root))
         expect(created(content, line), line.text).toEqual(same(line, 1))
     })

@@ -87,14 +87,39 @@ export function landingOf(
   return { kind: 'line', code, passage: { startOffset, endOffset, text } }
 }
 
+/** Directional formatting controls (U+202A to U+202E, U+2066 to U+2069):
+ * in a link preview they would reorder the text around them. */
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g
+
 /** The link preview's description: the line in curly quotes, or, when the
- * line changed, the article's own description. */
+ * line changed, the article's own description. No directional controls. */
 export function shareDescription(
   landing: SharedLanding,
   articleDescription: string
 ): string {
-  if (landing.kind !== 'line') return articleDescription
-  return `“${toMetaDescription(landing.passage.text)}”`
+  if (landing.kind !== 'line')
+    return articleDescription.replace(BIDI_CONTROLS, '')
+  return `“${toMetaDescription(landing.passage.text.replace(BIDI_CONTROLS, ''))}”`
+}
+
+/** A same-site path: one leading slash, then no slash or backslash, and no
+ * white space or control character anywhere. */
+const SITE_PATH = /^\/(?![/\\])[^\s\\\u0000-\u001f\u007f]*$/
+
+/**
+ * The absolute address of a path on this site, or null when `path` would
+ * leave it (`//host`, `/\\host`, a scheme such as `javascript:`, a tab or
+ * other control character) or its address has another origin. Only this
+ * goes to the share sheet or the clipboard.
+ */
+export function addressOnThisSite(path: string, origin: string): string | null {
+  if (!SITE_PATH.test(path)) return null
+  try {
+    const url = new URL(path, origin)
+    return url.origin === origin ? url.href : null
+  } catch {
+    return null
+  }
 }
 
 /** A shared line's own address on this site. */

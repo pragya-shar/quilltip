@@ -68,8 +68,13 @@ async function load(code: string): Promise<Loaded> {
   const left = READ_LIMIT_MS - (Date.now() - startedAt)
   if (left <= 0) return { kind: 'unreachable' }
   const article = await loadArticle(parts.username, parts.slug, reads, left)
-  if (article.kind === 'found')
+  // The article the address names must be the one the share points to.
+  if (
+    article.kind === 'found' &&
+    String(article.article._id) === share.resolved.article.id
+  )
     return { kind: 'found', landing, article: article.article, startedAt }
+  if (article.kind === 'found') return { kind: 'missing' }
   return article.kind === 'unreachable'
     ? { kind: 'unreachable' }
     : { kind: 'missing' }

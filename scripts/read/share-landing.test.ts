@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { SHARE_CODE_ALPHABET, SHARE_CODE_LENGTH } from '@/convex/shares'
 import {
   SHARE_CODE_PATTERN,
+  addressOnThisSite,
   articleParts,
   isShareCode,
   landingOf,
@@ -121,5 +122,50 @@ describe('addresses', () => {
 
   it('a line’s address is /p/<code>', () => {
     expect(sharePath('abcd2345')).toBe('/p/abcd2345')
+  })
+})
+
+describe('an address to share or copy', () => {
+  const origin = 'https://quilltip.test'
+
+  it('is a path on this site', () => {
+    expect(addressOnThisSite('/p/abcd2345', origin)).toBe(
+      'https://quilltip.test/p/abcd2345'
+    )
+    expect(addressOnThisSite('/tomas/the-ledger#s-3-1', origin)).toBe(
+      'https://quilltip.test/tomas/the-ledger#s-3-1'
+    )
+  })
+
+  it('never leaves the site', () => {
+    for (const path of [
+      '//evil.example/x',
+      '/\\evil.example/x',
+      '\\\\evil.example/x',
+      '/\t/evil.example/x',
+      '\t//evil.example/x',
+      ' //evil.example/x',
+      'javascript:alert(1)',
+      'https://evil.example/x',
+      'tomas/the-ledger',
+      '/a\nb',
+      '',
+    ])
+      expect(addressOnThisSite(path, origin), JSON.stringify(path)).toBeNull()
+  })
+})
+
+describe('directional controls in the link preview', () => {
+  it('are left out of the quoted line and of the article’s description', () => {
+    const line = { ...passage, text: 'Go \u202Ehere\u202C now.' }
+    expect(
+      shareDescription(landingOf('abcd2345', resolved('exact', line))!, '')
+    ).toBe('“Go here now.”')
+    expect(
+      shareDescription(
+        landingOf('abcd2345', resolved('changed'))!,
+        'An \u2067excerpt\u2069.'
+      )
+    ).toBe('An excerpt.')
   })
 })

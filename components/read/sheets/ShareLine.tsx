@@ -5,7 +5,7 @@ import { useMutation } from 'convex/react'
 import { useEffect, useState } from 'react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
-import { sharePath } from '@/lib/share/landing'
+import { addressOnThisSite, isShareCode, sharePath } from '@/lib/share/landing'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
 import { CopyLinkChoice } from '@/system/components/CopyLinkChoice'
@@ -19,11 +19,6 @@ import {
   shareLineText,
   type ShareLineProps,
 } from '../shareLine'
-
-/** This site's address for a path. */
-function absolute(path: string): string {
-  return new URL(path, window.location.origin).href
-}
 
 /** Whether this browser can open the system share sheet. */
 function canShare(): boolean {
@@ -46,10 +41,13 @@ function useLineAddress(props: ShareLineProps): string | null {
   const [address, setAddress] = useState<string | null>(null)
   useEffect(() => {
     let settled = false
+    // Only an address on this site is ever shared or copied; a path that
+    // would leave it is refused, and the sheet keeps waiting.
     const settle = (path: string) => {
-      if (settled) return
+      const address = addressOnThisSite(path, window.location.origin)
+      if (settled || !address) return
       settled = true
-      setAddress(absolute(path))
+      setAddress(address)
     }
     const timer = setTimeout(
       () => settle(props.fallbackHref),
@@ -62,7 +60,8 @@ function useLineAddress(props: ShareLineProps): string | null {
         endOffset: props.passage.endOffset,
       },
     }).then(
-      ({ code }) => settle(sharePath(code)),
+      ({ code }) =>
+        settle(isShareCode(code) ? sharePath(code) : props.fallbackHref),
       () => settle(props.fallbackHref)
     )
     return () => {
