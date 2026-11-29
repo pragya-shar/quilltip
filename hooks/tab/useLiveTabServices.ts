@@ -8,7 +8,7 @@
  */
 import { useMemo } from 'react'
 import { useRouter } from 'next/navigation'
-import { useMutation, useQuery } from 'convex/react'
+import { useMutation, useQueries, useQuery } from 'convex/react'
 import { rpc } from '@stellar/stellar-sdk'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -113,6 +113,23 @@ export function useLiveTabServices(): TabServices {
       useMyTab: () => useQuery(api.tabs.getMyTab, {}),
       useMyTabTips: () => useQuery(api.tabActivity.getMyTabTips, {}),
       useMyTabEarnings: () => useQuery(api.tabActivity.getMyTabEarnings, {}),
+      useMyWaitingTabTips: (pages) => {
+        const results = useQueries(
+          Object.fromEntries(
+            pages.map((page, i) => [
+              String(i),
+              {
+                query: api.tabActivity.getMyWaitingTabTips,
+                args: {
+                  limit: page.limit,
+                  ...(page.before ? { before: page.before } : {}),
+                },
+              },
+            ])
+          )
+        )
+        return pages.map((_, i) => results[String(i)])
+      },
       useChainConfig: () => useQuery(api.chain.config.getChainConfig, {}),
       useTabSettlement: () => useQuery(api.tabActivity.getTabSettlement, {}),
       useWalletAccess: useLiveWalletAccess,

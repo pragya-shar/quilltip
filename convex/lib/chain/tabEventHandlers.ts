@@ -354,6 +354,8 @@ const keyRegistered: ChainEventHandler = async (ctx, event) => {
   const spendLimit = int(d.spend_limit, 'spend_limit')
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
+  // `extractable` is as the client declared it, not verified. A declaration
+  // made before the server refused in-page keys (#764) still maps here.
   const declared = account.pendingKeys.find((k) => k.publicKey === publicKey)
   const key = await tabKey(ctx, account._id, keyId)
   if (key?.registeredEventId) return 'done'
