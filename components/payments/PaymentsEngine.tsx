@@ -39,6 +39,7 @@ import {
 } from '@/lib/payments/outbox'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
 import { bindSignOutStop } from '@/lib/payments/signOutStop'
+import { targetKey } from '@/lib/payments/target'
 import { tipAmount } from '@/lib/payments/money'
 import {
   onJob,
@@ -90,13 +91,6 @@ let sharedOutbox: ReturnType<typeof createOutbox> | null = null
 function outboxStore() {
   sharedOutbox ??= createOutbox()
   return sharedOutbox
-}
-
-/** One key per tipped thing, stable across remounts of its control. */
-function targetKey(target: TipTarget): string {
-  return target.kind === 'passage'
-    ? `${target.articleId}:${target.passage.startOffset}:${target.passage.endOffset}`
-    : target.articleId
 }
 
 function subscribeOnline(listener: () => void) {
@@ -621,6 +615,9 @@ export function PaymentsEngine() {
           sendRef.current(reg.target, cents, reg.meta, requestId)
       }
       out[id] = {
+        // What this controller sends for: a control can tell a controller
+        // made for its previous target from one for what it shows now.
+        target: reg.target,
         state: t.phase,
         amount: cents === null || signedOut ? null : tipAmount(cents),
         blocked: signedOut ? null : blocked,

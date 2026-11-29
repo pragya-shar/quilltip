@@ -167,7 +167,7 @@ describe('article links (#612)', () => {
     expect(importers).toEqual(['lib/tiptap/articleLink.ts'])
     for (const path of [
       'lib/tiptap/readExtensions.ts',
-      'components/articles/HighlightableArticle.tsx',
+      'lib/tiptap/readingExtensions.ts',
       'components/editor/Editor.tsx',
       'components/editor/EditorWithToolbar.tsx',
       'components/editor/useWritingWorkspace.ts',

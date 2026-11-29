@@ -240,6 +240,13 @@ export type EarningsView = {
 }
 
 export type TipController = {
+  /**
+   * The target this controller sends for, when it sends: computed from the
+   * control's registration, so for a moment after the control's target
+   * changes it can still be the previous one. A control compares it with
+   * what it shows before it sends. Absent on controllers that never send.
+   */
+  target?: TipTarget
   state: TipPhase
   /** The amount the tip button states and sends; null when none fits. */
   amount: Money | null
@@ -296,7 +303,9 @@ export type OwnTipsView = {
 
 export type PaymentsRuntime = {
   useBalance(): BalanceView
-  useTip(target: TipTarget, meta: TipMeta): TipController
+  /** `id`: a control id the caller keeps across remounts (one per target),
+   * so a control drawn again reads the same phase. */
+  useTip(target: TipTarget, meta: TipMeta, id?: string): TipController
   useActivity(role: 'reader' | 'writer'): ActivityView
   useEarnings(): EarningsView
   /** This reader's own tips on an article with a tip control on the page. */

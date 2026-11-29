@@ -1,0 +1,63 @@
+// @vitest-environment happy-dom
+// The receipt states the split the server applies: 97.5% to the writer and
+// 2.5% to Quilltip, each written exactly, plus where it came from and that
+// it is final.
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { beforeEach, expect, it } from 'vitest'
+import Receipt from '@/components/read/sheets/Receipt'
+import { tipAmount } from '@/lib/payments/money'
+
+beforeEach(() => {
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true
+})
+
+function rows(cents: number, line: string | null) {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  act(() =>
+    root.render(
+      createElement(Receipt, {
+        props: {
+          amount: tipAmount(cents),
+          writerName: 'Tomás Reyes',
+          articleTitle: 'The Ledger',
+          line,
+        },
+        close: () => {},
+      } as never)
+    )
+  )
+  const pairs = Array.from(host.querySelectorAll('.qt-receipt__row')).map(
+    (row) => [
+      row.querySelector('dt')!.textContent,
+      row.querySelector('dd')!.textContent,
+    ]
+  )
+  const text = host.textContent
+  act(() => root.unmount())
+  return { pairs, text }
+}
+
+it('a $1.00 tip on a line: $0.975 to the writer, $0.025 to Quilltip', () => {
+  const { pairs, text } = rows(100, 'A line worth a dollar.')
+  expect(pairs).toEqual([
+    ['To Tomás', '$0.975 (97.5%)'],
+    ['To Quilltip', '$0.025 (2.5%)'],
+    ['From', 'Your balance'],
+    ['Status', 'Final'],
+  ])
+  expect(text).toContain('to Tomás Reyes for this line')
+  expect(text).toContain('A line worth a dollar.')
+})
+
+it('a $3.00 tip on the article splits the same way', () => {
+  const { pairs, text } = rows(300, null)
+  expect(pairs.slice(0, 2)).toEqual([
+    ['To Tomás', '$2.925 (97.5%)'],
+    ['To Quilltip', '$0.075 (2.5%)'],
+  ])
+  expect(text).toContain('to Tomás Reyes for “The Ledger”')
+})

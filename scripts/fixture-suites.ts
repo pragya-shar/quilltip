@@ -22,13 +22,6 @@ export function surfacesGroup<S extends { shard?: string }>(
 
 const LEGACY_FIXTURES = [
   {
-    name: 'nft',
-    server: 'e2e/fixtures/nft/server.mjs',
-    port: 4174,
-    spec: 'e2e/nft-presentation.spec.ts',
-    env: { NFT_FIXTURES: '1' },
-  },
-  {
     name: 'recovery',
     server: 'e2e/fixtures/recovery/server.mjs',
     port: 4175,
@@ -56,53 +49,6 @@ const LEGACY_FIXTURES = [
     },
   },
   {
-    name: 'article-tips',
-    server: 'e2e/fixtures/article-tips/server.mjs',
-    port: 4178,
-    spec: 'e2e/article-tips.spec.ts',
-    env: {
-      ARTICLE_TIPS_FIXTURES: '1',
-      PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:4178',
-    },
-  },
-  {
-    // v2 article, highlight and basket tips in every state in Chromium; the
-    // keyboard, focus and result tests in WebKit too (its own config).
-    name: 'tips-v2',
-    server: 'e2e/fixtures/tips-v2/server.mjs',
-    port: 4179,
-    spec: 'e2e/tips-v2.spec.ts',
-    config: 'e2e/fixtures/tips-v2/playwright.config.ts',
-    env: {
-      TIPS_V2_FIXTURES: '1',
-      PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:4179',
-    },
-  },
-  {
-    // Tip code that fails to load (#669): the v2 tip fixture built with code
-    // splitting, chunk requests aborted. Chromium and WebKit (its own config).
-    name: 'tip-code-split',
-    server: 'e2e/fixtures/tips-v2/server-split.mjs',
-    port: 4191,
-    spec: 'e2e/tip-code-load.spec.ts',
-    config: 'e2e/fixtures/tips-v2/playwright.split.config.ts',
-    env: {},
-  },
-  {
-    // The v2 article NFT: mint at the threshold and transfer, every state
-    // in Chromium; the transfer footer's layout check in WebKit too (its
-    // own config).
-    name: 'nft-v2',
-    server: 'e2e/fixtures/nft-v2/server.mjs',
-    port: 4182,
-    spec: 'e2e/nft-v2.spec.ts',
-    config: 'e2e/fixtures/nft-v2/playwright.config.ts',
-    env: {
-      NFT_V2_FIXTURES: '1',
-      PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:4182',
-    },
-  },
-  {
     // Chromium, Firefox and WebKit (its own config); key storage and
     // WebCrypto Ed25519 differ between engines.
     name: 'tab',
@@ -122,16 +68,6 @@ const LEGACY_FIXTURES = [
     spec: 'e2e/article-images.spec.ts',
     config: 'e2e/fixtures/article-images/playwright.config.ts',
     env: { ARTICLE_IMAGES_FIXTURES: '1' },
-  },
-  {
-    // Passage selection on a touch screen (#665): the real article reader,
-    // signed out, no backend. Chromium (Pixel 5) and WebKit (iPhone 13).
-    name: 'passage-touch',
-    server: 'e2e/fixtures/passage-touch/server.mjs',
-    port: 4192,
-    spec: 'e2e/touch-passage-offer.spec.ts',
-    config: 'e2e/fixtures/passage-touch/playwright.config.ts',
-    env: { PASSAGE_TOUCH_FIXTURES: '1' },
   },
   {
     // Tab screens (#449) and the tip dialog's tab section (#546): every

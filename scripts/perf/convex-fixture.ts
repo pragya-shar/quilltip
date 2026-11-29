@@ -266,6 +266,15 @@ export function answerFixtureQuery(
       return {
         value: publishedBySlug(args.username, args.slug),
       }
+    // The article view's live check: the id and text version only.
+    case 'articles:getArticleVersion': {
+      const row = publishedBySlug(args.username, args.slug)
+      return {
+        value: row
+          ? { _id: row._id, contentVersion: row.contentVersion ?? 0 }
+          : null,
+      }
+    }
     // The writer page (/fixture-writer): public fields only, as the real
     // query returns them.
     case 'users:getUserByUsername':
@@ -305,7 +314,28 @@ export function answerFixtureQuery(
         },
       }
     }
+    case 'articles:getReadNextArticles':
+      return { value: readNextFixture(args) }
     default:
       return undefined
   }
+}
+
+// --- The read package's answers (article view) -------------------------
+// Read next for the fixture article: the other fixture articles, in the
+// shape of `articles.getReadNextArticles`, so the article's server HTML
+// (and the no-script check) carries its Read more links.
+function readNextFixture(args: QueryArgs) {
+  return publishedRows()
+    .filter((article) => article._id !== args.articleId)
+    .slice(0, 2)
+    .map((article) => ({
+      id: article._id,
+      title: article.title,
+      slug: article.slug,
+      username: writerHandle,
+      opening: firstSentence(
+        openingOf(article.content)?.paragraphs[0] ?? article.excerpt
+      ),
+    }))
 }
