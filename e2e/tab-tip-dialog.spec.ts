@@ -1306,11 +1306,11 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
    * frame, kept when it changes. Positions are in the dialog's content (its
    * scroll aside); the dialog's own top is in the viewport.
    *
-   * WebKit can stop calling animation frames for a while (seen in the Linux
-   * image while the dialog's loading bars show). So a change to the page is
-   * also recorded, but only when no animation frame has run for 100 ms: a
-   * change read at once can be a layout the browser never paints (two
-   * changes a few milliseconds apart, before one frame).
+   * Only painted frames count: a layout read on a change to the page can be
+   * one the browser never paints (two changes a few milliseconds apart, or
+   * a layout before the fonts apply while WebKit has stopped painting). So a
+   * test reads the record only after the browser has painted again
+   * (`paintedFrames`).
    */
   function recordFrames() {
     const frames: { t: number; g: Geometry }[] = []
@@ -1358,37 +1358,46 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         last = key
       }
     }
-    let lastFrame = performance.now()
     const tick = () => {
-      lastFrame = performance.now()
       sample()
       requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
-    let checking = false
-    new MutationObserver(() => {
-      if (checking) return
-      checking = true
-      setTimeout(() => {
-        checking = false
-        if (performance.now() - lastFrame > 100) sample()
-      }, 120)
-    }).observe(document, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      characterData: true,
-    })
   }
+  /**
+   * Waits until the browser has painted two more frames, so the record holds
+   * what a reader saw when the test looked (#878). A check of the page can
+   * see a change before the next frame paints it, and WebKit can stop
+   * painting for a second or more (seen in the Linux image). If no frame is
+   * painted within 5 s the test fails here.
+   */
+  const paintedFrames = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const limit = setTimeout(
+            () => reject(new Error('No frame was painted within 5 s.')),
+            5_000
+          )
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              clearTimeout(limit)
+              resolve()
+            })
+          )
+        })
+    )
   /** The frames since the form first showed. */
-  const formFrames = async (page: Page) =>
-    (
+  const formFrames = async (page: Page) => {
+    await paintedFrames(page)
+    return (
       await page.evaluate(
         () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
       )
     )
       .map((f) => f.g)
       .filter((g): g is NonNullable<Geometry> => !!g && g.field >= 0)
+  }
 
   const DOUBLE = 'html{font-size:32px!important}'
 
@@ -1521,6 +1530,7 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
               })
             ).toBeVisible({ timeout: 15_000 })
             await page.waitForTimeout(300)
+            await paintedFrames(page)
             const all = (
               await page.evaluate(
                 () =>
@@ -1647,6 +1657,7 @@ test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
         await expect(
           dialog.getByRole('button', { name: /Sign in/ })
         ).toBeVisible()
+        await paintedFrames(page)
         const all = await page.evaluate(
           () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
         )
