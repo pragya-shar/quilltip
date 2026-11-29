@@ -35,6 +35,7 @@ import type {
 import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenLine } from './LineEngine'
+import type { BandHold } from './bandHold'
 import type { LiveTipValue } from './LiveTip'
 import { lineAddress, NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
 import type { IslandArticle } from './readModel'
@@ -90,6 +91,8 @@ type TipBarProps = {
   onArrivalDone?: () => void
   /** A resumed tip intent's ceiling, in cents, after sign-in. */
   resumeCeiling?: number | null
+  /** Holds the band under a drawn line (the engine's `holdBand`). */
+  holdBand?: (span: ChosenLine) => BandHold | null
 }
 
 /** Presses this close together are one. A press just after a sheet or
@@ -208,6 +211,7 @@ export function TipBar({
   arrivalArmed = false,
   onArrivalDone = () => {},
   resumeCeiling = null,
+  holdBand = () => null,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
   // then handed to it once (`early.take`), or dropped (`useEarlyPress`).
@@ -315,6 +319,27 @@ export function TipBar({
     if (state.phase === 'sending' && !lineOf.current.has(state.requestId))
       lineOf.current.set(state.requestId, pressed.current?.passage ?? null)
   }, [state])
+  // The band under the line while its tip is taken, held or sending: one
+  // hold for the whole wait, flooded when the tip is accepted, released
+  // when it is not. Before the report below, so the flood starts on the
+  // marks the reader saw, before the line is redrawn as tipped.
+  const band = useRef<BandHold | null>(null)
+  const bandLine = locks ? (pressed.current?.passage ?? passage) : null
+  useEffect(() => {
+    if (state.phase === 'sent') {
+      band.current?.flood()
+      band.current = null
+      return
+    }
+    if (!bandLine) {
+      band.current?.release()
+      band.current = null
+      return
+    }
+    band.current ??= holdBand(bandLine)
+  }, [state.phase, bandLine, holdBand])
+  useEffect(() => () => band.current?.release(), [])
+
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
   const [peek, setPeek] = useState<ReceiptProps | null>(null)

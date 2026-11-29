@@ -72,6 +72,10 @@ export function ReaderIsland({
   const [passage, setPassage] = useState<ChosenLine | null>(null)
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
+  const holdBand = useCallback(
+    (span: PaintedSpan) => engine.current?.holdBand(span) ?? null,
+    []
+  )
   // While a tip is held, queued or sending, no line can be chosen or let go.
   const [locked, setLocked] = useState(false)
   // Keep is a toggle: its pressed state confirms; only failures are said.
@@ -257,6 +261,7 @@ export function ReaderIsland({
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}
+          holdBand={holdBand}
         />
       ) : null}
     </>
