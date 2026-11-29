@@ -22,12 +22,24 @@ import {
   evaluateTabReadiness,
   readinessLogCode,
 } from '../lib/chain/tabReadiness'
-import { internalAction, internalMutation, query } from '../_generated/server'
+import {
+  internalAction,
+  internalMutation,
+  query,
+  type ActionCtx,
+} from '../_generated/server'
 import { readChainEnv, type ChainEnv } from '../lib/chain/env'
 import { createBackendRpcClient, type RpcClient } from '../lib/chain/rpc'
 import { bytesToHex } from '../lib/chain/ids'
 import { acceptorPublicKeyHex, loadAcceptor } from '../lib/chain/voucher'
 import { assertBackendTestnet } from '../lib/networkGuard'
+import {
+  mergeContractRead,
+  refreshTargets,
+  type ContractRead,
+  type RefreshTarget,
+  type TabContractState,
+} from '../lib/chain/tokenTabState'
 
 /** Any valid account works as the source of a view simulation. */
 const VIEW_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
@@ -184,6 +196,194 @@ export const storeChainConfig = internalMutation({
     return { stored: true, tabStateMerged: false }
   },
 })
+
+/** A contract read as the per-contract store takes it. */
+const contractReadValidator = v.object({
+  tabContractId: v.string(),
+  tokenContractId: v.optional(v.string()),
+  acceptorKeys: v.optional(v.array(v.string())),
+  settlers: v.optional(v.array(v.string())),
+  paused: v.optional(v.boolean()),
+  lastError: v.optional(v.string()),
+})
+
+/**
+ * Stores one refresh's reads of every balance contract
+ * (`tabContractStates`), each by `mergeContractRead`: a refresh that began
+ * before the stored one leaves it as it is, a failed read keeps its previous
+ * value, and the state counts as read only when every part was read.
+ * `startedAt` is when the refresh began its reads; a later or non-finite
+ * time counts as now.
+ */
+export const storeTabContractStates = internalMutation({
+  args: {
+    network: v.union(v.literal('TESTNET'), v.literal('MAINNET')),
+    chainEpoch: v.string(),
+    startedAt: v.number(),
+    reads: v.array(contractReadValidator),
+  },
+  returns: v.object({ stored: v.number() }),
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const startedAt = Number.isFinite(args.startedAt)
+      ? Math.min(args.startedAt, now)
+      : now
+    let stored = 0
+    for (const read of args.reads) {
+      const previous = await ctx.db
+        .query('tabContractStates')
+        .withIndex('by_contract', (q) =>
+          q.eq('network', args.network).eq('tabContractId', read.tabContractId)
+        )
+        .unique()
+      const kept: TabContractState | null = previous
+        ? {
+            network: previous.network,
+            chainEpoch: previous.chainEpoch,
+            tabContractId: previous.tabContractId,
+            ...(previous.tokenContractId === undefined
+              ? {}
+              : { tokenContractId: previous.tokenContractId }),
+            ...(previous.acceptorKeys === undefined
+              ? {}
+              : { acceptorKeys: previous.acceptorKeys }),
+            ...(previous.settlers === undefined
+              ? {}
+              : { settlers: previous.settlers }),
+            ...(previous.paused === undefined
+              ? {}
+              : { paused: previous.paused }),
+            ...(previous.stateReadAt === undefined
+              ? {}
+              : { stateReadAt: previous.stateReadAt }),
+            refreshedAt: previous.refreshedAt,
+            ...(previous.lastError === undefined
+              ? {}
+              : { lastError: previous.lastError }),
+          }
+        : null
+      const next = mergeContractRead(
+        kept,
+        { tabContractId: read.tabContractId },
+        { network: args.network, chainEpoch: args.chainEpoch },
+        read,
+        startedAt
+      )
+      // An older refresh: the stored row stands.
+      if (next === kept) continue
+      if (previous) await ctx.db.replace(previous._id, next)
+      else await ctx.db.insert('tabContractStates', next)
+      stored++
+    }
+    return { stored }
+  },
+})
+
+/**
+ * Reads every balance contract the settings list (`refreshTargets`) and
+ * stores one state per contract. The contract named by `TAB_CONTRACT_ID`
+ * takes the values the refresh already read for `chainConfig`; every other
+ * contract is read here: `config()` (acceptor keys and token), its
+ * `settler` role holders and its pause. Settings that disagree with
+ * themselves store nothing and log one fixed line. Nothing on the tip path
+ * reads these rows yet.
+ */
+async function refreshTokenContracts(
+  ctx: ActionCtx,
+  rpc: RpcClient,
+  chain: ChainEnv,
+  startedAt: number,
+  first: {
+    tabConfig: { acceptorKeys: string[]; token: string | undefined } | undefined
+    tabSettlers: string[] | undefined
+    pausedTab: boolean | undefined
+    errors: string[]
+  }
+): Promise<void> {
+  let targets: RefreshTarget[]
+  try {
+    targets = refreshTargets()
+  } catch {
+    console.error(
+      JSON.stringify({
+        code: 'CHAIN_BALANCE_CONTRACTS_INVALID',
+        message: 'The balance contract settings disagree; nothing stored.',
+      })
+    )
+    return
+  }
+  if (targets.length === 0) return
+  const reads: ContractRead[] = []
+  for (const target of targets) {
+    if (target.tabContractId === chain.tabContractId) {
+      reads.push({
+        tabContractId: target.tabContractId,
+        ...(first.tabConfig?.token === undefined
+          ? {}
+          : { tokenContractId: first.tabConfig.token }),
+        ...(first.tabConfig === undefined
+          ? {}
+          : { acceptorKeys: first.tabConfig.acceptorKeys }),
+        ...(first.tabSettlers === undefined
+          ? {}
+          : { settlers: first.tabSettlers }),
+        ...(first.pausedTab === undefined ? {} : { paused: first.pausedTab }),
+        ...(first.errors.length ? { lastError: first.errors.join('; ') } : {}),
+      })
+      continue
+    }
+    const errors: string[] = []
+    const attempt = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
+      try {
+        return await fn()
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error))
+        return undefined
+      }
+    }
+    const id = target.tabContractId
+    const config = await attempt(() => readTabConfig(rpc, chain, id))
+    if (config && config.token === undefined) {
+      errors.push('config: token is not a contract address')
+    }
+    const settlers = await attempt(() =>
+      readRoleMembers(rpc, chain, id, 'settler')
+    )
+    const paused = await attempt(async () =>
+      Boolean(await readView(rpc, chain, id, 'paused'))
+    )
+    reads.push({
+      tabContractId: id,
+      ...(config?.token === undefined ? {} : { tokenContractId: config.token }),
+      ...(config === undefined ? {} : { acceptorKeys: config.acceptorKeys }),
+      ...(settlers === undefined ? {} : { settlers }),
+      ...(paused === undefined ? {} : { paused }),
+      ...(errors.length ? { lastError: errors.join('; ') } : {}),
+    })
+  }
+  await ctx.runMutation(internal.chain.config.storeTabContractStates, {
+    network: chain.network,
+    chainEpoch: chain.chainEpoch,
+    startedAt,
+    reads,
+  })
+  if (chain.v2Enabled && process.env.BALANCE_CONTRACTS?.trim()) {
+    // With more than one token, one line per token and cause; the first
+    // contract's own lines above stay as they were.
+    const readiness = await ctx.runQuery(internal.chain.tokenReadiness.read, {})
+    for (const token of readiness.tokens) {
+      for (const cause of token.causes) {
+        console.error(
+          JSON.stringify({
+            code: readinessLogCode(cause),
+            source: 'refresh',
+            tokenId: token.tokenId,
+          })
+        )
+      }
+    }
+  }
+}
 
 /** Holders of an OpenZeppelin role, by `get_role_member_count` and index. */
 async function readRoleMembers(
@@ -410,6 +610,14 @@ export const refreshChainConfig = internalAction({
         paused: defined(paused),
         startedAt,
       })
+    // Every balance contract of the deployment, one state row each. The
+    // first contract's values are the ones just read; no view is read twice.
+    await refreshTokenContracts(ctx, rpc, chain, startedAt, {
+      tabConfig,
+      tabSettlers,
+      pausedTab: paused.tab,
+      errors,
+    })
     if (chain.v2Enabled) {
       // One line per cause, with its own code; never a secret or a key.
       const readiness = await ctx.runQuery(internal.chain.tabReadiness.read, {})
