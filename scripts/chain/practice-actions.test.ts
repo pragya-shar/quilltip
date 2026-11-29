@@ -20,6 +20,8 @@ const node = vi.hoisted(() => ({
   balance: '2000000000',
   grantor: true,
   minDeposit: BigInt(10_000_000),
+  /** The Tab's grant limits; null when none are set. */
+  grantLimits: BigInt(1_000_000_000_000) as bigint | null,
   rpcThrows: '',
   sent: [] as string[],
   simulated: [] as string[],
@@ -33,6 +35,7 @@ const node = vi.hoisted(() => ({
     this.balance = '2000000000'
     this.grantor = true
     this.minDeposit = BigInt(10_000_000)
+    this.grantLimits = BigInt(1_000_000_000_000)
     this.rpcThrows = ''
     this.sent = []
     this.simulated = []
@@ -76,14 +79,28 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
             : m.xdr.ScVal.scvVoid()
           : name === 'grant_session' || name === 'grant_gift'
             ? m.nativeToScVal(0, { type: 'u32' })
-            : name === 'config'
-              ? m.xdr.ScVal.scvMap([
-                  new m.xdr.ScMapEntry({
-                    key: m.xdr.ScVal.scvSymbol('min_deposit'),
-                    val: m.nativeToScVal(node.minDeposit, { type: 'i128' }),
-                  }),
-                ])
-              : m.xdr.ScVal.scvVoid()
+            : name === 'grant_limits'
+              ? node.grantLimits === null
+                ? m.xdr.ScVal.scvVoid()
+                : m.xdr.ScVal.scvMap(
+                    ['daily_cap', 'key_cap', 'reader_cap'].map(
+                      (k) =>
+                        new m.xdr.ScMapEntry({
+                          key: m.xdr.ScVal.scvSymbol(k),
+                          val: m.nativeToScVal(node.grantLimits, {
+                            type: 'i128',
+                          }),
+                        })
+                    )
+                  )
+              : name === 'config'
+                ? m.xdr.ScVal.scvMap([
+                    new m.xdr.ScMapEntry({
+                      key: m.xdr.ScVal.scvSymbol('min_deposit'),
+                      val: m.nativeToScVal(node.minDeposit, { type: 'i128' }),
+                    }),
+                  ])
+                : m.xdr.ScVal.scvVoid()
       return {
         _parsed: true,
         id: '1',
@@ -443,6 +460,22 @@ describe('the treasury readiness fails closed', () => {
       'gift_below_min_deposit',
     ],
     [
+      'a Tab with no grant limits set',
+      () => ({}),
+      () => {
+        node.grantLimits = null
+      },
+      'grant_limits_unset',
+    ],
+    [
+      'grant limits below the gift',
+      () => ({}),
+      () => {
+        node.grantLimits = BigInt(392_772_976)
+      },
+      'grant_limits_below_gift',
+    ],
+    [
       'a Tab config that cannot be read',
       () => ({}),
       () => {
@@ -465,7 +498,7 @@ describe('the treasury readiness fails closed', () => {
       const g = await first(as)
       expect(g.code).toBe('PRACTICE_NOT_READY')
       expect(g.message).toBe('Practice money is not available right now.')
-      expect(node.simulated.filter((f) => f.startsWith('grant'))).toEqual([])
+      expect(node.simulated.filter((f) => f === 'grant_session' || f === 'grant_gift')).toEqual([])
       expect(node.sent).toEqual([])
       // The refused grant gives its place in the day back.
       expect((await grants(t))[0]!.status).toBe('failed')
@@ -478,7 +511,7 @@ describe('the treasury readiness fails closed', () => {
     const r = await t.action(internal.practice.checkReadiness, {})
     expect(r).toMatchObject({ ready: true, failed: [] })
     expect(r?.warnings).toEqual(['no_confirmed_grant_yet'])
-    expect(node.simulated).toEqual(['has_role', 'config'])
+    expect(node.simulated).toEqual(['has_role', 'config', 'grant_limits'])
     expect(node.sent).toEqual([])
     await t.mutation(internal.sponsorStore.recordReadiness, {
       service: 'sponsor',

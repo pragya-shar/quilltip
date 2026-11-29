@@ -482,6 +482,48 @@ async function checkTreasury(
   } catch {
     failed.push('config_unreadable')
   }
+  try {
+    // The Tab's grant limits, set by its admin: with none set every grant
+    // is refused, and a limit below the gift refuses every gift.
+    const account = await net.getAccount(cfg.treasuryPublicKey)
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: chain.passphrase,
+    })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: cfg.tabContractId,
+          function: 'grant_limits',
+          args: [],
+        })
+      )
+      .setTimeout(60)
+      .build()
+    const sim = await net.simulateTransaction(tx)
+    if (rpc.Api.isSimulationError(sim)) failed.push('grant_limits_unreadable')
+    else {
+      const retval = (sim as rpc.Api.SimulateTransactionSuccessResponse).result
+        ?.retval
+      const limits = retval
+        ? (scValToNative(retval) as {
+            daily_cap?: unknown
+            reader_cap?: unknown
+            key_cap?: unknown
+          } | null)
+        : null
+      if (!limits || limits.daily_cap === undefined) {
+        failed.push('grant_limits_unset')
+      } else if (price) {
+        const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+        const least = [limits.daily_cap, limits.reader_cap, limits.key_cap]
+          .map((x) => BigInt(String(x ?? 0)))
+          .reduce((a, b) => (b < a ? b : a))
+        if (least < gift) failed.push('grant_limits_below_gift')
+      }
+    }
+  } catch {
+    failed.push('grant_limits_unreadable')
+  }
   const last = await ctx.runQuery(internal.practiceStore.lastGoodGrant, {})
   if (last === null) warnings.push('no_confirmed_grant_yet')
   return { ready: failed.length === 0, failed, warnings, fingerprint: fp }

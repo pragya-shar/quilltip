@@ -49,6 +49,16 @@ readiness (`config_unreadable`). For a first contact, set
 `PRACTICE_GIFT_CENTS` to `ceil(125 × price)`: at least 1 XLM even after a 25%
 rise.
 
+## The Tab's grant limits
+
+The Tab's admin sets `daily_cap`, `reader_cap` and `key_cap` on chain
+(`set_grant_limits`); with none set, the Tab refuses every grant. Readiness
+reads them (`grant_limits()`) and fails when none are set
+(`grant_limits_unset`), when any is below the gift at the cached price
+(`grant_limits_below_gift`), or when they cannot be read
+(`grant_limits_unreadable`). Set the server's caps at or below the
+contract's.
+
 ## The treasury's balance is the bound
 
 The server's caps bind the server's own code. A stolen treasury key does not
