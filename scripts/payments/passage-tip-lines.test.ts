@@ -39,9 +39,9 @@ const html = renderToStaticMarkup(
     articleId: 'article1' as Id<'articles'>,
   })
 )
-const lines = [...html.matchAll(/role="listitem">(.*?)<blockquote>/g)].map(
-  (match) => match[1]!.replace(/<[^>]+>/g, ' ')
-)
+const lines = [
+  ...html.matchAll(/<li class="highlight-heatmap-passage">(.*?)<blockquote>/g),
+].map((match) => match[1]!.replace(/<[^>]+>/g, ' '))
 
 test('every top tipped passage line says its dollars are testnet', () => {
   expect(lines).toHaveLength(2)

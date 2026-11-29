@@ -5,7 +5,7 @@ import { termsLastUpdated, termsSections } from '@/lib/copy/legal-terms'
 export const metadata: Metadata = {
   title: 'Terms of Service | Quilltip',
   description:
-    'Terms of Service for Quilltip, the decentralized publishing platform for writers and readers on Stellar testnet.',
+    'Terms of Service for Quilltip, where writers publish articles and readers send tips on Stellar testnet.',
 }
 
 export default function TermsPage() {

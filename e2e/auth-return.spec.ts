@@ -234,6 +234,53 @@ test('a wrong password shows the error on the form', async ({ page }) => {
   await expect(page).toHaveURL(loginUrl('/dashboard/stats'))
 })
 
+/**
+ * Records every request to `host` and stops it, so a return path that left
+ * the site for it would show here, and nothing reaches the network.
+ */
+async function requestsTo(page: Page, host: string): Promise<string[]> {
+  const seen: string[] = []
+  await page.context().route(
+    (url) => url.hostname === host || url.hostname.endsWith(`.${host}`),
+    async (route) => {
+      seen.push(route.request().url())
+      await route.abort()
+    }
+  )
+  return seen
+}
+
+// Return paths that resolve to two leading slashes, or whose shape one more
+// decode would change: each is refused, so the sign-in ends on the home page.
+for (const [label, query] of [
+  ['/.//example.com, not encoded', 'returnTo=/.//example.com'],
+  ['/..//example.com', `returnTo=${encodeURIComponent('/..//example.com')}`],
+  ['/%2e//example.com', `returnTo=${encodeURIComponent('/%2e//example.com')}`],
+  ['/%2F/example.com', `returnTo=${encodeURIComponent('/%2F/example.com')}`],
+] as const) {
+  test(`a sign-in with the return path ${label} ends on the home page (#814)`, async ({
+    page,
+  }) => {
+    const seen = await requestsTo(page, 'example.com')
+    await page.goto(`/login?${query}`)
+    await signIn(page)
+    await expect(page).toHaveURL('/', { timeout: 15_000 })
+    await staysOn(page, '/', 2_000)
+    expect(seen).toEqual([])
+  })
+}
+
+test('an ordinary return path still ends where the reader was going (#814)', async ({
+  page,
+}) => {
+  const seen = await requestsTo(page, 'example.com')
+  await page.goto('/login?returnTo=/write')
+  await signIn(page)
+  await expect(page).toHaveURL('/write', { timeout: 15_000 })
+  await expect(PROTECTED[2]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+  expect(seen).toEqual([])
+})
+
 /** Wallet choices kept in this browser (#562), by storage key. */
 const walletKeys = (page: Page) =>
   page.evaluate(() =>

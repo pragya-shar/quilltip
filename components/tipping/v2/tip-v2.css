@@ -411,16 +411,41 @@
     text-decoration-thickness: 2px;
   }
 }
-.tip-tab-loading {
-  display: flex;
-  align-items: center;
+/* The tab maximum under the amount field: one cell holding the sentence and
+   an unseen copy of the one the tab's limits give, so the line is in place
+   before the tab section reports it (#701). */
+.tip-v2-tab-max {
+  display: grid;
+  margin: 4px 0 0;
 }
-.tip-tab-loading > span[aria-hidden] {
-  display: block;
-  width: min(22rem, 70%);
-  height: 12px;
+.tip-v2-tab-max > * {
+  grid-area: 1 / 1;
+}
+.tip-v2-tab-max > [data-sizer] {
+  visibility: hidden;
+}
+/* The placeholders (#701): the loaded parts with their words unseen on the
+   pulse colour, so each has the loaded size at every width and font. */
+.tip-tab-unseen {
   border-radius: 2px;
   background: var(--ui-muted);
+}
+.tip-tab-unseen > span {
+  visibility: hidden;
+}
+.tip-tab[data-placeholder] .tip-primary {
+  border-color: transparent;
+  background: var(--ui-muted);
+  box-shadow: none;
+}
+/* The testnet label beside the placeholder's amount: the same element as
+   the loaded one, its words unseen. */
+.tip-tab-unseen-label {
+  border-radius: 2px;
+  background: var(--ui-muted);
+}
+.tip-tab-unseen-label > * {
+  visibility: hidden;
 }
 .tip-tab .tip-actions {
   gap: 10px;
