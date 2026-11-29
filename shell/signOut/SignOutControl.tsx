@@ -4,7 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { loadSignOutFlow, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
-import { endOnThisDevice, noteSignedOutThisDevice } from './thisDevice'
+import {
+  endOnThisDevice,
+  noteSignedOutThisDevice,
+  UNVERIFIED_SIGN_OUT,
+} from './thisDevice'
 import type { SignOutWarning } from './types'
 import { useSignOutViewer } from './viewer'
 
@@ -48,6 +52,7 @@ export function SignOutControl({
   const [checking, setChecking] = useState(false)
   const [said, setSaid] = useState<string[] | null>(null)
   const [leaving, setLeaving] = useState(false)
+  const [unverified, setUnverified] = useState(false)
   const [unloaded, setUnloaded] = useState(false)
 
   useEffect(() => warmSignOutFlowWhenIdle(), [])
@@ -58,6 +63,10 @@ export function SignOutControl({
     setLeaving(true)
     try {
       const outcome = await loaded.leaveHere(signOut, who.current)
+      if (outcome === 'unverified') {
+        setUnverified(true)
+        return
+      }
       if (outcome === 'this-device') {
         // Ended here only: said on the sign-in page, reached with a full
         // page load so no copy of the token stays in memory.
@@ -74,6 +83,7 @@ export function SignOutControl({
 
   const start = async () => {
     setChecking(true)
+    setUnverified(false)
     setUnloaded(false)
     try {
       try {
@@ -106,6 +116,11 @@ export function SignOutControl({
       >
         Sign out
       </Button>
+      {unverified ? (
+        <Notice tone="failure" live>
+          {UNVERIFIED_SIGN_OUT}
+        </Notice>
+      ) : null}
       {unloaded ? (
         <Notice
           tone="failure"
@@ -117,7 +132,10 @@ export function SignOutControl({
             </Button>
           }
         >
-          <Button variant="quiet" onClick={endOnThisDevice}>
+          <Button
+            variant="quiet"
+            onClick={() => setUnverified(!endOnThisDevice())}
+          >
             Sign out on this device
           </Button>
         </Notice>

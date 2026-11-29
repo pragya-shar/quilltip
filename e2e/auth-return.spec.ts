@@ -563,6 +563,40 @@ test.describe('signing out from a legacy page ends the session first', () => {
     await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
   })
 
+  test('a failed local erase keeps the account visible and sign-out can be retried', async ({
+    page,
+  }) => {
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/dashboard/stats'))
+    await signIn(page)
+    await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
+    const original = await page.evaluateHandle(() => {
+      const remove = Storage.prototype.removeItem
+      Storage.prototype.removeItem = function (key: string) {
+        if (key.startsWith('__convexAuth'))
+          throw new Error('Read-only sign-in storage')
+        return remove.call(this, key)
+      }
+      return remove
+    })
+    await signOutFromMenu(page)
+    await expect(
+      page
+        .getByRole('alert')
+        .filter({ hasText: 'Sign-out could not be confirmed on this device.' })
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(page).toHaveURL('/dashboard/stats')
+    expect((await storedSession(page)).length).toBeGreaterThan(0)
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+    await page.evaluate((remove) => {
+      Storage.prototype.removeItem = remove
+    }, original)
+    await signOutFromMenu(page)
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    await expect(page.getByText('Signed out on this device.')).toBeVisible()
+    expect(await storedSession(page)).toEqual([])
+  })
+
   test('with the server unreachable, signs out on this device and says so', async ({
     page,
   }) => {

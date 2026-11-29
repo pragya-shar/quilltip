@@ -4,26 +4,36 @@
  * for this tab, read and removed by the page that shows it.
  */
 
-import { safely, type MarkerStorage } from './state'
+import type { MarkerStorage } from './state'
 
 const KEY = 'quilltip:signed-out-this-device'
 
 /** Convex Auth's stored sign-in: the session token and the refresh token. */
 const STORED_SESSION_PREFIXES = ['__convexAuthJWT', '__convexAuthRefreshToken']
 
-/** Removes this browser's stored sign-in. */
-export function eraseStoredSession(storage: MarkerStorage | null) {
-  if (!storage) return
+function storedSessionKeys(storage: MarkerStorage): string[] {
   const keys: string[] = []
-  safely(() => {
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i)
-      if (key && STORED_SESSION_PREFIXES.some((p) => key.startsWith(p)))
-        keys.push(key)
-    }
-  })
-  for (const key of keys) safely(() => storage.removeItem(key))
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i)
+    if (key && STORED_SESSION_PREFIXES.some((prefix) => key.startsWith(prefix)))
+      keys.push(key)
+  }
+  return keys
 }
+
+/** A device-only sign-out succeeds once both stored credentials are gone. */
+export function eraseStoredSession(storage: MarkerStorage | null): boolean {
+  if (!storage) return false
+  try {
+    for (const key of storedSessionKeys(storage)) storage.removeItem(key)
+    return storedSessionKeys(storage).length === 0
+  } catch {
+    return false
+  }
+}
+
+export const UNVERIFIED_SIGN_OUT =
+  'Sign-out could not be confirmed on this device. Reconnect and try again.'
 
 /** The words the next page shows. */
 export const SIGNED_OUT_THIS_DEVICE = 'Signed out on this device.'
@@ -73,7 +83,8 @@ export function endOnThisDevice() {
   } catch {
     storage = null
   }
-  eraseStoredSession(storage)
+  if (!eraseStoredSession(storage)) return false
   noteSignedOutThisDevice()
   window.location.replace('/signin')
+  return true
 }

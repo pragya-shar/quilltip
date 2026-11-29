@@ -1,5 +1,5 @@
 /**
- * Sign-out, wherever it happens. Three rules:
+ * Sign-out, wherever it happens.
  *
  * 1. While signed in, the shell keeps a marker in storage that says only
  *    "signed in here" (no ID, no name). A shell page that finds the marker
@@ -14,10 +14,9 @@
  *    sends a signed-out reader to sign in writes no return path
  *    (`signInHref` in shell/signIn.ts): the reader asked to leave, not to
  *    come back.
- * 4. A sign-out always ends on this device. The server gets
- *    SIGN_OUT_SERVER_LIMIT_MS to answer; past that, the stored sign-in is
- *    erased here, the cleanups run, and the caller says so and moves with a
- *    full page load, so no copy of the token stays in memory either.
+ * 4. If the server cannot confirm sign-out, verify that the stored sign-in
+ *    was erased. On success a full page load clears the in-memory token.
+ *    On failure the account stays visible and the caller offers a retry.
  */
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
@@ -46,9 +45,10 @@ export const SIGN_OUT_SERVER_LIMIT_MS = 4_000
 
 /**
  * How a sign-out ended: 'confirmed' when the server answered in time;
- * 'this-device' when it did not, and the stored sign-in was erased here.
+ * 'this-device' when only the local erase was confirmed;
+ * 'unverified' when the local erase could not be confirmed either.
  */
-export type SignOutOutcome = 'confirmed' | 'this-device'
+export type SignOutOutcome = 'confirmed' | 'this-device' | 'unverified'
 
 /** The packages' cleanups, told what did not finish before sign-out. */
 const cleanUp = (after: SignOutAfter) =>
@@ -113,19 +113,20 @@ export async function signOutHere(
     if (before && storage && hasAuthToken(storage))
       unfinished = await before(who).catch(() => [])
     // Convex Auth erases the stored sign-in only after the server answers.
-    // A failure is treated as an answer, as the library does.
+    // The SDK handles server refusals internally. A rejected call can also
+    // mean its local erase failed, so verify the device fallback in that case.
     let timer: ReturnType<typeof setTimeout> | undefined
     const answered = await Promise.race([
       signOut().then(
         () => true,
-        () => true
+        () => false
       ),
       new Promise<false>((resolve) => {
         timer = setTimeout(() => resolve(false), serverLimitMs)
       }),
     ])
     clearTimeout(timer)
-    if (!answered) eraseStoredSession(storage)
+    if (!answered && !eraseStoredSession(storage)) return 'unverified'
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'
   } finally {

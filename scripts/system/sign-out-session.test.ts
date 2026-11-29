@@ -135,7 +135,29 @@ describe('a sign-out always ends on this device', () => {
     }
   })
 
-  it('a refusal from the server counts as its answer, as the library treats it', async () => {
+  it('keeps sign-out unconfirmed when storage refuses to erase the refresh token', async () => {
+    const storage = memoryStorage({ [TOKEN]: 't', [REFRESH]: 'r' })
+    const remove = storage.removeItem.bind(storage)
+    storage.removeItem = (key: string) => {
+      if (key === REFRESH) throw new Error('Read-only storage')
+      remove(key)
+    }
+    const cleanup = vi.fn(async () => {})
+    const result = await signOutHere(
+      () => new Promise<void>(() => {}),
+      storage,
+      WHO,
+      cleanup,
+      null,
+      1
+    )
+    expect(result).toBe('unverified')
+    expect(storage.getItem(REFRESH)).toBe('r')
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(isSigningOut()).toBe(false)
+  })
+
+  it('a rejected call with no stored sign-in confirms only local sign-out', async () => {
     const storage = memoryStorage({ [TOKEN]: 't', [SIGNED_IN_MARKER]: '1' })
     const outcome = await signOutHere(
       async () => {
@@ -147,7 +169,7 @@ describe('a sign-out always ends on this device', () => {
       async () => {},
       null
     )
-    expect(outcome).toBe('confirmed')
+    expect(outcome).toBe('this-device')
   })
 })
 

@@ -17,7 +17,10 @@ import { Value } from 'convex/values'
 // every page, and the barrel brings its other hooks into every first load
 // (about 1.7 KB gzip on `/` and `/login`).
 import { useCurrentUser } from '@/hooks/convex/useUsers'
-import { endOnThisDevice } from '@/shell/signOut/thisDevice'
+import {
+  endOnThisDevice,
+  UNVERIFIED_SIGN_OUT,
+} from '@/shell/signOut/thisDevice'
 import {
   TOKEN_CONFIRMATION_TIMEOUT_MS,
   authGate,
@@ -49,6 +52,7 @@ type AuthSessionContextValue = {
   /** A held token waits for the backend's first answer, within the bound. */
   awaitingConfirmation: boolean
   beginSignOut: (from: string) => void
+  failSignOut: () => void
 }
 
 const AuthSessionContext = createContext<AuthSessionContextValue | null>(null)
@@ -104,6 +108,7 @@ function useAwaitingConfirmation(): boolean {
 
 export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname()
+  const [failedOn, setFailedOn] = useState<string | null>(null)
   const [signOutFrom, setSignOutFrom] = useState<string | null>(null)
   // The sign-out's navigation has left the page: the guard may act again.
   if (signOutFrom !== null && pathname !== signOutFrom) setSignOutFrom(null)
@@ -113,14 +118,29 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     () => ({
       signOutFrom,
       awaitingConfirmation,
-      beginSignOut: (from: string) => setSignOutFrom(from),
+      beginSignOut: (from: string) => {
+        setFailedOn(null)
+        setSignOutFrom(from)
+      },
+      failSignOut: () => {
+        setFailedOn(pathname)
+        setSignOutFrom(null)
+      },
     }),
-    [signOutFrom, awaitingConfirmation]
+    [signOutFrom, awaitingConfirmation, pathname]
   )
 
   return (
     <AuthSessionContext.Provider value={value}>
       {children}
+      {failedOn !== null && failedOn === pathname ? (
+        <div
+          role="alert"
+          className="fixed inset-x-4 bottom-4 z-[100] rounded-md border bg-background p-4 text-foreground"
+        >
+          {UNVERIFIED_SIGN_OUT}
+        </div>
+      ) : null}
       {signOutFrom !== null ? (
         <div
           className="fixed inset-0 z-[100] bg-background"
@@ -147,7 +167,7 @@ export function useSignOutFrom(): string | null {
 }
 
 export function useAuth(): AuthContextType {
-  const { beginSignOut, awaitingConfirmation } = useAuthSession()
+  const { beginSignOut, failSignOut, awaitingConfirmation } = useAuthSession()
   const { signIn, signOut: convexSignOut } = useAuthActions()
   const { isAuthenticated, isLoading: authLoading } = useConvexAuth()
   const userQuery = useCurrentUser()
@@ -176,12 +196,16 @@ export function useAuth(): AuthContextType {
     } catch {
       // That code did not load (offline, a failed deploy): the sign-in still
       // ends on this device, without the server.
-      endOnThisDevice()
+      if (!endOnThisDevice()) failSignOut()
       return
     }
-    await legacy.signOutFromLegacyPage(convexSignOut, userId)
+    const outcome = await legacy.signOutFromLegacyPage(convexSignOut, userId)
+    if (outcome === 'unverified') {
+      failSignOut()
+      return
+    }
     window.location.replace('/signin')
-  }, [beginSignOut, convexSignOut, userId])
+  }, [beginSignOut, failSignOut, convexSignOut, userId])
 
   return {
     user: userQuery === undefined ? null : userQuery,
