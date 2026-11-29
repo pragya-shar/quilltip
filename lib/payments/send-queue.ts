@@ -14,9 +14,13 @@
  *    this job, as it recorded, or by an earlier page) is left in the outbox
  *    for resume: it may have reached the server. An unsigned tip is reported
  *    `NOT_SENT` once its entry is discarded. If storage refuses deletion,
- *    the original request remains pending until it resumes or expires. A tip whose job keeps throwing is not run again in
- *    this page after `maxErrors` attempts; it stays in the outbox until the
- *    server lists it or its prepare window ends.
+ *    the original request remains pending until it resumes or expires. A
+ *    tip whose job keeps throwing is not run again in this page after
+ *    `maxErrors` attempts. A signed tip with no answer (a lost reply, a
+ *    throw after the save, a code that is not a confirmed refusal, a
+ *    duplicate reference) is reported `checking` and stays in the outbox:
+ *    only the server's answer for its request id ends it, as sent, found or
+ *    a confirmed refusal (lib/payments/reconcile.ts).
  * 3. **Bound to one reader.** A queue is created for one user id and reader
  *    address. A job runs only while the current session, the reader address
  *    and the signer's key scope all still equal its own; otherwise it does
@@ -34,6 +38,7 @@
  *    for the reader who pressed it.
  */
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
+import { tipOutcome } from '@/system/money/tipOutcome'
 import { OUTBOX_TTL_MS, type Outbox, type OutboxEntry } from './outbox'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
@@ -177,12 +182,9 @@ export function createSendQueue(
       if (current !== fresh.requestId) errors.set(current, n)
       if (!bound()) return
       if (saved) {
-        // It may have reached the server: leave it for resume.
-        report(
-          n >= maxErrors
-            ? { status: 'failed', code: 'UNCONFIRMED' }
-            : { status: 'sending' }
-        )
+        // It may have reached the server: leave it for resume, and for the
+        // server's answer for its request id (lib/payments/reconcile.ts).
+        report(n >= maxErrors ? { status: 'checking' } : { status: 'sending' })
         return
       }
       // No signed submit was saved, so none was sent: nothing left the
@@ -195,8 +197,22 @@ export function createSendQueue(
       report({ status: 'sent' })
       return
     }
-    if (outcome.kind === 'unconfirmed') return
+    // The signed voucher went and no answer came: not known until the
+    // server's answer for this request ends it.
+    if (outcome.kind === 'unconfirmed') {
+      report({ status: 'checking' })
+      return
+    }
     if (outcome.kind === 'refused' && KEEP_ON_REFUSAL.has(outcome.code)) return
+    if (outcome.kind === 'refused' && tipOutcome(outcome.code) !== 'refused') {
+      // A code that is not a confirmed refusal (a duplicate reference, an
+      // unlisted code): after a signed submit it may have been accepted, so
+      // the entry stays for the answer for its request id. With nothing signed,
+      // nothing left the device.
+      if (saved) report({ status: 'checking' })
+      else finishRefusal(NOT_SENT)
+      return
+    }
     finishRefusal(
       outcome.kind === 'refused'
         ? outcome.code

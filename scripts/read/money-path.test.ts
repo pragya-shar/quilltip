@@ -135,21 +135,20 @@ const ENTRY: OutboxEntry = {
 
 describe('rule 3: what the reader is told after each outcome', () => {
   it('"already accepted" (TAB_DUPLICATE_REFERENCE) is checked, never "not charged"', async () => {
+    const withSubmit = { ...ENTRY, submit: { signature: 's' } as never }
     const { queue, reports, outbox } = queueWith(
       async () => ({
         kind: 'refused',
         code: 'TAB_DUPLICATE_REFERENCE',
         message: 'This tip was already accepted.',
       }),
-      ENTRY
+      withSubmit
     )
-    queue.enqueue(ENTRY)
+    queue.enqueue(withSubmit)
     await queue.idle()
-    expect(reports.at(-1)?.job).toEqual({
-      status: 'failed',
-      code: 'TAB_DUPLICATE_REFERENCE',
-    })
-    expect(outbox.list('u')).toHaveLength(0)
+    expect(reports.at(-1)?.job).toEqual({ status: 'checking' })
+    // Kept for the server's answer for its request id.
+    expect(outbox.list('u')).toHaveLength(1)
     // A receipt exists for the reference: read before anything is said.
     expect(tipOutcome('TAB_DUPLICATE_REFERENCE')).toBe('unknown')
   })
@@ -163,10 +162,7 @@ describe('rule 3: what the reader is told after each outcome', () => {
       queue.enqueue(withSubmit)
       await queue.idle()
     }
-    expect(reports.at(-1)?.job).toEqual({
-      status: 'failed',
-      code: 'UNCONFIRMED',
-    })
+    expect(reports.at(-1)?.job).toEqual({ status: 'checking' })
     // The signed submit is still there: it may yet be accepted.
     expect(outbox.list('u')[0]?.submit).toBeDefined()
     expect(tipOutcome('UNCONFIRMED')).toBe('unknown')
@@ -196,23 +192,17 @@ describe('rule 3: what the reader is told after each outcome', () => {
 })
 
 describe("rule 3, the money layer's half: a tip being checked reaches Sent", () => {
-  // Expected to fail until the money layer moves a not-known failure on
-  // when its reconcile lists the request (its own change, not yet in this
-  // tree). Then this passes and the `fails` mark must go.
-  it.fails(
-    'a "sent" job for a control in a not-known failure makes it Sent',
-    () => {
-      const failed = onJob(
-        { phase: 'sending', requestId: 'r1', amount: tipAmount(100) },
-        { status: 'failed', code: 'UNCONFIRMED' }
-      )
-      expect(tipOutcome('UNCONFIRMED')).toBe('unknown')
-      expect(onJob(failed, { status: 'sent' })).toMatchObject({
-        phase: 'sent',
-        requestId: 'r1',
-      })
-    }
-  )
+  it('a "sent" job for a control in a not-known failure makes it Sent', () => {
+    const failed = onJob(
+      { phase: 'sending', requestId: 'r1', amount: tipAmount(100) },
+      { status: 'failed', code: 'UNCONFIRMED' }
+    )
+    expect(tipOutcome('UNCONFIRMED')).toBe('unknown')
+    expect(onJob(failed, { status: 'sent' })).toMatchObject({
+      phase: 'sent',
+      requestId: 'r1',
+    })
+  })
 })
 
 describe('rule 4: figures and limits', () => {
