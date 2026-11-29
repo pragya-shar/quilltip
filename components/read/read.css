@@ -516,6 +516,15 @@
   :root:not([data-session='held']) .qt-read__testnet-first {
     display: none;
   }
+  /* One fine line under the dock's row, away from the article (the
+   * writer page's dock): where the tip goes, and the testnet fact. */
+  .qt-read__dock-note {
+    margin: 0;
+    padding-block-end: var(--qt-space-2);
+    color: var(--qt-ink-3);
+    font-size: var(--qt-text-ui-xs);
+    overflow-wrap: anywhere;
+  }
   .qt-read__signin-nib {
     display: inline-flex;
     color: var(--qt-action-icon);
