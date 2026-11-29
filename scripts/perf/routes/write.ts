@@ -5,11 +5,21 @@ export const routes: PerfRoutes = {
   // The desk and the editor screen, open to signed-out visitors. Each is
   // the shell plus a small frame; the editor (Tiptap) and the device store
   // (IndexedDB) load after first paint, and the first-load check refuses
-  // both on every route. Budgets: the production build's first load plus
-  // 2 KB (measured 189.9 KB and 180.6 KB gzip).
+  // both on every route. Each budget is its account: CI's measured base and
+  // 1 KB of room (FirstLoadAccount in ./types).
   firstLoad: [
-    { route: '/write', budgetKb: 192, access: 'public' },
-    { route: '/write/[id]', budgetKb: 183, access: 'public' },
+    {
+      route: '/write',
+      budgetKb: 191.8,
+      access: 'public',
+      account: { baseKb: 190.8, measuredAt: '938822f3' },
+    },
+    {
+      route: '/write/[id]',
+      budgetKb: 183.6,
+      access: 'public',
+      account: { baseKb: 182.6, measuredAt: '938822f3' },
+    },
   ],
   // Their first response with JavaScript off (a plain page that says Write
   // needs it, never indexed): scripts/app-checks/write.ts.
