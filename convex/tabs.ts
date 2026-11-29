@@ -192,13 +192,28 @@ function checkKeyParams(
   checkAmount(key.spendLimit, false)
 }
 
-/** Records a key the client will register, so `extractable` is known. */
+/**
+ * Records a key the client will register, so `extractable` is known.
+ *
+ * Only protected (non-extractable) keys are accepted as new declarations
+ * (#764). The server cannot verify the property: `extractable` is what the
+ * client declares. The refusal keeps an honest or outdated client from
+ * registering an in-page key; it is not a security control. Keys declared
+ * or registered before this check stay valid until they expire: tips,
+ * revocation and withdrawal never declare a key again.
+ */
 async function declareKey(
   ctx: MutationCtx,
   c: ReaderContext,
   key: { publicKey: string; extractable: boolean },
   now: number
 ): Promise<void> {
+  if (key.extractable) {
+    tabError(
+      'TAB_KEY_UNPROTECTED',
+      'Quick tips need a protected key. Tip with your wallet instead.'
+    )
+  }
   const account =
     c.account ??
     (await insertTabAccount(ctx, {

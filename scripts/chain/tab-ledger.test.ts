@@ -3095,7 +3095,7 @@ describe('event handlers', () => {
       publicKey: SESSION_PUBLIC,
       validUntil: VALID_UNTIL,
       spendLimit: (BigInt(50) * XLM).toString(),
-      extractable: true,
+      extractable: false,
     })
     // Prepared, nothing indexed: the account exists but is not on chain yet
     // (#547), so the screens do not show an open tab with zero balances.
@@ -3122,7 +3122,7 @@ describe('event handlers', () => {
           validUntilLedger: VALID_UNTIL,
           spendLimit: '500000000',
           revoked: false,
-          extractable: true,
+          extractable: false,
         },
       ],
     })
@@ -3388,6 +3388,142 @@ describe('event handlers', () => {
       ev.withdrawStarted(XLM, LEDGER + 1)
     )
     expect(result.byResult).toEqual({ orphan: 2 })
+  })
+})
+
+describe('in-page keys (#764)', () => {
+  const OTHER_PUBLIC = 'ab'.repeat(32)
+  const keyArgs = (publicKey: string, extractable: boolean) => ({
+    publicKey,
+    validUntil: VALID_UNTIL,
+    spendLimit: (BigInt(50) * XLM).toString(),
+    extractable,
+  })
+
+  it('prepareOpen refuses an extractable declaration and writes nothing', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    const open = (extractable: boolean) =>
+      as(t, s.readerId).mutation(api.tabs.prepareOpen, {
+        amount: (BigInt(10) * XLM).toString(),
+        ...keyArgs(SESSION_PUBLIC, extractable),
+      })
+    expect(await errorCode(open(true))).toBe('TAB_KEY_UNPROTECTED')
+    // The refusal rolls back the whole mutation: no account was created.
+    expect(
+      await t.run(async (ctx) => ctx.db.query('tabAccounts').collect())
+    ).toEqual([])
+
+    await open(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      expect.objectContaining({
+        publicKey: SESSION_PUBLIC,
+        extractable: false,
+      }),
+    ])
+  })
+
+  it('prepareRegisterKey refuses an extractable declaration and leaves the pending keys as they were', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const register = (extractable: boolean) =>
+      as(t, s.readerId).mutation(
+        api.tabs.prepareRegisterKey,
+        keyArgs(OTHER_PUBLIC, extractable)
+      )
+    const before = await account(t)
+    expect(await errorCode(register(true))).toBe('TAB_KEY_UNPROTECTED')
+    const after = await account(t)
+    expect(after.pendingKeys).toEqual(before.pendingKeys)
+    expect(after.updatedAt).toBe(before.updatedAt)
+
+    await register(false)
+    expect((await account(t)).pendingKeys).toEqual([
+      expect.objectContaining({ publicKey: OTHER_PUBLIC, extractable: false }),
+    ])
+  })
+
+  it('an in-page key declared before the refusal still registers, signs, is revoked, and the tab runs withdraw_start and withdraw', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t, { open: false })
+    await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
+    // A declaration stored before the server refused in-page keys.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(row._id, {
+        pendingKeys: [
+          { publicKey: SESSION_PUBLIC, extractable: true, declaredAt: T0 },
+        ],
+      })
+    })
+    await ingest(t, ev.keyRegistered(READER, 0))
+    expect((await account(t)).pendingKeys).toEqual([])
+    expect(
+      (await as(t, s.readerId).query(api.tabs.getMyTab, {}))?.keys
+    ).toEqual([
+      expect.objectContaining({
+        keyId: 0,
+        publicKey: SESSION_PUBLIC,
+        revoked: false,
+        extractable: true,
+      }),
+    ])
+
+    // The refusal is in place for new declarations ...
+    expect(
+      await errorCode(
+        as(t, s.readerId).mutation(
+          api.tabs.prepareRegisterKey,
+          keyArgs(OTHER_PUBLIC, true)
+        )
+      )
+    ).toBe('TAB_KEY_UNPROTECTED')
+
+    // ... and the old in-page key still signs: a receipt signed with its
+    // seed, the one the browser kept readable, is verified and accepted.
+    const p = await prepare(t, s)
+    expect(p.keyId).toBe(0)
+    await submit(t, s, p, { signature: sign(p, READER, SESSION_SEED) })
+    await tip(t, s, { cents: 25 })
+    expect(await receiptStatuses(t)).toEqual(['ACCEPTED', 'ACCEPTED'])
+    expect((await voucherRow(t)).cumulative).toBe(
+      (await t.run(async (ctx) => ctx.db.query('tabSessionKeys').first()))!
+        .acceptedTotal
+    )
+
+    // It can be revoked: in the app at once, then on chain.
+    expect(
+      await as(t, s.readerId).mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
+    ).toMatchObject({ keyId: 0 })
+    expect(await errorCode(prepare(t, s))).toBe('TAB_KEY_REVOKED')
+    await ingest(t, ev.keyRevoked(READER, 0, LEDGER + 10))
+    expect(
+      await t.run(async (ctx) => ctx.db.query('tabSessionKeys').first())
+    ).toMatchObject({ revoked: true, extractable: true })
+
+    // The tab withdraws: withdraw_start, then withdraw after the unlock.
+    expect(
+      await as(t, s.readerId).mutation(api.tabs.prepareWithdrawStart, {})
+    ).toMatchObject({ tabContractId: TAB })
+    await ingest(
+      t,
+      ev.withdrawStarted(BigInt(10) * XLM, LEDGER + 3 * DAY_LEDGERS)
+    )
+    expect(
+      await as(t, s.readerId).mutation(api.tabs.prepareWithdraw, {})
+    ).toMatchObject({ withdrawUnlockLedger: LEDGER + 3 * DAY_LEDGERS })
+    await ingest(t, ev.withdrawn(BigInt(10) * XLM, { ledger: LEDGER + 101 }))
+    expect(await account(t)).toMatchObject({ status: 'CLOSED' })
+  })
+
+  it('a key registered without a declaration is recorded as protected', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t, { open: false })
+    await ingest(t, ev.deposited(READER, XLM, XLM))
+    await ingest(t, ev.keyRegistered(READER, 0))
+    expect(
+      await t.run(async (ctx) => ctx.db.query('tabSessionKeys').first())
+    ).toMatchObject({ keyId: 0, extractable: false })
   })
 })
 
