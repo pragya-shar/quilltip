@@ -424,6 +424,67 @@ describe('browse ranking through the listing (#818)', () => {
   })
 })
 
+describe('getRankingTallies: only listed articles get a count (#818)', () => {
+  // A refused ID is left out of the answer, never answered with a zero:
+  // a draft, a not-ready article and a missing ID all look the same, so
+  // the answer tells nothing about which of them an ID is.
+  async function setup() {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const listed = await article(t, writer, 'listed', 1)
+    await tips(t, listed, reader, PAID, 2)
+    const draft = await article(t, writer, 'draft', 2)
+    await t.run((ctx) => ctx.db.patch(draft, { published: false }))
+    await tips(t, draft, reader, PAID, 3)
+    const notReady = await article(t, writer, 'not-ready', 3)
+    await t.run((ctx) => ctx.db.patch(notReady, { title: 'Untitled' }))
+    await tips(t, notReady, reader, PAID, 4)
+    const gone = await article(t, writer, 'gone', 4)
+    await tips(t, gone, reader, PAID, 5)
+    await t.run((ctx) => ctx.db.delete(gone))
+    return { t, writer, listed, draft, notReady, gone }
+  }
+  const ask = (t: T, articleIds: Id<'articles'>[]) =>
+    t.query(api.articles.getRankingTallies, { articleIds })
+
+  it('gives no tally for a draft, a not-ready article or a missing ID', async () => {
+    const { t, draft, notReady, gone } = await setup()
+    for (const id of [draft, notReady, gone]) {
+      expect(await ask(t, [id])).toEqual({ tallies: [] })
+    }
+    expect(await ask(t, [draft, notReady, gone])).toEqual({ tallies: [] })
+  })
+
+  it('answers the listed IDs only when mixed with refused ones', async () => {
+    const { t, listed, draft, notReady, gone } = await setup()
+    const expected = {
+      tallies: [{ articleId: listed, count: 2, complete: true }],
+    }
+    expect(await ask(t, [draft, listed, notReady, gone])).toEqual(expected)
+    expect(await ask(t, [listed, gone])).toEqual(expected)
+    // The same answer as the listed ID alone.
+    expect(await ask(t, [listed])).toEqual(expected)
+  })
+
+  it('refuses an ID of another table, alone or mixed', async () => {
+    const { t, writer, listed } = await setup()
+    const other = writer as unknown as Id<'articles'>
+    await expect(ask(t, [other])).rejects.toThrow()
+    await expect(ask(t, [listed, other])).rejects.toThrow()
+  })
+
+  it('refuses more than 20 IDs, and takes exactly 20', async () => {
+    const { t, listed } = await setup()
+    await expect(
+      ask(t, Array(RANKING_WINDOW + 1).fill(listed))
+    ).rejects.toThrow('Too many article IDs')
+    expect((await ask(t, Array(RANKING_WINDOW).fill(listed))).tallies).toEqual([
+      { articleId: listed, count: 2, complete: true },
+    ])
+  })
+})
+
 /** A full row: every field present, strings at 64 characters. */
 function largestRow(validator: GenericValidator): unknown {
   const v = validator as unknown as {
