@@ -143,6 +143,9 @@ export type BalanceView = {
    * button's words ("Set up to tip $1", "Renew to tip $1"). Null until read.
    */
   deviceKind?: DeviceKind | null
+  /** Why this browser cannot hold a key for tipping, when it cannot:
+   * no lock across tabs, or no storage. Null otherwise. */
+  deviceCause?: 'no-lock' | 'no-storage' | null
   limits: {
     perTip: Money
     dailyLeft: Money

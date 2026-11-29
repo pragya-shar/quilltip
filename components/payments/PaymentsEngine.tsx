@@ -38,6 +38,7 @@ import {
   waitsForReader,
   type OutboxEntry,
 } from '@/lib/payments/outbox'
+import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
 import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
@@ -634,6 +635,7 @@ export function PaymentsEngine() {
         outbox: entries,
         device,
         deviceKind: reading?.view ?? null,
+        locks: crossTabLocksSupported(),
         online,
         now,
         asOf,

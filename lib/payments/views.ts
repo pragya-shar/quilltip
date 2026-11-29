@@ -163,6 +163,8 @@ export function balanceViewOf(input: {
   device: DeviceState
   /** The device state in detail, for the tip button's words. */
   deviceKind?: BalanceView['deviceKind']
+  /** Whether this browser has a lock across tabs (`crossTabLocksSupported`). */
+  locks?: boolean
   online: boolean
   now: number
   /** When the figures were last known current (`useAsOf`). */
@@ -176,6 +178,12 @@ export function balanceViewOf(input: {
     deviceReady: false,
     device: input.device,
     deviceKind: input.deviceKind ?? null,
+    deviceCause:
+      input.deviceKind === 'storage-unavailable'
+        ? input.locks === false
+          ? 'no-lock'
+          : 'no-storage'
+        : null,
     limits: null,
     amounts: [],
     noAmountReason: null,
