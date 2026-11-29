@@ -1058,6 +1058,23 @@ describe('a Tab state that is no longer refreshed', () => {
     })
   })
 
+  it('with the time given, a read time that is not a number or is later than now never counts', () => {
+    for (const readAt of [Infinity, NaN, T0 + 1]) {
+      expect(
+        evaluateTabReadiness(
+          process.env,
+          config({ tabStateReadAt: readAt, refreshedAt: T0 + 1 }),
+          T0
+        ),
+        String(readAt)
+      ).toEqual({ ready: false, causes: ['config_missing'] })
+    }
+    expect(
+      evaluateTabReadiness(process.env, config({ tabStateReadAt: T0 }), T0)
+        .ready
+    ).toBe(true)
+  })
+
   it('a read gives no time, and its answer does not move with the clock', () => {
     for (const minutes of [0, 136, 7 * 24 * 60]) {
       vi.setSystemTime(T0 + minutes * MIN)
@@ -1416,6 +1433,43 @@ describe('a Tab state that is no longer refreshed', () => {
     expect(await settlement()).toMatchObject({ tabReady: false })
   })
 
+  it('the scheduled check alerts when refreshes run but their Tab reads fail, before the clock limit', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const codes = () =>
+      errors.mock.calls.map((c) => JSON.parse(String(c[0])).code as string)
+    // The hourly refreshes keep being stored, each failing its Tab reads.
+    const failedRefresh = (minutes: number) => {
+      vi.setSystemTime(T0 + minutes * MIN)
+      return t.mutation(internal.chain.config.storeChainConfig, {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabContractId: TAB,
+        tokenContractId: TOKEN,
+        lastError: 'simulateTransaction failed',
+        paused: {},
+        startedAt: T0 + minutes * MIN,
+      })
+    }
+    const check = async (minutes: number) => {
+      errors.mockClear()
+      vi.setSystemTime(T0 + minutes * MIN)
+      return t.mutation(internal.chain.tabStateWatch.check, {})
+    }
+    await failedRefresh(60)
+    expect(await check(75)).toBe('ok')
+    expect(await check(105)).toBe('late')
+    expect(codes()).toEqual([TAB_STATE_LATE_LOG_CODE])
+    // The second failed refresh: tips stop by the stored-time rule, well
+    // before the clock limit, and the watch says so with the shared prefix.
+    await failedRefresh(120)
+    expect(await check(120)).toBe('not_ready')
+    expect(codes()).toEqual(['TAB_NOT_READY_CONFIG_MISSING'])
+    expect(codes().every((c) => c.startsWith('TAB_NOT_READY_'))).toBe(true)
+    expect(120 * MIN).toBeLessThan(TAB_STATE_MAX_SILENCE_MS)
+  })
+
   it('the scheduled check warns while refreshes fail, alerts once tab tips stop, and writes nothing', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
@@ -1458,11 +1512,19 @@ describe('a Tab state that is no longer refreshed', () => {
     ])
     expect(await check(7 * 24 * 60)).toBe('stale')
     expect(lines()).toHaveLength(1)
-    // Not ready for another cause: the refresh's own lines say why.
+    // Not ready for another cause: one line per cause, with the prefix
+    // every stop shares.
     vi.stubEnv('SETTLEMENT_ENABLED', 'false')
     expect(await check(7 * 24 * 60)).toBe('not_ready')
-    expect(lines()).toEqual([])
+    expect(lines().map((l) => JSON.parse(l))).toEqual([
+      { code: 'TAB_NOT_READY_SETTLEMENT_OFF', source: 'watch' },
+    ])
     vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+    // With v2 off nothing is offered and nothing is logged.
+    vi.stubEnv('CHAIN_V2_ENABLED', 'false')
+    expect(await check(7 * 24 * 60)).toBe('off')
+    expect(lines()).toEqual([])
+    vi.stubEnv('CHAIN_V2_ENABLED', 'true')
     expectNoSecret(errors.mock.calls.flat().map(String).join('\n'))
     // It wrote nothing.
     expect(

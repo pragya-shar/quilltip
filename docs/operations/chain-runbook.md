@@ -648,27 +648,36 @@ if the refresh has stopped. With the refresh stopped, **every tab tip stops
 `true`: the reads do not look at the clock. The balance read
 (`balance:session`) gives the screens `tabStateReadAt` and the limit
 (`tabStateMaxSilenceMs`), and the screens stop offering tips and top-ups by
-their own clock. `/ops/chain` shows "Tab state read" with the time tips stop
-(`tabStateStopsAt` from `chain/tabReadiness:read`), flagged once it has
-passed. The limit counts from `tabStateReadAt`, the last whole read of the
+their own clock. `/ops/chain` shows "Tab state read" with the latest time
+tips stop (`tabStateStopsAt` from `chain/tabReadiness:read`), flagged once
+it has passed. The limit counts from `tabStateReadAt`, the last whole read of the
 Tab. `refreshedAt` can be later, because a refresh whose Tab reads failed
 still moves it.
 
-Two log lines, neither with a secret, only times:
+The check `watch tab state age` runs every 15 minutes while
+`CHAIN_V2_ENABLED` is on. It writes nothing and logs only codes and times,
+never a secret:
 
-- `TAB_STATE_READ_LATE`, from the check `watch tab state age` (every 15
-  minutes): the state still counts but was read more than 90 minutes ago, so
-  refreshes are failing. Tips still go through. It gives `stopsAt`, when tab
-  tips stop unless a refresh reads the Tab whole first. Treat it as a
+- `TAB_STATE_READ_LATE`: the state still counts but was read more than 90
+  minutes ago, so refreshes are failing. Tips still go through. It gives
+  `stopsAt`, the latest time tab tips stop unless a refresh reads the Tab
+  whole first. They can stop sooner: at the second failed refresh, the
+  stored-time rule already refuses (`config_missing`). Treat it as a
   warning.
-- `TAB_NOT_READY_STATE_STALE`: the clock limit alone stops tab features. The
-  same check logs it every 15 minutes while it holds (`"source":"watch"`),
+- `TAB_NOT_READY_<CAUSE>` with `"source":"watch"`: tab tips are stopped
+  for that cause, one line per cause. When refreshes run but their Tab
+  reads fail, this is `TAB_NOT_READY_CONFIG_MISSING`, about 120 minutes
+  after the last whole read.
+- `TAB_NOT_READY_STATE_STALE`: the clock limit alone stops tab features
+  (the refreshes stopped altogether). The check logs it (`"source":"watch"`)
   whether or not a reader tries anything, and each refused operation logs it
   once (no `source`). It gives `tabStateReadAt`, `refreshedAt`, the age and
-  the limit in milliseconds. **Alert on this code**: all tab tips are
-  stopped.
+  the limit in milliseconds.
 
-If you see either:
+**Alert on every code that starts with `TAB_NOT_READY_`**: all tab tips are
+stopped. Treat `TAB_STATE_READ_LATE` as a warning.
+
+If you see any of them:
 
 1. Run the refresh and read its result:
    `bunx convex run chain/config:refreshChainConfig '{}'`. `errors` lists the

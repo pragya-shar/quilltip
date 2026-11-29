@@ -63,8 +63,10 @@ export const TAB_STATE_MAX_AGE_MS = 90 * 60 * 1000
  * allows: one failed hourly refresh leaves a state up to two hours old in
  * use, and the quarter covers the refresh's own duration and a late cron.
  *
- * Opening a tab, adding money and a tab tip (at prepare and at acceptance)
- * apply it: they pass the time (`tabReadyForOperation`). Reads never do: a
+ * Opening a tab and adding money from the reader's wallet, and a tab tip
+ * (at prepare and at acceptance) apply it: they pass the time
+ * (`tabReadyForOperation`). The fee sponsor's open and deposit do not (see
+ * there). Reads never do: a
  * read's answer must not depend on the clock. A read gives the screens the
  * read time and this limit instead (`tabStateClock`), so a screen applies
  * the limit by its own clock and says tips are paused before the server
@@ -164,7 +166,12 @@ export function evaluateTabReadiness(
     config.tabStateReadAt !== undefined &&
     config.refreshedAt - config.tabStateReadAt <= TAB_STATE_MAX_AGE_MS &&
     (now === undefined ||
-      now - config.tabStateReadAt <= TAB_STATE_MAX_SILENCE_MS)
+      // A read time is a real past moment: one that is not a number, or is
+      // later than now, never counts (the store already clamps; a row
+      // written another way does not pass either).
+      (Number.isFinite(config.tabStateReadAt) &&
+        config.tabStateReadAt <= now &&
+        now - config.tabStateReadAt <= TAB_STATE_MAX_SILENCE_MS))
   const acceptorKeys = current ? config.tabAcceptorKeys : undefined
   const settlers = current ? config.tabSettlers : undefined
   const paused = current ? config.paused.tab : undefined
@@ -216,9 +223,12 @@ export async function readTabReadiness(
 /**
  * Whether an operation that adds funds or acceptances may go ahead at
  * `now`, the server clock: ready by every stored value and setting, and
- * the Tab's state read recently enough (`TAB_STATE_MAX_SILENCE_MS`). Every
- * such operation asks here: opening a tab, a top-up, and a tab tip at
- * prepare and at acceptance.
+ * the Tab's state read recently enough (`TAB_STATE_MAX_SILENCE_MS`).
+ * Opening a tab and a top-up from the reader's wallet (`tabs.prepareOpen`,
+ * `tabs.prepareDeposit`) and a tab tip at prepare and at acceptance ask
+ * here. The fee sponsor's open and deposit (`convex/sponsor.ts`) do not:
+ * the sponsor is off in this release, and those calls are signed by the
+ * reader and checked by the contract's own pause.
  *
  * When the clock limit alone refuses, it logs one line with
  * `TAB_STATE_STALE_LOG_CODE`: no secret, only the two times.
@@ -278,21 +288,41 @@ export function tabStateClock(
   }
 }
 
-export type TabStateWatch = 'ok' | 'late' | 'stale' | 'not_ready'
+export type TabStateWatch = 'off' | 'ok' | 'late' | 'stale' | 'not_ready'
 
 /**
- * The scheduled check: `stale` when the clock limit alone stops tab tips
- * (logs `TAB_STATE_STALE_LOG_CODE` with `source: 'watch'`), `late` when the
- * state still counts but is older than `TAB_STATE_MAX_AGE_MS` (logs
- * `TAB_STATE_LATE_LOG_CODE`), `not_ready` for any other cause (the refresh
- * logs those), else `ok`. Each log line holds only times.
+ * The scheduled check, while `CHAIN_V2_ENABLED` is on (`off` otherwise,
+ * with no line). Every line that says tab tips are stopped has a code
+ * starting `TAB_NOT_READY_`, so one alert on that prefix covers them all:
+ *
+ * - `not_ready`: refused by a stored value or a setting. One line per cause,
+ *   `TAB_NOT_READY_<CAUSE>` with `source: 'watch'`. This is the usual way
+ *   tips stop when refreshes keep running but their Tab reads fail: the
+ *   stored-time rule (`TAB_STATE_MAX_AGE_MS`) gives `config_missing` at the
+ *   second failed refresh, before the clock limit.
+ * - `stale`: the clock limit alone refuses (`TAB_STATE_STALE_LOG_CODE`,
+ *   `source: 'watch'`).
+ * - `late`: the state still counts but is older than `TAB_STATE_MAX_AGE_MS`
+ *   (`TAB_STATE_LATE_LOG_CODE`, a warning): refreshes are failing.
+ * - `ok`: nothing logged.
+ *
+ * No line holds a secret: codes and times only.
  */
 export function watchTabState(
   env: EnvLike,
   config: Doc<'chainConfig'> | null,
   now: number
 ): TabStateWatch {
-  if (!evaluateTabReadiness(env, config).ready) return 'not_ready'
+  if (!readChainEnv(env).v2Enabled) return 'off'
+  const stored = evaluateTabReadiness(env, config)
+  if (!stored.ready) {
+    for (const cause of stored.causes) {
+      console.error(
+        JSON.stringify({ code: readinessLogCode(cause), source: 'watch' })
+      )
+    }
+    return 'not_ready'
+  }
   if (!tabReadyForOperation(env, config, now, 'watch')) return 'stale'
   const readAt = config?.tabStateReadAt
   if (readAt !== undefined && now - readAt > TAB_STATE_MAX_AGE_MS) {
@@ -302,6 +332,7 @@ export function watchTabState(
         tabStateReadAt: readAt,
         refreshedAt: config?.refreshedAt ?? null,
         ageMs: now - readAt,
+        // At the latest: one more failed refresh stops tips sooner.
         stopsAt: readAt + TAB_STATE_MAX_SILENCE_MS,
       })
     )

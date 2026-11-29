@@ -66,8 +66,11 @@ export function TabReadinessDetail() {
             server refuses tab tips, opening and top-ups{' '}
             <code>TAB_NOT_READY_STATE_STALE</code>
           </span>
+        ) : readiness.ready ? (
+          `${new Date(readiness.tabStateReadAt).toISOString()}; tab tips stop at ${new Date(stopsAt!).toISOString()} at the latest, unless a refresh reads the Tab`
         ) : (
-          `${new Date(readiness.tabStateReadAt).toISOString()}; tab tips stop at ${new Date(stopsAt!).toISOString()} unless a refresh reads the Tab`
+          // Already stopped for a cause below: no stop time to promise.
+          new Date(readiness.tabStateReadAt).toISOString()
         )}
       </dd>
       {readiness.causes.length > 0 ? (
