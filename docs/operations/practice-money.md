@@ -34,9 +34,9 @@ budget. Otherwise every grant answers `PRACTICE_CONFIG_INVALID`.
 A reader past a cap gets `PRACTICE_CAP_REACHED`; a budget that is used up
 gives `PRACTICE_BUSY`.
 
-The contract does not limit grants per reader: it caps a granted key at the
-grant (`grant_session`) or at the gift (`grant_gift`), and a key's life at 7
-days. Per-reader limits are the server's.
+The Tab also limits grants made through it, per reader, per key and per UTC
+day (below). A granted key lives at most 7 days. How many keys a reader gets,
+and re-keying a gift with no money, are limited by the server only.
 
 ## The gift and the Tab's minimum deposit
 
@@ -56,13 +56,26 @@ The Tab's admin sets `daily_cap`, `reader_cap` and `key_cap` on chain
 reads them (`grant_limits()`) and fails when none are set
 (`grant_limits_unset`), when any is below the gift at the cached price
 (`grant_limits_below_gift`), or when they cannot be read
-(`grant_limits_unreadable`). Set the server's caps at or below the
-contract's.
+(`grant_limits_unreadable`). So readiness fails until the Tab with grant
+limits is deployed and its admin has set them: the Tab from before the grant
+work has no `grant_limits()`. Set the server's caps at or below the
+contract's. A grant the Tab refuses with its codes 53 to 57 answers with the
+server's own refusal (`PRACTICE_NOT_READY`, `PRACTICE_BUSY` or
+`PRACTICE_CAP_REACHED`). A raise refused at the Tab's key cap closes with
+`PRACTICE_KEY_CAP`, and the next gift that day comes with a new key.
+
+The contract's limits bound grants made through the Tab: at most `daily_cap`
+a UTC day (twice that across 00:00 UTC, and no total over days),
+`reader_cap` per reader and `key_cap` per key. They do not bound a stolen
+treasury key.
 
 ## The treasury's balance is the bound
 
-The server's caps bind the server's own code. A stolen treasury key does not
-go through that code: it can grant up to the treasury's balance. So fund the
+The server's caps bind the server's own code, and the Tab's limits bind
+grants made through the Tab. A stolen treasury key goes through neither: the
+grant takes money from the treasury's own account, and the same key can pay
+that balance out directly. The treasury's balance is the bound on a stolen
+key. So fund the
 treasury in small top-ups and keep it under `PRACTICE_MAX_TREASURY_STROOPS`.
 Anyone can pay XLM into the treasury, so a balance above the ceiling does
 not stop grants: readiness warns (`above_ceiling`) and the log has

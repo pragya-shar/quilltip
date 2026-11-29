@@ -1039,7 +1039,7 @@ describe('a grant made by the reservation matches the event it publishes', () =>
     })
   }
 
-  it('a grant whose event was seen while pending never fails afterwards', async () => {
+  it('a grant whose event was seen while pending closes as sent, not failed, and keeps its amount', async () => {
     const t = convexTest(schema, modules)
     const r = await reserve(t, args(await user(t), { kind: 'session' }))
     await t.mutation(internal.practiceStore.markSigned, {
@@ -1072,7 +1072,8 @@ describe('a grant made by the reservation matches the event it publishes', () =>
     })
     vi.restoreAllMocks()
     const row = await t.run((ctx) => ctx.db.get(r.grantId))
-    expect(row?.status).toBe('pending')
+    // It landed: closed as sent, never pending for ever.
+    expect(row?.status).toBe('sent')
     expect(
       errors.some((l) => l.includes('PRACTICE_FAIL_REFUSED_INDEXED'))
     ).toBe(true)
@@ -1080,6 +1081,28 @@ describe('a grant made by the reservation matches the event it publishes', () =>
       (await t.run((ctx) => ctx.db.query('practiceTotals').collect()))[0]
         ?.givenStroops
     ).toBe(AMOUNT.toString())
+  })
+
+  it('the total is seeded without grants that failed', async () => {
+    const t = convexTest(schema, modules)
+    const failed = await reserve(t, args(await user(t), { kind: 'session' }))
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: failed.grantId,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      now: NOW,
+    })
+    await reserve(t, args(await user(t), { kind: 'session' }))
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('practiceTotals').collect()) {
+        await ctx.db.delete(row._id)
+      }
+    })
+    // The next grant seeds the total: the failed one does not count.
+    await reserve(t, args(await user(t), { kind: 'session' }))
+    expect(
+      (await t.run((ctx) => ctx.db.query('practiceTotals').collect()))[0]
+        ?.givenStroops
+    ).toBe((AMOUNT * BigInt(2)).toString())
   })
 
   it('the total seeded with two pending grants and no total row, then one fails', async () => {

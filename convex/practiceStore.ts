@@ -544,7 +544,8 @@ export const fail = internalMutation({
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
     if (row.txHash && !args.force) return
-    // The indexer saw this grant's event: it landed, so it never fails.
+    // The indexer saw this grant's event: it landed, whatever the RPC says
+    // now. It closes as sent, and its amount stays counted.
     if (row.indexedAt !== undefined) {
       console.error(
         JSON.stringify({
@@ -552,6 +553,7 @@ export const fail = internalMutation({
           txHash: row.txHash ?? null,
         })
       )
+      await ctx.db.patch(args.grantId, { status: 'sent', updatedAt: args.now })
       return
     }
     // Before the status changes, so a first seeding of the total counts it.

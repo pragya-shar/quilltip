@@ -22,6 +22,10 @@ const node = vi.hoisted(() => ({
   minDeposit: BigInt(10_000_000),
   /** The Tab's grant limits; null when none are set. */
   grantLimits: BigInt(1_000_000_000_000) as bigint | null,
+  /** One limit set apart from the others. */
+  limitOf: {} as Record<string, bigint>,
+  /** The `grant_limits` read answers an error, or throws. */
+  grantLimitsFails: null as null | 'error' | 'throw',
   configThrows: false,
   /** A contract error code for a grant simulation: every one, or raises only. */
   tabRefuses: null as null | { code: number; raiseOnly?: boolean },
@@ -39,6 +43,8 @@ const node = vi.hoisted(() => ({
     this.grantor = true
     this.minDeposit = BigInt(10_000_000)
     this.grantLimits = BigInt(1_000_000_000_000)
+    this.limitOf = {}
+    this.grantLimitsFails = null
     this.configThrows = false
     this.tabRefuses = null
     this.rpcThrows = ''
@@ -75,6 +81,18 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
       node.simulated.push(name)
       if (name === 'config' && node.configThrows) {
         throw new Error('socket hang up')
+      }
+      if (name === 'grant_limits' && node.grantLimitsFails === 'throw') {
+        throw new Error('socket hang up')
+      }
+      if (name === 'grant_limits' && node.grantLimitsFails === 'error') {
+        return {
+          id: '1',
+          latestLedger: 1000,
+          events: [],
+          _parsed: true,
+          error: 'HostError: Error(WasmVm, MissingValue)',
+        }
       }
       if (
         node.tabRefuses &&
@@ -116,9 +134,10 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
                       (k) =>
                         new m.xdr.ScMapEntry({
                           key: m.xdr.ScVal.scvSymbol(k),
-                          val: m.nativeToScVal(node.grantLimits, {
-                            type: 'i128',
-                          }),
+                          val: m.nativeToScVal(
+                            node.limitOf[k] ?? node.grantLimits,
+                            { type: 'i128' }
+                          ),
                         })
                     )
                   )
@@ -566,6 +585,40 @@ describe('practice money while the old Tab setting is set', () => {
     expect(await grants(t)).toEqual([])
     expect(node.sent).toEqual([])
   })
+})
+
+describe("readiness reads the Tab's grant limits", () => {
+  // The gift is 500 cents at 0.1273 USD: 392,772,977 stroops.
+  const GIFT = BigInt(392_772_977)
+
+  it.each([
+    ['a read the RPC refuses (the Tab before its upgrade)', 'error' as const],
+    ['a read that throws', 'throw' as const],
+  ])(
+    '%s: readiness fails grant_limits_unreadable, and a grant is refused',
+    async (_name, how) => {
+      const { t, as } = await setup()
+      node.grantLimitsFails = how
+      const r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.ready).toBe(false)
+      expect(r?.failed).toContain('grant_limits_unreadable')
+      expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+      expect(node.sent).toEqual([])
+    }
+  )
+
+  it.each(['daily_cap', 'reader_cap', 'key_cap'])(
+    '%s exactly at the gift passes; one stroop below fails, whatever the other two',
+    async (k) => {
+      const { t } = await setup()
+      node.limitOf = { [k]: GIFT }
+      let r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.failed).not.toContain('grant_limits_below_gift')
+      node.limitOf = { [k]: GIFT - BigInt(1) }
+      r = await t.action(internal.practice.checkReadiness, {})
+      expect(r?.failed).toContain('grant_limits_below_gift')
+    }
+  )
 })
 
 describe("the Tab's grant refusals as the server's own", () => {
