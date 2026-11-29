@@ -202,16 +202,6 @@ describe('the registration switch', () => {
 
   it('createAccount refuses while closed, before the caps are counted', async () => {
     const t = newTest()
-    const challengeId = await t.run((ctx) =>
-      ctx.db.insert('passkeyChallenges', {
-        purpose: 'register',
-        challenge: 'c',
-        origin: ORIGIN,
-        rpId: RP,
-        issuedAt: Date.now(),
-        expiresAt: Date.now() + 60_000,
-      })
-    )
     expect(
       await code(
         t.mutation(internal.passkeys.createAccount, {
@@ -220,7 +210,6 @@ describe('the registration switch', () => {
           username: null,
           rpId: RP,
           salt: newAccountSalt(),
-          challengeId,
         })
       )
     ).toBe('PASSKEY_UNAVAILABLE')
@@ -389,6 +378,11 @@ describe('no tracked setting opens it', () => {
   it('is opened by the local test runner only for a local site', () => {
     const run = readFileSync('scripts/auth-e2e/run.ts', 'utf8')
     expect(run).toMatch(/\['PASSKEY_REGISTRATION', 'open'\]/)
-    expect(run).toMatch(/const baseURL = `http:\/\/127\.0\.0\.1:\$\{appPort\}`/)
+    // The site is the app the runner starts, at 127.0.0.1 only.
+    expect(run).toMatch(/const baseURL = app\.baseUrl\n/)
+    const helper = readFileSync('scripts/perf/production-app.ts', 'utf8')
+    expect(helper.match(/const baseUrl = .*/g)).toEqual([
+      'const baseUrl = `http://127.0.0.1:${port ?? 0}`',
+    ])
   })
 })

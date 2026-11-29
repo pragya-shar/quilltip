@@ -18,8 +18,8 @@ const {
   failureOf,
   RENEW_BEFORE_MS,
   BEGIN_TIMEOUT_MS,
-  RESEND_MARGIN_MS,
   USE_MARGIN_MS,
+  RESEND_MARGIN_MS,
 } = await import('../../lib/passkey/ceremony')
 
 let now = 1_000_000
@@ -62,15 +62,20 @@ describe('passkey ceremony', () => {
     const lost = () =>
       Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
 
-    it('sends the same answer again on the next tap, with no second passkey', async () => {
+    const unknownX = {
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'x',
+    }
+
+    it('sends the same answer once more on the next tap; if it arrives, the account is made', async () => {
       const c = ceremony()
       await c.prepare()
       signIn.mockRejectedValueOnce(lost())
-      const first = await c.run()
-      expect(first).toMatchObject({ ok: false })
-      expect(c.hasUnsent()).toBe(true)
-      const again = await c.run()
-      expect(again).toEqual({ ok: true, credentialId: 'x' })
+      expect(await c.run()).toEqual(unknownX)
+      expect(c.lostCredential()).toBe('x')
+      expect(c.hasFresh()).toBe(true)
+      expect(await c.run()).toEqual({ ok: true, credentialId: 'x' })
       expect(startRegistration).toHaveBeenCalledTimes(1)
       expect(signIn.mock.calls.map((call) => call[1])).toEqual([
         {
@@ -84,27 +89,124 @@ describe('passkey ceremony', () => {
           response: '{"id":"x","rawId":"x"}',
         },
       ])
-      expect(c.hasUnsent()).toBe(false)
+      expect(c.lostCredential()).toBeNull()
       c.dispose()
     })
 
-    it('makes a new passkey once the challenge is about to end', async () => {
+    it('if the first answer had arrived, the resend is refused and the screen signs in with that passkey', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      signIn.mockRejectedValueOnce(
+        Object.assign(new Error('x'), {
+          data: { code: 'CHALLENGE_USED', message: 'x' },
+        })
+      )
+      await c.run()
+      expect(await c.run()).toEqual(unknownX)
+      // From now on: no more sends, no second passkey.
+      expect(await c.run()).toEqual(unknownX)
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      expect(signIn).toHaveBeenCalledTimes(2)
+      c.dispose()
+    })
+
+    it('a lost answer late in its challenge is not sent again, and never makes a second passkey', async () => {
       const c = ceremony()
       await c.prepare()
       signIn.mockRejectedValueOnce(lost())
       await c.run()
-      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
       now += 5 * 60_000 - RESEND_MARGIN_MS
-      expect(c.hasUnsent()).toBe(false)
-      // The challenge fetched after the run has ended too: a tap fetches.
-      expect(c.run()).toBeNull()
-      await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
-      await c.run()
-      expect(startRegistration).toHaveBeenCalledTimes(2)
+      expect(await c.run()).toEqual(unknownX)
+      expect(await c.run()).toEqual(unknownX)
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      expect(signIn).toHaveBeenCalledTimes(1)
       c.dispose()
     })
 
-    it('keeps nothing after a server refusal or a cancel', async () => {
+    it('a lost resend does not arm another send: at most one resend', async () => {
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      signIn.mockRejectedValueOnce(lost())
+      await c.run()
+      expect(await c.run()).toEqual(unknownX)
+      expect(await c.run()).toEqual(unknownX)
+      expect(await c.run()).toEqual(unknownX)
+      expect(signIn).toHaveBeenCalledTimes(2)
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      c.dispose()
+    })
+
+    it('a first answer refused as used, or a resend refused with another code, made no account', async () => {
+      const used = Object.assign(new Error('x'), {
+        data: { code: 'CHALLENGE_USED', message: 'x' },
+      })
+      const c = ceremony()
+      await c.prepare()
+      signIn.mockRejectedValueOnce(used)
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'refused', code: 'CHALLENGE_USED' },
+        credentialId: 'x',
+      })
+      expect(c.lostCredential()).toBeNull()
+      c.dispose()
+      const d = ceremony()
+      await d.prepare()
+      signIn.mockRejectedValueOnce(lost())
+      signIn.mockRejectedValueOnce(
+        Object.assign(new Error('x'), {
+          data: { code: 'ACCOUNTS_PAUSED', message: 'x' },
+        })
+      )
+      await d.run()
+      expect(await d.run()).toEqual({
+        ok: false,
+        failure: { kind: 'refused', code: 'ACCOUNTS_PAUSED' },
+        credentialId: 'x',
+      })
+      expect(d.lostCredential()).toBeNull()
+      d.dispose()
+    })
+
+    it('after a lost answer, fetches and renews no challenge it could never use', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const c = ceremony()
+        await c.prepare()
+        signIn.mockRejectedValueOnce(lost())
+        await c.run()
+        const asked = begin.mock.calls.length
+        await vi.advanceTimersByTimeAsync(60 * 60_000)
+        await c.prepare()
+        expect(begin.mock.calls.length).toBe(asked)
+        c.dispose()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('the next tap after a cancel opens the sheet again', async () => {
+      const c = ceremony()
+      await c.prepare()
+      startRegistration.mockRejectedValueOnce(
+        Object.assign(new Error('closed'), { name: 'NotAllowedError' })
+      )
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'cancelled' },
+      })
+      expect(c.isRunning()).toBe(false)
+      await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
+      const again = c.run()
+      expect(again).not.toBeNull()
+      expect(startRegistration).toHaveBeenCalledTimes(2)
+      await again
+      c.dispose()
+    })
+
+    it('a server refusal or a cancel is not unknown, and keeps nothing', async () => {
       const c = ceremony()
       await c.prepare()
       signIn.mockRejectedValueOnce(
@@ -117,8 +219,8 @@ describe('passkey ceremony', () => {
         failure: { kind: 'refused', code: 'ACCOUNTS_PAUSED' },
         credentialId: 'x',
       })
-      expect(c.hasUnsent()).toBe(false)
-      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      expect(c.lostCredential()).toBeNull()
+      await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
       startRegistration.mockRejectedValueOnce(
         Object.assign(new Error('closed'), { name: 'NotAllowedError' })
       )
@@ -126,19 +228,20 @@ describe('passkey ceremony', () => {
         ok: false,
         failure: { kind: 'cancelled' },
       })
-      expect(c.hasUnsent()).toBe(false)
+      expect(c.lostCredential()).toBeNull()
       c.dispose()
     })
 
-    it('never resends a sign-in answer', async () => {
+    it('a lost sign-in answer is never unknown: sign-in makes nothing', async () => {
       const c = ceremony('signIn')
       await c.prepare()
       signIn.mockRejectedValueOnce(lost())
-      await c.run()
-      expect(c.hasUnsent()).toBe(false)
-      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
-      await c.run()
-      expect(startAuthentication).toHaveBeenCalledTimes(2)
+      const r = await c.run()
+      expect(r).toMatchObject({ ok: false })
+      expect((r as { failure: { kind: string } }).failure.kind).not.toBe(
+        'unknown'
+      )
+      expect(c.lostCredential()).toBeNull()
       c.dispose()
     })
   })
@@ -473,5 +576,48 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
       credentialId: 'made-1',
     })
     flow.dispose()
+  })
+
+  it('reports the passkey just made through the flow after a lost answer', async () => {
+    const { createPasskeyFlow } = await import('../../lib/passkey/flow')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        json: async () => ({
+          ok: true,
+          begun: {
+            challengeId: 'f1',
+            expiresAt: Date.now() + 5 * 60_000,
+            options: { challenge: 'fch1' },
+          },
+        }),
+      }))
+    )
+    signIn.mockRejectedValueOnce(
+      Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
+    )
+    const flow = createPasskeyFlow('register', {
+      convex: { mutation: vi.fn() },
+      signIn,
+    })
+    await flow.prepare()
+    expect(flow.lostCredential()).toBeNull()
+    expect(await flow.run()).toEqual({
+      ok: false,
+      failure: { kind: 'unknown' },
+      credentialId: 'x',
+    })
+    expect(flow.lostCredential()).toBe('x')
+    flow.dispose()
+  })
+})
+
+describe('the ceremony margins', () => {
+  it('uses a held challenge only with 30 s left', () => {
+    expect(USE_MARGIN_MS).toBe(30_000)
+  })
+
+  it('sends a lost answer again only with 10 s of its challenge left', () => {
+    expect(RESEND_MARGIN_MS).toBe(10_000)
   })
 })

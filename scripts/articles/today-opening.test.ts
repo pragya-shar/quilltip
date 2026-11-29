@@ -23,6 +23,8 @@ import {
   minutesLeft,
   openingOf,
   readAnchor,
+  SHORTER_FLOOR_WORDS,
+  fallbackOpeningOf,
   SHORTER_WORDS,
   shorterOpeningsOf,
   windowOf,
@@ -930,20 +932,24 @@ describe('the shorter openings', () => {
       .slice(0, n)
       .join(' ')
 
-  test('one per budget, each a whole-sentence part of the opening, the last only the title', () => {
+  test('one per budget, each a whole-sentence part of the opening, the last the floor', () => {
     const doc = body(12, 3)
     const whole = openingOf(doc)!
     const cuts = shorterOpeningsOf(doc, whole)
     expect(cuts).toHaveLength(SHORTER_WORDS.length)
-    // Paragraphs of 29 words: two fit 60, one fits 35, none fit 0.
-    expect(cuts.map((cut) => cut.words)).toEqual([58, 29, 0])
+    expect(SHORTER_WORDS.at(-1)).toBe(SHORTER_FLOOR_WORDS)
+    // Paragraphs of 29 words: two fit 60, one fits 35; the floor (20) ends
+    // after the first paragraph's second sentence ("Part 1: " + 9 + 9).
+    expect(cuts.map((cut) => cut.words)).toEqual([58, 29, 20])
     expect(cuts.map((cut) => cut.nextParagraph)).toEqual([2, 1, 0])
     for (const cut of cuts) {
       expect(cut.words).toBeLessThanOrEqual(whole.shownWords)
-      if (cut.words) expect(firstWords(doc, cut.words)).toMatch(/[.!?…]$/)
+      expect(cut.ellipsis).toBe(false)
+      expect(firstWords(doc, cut.words)).toMatch(/[.!?]$/)
     }
     // The faded line is the first words not shown.
-    expect(cuts[2]!.peek).toBe(firstWords(doc, PEEK_WORDS))
+    const first = doc.content[0]!.content[0]!.text.split(' ')
+    expect(cuts[2]!.peek).toBe(first.slice(20, 20 + PEEK_WORDS).join(' '))
     expect(cuts[1]!.peek).toMatch(/^Part 2: /)
   })
 
@@ -951,7 +957,7 @@ describe('the shorter openings', () => {
     const doc = body(2, 30)
     const cuts = shorterOpeningsOf(doc, openingOf(doc)!)
     // "Part 1: " and sentences of nine words: 11, 20, 29, ... words.
-    expect(cuts.map((cut) => cut.words)).toEqual([56, 29, 0])
+    expect(cuts.map((cut) => cut.words)).toEqual([56, 29, 20])
     expect(cuts.map((cut) => cut.nextParagraph)).toEqual([0, 0, 0])
     const words = doc.content[0]!.content[0]!.text.split(' ')
     expect(cuts[0]!.peek).toBe(words.slice(56, 56 + PEEK_WORDS).join(' '))
@@ -968,16 +974,63 @@ describe('the shorter openings', () => {
       expect(cuts[i]).toBeLessThanOrEqual(cuts[i - 1]!)
   })
 
-  test('a budget no sentence fits takes the next shorter cut', () => {
+  test('a budget no sentence fits is cut at a word, with an ellipsis', () => {
     // One sentence of 120 words, then another paragraph: no whole sentence
-    // fits 60 or 35, so both show nothing, like the last.
+    // fits 60, 35 or 20, so each level ends at a word and shows "…".
     const run = Array.from({ length: 120 }, (_, i) => `Word${i}`).join(' ')
     const doc = {
       type: 'doc',
       content: [paragraph(`${run}.`), paragraph(SENTENCE)],
     }
     const cuts = shorterOpeningsOf(doc, openingOf(doc)!)
-    expect(cuts.map((cut) => cut.words)).toEqual([0, 0, 0])
+    expect(cuts.map((cut) => cut.words)).toEqual([60, 35, 20])
+    expect(cuts.map((cut) => cut.ellipsis)).toEqual([true, true, true])
+    expect(cuts.map((cut) => cut.nextParagraph)).toEqual([0, 0, 0])
+    // Reading goes on at the next word.
+    expect(cuts[2]!.peek.split(' ')[0]).toBe('Word20')
+  })
+
+  test('a word cut never ends straight after a comma or on an opening quote or bracket', () => {
+    const words = Array.from({ length: 30 }, (_, i) => `w${i}`)
+    // Word 20 (the floor's last) ends with a comma; word 19 opens a quote.
+    words[19] = '“quoted'
+    words[18] = 'list,'
+    const doc = {
+      type: 'doc',
+      content: [
+        paragraph(`${words.join(' ')} and on to the end.`),
+        paragraph(SENTENCE),
+      ],
+    }
+    const cuts = shorterOpeningsOf(doc, openingOf(doc)!)
+    // 20 would end on '“quoted', 19 after 'list,': the cut steps back to 18.
+    expect(cuts[2]!.words).toBe(18)
+    expect(cuts[2]!.ellipsis).toBe(true)
+  })
+
+  test('no article gives a level of 0 words', () => {
+    const run = (n: number) =>
+      Array.from({ length: n }, (_, i) => `Word${i}`).join(' ')
+    const docs = [
+      body(12, 3),
+      body(2, 30),
+      body(1, 1),
+      body(3, 1),
+      { type: 'doc', content: [paragraph(`${run(400)}.`)] },
+      { type: 'doc', content: [paragraph('One.'), paragraph(`${run(90)}.`)] },
+      {
+        type: 'doc',
+        content: [paragraph(`“${run(70)}”`), paragraph(SENTENCE)],
+      },
+      { type: 'doc', content: [paragraph(`${run(25)},`), paragraph(SENTENCE)] },
+    ]
+    for (const doc of docs) {
+      const whole = openingOf(doc) ?? fallbackOpeningOf(doc)!
+      for (const cut of shorterOpeningsOf(doc, whole)) {
+        expect(cut.words).toBeGreaterThan(0)
+        expect(cut.words).toBeLessThanOrEqual(whole.shownWords)
+      }
+    }
   })
 
   test('the query sends them with their own Read more and minutes left', async () => {
@@ -992,13 +1045,17 @@ describe('the shorter openings', () => {
     expect(result.opening!.shorter).toEqual([
       expect.objectContaining({ words: 58, readMoreHref: '/fit/fit#s-2-0' }),
       expect.objectContaining({ words: 29, readMoreHref: '/fit/fit#s-1-0' }),
-      expect.objectContaining({ words: 0, readMoreHref: '/fit/fit#s-0-0' }),
+      expect.objectContaining({
+        words: 20,
+        ellipsis: false,
+        readMoreHref: '/fit/fit#s-0-0',
+      }),
     ])
     // 12 paragraphs of 29 words: 348 in all.
     expect(result.opening!.shorter.map((cut) => cut.minutesLeft)).toEqual([
       minutesLeft(348 - 58),
       minutesLeft(348 - 29),
-      minutesLeft(348),
+      minutesLeft(348 - 20),
     ])
   })
 })
@@ -1200,5 +1257,88 @@ describe('the opening is an article a reader can tip', () => {
     )
     const result = await t.query(api.today.opening, { at: NOW })
     expect(result.opening!.articleId).toBe(ok)
+  })
+})
+
+describe('today.opening on the reading form', () => {
+  test('shows the words the page shows: no control the reading view drops', async () => {
+    const RLE = String.fromCharCode(0x202b)
+    const PDF = String.fromCharCode(0x202c)
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'pasted')
+      const content = body(12, 3, 'pasted ')
+      // Pasted right-to-left text in a link in the first paragraph.
+      const first = content.content[0] as { content: unknown[] }
+      first.content.unshift({
+        type: 'text',
+        text: `Go ${RLE}here${PDF} `,
+        marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+      })
+      await article(ctx, id, 'pasted', 'pasted', NOW - 24 * HOUR, { content })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    const shown = result.opening!.paragraphs.join(' ')
+    expect(shown).toContain('Go here')
+    expect(shown).not.toMatch(/[‪-‮]/)
+  })
+})
+
+describe('today.opening on the reading form, every path', () => {
+  const RLE = String.fromCharCode(0x202b)
+  const PDF = String.fromCharCode(0x202c)
+  const CONTROLS = /[‪-‮⁦-⁩]/
+  const pasted = {
+    type: 'text',
+    text: `Go ${RLE}here${PDF} `,
+    marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+  }
+
+  test('the one-paragraph fallback shows the words the page shows', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'single')
+      const content = body(1, 3, 'single ')
+      ;(content.content[0] as { content: unknown[] }).content.unshift(pasted)
+      await article(ctx, id, 'single', 'single', NOW - 24 * HOUR, { content })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening).not.toBeNull()
+    expect(result.opening!.paragraphs.join(' ')).toContain('Go here')
+    expect(result.opening!.paragraphs.join(' ')).not.toMatch(CONTROLS)
+  })
+
+  test('the shorter openings show the words the page shows', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'shorter')
+      const content = body(12, 3, 'shorter ')
+      // In the second paragraph: past every shorter cut, inside a peek.
+      ;(content.content[1] as { content: unknown[] }).content.unshift(pasted)
+      await article(ctx, id, 'shorter', 'shorter', NOW - 24 * HOUR, {
+        content,
+      })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    const cuts = result.opening!.shorter ?? []
+    expect(cuts.length).toBeGreaterThan(0)
+    expect(JSON.stringify(cuts)).not.toMatch(CONTROLS)
+    expect(JSON.stringify(result.opening)).not.toMatch(CONTROLS)
+  })
+
+  test('an article past the reading limits does not open Today', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'huge')
+      const content = body(3, 3, 'huge ')
+      ;(content.content[0] as { content: unknown[] }).content.push({
+        type: 'text',
+        text: ` ${'a'.repeat(50_001)}`,
+      })
+      await article(ctx, id, 'huge', 'huge', NOW - 24 * HOUR, { content })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening).toBeNull()
+    expect(result.more).toEqual([])
   })
 })

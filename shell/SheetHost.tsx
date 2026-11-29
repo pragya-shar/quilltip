@@ -1,5 +1,6 @@
 'use client'
 
+import { focusArrival } from '@/system/focusRescue'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { Sheet } from '@/system/components/Sheet'
@@ -35,6 +36,8 @@ export function SheetHost() {
   const wide = useWide()
   // Mounted once with the shell: from now on, pages arrive by navigation.
   useEffect(() => firstPage.markShown(), [])
+  // What opens a sheet can tell whether anything will draw it.
+  useEffect(() => sheetStack.attachHost(), [])
   // From the first page on, so the press that opens the first sheet is
   // known (Safari focuses no pressed control: the sheet's opener).
   useEffect(() => watchInputModality(), [])
@@ -89,6 +92,10 @@ export function SheetHost() {
     const sameView = isAddressInView(pathname)
     settleAddressInView()
     if (pathname !== firstPath.current && !sameView) firstPage.markNavigated()
+    // A new place in the app, reached without a full load: focus where a
+    // full load would put a screen reader, once the new page has drawn.
+    if (pathname !== lastPath.current && !sameView)
+      requestAnimationFrame(() => focusArrival())
     // A replace at the same history length: the same entry, a new path.
     appHistory.arrive(pathname, window.history.length)
     depth.current = modalDepth(window.history.state)

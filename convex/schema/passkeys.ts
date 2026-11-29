@@ -34,12 +34,6 @@ export const passkeyTables = {
     expiresAt: v.number(),
     /** Set on the first use, whatever its outcome. */
     usedAt: v.optional(v.number()),
-    /**
-     * Registration only: the credential the first answer carried. Until the
-     * challenge ends, a resend of that answer may use it again and gets the
-     * same account (a lost answer, a retry), never a second one.
-     */
-    credentialId: v.optional(v.string()),
     outcome: v.optional(v.string()),
   })
     .index('by_expires', ['expiresAt'])
@@ -61,8 +55,6 @@ export const passkeyTables = {
     backupEligible: v.boolean(),
     backedUp: v.boolean(),
     aaguid: v.string(),
-    /** Registration only: the challenge the account was created with. */
-    registrationChallengeId: v.optional(v.id('passkeyChallenges')),
     /**
      * The payment account this passkey controls, or null when the passkey is
      * for sign-in only (the person already had a verified wallet).

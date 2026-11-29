@@ -19,11 +19,11 @@
  * user and the session.
  *
  * A challenge is used once: the first attempt marks it used, whatever the
- * outcome. The one exception is a registration's resend: the same answer
- * (same credential, same key) may come again until the challenge ends, and
- * gets the account the first one made, so a lost answer or a retry never
- * makes a second account. Convex runs each mutation as a serializable
- * transaction, so a credential id can belong to one user only.
+ * outcome, and a registration answer is never accepted twice. When the answer
+ * to a registration is lost, the browser signs in with the passkey it just
+ * made (`beginSignIn({ credentialId })`), which needs a real assertion; it
+ * never registers again for that attempt. Convex runs each mutation as a
+ * serializable transaction, so a credential id can belong to one user only.
  *
  * Making a passkey is closed unless the deployment sets
  * `PASSKEY_REGISTRATION=open` (`registrationOpen`): creating an account and
@@ -100,7 +100,11 @@ import {
   isPasskeyCode,
   type PasskeyCode,
 } from './lib/passkey/messages'
-import { FRESH_SESSION_MAX_AGE_MS } from './lib/freshSession'
+import {
+  FRESH_SESSION_MAX_AGE_MS,
+  hasFreshSession,
+  isSessionFresh,
+} from './lib/freshSession'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** Convex Auth's Password provider id (`convex/auth.ts`). */
@@ -449,11 +453,9 @@ export const beginAddPasskey = mutation({
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
-    const session = await ctx.db.get(sessionId)
-    if (
-      !session ||
-      Date.now() - session._creationTime > ADD_PASSKEY_SESSION_MAX_AGE_MS
-    ) {
+    // Fresh: signed in, or confirmed with the password, in the last ten
+    // minutes, on this session (lib/freshSession.ts).
+    if (!(await hasFreshSession(ctx, userId))) {
       fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
     }
     const user = await ctx.db.get(userId)
@@ -503,8 +505,6 @@ export const consumeChallenge = internalMutation({
     ),
     userId: v.optional(v.id('users')),
     sessionId: v.optional(v.id('authSessions')),
-    /** Registration: the credential id the answer carries. */
-    credentialId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const id = ctx.db.normalizeId('passkeyChallenges', args.challengeId)
@@ -519,31 +519,16 @@ export const consumeChallenge = internalMutation({
       // Another account's or another session's request reads as missing.
       return notFound()
     }
-    const now = Date.now()
-    // A registration's answer may come again (a retry after a lost answer):
-    // the same credential, until the challenge ends. createAccount then
-    // gives it the account the first one made.
-    const resend =
-      args.purpose === 'register' &&
-      !!args.credentialId &&
-      row.credentialId === args.credentialId
-    if (row.usedAt !== undefined && !resend) {
+    if (row.usedAt !== undefined) {
       fail('CHALLENGE_USED', 'Start again: that request was already used.')
     }
-    if (row.usedAt === undefined) {
-      await ctx.db.patch(row._id, {
-        usedAt: now,
-        ...(args.purpose === 'register' && args.credentialId
-          ? { credentialId: args.credentialId }
-          : {}),
-      })
-    }
+    const now = Date.now()
+    await ctx.db.patch(row._id, { usedAt: now })
     if (now > row.expiresAt) {
       await ctx.db.patch(row._id, { outcome: 'expired' })
       fail('CHALLENGE_EXPIRED', 'Start again: that request has ended.')
     }
     return {
-      challengeId: row._id,
       challenge: row.challenge,
       origin: row.origin,
       rpId: row.rpId,
@@ -630,8 +615,7 @@ async function insertCredential(
   verified: VerifiedRegistration,
   userHandle: string,
   rpId: string,
-  salt: string | null,
-  registrationChallengeId?: Id<'passkeyChallenges'>
+  salt: string | null
 ) {
   const now = Date.now()
   const network = readChainEnv().passphrase
@@ -654,7 +638,6 @@ async function insertCredential(
     backupEligible: verified.backupEligible,
     backedUp: verified.backedUp,
     aaguid: verified.aaguid,
-    ...(registrationChallengeId ? { registrationChallengeId } : {}),
     account: salt
       ? {
           contractId: accountAddress(salt, network, deployer),
@@ -684,27 +667,13 @@ export const createAccount = internalMutation({
     username: v.union(v.string(), v.null()),
     rpId: v.string(),
     salt: saltValidator,
-    /** The registration challenge: a resend of its answer is a replay. */
-    challengeId: v.id('passkeyChallenges'),
   },
   returns: v.id('users'),
   handler: async (ctx, args) => {
     registrationOpen()
     checkSalt(args.salt)
-    // A resend of the answer that made an account gets that account.
-    const made = await ctx.db
-      .query('passkeyCredentials')
-      .withIndex('by_credential', (q) =>
-        q.eq('credentialId', args.verified.credentialId)
-      )
-      .first()
-    if (
-      made &&
-      made.registrationChallengeId === args.challengeId &&
-      made.publicKey === args.verified.publicKey
-    ) {
-      return made.userId
-    }
+    // A credential id already known, under any key, is never registered
+    // again: that would be its owner's account.
     await refuseKnownCredential(ctx, args.verified.credentialId)
     for (const [key, max, ms] of ACCOUNT_CAPS) {
       const limit = await consumeFixedWindow(ctx, key, max, ms)
@@ -733,8 +702,7 @@ export const createAccount = internalMutation({
       args.verified,
       args.userHandle,
       args.rpId,
-      args.salt,
-      args.challengeId
+      args.salt
     )
     // convex/auth.ts's after-create steps match by email; this account has
     // none, so there is nothing to run.
@@ -868,9 +836,7 @@ export async function authorizePasskey(
       const issued = await ctx.runMutation(internal.passkeys.consumeChallenge, {
         challengeId,
         purpose: 'register',
-        credentialId: typeof response.id === 'string' ? response.id : '',
       })
-      // Checked again on a resend: only the same answer gets the account.
       const verified = await checkRegistration(response, issued)
       const userId = await ctx.runMutation(internal.passkeys.createAccount, {
         verified,
@@ -878,7 +844,6 @@ export async function authorizePasskey(
         username: issued.username,
         rpId: issued.rpId,
         salt: newAccountSalt(),
-        challengeId: issued.challengeId,
       })
       return { userId }
     }
@@ -992,11 +957,7 @@ export const addPasskey = action({
 export const addProof = internalQuery({
   args: { userId: v.id('users'), sessionId: v.id('authSessions') },
   handler: async (ctx, args) => {
-    const session = await ctx.db.get(args.sessionId)
-    const sessionFresh =
-      !!session &&
-      session.userId === args.userId &&
-      Date.now() - session._creationTime <= ADD_PASSKEY_SESSION_MAX_AGE_MS
+    const sessionFresh = await isSessionFresh(ctx, args.userId, args.sessionId)
     const password = await ctx.db
       .query('authAccounts')
       .withIndex('userIdAndProvider', (q) =>
@@ -1130,20 +1091,24 @@ export const pruneLimits = internalMutation({
   handler: async (ctx) => {
     const cutoff = Date.now() - 24 * 60 * 60 * 1000
     let removed = 0
+    let full = false
     for (const prefix of [CALLER_LIMIT_PREFIX, ADD_LIMIT_PREFIX]) {
+      // Old rows only, a page at a time; a full page runs again, so rows
+      // still in use ahead of old ones never hide them for ever.
       const rows = await ctx.db
         .query('rateLimits')
         .withIndex('by_key', (q) =>
           q.gte('key', prefix).lt('key', prefix + '\uffff')
         )
+        .filter((q) => q.lt(q.field('windowStart'), cutoff))
         .take(PRUNE_PAGE)
       for (const row of rows) {
-        if (row.windowStart < cutoff) {
-          await ctx.db.delete(row._id)
-          removed++
-        }
+        await ctx.db.delete(row._id)
+        removed++
       }
+      if (rows.length === PRUNE_PAGE) full = true
     }
+    if (full) await ctx.scheduler.runAfter(0, internal.passkeys.pruneLimits, {})
     return removed
   },
 })
