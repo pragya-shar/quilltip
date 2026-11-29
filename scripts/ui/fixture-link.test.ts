@@ -170,8 +170,20 @@ const NOT_STAND_INS: Record<string, string> = {
   'scripts/ui/fixture-link.test.ts': 'this test',
   'scripts/perf/link-prefetch-guard.ts':
     "the #630 source guard: it reads the app's own next/link imports",
+  'scripts/system/legacy-routes.test.ts':
+    'reads which pages import next/link, as a source check',
   'scripts/perf/link-prefetch-guard.test.ts':
     'app source text that the #630 guard reads',
+}
+
+/**
+ * Unit tests that keep their own next/link mock because they read the
+ * props Link was given (`prefetch`), which both shared stubs take off.
+ */
+const OWN_MOCKS: Record<string, string> = {
+  'scripts/shelf/shelf-prefetch.test.ts': "reads each Link's prefetch prop",
+  'scripts/system/app-link.test.ts': "reads AppLink's prefetch prop",
+  'scripts/today/today-prefetch.test.ts': "reads each Link's prefetch prop",
 }
 
 /** What a file wires next/link to: one target per resolve hook or mock. */
@@ -197,7 +209,8 @@ function wiredTargets(file: string, source: string) {
  * in NOT_STAND_INS. A wiring it cannot read fails, so a new form is caught.
  */
 function problem(file: string, source: string) {
-  if (!MENTION.test(source) || file in NOT_STAND_INS) return undefined
+  if (!MENTION.test(source) || file in NOT_STAND_INS || file in OWN_MOCKS)
+    return undefined
   const targets = wiredTargets(file, source)
   if (targets.length === 0)
     return `${file} mentions next/link, but no resolve hook or vi.mock in it points at ${STUB}`
@@ -227,7 +240,10 @@ describe('every next/link stand-in', () => {
   })
 
   it('lists only files that still mention next/link', () => {
-    for (const file of Object.keys(NOT_STAND_INS))
+    for (const file of [
+      ...Object.keys(NOT_STAND_INS),
+      ...Object.keys(OWN_MOCKS),
+    ])
       expect(MENTION.test(text(file)), file).toBe(true)
   })
 
