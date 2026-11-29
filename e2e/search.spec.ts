@@ -162,6 +162,34 @@ test.describe('with script', () => {
       })
     ).toBeVisible()
     await expect(field(page)).toHaveValue('noo')
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Search is unavailable' })
+    ).toHaveCount(1)
+  })
+
+  test('one letter sends nothing; the second sends the search', async ({
+    page,
+  }) => {
+    await page.goto('/search')
+    await field(page).pressSequentially('n')
+    await page.waitForTimeout(400)
+    await expect(page.getByText('Find a writer or an article.')).toBeVisible()
+    await expect(page).toHaveURL(/\/search$/)
+    await field(page).pressSequentially('o')
+    await expect(
+      page.getByRole('region', { name: 'Writers' }).getByRole('link').first()
+    ).toBeVisible()
+    await expect(page).toHaveURL(/\/search\?q=no$/)
+  })
+
+  test('a backend still building its index says so, not "Nothing for"', async ({
+    page,
+  }) => {
+    await page.goto('/search?q=zebra&index=building')
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Search is not ready yet.' })
+    ).toBeVisible()
+    await expect(page.getByText(/Nothing for/)).toHaveCount(0)
   })
 
   test('a tap anywhere on a result opens the article', async ({ page }) => {

@@ -10,7 +10,8 @@ export function normalizeQuery(raw: unknown): string {
   const first = Array.isArray(raw) ? raw[0] : raw
   if (typeof first !== 'string') return ''
   let text = ''
-  for (const char of first) {
+  // Only the start is looked at: no long input is walked in full.
+  for (const char of first.slice(0, QUERY_MAX * 4)) {
     const code = char.codePointAt(0)!
     // Control characters become spaces.
     text += code < 0x20 || code === 0x7f ? ' ' : char

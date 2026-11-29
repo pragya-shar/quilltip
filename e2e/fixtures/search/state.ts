@@ -66,25 +66,37 @@ const WRITERS: SearchWriter[] = [
   writer('Aleksandra Wiśniewska-Kowalczyk', 'aleksandra'),
 ]
 
-/** What a normalized query finds: every word must appear. */
-export function findFixture(q: string): SearchFound {
+/** What a normalized query finds: every word must appear. While the index
+ * is `building`, writers are found by the start of their handle only and
+ * the answer says so. */
+export function findFixture(q: string, building = false): SearchFound {
   const words = q.toLowerCase().split(' ').filter(Boolean)
   const has = (text: string) =>
     words.every((w) => text.toLowerCase().includes(w))
   return {
-    writers: WRITERS.filter((w) => has(`${w.name} ${w.username}`)).slice(0, 3),
+    writers: WRITERS.filter((w) =>
+      building
+        ? w.username.startsWith(words[0] ?? '')
+        : has(`${w.name} ${w.username}`)
+    ).slice(0, 3),
     articles: ARTICLES.filter((a) => has(`${a.title} ${a.first}`)),
+    incomplete: building,
   }
 }
 
 /**
  * One fixture page from its query string: `q` (normalized as the page does)
- * and `backend`: up (default) or down (the read fails).
+ * and `backend`: up (default) or down (the read fails); `index=building`:
+ * the backend's reading index is not complete yet.
  */
 export function searchData(search: string): SearchData {
   const params = new URLSearchParams(search)
   const q = normalizeQuery(params.get('q') ?? '')
   if (!q) return { status: 'empty' }
   if (params.get('backend') === 'down') return { status: 'unreachable', q }
-  return { status: 'ready', q, found: findFixture(q) }
+  return {
+    status: 'ready',
+    q,
+    found: findFixture(q, params.get('index') === 'building'),
+  }
 }

@@ -23,6 +23,8 @@ test.each([
     'https://www.quilltip.me/search?q=lamp%20post',
   ],
   ['/articles?q=%20%20', 'https://www.quilltip.me/'],
+  // An empty q gives way to the older search parameter.
+  ['/articles?q=&search=lamp', 'https://www.quilltip.me/search?q=lamp'],
   [
     `/articles?q=${'a'.repeat(300)}`,
     `https://www.quilltip.me/search?q=${'a'.repeat(100)}`,

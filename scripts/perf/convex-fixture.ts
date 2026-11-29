@@ -309,7 +309,8 @@ export function answerFixtureQuery(
         .toLowerCase()
         .split(/\s+/)
         .filter(Boolean)
-      if (words.length === 0) return { value: { writers: [], articles: [] } }
+      if (words.length === 0)
+        return { value: { writers: [], articles: [], incomplete: false } }
       const has = (text: string) =>
         words.every((word) => text.toLowerCase().includes(word))
       return {
@@ -334,6 +335,7 @@ export function answerFixtureQuery(
               writer: { name: FIXTURE_AUTHOR.name, username: FIXTURE_WRITER },
               readMinutes: article.readTime,
             })),
+          incomplete: false,
         },
       }
     }

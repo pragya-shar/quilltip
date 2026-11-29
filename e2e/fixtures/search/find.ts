@@ -15,7 +15,11 @@ export function useSearchFind(q: string): SearchFound | undefined {
     const wait = setTimeout(
       () => {
         if (params.get('live') === 'down') setFailed(true)
-        else setFound({ q, found: findFixture(q) })
+        else
+          setFound({
+            q,
+            found: findFixture(q, params.get('index') === 'building'),
+          })
       },
       Number(params.get('latency') ?? 40)
     )

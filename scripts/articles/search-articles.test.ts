@@ -8,7 +8,13 @@ import type { MutationCtx } from '../../convex/_generated/server'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import { syncReadingRoomWriter } from '../../convex/lib/readingRoomIndex'
-import { SEARCH_LIMIT, WRITER_LIMIT } from '../../convex/search'
+import {
+  SEARCH_LIMIT,
+  SEARCH_QUERY_MAX,
+  SEARCH_TERMS_MAX,
+  WRITER_LIMIT,
+  searchQueryOf,
+} from '../../convex/search'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -76,10 +82,20 @@ test('published articles that match, with their writer and first sentence; never
         readMinutes: expect.any(Number),
       },
     ],
+    // No reading index here: the answer says so.
+    incomplete: true,
   })
-  const none = { writers: [], articles: [] }
-  expect(await t.query(api.search.find, { q: 'zebra' })).toEqual(none)
-  expect(await t.query(api.search.find, { q: '   ' })).toEqual(none)
+  expect(await t.query(api.search.find, { q: 'zebra' })).toEqual({
+    writers: [],
+    articles: [],
+    incomplete: true,
+  })
+  // An empty query reads nothing, not even the index's state.
+  expect(await t.query(api.search.find, { q: '   ' })).toEqual({
+    writers: [],
+    articles: [],
+    incomplete: false,
+  })
 })
 
 test(`at most ${SEARCH_LIMIT} results, and a long query is cut, not refused`, async () => {
@@ -108,7 +124,7 @@ async function writer(
   ctx: MutationCtx,
   username: string,
   name?: string,
-  publishes = true
+  publishes: boolean | 'placeholder' = true
 ) {
   const id = await ctx.db.insert('users', {
     email: `${username}@example.test`,
@@ -121,7 +137,7 @@ async function writer(
   if (publishes) {
     await ctx.db.insert('articles', {
       slug: `${username}-first`,
-      title: 'First light',
+      title: publishes === 'placeholder' ? 'Untitled' : 'First light',
       content: body('kettle'),
       published: true,
       publishedAt: 1,
@@ -131,10 +147,18 @@ async function writer(
       createdAt: 1,
       updatedAt: 1,
     })
-    await syncReadingRoomWriter(ctx, (await ctx.db.get(id))!, true)
+    if (publishes === true)
+      await syncReadingRoomWriter(ctx, (await ctx.db.get(id))!, true)
   }
   return id
 }
+
+const complete = (ctx: MutationCtx) =>
+  ctx.db.insert('readingRoomIndexState', {
+    version: 1,
+    cursor: null,
+    complete: true,
+  })
 
 test('writers by the start of their handle; never one with nothing published', async () => {
   const t = convexTest(schema, modules)
@@ -179,4 +203,92 @@ test(`at most ${WRITER_LIMIT} writers`, async () => {
   const { writers } = await t.query(api.search.find, { q: 'ana' })
   expect(writers).toHaveLength(WRITER_LIMIT)
   expect(writers[0]!.username).toBe('ana')
+})
+
+test('a writer with only a placeholder article is never found', async () => {
+  for (const indexed of [false, true]) {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      await writer(ctx, 'noor', 'Noor Haddad')
+      await writer(ctx, 'noorish', 'Noor Draft', 'placeholder')
+      if (indexed) await complete(ctx)
+    })
+    const { writers, incomplete } = await t.query(api.search.find, {
+      q: 'noor',
+    })
+    expect(writers.map((w) => w.username)).toEqual(['noor'])
+    expect(incomplete).toBe(!indexed)
+  }
+})
+
+test('a leading "@" on a handle is ignored, in either form', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    await writer(ctx, 'noor', 'Noor Haddad')
+    await complete(ctx)
+  })
+  for (const q of ['@noor', '＠noor', '@@NOOR'])
+    expect((await t.query(api.search.find, { q })).writers, q).toMatchObject([
+      { username: 'noor' },
+    ])
+})
+
+test('accents and case do not count in a name', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    await writer(ctx, 'rc', 'Renée Côté')
+    await complete(ctx)
+  })
+  // The index keeps accents, so a word is found through a piece without
+  // one ("ren"); the comparison then ignores them.
+  for (const q of ['renee', 'RENÉE', 'renee cote'])
+    expect((await t.query(api.search.find, { q })).writers, q).toMatchObject([
+      { username: 'rc' },
+    ])
+})
+
+test('a name is found among many writers who share a piece of it', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    // Thirty writers share "ann" with the one wanted.
+    for (let i = 0; i < 30; i++) await writer(ctx, `ann${i}`, `Ann ${i}`)
+    await writer(ctx, 'jo', 'Joanna Price')
+    await complete(ctx)
+  })
+  expect(
+    (await t.query(api.search.find, { q: 'joanna' })).writers
+  ).toMatchObject([{ username: 'jo' }])
+})
+
+test('an article link escapes its parts', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const noor = await writer(ctx, 'noor', 'Noor Haddad', false)
+    await article(ctx, noor, 'café-notes', 'saffron')
+  })
+  expect(
+    (await t.query(api.search.find, { q: 'saffron' })).articles[0]!.href
+  ).toBe('/noor/caf%C3%A9-notes')
+})
+
+test('the query keeps 100 characters and 16 words, and looks at no more', () => {
+  expect(searchQueryOf('  lamp \n\t post  ')).toBe('lamp post')
+  const long = `${'a'.repeat(SEARCH_QUERY_MAX - 1)} hidden`
+  expect(searchQueryOf(long)).toBe('a'.repeat(SEARCH_QUERY_MAX - 1))
+  const many = Array.from({ length: 50 }, (_, i) => `w${i}`).join(' ')
+  expect(searchQueryOf(many).split(' ')).toHaveLength(SEARCH_TERMS_MAX)
+  // Past 400 characters nothing is read, so a huge query costs nothing.
+  expect(searchQueryOf(`${' '.repeat(400)}lamp`)).toBe('')
+})
+
+test('fifty one-letter words still answer', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const noor = await writer(ctx, 'noor', 'Noor Haddad', false)
+    await article(ctx, noor, 'lamp', 'lamp')
+  })
+  const q = Array.from({ length: 50 }, () => 'a').join(' ')
+  await expect(t.query(api.search.find, { q })).resolves.toMatchObject({
+    writers: [],
+  })
 })

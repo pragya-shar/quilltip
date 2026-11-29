@@ -12,7 +12,8 @@ export const redirects: readonly Redirect[] = [
   {
     from: '/articles',
     to: (url) => {
-      const q = url.searchParams.get('q') ?? url.searchParams.get('search')
+      // An empty `q` gives way to `search`.
+      const q = url.searchParams.get('q') || url.searchParams.get('search')
       const href = searchHref(q ?? '')
       return href === '/search' ? '/' : href
     },

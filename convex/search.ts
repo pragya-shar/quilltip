@@ -14,6 +14,10 @@ export const WRITER_LIMIT = 3
 export const WRITER_SCAN = 24
 /** The longest query text, in characters (the page sends no more). */
 export const SEARCH_QUERY_MAX = 100
+/** The most words a query keeps: the full-text index takes no more. */
+export const SEARCH_TERMS_MAX = 16
+/** The most characters looked at before anything else runs. */
+const RAW_MAX = 400
 
 const articleValidator = v.object({
   articleId: v.id('articles'),
@@ -31,23 +35,45 @@ const writerValidator = v.object({
   href: v.string(),
 })
 
-function normalized(raw: string) {
-  return raw.replace(/\s+/g, ' ').trim().slice(0, SEARCH_QUERY_MAX)
+/** The query as it is searched: at most RAW_MAX characters looked at,
+ * whitespace collapsed, at most SEARCH_QUERY_MAX characters and
+ * SEARCH_TERMS_MAX words. */
+export function searchQueryOf(raw: string): string {
+  return raw
+    .slice(0, RAW_MAX)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, SEARCH_QUERY_MAX)
+    .trim()
+    .split(' ')
+    .slice(0, SEARCH_TERMS_MAX)
+    .join(' ')
+}
+
+/** Lower case with accents removed, so "cafe" matches "Café". */
+function folded(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 }
 
 /**
  * Published articles matching a query, best match first: one read of the
  * full-text index over title, excerpt, body and tags (`search_listing`;
  * the last word matches as a prefix), at most SEARCH_LIMIT rows, plus one
- * writer read per row.
+ * writer read per row. A refused read (a query the index cannot take)
+ * finds nothing.
  */
 async function articlesFor(ctx: QueryCtx, q: string) {
-  const rows = await ctx.db
-    .query('articles')
-    .withSearchIndex('search_listing', (s) =>
-      s.search('searchContent', q).eq('published', true)
-    )
-    .take(SEARCH_LIMIT)
+  let rows: Doc<'articles'>[]
+  try {
+    rows = await ctx.db
+      .query('articles')
+      .withSearchIndex('search_listing', (s) =>
+        s.search('searchContent', q).eq('published', true)
+      )
+      .take(SEARCH_LIMIT)
+  } catch {
+    return []
+  }
   const results = []
   for (const article of rows) {
     if (!article.published || !article.slug.trim()) continue
@@ -72,10 +98,11 @@ async function articlesFor(ctx: QueryCtx, q: string) {
   return results
 }
 
-/** How well a writer matches: 0 is best. Undefined when a word is missing. */
+/** How well a writer matches: 0 is best. Undefined when a word is missing.
+ * Accents and case do not count. */
 function writerRank(user: Doc<'users'>, terms: string[]) {
-  const handle = user.username.toLowerCase()
-  const name = (user.name ?? '').toLowerCase()
+  const handle = folded(user.username)
+  const name = folded(user.name ?? '')
   const text = `${name} ${handle}`
   if (!terms.every((term) => text.includes(term))) return undefined
   const whole = terms.join(' ')
@@ -85,54 +112,83 @@ function writerRank(user: Doc<'users'>, terms: string[]) {
   return 3
 }
 
-/**
- * Writers with at least one published article whose name or handle has
- * every word of the query, best match first, at most WRITER_LIMIT. Two
- * bounded reads of at most WRITER_SCAN rows each: handles that start with
- * the longest word (`users.by_username_lower`), then, once the reading
- * index is complete, the writer index by a fragment of that word
- * (`readingRoomWriters.by_grams`, name and handle), which finds a word
- * inside a name. Each candidate costs one user read and, from the handle
- * read, one article index read.
- */
-async function writersFor(ctx: QueryCtx, q: string) {
-  const terms = q.toLowerCase().split(' ').filter(Boolean)
-  const longest = [...terms].sort((a, b) => b.length - a.length)[0]
-  if (!longest) return []
-  const candidates = new Map<Id<'users'>, boolean>()
-  const byHandle = await ctx.db
-    .query('users')
-    .withIndex('by_username_lower', (r) =>
-      r.gte('usernameLower', longest).lt('usernameLower', `${longest}￿`)
-    )
-    .take(WRITER_SCAN)
-  for (const user of byHandle) candidates.set(user._id, false)
-  if ((await getReadingRoomIndexState(ctx))?.complete) {
-    const needle = token(longest.slice(0, 3).split(''))
-    const byGrams = await ctx.db
+/** Rows read for each piece of a word in the writer index. */
+export const WRITER_PIECE_SCAN = 12
+
+/** The 3-character pieces of a word as the writer index stores them (the
+ * word itself when shorter): its first, middle and last, so a piece many
+ * names share does not hide the rarer ones. */
+function piecesOf(word: string): string[] {
+  const chars = word.split('')
+  if (chars.length <= 3) return [token(chars)]
+  const at = [0, Math.floor((chars.length - 3) / 2), chars.length - 3]
+  return [...new Set(at.map((i) => token(chars.slice(i, i + 3))))]
+}
+
+/** A writer has an article the lists may show. */
+async function publishes(ctx: QueryCtx, id: Id<'users'>, indexed: boolean) {
+  if (indexed)
+    // The writer index holds a row exactly while the writer has one.
+    return !!(await ctx.db
       .query('readingRoomWriters')
-      .withSearchIndex('by_grams', (s) => s.search('grams', needle))
+      .withIndex('by_author', (r) => r.eq('authorId', id))
+      .first())
+  const rows = await ctx.db
+    .query('articles')
+    .withIndex('by_author_published', (r) =>
+      r.eq('authorId', id).eq('published', true)
+    )
+    .take(3)
+  return rows.some((row) => !!row.slug.trim() && isArticleListingReady(row))
+}
+
+/**
+ * Writers with at least one article the lists may show, whose name or
+ * handle has every word of the query (accents and case aside), best match
+ * first, at most WRITER_LIMIT. Once the reading index is complete: the
+ * writer index (`readingRoomWriters.by_grams`, name and handle) by the
+ * first, middle and last 3-character piece of the longest word,
+ * WRITER_PIECE_SCAN rows each. Before that: handles that start
+ * with the longest word (`users.by_username_lower`), at most WRITER_SCAN,
+ * each checked for a listable article. A leading "@" is ignored.
+ */
+async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
+  const terms = folded(q)
+    .split(' ')
+    .map((term) => term.replace(/^[@＠]+/, ''))
+    .filter(Boolean)
+  const raw = q
+    .toLowerCase()
+    .split(' ')
+    .map((term) => term.replace(/^[@＠]+/, ''))
+    .filter(Boolean)
+  const longest = [...raw].sort((a, b) => b.length - a.length)[0]
+  if (!longest || terms.length === 0) return []
+  const candidates = new Set<Id<'users'>>()
+  if (indexed) {
+    for (const piece of piecesOf(longest)) {
+      const rows = await ctx.db
+        .query('readingRoomWriters')
+        .withSearchIndex('by_grams', (s) => s.search('grams', piece))
+        .take(WRITER_PIECE_SCAN)
+      for (const row of rows) candidates.add(row.authorId)
+    }
+  } else {
+    const rows = await ctx.db
+      .query('users')
+      .withIndex('by_username_lower', (r) =>
+        r.gte('usernameLower', longest).lt('usernameLower', `${longest}￿`)
+      )
       .take(WRITER_SCAN)
-    // A writer index row exists only while its writer has a published
-    // article, so these need no article read.
-    for (const row of byGrams) candidates.set(row.authorId, true)
+    for (const user of rows) candidates.add(user._id)
   }
   const ranked: { rank: number; user: Doc<'users'> }[] = []
-  for (const [id, publishes] of candidates) {
+  for (const id of candidates) {
     const user = await ctx.db.get(id)
-    const username = user?.username.trim()
-    if (!user || !username) continue
+    if (!user?.username.trim()) continue
     const rank = writerRank(user, terms)
     if (rank === undefined) continue
-    if (!publishes) {
-      const published = await ctx.db
-        .query('articles')
-        .withIndex('by_author_published', (r) =>
-          r.eq('authorId', id).eq('published', true)
-        )
-        .first()
-      if (!published) continue
-    }
+    if (!(await publishes(ctx, id, indexed))) continue
     ranked.push({ rank, user })
   }
   ranked.sort(
@@ -150,21 +206,26 @@ async function writersFor(ctx: QueryCtx, q: string) {
 
 /**
  * One search over writers and articles, for the search page and for
- * results as a person types. The query is cut to SEARCH_QUERY_MAX
- * characters with whitespace collapsed; an empty query reads nothing.
+ * results as a person types (`searchQueryOf` shapes the query; an empty
+ * one reads nothing). `incomplete`: the reading index is still being
+ * built, so writers are found by handle only and the page says Search is
+ * not fully ready when it finds nothing.
  */
 export const find = query({
   args: { q: v.string() },
   returns: v.object({
     writers: v.array(writerValidator),
     articles: v.array(articleValidator),
+    incomplete: v.boolean(),
   }),
   handler: async (ctx, args) => {
-    const q = normalized(args.q)
-    if (!q) return { writers: [], articles: [] }
+    const q = searchQueryOf(args.q)
+    if (!q) return { writers: [], articles: [], incomplete: false }
+    const indexed = (await getReadingRoomIndexState(ctx))?.complete === true
     return {
-      writers: await writersFor(ctx, q),
-      articles: await articlesFor(ctx, q),
+      writers: await writersFor(ctx, q, indexed),
+      articles: await articlesFor(ctx, q.replace(/(^|\s)[@＠]+/g, '$1')),
+      incomplete: !indexed,
     }
   },
 })

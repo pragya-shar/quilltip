@@ -12,6 +12,19 @@ import type { SearchFound } from './types'
  */
 export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
   const { writers, articles } = found
+  // A backend still building its index may miss what it has: never say
+  // "Nothing for" then.
+  if (writers.length === 0 && articles.length === 0 && found.incomplete)
+    return (
+      <div className="qt-search__none">
+        <Heading level={2} variant="title">
+          Search is not ready yet.
+        </Heading>
+        <p>
+          It is still learning the writers and articles here. Try again soon.
+        </p>
+      </div>
+    )
   if (writers.length === 0 && articles.length === 0)
     return (
       <div className="qt-search__none">

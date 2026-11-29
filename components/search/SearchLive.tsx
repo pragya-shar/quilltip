@@ -9,8 +9,17 @@ import { SearchResults } from './SearchResults'
 import { normalizeQuery, searchHref } from './query'
 import type { SearchData, SearchFound } from './types'
 
-/** How long typing must pause before the query is sent, in ms. */
-export const SETTLE_MS = 80
+/** How long typing must pause before the query is sent, in ms: longer on
+ * a touch screen, where keys come slower, so a word is one call, not one
+ * per letter. */
+export const SETTLE_MS = { fine: 80, touch: 180 } as const
+/** The fewest characters typing sends; Enter sends any query. */
+export const SEARCH_MIN_CHARS = 2
+
+const settleMs = () =>
+  typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    ? SETTLE_MS.touch
+    : SETTLE_MS.fine
 
 /**
  * The field and what it finds. The server draws the first results for the
@@ -39,11 +48,11 @@ export function SearchLive({ initial }: { initial: SearchData }) {
 
   useEffect(() => {
     const q = normalizeQuery(text)
-    if (!q) {
+    if (Array.from(q).length < SEARCH_MIN_CHARS) {
       setSettled('')
       return
     }
-    const wait = setTimeout(() => setSettled(q), SETTLE_MS)
+    const wait = setTimeout(() => setSettled(q), settleMs())
     return () => clearTimeout(wait)
   }, [text])
 
@@ -101,13 +110,17 @@ export function SearchLive({ initial }: { initial: SearchData }) {
         )}
       </div>
       <p className="qt-visually-hidden" role="status">
-        {shown.status === 'ready' ? countOf(shown.found) : ''}
+        {shown.status === 'ready'
+          ? countOf(shown.found)
+          : shown.status === 'unreachable'
+            ? 'Search is unavailable'
+            : ''}
       </p>
     </>
   )
 }
 
-function countOf({ writers, articles }: SearchFound) {
+function countOf({ writers, articles, incomplete }: SearchFound) {
   const parts = [
     writers.length
       ? `${writers.length} writer${writers.length > 1 ? 's' : ''}`
@@ -116,5 +129,6 @@ function countOf({ writers, articles }: SearchFound) {
       ? `${articles.length} article${articles.length > 1 ? 's' : ''}`
       : '',
   ].filter(Boolean)
-  return parts.length ? parts.join(', ') : 'Nothing found'
+  if (parts.length) return parts.join(', ')
+  return incomplete ? 'Search is not ready yet' : 'Nothing found'
 }
