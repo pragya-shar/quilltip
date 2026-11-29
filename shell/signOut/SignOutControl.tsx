@@ -4,11 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { loadSignOutFlow, warmSignOutFlowWhenIdle } from './loadSignOutFlow'
-import {
-  endOnThisDevice,
-  noteSignedOutThisDevice,
-  UNVERIFIED_SIGN_OUT,
-} from './thisDevice'
+import { endOnThisDevice, UNVERIFIED_SIGN_OUT } from './thisDevice'
 import type { SignOutWarning } from './types'
 import { useSignOutViewer } from './viewer'
 
@@ -34,9 +30,10 @@ type SignOutControlProps = {
  *
  * Only the button is in a page's first load. The flow and the dialog are
  * one chunk, warmed once the page is idle and loaded on press. If it does
- * not load, the press says so, with Try again and a sign-out on this
- * device that needs neither that code nor the server (`endOnThisDevice`):
- * Sign out never does nothing.
+ * not load, the press says so, with Try again and a sign-out that needs
+ * none of that code (`endOnThisDevice`: the server is asked, bounded, and
+ * the sign-in ends on this device either way): Sign out never does
+ * nothing.
  */
 export function SignOutControl({
   signOut,
@@ -68,9 +65,9 @@ export function SignOutControl({
         return
       }
       if (outcome === 'this-device') {
-        // Ended here only: said on the sign-in page, reached with a full
-        // page load so no copy of the token stays in memory.
-        noteSignedOutThisDevice()
+        // Ended here only (noted by the sign-out): said on the sign-in
+        // page, reached with a full page load so no copy of the token
+        // stays in memory.
         window.location.replace('/signin')
         return
       }
@@ -134,7 +131,13 @@ export function SignOutControl({
         >
           <Button
             variant="quiet"
-            onClick={() => setUnverified(!endOnThisDevice())}
+            loading={leaving}
+            onClick={() => {
+              setLeaving(true)
+              void endOnThisDevice(signOut)
+                .then((ended) => setUnverified(!ended))
+                .finally(() => setLeaving(false))
+            }}
           >
             Sign out on this device
           </Button>
