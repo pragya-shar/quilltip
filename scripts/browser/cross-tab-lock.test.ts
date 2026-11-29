@@ -56,6 +56,8 @@ describe('withCrossTabLock', () => {
     })
     expect(tried).toEqual({ ran: false, reason: 'held' })
     expect(ran).toBe(false)
+    // The holder's callback starts in a later task.
+    await new Promise((r) => setTimeout(r, 5))
     release()
     expect(await holder).toEqual({ ran: true, value: undefined })
   })

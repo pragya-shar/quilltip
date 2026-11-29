@@ -53,15 +53,18 @@ export type OutboxEntry = {
   originId?: string
   /** The user and session in which the reader last pressed Send. */
   pressedFor?: string
-  /** Kept unsigned through an account switch away: never sent by itself
-   * again, only when its reader presses Send on it. */
+  /** Never sent by itself again, only when its reader presses Send on it:
+   * kept unsigned through an account switch away, or signed here and
+   * stopped before it left. */
   waiting?: true
 }
 
-/** A signed request can be replayed by its reader. An unsigned request
- * from an older or unknown session needs a fresh press. */
+/** A signed request that may have left can be replayed by its reader. An
+ * unsigned request from an older or unknown session, and any entry marked
+ * waiting (a voucher signed here that never left included), needs a fresh
+ * press. */
 export function waitsForReader(entry: OutboxEntry, pair: string): boolean {
-  return !entry.submit && (entry.waiting === true || entry.pressedFor !== pair)
+  return entry.waiting === true || (!entry.submit && entry.pressedFor !== pair)
 }
 
 /** Prepared tips expire after 5 minutes on the server; stop just before. */

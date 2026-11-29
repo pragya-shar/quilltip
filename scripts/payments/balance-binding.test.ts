@@ -17,6 +17,7 @@ import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { installWebLocks } from '../browser/webLocks'
+import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import {
   shellController,
   shellRuntime,
@@ -152,6 +153,7 @@ const target: TipTarget = { kind: 'article', articleId: ARTICLE }
 let root: Root | null = null
 let detach: (() => void) | null = null
 afterEach(async () => {
+  forgetEngineMemory()
   // A new browser for the next test: no lock left held by a send that
   // never ends.
   installWebLocks(true)
@@ -443,60 +445,75 @@ describe('the real shell and engine', () => {
     )
   })
 
-  it('carry no control state of A’s into B’s session, and send B’s press for B', async () => {
-    // A's balance is under the smallest tip: A's press leaves the control
-    // saying how much A has, a phase only the control state holds.
-    fake.low = A
-    writeToken(A)
-    root = createRoot(document.body.appendChild(document.createElement('div')))
-    await act(async () => root!.render(h(PaymentsShell)))
-    paymentsStore.register('control', { target, meta })
-    await vi.waitFor(
-      () => {
-        const c = paymentsStore.get().tips.control
-        expect(c?.ready).toBe(true)
-        expect(c?.blocked).toBe('balance')
-      },
-      { timeout: 4000 }
-    )
-    await act(async () => paymentsStore.get().tips.control!.tip())
-    expect(paymentsStore.get().tips.control?.state).toMatchObject({
-      phase: 'needs-funds',
-      available: { cents: 6 },
-    })
-    // Every control published for B, from the first.
-    const seenByB: string[] = []
-    const stop = paymentsStore.subscribe(() => {
-      const s = paymentsStore.get()
-      const c = s.tips.control
-      if (s.owner === B && c) seenByB.push(c.state.phase)
-    })
-    try {
-      // Another tab signs in as B; the engine stays mounted and answers
-      // for B.
-      await otherTabSignsIn(B)
-      await serverAnswersFor(B)
+  it.each([
+    [B, 'user-b'],
+    // The same reader in a new session (M08): its control state is new too.
+    [A_AGAIN, 'user-a'],
+  ])(
+    'carry no control state of A’s into the session of %s, and send its press for it',
+    async (next, nextUser) => {
+      // A's balance is under the smallest tip: A's press leaves the control
+      // saying how much A has, a phase only the control state holds.
+      fake.low = A
+      writeToken(A)
+      root = createRoot(
+        document.body.appendChild(document.createElement('div'))
+      )
+      await act(async () => root!.render(h(PaymentsShell)))
+      paymentsStore.register('control', { target, meta })
       await vi.waitFor(
         () => {
-          expect(paymentsStore.get().owner).toBe(B)
-          expect(figure()).toBe('≈ $2.54')
-          expect(paymentsStore.get().tips.control?.ready).toBe(true)
+          const c = paymentsStore.get().tips.control
+          expect(c?.ready).toBe(true)
+          expect(c?.blocked).toBe('balance')
         },
         { timeout: 4000 }
       )
-      expect(paymentsStore.get().tips.control?.state.phase).toBe('idle')
-      expect(seenByB.length).toBeGreaterThan(0)
-      expect(seenByB.filter((phase) => phase !== 'idle')).toEqual([])
-      // B's press is sent once, for B.
       await act(async () => paymentsStore.get().tips.control!.tip())
-      await pause(300)
-      expect(fake.sends).toEqual([
-        { requestId: expect.any(String), userId: 'user-b' },
-      ])
-    } finally {
-      stop()
+      expect(paymentsStore.get().tips.control?.state).toMatchObject({
+        phase: 'needs-funds',
+        available: { cents: 6 },
+      })
+      // Every control published for B, from the first.
+      const seenByB: string[] = []
+      const stop = paymentsStore.subscribe(() => {
+        const s = paymentsStore.get()
+        const c = s.tips.control
+        if (s.owner === next && c) seenByB.push(c.state.phase)
+      })
+      try {
+        // Another tab signs in as B; the engine stays mounted and answers
+        // for B.
+        await otherTabSignsIn(next)
+        await serverAnswersFor(next)
+        await vi.waitFor(
+          () => {
+            expect(paymentsStore.get().owner).toBe(next)
+            expect(figure()).toBe('≈ $2.54')
+            expect(paymentsStore.get().tips.control?.ready).toBe(true)
+          },
+          { timeout: 4000 }
+        )
+        expect(paymentsStore.get().tips.control?.state.phase).toBe('idle')
+        expect(seenByB.length).toBeGreaterThan(0)
+        expect(seenByB.filter((phase) => phase !== 'idle')).toEqual([])
+        // B's press is sent once, for B.
+        await act(async () => paymentsStore.get().tips.control!.tip())
+        await pause(300)
+        expect(fake.sends).toEqual([
+          { requestId: expect.any(String), userId: nextUser },
+        ])
+        // M15: the entry records the pair it was pressed under.
+        expect(
+          createOutbox()
+            .list(nextUser)
+            .map((e) => e.pressedFor)
+        ).toEqual([next])
+      } finally {
+        stop()
+      }
     }
-  })
+  )
 
   it('carry no amount A chose into B’s session', async () => {
     await readyA()
