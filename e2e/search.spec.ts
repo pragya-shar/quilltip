@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 // Search (`/search?q=…`) on its fixture server: the real components,
 // rendered on the server and hydrated in the real shell. Fixture results:
-// "lamp" finds two articles, "noo" two writers, "al" a writer and an
+// "lamp" finds two articles, "no" two writers, "al" a writer and an
 // article, "zebra" nothing; `backend=down` fails the server read,
 // `live=down` every live read, and `latency` delays each live answer (ms).
 
@@ -90,7 +90,7 @@ test.describe('with script', () => {
   }) => {
     await page.goto('/search')
     await page.evaluate(() => ((window as { __same?: number }).__same = 1))
-    await field(page).pressSequentially('noo', { delay: 30 })
+    await field(page).pressSequentially('no', { delay: 30 })
     const writers = page.getByRole('region', { name: 'Writers' })
     await expect(writers.getByRole('link')).toHaveText([
       'Noor Haddad',
@@ -100,7 +100,7 @@ test.describe('with script', () => {
       'href',
       '/noor'
     )
-    await expect(page).toHaveURL(/\/search\?q=noo$/)
+    await expect(page).toHaveURL(/\/search\?q=no$/)
     expect(
       await page.evaluate(() => (window as { __same?: number }).__same)
     ).toBe(1)
