@@ -401,6 +401,11 @@ export const HELP_LABEL = 'Get help'
 export const FAILURE_COPY = {
   /** The client knows the transaction never left: simulation or send refused it. */
   notSent: { title: 'Not sent', detail: 'Nothing was sent.' },
+  /** This browser has no Web Locks, so it cannot keep a quick-tips key. */
+  noQuickTipsHere: {
+    title: 'Not sent',
+    detail: 'Quick tips are not available in this browser. Nothing was sent.',
+  },
   notSentBusy: {
     title: 'Stellar testnet is busy',
     detail: 'Stellar testnet did not accept it. Try again in a minute.',

@@ -612,7 +612,8 @@ async function prepareOnServer(
   const device = await deviceKeyFor(
     scope,
     deps.keys(),
-    sentPublicKeys(sentKeyRequests(c.tabContractId, address, deps.storage()))
+    sentPublicKeys(sentKeyRequests(c.tabContractId, address, deps.storage())),
+    deps.locks()
   )
   const plan = keyPlan({
     latestLedger: clock.sequence,

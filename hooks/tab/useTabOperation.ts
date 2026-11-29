@@ -301,6 +301,16 @@ export function useTabOperation(ctx: TabOperationContext) {
         case 'tab-new-key': {
           const scope = device.scope
           if (!scope) throw new Error('No key scope')
+          // No key is made where it cannot be reserved for one page.
+          if (!services.locksSupported()) {
+            setRunning({
+              ...base,
+              step: null,
+              poll: 'FAILED',
+              failure: FAILURE_COPY.noQuickTipsHere,
+            })
+            return
+          }
           const store = services.keyStore()
           const reuse = pendingLocalKey(device.localKeys ?? [])
           let key: SessionKey | null = reuse

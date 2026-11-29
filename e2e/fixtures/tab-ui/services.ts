@@ -229,6 +229,7 @@ export function createFixtureServices(params: {
     },
 
     keyStore,
+    locksSupported: () => true,
     signingDeps: (readerAddress) => ({
       keys: keyStore(),
       ledger: createLocalLedger(),

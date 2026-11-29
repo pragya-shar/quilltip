@@ -156,6 +156,8 @@ export type TabServices = {
 
   // Session keys (the real library in the app and in the fixture).
   keyStore(): SessionKeyStore
+  /** Whether this browser has Web Locks; without them no key is made. */
+  locksSupported(): boolean
   signingDeps(readerAddress: string): SignTabTipDeps
   /** Server time offset is unknown; this is the device clock. */
   now(): number

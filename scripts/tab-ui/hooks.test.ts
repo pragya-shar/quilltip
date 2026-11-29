@@ -65,6 +65,8 @@ type World = {
   prepareCode: string | null
   listeners: Set<() => void>
   calls: string[]
+  /** false: a browser without Web Locks. */
+  locks?: boolean
 }
 
 function makeServices(world: World, store: SessionKeyStore): TabServices {
@@ -147,6 +149,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     },
     poll: async () => 'SUCCESS',
     keyStore: () => store,
+    locksSupported: () => world.locks !== false,
     signingDeps: (readerAddress) => ({
       keys: store,
       ledger: createLocalLedger(db),
@@ -286,6 +289,29 @@ describe('useTabOperation', () => {
     })
     expect((await store.list(scope)).map((k) => k.info.publicKey)).toEqual(
       first
+    )
+  })
+
+  it('without Web Locks, no key is made and nothing is asked of the wallet', async () => {
+    const world = newWorld(openTab())
+    world.locks = false
+    const store = createSessionKeyStore(db)
+    const services = makeServices(world, store)
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.op !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    expect(await store.list(scope)).toHaveLength(0)
+    expect(world.calls).toEqual([])
+    expect(out.op!.view).toMatchObject({
+      kind: 'progress',
+      flow: 'tab-new-key',
+    })
+    expect(JSON.stringify(out.op!.view)).toContain(
+      'Quick tips are not available in this browser. Nothing was sent.'
     )
   })
 

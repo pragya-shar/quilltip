@@ -219,6 +219,12 @@ the raising contract is not one of this deployment's, the failure is generic.
 | Tab `WithdrawLocked` (41)                                                          | Notice: withdrawal pending                                                        |
 | Anything else, or an unknown raising contract                                      | `failed`, titled "Not sent", the decoded message, ending "Nothing was sent." once |
 
+A browser without Web Locks cannot reserve a quick-tips key for one page, so
+no key is made there. A new-key operation stops before the wallet, as
+`failed`, titled "Not sent", with:
+
+> Quick tips are not available in this browser. Nothing was sent.
+
 ### Transaction outcomes (`viewFromTxOutcome`)
 
 One mapping for every `sendContractCall` outcome: what to show, and what to
