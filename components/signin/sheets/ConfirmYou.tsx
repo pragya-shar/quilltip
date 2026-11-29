@@ -120,6 +120,7 @@ export default function ConfirmYouBody({ close }: SheetBodyProps<unknown>) {
       <div className="qt-confirm__other">
         <span>Not you?</span>
         <SignOutControl
+          variant="quiet"
           signOut={signOut}
           onSignedOut={() => window.location.assign('/')}
         />
