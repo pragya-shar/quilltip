@@ -1,7 +1,8 @@
-import { createServer, type Server } from 'http'
+import http, { createServer, type Server } from 'http'
+import { createServer as createTcpServer } from 'net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { listenOnFreePort } from './listen-on-free-port'
-import { waitUntilStopped } from './prefetch-reads'
+import { STOP_PROBE_MS, waitUntilStopped } from './prefetch-reads'
 
 /**
  * perf:prefetch-reads stops its app between engines (#630) and waits until
@@ -30,12 +31,28 @@ describe('waitUntilStopped', () => {
     const base = await listen(() => {
       probes += 1 // Never answers.
     })
-    const limit = vi.spyOn(AbortSignal, 'timeout')
+    const sent = vi.spyOn(http, 'request')
     await waitUntilStopped(base)
     expect(probes).toBe(1)
     // The probe's own limit, which ends it: 1 s.
-    expect(limit.mock.calls).toEqual([[1000]])
+    expect(STOP_PROBE_MS).toBe(1000)
+    expect(sent.mock.calls.map((call) => call[1])).toEqual([
+      { timeout: STOP_PROBE_MS },
+    ])
   }, 5000)
+
+  it('ends, with no error outside it, when the old server resets every connection', async () => {
+    // A stopping server can reset the connection while the request is
+    // written; fetch turned that into an uncaught error on macOS (#742).
+    const resetting = createTcpServer((socket) => socket.resetAndDestroy())
+    const port = await listenOnFreePort(resetting, '127.0.0.1')
+    try {
+      for (let i = 0; i < 200; i++)
+        await waitUntilStopped(`http://127.0.0.1:${port}`)
+    } finally {
+      resetting.close()
+    }
+  }, 15_000)
 
   it('ends at once when nothing listens', async () => {
     const base = await listen((_, response) => response.end())

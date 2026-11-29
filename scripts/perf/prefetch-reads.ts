@@ -31,6 +31,7 @@ import {
   resetFixtureBackendReads,
   startFixtureBackend,
 } from './fixture-backend'
+import { httpGet, portState } from './port-state'
 import { fixtureBackendPort, startProductionApp } from './production-app'
 import { READING } from './no-script-reading'
 
@@ -106,19 +107,24 @@ async function stopApp(app: Awaited<ReturnType<typeof startProductionApp>>) {
   await waitUntilStopped(app.baseUrl)
 }
 
+/** How long one probe of a stopping app waits for its answer. */
+export const STOP_PROBE_MS = 1000
+
 /**
  * Waits until nothing answers on `baseUrl` (at most `tries` × 100 ms of
- * answers). Each probe gives up after 1 s, so a stopping server that accepts
- * the connection but never answers ends the wait too.
+ * answers). A port that refuses the connection is stopped. On a port that
+ * still takes it, one GET asks the app, with its own limit, so a stopping
+ * server that accepts the connection but never answers ends the wait too.
+ * The probes run on port-state.ts, not fetch: a stopping server can reset
+ * the connection mid-request, which fetch turned into an uncaught error
+ * on macOS (#742).
  */
 export async function waitUntilStopped(baseUrl: string, tries = 100) {
+  const port = Number(new URL(baseUrl).port)
   for (let i = 0; i < tries; i++) {
-    const answering = await fetch(baseUrl + '/login', {
-      signal: AbortSignal.timeout(1000),
-    })
-      .then(() => true)
-      .catch(() => false)
-    if (!answering) return
+    if ((await portState(port)) === 'gone') return
+    const answer = await httpGet(baseUrl + '/login', STOP_PROBE_MS)
+    if (!answer.answered) return
     await sleep(100)
   }
   throw new Error(`The app on ${baseUrl} still answers after it was stopped`)

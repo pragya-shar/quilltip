@@ -1,14 +1,22 @@
+import http from 'http'
 import { connect } from 'net'
 
 /**
- * For tests: whether something listens on 127.0.0.1:`port`, asked with a
+ * Probes of local servers that may be dying, for the perf checks and their
+ * tests (#742). On macOS, fetch to a server that resets the connection while
+ * the request is written threw "setTypeOfService EINVAL" from undici's
+ * socket handler, outside the fetch promise: 8 to 14 uncaught errors per 600
+ * probes. Node's own http client raised none in 5400 probes of the same
+ * server: the reset reaches its request's error handler (ECONNRESET, EPIPE).
+ */
+
+/**
+ * Whether something listens on 127.0.0.1:`port`, asked with a
  * raw TCP connection, not an HTTP request. "listening" when the connection
  * opens, "gone" when it is refused, "unknown" for any other error or no
  * answer within `ms`. The socket has its own error handler and is always
  * destroyed, and no HTTP client runs on it, so a server that dies while it
- * is asked cannot raise an error outside this promise (#742: on macOS,
- * fetch to a dying server once threw "setTypeOfService EINVAL" from
- * undici's socket handler, past the fetch promise).
+ * is asked cannot raise an error outside this promise.
  */
 export function portState(
   port: number,
@@ -39,4 +47,41 @@ export function portState(
 export async function waitUntilGone(port: number) {
   while ((await portState(port)) !== 'gone')
     await new Promise((resolve) => setTimeout(resolve, 100))
+}
+
+/** What an HTTP GET got: the status and body, or no answer and why. */
+export type HttpAnswer =
+  | { answered: true; status: number; body: string }
+  | { answered: false; reason: string }
+
+/**
+ * One GET with Node's http client, ended after `ms`, every failure resolved
+ * here: a refusal, a reset while the request is written or read, or no
+ * answer in time. Used where a fetch could meet a dying server.
+ */
+export function httpGet(url: string, ms: number): Promise<HttpAnswer> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (answer: HttpAnswer) => {
+      if (settled) return
+      settled = true
+      resolve(answer)
+    }
+    const request = http.request(url, { timeout: ms }, (response) => {
+      let body = ''
+      response.setEncoding('utf8')
+      response.on('data', (chunk: string) => (body += chunk))
+      response.on('end', () =>
+        done({ answered: true, status: response.statusCode ?? 0, body })
+      )
+      response.on('error', (error: NodeJS.ErrnoException) =>
+        done({ answered: false, reason: error.code ?? error.message })
+      )
+    })
+    request.on('timeout', () => request.destroy(new Error('no answer in time')))
+    request.on('error', (error: NodeJS.ErrnoException) =>
+      done({ answered: false, reason: error.code ?? error.message })
+    )
+    request.end()
+  })
 }
