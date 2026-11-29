@@ -186,7 +186,13 @@ export function WalletGate({
         className="pay-action"
         key="gate-action"
         // aria-disabled rather than disabled: a disabled button drops focus.
-        onClick={busy ? undefined : handler}
+        onClick={(event) => {
+          if (busy) return
+          // Safari can focus the surrounding group on a pointer click. Record
+          // the button as the opener before the wallet picker takes focus.
+          event.currentTarget.focus({ preventScroll: true })
+          handler()
+        }}
         aria-disabled={busy || undefined}
         aria-busy={busy || undefined}
       >
