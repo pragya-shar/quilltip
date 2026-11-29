@@ -242,7 +242,7 @@ async function keyStepReport(page: Page): Promise<string> {
   const { sentHashes } = (await backend(page)) as unknown as {
     sentHashes: string[]
   }
-  const other = unknownHex(report, new Set([...publicKeys, ...sentHashes]))
+  const other = strayKeyValues(report, new Set([...publicKeys, ...sentHashes]))
   expect(
     other,
     `the key-step report holds only public keys and transaction ids:\n${report}`
@@ -251,14 +251,18 @@ async function keyStepReport(page: Page): Promise<string> {
 }
 
 /**
- * The 64-hex values in a key-step report that are not in `allowed` (the
- * public keys the store gave and the transaction hashes the stand-in gave):
- * any of them could be key material.
+ * The values in a key-step report that could be key material: any 64-hex
+ * value, in either case, that is not in `allowed` (the public keys the store
+ * gave and the transaction hashes the stand-in gave, lowercase), and any
+ * Stellar secret seed in strkey form (`S` and 55 base32 characters), which
+ * is never allowed.
  */
-function unknownHex(report: string, allowed: Set<string>): string[] {
-  return (report.match(/\b[0-9a-f]{64}\b/g) ?? []).filter(
-    (hex) => !allowed.has(hex)
+function strayKeyValues(report: string, allowed: Set<string>): string[] {
+  const hex = (report.match(/\b[0-9a-f]{64}\b/gi) ?? []).filter(
+    (value) => !allowed.has(value.toLowerCase())
   )
+  const seeds = report.match(/\bS[A-Z2-7]{55}\b/g) ?? []
+  return [...hex, ...seeds]
 }
 
 /** Waits; when the wait fails, prints the key-step report, then fails. */
@@ -334,19 +338,28 @@ async function expectKeyTimedOut(
   ).toBeFocused()
 }
 
-test('the key-step report check names a 64-hex value that is no given public key or transaction hash, also in a /tx/ link (#700)', () => {
+test('the key-step report check names a 64-hex value in either case that is no given public key or transaction hash, and any secret seed (#700)', () => {
   const key = 'ab'.repeat(32)
   const hash = `${'0'.repeat(63)}1`
   const other = 'cd'.repeat(32)
   const allowed = new Set([key, hash])
-  const report = `keyStepLog: {"given":["${key}"]}\n- /url: https://stellar.expert/explorer/testnet/tx/${hash}`
-  expect(unknownHex(report, allowed)).toEqual([])
+  // A given key and an issued hash pass, also in upper case.
+  const report = `keyStepLog: {"given":["${key}"]}\n- /url: https://stellar.expert/explorer/testnet/tx/${hash}\nkey ${key.toUpperCase()}`
+  expect(strayKeyValues(report, allowed)).toEqual([])
+  // A 64-hex value the stand-in never gave, also inside a /tx/ link.
   expect(
-    unknownHex(
+    strayKeyValues(
       `${report}\n- /url: https://stellar.expert/explorer/testnet/tx/${other}`,
       allowed
     )
   ).toEqual([other])
+  // The same value in upper case.
+  expect(
+    strayKeyValues(`${report}\nkeyStepLog: ${other.toUpperCase()}`, allowed)
+  ).toEqual([other.toUpperCase()])
+  // A Stellar secret seed in strkey form (not a real key).
+  const seed = `S${'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.repeat(2).slice(0, 55)}`
+  expect(strayKeyValues(`${report}\nseed: ${seed}`, allowed)).toEqual([seed])
 })
 
 for (const width of [375, 1440]) {
