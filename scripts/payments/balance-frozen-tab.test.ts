@@ -245,16 +245,6 @@ function otherTabHolds(requestId: string) {
     () => new Promise<void>((resolve) => (releaseOther = resolve))
   )
 }
-/** The other tab writes the stored outbox; this tab hears its event. */
-async function otherTabWrites(
-  edit: (o: ReturnType<typeof createOutbox>) => void
-) {
-  edit(createOutbox())
-  await act(async () => {
-    window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
-    await Promise.resolve()
-  })
-}
 const control = () => paymentsStore.get().tips.control!
 
 afterEach(async () => {
