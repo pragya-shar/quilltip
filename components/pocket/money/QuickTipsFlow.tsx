@@ -439,13 +439,10 @@ export function QuickTipsFlow({
       </>
     )
   } else if (step.at === 'problem' && step.view.action === 'none') {
-    // Nothing to try again: one way out.
+    // Nothing to try again: the sheet's own Close is the one way out.
     body = (
       <>
         <p className="qt-add__body">{step.view.body}</p>
-        <Button variant="primary" size="l" block onClick={close}>
-          Close
-        </Button>
       </>
     )
   } else if (step.at === 'problem') {

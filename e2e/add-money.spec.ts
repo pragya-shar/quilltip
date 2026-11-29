@@ -670,7 +670,8 @@ test.describe('a browser without Web Locks', () => {
       'This browser cannot use quick tips. An updated browser can.'
     )
     await expect(s.getByRole('button', { name: 'Try again' })).toHaveCount(0)
-    await expect(s.getByRole('button', { name: 'Close' })).toBeVisible()
+    // The sheet's own Close is the one way out.
+    await expect(s.getByRole('button', { name: 'Close' })).toHaveCount(1)
     expect((await log(page)).signed).toEqual([])
   })
 
