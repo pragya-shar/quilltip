@@ -931,3 +931,78 @@ describe('the dry run pages', () => {
     )
   })
 })
+
+describe('a reset mail queued across a deploy or a rollback', () => {
+  // Earlier code queued and accepted `{ to: v.string(), code: v.string() }`,
+  // with `to` the exact stored id. A job whose arguments fail validation
+  // prints them, the code among them, to the deployment's log; so both sides
+  // queue and accept one shape. Dummy addresses and codes only.
+  test('a reset queues { to, code } with the stored id: the shape earlier code accepts', async () => {
+    const t = newTest()
+    await signUp(t, 'Queued.Reader@Example.test')
+    await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: { email: 'queued.reader@EXAMPLE.test', flow: 'reset' },
+    })
+    const jobs = await t.run((ctx) =>
+      ctx.db.system.query('_scheduled_functions').collect()
+    )
+    const queued = jobs.filter((job) => job.name.includes('sendResetEmail'))
+    expect(queued).toHaveLength(1)
+    const args = queued[0]!.args[0] as Record<string, unknown>
+    expect(Object.keys(args).sort()).toEqual(['code', 'to'])
+    expect(args.to).toBe('Queued.Reader@Example.test')
+    expect(typeof args.code).toBe('string')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await t.finishInProgressScheduledFunctions()
+    expect(sent.map((m) => m.to)).toEqual([['Queued.Reader@Example.test']])
+  })
+
+  test('a job queued by earlier code, or by the previous release, mails only the stored address; no code or address in a log line', async () => {
+    const t = newTest()
+    const old = await storedBeforeKeys(t, 'Queue.Old@Example.test')
+    // An older account whose email was stored with spaces at either end.
+    await t.run((ctx) =>
+      ctx.db.patch(old.userId as Id<'users'>, {
+        email: ' Queue.Old@Example.test ',
+      })
+    )
+    const CODE = '24681357'
+    const lines: string[] = []
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+      (method) =>
+        vi
+          .spyOn(console, method)
+          .mockImplementation((...parts: unknown[]) =>
+            lines.push(JSON.stringify(parts))
+          )
+    )
+    const run = (args: { to?: string; accountId?: string; code: string }) =>
+      t.action(internal.passwordReset.sendResetEmail, args)
+    try {
+      // Queued by earlier code (the stored id as `to`).
+      await run({ to: 'Queue.Old@Example.test', code: CODE })
+      // Queued by the previous release of this line.
+      await run({ accountId: 'Queue.Old@Example.test', code: CODE })
+      // Not an exact stored id, or no id: nothing is sent.
+      await run({ to: 'queue.old@example.test', code: CODE })
+      await run({ code: CODE })
+      // The mail provider refuses: logged without the code or the address.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('{}', { status: 500 }))
+      )
+      await run({ to: 'Queue.Old@Example.test', code: CODE })
+    } finally {
+      spies.forEach((spy) => spy.mockRestore())
+    }
+    expect(sent.map((m) => m.to)).toEqual([
+      ['Queue.Old@Example.test'],
+      ['Queue.Old@Example.test'],
+    ])
+    expect(sent.every((m) => m.text.includes(CODE))).toBe(true)
+    expect(lines.some((line) => line.includes('email not sent'))).toBe(true)
+    expect(lines.filter((line) => line.includes(CODE))).toEqual([])
+    expect(lines.filter((line) => /queue\.old/i.test(line))).toEqual([])
+  })
+})
