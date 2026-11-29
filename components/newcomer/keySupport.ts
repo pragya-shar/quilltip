@@ -9,7 +9,13 @@
  * that may pass, a key that came back readable once) is 'yes': the passkey
  * path goes on, and a key that really cannot be made there ends in the
  * sheet's own refusal, with no retry.
+ *
+ * Also 'no' without Web Locks: a key that cannot be reserved for one tab is
+ * never made or offered (lib/addMoney/deviceKey.ts), and this answer comes
+ * before the passkey, never after it.
  */
+import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
+
 export const KEY_SUPPORT_TRIES = 3
 
 type Subtle = Pick<SubtleCrypto, 'generateKey'>
@@ -17,8 +23,11 @@ type Subtle = Pick<SubtleCrypto, 'generateKey'>
 export async function keySupport(
   /** This browser's WebCrypto, or null where there is none. */
   subtle: Subtle | null | undefined = globalThis.crypto?.subtle,
-  tries: number = KEY_SUPPORT_TRIES
+  tries: number = KEY_SUPPORT_TRIES,
+  /** Whether this browser can hold a lock across tabs. */
+  locks: () => boolean = crossTabLocksSupported
 ): Promise<'yes' | 'no'> {
+  if (!locks()) return 'no'
   if (!subtle || typeof subtle.generateKey !== 'function') return 'no'
   let notSupported = 0
   for (let i = 0; i < tries; i++) {
