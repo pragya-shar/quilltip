@@ -592,3 +592,15 @@ test('a passkey account is told only what losing every passkey means', async ({
   await expect(page.getByText(/backup passkey/i)).toHaveCount(0)
   await expect(page.locator('.qt-you')).not.toContainText(/email/i)
 })
+
+test('a backend that does not say the account kind: no sentence on money', async ({
+  page,
+}) => {
+  await open(page, 'older-backend')
+  await expect(
+    page.getByRole('button', { name: 'Delete account' })
+  ).toBeVisible()
+  await expect(page.locator('.qt-you__money')).toHaveCount(0)
+  await expect(page.getByText(ONLY_YOU)).toHaveCount(0)
+  await expect(page.getByText(NO_BACKUP)).toHaveCount(0)
+})

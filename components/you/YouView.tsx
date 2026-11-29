@@ -170,9 +170,13 @@ export function YouView() {
           title={<span className="qt-you__danger">Delete account</span>}
           onPress={() => sheetStack.open(DELETE_ACCOUNT_SHEET)}
         />
-        <p className="qt-you__plain qt-you__money">
-          {view.passkeyAccount ? NO_BACKUP : ONLY_YOU}
-        </p>
+        {/* Only when the backend says which kind of account this is: a
+            sentence for the wrong kind would promise what is not true. */}
+        {view.passkeyAccount === null ? null : (
+          <p className="qt-you__plain qt-you__money">
+            {view.passkeyAccount ? NO_BACKUP : ONLY_YOU}
+          </p>
+        )}
       </section>
 
       <ListRow

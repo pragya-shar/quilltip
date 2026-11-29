@@ -16,8 +16,9 @@ export type YouState = {
     username: string
     bio: string
     avatar: string | null
-    /** The account is a passkey account (users.getCurrentUser). */
-    passkeyAccount?: boolean
+    /** The account is a passkey account (users.getCurrentUser); null: the
+     * backend leaves the field out. */
+    passkeyAccount?: boolean | null
   } | null
   /** Handles other people hold. */
   taken: string[]
@@ -99,7 +100,10 @@ export function query(name: string, args: Record<string, unknown>): unknown {
             _id: 'user-kim',
             email: 'kim@example.test',
             ...user,
-            passkeyAccount: user.passkeyAccount === true,
+            // Left out, as a backend older than the field answers.
+            ...(user.passkeyAccount === null
+              ? {}
+              : { passkeyAccount: user.passkeyAccount === true }),
           }
         : null
     case 'handles:checkHandle': {
