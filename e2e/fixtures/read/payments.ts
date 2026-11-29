@@ -169,8 +169,10 @@ const blocked: TipController['blocked'] =
       ? 'price'
       : null
 /** No amount fits: loading, signed out, unavailable or blocked. */
+// No balance: the layer has no amounts and no limits to offer, as live.
 const noAmount =
   blocked !== null ||
+  scenario === 'no-balance' ||
   scenario === 'loading' ||
   scenario === 'signed-out' ||
   scenario === 'unavailable'
@@ -244,7 +246,13 @@ function balanceView(s: typeof state): BalanceView {
   if (scenario === 'signed-out' || scenario === 'loading') return base.balance
   if (scenario === 'unavailable') return base.balance
   if (scenario === 'no-balance')
-    return { ...base.balance, status: 'none', available: money(0), amounts: [] }
+    return {
+      ...base.balance,
+      status: 'none',
+      available: money(0),
+      amounts: [],
+      limits: null,
+    }
   return {
     ...base.balance,
     available: scenario === 'no-price' ? null : convertedMoney(s.available),

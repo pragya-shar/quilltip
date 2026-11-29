@@ -445,7 +445,13 @@ export function TipBar({
   }, [resumeCeiling, tip.ready, signedOut, tip.amounts.length])
 
   // What a tip at the default would need, when the balance is short.
-  const need = tip.amount ?? balance?.limits?.defaultTip ?? null
+  // A reader with no balance has no amounts yet: the amount the button
+  // stated before (the server's offer) is what they were about to tip.
+  const need =
+    tip.amount ??
+    balance?.limits?.defaultTip ??
+    firstPaint.offer?.amount ??
+    null
 
   // An article that cannot take a tip offers none, to anyone: known from
   // the server render, or from the money layer once it has loaded.

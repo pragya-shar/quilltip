@@ -1374,11 +1374,19 @@ test('with no balance, the button names what it adds money for', async ({
   page,
 }) => {
   await open(page, '&pay=no-balance')
+  const add = page.locator('.qt-read__dock').getByRole('button', {
+    name: 'Add money to tip $1',
+  })
+  await expect(add).toBeVisible()
+  // With a line chosen too: the amount the reader was about to tip.
+  await tapLine(page, 'person next to')
+  await expect(add).toBeVisible()
   await expect(
     page.locator('.qt-read__dock').getByRole('button', {
-      name: 'Add money to tip $1',
+      name: 'Add money',
+      exact: true,
     })
-  ).toBeVisible()
+  ).toHaveCount(0)
 })
 
 // --- The arrival after a first publish (`?live=1`) ----------------------
