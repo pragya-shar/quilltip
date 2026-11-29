@@ -24,7 +24,7 @@ import { useEarlyPress } from '@/hooks/read/useEarlyPress'
 // The store only (a first load may hold it): the session a press is made in.
 import { paymentsStore } from '@/lib/payments/store'
 // The target key alone (no runtime): which target a controller sends for.
-import { targetKey } from '@/lib/payments/target'
+import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type {
   Money,
@@ -185,6 +185,7 @@ function openAddMoney(need: Money | null) {
  * form and adds nothing. A tip does nothing else: it never keeps, follows
  * or shares, and never names the reader.
  */
+
 export function TipBar({
   article,
   firstPaint,
@@ -215,15 +216,10 @@ export function TipBar({
   // the chosen line a moment after the bar shows it: a press waits until the
   // two agree, so a tip is never sent for a target other than the line the
   // button names, and the mark and the receipt name what was sent.
-  const shownKey = targetKey(
-    passage
-      ? { kind: 'passage', articleId: article.id, passage }
-      : { kind: 'article', articleId: article.id }
-  )
   // A controller that names no target is trusted only for the article: a
   // shown line waits for a controller made for it.
   const aligned = tip.target
-    ? targetKey(tip.target) === shownKey
+    ? targetsShown(tip.target, article.id, passage)
     : passage === null
   const balance = live?.balance ?? null
   // Before the layer loads the one amount is the server's, in short form.
