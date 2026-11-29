@@ -4,6 +4,11 @@ import './signin.css'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { Heading } from '@/system/components/Heading'
+import { Notice } from '@/system/components/Notice'
+import {
+  SIGNED_OUT_THIS_DEVICE,
+  takeSignedOutThisDevice,
+} from '@/shell/signOut/thisDevice'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
 import { leaveWhenQuiet } from '@/lib/auth/leaveWhenQuiet'
@@ -98,6 +103,10 @@ export function SignInPage({
     const id = window.setTimeout(() => setWaitedLong(true), HELD_WAIT_MS)
     return () => window.clearTimeout(id)
   }, [])
+  // A sign-out the server did not answer in time ended on this device only:
+  // said once, here (shell/signOut/thisDevice.ts).
+  const [signedOutHere, setSignedOutHere] = useState(false)
+  useEffect(() => setSignedOutHere(takeSignedOutThisDevice()), [])
   // While a held token is being checked the form is hidden (CSS reads the
   // shell's session marker), so a signed-in arrival sees no flash of it.
   const state = arrivedSignedIn
@@ -111,6 +120,11 @@ export function SignInPage({
         {HEADINGS[mode]}
       </Heading>
       {children}
+      {signedOutHere ? (
+        <Notice tone="done" live>
+          {SIGNED_OUT_THIS_DEVICE}
+        </Notice>
+      ) : null}
       <div
         className="qt-signin-page__live"
         data-state={state}
