@@ -3,7 +3,11 @@ import type { api } from '@/convex/_generated/api'
 
 /** What `today.opening` returns. */
 export type TodayResult = FunctionReturnType<typeof api.today.opening>
-export type TodayOpeningArticle = NonNullable<TodayResult['opening']>
+type Opening = NonNullable<TodayResult['opening']>
+/** Older backends and cached openings supply only the full-length version. */
+export type TodayOpeningArticle = Omit<Opening, 'shorter'> & {
+  shorter?: Opening['shorter']
+}
 export type TodayMoreItem = TodayResult['more'][number]
 
 /**
