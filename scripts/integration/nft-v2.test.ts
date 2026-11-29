@@ -173,6 +173,7 @@ async function indexNftEvents(contractIds: string[] = [nftId]) {
     pagination: { limit: 1000 },
   })
   return t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
     events: page.events,
   })
 }

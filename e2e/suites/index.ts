@@ -1,8 +1,10 @@
 /**
  * The rebuilt surfaces' fixture suites. Each package owns one file here and
  * edits only that file; `scripts/fixture-suites.ts` adds these to the suite
- * list, and CI runs them all in one shard (`--suite @surfaces`), in
- * Chromium and WebKit. Ports 4200 and up are for these suites.
+ * list, and CI runs them in one shard (`--suite @surfaces`), in Chromium and
+ * WebKit, except a suite that names a shard of its own (`shard`), which runs
+ * there and which `@surfaces` leaves out. Ports 4200 and up are for these
+ * suites.
  */
 import type { FixtureSuite } from './types'
 import { suites as newcomer } from './newcomer'

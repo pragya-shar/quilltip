@@ -9,28 +9,33 @@
  *    the same pair at once.
  * 2. **An error ends one job only.** Every job catches its own errors and
  *    the chain link always resolves, so a throw never stops later tips.
- *    A job that throws after its signed submit was saved is left in the
- *    outbox for resume (it may have reached the server); one that throws
- *    before is removed and reported failed (nothing was signed, so nothing
- *    can be accepted). A tip whose job keeps throwing is not run again in
+ *    A signed submit is sent only after its save to storage held
+ *    (`sendBalanceTip`). A job that throws after a submit was saved (by
+ *    this job, as it recorded, or by an earlier page) is left in the outbox
+ *    for resume: it may have reached the server. An unsigned tip is reported
+ *    `NOT_SENT` once its entry is discarded. If storage refuses deletion,
+ *    the original request remains pending until it resumes or expires. A tip whose job keeps throwing is not run again in
  *    this page after `maxErrors` attempts; it stays in the outbox until the
  *    server lists it or its prepare window ends.
  * 3. **Bound to one reader.** A queue is created for one user id and reader
  *    address. A job runs only while the current session, the reader address
  *    and the signer's key scope all still equal its own; otherwise it does
  *    nothing and the entry stays, untouched, in that user's outbox.
- * 4. **Account change mid-send.** Convex runs each mutation with the auth of
- *    that moment. A submit that lands before sign-out is accepted for the
- *    reader who signed it; one sent after is refused. Either way the job,
- *    once the account changed, leaves the entry as it is: its saved signed
- *    submit is resubmitted unchanged when that reader signs in again within
- *    the prepare window (the server replays an acceptance, never a second
- *    one), and otherwise it expires and reads as not sent. So each tip is
- *    accepted at most once, whatever the order.
+ * 4. **Account change mid-send.** Before every network call (a prepare, a
+ *    submit, a resend after backoff, a fresh prepare), the job asks whether
+ *    the page's session still names its reader (`bound`, which includes the
+ *    engine's `mayStart`). If not, the call is not made: the job ends with
+ *    the entry left as it is, counted as no error, so the client never asks
+ *    the server for another account. A submit already in flight when the
+ *    account changes may land for the reader who signed it (the server
+ *    replays an acceptance, never a second one). A kept entry is never sent
+ *    again by itself after a switch away and back (the engine marks it
+ *    waiting for its reader). So each tip is accepted at most once, and only
+ *    for the reader who pressed it.
  */
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
-import type { Outbox, OutboxEntry } from './outbox'
-import type { BalanceTipDeps } from './tip'
+import { OUTBOX_TTL_MS, type Outbox, type OutboxEntry } from './outbox'
+import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
 
 export type QueueBinding = { userId: string; readerAddress: string }
@@ -58,6 +63,13 @@ export type SendQueueDeps = {
   convex: Pick<BalanceTipDeps, 'prepareTip' | 'submitTip'>
   newRequestId(): string
   report(requestId: string, job: JobStatus): void
+  /**
+   * Whether a job may start now, read when it starts, not when it was
+   * queued: a job queued behind one in flight starts later, and by then the
+   * session may name someone else (the engine passes its binding check).
+   * False leaves the entry in the outbox for its own reader's next resume.
+   */
+  mayStart?(): boolean
   /** Throwing attempts per tip before this page stops running it. */
   maxErrors?: number
 }
@@ -74,7 +86,7 @@ export type SendQueue = {
 export const MAX_JOB_ERRORS = 3
 
 /** Refusals that mean "not now", not "not this tip": keep the entry. */
-const KEEP_ON_REFUSAL = new Set(['UNAUTHENTICATED'])
+const KEEP_ON_REFUSAL = new Set(['UNAUTHENTICATED', 'NOT_THIS_READER'])
 
 export function createSendQueue(
   binding: QueueBinding,
@@ -86,16 +98,34 @@ export function createSendQueue(
   const queued = new Set<string>()
   const errors = new Map<string, number>()
 
-  /** The context, if it still belongs to this queue's reader. */
+  /** The context, if it still belongs to this queue's reader and the
+   * engine still lets it call the server (`mayStart`, read now). */
   const bound = (): QueueContext | null => {
     if (disposed) return null
     const c = deps.context()
-    return c.binding?.userId === binding.userId &&
-      c.binding.readerAddress === binding.readerAddress &&
-      c.signer?.scope.readerAddress === binding.readerAddress
-      ? c
-      : null
+    if (
+      c.binding?.userId !== binding.userId ||
+      c.binding.readerAddress !== binding.readerAddress ||
+      c.signer?.scope.readerAddress !== binding.readerAddress
+    )
+      return null
+    if (deps.mayStart && !deps.mayStart()) return null
+    return c
   }
+  /** Thrown by a guarded call when the session no longer names this
+   * queue's reader: the call is not made, and the entry stays as it is.
+   * Shaped as a refusal, so the tip flow stops at once instead of
+   * resending. */
+  const NOT_THIS_READER = Object.assign(new Error('not this reader'), {
+    data: {
+      code: 'NOT_THIS_READER',
+      message: 'The session no longer names this reader.',
+    },
+  })
+  const guard =
+    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> =>
+      bound() ? call(...args) : Promise.reject(NOT_THIS_READER)
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
 
@@ -103,37 +133,50 @@ export function createSendQueue(
     const c = bound()
     if (!c || c.keyId === null) return
     const fresh = find(entry.requestId)
-    if (!fresh) return
+    if (!fresh || Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
+    // Whether a signed submit of this tip may have left the device: one
+    // saved by an earlier page, or one this job saved (a submit is sent only
+    // after its save held). Known here, never read back from storage.
+    let saved = !!fresh.submit
     // The control waits on the id it sent; a fresh prepare renames the entry.
     const report = (job: JobStatus) => {
       deps.report(fresh.requestId, job)
       if (current !== fresh.requestId) deps.report(current, job)
     }
+    // A persisted entry can resume after a reload. Only offer a new tip once
+    // the original has been discarded; otherwise keep its existing request.
+    const finishRefusal = (code: string) => {
+      const removed = deps.outbox.remove(current)
+      report(removed ? { status: 'failed', code } : { status: 'sending' })
+    }
     let outcome: TabTipOutcome
     try {
       outcome = await c.signer!.send(fresh, c.keyId, {
-        ...deps.convex,
+        // Each call checks the session again when it is made.
+        prepareTip: guard(deps.convex.prepareTip),
+        submitTip: guard(deps.convex.submitTip),
         newRequestId: deps.newRequestId,
-        saveSubmit: (requestId, submit) =>
-          deps.outbox.update(requestId, { submit }),
+        saveSubmit: (requestId, submit) => {
+          const kept = deps.outbox.update(requestId, { submit })
+          if (kept) saved = true
+          return kept
+        },
         renameRequest: (from, to) => {
-          deps.outbox.update(from, { requestId: to })
+          if (!deps.outbox.update(from, { requestId: to }))
+            throw new Error('Could not save the new tip request ID')
           current = to
         },
       })
-    } catch {
+    } catch (error) {
+      // The session moved on before a call: nothing was asked of the
+      // server for another account, and the entry stays as it is.
+      if (error === NOT_THIS_READER) return
       const n = (errors.get(fresh.requestId) ?? 0) + 1
       errors.set(fresh.requestId, n)
       if (current !== fresh.requestId) errors.set(current, n)
       if (!bound()) return
-      let saved: OutboxEntry | undefined
-      try {
-        saved = find(current)
-      } catch {
-        saved = undefined
-      }
-      if (saved?.submit) {
+      if (saved) {
         // It may have reached the server: leave it for resume.
         report(
           n >= maxErrors
@@ -142,8 +185,9 @@ export function createSendQueue(
         )
         return
       }
-      deps.outbox.remove(current)
-      report({ status: 'failed', code: 'ERROR' })
+      // No signed submit was saved, so none was sent: nothing left the
+      // device.
+      finishRefusal(NOT_SENT)
       return
     }
     if (!bound()) return
@@ -153,16 +197,13 @@ export function createSendQueue(
     }
     if (outcome.kind === 'unconfirmed') return
     if (outcome.kind === 'refused' && KEEP_ON_REFUSAL.has(outcome.code)) return
-    deps.outbox.remove(current)
-    report({
-      status: 'failed',
-      code:
-        outcome.kind === 'refused'
-          ? outcome.code
-          : outcome.kind === 'stopped'
-            ? `STOPPED_${outcome.reason}`
-            : 'UNREACHABLE',
-    })
+    finishRefusal(
+      outcome.kind === 'refused'
+        ? outcome.code
+        : outcome.kind === 'stopped'
+          ? `STOPPED_${outcome.reason}`
+          : 'UNREACHABLE'
+    )
   }
 
   return {

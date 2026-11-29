@@ -1,7 +1,8 @@
 'use node'
 /**
- * The tab settler cron (docs/architecture/v2/05-flows-and-admin.md, section
- * 5.7; 06-app-integration.md, section 6.3). Runs every 10 minutes.
+ * The tab settler (docs/architecture/v2/05-flows-and-admin.md, section
+ * 5.7; 06-app-integration.md, section 6.3). An acceptance schedules a run;
+ * the cron runs every minute as the fallback.
  *
  * Order of checks: `assertBackendTestnet()` (through `readChainEnv`), then
  * `SETTLEMENT_ENABLED=true` and `TAB_CONTRACT_ID`, and only then is
@@ -16,13 +17,14 @@ import { internalAction, type ActionCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { createBackendRpcClient } from './lib/chain/rpc'
 import {
+  HOLD_DUE_RULE,
   dueRuleFromEnv,
   runSettlementCycle,
   type DueRule,
   type SettlementLedger,
   type SettlementSubmitter,
 } from './lib/chain/settler'
-import { MAX_SETTLE_FOLLOW_UPS } from './lib/chain/settleSchedule'
+import { nextRun, settleAfterAcceptMs } from './lib/chain/settleSchedule'
 import { localKeySubmitter } from './lib/chain/settlementSubmitter'
 
 type EnvLike = Record<string, string | undefined>
@@ -69,6 +71,7 @@ export function convexSettlementLedger(ctx: ActionCtx): SettlementLedger {
     },
     openSettlements: () => ctx.runQuery(t.listOpenSettlements, {}),
     sweepExpired: (ledger) => ctx.runMutation(t.sweepExpired, { ledger }),
+    returnParked: (now) => ctx.runMutation(t.returnParked, { now }),
     select: (args) => ctx.runQuery(t.selectCandidates, args),
     reject: async (items) => {
       await ctx.runMutation(t.rejectSettlementVouchers, {
@@ -115,21 +118,23 @@ function log(code: string, details: Record<string, unknown>) {
 
 /**
  * The due rule of a run. The cron applies `TAB_SETTLE_DUE_AGE_MS` and
- * `TAB_SETTLE_DUE_AMOUNT` (defaults 6 h and 5 XLM). A run requested by an
- * acceptance (`settleSchedule.requestSettlement`) settles every ready pair.
+ * `TAB_SETTLE_DUE_AMOUNT` (defaults 30 s and 5 XLM). A run requested by an
+ * acceptance or by a run that left pairs due settles every ready pair.
+ * While settlement is held (`TAB_SETTLE_AFTER_ACCEPT_MS=off`) every run
+ * applies `HOLD_DUE_RULE`, whatever asked for it.
  */
 export function runDueRule(
   requested: boolean,
   env: EnvLike = process.env
 ): DueRule {
+  if (settleAfterAcceptMs(env) === null) return HOLD_DUE_RULE
   const rule = dueRuleFromEnv(env)
   return requested ? { ...rule, ageMs: 0 } : rule
 }
 
 /**
- * Cron, every 10 minutes, and the run an acceptance schedules when
- * `TAB_SETTLE_AFTER_ACCEPT_MS` is set. Does nothing unless settlement is
- * enabled.
+ * The fallback cron, every minute, and the run an acceptance schedules.
+ * Does nothing unless settlement is enabled.
  */
 export const settleDue = internalAction({
   args: {
@@ -168,15 +173,19 @@ export const settleDue = internalAction({
       log,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       due: runDueRule(requested),
+      // The fallback run, while settlement is not held.
+      returnParked: !requested && settleAfterAcceptMs() !== null,
     })
-    // A requested run that found another run or an open settlement asks
-    // again, so the tips that scheduled it do not wait for the cron.
+    // The run has ended and released its lease. A full batch that left
+    // pairs due starts the next run at once; a requested run that met
+    // another run asks again after the delay (`nextRun`).
     const followUp = args.followUp ?? 0
-    if (
-      requested &&
-      (result.status === 'busy' || result.status === 'pending') &&
-      followUp < MAX_SETTLE_FOLLOW_UPS
-    ) {
+    const next = nextRun(result, { requested, followUp })
+    if (next === 'drain') {
+      await ctx.runMutation(internal.tabSettlement.requestDrain, {
+        followUp: followUp + 1,
+      })
+    } else if (next === 'follow-up') {
       await ctx.runMutation(internal.tabSettlement.requestFollowUp, {
         followUp: followUp + 1,
       })

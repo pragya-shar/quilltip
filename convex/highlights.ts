@@ -56,6 +56,53 @@ async function appreciationKey(highlight: Doc<'highlights'>) {
 }
 
 // Get highlights for an article
+/** At most this many of a reader's own lines in one article, each kind. */
+export const MY_KEPT_LINES_LIMIT = 500
+
+/**
+ * The caller's own kept lines in one article, for the reading view: the id,
+ * the offsets and the text only, never another reader's line, name or id.
+ * Signed out, or for an article the caller cannot read, there are none.
+ */
+export const getMyKeptLines = query({
+  args: { articleId: v.id('articles') },
+  returns: v.array(
+    v.object({
+      _id: v.id('highlights'),
+      startOffset: v.number(),
+      endOffset: v.number(),
+      text: v.string(),
+    })
+  ),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) return []
+    const article = await ctx.db.get(args.articleId)
+    if (!article || (!article.published && article.authorId !== userId))
+      return []
+    const mine = async (isPublic: boolean) =>
+      ctx.db
+        .query('highlights')
+        .withIndex('by_article_user_public_removed', (q) =>
+          q
+            .eq('articleId', args.articleId)
+            .eq('userId', userId)
+            .eq('isPublic', isPublic)
+            .eq('removedAt', undefined)
+        )
+        .take(MY_KEPT_LINES_LIMIT)
+    const rows = [...(await mine(false)), ...(await mine(true))]
+    return rows
+      .map((row) => ({
+        _id: row._id,
+        startOffset: row.startOffset,
+        endOffset: row.endOffset,
+        text: row.text,
+      }))
+      .sort((a, b) => a.startOffset - b.startOffset)
+  },
+})
+
 export const getArticleHighlights = query({
   args: {
     articleId: v.id('articles'),

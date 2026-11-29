@@ -6,7 +6,8 @@ export const PRIMARY_NAVIGATION_LINKS: SiteNavigationLink[] = [
   { href: '/write', label: 'Writing desk' },
 ]
 
-export const SETTINGS_PATH = '/settings'
+// The account's place: You (the old settings path redirects there).
+export const SETTINGS_PATH = '/you'
 export const WELCOME_PATH = '/welcome'
 export const SUPPORT_PATH = '/support'
 

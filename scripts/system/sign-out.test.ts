@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   SIGN_OUT_BEFORE,
+  SIGN_OUT_CLEANUPS,
   SIGN_OUT_PACKAGES,
   SIGN_OUT_WARNINGS,
   runBeforeSignOut,
@@ -9,6 +10,32 @@ import {
 } from '@/shell/signOut'
 
 describe('sign-out cleanups (shell/signOut)', () => {
+  it('forgets the device’s mark of an accepted tip, so the next person sees the first-tip lines', async () => {
+    const store: Record<string, string> = {
+      'quilltip:tip-accepted-here': '1',
+      theme: 'dark',
+    }
+    // A reload after the tip set the page's mark; sign-out with no reload.
+    const attrs = new Set(['data-tip-accepted-here', 'data-theme'])
+    vi.stubGlobal('document', {
+      documentElement: { removeAttribute: (a: string) => void attrs.delete(a) },
+    })
+    vi.stubGlobal('localStorage', {
+      removeItem: (k: string) => void delete store[k],
+    })
+    try {
+      const mark = SIGN_OUT_CLEANUPS.find(
+        (c) => c.name === 'the first tip mark'
+      )!
+      await mark.run({ unfinished: [] })
+      expect(store).toEqual({ theme: 'dark' })
+      // The next person in this tab sees the lines without a reload.
+      expect([...attrs]).toEqual(['data-theme'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('has one file per package', () => {
     expect(Object.keys(SIGN_OUT_PACKAGES).sort()).toEqual([
       'newcomer',
@@ -143,7 +170,9 @@ describe('actions before sign-out', () => {
     expect(Date.now() - t0).toBeLessThan(1000)
   })
 
-  it('has none registered yet', () => {
-    expect(SIGN_OUT_BEFORE).toEqual([])
+  it('has the pocket package’s stop of quick-tips keys registered', () => {
+    expect(SIGN_OUT_BEFORE.map((action) => action.name)).toEqual([
+      'stop quick tips keys',
+    ])
   })
 })

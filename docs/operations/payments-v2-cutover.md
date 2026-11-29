@@ -16,6 +16,8 @@ Specification:
 and
 [07-security-and-recovery.md, section 7.4](../architecture/v2/07-security-and-recovery.md#74-failure-recovery).
 Day-to-day contract operations are in the [chain runbook](chain-runbook.md).
+The live cutover's record is in
+[release record, 2026-11-28](release-record-2026-11-28.md).
 Tracking issue: #451.
 
 ## Go or no-go
@@ -61,7 +63,7 @@ later work.
    load only from that origin (stage 1, step 4). The Vercel owner sets the
    site variable.
 8. Before the window closes, `SETTLEMENT_ENABLED` is `true` on the live
-   deployment and the `settle due tab vouchers` cron has run in the last 10
+   deployment and the `settle due tab vouchers` cron has run in the last 2
    minutes (Convex dashboard, **Schedules**, cron jobs). A healthy settler
    run is recorded (stage 3, **Check**: `nothing_due` with `rejected` 0, or a
    verified `confirmed` settlement), and the acceptor check returned
@@ -646,10 +648,20 @@ Once the `live` contract set is configured (stage 3), push backend code only
 while the indexer is caught up and no tab settlement is in flight:
 `/ops/chain` shows a `lastRunAt` within the last 2 minutes and `lagLedgers`
 under 720, and no `tabSettlements` row has status `PREPARED` or `SUBMITTED`.
-Push between two settler runs (every 10 minutes). A settlement that the
+A settler run starts 15 seconds after an accepted tab tip and every minute, so
+hold settlement for the push (`TAB_SETTLE_AFTER_ACCEPT_MS=off`) or push while no
+settlement is open. A settlement that the
 earlier code records just before the push is not held back from the reader's
 free balance until its `TabSettled` event is indexed. At stage 1 no tab exists
 yet, so the condition holds.
+
+After every backend push to the live deployment, run
+`chain/config:refreshChainConfig`, then read `chain/tabReadiness:read`.
+Until the first refresh after a push, the readiness gate reports
+`config_missing`, because the pushed code reads Tab state that only the
+refresh stores. Switch v2 on only when the read reports `"ready": true` with
+no cause (stage 6, **Tab readiness first**). With v2 off the refresh logs no
+`TAB_NOT_READY_*` line, so this read is the check.
 
 Use the same key for the stage 0 export, the stage 1 and stage 4
 `convex run` calls and any restore (section 6.2), so that every command
@@ -863,8 +875,8 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
   cron logs show that they return without work (no contract configured).
   Without v2 settings the five v2 crons make no RPC call and write no row
   (`scripts/chain/crons-unconfigured.test.ts`). Together they add about
-  3,800 short function calls a day (indexer and earnings sync every minute,
-  recheck every 2 minutes, settler every 10 minutes, config refresh hourly).
+  5,100 short function calls a day (indexer, earnings sync and settler every
+  minute, recheck every 2 minutes, config refresh hourly).
 - A release-only public query answers:
   `bunx convex run chain/config:getChainConfig` returns `"v2Enabled": false`
   and no contract IDs. (`/api/health` ships with the release frontend, so it is checked in
@@ -1042,7 +1054,7 @@ payments off if needed (section 6).
   of section 7.1 (section 7.3).
 
   `"busy"` or `"pending"` proves nothing: run it again after the open
-  settlement resolves (within 10 minutes). Stop on `"failed"`, `"expired"`,
+  settlement resolves (within about 6 minutes). Stop on `"failed"`, `"expired"`,
   `"rejected"` above 0, `"status": "disabled"`, or an error. Record the time
   and the result of the healthy run. A missing or malformed settler secret
   fails the run with `TAB_SETTLER_UNAVAILABLE` before the settlement cycle
@@ -1692,7 +1704,7 @@ record the transaction hash and confirm the record in Convex and the event in
 | Batch tip             | One `chainSubmissions` row, several tip rows sharing the transaction hash                     |
 | Open tab and deposit  | `tabAccounts.status` is `OPEN`, balance matches the deposit                                   |
 | Tab tip               | `tabReceipts` row accepted, no wallet prompt                                                  |
-| Settlement            | Within 10 minutes of the receipt becoming due, a `tabSettlements` row with a transaction hash |
+| Settlement            | Usually within a minute of the tip, 10 minutes at most: a `tabSettlements` row with a tx hash |
 | Writer claim          | `authorEarnings.collectedBaseUnits` grows by the claimed amount                               |
 | Withdraw start        | `tabAccounts.status` is `CLOSING`                                                             |
 | NFT mint and transfer | `articleNFTs` row `contractVersion: 'v2'` with `ownerAddress`; an `nftTransfers` row          |
@@ -1734,8 +1746,9 @@ stay at the front. If `checked` equals the limit, run again with
 
 ### 7.3 Settler run
 
-After the tab tip in 7.1, the next `settle due tab vouchers` run (every 10
-minutes) submits a settlement. Check the Convex logs for the cron: no
+After the tab tip in 7.1, a settler run submits a settlement: the run that
+starts 15 seconds after the tip, or the next `settle due tab vouchers` cron
+run (every minute). Check the Convex logs for the cron: no
 `TAB_SETTLER_UNAVAILABLE`, `TAB_SETTLER_RUN_FAILED`, `TAB_SETTLER_REJECTED` or
 `TAB_SETTLER_BALANCE_LOW`.
 The settler account holds more than 50 testnet XLM.

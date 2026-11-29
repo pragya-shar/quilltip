@@ -107,3 +107,42 @@ pub struct Migrated {
     pub from_version: u32,
     pub to_version: u32,
 }
+
+/// A grantor registered a device key that spends gift only: `grant_session`
+/// (a first balance, cap at most the gift), or `grant_gift` with
+/// `GiftKey::New` (cap the whole gift after the call; `amount` may be 0, a
+/// new key for an unspent gift). `KeyRegistered` is published too, and
+/// `Deposited` when `amount > 0`.
+#[contractevent(data_format = "map")]
+pub struct SessionGranted {
+    #[topic]
+    pub funder: Address,
+    #[topic]
+    pub reader: Address,
+    pub key_id: u32,
+    pub amount: i128,
+    pub spend_limit: i128,
+    pub gift_after: i128,
+}
+
+/// A grantor added to `reader`'s gift with `grant_gift` and
+/// `GiftKey::Raise`. `Deposited` and `GrantKeyRaised` are published too.
+#[contractevent(data_format = "map")]
+pub struct GiftGranted {
+    #[topic]
+    pub funder: Address,
+    #[topic]
+    pub reader: Address,
+    pub amount: i128,
+    pub gift_after: i128,
+}
+
+/// `grant_gift` raised the cap of a reader's granted key by the gift
+/// (`spend_limit` is the new cap). The key still spends gift only.
+#[contractevent(data_format = "map")]
+pub struct GrantKeyRaised {
+    #[topic]
+    pub reader: Address,
+    pub key_id: u32,
+    pub spend_limit: i128,
+}

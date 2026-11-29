@@ -240,12 +240,17 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    amount it would mark as indexed. Add `"keyId"` and `"writer"` to limit
    it to one pair.
 
+   One call makes at most 50 contract reads. For a reader with more keys
+   and pairs it returns `continuing`, and the read goes on in scheduled
+   calls from the same snapshot. The result of the last call is in the
+   Convex function logs, on the line `tabReconcile.run result`.
+
    The RPC reads the contract only at the newest ledger, and the indexer
-   applies the newest ledger once a minute. So the command waits until the
-   indexer has applied the ledger it read: up to 2.5 minutes in all,
-   usually under one. If the account changes in the meantime (`CHANGED`,
-   `STALE_READ`), it reads again, up to 3 times. The checks below do not
-   change.
+   applies the newest ledger once a minute. So the call that finishes the
+   read waits until the indexer has applied the ledger it read: up to 2.5
+   minutes in all, usually under one. If the account changes in the
+   meantime (`CHANGED`, `STALE_READ`), it reads again, up to 3 times. The
+   checks below do not change.
 
 3. Apply, with a note for the record:
 
@@ -261,15 +266,15 @@ stays for an hour means a `TabSettled` the indexer has not applied.
 
 It refuses, and writes nothing, when it cannot prove the release:
 
-| Refusal            | Meaning and next step                                                                                                                                                                                       |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                      |
-| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                    |
-| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                               |
-| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read, on each of 3 reads (an RPC node behind the indexer). Run it again.                                               |
-| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                   |
-| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                            |
-| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again. |
+| Refusal            | Meaning and next step                                                                                                                                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANGED`          | The account changed between the snapshot and the write (a tip or an event) on each of 3 reads. Run it again when the account is quiet.                                                                                                       |
+| `INDEXER_BEHIND`   | The indexer did not apply the ledger the chain was read at within 2.5 minutes, or it is stopped. Check `/ops/chain` and fix the indexer.                                                                                                     |
+| `EVENTS_UNHANDLED` | A Tab event for this reader at or before that ledger is `pending` or `error`. Dispatch it first (`chain/indexer:redispatch`).                                                                                                                |
+| `STALE_READ`       | The stored balance, or a settlement debit applied to it, comes from after the ledger read (an RPC node behind the indexer), or an event of this reader falls between the first and the last contract read, on each of 3 reads. Run it again. |
+| `MISSING_READ`     | A pair in the snapshot has no row or no chain read (the pair list changed). Run it again.                                                                                                                                                    |
+| `MISMATCH_PAID`    | The contract shows less paid than stored. Do not correct by hand: review the pair's settlements.                                                                                                                                             |
+| `BALANCE_MISMATCH` | The difference between the stored and on-chain balance is not explained by the unindexed payments (for example, a lost deposit or withdrawal event). Backfill the missing range instead, then run it again.                                  |
 
 ### Reconciliation required
 
@@ -301,6 +306,47 @@ The reconciliation never sets spendable above the contract's balance minus
 the accepted amounts still unpaid. Running it on a reader with a pair limit
 (`keyId`, `writer`) may leave other pairs' reserves in place: that is safe,
 and a reader-wide run releases them.
+
+### Order fence
+
+The tab mirror is exact only when a reader's Tab events are handled in
+chain order. When they may not be, the account is fenced (`orderFence`) and
+the indexer logs `CHAIN_TAB_ORDER_FENCE` with the reason:
+
+| Reason              | What set it                                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backfill`          | `chain/indexer:ingestBackfill` (the backfill script) handled events of this reader. The script prints the readers it fenced.                                                       |
+| `out_of_order`      | An event of this reader was handled for the first time after a newer one (`tabAccounts.lastEventId`): a re-dispatch of an event stored before its handler, or a replay over a gap. |
+| `handler_error`     | A handler threw on an event of this reader (`CHAIN_INDEXER_HANDLER_ERROR`). The event is stored as `error`; later events of the reader still apply.                                |
+| `grant_without_key` | A `SessionGranted` was handled before the `KeyRegistered` of its key.                                                                                                              |
+
+A fenced reader sees the tab tip refused with `TAB_RECONCILE_PENDING` ("The
+tab balance is being checked against Stellar. Tip from your wallet for
+now."). Wallet tips are not affected. The indexer uses `firstHandledAt` to
+recognize an event it already handled. Older rows can lack that timestamp.
+Retrying one after a newer event can fence the account until reconciliation.
+
+When upgrading a deployment that already has Tab accounts, restore their event
+positions before replaying historical events or retrying pending ones. Run
+`chain/backfill:seedTabEventOrder` first with `{}` for a dry run. Follow its
+`continueCursor` until `isDone`. Then start a fresh pass with `apply: true`
+on every page and verify a final dry run reports zero updates needed
+(`advancing: 0` on each page). Forward indexing can continue during this
+step. It only advances an account's position from its own stored events for
+the configured Tab and chain epoch, and preserves the position from a later
+reconciliation. It can resume after an interruption. Before enabling practice
+grants, check the current Tab contract's event rows for `handled: "error"`
+in the current network and chain epoch. Resolve outstanding handler errors
+and reconcile the affected accounts. A zero-update seed does not check for
+those errors.
+
+`/ops/chain` and `chain/tabReconcile:listReconcileRequired` list fenced
+readers under "Waiting for a reconciliation", with the reason. Only a
+reconciliation lifts the fence (step 3 of the correction above, with
+`apply`): it sets the contract's balance and gift and reads the granted mark
+of every key the server holds unmarked. It refuses `CHANGED` while the
+account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
+an event of the reader is `pending` or `error`.
 
 ## Collected earnings
 
@@ -462,17 +508,17 @@ bunx convex run chain/tabOutside:acknowledge '{"chainEpoch":"…","eventId":"…
 
 ## Settler not running
 
-`/ops/chain` shows "Last settler run" with a warning after 30 minutes and an
+`/ops/chain` shows "Last settler run" with a warning after 5 minutes and an
 alert after 24 hours. The age is the time since the last settler run that
 ended without an error and did not fail. The settler records it on its
 `settler` lease row (`chainLeases.lastOkAt`) after each such run, whether or
-not anything was due. The cron runs every 10 minutes, so 30 minutes is three
+not anything was due. The fallback cron runs every minute, so 5 minutes is five
 missed runs. "None recorded" means no such run since this field was added.
 With `SETTLEMENT_ENABLED=true`, "None recorded" is a warning at once: a
 settler that fails from its first run (for example with
 `TAB_SETTLER_UNAVAILABLE`, a saved secret that is not a seed) never records
 a run. Right after settlement is switched on, the warning stays until the
-first run, within 10 minutes.
+first run, which the fallback cron starts within a minute.
 
 The page is checked, not pushed: nobody is told unless someone opens it.
 The failing runs themselves show only as failed function runs in the
@@ -557,7 +603,9 @@ the set, and the contract instances are gone. The indexer stops with
 Opening a tab, topping up and tab tips are offered only while the
 deployment is ready for them (`convex/lib/chain/tabReadiness.ts`). While it
 is not, readers see "Quick tips are unavailable right now" before they try,
-and the server refuses those operations with `TAB_NOT_READY`. Closing a tab,
+and the server refuses those operations with `TAB_NOT_READY`. There is one
+case where a reader learns it only after trying: the clock limit below.
+Closing a tab,
 withdrawing and revoking a key are never refused for readiness. Wallet tips
 (direct, passage and batch) do not depend on it.
 
@@ -589,6 +637,43 @@ secret or says what a secret contains.
 A corrected secret counts at the next read, with no deploy: secrets are read
 from the environment each time. Role holders, acceptor keys and the pause
 state come from the hourly config refresh; run it after a chain change.
+
+The reads above answer from the stored state and do not look at the clock.
+Opening a tab and topping up also refuse when the Tab's state was last read
+whole more than 135 minutes ago (two hourly refreshes and a quarter of an
+hour), so a state stops counting if the refresh has stopped. Then `tabReady`
+can still read `true`, and the screens still offer opening a tab and a
+top-up, while the server answers `TAB_NOT_READY`. To see it, compare
+`tabStateReadAt` from `chain/tabReadiness:read` with the time now: the limit
+counts from that time, the last whole read of the Tab. `refreshedAt` can be
+later, because a refresh whose Tab reads failed still moves it. Then run the
+refresh. Tab tips do not apply this clock limit yet.
+
+When the clock limit alone refuses, the server logs one line per refused
+operation with the code `TAB_NOT_READY_STATE_STALE`, the time of the last
+whole read (`tabStateReadAt`), `refreshedAt`, the age and the limit in
+milliseconds. It holds no secret. If you see it:
+
+1. Run the refresh and read its result:
+   `bunx convex run chain/config:refreshChainConfig '{}'`. `errors` lists the
+   reads that failed. `stored` is `false` when another refresh that began
+   later was stored first; then run it again.
+2. Read `bunx convex run chain/tabReadiness:read '{}'`: `tabStateReadAt` is
+   now recent when the refresh read the Tab whole and was stored.
+3. If the line comes back, check that the hourly `refresh chain config` cron
+   is listed and running (Convex dashboard, **Schedules**), and that the RPC
+   endpoint answers.
+
+Two refreshes can overlap, the hourly one and one run by hand. They are
+ordered by when each began its reads: one that began earlier never replaces
+one that began later, whichever is stored last. `refreshedAt` is that
+beginning. One part of the earlier one can still count. If it read the Tab
+whole, and the stored row's Tab state is older than that read (the later
+refresh failed its Tab reads), its Tab state is combined into the row on the
+careful side: paused if either says so, and only the acceptor keys and
+settler role holders that both list. The refresh then reports
+`stored: false, tabStateMerged: true`. If that leaves tab tips not ready by
+mistake, the next refresh that reads the Tab whole corrects it.
 
 Do not switch `CHAIN_V2_ENABLED` on to "try" a fix: while readiness is false
 the switch turns on no tab feature, and wallet tips are already available.

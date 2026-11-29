@@ -12,17 +12,20 @@ import { describe, expect, it } from 'vitest'
  * its not-found file therefore sit in the route group `(writer)`.
  */
 
-// The legacy pages' root: they keep the writer and article routes for now.
+// The legacy pages' root: it keeps the writer route for now.
 const APP = fileURLToPath(new URL('../../app/(legacy)', import.meta.url))
+// The application shell's root, which serves the article route.
+const SHELL = fileURLToPath(new URL('../../app/(app)', import.meta.url))
 const has = (...segments: string[]) => existsSync(join(APP, ...segments))
 
-/** not-found files on the way from app/ down to a segment path. */
-function notFoundFilesAbove(segments: string[]): string[] {
+/** not-found files on the way from a root down to a segment path. */
+function notFoundFilesAbove(root: string, segments: string[]): string[] {
   const found: string[] = []
   for (let depth = 0; depth <= segments.length; depth++) {
     const dir = segments.slice(0, depth)
     for (const name of ['not-found.tsx', 'not-found.ts', 'not-found.jsx'])
-      if (has(...dir, name)) found.push([...dir, name].join('/'))
+      if (existsSync(join(root, ...dir, name)))
+        found.push([...dir, name].join('/'))
   }
   return found
 }
@@ -38,11 +41,11 @@ describe('the article route and the writer not-found screen', () => {
     expect(has('[username]', 'page.tsx')).toBe(false)
   })
 
-  it("puts only the root's and the article's own not-found on the article route", () => {
-    expect(notFoundFilesAbove(['[username]', '[slug]'])).toEqual([
-      'not-found.tsx',
-      '[username]/[slug]/not-found.tsx',
-    ])
+  it("puts only the shell's own not-found on the article route", () => {
+    expect(has('[username]', '[slug]')).toBe(false)
+    expect(
+      notFoundFilesAbove(SHELL, ['(public)', '[username]', '[slug]'])
+    ).toEqual(['not-found.tsx'])
   })
 
   it('keeps the article route outside every route group under app/[username]/', () => {

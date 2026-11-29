@@ -33,6 +33,11 @@ const stand = (auth, navigation = path.join(system, 'navigation.ts')) => ({
         path: auth,
       })
     )
+    // The passkey button's code, loaded after the page: a stand-in whose
+    // load a test can hold or fail (./passkeyFlow.ts).
+    build.onResolve({ filter: /^@\/lib\/passkey\/flow$/ }, () => ({
+      path: path.join(here, 'passkeyFlow.ts'),
+    }))
   },
 })
 

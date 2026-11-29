@@ -64,6 +64,9 @@ export function withTabEnv() {
       STELLAR_NETWORK: 'TESTNET',
       NETWORK_PASSPHRASE: PASSPHRASE,
       CHAIN_V2_ENABLED: 'true',
+      // No settler run follows an acceptance in these suites; a suite that
+      // tests the run after acceptance clears this.
+      TAB_SETTLE_AFTER_ACCEPT_MS: 'off',
       CHAIN_EPOCH: EPOCH,
       TAB_CONTRACT_ID: TAB,
       TOKEN_CONTRACT_ID: TOKEN,
@@ -234,7 +237,10 @@ export const ev = {
 }
 
 export async function ingest(t: T, ...events: RawRpcEvent[]) {
-  return t.mutation(internal.chain.indexer.ingestBackfill, { events })
+  return t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
+    events,
+  })
 }
 
 /** `declareKey` in `convex/tabs.ts`: the app declares a key before it is registered. */

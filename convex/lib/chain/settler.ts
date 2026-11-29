@@ -31,22 +31,36 @@ import { networkIdOf, verifyEd25519, voucherPayloadBytes } from './voucher'
 export const MAX_SETTLE_BATCH = 32
 /** Final state of a settlement record (not a tip status). */
 export const SETTLEMENT_CONFIRMED = 'CONFIRMED' as const
-/** Due when the oldest unsettled receipt is older than this (3.8, rule 1). */
-export const DUE_AGE_MS = 6 * 60 * 60 * 1000
+/**
+ * Due for the fallback run when the oldest unsettled receipt is older than
+ * this (3.8, rule 1): twice the delay of the run an acceptance schedules, so
+ * the fallback settles only what that run left.
+ */
+export const DUE_AGE_MS = 30_000
 /** Due when the unsettled amount reaches this (3.8, rule 2). */
 export const DUE_AMOUNT = BigInt(50_000_000)
 
 /**
  * The two due thresholds (3.8, rules 1 and 2). The defaults are the
  * constants above; a deployment sets `TAB_SETTLE_DUE_AGE_MS` and
- * `TAB_SETTLE_DUE_AMOUNT` (base units) to settle sooner. Zero makes every
- * unsettled pair due by that rule.
+ * `TAB_SETTLE_DUE_AMOUNT` (base units) to change them. Zero makes every
+ * unsettled pair due by that rule. A null amount turns the amount rule off.
  */
-export type DueRule = { ageMs: number; amount: bigint }
+export type DueRule = { ageMs: number; amount: bigint | null }
 
 export const DEFAULT_DUE_RULE: DueRule = {
   ageMs: DUE_AGE_MS,
   amount: DUE_AMOUNT,
+}
+
+/**
+ * The rule while settlement is held: neither age nor amount makes a pair
+ * due. Closing tabs and keys near the end of their window still settle,
+ * because waiting there can cost a writer the tip.
+ */
+export const HOLD_DUE_RULE: DueRule = {
+  ageMs: Number.POSITIVE_INFINITY,
+  amount: null,
 }
 
 /**
@@ -69,8 +83,37 @@ export function dueRuleFromEnv(
 }
 /** Due, and settled first after closing tabs, this close to the window end. */
 export const EXPIRING_LEDGERS = 2 * DAY_LEDGERS
-/** Settler lag alerts (3.7). */
-export const LAG_ALERT_MS = [6 * 60 * 60 * 1000, 24 * 60 * 60 * 1000] as const
+/** Settler lag alerts (3.7): the oldest unsettled receipt is this old. */
+export const LAG_ALERT_MS = [5 * 60 * 1000, 60 * 60 * 1000] as const
+/**
+ * A parked pair (`tabVouchers.parked`) is put back in the queue by the
+ * fallback run no sooner than this after it was parked, or parked again.
+ */
+export const PARK_RETRY_MS = 60 * 60 * 1000
+/** How often a parked pair is put back; after that it stays parked. */
+export const MAX_PARK_RETURNS = 6
+/** Parked pairs one fallback run puts back at most. */
+export const PARK_RETURNS_PER_RUN = 8
+/** The interval of the fallback run, for the held lag notice below. */
+export const FALLBACK_STEP_MS = 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+
+/**
+ * Whether a run logs the lag alert. Normally every run that sees the lag
+ * does. While settlement is held the lag is expected and every fallback run
+ * sees it, so only the run in which the lag passes an alert threshold or a
+ * whole hour logs: about once an hour, not sixty times. It rests on the
+ * fallback's interval, so a run that comes early or late can repeat or miss
+ * one notice.
+ */
+export function logsLag(lagMs: number, held: boolean): boolean {
+  if (!held) return true
+  const before = lagMs - FALLBACK_STEP_MS
+  return (
+    LAG_ALERT_MS.some((x) => lagMs > x && before <= x) ||
+    Math.floor(lagMs / HOUR_MS) > Math.floor(before / HOUR_MS)
+  )
+}
 /** Settler account balance alert (3.8). */
 export const BALANCE_ALERT_STROOPS = BigInt(500_000_000)
 /** Seconds between building a settlement and its upper time bound. */
@@ -96,6 +139,8 @@ export type SettleCandidate = {
   accountStatus: 'OPEN' | 'CLOSING' | 'CLOSED' | null
   /** Last ledger the contract settles this pair (`valid_until + SETTLE_GRACE`). */
   settleBy: number
+  /** The pair was parked before: it takes a place only after every other pair. */
+  parked?: boolean
 }
 
 export type DueReason = 'closing' | 'expiring' | 'age' | 'amount'
@@ -212,6 +257,8 @@ export type SettlementLedger = {
   releaseLease(holder: string): Promise<void>
   openSettlements(): Promise<OpenSettlement[]>
   sweepExpired(ledger: number): Promise<{ closed: number; more: boolean }>
+  /** Puts parked pairs whose time has come back in the queue; how many. */
+  returnParked(now: number): Promise<number>
   select(args: { ledger: number; now: number }): Promise<SelectionResult>
   reject(items: Array<{ voucherId: string; reason: string }>): Promise<void>
   begin(args: {
@@ -245,6 +292,8 @@ export type SettlerDeps = {
   pollAttempts?: number
   /** The due thresholds; `DEFAULT_DUE_RULE` when omitted. */
   due?: DueRule
+  /** The fallback run, not held: it puts parked pairs back when due. */
+  returnParked?: boolean
 }
 
 export type CycleResult = {
@@ -261,16 +310,21 @@ export type CycleResult = {
   rejected: number
   resumed: number
   swept: number
+  /** Due pairs this run did not reach: more than one batch was due. */
+  remainingDue: number
+  /** Pairs a settlement confirmed in this run paid (in full or in part). */
+  settled: number
 }
 
 // ---------------------------------------------------------------------------
 // Freshness (#647)
 
 /**
- * Age of the last run that did not fail at which `/ops/chain` warns: three
- * missed runs of the 10-minute cron.
+ * Age of the last run that did not fail at which `/ops/chain` warns: five
+ * missed runs of the fallback cron, which runs every minute
+ * (`SETTLE_CRON_MINUTES`), and the first lag alert (`LAG_ALERT_MS`).
  */
-export const SETTLER_STALE_WARN_MS = 30 * 60 * 1000
+export const SETTLER_STALE_WARN_MS = 5 * 60 * 1000
 /**
  * Age at which it alerts: one day. A closing account's unlock comes
  * `WITHDRAW_DELAY` (about 3 days) after `withdraw_start`; after it, the
@@ -322,13 +376,16 @@ export function dueReasons(
   ) {
     reasons.push('age')
   }
-  if (BigInt(c.unsettledAmount) >= rule.amount) reasons.push('amount')
+  if (rule.amount !== null && BigInt(c.unsettledAmount) >= rule.amount) {
+    reasons.push('amount')
+  }
   return reasons
 }
 
 /**
  * Due pairs in batch order: closing accounts first, then the soonest window
- * end, then the oldest unsettled receipt.
+ * end, then the oldest unsettled receipt. A pair that was parked before
+ * comes after every pair that was not, so it never takes the place of one.
  */
 export function orderDue(
   candidates: SettleCandidate[],
@@ -340,6 +397,8 @@ export function orderDue(
     .filter((x) => x.reasons.length > 0)
   const rank = (r: DueReason[]) => (r.includes('closing') ? 0 : 1)
   due.sort((a, b) => {
+    const byParked = Number(a.c.parked === true) - Number(b.c.parked === true)
+    if (byParked !== 0) return byParked
     const byClosing = rank(a.reasons) - rank(b.reasons)
     if (byClosing !== 0) return byClosing
     if (a.c.settleBy !== b.c.settleBy) return a.c.settleBy - b.c.settleBy
@@ -589,7 +648,8 @@ async function resolveOpen(
   deps: SettlerDeps,
   open: OpenSettlement,
   latest: { sequence: number; closeTime: number },
-  resend = true
+  resend = true,
+  tally?: { settled: number }
 ): Promise<'pending' | 'confirmed' | 'failed' | 'expired'> {
   if (!open.reference) {
     // Crashed before the signed envelope was recorded: nothing was sent.
@@ -612,15 +672,20 @@ async function resolveOpen(
     return 'pending'
   }
   if (found.status === 'success') {
+    const outcomes = parseSettlementEvents(
+      found.contractEventsXdr,
+      deps.tabContractId
+    )
     await deps.ledger.finish(open.settlementId, {
       status: SETTLEMENT_CONFIRMED,
       txHash: found.txHash,
       ledger: found.ledger,
-      outcomes: parseSettlementEvents(
-        found.contractEventsXdr,
-        deps.tabContractId
-      ),
+      outcomes,
     })
+    // A transaction confirms even when every voucher in it was skipped.
+    if (tally) {
+      tally.settled += outcomes.filter((o) => o.kind === 'settled').length
+    }
     return 'confirmed'
   }
   if (found.status === 'failed') {
@@ -676,6 +741,8 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
     rejected: 0,
     resumed: 0,
     swept: 0,
+    remainingDue: 0,
+    settled: 0,
   }
   if (!(await deps.ledger.acquireLease(deps.holder))) {
     return { ...result, status: 'busy' }
@@ -687,7 +754,7 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
     // 1. Resolve the open settlement first (single flight per account).
     for (const open of await deps.ledger.openSettlements()) {
       result.resumed++
-      const state = await resolveOpen(deps, open, latest)
+      const state = await resolveOpen(deps, open, latest, true, result)
       if (state === 'pending') {
         return { ...result, status: 'pending', settlementId: open.settlementId }
       }
@@ -700,6 +767,9 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
       if (!swept.more) break
     }
 
+    // A parked pair gets a slow, bounded way back: the fallback run only.
+    if (deps.returnParked) await deps.ledger.returnParked(now)
+
     // 3. Alerts.
     const balance = await deps.submitter.balance().catch(() => null)
     if (balance !== null && balance < BALANCE_ALERT_STROOPS) {
@@ -711,9 +781,12 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
     const selection = await deps.ledger.select({ ledger: latest.sequence, now })
     if (selection.oldestUnsettledAt !== null) {
       const lag = now - selection.oldestUnsettledAt
+      const held = deps.due !== undefined && !Number.isFinite(deps.due.ageMs)
       for (const threshold of [...LAG_ALERT_MS].reverse()) {
         if (lag > threshold) {
-          deps.log('TAB_SETTLER_LAG', { lagMs: lag, thresholdMs: threshold })
+          if (logsLag(lag, held)) {
+            deps.log('TAB_SETTLER_LAG', { lagMs: lag, thresholdMs: threshold })
+          }
           break
         }
       }
@@ -730,8 +803,10 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
     )
     const rejections: Array<{ voucherId: string; reason: string }> = []
     const checked: SettleCandidate[] = []
+    let reached = 0
     for (const c of ordered) {
       if (checked.length >= MAX_SETTLE_BATCH) break
+      reached++
       const reason = precheck(c, deps)
       if (reason === 'stale') continue
       if (reason)
@@ -741,6 +816,7 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
         })
       else checked.push(c)
     }
+    result.remainingDue = ordered.length - reached
 
     // 5. Simulate, bisecting on failure. A failure no single voucher explains
     // stops the run without rejecting anything.
@@ -819,7 +895,8 @@ async function settleOnce(deps: SettlerDeps): Promise<CycleResult> {
           attempts: 0,
         },
         await deps.latestLedger(),
-        false
+        false,
+        result
       )
       if (state !== 'pending') return { ...result, status: state }
     }

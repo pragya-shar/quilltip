@@ -22,7 +22,10 @@
  * `MAX_ARTICLES_PER_READ` articles, each checked against the share size
  * limits before its sentences are split.
  */
-import { paginationOptsValidator } from 'convex/server'
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from 'convex/server'
 import { v } from 'convex/values'
 import type { Doc, Id } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
@@ -37,6 +40,12 @@ import {
 export const MAX_ARTICLE_LINES = 100
 /** Stats rows one `paidLines` page reads. */
 export const MAX_PAID_LINES_PAGE = 8
+
+/** The rows a `paidLines` page asks for: a whole number from 1 to the limit. */
+export function paidLinesPageSize(numItems: number): number {
+  const whole = Math.floor(numItems)
+  return whole >= 1 ? Math.min(MAX_PAID_LINES_PAGE, whole) : 1
+}
 /** Lines one `byWriter` call returns at most, and its default. */
 export const MAX_WRITER_LINES = 20
 export const DEFAULT_WRITER_LINES = 10
@@ -48,7 +57,7 @@ type Readable = NonNullable<ReturnType<typeof readShareable>>
 type ArticleEntry = { article: Doc<'articles'>; text: Readable } | null
 
 /** Published articles' text, read once per call and at most a fixed number. */
-function articleReader(ctx: QueryCtx) {
+export function articleReader(ctx: QueryCtx) {
   const cache = new Map<Id<'articles'>, ArticleEntry>()
   return {
     /** Undefined when the read budget is spent before this article. */
@@ -68,7 +77,7 @@ function articleReader(ctx: QueryCtx) {
 }
 
 /** Where a stats row's line is in the current text, or null (see header). */
-function currentLine(stats: Doc<'passageTipSnapshots'>, text: Readable) {
+export function currentLine(stats: { quote: string | null }, text: Readable) {
   if (stats.quote === null) return null
   const found = findPassage(text.index, stats.quote, 2)
   if (found.length !== 1) return null
@@ -156,21 +165,24 @@ export const forArticle = query({
 
 /**
  * Paid lines across Quilltip, for Top lines and the mix: the most tipped
- * first. A page reads at most `MAX_PAID_LINES_PAGE` rows and can hold fewer
- * items than it read, because lines not in their article's current text are
- * left out.
+ * first. A page reads at most `MAX_PAID_LINES_PAGE` rows, also over a range
+ * the caller names with an end cursor; a page cut by that cap says
+ * `SplitRequired` and gives the `splitCursor` to split it at. A page can hold
+ * fewer items than it read, because lines not in their article's current
+ * text are left out.
  */
 export const paidLines = query({
   args: {
     paginationOpts: paginationOptsValidator,
   },
+  returns: paginationResultValidator(paidLineValidator),
   handler: async (ctx, args) => {
     const opts = {
       ...args.paginationOpts,
-      numItems: Math.max(
-        1,
-        Math.min(MAX_PAID_LINES_PAGE, Math.floor(args.paginationOpts.numItems))
-      ),
+      numItems: paidLinesPageSize(args.paginationOpts.numItems),
+      // An end cursor names a range of any size, and a page a client keeps
+      // open can grow: this caps the rows read whatever the range.
+      maximumRowsRead: MAX_PAID_LINES_PAGE,
     }
     const page = await ctx.db
       .query('passageTipSnapshots')

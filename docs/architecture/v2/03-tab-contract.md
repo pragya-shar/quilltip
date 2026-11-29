@@ -370,7 +370,7 @@ dependency on Convex is stated, not removed.
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Pause                              | No effect on settlement or exits (I-27).                                                                                                                                                                                                                                                                                                                      |
 | Reader withdraws before settlement | The withdrawal waits `WITHDRAW_DELAY` (3 days). Convex settles every pair of a closing account first.                                                                                                                                                                                                                                                         |
-| Settler outage                     | The design tolerates an outage of up to `WITHDRAW_DELAY` − 6 h (about 2.75 days) with no writer action, and up to `SETTLE_GRACE` (7 days) with `settle_own`. Alerts fire at 6 h of settler lag and again at 24 h.                                                                                                                                             |
+| Settler outage                     | The design tolerates an outage of up to `WITHDRAW_DELAY` (3 days) with no writer action, and up to `SETTLE_GRACE` (7 days) with `settle_own`. Alerts fire at 5 minutes of settler lag and again at 1 hour.                                                                                                                                                    |
 | Key expires before settlement      | Convex stops accepting 1 day before `valid_until`. The settler orders due pairs by the soonest end of the settle window (`valid_until + SETTLE_GRACE`) and alerts while unsettled value is within 2 days of it. Once the window has ended, the remaining receipts become `UNPAID`, whatever the account status, and the reader's reserved amount is released. |
 | Short balance                      | Convex refuses vouchers beyond `balance − outstanding`. If one settles short anyway, the shortfall stays collectable by the same voucher after a deposit.                                                                                                                                                                                                     |
 | Shortfall ordering                 | When several writers are owed from one short balance, the settler pays receipts in order of `ACCEPTED` time, oldest first. This is a stated rule, not a contract invariant.                                                                                                                                                                                   |
@@ -378,15 +378,43 @@ dependency on Convex is stated, not removed.
 
 ## 3.8 Settlement policy (Convex settler)
 
-**Cadence.** A cron runs every 10 minutes. It holds a single-flight lease, so
-only one settlement or automatic-claim submission is in flight per settler
-account.
+**Cadence.** An accepted tip schedules one settler run 15 seconds later; tips
+accepted inside those 15 seconds join the same run, and the first acceptance
+after it starts the next. A run settles every pair that is ready when it
+starts. A run that paid at least one pair and left pairs due starts the next
+run at once, up to 20 more runs: a chain is at most 21 runs and 672
+vouchers, and the next fallback run starts a new one. A run whose
+transaction confirmed and paid nothing starts no chain. A cron runs every
+minute as the fallback, by the due rules below. Every run holds a
+single-flight lease, so only one settlement or automatic-claim submission is
+in flight per settler account.
 
-**When a pair is due.** A `(reader, key_id, writer)` pair is due when any of
-these holds:
+**How long a tip can wait.** Normally the delay plus one run: under a minute.
+When that does not happen:
 
-1. Its oldest unsettled receipt is older than 6 h.
-2. Its unsettled amount is at least 50,000,000 stroops (5 XLM).
+- A run was lost and released the lease (an RPC error, a thrown run): the
+  fallback takes the pair once it is 30 s old, so within about 2 minutes.
+- A run stopped while it held the lease (the process ended, or the action
+  timed out): every run ends `busy` until the lease lapses after 8 minutes,
+  so within about 9 minutes.
+- A transaction was sent and never lands: no new settlement is sent until
+  its time bound (5 minutes, plus 30 s) has passed on chain, so within
+  about 7 minutes.
+- The RPC is down, the settler account is empty or its key is missing: no
+  bound. The fallback retries every minute and the lag alert fires at 5
+  minutes.
+
+`TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The value
+`off` holds settlement, for maintenance: no run follows an acceptance, and
+the cron applies rules 3 and 4 only. Rules 1 and 2 steer only the fallback
+run: a run that follows an acceptance settles every ready pair.
+
+**When a pair is due for the cron.** A `(reader, key_id, writer)` pair is due
+when any of these holds:
+
+1. Its oldest unsettled receipt is older than 30 s (`TAB_SETTLE_DUE_AGE_MS`).
+2. Its unsettled amount is at least 50,000,000 stroops (5 XLM)
+   (`TAB_SETTLE_DUE_AMOUNT`).
 3. The reader has a pending withdrawal.
 4. The key is within 2 days of the end of its settle window.
 
@@ -404,6 +432,21 @@ these holds:
   after the payment is already applied.
 - A pair whose settle window has ended becomes `UNPAID`, once the indexer has
   applied every ledger up to the end of the window.
+- A pair that a confirmed settlement skipped for a reason the settler does
+  not handle (`NOT_ACCEPTED`, or a code it does not know), or did not answer
+  for at all, is parked: its receipts stay accepted, the reader's reservation
+  stays, and `TAB_SETTLER_PAIR_PARKED` is logged. Sent again at once it would
+  be skipped again ahead of pairs that can settle. The fallback run puts it
+  back in the queue one hour after it was parked, after every pair that was
+  never parked, at most 6 times; the reader's next deposit puts it back as
+  well. After the sixth return it stays parked, and if nothing changes
+  before its settle window ends, it becomes `UNPAID` like any pair. The
+  writer's earnings read counts parked pairs apart from short ones
+  (`parkedPairs`, `oldestParkedAt`), and `tabSettlement:parkedPairs` gives
+  operators the count and the oldest. The writer's latest countersigned
+  voucher for a parked pair stays available
+  (`tabs:getLatestVouchersForWriter`), so the writer can submit it with
+  `settle_own` ([section 3.7](#37-liveness-and-disputes)).
 - A pair whose voucher fails the pre-checks, or fails simulation on its own
   for a reason that voucher causes (an invalid signature, `AccountMissing`,
   `Overflow`), becomes `REJECTED` for review. A failure that every voucher
@@ -471,3 +514,65 @@ an independent run: 45.0 M at 32 vouchers.
 
 - Write bytes differed between the two independent builds (26,204 against 29,020) because of struct shapes. Both are far below 132,096.
 - The resource test MUST record the figures for the CLI-built Wasm. It MUST confirm that 32 vouchers stay at or below 14,000 event bytes and 200 write entries, for both `settle` and `settle_own`.
+
+## 3.12 Grants (practice money)
+
+These calls let a newcomer's first tip go out with no signature from the reader. The practice treasury holds the `grantor` role. It gives the reader a balance and registers the device key that the reader's browser made. The key's cap is the whole gift.
+
+| Function                                                                             | Auth                     | Paused  | Preconditions                                                                                                                                                                                                                                                                                                                                                                                                                  | Effects and events                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------ | ------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grant_session(funder, reader, amount, public_key, valid_until, spend_limit) -> u32` | `funder` holds `grantor` | blocked | `spend_limit <= amount` (`GrantCapAboveAmount`); the `register_key` checks; `valid_until <= now + MAX_GRANT_KEY_LIFETIME` (`InvalidKeyExpiry`); the `deposit` checks; the reader has no balance, no key and no withdrawal (`GrantAccountInUse`)                                                                                                                                                                                | SAC `transfer(funder, tab, amount)`; `balance += amount`; `Gift += amount`; registers the key (always id 0) and marks it `Granted`. Emits `Deposited`, `KeyRegistered` and `SessionGranted`.                                                                                                                                                                                                            |
+| `grant_gift(funder, reader, amount, key: GiftKey) -> u32`                            | `funder` holds `grantor` | blocked | `Raise(id)`: that key is `Granted`, not revoked and not past `valid_until` (`GrantKeyNotLive`), and `amount > 0` (`GrantNothingToKey`). `New(public_key, valid_until)`: the reader was granted before (`GrantNotStarted`), the `register_key` checks and the lifetime cap. `amount > 0`: the `deposit` checks and no withdrawal pending (`WithdrawPending`). `amount == 0`: only `New`, with `Gift > 0` (`GrantNothingToKey`). | With `amount > 0`: SAC `transfer(funder, tab, amount)`, `balance += amount`, `Gift += amount`. `Raise`: that key's `spend_limit += amount`; emits `Deposited`, `GrantKeyRaised` and `GiftGranted`. `New`: registers a new key capped at the whole `Gift` after the call and marks it `Granted`; emits `Deposited` (with an amount), `KeyRegistered` and `SessionGranted`. Returns the granted key's id. |
+| `gift(reader) -> i128`, `is_granted_key(reader, key_id) -> bool`                     | none                     | n/a     |                                                                                                                                                                                                                                                                                                                                                                                                                                | Views. `gift` never reads above the balance.                                                                                                                                                                                                                                                                                                                                                            |
+
+`GiftKey` is `Raise(u32)` or `New(BytesN<32>, u32)`. A gift always lands on a granted key, so a gift can always be tipped: `New` with no amount gives an unspent gift a key on a new phone, or after its key ended.
+
+The rules every grant follows:
+
+- **G-1: two pots; a grant never reduces, locks or redirects money the reader added.**
+  - A `Granted` key spends the gift only. Any other key spends the reader's own money (`balance − Gift`) only. A tip is paid from one pot, never split.
+  - `withdraw_start` needs `balance > Gift`.
+  - `withdraw` pays `balance − Gift` and leaves the gift in the balance, where it can still be tipped and is never withdrawn.
+  - No gift with money lands on an account with a pending withdrawal. `New` with no amount moves no money and leaves a pending withdrawal unchanged.
+- **G-2: a granted key spends only gift, at most its cap, and lives at most `MAX_GRANT_KEY_LIFETIME` (7 days).** In `settle`, the payable amount for a `Granted` key is `min(delta, Gift, headroom)`, and for any other key `min(delta, balance − Gift, headroom)`.
+- **G-3: `grant_session` only onto an unused account.** This also refuses a replay.
+- **G-4: pause blocks both calls.**
+- **G-5: fees and settlement work as for any other tip.**
+- **G-6: `Gift <= balance` always.** Code without these rules (a rollback) can lower the balance and leave `Gift` as it was. Every call that reads `Gift` with the account then lowers the stored `Gift` to the balance first (`gift_within`), so a stale gift never pays out or holds back money that is not there.
+- **G-7: a gift lands only on a granted key.** `Raise` raises only a live granted key, by exactly the gift. `New` keys a reader who was granted before. Revoking a granted key leaves `Gift` unchanged, so the gift never becomes withdrawable.
+- **G-8: a mark never attaches to a key the reader approved.** Key ids come from `next_key_id`, which only grows, and accounts are never removed, so an id is never reused. Only a grantor's call writes a mark, each on the new id it registers.
+- **G-9: settle order never decides whether an accepted tip is paid.** With each tip held to its own pot, every order of `settle`, `settle_own` and a batch pays every tip the server accepted in full.
+
+What the chain enforces and what only the server does:
+
+- **The chain:** everything in G-1 to G-9. A granted key, hostile or stolen, can cost at most the unspent gift of that reader. It can never touch the reader's own money.
+- **A stolen grantor key:** it can register keys on readers who were granted before and fund new gifts from its own balance. Alone it cannot pay anyone, because every settlement needs the settler role or an acceptor signature. With a settler or acceptor key as well, the loss is bounded by the unspent gifts and the treasury's own balance, never a reader's own money. Keep the treasury's balance small: it is the bound. Alone, it can also fill a reader's balance to `max_balance` with a gift on its own key, which blocks that reader's deposits; the admin's `set_limits` lifts the block.
+- **The server only:** which device key is granted (the browser's key, from the signed-in request); once a day per account; at most two new keys a day; a per-user window; the daily treasury budget; the treasury balance floor; the kill switch; the reservation per pot. No tips to yourself is a server rule for all money.
+
+Storage:
+
+- `Gift(Address)` is a persistent `i128`, removed when it reaches 0. A reader with no entry reads as 0.
+- `Granted(Address, u32)` is persistent, extended once, when it is written. A persistent entry is archived, never deleted, and an archived entry cannot read as absent, so the mark always outlives its key's temporary `Session` entry. A granted key therefore never becomes an ordinary key. This does not depend on any network TTL setting, nor on `SETTLE_GRACE` or a key's `valid_until` staying as they are.
+- Rent: `Gift` is written by grants and granted-key settlements only, and the first mark only when written, so own-key settlements do not refresh them. After about 120 days without one of those writes they are archived, and the next call for that reader that reads them pays to restore them. No safety effect: an archived entry never reads as absent.
+- `ReaderAccount`, `SessionKey` and the schema version are unchanged, so no migration is needed. The test `upgrade_v3` writes state with the previous testnet code, upgrades in place and checks this.
+
+Events:
+
+| Event            | Topics                                | Data                                            |
+| ---------------- | ------------------------------------- | ----------------------------------------------- |
+| `SessionGranted` | `session_granted`, `funder`, `reader` | `key_id`, `amount`, `spend_limit`, `gift_after` |
+| `GiftGranted`    | `gift_granted`, `funder`, `reader`    | `amount`, `gift_after`                          |
+| `GrantKeyRaised` | `grant_key_raised`, `reader`          | `key_id`, `spend_limit` (the new cap)           |
+
+`SessionGranted` comes from `grant_session` and from `grant_gift` with `New` (`amount` may be 0). `gift_after` is absolute in both grant events. `TabSettled` carries no gift: the indexer lowers its gift only for a granted key's settlement, applies a grant event only when it is newer than the one that set the gift, and the reconciliation reads `gift(reader)`.
+
+`WithdrawStarted.balance` is still the whole balance. After `Withdrawn`, the balance is the unspent gift; the indexer derives it.
+
+Errors: 48 `GrantCapAboveAmount`, 49 `GrantAccountInUse`, 50 `GrantKeyNotLive`, 51 `GrantNotStarted`, 52 `GrantNothingToKey`.
+
+Rollback to code without these rules, and forward again:
+
+1. Switch grants off.
+2. Wait until every granted key has ended: its `valid_until` plus `SETTLE_GRACE`, or revoked. Before that, the older code treats a granted key as an ordinary key that spends own money.
+3. Then roll back. Under the older code every unspent gift can be withdrawn, and the own and gift split is not kept.
+4. Rolling forward again is safe for the money (G-6): no stale gift pays out or holds back money that is not there. It does not restore the split: money the older code moved is not labelled again.

@@ -250,11 +250,13 @@ test('the first open draws the sheet with its form in the same frame', async ({
 test.describe('above a keyboard', () => {
   // The visible height left by a phone keyboard: 390 x 844 and 360 x 640
   // less the keyboard. The real keyboard (iOS Safari) is not run here.
+  // Where the whole block fits the body (390 x 508), the second way in is
+  // in view too; where it does not (360 x 380), it may need a scroll.
   for (const size of [
-    { width: 390, height: 508 },
-    { width: 360, height: 380 },
+    { width: 390, height: 508, secondInView: true },
+    { width: 360, height: 380, secondInView: false },
   ])
-    test(`the password, its button and the other way in fit at ${size.width} x ${size.height}`, async ({
+    test(`the password with its label and its button fit at ${size.width} x ${size.height}`, async ({
       page,
     }) => {
       test.skip(!hasTouch(), 'phone widths')
@@ -301,10 +303,19 @@ test.describe('above a keyboard', () => {
             })
           )
       )
+      // The focused field with its label, and the button that acts on it.
+      // When the block is taller than the body (360 x 380), the second way
+      // in may need a scroll: a field never loses its label for it.
+      const field = password.locator(
+        'xpath=ancestor::*[contains(@class, "qt-field")][1]'
+      )
       for (const target of [
+        field,
         password,
         dialog.getByRole('button', { name: 'Create account' }),
-        dialog.getByRole('button', { name: 'I have an account' }),
+        ...(size.secondInView
+          ? [dialog.getByRole('button', { name: 'I have an account' })]
+          : []),
       ]) {
         const box = (await target.boundingBox())!
         expect(
@@ -313,6 +324,10 @@ test.describe('above a keyboard', () => {
         ).toBeGreaterThanOrEqual(0)
         expect(box.y + box.height).toBeLessThanOrEqual(size.height)
       }
+      // The label is inside the sheet's body, not under its header.
+      const body = (await dialog.locator('.qt-modal__body').boundingBox())!
+      const label = (await field.boundingBox())!
+      expect(label.y, 'the Password label').toBeGreaterThanOrEqual(body.y)
     })
 })
 
@@ -945,5 +960,192 @@ test.describe('fit and contrast', () => {
       overflow.scrollWidth,
       String(overflow.offenders)
     ).toBeLessThanOrEqual(overflow.width)
+  })
+})
+
+/**
+ * The page draws the passkey button only in a browser with WebAuthn
+ * (`lib/passkey/support.ts`). The fixture's stand-in flow never calls
+ * WebAuthn, so these suites set what the page sees, the same in every
+ * engine: Playwright's WebKit on Linux has no WebAuthn (it defines
+ * `PublicKeyCredential` as a plain object, not a constructor), while
+ * Chromium and WebKit on macOS have it. A real ceremony runs in
+ * e2e/passkey-account.spec.ts.
+ */
+function browserWithWebAuthn() {
+  if (typeof window.PublicKeyCredential !== 'function') {
+    Object.defineProperty(window, 'PublicKeyCredential', {
+      configurable: true,
+      writable: true,
+      value: function PublicKeyCredential() {},
+    })
+  }
+  if (typeof navigator.credentials?.create !== 'function') {
+    const refuse = () =>
+      Promise.reject(
+        new DOMException('Not in this fixture.', 'NotAllowedError')
+      )
+    Object.defineProperty(navigator, 'credentials', {
+      configurable: true,
+      value: { create: refuse, get: refuse },
+    })
+  }
+}
+
+function browserWithoutWebAuthn() {
+  Object.defineProperty(window, 'PublicKeyCredential', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  })
+}
+
+// A browser without passkeys (some in-app browsers) gets the email form
+// alone, with no passkey button, and loads and asks for nothing of the
+// passkey.
+test.describe('a browser without passkeys', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithoutWebAuthn)
+  })
+
+  test('shows the email form alone, and asks for no challenge', async ({
+    page,
+  }) => {
+    await page.goto('/signin')
+    await expect(page.getByLabel('Email')).toBeEditable()
+    await expect(page.getByLabel('Password', { exact: true })).toBeEditable()
+    await expect(
+      page.getByRole('button', { name: 'Sign in', exact: true })
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Sign in with a passkey' })
+    ).toHaveCount(0)
+    // Long enough for a load to have started if anything asked for it (a
+    // browser with WebAuthn loads at once: the tests below).
+    await page.waitForTimeout(500)
+    expect(
+      await page.evaluate(() => {
+        const f = (
+          window as unknown as {
+            passkeyFixture?: { loads: number; challenges: number }
+          }
+        ).passkeyFixture
+        return { loads: f?.loads ?? 0, challenges: f?.challenges ?? 0 }
+      })
+    ).toEqual({ loads: 0, challenges: 0 })
+  })
+})
+
+// The passkey button's code loads after the page. The fixture's stand-in
+// (fixtures/signin/passkeyFlow.ts) holds that load at a gate or fails it
+// once; a run counts one ceremony.
+test.describe('the passkey button loads after the page', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithWebAuthn)
+  })
+
+  const passkey = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in with a passkey' })
+  const fixture = (page: Page) =>
+    page.evaluate(() => {
+      const f = (
+        window as unknown as {
+          passkeyFixture: { loads: number; ceremonies: number }
+        }
+      ).passkeyFixture
+      return { loads: f.loads, ceremonies: f.ceremonies }
+    })
+  const challenges = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { passkeyFixture?: { challenges: number } })
+          .passkeyFixture?.challenges ?? 0
+    )
+  const loaded = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { passkeyFixture?: { loads: number } })
+          .passkeyFixture?.loads ?? 0
+    )
+
+  test('nothing of the passkey loads, and nothing is asked, while the session check is going', async ({
+    page,
+  }) => {
+    await page.goto('/signin?auth-loading')
+    await expect(passkey(page)).toHaveAttribute('aria-busy', 'true')
+    // Long enough for a load to have started if anything asked for it.
+    await page.waitForTimeout(500)
+    expect(await loaded(page)).toBe(0)
+    expect(await challenges(page)).toBe(0)
+    await page.evaluate(() =>
+      (
+        window as unknown as { signinFixtureAuth: { settle: () => void } }
+      ).signinFixtureAuth.settle()
+    )
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    expect(await loaded(page)).toBe(1)
+    expect(await challenges(page)).toBe(1)
+  })
+
+  test('busy until the challenge is held, then one press opens one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-challenge=gate')
+    await expect.poll(() => loaded(page)).toBe(1)
+    // The code is here, its challenge is not: still busy.
+    await expect(passkey(page)).toHaveAttribute('aria-busy', 'true')
+    await page.evaluate(() =>
+      (
+        window as unknown as {
+          passkeyFixture: { releaseChallenge: () => void }
+        }
+      ).passkeyFixture.releaseChallenge()
+    )
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await press(passkey(page))
+    await expect.poll(() => fixture(page)).toEqual({ loads: 1, ceremonies: 1 })
+  })
+
+  test('busy while it loads, the email form works meanwhile, and one ready press opens one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-load=gate')
+    await expect(passkey(page)).toHaveAttribute('data-loading', 'true')
+    await expect(passkey(page)).toHaveAttribute('aria-busy', 'true')
+    // The email form is usable while the passkey code loads.
+    await page.getByLabel('Email').fill(EMAIL)
+    await expect(page.getByLabel('Email')).toHaveValue(EMAIL)
+    // A press while busy lands (forced past the busy state, as a finger
+    // would) and is ignored: no ceremony.
+    if (hasTouch()) await passkey(page).tap({ force: true })
+    else await passkey(page).click({ force: true })
+    expect(await fixture(page)).toEqual({ loads: 1, ceremonies: 0 })
+    await page.evaluate(() =>
+      (
+        window as unknown as { passkeyFixture: { release: () => void } }
+      ).passkeyFixture.release()
+    )
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await press(passkey(page))
+    await expect.poll(() => fixture(page)).toEqual({ loads: 1, ceremonies: 1 })
+  })
+
+  test('a failed load says so, a press loads it again, and the next press opens one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-load=fail-once')
+    const note = page.getByText(
+      'Passkeys did not load. Tap to try again, or use your email.'
+    )
+    await expect(note).toBeVisible()
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await expect(page.getByLabel('Email')).toBeEditable()
+    // The press after a failure loads again; it opens no ceremony itself.
+    await press(passkey(page))
+    await expect(note).toBeHidden()
+    await expect.poll(() => fixture(page)).toEqual({ loads: 2, ceremonies: 0 })
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await press(passkey(page))
+    await expect.poll(() => fixture(page)).toEqual({ loads: 2, ceremonies: 1 })
   })
 })

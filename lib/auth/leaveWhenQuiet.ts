@@ -17,6 +17,13 @@
  * QUIET_WAIT_MS in all, then it navigates. No warning is ever silenced;
  * past the limit the navigation goes anyway, and on a very slow
  * connection the browser may then still ask.
+ *
+ * An accepted limit on every page: a full load or a tab close in the first
+ * moment after a page lands can meet the browser's "Leave page?" while that
+ * refresh runs, because leaving mid-refresh can lose the single-use refresh
+ * token and sign the reader out (in-app navigation never unloads, so it
+ * never asks; a probe leaves by an in-app link or waits until
+ * `wouldWarn(window)` is false).
  */
 export const QUIET_WAIT_MS = 2_000
 export const PROBE_EVERY_MS = 25

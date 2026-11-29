@@ -1,0 +1,475 @@
+/// <reference types="vite/client" />
+/**
+ * Practice money in the tab ledger: the gift from `SessionGranted` and
+ * `GiftGranted` (absolute, applied in event order), a granted key's cap
+ * raised by `GrantKeyRaised`, two pots (a granted key spends the gift only,
+ * any other key own money only, each reserved apart), and a withdrawal that
+ * leaves the gift.
+ */
+import { convexTest } from 'convex-test'
+import { describe, expect, it } from 'vitest'
+import { Keypair } from '@stellar/stellar-sdk'
+import schema from '../../convex/schema'
+import { api, internal } from '../../convex/_generated/api'
+import {
+  LEDGER,
+  READER,
+  as,
+  VALID_UNTIL,
+  XLM,
+  account,
+  errorCode,
+  ev,
+  i128,
+  ingest,
+  modules,
+  prepare,
+  seed,
+  submit,
+  tabEvent,
+  tip,
+  u32,
+  withTabEnv,
+} from './tab-kit'
+
+withTabEnv()
+
+const FUNDER = Keypair.random().publicKey()
+const GIFT = BigInt(5) * XLM
+/** A granted key's cap is the whole gift. */
+const CAP = GIFT
+
+const sessionGranted = (
+  keyId: number,
+  amount: bigint,
+  giftAfter: bigint,
+  spendLimit = CAP
+) =>
+  tabEvent(
+    'session_granted',
+    [FUNDER, READER],
+    [
+      ['key_id', u32(keyId)],
+      ['amount', i128(amount)],
+      ['spend_limit', i128(spendLimit)],
+      ['gift_after', i128(giftAfter)],
+    ]
+  )
+const grantKeyRaised = (keyId: number, spendLimit: bigint) =>
+  tabEvent(
+    'grant_key_raised',
+    [READER],
+    [
+      ['key_id', u32(keyId)],
+      ['spend_limit', i128(spendLimit)],
+    ]
+  )
+const giftGranted = (amount: bigint, giftAfter: bigint) =>
+  tabEvent(
+    'gift_granted',
+    [FUNDER, READER],
+    [
+      ['amount', i128(amount)],
+      ['gift_after', i128(giftAfter)],
+    ]
+  )
+
+/** A newcomer: the events `grant_session` publishes, in order. */
+async function granted(t: ReturnType<typeof convexTest>) {
+  const s = await seed(t, { open: false })
+  await ingest(
+    t,
+    ev.deposited(READER, GIFT, GIFT),
+    ev.keyRegistered(READER, 0, VALID_UNTIL, CAP),
+    sessionGranted(0, GIFT, GIFT)
+  )
+  return s
+}
+
+async function keyRow(t: ReturnType<typeof convexTest>, keyId: number) {
+  return t.run(
+    async (ctx) =>
+      (await ctx.db.query('tabSessionKeys').collect()).find(
+        (k) => k.keyId === keyId
+      )!
+  )
+}
+
+describe('the gift in the ledger', () => {
+  it('records the gift and marks the granted key', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const a = await account(t)
+    expect(a.confirmedBalance).toBe(GIFT.toString())
+    expect(a.gift).toBe(GIFT.toString())
+    expect((await keyRow(t, 0)).granted).toBe(true)
+  })
+
+  it('adds practice money again with GiftGranted', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    await ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT * BigInt(2)),
+      giftGranted(GIFT, GIFT * BigInt(2))
+    )
+    expect((await account(t)).gift).toBe((GIFT * BigInt(2)).toString())
+  })
+
+  it('spends the gift only on a granted tip: an own-key tip leaves it', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    await ingest(
+      t,
+      ev.deposited(READER, BigInt(10) * XLM, GIFT + BigInt(10) * XLM)
+    )
+    const own = BigInt(4) * XLM
+    await ingest(
+      t,
+      ev.tabSettled({ keyId: 1, cumulative: own, paidAfter: own, gross: own })
+    )
+    expect((await account(t)).gift).toBe(GIFT.toString())
+    await ingest(
+      t,
+      ev.tabSettled({ keyId: 0, cumulative: XLM, paidAfter: XLM, gross: XLM })
+    )
+    expect((await account(t)).gift).toBe((GIFT - XLM).toString())
+  })
+
+  it('a replayed settlement leaves the gift', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const settled = ev.tabSettled({
+      keyId: 0,
+      cumulative: XLM,
+      paidAfter: XLM,
+      gross: XLM,
+    })
+    await ingest(t, settled)
+    await ingest(t, settled)
+    expect((await account(t)).gift).toBe((GIFT - XLM).toString())
+  })
+
+  it('ignores a gift event older than the gift it would overwrite', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // Made first (older id), indexed last.
+    const stale = giftGranted(GIFT, GIFT * BigInt(2))
+    const deposit = ev.deposited(READER, GIFT, GIFT * BigInt(2))
+    const raise = grantKeyRaised(0, GIFT * BigInt(2))
+    const newer = giftGranted(GIFT, GIFT * BigInt(2))
+    await ingest(t, deposit, raise, newer)
+    const paid = BigInt(6) * XLM
+    await ingest(
+      t,
+      ev.tabSettled({
+        keyId: 0,
+        cumulative: paid,
+        paidAfter: paid,
+        gross: paid,
+      })
+    )
+    expect((await account(t)).gift).toBe((GIFT * BigInt(2) - paid).toString())
+    await ingest(t, stale)
+    expect((await account(t)).gift).toBe((GIFT * BigInt(2) - paid).toString())
+  })
+
+  it('an older SessionGranted for a new key still marks its key and leaves a newer gift', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // A new key for the gift (amount 0), indexed after a newer gift.
+    const register = ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT)
+    const keyed = sessionGranted(1, BigInt(0), GIFT)
+    await ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT * BigInt(2)),
+      grantKeyRaised(0, GIFT * BigInt(2)),
+      giftGranted(GIFT, GIFT * BigInt(2))
+    )
+    await ingest(t, register, keyed)
+    expect((await account(t)).gift).toBe((GIFT * BigInt(2)).toString())
+    expect((await keyRow(t, 1)).granted).toBe(true)
+  })
+
+  it('a reconciliation sets the gift from the contract, and an older gift event does not undo it', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    // A granted settlement whose event was lost: the contract's gift is 4.
+    const lost = GIFT - XLM
+    const stale = giftGranted(GIFT, GIFT)
+    const ledger = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: ledger })
+    })
+    const snap = await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    })
+    const r = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap!.tabAccountId,
+      digest: snap!.digest,
+      pairs: snap!.pairs,
+      chain: {
+        ledger,
+        balance: GIFT.toString(),
+        gift: lost.toString(),
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(r.status).toBe('applied')
+    expect((await account(t)).gift).toBe(lost.toString())
+    await ingest(t, stale)
+    expect((await account(t)).gift).toBe(lost.toString())
+  })
+
+  it('a second SessionGranted (a new key for the gift, amount 0) marks its key and counts the gift once', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    await ingest(
+      t,
+      ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT),
+      sessionGranted(1, BigInt(0), GIFT)
+    )
+    const a = await account(t)
+    expect(a.gift).toBe(GIFT.toString())
+    expect(a.confirmedBalance).toBe(GIFT.toString())
+    expect((await keyRow(t, 0)).granted).toBe(true)
+    expect((await keyRow(t, 1)).granted).toBe(true)
+    // A new key with a new gift: gift_after is absolute, never added twice.
+    await ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT * BigInt(2)),
+      ev.keyRegistered(READER, 2, VALID_UNTIL, GIFT * BigInt(2)),
+      sessionGranted(2, GIFT, GIFT * BigInt(2), GIFT * BigInt(2))
+    )
+    expect((await account(t)).gift).toBe((GIFT * BigInt(2)).toString())
+  })
+
+  it('leaves the gift in the balance after a withdrawal, and the account open', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    const own = BigInt(3) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    await ingest(
+      t,
+      ev.withdrawStarted(GIFT + own, 9_000_000),
+      ev.withdrawn(own)
+    )
+    const a = await account(t)
+    expect(a.confirmedBalance).toBe(GIFT.toString())
+    expect(a.status).toBe('OPEN')
+  })
+
+  it('closes an account with no gift on withdrawal, as before', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await ingest(
+      t,
+      ev.withdrawStarted(BigInt(10) * XLM, 9_000_000),
+      ev.withdrawn(BigInt(10) * XLM)
+    )
+    const a = await account(t)
+    expect(a.confirmedBalance).toBe('0')
+    expect(a.status).toBe('CLOSED')
+  })
+})
+
+describe('acceptance with a granted key', () => {
+  it('accepts tips under a granted key up to the whole gift', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    // At $1 per XLM, the $5 gift covers $5 of tips. With no own money the
+    // balance refuses first; the cap is the same amount.
+    for (let i = 0; i < 5; i++) await tip(t, s, { cents: 100 })
+    expect(await errorCode(tip(t, s, { cents: 1 }))).toBe('TAB_OVER_BALANCE')
+  })
+
+  it('holds each key to its own pot: a granted key to the gift, an own key to own money', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    const own = BigInt(10) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    // A cap above the gift, so the pot is what refuses.
+    await ingest(t, grantKeyRaised(0, GIFT * BigInt(2)))
+    // Granted tips up to the whole gift, and not a cent more.
+    await tip(t, s, { cents: 200, keyId: 0 })
+    await tip(t, s, { cents: 300, keyId: 0 })
+    expect(await errorCode(tip(t, s, { cents: 1, keyId: 0 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+    // Own-key tips up to all own money, none of it from the gift.
+    for (let i = 0; i < 10; i++) await tip(t, s, { cents: 100, keyId: 1 })
+    expect(await errorCode(tip(t, s, { cents: 1, keyId: 1 }))).toBe(
+      'TAB_OVER_BALANCE'
+    )
+  })
+
+  it('an own-key tip never takes the gift a waiting granted tip needs', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    const own = BigInt(2) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    // A $5 granted tip waits to settle. The balance holds $7: an own-key
+    // tip of $3 would fit it, but only $2 is own money.
+    await tip(t, s, { cents: 500, keyId: 0 })
+    expect(await errorCode(tip(t, s, { cents: 300, keyId: 1 }))).toBe(
+      'TAB_OVER_BALANCE'
+    )
+    await tip(t, s, { cents: 200, keyId: 1 })
+  })
+
+  it('counts a settled granted tip not yet indexed against the gift, not own money', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    const own = BigInt(3) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    await ingest(t, grantKeyRaised(0, GIFT * BigInt(2)))
+    await tip(t, s, { cents: 400, keyId: 0 })
+    // The settler paid it; its event is not indexed yet.
+    await t.run(async (ctx) => {
+      const v = (await ctx.db.query('tabVouchers').collect()).find(
+        (row) => row.keyId === 0
+      )!
+      await ctx.db.patch(v._id, { paidOnChain: v.cumulative, indexedPaid: [] })
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, {
+        outstanding: '0',
+        settledUnindexed: v.cumulative,
+      })
+    })
+    expect(await errorCode(tip(t, s, { cents: 200, keyId: 0 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+    await tip(t, s, { cents: 100, keyId: 0 })
+    await tip(t, s, { cents: 300, keyId: 1 })
+  })
+
+  it('a second gift raises the same key, so tipping goes on with no approval', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    for (let i = 0; i < 5; i++) await tip(t, s, { cents: 100 })
+    expect(await errorCode(tip(t, s, { cents: 100 }))).toBe('TAB_OVER_BALANCE')
+    await ingest(
+      t,
+      ev.deposited(READER, GIFT, GIFT * BigInt(2)),
+      grantKeyRaised(0, GIFT * BigInt(2)),
+      giftGranted(GIFT, GIFT * BigInt(2))
+    )
+    expect((await keyRow(t, 0)).spendLimit).toBe((GIFT * BigInt(2)).toString())
+    await tip(t, s, { cents: 100 })
+  })
+
+  it('applies a raised cap once and never lowers it', async () => {
+    const t = convexTest(schema, modules)
+    await granted(t)
+    await ingest(t, grantKeyRaised(0, GIFT * BigInt(3)))
+    await ingest(t, grantKeyRaised(0, GIFT * BigInt(2)))
+    expect((await keyRow(t, 0)).spendLimit).toBe((GIFT * BigInt(3)).toString())
+  })
+
+  it('a granted tip accepted before a withdrawal keeps its claim on the gift', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    const own = BigInt(10) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    // A granted tip of $4.50 is accepted, not settled yet.
+    await tip(t, s, { cents: 450, keyId: 0 })
+    // The withdrawal pays the reader's own money; the gift stays.
+    await ingest(
+      t,
+      ev.withdrawStarted(GIFT + own, 9_000_000),
+      ev.withdrawn(own)
+    )
+    const a = await account(t)
+    expect(a.confirmedBalance).toBe(GIFT.toString())
+    expect(a.gift).toBe(GIFT.toString())
+    // The accepted tip still holds its part of the gift: the granted key may
+    // take only what is left ($0.50), never the $4.50 again.
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
+      'TAB_OVER_BALANCE'
+    )
+    await tip(t, s, { cents: 50, keyId: 0 })
+    const paid = (BigInt(450) * XLM) / BigInt(100)
+    await ingest(
+      t,
+      ev.tabSettled({
+        keyId: 0,
+        cumulative: paid,
+        paidAfter: paid,
+        gross: paid,
+      })
+    )
+    expect((await account(t)).gift).toBe((GIFT - paid).toString())
+  })
+
+  it('shows the two pots and the granted key in the balance session', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    const own = BigInt(3) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    await tip(t, s, { cents: 100, keyId: 0 })
+    await tip(t, s, { cents: 200, keyId: 1 })
+    const view = await as(t, s.readerId).query(api.balance.session, {})
+    expect(view!.tokens[0]).toMatchObject({
+      gift: GIFT.toString(),
+      pots: {
+        gift: { available: (GIFT - XLM).toString(), availableCents: 400 },
+        own: { available: XLM.toString(), availableCents: 100 },
+      },
+    })
+    expect(
+      view!.devices.map((d: { keyId: number; granted: boolean }) => [
+        d.keyId,
+        d.granted,
+      ])
+    ).toEqual([
+      [0, true],
+      [1, false],
+    ])
+  })
+
+  it('a granted tip and an own tip each meet the dollar limits and their own pot', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    await ingest(t, ev.keyRegistered(READER, 1))
+    const own = BigInt(30) * XLM
+    await ingest(t, ev.deposited(READER, own, GIFT + own))
+    // A cap above the gift, so the pot is what binds the granted key.
+    await ingest(t, grantKeyRaised(0, GIFT * BigInt(2)))
+    // The per-tip limit ($5) for both keys.
+    for (const keyId of [0, 1]) {
+      expect(await errorCode(tip(t, s, { cents: 501, keyId }))).toBe(
+        'TAB_ABOVE_TIP_MAX'
+      )
+    }
+    // The gift pot binds the granted key within the limits.
+    await tip(t, s, { cents: 500, keyId: 0 })
+    expect(await errorCode(tip(t, s, { cents: 1, keyId: 0 }))).toBe(
+      'TAB_OVER_GIFT'
+    )
+    // The day's limit ($20) counts both keys' tips: $5 practice and $15 own.
+    for (let i = 0; i < 3; i++) await tip(t, s, { cents: 500, keyId: 1 })
+    expect(await errorCode(tip(t, s, { cents: 1, keyId: 1 }))).toBe(
+      'TAB_DAILY_LIMIT'
+    )
+    // Own money left ($15) was never the limit.
+    const a = await account(t)
+    expect(BigInt(a.confirmedBalance) - BigInt(a.outstanding)).toBe(
+      GIFT + own - BigInt(20) * XLM
+    )
+  })
+
+  it('keeps a prepared tip valid until submit', async () => {
+    const t = convexTest(schema, modules)
+    const s = await granted(t)
+    const p = await prepare(t, s, { cents: 100 })
+    await submit(t, s, p)
+    expect((await keyRow(t, 0)).acceptedTotal).not.toBe('0')
+  })
+})

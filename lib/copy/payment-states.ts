@@ -317,7 +317,7 @@ export const RESULT_COPY: Record<
   accepted: {
     title: 'Tip sent from your tab',
     detail:
-      'Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old. Your tab balance already counts it.',
+      'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
   },
   shortfall: {
     title: 'Waiting for the tab balance',
@@ -619,14 +619,17 @@ export const NOTICE_COPY = {
     detail:
       'Quick tips are off until you add funds or the withdrawal finishes. Tip from your wallet instead.',
   },
+  // A delayed tip may still end unpaid: these say what is known, and
+  // promise no outcome. What is not paid was never taken from the reader.
   settlementDelayedReader: {
-    title: 'Settlement is taking longer than usual',
-    detail: 'Your tips are recorded and will settle. Nothing is lost.',
+    title: 'Taking longer than usual',
+    detail:
+      'Tips you sent are recorded. If one cannot complete, what was not paid stays in your balance.',
   },
   settlementDelayedWriter: {
-    title: 'Settlement is taking longer than usual',
+    title: 'Taking longer than usual',
     detail:
-      'These tips are recorded and will settle. You can also settle them yourself with your saved voucher.',
+      'Tips sent to you are recorded. You can settle them yourself with your saved voucher.',
   },
   /** Shared with components/tipping/TipsUnavailableNote. */
   tipsUnavailable: TIPS_UNAVAILABLE_COPY,

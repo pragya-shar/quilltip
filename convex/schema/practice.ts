@@ -1,0 +1,75 @@
+import { defineTable } from 'convex/server'
+import { v } from 'convex/values'
+
+/**
+ * Testnet practice money (`convex/practice.ts`): each grant from the practice
+ * treasury, and what the treasury gave per UTC day. Spread into
+ * `convex/schema.ts`.
+ */
+export const practiceTables = {
+  practiceGrants: defineTable({
+    userId: v.id('users'),
+    /** The reader's passkey account (contract address). */
+    reader: v.string(),
+    /**
+     * `session`: the first gift with a device key capped at the gift;
+     * `gift`: practice money again, raising the live granted key's cap, or
+     * with a new granted key when none is live;
+     * `key`: a new granted key for the unspent gift, with no money (a new
+     * phone, or a key that ended).
+     */
+    kind: v.union(v.literal('session'), v.literal('gift'), v.literal('key')),
+    /** Base units of XLM. */
+    amount: v.string(),
+    /** The device key the reader's browser made, when the grant makes a key. */
+    devicePublicKey: v.optional(v.string()),
+    /** The granted key: made by the grant, or raised by a gift. */
+    keyId: v.optional(v.number()),
+    /** A new granted key's last ledger, set after the reservation. */
+    validUntil: v.optional(v.number()),
+    /** `key` grants: the ended granted key this one renews (renewed once). */
+    replaces: v.optional(v.number()),
+    /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
+    day: v.string(),
+    /**
+     * `pending`: limits passed; once signed, `txHash` and `maxTime` are
+     * stored before the send and the reconciler closes it from the network's
+     * answer. `sent` and `failed` are final.
+     */
+    status: v.union(
+      v.literal('pending'),
+      v.literal('sent'),
+      v.literal('failed')
+    ),
+    txHash: v.optional(v.string()),
+    /** The signed transaction's upper time bound (Unix seconds). */
+    maxTime: v.optional(v.number()),
+    /** When it was signed (Unix seconds): the earliest it can land. */
+    signedAt: v.optional(v.number()),
+    /** The ledger it landed in, once sent. */
+    ledger: v.optional(v.number()),
+    error: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_user', ['userId', 'createdAt'])
+    .index('by_day_status', ['day', 'status'])
+    .index('by_status_updated', ['status', 'updatedAt']),
+
+  /**
+   * The fresh value a gift key renewal signs (`lib/balance/renewal.ts`):
+   * one per user, replaced by the next, used once.
+   */
+  practiceChallenges: defineTable({
+    userId: v.id('users'),
+    /** 32 bytes, lowercase hex. */
+    nonce: v.string(),
+    expiresAt: v.number(),
+  }).index('by_user', ['userId']),
+
+  /** Practice money the treasury committed per UTC day (base units). */
+  practiceDays: defineTable({
+    day: v.string(),
+    givenStroops: v.string(),
+  }).index('by_day', ['day']),
+}

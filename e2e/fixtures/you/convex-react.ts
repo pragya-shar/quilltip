@@ -1,0 +1,41 @@
+/** convex/react for the You fixture, over the stand-in backend. */
+import { useCallback, useSyncExternalStore } from 'react'
+import { getFunctionName } from 'convex/server'
+import * as backend from './backend'
+
+type Ref = Parameters<typeof getFunctionName>[0]
+
+const useVersion = () =>
+  useSyncExternalStore(backend.subscribe, backend.getVersion, () => 0)
+
+// Answers are stable between backend changes, as a subscription's are.
+const cache = new Map<string, unknown>()
+let cachedAt = -1
+
+export function useConvexAuth() {
+  useVersion()
+  return { isLoading: false, isAuthenticated: !!backend.current().user }
+}
+
+export function useQuery(ref: Ref, args?: Record<string, unknown> | 'skip') {
+  const version = useVersion()
+  if (args === 'skip') return undefined
+  if (cachedAt !== version) {
+    cache.clear()
+    cachedAt = version
+  }
+  const key = `${getFunctionName(ref)}:${JSON.stringify(args ?? {})}`
+  if (!cache.has(key))
+    cache.set(key, backend.query(getFunctionName(ref), args ?? {}))
+  return cache.get(key)
+}
+
+export function useMutation(ref: Ref) {
+  const name = getFunctionName(ref)
+  return useCallback(
+    (args: Record<string, unknown>) => backend.mutate(name, args),
+    [name]
+  )
+}
+
+export const useConvex = () => ({})

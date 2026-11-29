@@ -70,7 +70,8 @@ export const sponsorTables = {
     .index('by_request', ['requestId'])
     .index('by_user_created', ['userId', 'createdAt'])
     .index('by_day_status', ['day', 'status'])
-    .index('by_status_updated', ['status', 'updatedAt']),
+    .index('by_status_updated', ['status', 'updatedAt'])
+    .index('by_reader', ['reader']),
 
   /**
    * The last readiness check of a signing service (`sponsor`, `practice`):

@@ -69,7 +69,7 @@ import {
 } from '../../lib/payments/failures'
 import {
   PAYMENT_FLOWS,
-  SETTLEMENT_DELAYED_AFTER_MS,
+  SETTLEMENT_DELAY_MIN_MS,
   deriveProgress,
   isSettlementDelayed,
   phaseFromBatch,
@@ -491,14 +491,17 @@ describe('resolvePaymentView: one precedence rule', () => {
 })
 
 describe('settlement delay', () => {
-  test('waits past the 6 h due time and two settler runs', () => {
+  test('waits 5 minutes, the one rule every screen shares', () => {
     const now = Date.UTC(2026, 10, 27, 12)
-    const hours = (h: number) => now - h * 60 * 60 * 1000
-    expect(SETTLEMENT_DELAYED_AFTER_MS).toBe(8 * 60 * 60 * 1000)
-    expect(isSettlementDelayed(hours(6.2), now)).toBe(false)
-    expect(isSettlementDelayed(hours(7.9), now)).toBe(false)
-    expect(isSettlementDelayed(hours(8.1), now)).toBe(true)
+    const minutes = (m: number) => now - m * 60 * 1000
+    expect(SETTLEMENT_DELAY_MIN_MS).toBe(5 * 60 * 1000)
+    // A tip settles in about a minute; a lost run or two is not a delay.
+    expect(isSettlementDelayed(minutes(2), now)).toBe(false)
+    expect(isSettlementDelayed(minutes(5), now)).toBe(false)
+    expect(isSettlementDelayed(minutes(5) - 1, now)).toBe(true)
+    expect(isSettlementDelayed(minutes(20), now)).toBe(true)
     expect(isSettlementDelayed(null, now)).toBe(false)
+    // The rest of the rule: scripts/payments/settlement-delay.test.ts.
   })
 })
 
@@ -792,6 +795,7 @@ describe('Convex tab refusals', () => {
     const expected: Record<string, string> = {
       TAB_OVER_BALANCE: 'notice:insufficient-balance',
       TAB_OVER_KEY_LIMIT: 'notice:key-limit',
+      TAB_OVER_GIFT: 'notice:key-limit',
       TAB_RECEIPT_CAP: 'notice:key-limit',
       TAB_DAILY_LIMIT: 'notice:daily-limit',
       TAB_KEY_EXPIRED: 'notice:session-key-expired',
@@ -880,11 +884,18 @@ describe('amounts and dates', () => {
 
   test('the cents quote is optional and says the XLM is not real (#670)', () => {
     expect(formatCentsQuote(50)).toBe('$0.50')
+    // The send buttons' dollar form: whole dollars carry no cents (#676).
+    expect(formatCentsQuote(500)).toBe('$5')
+    expect(formatCentsQuote(1250)).toBe('$12.50')
+    expect(formatCentsQuote(100)).toBe('$1')
+    expect(formatCentsQuote(12.4)).toBe('$0.12')
+    expect(formatCentsQuote(123456)).toBe('$1,234.56')
     expect(formatCentsQuote(null)).toBeNull()
     expect(formatCentsQuote(Number.NaN)).toBeNull()
     expect(formatCentsQuote(0)).toBeNull()
     expect(formatCentsQuote(0.4)).toBe('under-a-cent')
-    expect(quoteCopy('$1.00')).toBe('Worth about $1.00 if this were real XLM')
+    expect(quoteCopy('$5')).toBe('Worth about $5 if this were real XLM')
+    expect(quoteCopy('$12.50')).toBe('Worth about $12.50 if this were real XLM')
     expect(quoteCopy('$0.12')).toBe('Worth about $0.12 if this were real XLM')
     expect(quoteCopy('under-a-cent')).toBe(
       'Worth under $0.01 if this were real XLM'
@@ -1177,13 +1188,18 @@ describe('copy', () => {
     add(tabCopyModule)
     expect(strings.length).toBeGreaterThan(100)
     const wait =
-      /\b(up to|within|in)\s+(about\s+)?\d+\s*(seconds?|minutes?|hours?)\b/i
+      /\b(up to|within|in)\s+(about\s+)?\d+\s*(seconds?|minutes?|hours?)\b|\bwithin\s+(about\s+)?an?\s+(second|minute|hour)\b/i
     const promises = strings
       .flatMap((text) => text.split(/(?<=\.)\s+/))
       .filter((sentence) => wait.test(sentence))
-    // The detector finds a stated wait. The tab tip copy no longer states
-    // one: it names the settlement rule instead (#547).
+    // The detector finds a stated wait: a number of units, or "within a
+    // minute". The tab tip copy states one, and says "usually" with it.
+    // "Try again in a minute" is advice, not a wait the copy promises.
     expect(wait.test('It usually settles within about 6 hours.')).toBe(true)
+    expect(wait.test('Settles on Stellar testnet, within a minute.')).toBe(true)
+    expect(
+      promises.some((sentence) => /usually within a minute/.test(sentence))
+    ).toBe(true)
     expect(
       promises.filter((sentence) => !/\busually\b/i.test(sentence))
     ).toEqual([])

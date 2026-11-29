@@ -13,6 +13,8 @@ import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import { usePasswordAuth } from '@/hooks/auth/usePasswordAuth'
 import { runAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from './afterSignInSheet'
+import { PasskeyChoice } from './PasskeyChoice'
+import { usePasskeySupported } from '@/hooks/auth/usePasskeySupported'
 import { resetHref } from './resetHref'
 import { AUTH_MESSAGES, type AuthMode } from '@/lib/auth/authErrors'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
@@ -76,6 +78,8 @@ export function SignInForm({
   const [formError, setFormError] = useState<string | null>(null)
   const [showPassword, setShowPassword] = useState(false)
   const [waiting, setWaiting] = useState(false)
+  // Signing in where passkeys work, the passkey is the one primary button.
+  const passkeyFirst = usePasskeySupported() && mode === 'sign-in'
   const { submit, pending } = usePasswordAuth()
   const phase = useAuthPhase()
   const email = useRef<HTMLInputElement>(null)
@@ -211,6 +215,22 @@ export function SignInForm({
               : 'Signing you in…'}
         </p>
       ) : null}
+      {/* Signing in, a passkey first: one system prompt signs in. Its
+          success joins the same wait as a password's; its failure is the
+          form's one notice. Outside the kept block: the fields and the
+          submit stay above the keyboard, not this button. */}
+      {mode === 'sign-in' ? (
+        <PasskeyChoice
+          hidden={waiting}
+          onSignedIn={() => {
+            // The intent kept in this tab is this sign-in's, as for a password.
+            markIntentSignedIn()
+            setFormError(null)
+            setWaiting(true)
+          }}
+          onFailure={(failure) => setFormError(failure?.message ?? null)}
+        />
+      ) : null}
       {/* method="post" keeps an email and password out of the address if
           the form is sent before the page's script has loaded; on /signin
           the early-submit script holds that press until the script runs. */}
@@ -287,7 +307,7 @@ export function SignInForm({
           </div>
           <Button
             type="submit"
-            variant="primary"
+            variant={passkeyFirst ? 'secondary' : 'primary'}
             size="l"
             block
             loading={pending}

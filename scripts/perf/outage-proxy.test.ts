@@ -479,13 +479,16 @@ describe('an outage', () => {
     expect(backend.reads).toBe(0)
   })
 
-  it('leaves a path the shell serves to its page: no 503, the page reads', async () => {
+  it("answers an article the shell's page serves with the shell's outage document", async () => {
     vi.stubEnv('QUILLTIP_LEGACY_ARTICLE_PAGE', '0')
     backend.mode = 'failing'
     const article = await request(CHECKED)
-    expect(article.status).toBe(200)
-    expect(forwarded(article, ARTICLE_ROUTE_HEADER)).toBe('unknown')
-    expect(forwarded(article, READ_DEADLINE_HEADER)).not.toBeNull()
+    expect(article.status).toBe(503)
+    expect(article.headers.get('retry-after')).toBe('30')
+    expect(article.headers.get('cache-control')).toBe('no-store')
+    const html = await article.text()
+    expect(html).toContain('Back to Today')
+    expect(html).not.toMatch(/<script\b/i)
     // The writer page is still the legacy one: the outage response.
     expect((await request('/fixture-writer')).status).toBe(503)
   })

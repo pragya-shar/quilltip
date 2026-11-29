@@ -66,7 +66,7 @@ function open(s: FixtureState, xlm = 20) {
 
 function history(s: FixtureState) {
   s.tips = [
-    tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 20 * 60_000 }),
+    tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 2 * 60_000 }),
     tipRow(1, 'SETTLED'),
     tipRow(2, 'SHORTFALL'),
     tipRow(3, 'UNPAID'),
@@ -78,7 +78,7 @@ function history(s: FixtureState) {
       BigInt(s.tab.confirmedBalance) + BigInt(0)
     ).toString()
   recomputeTab(s)
-  s.oldestUnsettledAt = NOW - 20 * 60_000
+  s.oldestUnsettledAt = NOW - 2 * 60_000
 }
 
 /**
@@ -91,7 +91,7 @@ function short(s: FixtureState) {
   s.tips = [
     tipRow(0, 'ACCEPTED', {
       amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
-      acceptedAt: NOW - 30 * 60_000,
+      acceptedAt: NOW - 3 * 60_000,
     }),
     tipRow(1, 'SHORTFALL', {
       amount: ((BigInt(5) * XLM) / BigInt(10)).toString(),
@@ -119,8 +119,13 @@ function writer(
     unpaidPairs: 0,
     shortfallPairs: 0,
     shortfallNet: '0',
+    parkedPairs: 0,
+    parkedNet: '0',
+    oldestParkedAt: null,
     settlementEnabled: true,
-    oldestUnsettledAt: NOW - 2 * 3_600_000,
+    settlementExpectedWithinMs: 75_000,
+    // Younger than the 5 minutes after which the screens call settlement late.
+    oldestUnsettledAt: NOW - 2 * 60_000,
     settleWindowEndsSoon: false,
     ...o,
   }
@@ -188,7 +193,7 @@ const S: Scenario[] = [
       s.tips = [
         tipRow(0, 'ACCEPTED', {
           amount: ((BigInt(8) * XLM) / BigInt(10)).toString(),
-          acceptedAt: NOW - 30 * 60_000,
+          acceptedAt: NOW - 3 * 60_000,
         }),
         tipRow(2, 'SETTLED'),
       ]
@@ -203,7 +208,7 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s, 10)
       s.tips = [
-        tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 }),
+        tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 }),
         tipRow(2, 'SETTLED'),
       ]
       recomputeTab(s)
@@ -315,7 +320,7 @@ const S: Scenario[] = [
     device: 'ready',
     seed: (s) => {
       open(s)
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 9 * 3_600_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 20 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -326,7 +331,7 @@ const S: Scenario[] = [
     device: 'ready',
     seed: (s) => {
       open(s)
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
       s.settleWindowEndsSoon = true
     },
@@ -339,7 +344,7 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s)
       s.settlementEnabled = false
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -351,7 +356,7 @@ const S: Scenario[] = [
     seed: (s) => {
       open(s)
       s.tabReady = false
-      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 30 * 60_000 })]
+      s.tips = [tipRow(0, 'ACCEPTED', { acceptedAt: NOW - 3 * 60_000 })]
       recomputeTab(s)
     },
   },
@@ -1068,6 +1073,17 @@ const S: Scenario[] = [
     },
   },
   {
+    // A maximum of whole dollars: $4, never "$4.00" (#676).
+    id: 'dialog-whole-max',
+    title: 'Tip dialog: a 40 XLM tab tip maximum, $4 at the price',
+    view: 'tip',
+    device: 'ready',
+    seed: (s) => {
+      open(s)
+      s.tab!.tipLimits = tipLimitsFor({ tipMax: '400000000' })
+    },
+  },
+  {
     id: 'dialog-no-price',
     title: 'Tip dialog: no current XLM price',
     view: 'tip',
@@ -1162,6 +1178,21 @@ const S: Scenario[] = [
     seed: (s) => writer(s),
   },
   {
+    // A large settled total at full precision: every stroop shows (#676).
+    id: 'stats-worst',
+    title: 'Stats: worst case total',
+    view: 'stats',
+    device: 'none',
+    stats: {
+      tipCount: 123456,
+      earnedStroops: '1234567890123456',
+      estimatedUsd: 12345678.9,
+      complete: true,
+      source: 'lifetime',
+    },
+    seed: (s) => writer(s),
+  },
+  {
     id: 'collect-ready',
     title: 'Collect: earnings ready',
     view: 'collect',
@@ -1201,7 +1232,7 @@ const S: Scenario[] = [
     title: 'Collect: settlement delayed',
     view: 'collect',
     device: 'none',
-    seed: (s) => writer(s, { oldestUnsettledAt: NOW - 10 * 3_600_000 }),
+    seed: (s) => writer(s, { oldestUnsettledAt: NOW - 20 * 60_000 }),
   },
   {
     id: 'collect-settlement-off',

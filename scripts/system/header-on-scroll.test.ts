@@ -45,6 +45,22 @@ describe('the pushed header on scroll', () => {
     expect(h.scroll({ ...page, y: 830 })).toBe(true)
   })
 
+  it('a key scroll up reveals at its first step, even when the scroll down ended in small steps', () => {
+    // A scroll down that eases out in steps under DOWN_PX (WebKit's key
+    // animation): the page is a few pixels past the last counted place.
+    const h = createHeaderOnScroll()
+    h.input(1)
+    expect(h.scroll({ ...page, y: 900 })).toBe(false)
+    h.scroll({ ...page, y: 903 })
+    h.scroll({ ...page, y: 906 })
+    h.settled()
+    // PageUp: its first step, and WebKit's scroll end in the same frame.
+    h.input(-1)
+    expect(h.scroll({ ...page, y: 904 })).toBe(true)
+    expect(h.settled()).toBe(true)
+    expect(h.scroll({ ...page, y: 820 })).toBe(true)
+  })
+
   it('a touch waits for a scroll either way', () => {
     const h = createHeaderOnScroll()
     h.scroll({ ...page, y: 1200 })

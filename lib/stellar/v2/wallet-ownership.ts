@@ -150,6 +150,12 @@ export function ownershipErrorMessage(reason: string): {
         detail:
           'Each Stellar address can be verified on one Quilltip account. Remove it there first, or use another wallet.',
       }
+    case 'ADDRESS_IS_ACCOUNT':
+      return {
+        title: 'Your account already has its address',
+        detail:
+          'Your passkey made a Stellar address for this account. Send money to that address from your wallet instead.',
+      }
     case 'ORIGIN_NOT_ALLOWED':
     case 'ORIGIN_MISMATCH':
       return {

@@ -1,0 +1,498 @@
+/**
+ * The passkey account's deploy record (`convex/passkeyDeploy.ts` calls these):
+ * pending → deploying → deployed, failed or conflict. Internal only, except
+ * `retryMyAccount`.
+ *
+ * One deploy attempt holds the row at a time. `claimDeploy` reads and claims
+ * in one mutation and returns what it claimed and the attempt's number.
+ * Every later mutation of that attempt names the address and the attempt,
+ * and does nothing unless the row is still `deploying` at that address for
+ * that attempt. A stale attempt cannot write its outcome over a newer one. A claim left `deploying` past `DEPLOY_LEASE_MS` (an
+ * attempt that died) may be claimed again, and `sweepStuckDeploys` does so.
+ *
+ * `markDeployed` is the one place a passkey account's address becomes the
+ * user's verified address: the same three fields a wallet proven through
+ * `walletLink.verifyWalletChallenge` sets, so balances, tips and a writer's
+ * receiving address treat it the same way.
+ */
+import { getAuthUserId } from '@convex-dev/auth/server'
+import { ConvexError, v } from 'convex/values'
+import { internal } from './_generated/api'
+import type { Doc } from './_generated/dataModel'
+import {
+  internalMutation,
+  internalQuery,
+  mutation,
+  type MutationCtx,
+} from './_generated/server'
+import { isStellarAddressVerified } from './lib/walletVerification'
+import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { accountAddress } from './lib/passkey/account'
+
+/** Most automatic attempts before the account waits for a manual retry. */
+export const MAX_DEPLOY_ATTEMPTS = 5
+/** Addresses one passkey may have in all: the live one and two replaced. */
+export const MAX_ACCOUNT_ADDRESSES = 3
+/**
+ * Longer than any one attempt: an action runs at most 10 minutes, and so
+ * does the sponsor's deploy it calls.
+ */
+export const DEPLOY_LEASE_MS = 15 * 60_000
+/** The account ended with no deploy: a wallet became the verified address. */
+export const WALLET_LINKED = 'WALLET_LINKED'
+/** Rows the sweep restarts per run. */
+const SWEEP_PAGE = 50
+/**
+ * Conflicts that mean the address cannot become this passkey's account, so
+ * a new salt (and the sponsor's current key) gives it another: another user
+ * holds the address verified, or the sponsor's key changed before the deploy.
+ * Anything else about our own creation is a fault that stops.
+ */
+export const REPLACEABLE_CONFLICTS = new Set([
+  'address_in_use',
+  'deployer_changed',
+])
+const RETRY_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000]
+
+type Account = NonNullable<Doc<'passkeyCredentials'>['account']>
+
+/**
+ * The row's live account, if this attempt (`attempt`, the count its claim
+ * returned) still holds it at `contractId`. An older attempt at the same
+ * address, or any attempt at another address, holds nothing.
+ */
+function held(
+  row: Doc<'passkeyCredentials'> | null,
+  contractId: string,
+  attempt: number
+): Account | null {
+  const a = row?.account
+  if (
+    !a ||
+    a.stage !== 'deploying' ||
+    a.contractId !== contractId ||
+    a.attempts !== attempt
+  ) {
+    return null
+  }
+  return a
+}
+
+/**
+ * Claims the row for one attempt and returns what it claimed, with the
+ * attempt's number, or null when another attempt holds it or nothing is
+ * left to do.
+ *
+ * A user who has a verified address that is not this account (a wallet
+ * linked while the account had failed) keeps it: the row ends with no
+ * deploy (`conflict`, `WALLET_LINKED`), as `attachPasskey` makes a
+ * sign-in-only passkey when a wallet is verified. A deploy never takes the
+ * address from a wallet, and never locks a wallet in.
+ */
+export const claimDeploy = internalMutation({
+  args: { rowId: v.id('passkeyCredentials') },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    const a = row?.account
+    if (!row || !a) return null
+    const now = Date.now()
+    const stuck = a.stage === 'deploying' && now - a.updatedAt > DEPLOY_LEASE_MS
+    if (a.stage !== 'pending' && a.stage !== 'failed' && !stuck) return null
+    const user = await ctx.db.get(row.userId)
+    if (
+      user &&
+      isStellarAddressVerified(user, a.network) &&
+      user.stellarAddress !== a.contractId
+    ) {
+      await ctx.db.patch(row._id, {
+        account: {
+          ...a,
+          stage: 'conflict',
+          error: WALLET_LINKED,
+          updatedAt: now,
+        },
+      })
+      return null
+    }
+    await ctx.db.patch(row._id, {
+      account: {
+        ...a,
+        stage: 'deploying',
+        attempts: a.attempts + 1,
+        updatedAt: now,
+      },
+    })
+    return {
+      credentialId: row.credentialId,
+      publicKeyRaw: row.publicKeyRaw,
+      salt: a.salt,
+      deployer: a.deployer,
+      contractId: a.contractId,
+      network: a.network,
+      attempts: a.attempts + 1,
+    }
+  },
+})
+
+/**
+ * Restarts attempts that died while `deploying` (cron). A row whose attempts
+ * reached `MAX_DEPLOY_ATTEMPTS` is not restarted: it ends `failed`
+ * (`DEPLOY_STUCK`) and waits for the person's retry.
+ */
+export const sweepStuckDeploys = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const now = Date.now()
+    const rows = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_deploy_stage', (q) =>
+        q
+          .eq('account.stage', 'deploying')
+          .lt('account.updatedAt', now - DEPLOY_LEASE_MS)
+      )
+      .take(SWEEP_PAGE)
+    let restarted = 0
+    for (const row of rows) {
+      const a = row.account!
+      if (a.attempts >= MAX_DEPLOY_ATTEMPTS) {
+        await ctx.db.patch(row._id, {
+          account: {
+            ...a,
+            stage: 'failed',
+            error: 'DEPLOY_STUCK',
+            updatedAt: now,
+          },
+        })
+        continue
+      }
+      await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+        rowId: row._id,
+      })
+      restarted++
+    }
+    return restarted
+  },
+})
+
+type Row = Doc<'passkeyCredentials'>
+
+/** Records a confirmed creation; the address becomes the user's verified one. */
+async function recordDeployed(
+  ctx: MutationCtx,
+  row: Row,
+  birth: {
+    txHash: string
+    ledger: number
+    birthWasmHash?: string
+    birthConstructorArgsHash?: string
+  }
+): Promise<'recorded' | 'address_in_use'> {
+  const a = row.account!
+  const now = Date.now()
+  const user = await ctx.db.get(row.userId)
+  // One verified owner per address, as for a linked wallet. Checked before
+  // anything is recorded, so the attempt still holds the row to replace it.
+  if (user && !isStellarAddressVerified(user, a.network)) {
+    const holders = await ctx.db
+      .query('users')
+      .withIndex('by_stellar_address', (q) =>
+        q.eq('stellarAddress', a.contractId)
+      )
+      .take(50)
+    if (
+      holders.some(
+        (h) => h._id !== user._id && isStellarAddressVerified(h, a.network)
+      )
+    ) {
+      return 'address_in_use'
+    }
+  }
+  await ctx.db.patch(row._id, {
+    account: {
+      ...a,
+      stage: 'deployed',
+      creationTransactionHash: birth.txHash,
+      creationLedger: birth.ledger,
+      birthWasmHash: birth.birthWasmHash,
+      birthConstructorArgsHash: birth.birthConstructorArgsHash,
+      error: undefined,
+      updatedAt: now,
+    },
+  })
+  // Never take the address from a wallet. A wallet linked while this
+  // account had failed ends the row at its claim (`claimDeploy`), and a link
+  // is refused while the row is pending or deploying, so a verified address
+  // here is this account's own; it is still never overwritten.
+  if (!user || isStellarAddressVerified(user, a.network)) return 'recorded'
+  await ctx.db.patch(user._id, {
+    stellarAddress: a.contractId,
+    stellarAddressVerifiedAt: now,
+    stellarAddressVerifiedNetwork: a.network,
+    updatedAt: now,
+  })
+  return 'recorded'
+}
+
+async function recordFailed(
+  ctx: MutationCtx,
+  row: Row,
+  f: { stage: 'failed' | 'conflict'; error: string; retry: boolean }
+): Promise<void> {
+  const a = row.account!
+  await ctx.db.patch(row._id, {
+    account: {
+      ...a,
+      stage: f.stage,
+      error: f.error.slice(0, 200),
+      updatedAt: Date.now(),
+    },
+  })
+  if (f.stage === 'failed' && f.retry && a.attempts < MAX_DEPLOY_ATTEMPTS) {
+    const delay = RETRY_MS[Math.min(a.attempts - 1, RETRY_MS.length - 1)]!
+    await ctx.scheduler.runAfter(delay, internal.passkeyDeploy.deploy, {
+      rowId: row._id,
+    })
+  }
+}
+
+/**
+ * After a proven conflict, gives the same passkey a new salt (and the
+ * sponsor's current key as deployer), so a new address, and schedules its
+ * deploy. The old address is recorded in `retired` and never used again.
+ * Returns false (the conflict stays) when the passkey has had
+ * `MAX_ACCOUNT_ADDRESSES` already, or the conflict is not one that proves
+ * the address cannot be this passkey's.
+ *
+ * Sound because nothing was promised at the old address: `myPasskey` shows
+ * an address only once it is deployed, and it never became the user's
+ * verified address. Only a grant may have gone there (`passkeyAccountOf`);
+ * that gift is the treasury's loss, logged by code here, never the reader's.
+ */
+async function replace(
+  ctx: MutationCtx,
+  row: Row,
+  r: { salt: string; deployer: string; reason: string }
+): Promise<boolean> {
+  const a = row.account!
+  if (!REPLACEABLE_CONFLICTS.has(r.reason)) return false
+  const retired = a.retired ?? []
+  if (retired.length + 1 >= MAX_ACCOUNT_ADDRESSES) return false
+  if (!/^[0-9a-f]{64}$/.test(r.salt) || /^0+$/.test(r.salt)) return false
+  let contractId: string
+  try {
+    contractId = accountAddress(r.salt, a.network, r.deployer)
+  } catch {
+    return false
+  }
+  const used = new Set([a.contractId, ...retired.map((x) => x.contractId)])
+  if (used.has(contractId)) return false
+  const now = Date.now()
+  await ctx.db.patch(row._id, {
+    account: {
+      contractId,
+      salt: r.salt,
+      deployer: r.deployer,
+      network: a.network,
+      stage: 'pending',
+      attempts: 0,
+      retired: [
+        ...retired,
+        {
+          contractId: a.contractId,
+          salt: a.salt,
+          deployer: a.deployer,
+          reason: r.reason,
+          at: now,
+        },
+      ],
+      updatedAt: now,
+    },
+  })
+  console.warn('[passkeyAccount] PASSKEY_ADDRESS_REPLACED')
+  await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+    rowId: row._id,
+  })
+  return true
+}
+
+export const markDeployed = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    /** The attempt's number, from its claim. */
+    attempt: v.number(),
+    txHash: v.string(),
+    ledger: v.number(),
+    birthWasmHash: v.optional(v.string()),
+    birthConstructorArgsHash: v.optional(v.string()),
+  },
+  returns: v.union(
+    v.literal('recorded'),
+    v.literal('address_in_use'),
+    v.literal('stale')
+  ),
+  handler: async (ctx, { rowId, contractId, attempt, ...birth }) => {
+    const row = await ctx.db.get(rowId)
+    if (!row || !held(row, contractId, attempt)) return 'stale' as const
+    return recordDeployed(ctx, row, birth)
+  },
+})
+
+export const markFailed = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    /** The attempt's number, from its claim. */
+    attempt: v.number(),
+    stage: v.union(v.literal('failed'), v.literal('conflict')),
+    error: v.string(),
+    retry: v.boolean(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { rowId, contractId, attempt, ...f }) => {
+    const row = await ctx.db.get(rowId)
+    if (!row || !held(row, contractId, attempt)) return false
+    await recordFailed(ctx, row, f)
+    return true
+  },
+})
+
+/** `replace` for the attempt that holds the row at `contractId`. */
+export const replaceAddress = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    /** The attempt's number, from its claim. */
+    attempt: v.number(),
+    salt: v.string(),
+    deployer: v.string(),
+    reason: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { rowId, contractId, attempt, ...r }) => {
+    const row = await ctx.db.get(rowId)
+    if (!row || !held(row, contractId, attempt)) return false
+    return replace(ctx, row, r)
+  },
+})
+
+/**
+ * The sponsor's own deploy transactions for an address, from the hashes it
+ * stored before sending, newest first.
+ */
+export const ourDeploys = internalQuery({
+  args: { contractId: v.string() },
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query('sponsoredCalls')
+      .withIndex('by_reader', (q) => q.eq('reader', args.contractId))
+      .order('desc')
+      .take(20)
+    return rows
+      .filter((r) => r.call === 'deploy' && r.txHash)
+      .map((r) => ({ txHash: r.txHash!, status: r.status }))
+  },
+})
+
+/** The signed-in person asks to try their account's setup again. */
+export const retryMyAccount = mutation({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx)
+    if (!userId) {
+      throw new ConvexError({
+        code: 'NOT_SIGNED_IN',
+        message: 'Sign in first.',
+      })
+    }
+    const row = await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', userId))
+      .first()
+    if (!row?.account || row.account.stage !== 'failed') return false
+    const limit = await consumeFixedWindow(
+      ctx,
+      `passkey-deploy-retry:${userId}`,
+      5,
+      60 * 60_000
+    )
+    if (!limit.ok) return false
+    await ctx.scheduler.runAfter(0, internal.passkeyDeploy.deploy, {
+      rowId: row._id,
+    })
+    return true
+  },
+})
+
+const outcomeValidator = v.union(
+  v.object({
+    kind: v.literal('deployed'),
+    txHash: v.string(),
+    ledger: v.number(),
+    birthWasmHash: v.string(),
+    birthConstructorArgsHash: v.string(),
+  }),
+  v.object({ kind: v.literal('conflict'), reason: v.string() }),
+  v.object({ kind: v.literal('failed'), error: v.string(), retry: v.boolean() })
+)
+
+/**
+ * Applies one attempt's outcome, in one mutation, for the attempt that holds
+ * the row at `contractId` (a stale attempt changes nothing):
+ * - deployed: recorded, and the address becomes the user's verified address;
+ *   if another user already holds it verified, it is treated as the
+ *   `address_in_use` conflict below;
+ * - a replaceable conflict: a new salt (`salt`, chosen by the action) and the
+ *   sponsor's current key (`deployer`) give a new address, at most
+ *   `MAX_ACCOUNT_ADDRESSES` in all;
+ * - anything else: `conflict` or `failed`, with a retry when it can help.
+ */
+export const finishDeploy = internalMutation({
+  args: {
+    rowId: v.id('passkeyCredentials'),
+    contractId: v.string(),
+    /** The attempt's number, from its claim. */
+    attempt: v.number(),
+    outcome: outcomeValidator,
+    salt: v.string(),
+    deployer: v.union(v.string(), v.null()),
+  },
+  returns: v.union(
+    v.literal('deployed'),
+    v.literal('replaced'),
+    v.literal('conflict'),
+    v.literal('failed'),
+    v.literal('stale')
+  ),
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.rowId)
+    if (!row || !held(row, args.contractId, args.attempt))
+      return 'stale' as const
+    let outcome = args.outcome
+    if (outcome.kind === 'deployed') {
+      const recorded = await recordDeployed(ctx, row, outcome)
+      if (recorded === 'recorded') return 'deployed' as const
+      outcome = { kind: 'conflict', reason: 'address_in_use' }
+    }
+    if (outcome.kind === 'conflict' && args.deployer) {
+      const replaced = await replace(ctx, row, {
+        salt: args.salt,
+        deployer: args.deployer,
+        reason: outcome.reason,
+      })
+      if (replaced) return 'replaced' as const
+    }
+    const error = outcome.kind === 'conflict' ? outcome.reason : outcome.error
+    console.warn('[passkeyDeploy] not deployed', { code: error })
+    await recordFailed(ctx, row, {
+      stage: outcome.kind === 'conflict' ? 'conflict' : 'failed',
+      error,
+      retry: outcome.kind === 'failed' && outcome.retry,
+    })
+    return outcome.kind === 'conflict'
+      ? ('conflict' as const)
+      : ('failed' as const)
+  },
+})

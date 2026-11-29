@@ -40,8 +40,12 @@ export type BalanceTipDeps = {
   sign(prepared: PreparedTabTip): Promise<SignTabTipResult>
   commit(accepted: SubmittedTabTip): Promise<void>
   newRequestId(): string
-  /** Persists the signed submit on the entry before it is sent. */
-  saveSubmit(requestId: string, submit: SignedSubmit): void
+  /**
+   * Persists the signed submit on the entry before it is sent. False (or a
+   * throw) when it could not be saved: the submit is then never sent, so a
+   * reload never meets a tip that left the device unsaved.
+   */
+  saveSubmit(requestId: string, submit: SignedSubmit): boolean
   /** The entry now carries another request id (a fresh prepare). */
   renameRequest(from: string, to: string): void
   sleep?(ms: number): Promise<void>
@@ -79,6 +83,16 @@ async function resubmit(
   }
 }
 
+/**
+ * The signed submit could not be saved, so it was not sent: nothing left
+ * the device. Shaped as a refusal, so the tip flow stops at once.
+ */
+export const NOT_SENT = 'NOT_SENT'
+const notSaved = () =>
+  Object.assign(new Error('the signed tip could not be saved'), {
+    data: { code: NOT_SENT, message: 'The tip could not be saved.' },
+  })
+
 export async function sendBalanceTip(
   entry: OutboxEntry,
   keyId: number,
@@ -87,17 +101,30 @@ export async function sendBalanceTip(
   if (entry.submit) return resubmit({ ...entry, submit: entry.submit }, deps)
   let current = entry.requestId
   let first = true
+  // Once a save failed, this flow sends nothing more: no submit, and no new
+  // prepare after the refusal.
+  let unsaved = false
   return runTabTip(
     {
-      prepareTip: deps.prepareTip,
+      prepareTip: (args) =>
+        unsaved ? Promise.reject(notSaved()) : deps.prepareTip(args),
       submitTip: async (args) => {
-        deps.saveSubmit(current, args as SignedSubmit)
+        let saved = false
+        try {
+          saved = deps.saveSubmit(current, args as SignedSubmit)
+        } catch {
+          saved = false
+        }
+        if (!saved) {
+          unsaved = true
+          throw notSaved()
+        }
         return deps.submitTip(args)
       },
       sign: deps.sign,
       commit: deps.commit,
       newRequestId: () => {
-        if (first) {
+        if (first || unsaved) {
           first = false
           return current
         }

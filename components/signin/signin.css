@@ -59,6 +59,39 @@
     font-size: var(--qt-text-ui-s);
   }
 
+  /* The passkey way in, above the email form (PasskeyChoice). */
+  .qt-signin__passkey {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-3);
+    min-width: 0;
+  }
+  .qt-signin__passkey[hidden] {
+    display: none;
+  }
+  /* The passkey code did not load: a press tries again. */
+  .qt-signin__passkey-note {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+  }
+  .qt-signin__divider {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+    margin: var(--qt-space-2) 0 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+  }
+  .qt-signin__divider::before,
+  .qt-signin__divider::after {
+    content: '';
+    flex: 1;
+    border-top: 1px solid var(--qt-line);
+  }
+
   /* The sheet: what the person was doing, then the form. */
   .qt-signin-sheet {
     display: flex;

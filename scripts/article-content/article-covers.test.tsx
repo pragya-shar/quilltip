@@ -63,18 +63,20 @@ describe('article covers (#615)', () => {
   it('the article page metadata names no cover from another host', async () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
-    const page = readFileSync(
-      join(__dirname, '../../app/(legacy)/[username]/[slug]/page.tsx'),
-      'utf8'
-    )
-    expect(page).toContain('const cover = shownCoverImage(article.coverImage)')
+    const read = (path: string) =>
+      readFileSync(join(__dirname, '../..', path), 'utf8')
+    const page = read('app/(app)/(public)/[username]/[slug]/page.tsx')
+    expect(page).toContain('const cover = readCover(article.coverImage)')
     expect(page).toContain(
       'const images = cover ? [{ url: cover }] : undefined'
     )
-    // The article sent to the page carries no outside cover either.
-    expect(page).toContain(
-      'coverImage: shownCoverImage(initialArticle.coverImage),'
+    // The article sent to the page carries no outside cover either, by the
+    // same rule (`readCover` starts with `shownCoverImage`).
+    const model = read('components/read/readModel.ts')
+    expect(model).toContain(
+      'coverImage: readCover(article.coverImage, sources),'
     )
+    expect(model).toContain('safeImageSrc(shownCoverImage(cover), sources)')
   })
 
   it('the writing workspace uses the same check', async () => {

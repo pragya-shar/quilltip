@@ -1,0 +1,71 @@
+// Stands in for lib/passkey/flow.ts in the sign-in fixture: the passkey
+// button's code, loaded after the page by usePasskeyAuth. The page's query
+// sets how that load goes:
+//   ?passkey-load=gate       the load waits until the test calls
+//                            window.passkeyFixture.release()
+//   ?passkey-load=fail-once  the first load fails, the next succeeds
+//   ?passkey-challenge=gate  the challenge (prepare) waits until the test
+//                            calls window.passkeyFixture.releaseChallenge()
+// Otherwise it loads at once. A run counts one ceremony
+// (window.passkeyFixture.ceremonies) and ends as the person closing the
+// system sheet, so the page says nothing and stays.
+type Fixture = {
+  loads: number
+  challenges: number
+  ceremonies: number
+  release: () => void
+  releaseChallenge: () => void
+}
+
+const query = new URLSearchParams(location.search)
+const mode = query.get('passkey-load')
+const challengeGated = query.get('passkey-challenge') === 'gate'
+let release = () => {}
+const gate = new Promise<void>((resolve) => {
+  release = resolve
+})
+let releaseChallenge = () => {}
+const challengeGate = new Promise<void>((resolve) => {
+  releaseChallenge = resolve
+})
+const fixture: Fixture = {
+  loads: 0,
+  challenges: 0,
+  ceremonies: 0,
+  release: () => release(),
+  releaseChallenge: () => releaseChallenge(),
+}
+;(window as unknown as { passkeyFixture: Fixture }).passkeyFixture = fixture
+
+let held = false
+const flow = {
+  prepare() {
+    fixture.challenges += 1
+    const answered = challengeGated
+      ? challengeGate.then(() => ({}))
+      : Promise.resolve({})
+    return answered.then((p) => {
+      held = true
+      return p
+    })
+  },
+  hasFresh: () => held,
+  run() {
+    // A challenge is used once.
+    held = false
+    fixture.ceremonies += 1
+    return Promise.resolve({ ok: false, failure: { kind: 'cancelled' } })
+  },
+  dispose() {},
+}
+
+// The loader resolves with what this returns, so a promise here is the
+// load itself: held at the gate, or refused once.
+export function createPasskeyFlow() {
+  fixture.loads += 1
+  if (mode === 'fail-once' && fixture.loads === 1) {
+    return Promise.reject(new Error('the passkey code did not load'))
+  }
+  if (mode === 'gate') return gate.then(() => flow)
+  return flow
+}

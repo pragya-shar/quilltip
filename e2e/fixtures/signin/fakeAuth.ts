@@ -33,8 +33,21 @@ function read(): State {
   }
 }
 let state = read()
-let snapshot = { isLoading: false, isAuthenticated: state.authenticated }
+// ?auth-loading: the session check is still going (a page opened as a
+// sign-out ends) until the test calls window.signinFixtureAuth.settle().
+let snapshot = {
+  isLoading: params.has('auth-loading'),
+  isAuthenticated: state.authenticated,
+}
 const listeners = new Set<() => void>()
+;(
+  window as unknown as { signinFixtureAuth: { settle: () => void } }
+).signinFixtureAuth = {
+  settle() {
+    snapshot = { isLoading: false, isAuthenticated: state.authenticated }
+    listeners.forEach((listener) => listener())
+  },
+}
 function write(next: State) {
   state = next
   sessionStorage.setItem(KEY, JSON.stringify(next))

@@ -39,10 +39,7 @@ import { syncArticleUploadReferences } from './lib/uploadReferences'
 import { storedArticleContent } from './lib/articleContent'
 import { assertPublishableImages, withShownCover } from './lib/articleImages'
 import { verifiedStellarAddress } from './lib/walletVerification'
-import {
-  permanentStorageEnabled,
-  readableArweaveStatus,
-} from './permanentStorage'
+import { permanentStorageEnabled, storageForViewer } from './permanentStorage'
 import {
   ARTICLE_SCHEMA,
   CanonicalArticleError,
@@ -179,6 +176,8 @@ async function loadReadingRoomArticle(
   }
   return {
     ...withShownCover(stripWriterNotes(article)),
+    // Cards are public: only a finished upload (#679).
+    ...storageForViewer(article, false),
     readTime: estimateArticleReadingMinutes(article.content),
     author: authors.get(article.authorId) ?? null,
   }
@@ -383,6 +382,8 @@ export const listArticles = query({
     const enrichedArticles = await Promise.all(
       slice.map(async (article) => ({
         ...withShownCover(stripWriterNotes(article)),
+        // Cards are public: only a finished upload (#679).
+        ...storageForViewer(article, false),
         readTime: estimateArticleReadingMinutes(article.content),
         author: writers.has(article.authorId)
           ? (writers.get(article.authorId) ?? null)
@@ -677,6 +678,39 @@ export const getContinueReadingArticle = query({
   },
 })
 
+/**
+ * Whether a published article is still the one a page shows: its id and the
+ * version of its text, or null once it is unpublished, deleted or gone. The
+ * reading view's live check reads only this, so no tip figures, no body and
+ * no author fields reach every reader's page on each change.
+ */
+export const getArticleVersion = query({
+  args: { username: v.string(), slug: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({ _id: v.id('articles'), contentVersion: v.number() })
+  ),
+  handler: async (ctx, args) => {
+    const author = await ctx.db
+      .query('users')
+      .withIndex('by_username', (q) => q.eq('username', args.username))
+      .first()
+    if (!author) return null
+    const article = await ctx.db
+      .query('articles')
+      .withIndex('by_slug', (q) => q.eq('slug', args.slug))
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('authorId'), author._id),
+          q.eq(q.field('published'), true)
+        )
+      )
+      .first()
+    if (!article) return null
+    return { _id: article._id, contentVersion: article.contentVersion ?? 0 }
+  },
+})
+
 // Get article by slug
 export const getArticleBySlug = query({
   args: {
@@ -706,6 +740,10 @@ export const getArticleBySlug = query({
 
     if (!article) return null
 
+    // The writer sees their own upload state; a reader only a finished one.
+    const viewerId = await getAuthUserId(ctx)
+    const isOwner = viewerId === article.authorId
+
     // Note: View count increment would need to be in a mutation
     // For now, we'll skip it in this query
 
@@ -723,7 +761,7 @@ export const getArticleBySlug = query({
 
     return {
       ...withShownCover(stripWriterNotes(article)),
-      arweaveStatus: readableArweaveStatus(article.arweaveStatus),
+      ...storageForViewer(article, isOwner),
       author: {
         id: author._id,
         name: author.name,
@@ -807,6 +845,7 @@ export const getArticleById = query({
       ...(isAuthor
         ? stripWriterNotes(article)
         : withShownCover(stripWriterNotes(article))),
+      ...storageForViewer(article, isAuthor),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author
         ? {
