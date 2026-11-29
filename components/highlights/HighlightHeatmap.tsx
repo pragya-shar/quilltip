@@ -136,7 +136,8 @@ export function HighlightHeatmap({
             <TrendingUp className="h-4 w-4 text-ui-primary" aria-hidden />
             Top tipped passages
           </h4>
-          <div
+          {/* eslint-disable-next-line jsx-a11y/no-redundant-roles -- Safari drops list semantics from a list without markers. */}
+          <ol
             className="max-h-[400px] overflow-y-auto"
             role="list"
             aria-label="Top tipped passages"
@@ -145,18 +146,23 @@ export function HighlightHeatmap({
               const intensity =
                 maxAmount > 0 ? highlight.totalAmountCents / maxAmount : 0
               return (
-                <div
+                <li
                   key={highlight.highlightId}
                   className="highlight-heatmap-passage"
-                  role="listitem"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-ui-muted-foreground">
+                      {/* Read and copied as "Rank 1, 2 tips", so the rank and
+                          the count stay two numbers (#763). The hidden words
+                          use no-break spaces: a plain space at the edge of
+                          hidden text is dropped, and the badge's margin is
+                          the only visible gap. */}
                       <span className="highlight-heatmap-rank">
+                        <span className="sr-only">{'Rank\u00a0'}</span>
                         {index + 1}
+                        <span className="sr-only">{',\u00a0'}</span>
                       </span>
-                      {highlight.tipCount} tip
-                      {highlight.tipCount !== 1 ? 's' : ''}
+                      {`${highlight.tipCount} tip${highlight.tipCount !== 1 ? 's' : ''}`}
                     </span>
                     {/* "≈ $0.10, testnet, no real value", as under the
                         writer's earnings (#691). */}
@@ -184,10 +190,10 @@ export function HighlightHeatmap({
                       }}
                     />
                   </div>
-                </div>
+                </li>
               )
             })}
-          </div>
+          </ol>
           <div className="highlight-heatmap-legend">
             <p className="mb-2">Relative tip amount</p>
             <div className="flex items-center gap-3">
