@@ -49,7 +49,7 @@ const signOutButton = () =>
 async function pressSignOut() {
   await act(async () => {
     signOutButton().click()
-    await new Promise((done) => setTimeout(done, 150))
+    await vi.dynamicImportSettled()
   })
 }
 
@@ -77,9 +77,8 @@ describe('SignOutControl', () => {
     act(() => root.render(control(signOut, () => new Promise(() => {}))))
     await pressSignOut()
     await act(async () => {
-      await new Promise((done) => setTimeout(done, 150))
+      await vi.waitFor(() => expect(signOut).toHaveBeenCalledTimes(1))
     })
-    expect(signOut).toHaveBeenCalledTimes(1)
   })
 
   it('says so when its code does not load, and Try again loads afresh', async () => {
