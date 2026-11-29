@@ -53,6 +53,8 @@ export type SignTabTipDeps = {
   readerAddress: string
   /** Optional cap on a single tip, in base units. */
   maxAmount?: bigint
+  /** Optional: the only writer address this tip may name. */
+  writer?: string
   /** Timestamps for local records only; never compared with `expiresAt`. */
   now?: () => number
 }
@@ -66,6 +68,12 @@ export type StopReason =
   | 'key_unusable'
   /** The local ledger and Convex disagree twice: the key is now unusable. */
   | 'ledger_mismatch'
+  /** Refused before the prepare: the price to sign at failed this
+   * browser's check (lib/payments/signBounds.ts). */
+  | 'price_out_of_bounds'
+  /** Refused before the prepare: the price is for another token than the
+   * one this build's Tab moves. */
+  | 'wrong_token'
 
 export type SignTabTipResult<Id extends string = string> =
   | {
@@ -115,6 +123,9 @@ const STOP_MESSAGES: Record<StopReason, string> = {
   inconsistent: 'The prepared tip is inconsistent.',
   pair_full: 'This key reached its receipt limit for this writer.',
   above_limit: 'The tip is above the allowed amount.',
+  wrong_writer: 'The prepared tip names another writer.',
+  price_out_of_bounds: 'The price to sign at failed this browser’s check.',
+  wrong_token: 'The price is for another token than this build’s Tab token.',
   key_missing: "This device's quick-tip key is gone.",
   key_unusable: 'Quick tips with this key are stopped on this device.',
   ledger_mismatch:
@@ -151,6 +162,7 @@ export async function signTabTip<Id extends string>(
       tabContractId: deps.tabContractId,
       readerAddress: deps.readerAddress,
       maxAmount: deps.maxAmount,
+      writer: deps.writer,
     })
   } catch (error) {
     if (error instanceof PrepareCheckError) return stop(error.problem)

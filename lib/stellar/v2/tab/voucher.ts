@@ -91,6 +91,7 @@ export type PrepareProblem =
   | 'inconsistent'
   | 'pair_full'
   | 'above_limit'
+  | 'wrong_writer'
 
 export class PrepareCheckError extends Error {
   readonly problem: PrepareProblem
@@ -107,6 +108,8 @@ export type PrepareExpectations = {
   readerAddress: string
   /** Refuse to sign a single tip above this many base units. */
   maxAmount?: bigint
+  /** Refuse to sign a tip to any writer but this address. */
+  writer?: string
 }
 
 /**
@@ -129,6 +132,8 @@ export function buildReceipt<Id extends string>(
     fail('wrong_reader', 'The prepared tip names another reader.')
   if (!isAddress(prepared.writer))
     fail('malformed', 'The writer address is not valid.')
+  if (expect.writer !== undefined && prepared.writer !== expect.writer)
+    fail('wrong_writer', 'The prepared tip names another writer.')
   if (
     !Number.isInteger(prepared.keyId) ||
     prepared.keyId < 0 ||

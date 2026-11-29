@@ -371,4 +371,7 @@ export type TipMeta = {
   /** The share code of the link the reader arrived by (`/p/<code>`): sent
    * with the tip so the sharer's count sees it. Never changes the tip. */
   shareCode?: string
+  /** The writer's payout address, as the article page was rendered with:
+   * the browser signs a tip to this address only. */
+  payTo?: string
 }

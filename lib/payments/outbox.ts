@@ -42,6 +42,13 @@ export type OutboxEntry = {
   amountCents: number
   /** Base units at the cached price, for the optimistic balance. */
   estimate: string
+  /** The price the press checked (lib/payments/signBounds.ts), and the
+   * contract id of the token it is for: the bounds the signer applies. */
+  priceUsd?: number
+  priceToken?: string
+  /** The payout address the article page was rendered with: the only
+   * writer this tip may be signed to. */
+  payTo?: string
   createdAt: number
   meta: TipMeta
   /** The share link the reader came from, saved at the press and sent
@@ -250,7 +257,8 @@ export function createOutbox(
           .filter((e) => e.submit)
           .map((e) => {
             // The share code goes too: it says whose link the reader came by.
-            const { shareCode: _code, ...rest } = e
+            // So does the payout address: nothing more is signed for it.
+            const { shareCode: _code, payTo: _payTo, ...rest } = e
             const submit = e.submit
               ? (({ shareCode: _c, ...s }) => s)(e.submit)
               : undefined

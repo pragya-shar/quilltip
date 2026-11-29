@@ -45,6 +45,11 @@ import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
 import { tipAmount } from '@/lib/payments/money'
 import {
+  buildTokenContractId,
+  notePrice,
+  priceForBuildToken,
+} from '@/lib/payments/signBounds'
+import {
   PREPARE_KEY,
   SERVER_WINDOW_MS,
   conclude,
@@ -736,8 +741,12 @@ export function PaymentsEngine() {
       // another pair, and each job checks again when it starts.
       if (!session || !binding || !queue || !pair || !paymentsStore.bound(pair))
         return
-      const price = session.prices[0]?.usd ?? 0
-      const { shareCode, ...shown } = meta
+      // The price of the token this build's Tab moves, never another's
+      // (lib/payments/signBounds.ts): the signer checks it again, with the
+      // writer the page was rendered with, before it signs.
+      const priced = priceForBuildToken(session, buildTokenContractId())
+      const price = 'usd' in priced ? priced.usd : 0
+      const { shareCode, payTo, ...shown } = meta
       const entry: OutboxEntry = {
         requestId,
         userId: binding.userId,
@@ -746,6 +755,10 @@ export function PaymentsEngine() {
         passage: target.kind === 'passage' ? target.passage : null,
         amountCents: cents,
         estimate: centsToBaseUnits(cents, price).toString(),
+        ...('usd' in priced
+          ? { priceUsd: priced.usd, priceToken: priced.contractId }
+          : {}),
+        ...(payTo ? { payTo } : {}),
         createdAt: Date.now(),
         meta: shown,
         // Saved before anything is sent, so every send of it carries it.
@@ -760,6 +773,18 @@ export function PaymentsEngine() {
     },
     [session, binding, queue, outbox, setJob, pair]
   )
+
+  // The price memory (lib/payments/signBounds.ts): a price this browser
+  // loaded at, when it passes the check against what it remembers.
+  const loadedPrice = session
+    ? priceForBuildToken(session, buildTokenContractId())
+    : null
+  const loadedUsd = loadedPrice && 'usd' in loadedPrice ? loadedPrice.usd : null
+  const memoryUser = binding?.userId ?? null
+  useEffect(() => {
+    if (memoryUser && loadedUsd !== null)
+      notePrice(memoryUser, loadedUsd, Date.now())
+  }, [memoryUser, loadedUsd])
 
   const asOf = useAsOf(online && session !== undefined, now)
   const balance = useMemo(

@@ -20,6 +20,13 @@ import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { retireAfterBind } from '@/lib/addMoney/retire'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import type { OutboxEntry } from '../outbox'
+import {
+  SIGN_REFUSAL_MESSAGES,
+  buildTokenContractId,
+  notePrice,
+  readPriceMemory,
+  signingBounds,
+} from '../signBounds'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
 
 /** Ledgers close about every 5 seconds. */
@@ -147,14 +154,43 @@ export function createSigner(readerAddress: string): Signer {
     retireAfterBind(stop) {
       return retireAfterBind({ scope, store: keys, stop, now: Date.now() })
     },
-    send(entry, keyId, deps) {
-      return sendBalanceTip(entry, keyId, {
+    async send(entry, keyId, deps) {
+      // A voucher already signed is only sent again: nothing new is signed.
+      // Anything else is signed only inside this browser's bounds
+      // (lib/payments/signBounds.ts), whichever money the key spends: the
+      // price and the token are checked before the prepare is asked for,
+      // the amount and the writer against the prepared tip.
+      const checked = signingBounds(
+        entry,
+        { tokenContractId: buildTokenContractId() },
+        readPriceMemory(entry.userId),
+        Date.now()
+      )
+      if ('refused' in checked && !entry.submit)
+        return {
+          kind: 'stopped',
+          reason: checked.refused,
+          message: SIGN_REFUSAL_MESSAGES[checked.refused],
+        }
+      const bounds = 'refused' in checked ? null : checked
+      const outcome = await sendBalanceTip(entry, keyId, {
         ...deps,
-        sign: (prepared) => signTabTip(prepared, signing),
+        sign: (prepared) =>
+          signTabTip(prepared, {
+            ...signing,
+            // Never unbounded: a signed entry whose facts fail the check
+            // (one saved by an earlier build) is only sent again; a new
+            // prepare for it is not signed.
+            maxAmount: bounds?.maxAmount ?? BigInt(0),
+            writer: bounds?.writer ?? '',
+          }),
         commit: async (accepted) => {
           await commitAcceptedTip(accepted, signing)
         },
       })
+      if (outcome.kind === 'accepted' && entry.priceUsd !== undefined)
+        notePrice(entry.userId, entry.priceUsd, Date.now())
+      return outcome
     },
   }
 }
