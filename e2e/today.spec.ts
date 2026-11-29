@@ -388,6 +388,30 @@ test.describe('a phone too short for the whole opening', () => {
     )
   })
 
+  test('at 390 x 844 the whole opening shows (Chromium)', async ({
+    page,
+    browserName,
+  }) => {
+    // The common phone size, in one engine whose fonts are the bundled
+    // ones on every machine. WebKit's line breaks differ between machines.
+    test.skip(browserName !== 'chromium', 'Chromium only')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.hasAttribute('data-today-fit')
+      )
+    ).toBe(false)
+    const readMore = page
+      .getByRole('article')
+      .getByRole('link', { name: /^Read more: / })
+    await expect(readMore).toHaveAttribute(
+      'href',
+      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
+    )
+    await expect(readMore).toBeInViewport()
+  })
+
   test('an arrival from inside the app fits the opening too, and clears an old level', async ({
     page,
   }) => {

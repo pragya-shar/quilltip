@@ -117,6 +117,55 @@ test('an earlier opening still renders its paragraphs and its continuation link'
   expect(html).not.toContain('data-fits=')
 })
 
+test('a malformed list of shorter openings renders the full opening alone', async () => {
+  const { TodayOpening } = await import('@/components/today/TodayOpening')
+  const article = {
+    articleId: 'test-article',
+    title: 'Morning at the station',
+    href: '/ada/morning',
+    readMoreHref: '/ada/morning#s-2-0',
+    author: { name: 'Ada', username: 'ada' },
+    publishedAt: Date.UTC(2026, 10, 28),
+    readMinutes: 4,
+    paragraphs: ['The train came early.'],
+    continues: true,
+    peek: 'At the platform',
+    minutesLeft: 3,
+  }
+  for (const shorter of ['level', { words: 3 }, 7]) {
+    const html = renderToStaticMarkup(
+      createElement(TodayOpening, { article: { ...article, shorter } as never })
+    )
+    expect(html).toContain('The train came early.')
+    expect(html).not.toContain('data-fits=')
+  }
+  // A level whose link leaves this article is dropped; the others stay.
+  const html = renderToStaticMarkup(
+    createElement(TodayOpening, {
+      article: {
+        ...article,
+        shorter: [
+          {
+            words: 3,
+            readMoreHref: '/eve/other#s-1-0',
+            minutesLeft: 3,
+            peek: '',
+          },
+          {
+            words: 2,
+            readMoreHref: '/ada/morning#s-1-0',
+            minutesLeft: 3,
+            peek: '',
+          },
+        ],
+      } as never,
+    })
+  )
+  expect(html).not.toContain('/eve/other')
+  expect(html).toContain('data-fits="1"')
+  expect(html).toContain('href="/ada/morning#s-1-0"')
+})
+
 test('the old layout still serves writers and the desk, so the rule applies', () => {
   expect(tree.writer).toBe(true)
   expect(tree.segments).toContain('write')

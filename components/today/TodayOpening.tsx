@@ -95,7 +95,15 @@ export function TodayOpening({
   nonce?: string
 }) {
   const writerHref = `/${encodeURIComponent(article.author.username)}`
-  const shorter = article.shorter ?? []
+  // Only well-formed levels whose link stays on this article: an earlier or
+  // malformed backend answer renders the full opening alone.
+  const shorter = (
+    Array.isArray(article.shorter) ? article.shorter : []
+  ).filter(
+    (level) =>
+      typeof level?.readMoreHref === 'string' &&
+      level.readMoreHref.startsWith(`${article.href}#`)
+  )
   const levels = [
     {
       readMoreHref: article.readMoreHref,
