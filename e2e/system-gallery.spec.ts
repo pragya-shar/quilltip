@@ -1,3 +1,4 @@
+import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -1792,19 +1793,13 @@ test('choices: Keep reading closes the sheet onto its opener', async ({
 })
 
 // Parts drawn only after a press load after the page (system/lazyPart.ts).
-// Here every lazy file is held back, so the part is still loading at the
+// Here the part's own file is held back, so it is still loading at the
 // press: it must still open, take focus and be announced as before.
-async function holdLazyFiles(page: Page, ms = 1200) {
-  await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
-    await new Promise((done) => setTimeout(done, ms))
-    await route.continue()
-  })
-}
 
 test('the amount tray opens and takes focus when its code comes late', async ({
   page,
 }) => {
-  await holdLazyFiles(page)
+  await holdLazyPart(page, 'AmountTray')
   await open(page)
   const group = liveTip(page)
   const amount = group.getByRole('button', { name: 'Change amount' })
@@ -1826,7 +1821,7 @@ test('the amount tray opens and takes focus when its code comes late', async ({
 test('a toast whose code comes late is shown and announced once', async ({
   page,
 }) => {
-  await holdLazyFiles(page)
+  await holdLazyPart(page, 'Toast')
   await open(page)
   await page.getByRole('button', { name: 'Sent', exact: true }).first().click()
   const toast = page.getByText('You tipped Tomás $3')

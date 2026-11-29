@@ -1,5 +1,9 @@
 import { inputModality, recentlyPressed } from '@/system/inputModality'
 
+/** How long a first open waits for the body's code before drawing the
+ * sheet with a placeholder. The code usually arrives in a few frames. */
+export const FIRST_OPEN_WAIT_MS = 200
+
 /**
  * The control that opened a sheet: the last one pressed by pointer (from
  * the system's own press tracking; WebKit does not focus a pressed

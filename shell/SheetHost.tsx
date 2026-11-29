@@ -1,5 +1,11 @@
 'use client'
 
+import { holdPresses } from '@/system/pressGuard'
+import {
+  FIRST_OPEN_WAIT_MS,
+  holdPressedLook,
+  sheetOpener,
+} from './sheets/pressedOpener'
 import { Button } from '@/system/components/Button'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
@@ -110,6 +116,24 @@ export function SheetHost() {
   // with the first sheet. The history and focus rules above are here from
   // the first paint.
   const layer = SheetLayerPart.useStatus()
+  // While the sheet layer's code is on its way, nothing covers the page: as
+  // on a first open (shell/sheets/LazySheet.tsx), pointer presses on it do
+  // nothing and the opener keeps its pressed look, until the layer draws.
+  const waitingForLayer =
+    entries.length > 0 && layer !== 'ready' && layer !== 'failed'
+  useLayoutEffect(() => {
+    if (!waitingForLayer) return
+    holdPresses(FIRST_OPEN_WAIT_MS)
+    const again = setInterval(
+      () => holdPresses(FIRST_OPEN_WAIT_MS),
+      FIRST_OPEN_WAIT_MS / 2
+    )
+    const release = holdPressedLook(sheetOpener())
+    return () => {
+      clearInterval(again)
+      release()
+    }
+  }, [waitingForLayer])
   const retry = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
   const layerFailed = layer === 'failed' && entries.length > 0
   useEffect(() => {

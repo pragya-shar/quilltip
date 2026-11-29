@@ -1,3 +1,4 @@
+import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectFocusWraps, expectOpensOnTitle } from './helpers/modalFocus'
 import { signInPathFromRoutes } from '../lib/routing/signInPath'
@@ -1305,11 +1306,8 @@ test('while auth loads with no token, the item is still the way to sign in', asy
 test('a sheet opened before the sheet layer has loaded opens, takes focus and gives it back', async ({
   page,
 }) => {
-  // Every lazy file held back, so the press comes before the sheet layer.
-  await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
-    await new Promise((done) => setTimeout(done, 1200))
-    await route.continue()
-  })
+  // The sheet layer's file held back, so the press comes before it.
+  await holdLazyPart(page, 'SheetLayer')
   await page.goto('/sheets')
   const opener = page.getByRole('button', { name: 'Open the lazy sheet' })
   await opener.focus()
@@ -1328,7 +1326,7 @@ test('a sheet layer that does not load answers the press with Try again', async 
   page,
 }) => {
   // The sheet layer's file never arrives; every retry fails too.
-  await page.route(/\/chunk-[^/]+\.js$/, (route) => route.abort())
+  await holdLazyPart(page, 'SheetLayer', 'drop')
   await page.goto('/sheets')
   await page.getByRole('button', { name: 'Open the lazy sheet' }).click()
   const notice = page
@@ -1336,7 +1334,7 @@ test('a sheet layer that does not load answers the press with Try again', async 
     .filter({ hasText: 'This did not load.' })
   await expect(notice).toBeVisible({ timeout: 12000 })
   await expect(notice.getByRole('button', { name: 'Try again' })).toBeFocused()
-  await page.unroute(/\/chunk-[^/]+\.js$/)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
   await notice.getByRole('button', { name: 'Try again' }).click()
   await expect(
     page.getByRole('dialog', { name: 'Add money to tip $3' })
