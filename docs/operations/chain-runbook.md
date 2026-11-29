@@ -326,6 +326,15 @@ now."). Wallet tips are not affected. An event handled again after it was
 handled once (a row forced back to `pending`) is handled as before and sets
 no fence.
 
+When upgrading a deployment that already has Tab accounts, restore their event
+positions before replaying historical events or retrying pending ones. Run
+`chain/backfill:seedTabEventOrder` first with `{}` for a dry run. Follow its
+`continueCursor` until `isDone`. Then start a fresh pass with `apply: true`
+on every page and verify a final dry run reports zero updates needed
+(`advancing: 0` on each page). Forward indexing can continue during this
+step. It only advances an account's position from its own stored events for
+the configured Tab and chain epoch. It can resume after an interruption.
+
 `/ops/chain` and `chain/tabReconcile:listReconcileRequired` list fenced
 readers under "Waiting for a reconciliation", with the reason. Only a
 reconciliation lifts the fence (step 3 of the correction above, with

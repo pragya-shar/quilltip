@@ -931,6 +931,23 @@ export function accountReader(doc: Doc<'chainEvents'>): string | null {
   return doc.type === 'claimed' ? null : eventReader(doc)
 }
 
+/** The latest position already recorded on this account, including before lastEventId existed. */
+function recordedEventId(account: Doc<'tabAccounts'>): string | undefined {
+  if (account.lastEventId !== undefined) return account.lastEventId
+  let latest: string | undefined
+  const include = (eventId: string | undefined) => {
+    if (eventId !== undefined && (latest === undefined || eventId > latest)) {
+      latest = eventId
+    }
+  }
+  include(account.balanceEventId)
+  include(account.giftEventId)
+  include(account.statusEventId)
+  include(account.reconcileRequired?.eventId)
+  for (const debit of account.settledSinceBalance) include(debit.eventId)
+  return latest
+}
+
 /**
  * Before a Tab event is handled: whether a newer event of the same reader
  * account was handled already (`tabAccounts.lastEventId`, the account's
@@ -945,7 +962,8 @@ export async function handledAfter(
   const reader = accountReader(doc)
   if (!reader) return false
   const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
-  return account?.lastEventId !== undefined && doc.eventId < account.lastEventId
+  const latest = account && recordedEventId(account)
+  return latest != null && doc.eventId < latest
 }
 
 /**
@@ -968,7 +986,10 @@ export async function afterTabEvent(
   if (!account) return
   if (result === 'error') await fence(ctx, account, 'handler_error', now)
   else if (outOfOrder) await fence(ctx, account, 'out_of_order', now)
-  if (account.lastEventId === undefined || doc.eventId > account.lastEventId) {
-    await ctx.db.patch(account._id, { lastEventId: doc.eventId })
+  const recorded = recordedEventId(account)
+  const latest =
+    recorded !== undefined && recorded > doc.eventId ? recorded : doc.eventId
+  if (latest !== account.lastEventId) {
+    await ctx.db.patch(account._id, { lastEventId: latest })
   }
 }

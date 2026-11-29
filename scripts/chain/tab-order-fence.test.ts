@@ -227,6 +227,92 @@ function counting<C extends { db: unknown }>(ctx: C) {
 }
 
 describe("an account's high-water mark", () => {
+  it('restores a historical key event without changing the balance or moving a newer mark back', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const key = ev.keyRegistered(READER, 4, VALID_UNTIL, XLM, {
+      ledger: LEDGER + 4,
+    })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [key] }))
+    const original = await account(t)
+    await t.run((ctx) => ctx.db.patch(original._id, { lastEventId: undefined }))
+
+    const dry = await t.mutation(internal.chain.backfill.seedTabEventOrder, {})
+    expect(dry.advancing).toBe(1)
+    expect(dry.updated).toBe(0)
+    expect((await account(t)).lastEventId).toBeUndefined()
+
+    const applied = await t.mutation(
+      internal.chain.backfill.seedTabEventOrder,
+      { apply: true }
+    )
+    expect(applied.updated).toBe(1)
+    expect(await account(t)).toMatchObject({
+      lastEventId: key.id,
+      confirmedBalance: original.confirmedBalance,
+    })
+
+    const newer = ev.deposited(READER, XLM, GIFT + XLM, { ledger: LEDGER + 8 })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [newer] }))
+    const again = await t.mutation(internal.chain.backfill.seedTabEventOrder, {
+      apply: true,
+    })
+    expect(again.updated).toBe(0)
+    expect((await account(t)).lastEventId).toBe(newer.id)
+  })
+
+  it('resumes the history scan across pages while new events are indexed', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const other = Keypair.random().publicKey()
+    const noise = Array.from({ length: 55 }, (_, index) =>
+      ev.deposited(other, XLM, XLM, { ledger: LEDGER + 10 + index })
+    )
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: noise }))
+    const history = ev.keyRegistered(READER, 4, VALID_UNTIL, XLM, {
+      ledger: LEDGER + 100,
+    })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [history] }))
+    const before = await account(t)
+    await t.run((ctx) => ctx.db.patch(before._id, { lastEventId: undefined }))
+
+    const first = await t.mutation(internal.chain.backfill.seedTabEventOrder, {
+      apply: true,
+    })
+    expect(first.isDone).toBe(false)
+    expect(first.scanned).toBe(50)
+    expect((await account(t)).lastEventId).not.toBe(history.id)
+
+    const newer = ev.deposited(READER, XLM, GIFT + XLM, {
+      ledger: LEDGER + 101,
+    })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [newer] }))
+    const last = await t.mutation(internal.chain.backfill.seedTabEventOrder, {
+      apply: true,
+      cursor: first.continueCursor,
+    })
+    expect(last.isDone).toBe(true)
+    expect(last.updated).toBe(0)
+    expect((await account(t)).lastEventId).toBe(newer.id)
+  })
+
+  it('preserves a pre-upgrade account’s confirmed position when indexing resumes', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const current = ev.deposited(READER, XLM, GIFT + XLM, {
+      ledger: LEDGER + 10,
+    })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [current] }))
+    const existing = await account(t)
+    expect(existing.balanceEventId).toBe(current.id)
+    await t.run((ctx) => ctx.db.patch(existing._id, { lastEventId: undefined }))
+
+    const earlier = ev.deposited(READER, XLM, GIFT, { ledger: LEDGER + 5 })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [earlier] }))
+    const upgraded = await account(t)
+    expect(upgraded.lastEventId).toBe(current.id)
+    expect(upgraded.orderFence?.reason).toBe('out_of_order')
+  })
   it("another reader's later events never fence a reader, and a re-dispatch reads only the pending rows", async () => {
     const t = convexTest(schema, modules)
     await opened(t, Z)
