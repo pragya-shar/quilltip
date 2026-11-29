@@ -104,6 +104,7 @@ import type * as lib_networkGuard from "../lib/networkGuard.js";
 import type * as lib_nftMetadata from "../lib/nftMetadata.js";
 import type * as lib_passkey_account from "../lib/passkey/account.js";
 import type * as lib_passkey_accountOf from "../lib/passkey/accountOf.js";
+import type * as lib_passkey_callerGate from "../lib/passkey/callerGate.js";
 import type * as lib_passkey_config from "../lib/passkey/config.js";
 import type * as lib_passkey_deploy from "../lib/passkey/deploy.js";
 import type * as lib_passkey_messages from "../lib/passkey/messages.js";
@@ -283,6 +284,7 @@ declare const fullApi: ApiFromModules<{
   "lib/nftMetadata": typeof lib_nftMetadata;
   "lib/passkey/account": typeof lib_passkey_account;
   "lib/passkey/accountOf": typeof lib_passkey_accountOf;
+  "lib/passkey/callerGate": typeof lib_passkey_callerGate;
   "lib/passkey/config": typeof lib_passkey_config;
   "lib/passkey/deploy": typeof lib_passkey_deploy;
   "lib/passkey/messages": typeof lib_passkey_messages;
