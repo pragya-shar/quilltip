@@ -879,6 +879,38 @@ describe('finding a user by email for the test-account flag', () => {
     expect((await flag('pair@example.test')).userId).toBe(userOfAnswer(lower))
     expect((await flag('Pair@Example.test')).userId).toBe(upper.userId)
   })
+
+  test(`beyond ${UNKEYED_SCAN_CAP} unkeyed accounts, a spelling that needs the scan is refused for that reason`, async () => {
+    const t = newTest()
+    const made = await storedBeforeKeys(t, 'Flag.Reader@Example.test')
+    await t.run(async (ctx) => {
+      for (let i = 0; i < UNKEYED_SCAN_CAP; i++) {
+        const userId = await ctx.db.insert('users', {
+          email: `flagfiller${i}@example.test`,
+          username: `flagfiller_${i}`,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        await ctx.db.insert('authAccounts', {
+          userId,
+          provider: 'password',
+          providerAccountId: `flagfiller${i}@example.test`,
+        })
+      }
+    })
+    const alert = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const flag = (email: string) =>
+      t.mutation(internal.testAccounts.setTestAccount, {
+        email,
+        isTestAccount: true,
+      })
+    await expect(flag('flag.reader@example.test')).rejects.toThrow(
+      'Too many accounts have no lookup key'
+    )
+    alert.mockRestore()
+    // The exact address needs no scan.
+    expect((await flag('Flag.Reader@Example.test')).userId).toBe(made.userId)
+  }, 120_000)
 })
 
 describe('one key for every count', () => {
