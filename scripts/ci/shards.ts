@@ -107,7 +107,11 @@ export const SHARDS: readonly Shard[] = [
   { shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium webkit' },
   // Write's spec, about 25 minutes in one job on CI, runs as three: the phone
   // in both engines, then the wider widths by engine (e2e/suites/write.ts).
-  { shard: 'write-phone', suites: 'write', browsers: 'chromium webkit' },
+  {
+    shard: 'write-phone',
+    suites: 'write-phone',
+    browsers: 'chromium webkit',
+  },
   { shard: 'write-wide', suites: 'write-wide', browsers: 'chromium' },
   {
     shard: 'write-webkit-wide',

@@ -1,9 +1,10 @@
 import type { FixtureSuite } from './types'
+import type { WriteProjectName } from '../fixtures/write/projects'
 
 const write = (
   name: string,
   port: number,
-  projects: string,
+  projects: readonly WriteProjectName[],
   shard: string
 ): FixtureSuite => ({
   name,
@@ -11,7 +12,7 @@ const write = (
   port,
   spec: 'e2e/write.spec.ts',
   config: 'e2e/fixtures/write/playwright.config.ts',
-  env: { WRITE_FIXTURE_PORT: String(port), WRITE_PROJECTS: projects },
+  env: { WRITE_FIXTURE_PORT: String(port), WRITE_PROJECTS: projects.join(',') },
   serverEnv: { WRITE_FIXTURE_PORT: String(port) },
   shard,
 })
@@ -25,11 +26,12 @@ const write = (
  * pictures, Read it, publishing. One spec, its own config: 390 with touch,
  * 768 and 1440, in Chromium and WebKit. The whole spec is too long for one
  * CI job, so it runs as three suites by project, each on its own port and in
- * its own shard: `--suite write,write-wide,write-webkit-wide` is the whole
- * spec.
+ * its own shard: `--suite write-phone,write-wide,write-webkit-wide` is the
+ * whole spec. scripts/ci/fixture-shards.test.ts holds the three to the
+ * config's projects (e2e/fixtures/write/projects.ts).
  */
 export const suites: readonly FixtureSuite[] = [
-  write('write', 4300, 'chromium-390,webkit-390', 'write-phone'),
-  write('write-wide', 4301, 'chromium-768,chromium-1440', 'write-wide'),
-  write('write-webkit-wide', 4302, 'webkit-1440', 'write-webkit-wide'),
+  write('write-phone', 4300, ['chromium-390', 'webkit-390'], 'write-phone'),
+  write('write-wide', 4301, ['chromium-768', 'chromium-1440'], 'write-wide'),
+  write('write-webkit-wide', 4302, ['webkit-1440'], 'write-webkit-wide'),
 ]

@@ -20,7 +20,8 @@ export const routes: PerfRoutes = {
   // skeleton that keeps the space, and the largest paint (the empty desk's
   // line, or the draft last edited) comes after the device read. Budgets:
   // measured on a production build (server HTML 31 KB, CSS 16 KB, fonts
-  // 59 KB; CLS 0.000 on both profiles) plus 2 KB.
+  // 59 KB; CLS 0.000 on both profiles) plus 2 KB; the phone largest paint
+  // gated at 2500 ms.
   pageLoad: [
     {
       name: 'write desk',
@@ -30,6 +31,9 @@ export const routes: PerfRoutes = {
         cssKb: 18,
         fontKb: 61,
         cls: 0.05,
+        // As the routes drawn from the browser's session: CI measured a
+        // median of 2284 ms (2272 to 2316) on the phone profile.
+        lcpMobileMs: 2500,
         lcpInServerHtml: false,
         deviceHeld: true,
       },

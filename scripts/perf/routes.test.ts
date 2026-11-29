@@ -254,6 +254,21 @@ describe('every public route of the shell', () => {
     ).toEqual(['/write'])
   })
 
+  it('gates the phone largest paint on every public page-load route', () => {
+    // Public routes gate at 2000 ms; a route whose largest paint is drawn
+    // from this device's own content (the Write desk) gates at 2500, as
+    // routes drawn from the browser's session do.
+    const gated = SURFACE_PAGE_LOAD.filter((entry) =>
+      publicRoutes.includes(entry.path)
+    )
+    expect(gated.map((entry) => entry.path)).toContain('/write')
+    for (const entry of gated) {
+      const limit = entry.budget.deviceHeld ? 2500 : 2000
+      expect(entry.budget.lcpMobileMs, entry.path).toBeDefined()
+      expect(entry.budget.lcpMobileMs!, entry.path).toBeLessThanOrEqual(limit)
+    }
+  })
+
   it('budgets public routes as public', () => {
     for (const route of publicRoutes) {
       const entry = SURFACE_FIRST_LOAD.find((e) => e.route === route)

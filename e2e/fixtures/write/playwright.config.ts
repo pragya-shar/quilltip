@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test'
+import { WRITE_PROJECTS } from './projects'
 
 // Write (port 4300, or WRITE_FIXTURE_PORT). Serve it first:
 //   bun e2e/fixtures/write/server.mjs
@@ -46,6 +47,11 @@ const projects = [
     },
   },
 ]
+// The projects are exactly those ./projects.ts names, which CI's shards
+// are checked against.
+const named = WRITE_PROJECTS.map((project) => project.name).join(',')
+if (projects.map((project) => project.name).join(',') !== named)
+  throw new Error(`Write projects differ from e2e/fixtures/write/projects.ts`)
 const unknown = only?.filter((name) => !projects.some((p) => p.name === name))
 if (unknown?.length) throw new Error(`No Write project ${unknown.join(', ')}`)
 
