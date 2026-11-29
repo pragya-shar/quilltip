@@ -22,7 +22,7 @@ export default defineConfig({
     {
       name: 'chromium',
       testMatch:
-        /(tab-ui(-keys|-protected-keys|-waiting)?|tab-tip-dialog)\.spec\.ts/,
+        /(tab-ui(-keys|-protected-keys|-waiting|-history)?|tab-tip-dialog)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
     {
@@ -32,7 +32,7 @@ export default defineConfig({
     },
     {
       name: 'webkit',
-      testMatch: /tab-ui-(keys|waiting)\.spec\.ts/,
+      testMatch: /tab-ui-(keys|waiting|history)\.spec\.ts/,
       use: { ...devices['Desktop Safari'] },
     },
     {

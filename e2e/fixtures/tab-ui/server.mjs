@@ -83,6 +83,39 @@ const dialogBuild = await Bun.build({
   ],
 })
 if (!dialogBuild.success) throw new AggregateError(dialogBuild.logs)
+// The wallet tip history page (/history, #706 and #707): the wallet page's
+// real history subtree, with history-runtime.ts standing in for Convex and
+// auth, so the real tip reads' client path runs.
+const historyBuild = await Bun.build({
+  entrypoints: [path.join(import.meta.dirname, 'history.tsx')],
+  target: 'browser',
+  define: { 'process.env.NODE_ENV': '"development"', 'process.env': '{}' },
+  plugins: [
+    {
+      name: 'tip-history-collaborators',
+      setup(build) {
+        build.onResolve(
+          { filter: /^\/(landing|account|prototype\/writing)\/fonts\// },
+          (args) => ({ path: args.path, external: true })
+        )
+        build.onResolve({ filter: /^next\/navigation$/ }, () => ({
+          path: path.join(root, 'e2e/fixtures/wallet/navigation.ts'),
+        }))
+        build.onResolve({ filter: /^next\/link$/ }, () => ({
+          path: path.join(root, 'e2e/fixtures/nft/link.tsx'),
+        }))
+        build.onResolve(
+          {
+            filter:
+              /^(convex\/react|@\/(convex\/_generated\/api|components\/providers\/AuthContext))$/,
+          },
+          () => ({ path: path.join(import.meta.dirname, 'history-runtime.ts') })
+        )
+      },
+    },
+  ],
+})
+if (!historyBuild.success) throw new AggregateError(historyBuild.logs)
 
 const named = async (outputs) =>
   Promise.all(
@@ -93,13 +126,16 @@ const named = async (outputs) =>
   )
 const pageOutputs = await named(result.outputs)
 const dialogOutputs = await named(dialogBuild.outputs)
-const outputs = new Map([...pageOutputs, ...dialogOutputs])
+const historyOutputs = await named(historyBuild.outputs)
+const outputs = new Map([...pageOutputs, ...dialogOutputs, ...historyOutputs])
 const pick = (list, ext) =>
   list.map(([name]) => name).find((name) => name.endsWith(ext))
 const jsName = pick(pageOutputs, '.js')
 const cssName = pick(pageOutputs, '.css')
 const dialogJs = pick(dialogOutputs, '.js')
 const dialogCss = pick(dialogOutputs, '.css')
+const historyJs = pick(historyOutputs, '.js')
+const historyCss = pick(historyOutputs, '.css')
 
 /** One stand-in backend per session; pages of a session share it. */
 const sessions = new Map()
@@ -275,6 +311,11 @@ Bun.serve({
             : 'text/javascript',
         },
       })
+    if (url.pathname === '/history')
+      return new Response(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tip history fixtures</title><link rel="stylesheet" href="/base.css">${historyCss ? `<link rel="stylesheet" href="/${historyCss}">` : ''}</head><body><div id="root"></div><script type="module" src="/${historyJs}"></script></body></html>`,
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      )
     if (url.pathname === '/dialog')
       return new Response(
         `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Tip dialog fixtures</title><link rel="stylesheet" href="/base.css">${dialogCss ? `<link rel="stylesheet" href="/${dialogCss}">` : ''}</head><body><div id="root"></div><script type="module" src="/${dialogJs}"></script></body></html>`,
