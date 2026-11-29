@@ -24,6 +24,7 @@ import {
 import {
   NOTHING_SET_UP,
   QUICK_TIPS_DEFINITION,
+  quickTipsOnToast,
   LEDGER_FINE_PRINT,
   TURN_OFF_LATER,
   feeRow,
@@ -172,12 +173,21 @@ export function QuickTipsFlow({
     ) {
       // The newest sent key is kept, by the order sent.
       if (reading.address) void services.retireAfterBind(reading.address)
-      setStep({
-        at: 'done',
-        until: consentFigures(key, step.prepared.clock, reading.priceUsd).until,
-      })
+      const { until } = consentFigures(
+        key,
+        step.prepared.clock,
+        reading.priceUsd
+      )
+      // From a tip, the sheet closes over the same line, the line still
+      // chosen and focus back on the tip button: the next press tips.
+      // From Balance it says so here.
+      if (tip) {
+        left.current = true
+        close()
+        showToast({ ...quickTipsOnToast(until), tone: 'done' })
+      } else setStep({ at: 'done', until })
     }
-  }, [step, reading, services])
+  }, [step, reading, services, tip, close])
   useEffect(() => {
     if (step.at !== 'setting-up' || step.slow) return
     const timer = setTimeout(
@@ -388,7 +398,7 @@ export function QuickTipsFlow({
           until {step.until}.
         </p>
         <Button variant="primary" size="l" block onClick={close}>
-          {tip ? 'Back to your tip' : 'Done'}
+          Done
         </Button>
       </div>
     )

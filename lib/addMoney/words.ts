@@ -52,6 +52,17 @@ export const MONEY_ONLY_LINE =
 export const NOTHING_ADDED = 'Nothing was added, and nothing was sent.'
 export const NOTHING_SET_UP = 'Nothing was set up, and nothing was sent.'
 
+/** The toast when quick tips are on and the sheet closes over the tip. */
+export function quickTipsOnToast(until: string): {
+  title: string
+  description: string
+} {
+  return {
+    title: 'Quick tips are on',
+    description: `Until ${until}. Nothing was sent.`,
+  }
+}
+
 /** "Fri 4 Dec, 14:20" in the reader's time zone. */
 export function formatUntil(date: Date, timeZone?: string): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
