@@ -332,8 +332,9 @@ function wordCut(text: string, max: number): number {
 /**
  * The shorter openings of an article whose opening is `whole`, one per
  * SHORTER_WORDS budget: whole paragraphs up to the budget and, when that
- * shows less than half of it, the next paragraph cut after a sentence,
- * else at a word with an ellipsis. None shows more than `whole` or than
+ * shows less than half of it, the next paragraph cut after its last
+ * sentence that fits; only when no whole sentence fits the budget, a cut at
+ * a word with an ellipsis. None shows more than `whole` or than
  * the budget before it, so a page can always shorten to any of them, and
  * none shows 0 words.
  */
@@ -350,7 +351,14 @@ export function shorterOpeningsOf(
     while (index < all.length && words + counts[index]! <= budget)
       words += counts[index++]!
     if (words < budget / 2 && index < all.length) {
-      words += cutParagraph(nodes[index]!, all[index]!, budget - words).words
+      // The next paragraph, through its last sentence that fits; a word
+      // cut only when no whole sentence fits the budget at all.
+      const room = budget - words
+      const sentences = wordsThroughSentences(nodes[index]!).filter(
+        (end) => end <= room && end < counts[index]!
+      )
+      if (sentences.length) words += sentences[sentences.length - 1]!
+      else if (words === 0) words += wordCut(all[index]!, room)
     }
     return words
   })

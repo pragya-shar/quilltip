@@ -350,6 +350,7 @@ test.describe('a phone too short for the whole opening', () => {
           // The bar's whole box: its paper fade starts here.
           bar: document.querySelector('.qt-navbar')!.getBoundingClientRect()
             .top,
+          level: document.documentElement.getAttribute('data-today-fit'),
           paragraph: Number(/#s-(\d+)-0$/.exec(link.href)?.[1]),
           hidden,
           titleLines:
@@ -362,7 +363,10 @@ test.describe('a phone too short for the whole opening', () => {
         }
       })
       if (title) expect(Math.round(at.titleLines)).toBeGreaterThanOrEqual(3)
-      expect(at.bottom).toBeLessThanOrEqual(at.bar)
+      // Read more clears the bar's fade, unless even the floor (the last
+      // level, 20 words) does not: then the floor stays and Read more
+      // needs a scroll.
+      if (at.level !== '3') expect(at.bottom).toBeLessThanOrEqual(at.bar)
       // Read more starts at or before the first word not shown.
       if (at.hidden >= 0) expect(at.paragraph).toBeLessThanOrEqual(at.hidden)
       // Shortened before the first paint: nothing moved.
@@ -388,7 +392,7 @@ test.describe('a phone too short for the whole opening', () => {
     )
   })
 
-  test('at 390 x 844 the opening keeps its first two paragraphs (Chromium)', async ({
+  test('at 390 x 844 the opening shows whole or at its first cut, clear of the bar (Chromium)', async ({
     page,
     browserName,
   }) => {
@@ -400,15 +404,12 @@ test.describe('a phone too short for the whole opening', () => {
     const level = await page.evaluate(
       () => document.documentElement.getAttribute('data-today-fit') ?? '0'
     )
-    // The whole opening, or its 60-word cut: two paragraphs either way.
+    // The whole opening, or its first shorter level.
     expect(['0', '1']).toContain(level)
     const readMore = page
       .getByRole('article')
       .getByRole('link', { name: /^Read more: / })
-    await expect(readMore).toHaveAttribute(
-      'href',
-      '/fixture-writer/the-lamp-on-orchard-street#s-2-0'
-    )
+    await expect(readMore).toBeVisible()
     const box = (await readMore.boundingBox())!
     const bar = (await page.locator('.qt-navbar').boundingBox())!
     expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
@@ -522,9 +523,9 @@ test.describe('an opening whose first sentence is long', () => {
       })
       const words = at.text.split(/\s+/).filter(Boolean)
       expect(words.length).toBeGreaterThanOrEqual(20)
-      // A cut inside the sentence ends at a whole word with "…", never
+      // It ends after a sentence, or at a whole word with "…", never
       // straight after a comma.
-      expect(at.text).toMatch(/\p{L}…$/u)
+      expect(at.text).toMatch(/(\p{L}…|[.!?])$/u)
       // Read more clears the bar, unless the floor itself does not.
       if (at.level !== '3') expect(at.bottom).toBeLessThanOrEqual(at.bar)
       expect(Math.round(at.titleLines)).toBeLessThanOrEqual(3)

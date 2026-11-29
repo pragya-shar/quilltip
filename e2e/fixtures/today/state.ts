@@ -201,23 +201,23 @@ export const LONG_TITLE =
 
 export function todayData(state: FixtureState): TodayData {
   if (state.data === 'unreachable') return { status: 'unreachable' }
-  const result = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
+  const ready = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
     .value as TodayResult
+  const result =
+    state.data === 'empty'
+      ? { ...ready, opening: null, more: [] }
+      : state.data === 'long'
+        ? longResult(ready)
+        : state.data === 'worst'
+          ? worstResult(ready)
+          : state.data === 'sentence'
+            ? sentenceResult(ready)
+            : ready
+  // A long title goes on whatever opening the text gives.
   if (state.title === 'long' && result.opening)
     return {
       status: 'ready',
-      result: {
-        ...result,
-        opening: { ...result.opening, title: LONG_TITLE },
-      },
+      result: { ...result, opening: { ...result.opening, title: LONG_TITLE } },
     }
-  if (state.data === 'empty')
-    return { status: 'ready', result: { ...result, opening: null, more: [] } }
-  if (state.data === 'long')
-    return { status: 'ready', result: longResult(result) }
-  if (state.data === 'worst')
-    return { status: 'ready', result: worstResult(result) }
-  if (state.data === 'sentence')
-    return { status: 'ready', result: sentenceResult(result) }
   return { status: 'ready', result }
 }
