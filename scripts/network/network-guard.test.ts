@@ -1431,6 +1431,7 @@ describe('window approval: the allowed operations', () => {
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
       'chain/tabReconcile:run',
+      'chain/tabReconcile:runApply',
       'auth:applyEmailKey',
     ]
     for (const fn of LIVE_WINDOW_FUNCTIONS) {
@@ -1450,6 +1451,7 @@ describe('window approval: the allowed operations', () => {
       'chain/tabClaims:seedClaimRecords',
       'chain/tabClaims:recomputeCollected',
       'chain/tabReconcile:run',
+      'chain/tabReconcile:runApply',
       'earningsTotalsBackfill:dryRun',
       'earningsTotalsBackfill:progress',
       'earningsTotalsBackfill:retryFailed',
@@ -1779,6 +1781,28 @@ describe('window approval: the tab reconciliation apply', () => {
     '{}',
   ])('refuses %s', (json) => {
     expect(apply(json)).toEqual(['LIVE_WINDOW_OPERATION'])
+  })
+
+  it('allows the apply that goes on by itself, with a reader and a note only', () => {
+    const runApply = (json: string) =>
+      windowCodes(['convex-run', 'chain/tabReconcile:runApply', json])
+    expect(runApply(`{"note":"Ticket 1","reader":"${READER}"}`)).toEqual([])
+    for (const json of [
+      `{"reader":"${READER}"}`,
+      `{"note":"Ticket 1"}`,
+      `{"reader":"${READER}","note":""}`,
+      `{"reader":"${READER}","note":"${'x'.repeat(501)}"}`,
+      `{"reader":"${READER}","note":"caf\u00e9"}`,
+      // It always applies: `apply` is not an argument here.
+      `{"reader":"${READER}","note":"Ticket 1","apply":true}`,
+      // The function passes `resume` on itself; the window never does.
+      `{"reader":"${READER}","note":"Ticket 1","resume":{}}`,
+      `{"reader":"${READER}","note":"Ticket 1","keyId":1}`,
+      `{"reader":"${READER}","note":"Ticket 1","writer":"${READER}"}`,
+      `{"reader":"C${READER.slice(1)}","note":"Ticket 1"}`,
+      '{}',
+    ])
+      expect(runApply(json), json).toEqual(['LIVE_WINDOW_OPERATION'])
   })
 
   it('refuses the v1 stuck-tip recovery, removed from the backend after the cutover', () => {

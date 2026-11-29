@@ -189,7 +189,7 @@ the dashboard for the daily reconciliation dry run.
 
 | Function                            | Arguments                                                  | Used in                                                                 |
 | ----------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}`                                  | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
+| `chain/tabReconcile:run`            | `{"reader":"G…"}`, or with the `"resume"` of its answer    | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
 | `chain/config:getChainConfig`       | none                                                       | Cutover stages 1 and 3                                                  |
 | `earningsTotalsBackfill:progress`   | none                                                       | Cutover stage 5A and section 9                                          |
 | `articleImageHosts:countImageHosts` | none                                                       | Cutover stage 1, step 4                                                 |
@@ -380,7 +380,7 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    after, and for each pair the stored and on-chain paid amounts and the
    amount it would mark as indexed. On other deployments, add `"keyId"` and
    `"writer"` to limit it to one pair; the read-only tool accepts only
-   `reader`.
+   `reader` and `resume`.
 
    One call makes at most 50 contract reads and starts none after 5
    minutes. For a reader with more keys
@@ -391,6 +391,21 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'
    ```
+
+   On the live deployment, pass the value back the same way through the
+   read-only tool:
+   `npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…","resume":<the resume value>}'`.
+   It checks the value's shape and refuses anything else. The function
+   refuses a value of another reader, or one that names another account or
+   contract than the reader's now.
+
+   The value is passed as one command-line argument, and it grows with the
+   reader's vouchers: about 280 bytes each. Linux allows at most 128 KB in
+   one argument, so there the dry run cannot go on past about 450 vouchers;
+   macOS allows about 1 MB in all. This is a known limit: the tool has no
+   file or standard-input form. Past it, the apply in step 3 still works,
+   because it passes its resume values itself and re-checks everything when
+   it writes.
 
    The RPC reads the contract only at the newest ledger, and the indexer
    applies the newest ledger once a minute. So the call that finishes the
@@ -406,18 +421,49 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    ```
 
    `runApply` runs the applying reconciliation and, while it answers
-   `continuing`, goes on by itself through the scheduler. The result of the
-   last call is in the Convex function logs, on the line
-   `tabReconcile.run result`. `run` with `"apply":true` applies too, but
-   like the dry run it never schedules: for a reader with more keys and
-   pairs, call it again with each `resume`.
+   `continuing`, goes on by itself through the scheduler. Its own answer is
+   the first invocation's. For a reader past 50 contract reads that is
+   `continuing`, which is expected: do not run the step again. The write
+   happens in the last invocation, which checks the digest, the marks, the
+   indexer and the events again before it writes.
+
+   The chain is bounded by count, not time, and an RPC error ends it. Each
+   invocation makes at most 50 contract reads, shared by the key marks (one
+   per unmarked key), the pairs (one each) and the account reads (about
+   four per read). So one read takes about (unmarked keys + pairs + 4) / 50
+   invocations, rounded up: 404 reads and 9 invocations for 200 keys and
+   200 pairs. A read that moves starts again, up to 3 times in each of 3
+   attempts.
+
+   When it took more than one invocation, the last result is in the Convex
+   function logs, on the line `tabReconcile.run result`. Every way a later
+   invocation ends writes that line: a result, an error, or a refused
+   resume (`RESUME_MISMATCH`, for example after a restore). A reader that
+   finishes in one invocation logs no such line; the answer itself is the
+   result. `run` with `"apply":true` applies too, but like the dry run it
+   never schedules: for a reader with more keys and pairs, call it again
+   with each `resume`.
 
    On the live deployment an apply is a window operation, with a new window
    approval
    ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
-   `bun scripts/live-window.ts run convex-run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'`.
-   The window accepts exactly these three arguments: `apply` must be `true`
-   and the note is printable ASCII, up to 500 characters.
+   `bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
+   The window accepts exactly these two arguments, and the note is
+   printable ASCII, up to 500 characters.
+   - A `continuing` answer is expected for a large reader. Do not run the
+     step again: a second chain for the same reader is safe but reads
+     everything again.
+   - Keep the window open until the result shows: the answer itself when it
+     is not `continuing`, else the `tabReconcile.run result` line in the
+     function logs.
+   - Before closing the window, look at the deployment's scheduled
+     functions, and cancel a pending `chain/tabReconcile:runApply` that you
+     do not mean to leave running.
+
+   The window also accepts `chain/tabReconcile:run` with `"apply":true` and
+   a note, but for a reader past 50 contract reads that call answers
+   `continuing` and applies nothing, and the window takes no `resume`: use
+   `runApply`.
 
    It applies the contract's balance as the account's balance at the end of
    the ledger it read, and marks each pair's `[0, paid]` as indexed.
