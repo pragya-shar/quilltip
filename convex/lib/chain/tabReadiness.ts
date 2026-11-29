@@ -10,7 +10,10 @@
  *   contract, and has the Tab's acceptor keys, `settler` role holders and
  *   pause state, all read by a refresh at most `TAB_STATE_MAX_AGE_MS` before
  *   the latest one (a failed read keeps the previous values, so after two
- *   failed hourly refreshes in a row they no longer count);
+ *   failed hourly refreshes in a row they no longer count). Where the
+ *   caller gives the time, that state must also have been read at most
+ *   `TAB_STATE_MAX_SILENCE_MS` ago, so it stops counting when refreshes
+ *   stop altogether;
  * - the Tab contract is not paused;
  * - `TAB_SETTLER_SECRET` parses as `settlerKeypair` parses it, and its
  *   address holds the Tab's `settler` role;
@@ -33,7 +36,7 @@
 import { ConvexError } from 'convex/values'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import type { Doc } from '../../_generated/dataModel'
-import type { QueryCtx } from '../../_generated/server'
+import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { readChainEnv } from './env'
 import { acceptorPublicKeyHex } from './voucher'
 
@@ -46,6 +49,31 @@ type EnvLike = Record<string, string | undefined>
  * unchanged once its reads keep failing.
  */
 export const TAB_STATE_MAX_AGE_MS = 90 * 60 * 1000
+
+/**
+ * How long ago, by the server clock, the Tab's state may have been read
+ * whole and still count, where the caller gives the time: two hourly
+ * refreshes and a quarter of an hour.
+ *
+ * The limit above compares two stored times, so it only moves when a
+ * refresh is stored. If refreshes stop (the cron is off, or every store
+ * fails), the last state would count for ever: a Tab paused since, or a
+ * settler or acceptor key removed since, would still read as ready. This
+ * limit ends that. It is long enough for what the limit above already
+ * allows: one failed hourly refresh leaves a state up to two hours old in
+ * use, and the quarter covers the refresh's own duration and a late cron.
+ *
+ * Opening a tab and adding money apply it (they pass the time). Tab tips do
+ * not yet: their check asks this rule without the time. Reads never do: a
+ * read's answer must not depend on the clock.
+ */
+export const TAB_STATE_MAX_SILENCE_MS = 135 * 60 * 1000
+
+/**
+ * Logged when the clock limit alone refuses an operation: the reads still
+ * say ready, so this line is how an operator learns why.
+ */
+export const TAB_STATE_STALE_LOG_CODE = 'TAB_NOT_READY_STATE_STALE'
 
 /** In check order. Each has its own log code (`readinessLogCode`). */
 export const TAB_READINESS_CAUSES = [
@@ -102,10 +130,16 @@ export function acceptorKeyOf(secret: string | undefined): SecretState {
   }
 }
 
-/** Pure evaluation over the environment and the cached chain config. */
+/**
+ * Pure evaluation over the environment and the cached chain config. With
+ * `now` (the server clock, from an operation that adds funds or
+ * acceptances) the Tab's state must also be recent by the clock
+ * (`TAB_STATE_MAX_SILENCE_MS`); a state that is not counts as missing.
+ */
 export function evaluateTabReadiness(
   env: EnvLike,
-  config: Doc<'chainConfig'> | null
+  config: Doc<'chainConfig'> | null,
+  now?: number
 ): TabReadiness {
   const chain = readChainEnv(env)
   const causes: TabReadinessCause[] = []
@@ -117,7 +151,9 @@ export function evaluateTabReadiness(
     config.chainEpoch === chain.chainEpoch &&
     config.tabContractId === chain.tabContractId &&
     config.tabStateReadAt !== undefined &&
-    config.refreshedAt - config.tabStateReadAt <= TAB_STATE_MAX_AGE_MS
+    config.refreshedAt - config.tabStateReadAt <= TAB_STATE_MAX_AGE_MS &&
+    (now === undefined ||
+      now - config.tabStateReadAt <= TAB_STATE_MAX_SILENCE_MS)
   const acceptorKeys = current ? config.tabAcceptorKeys : undefined
   const settlers = current ? config.tabSettlers : undefined
   const paused = current ? config.paused.tab : undefined
@@ -155,6 +191,10 @@ export async function cachedChainConfig(
     .first()
 }
 
+/**
+ * Readiness for a read: no clock, so the answer changes only when the
+ * stored state or the settings change.
+ */
 export async function readTabReadiness(
   ctx: QueryCtx,
   env: EnvLike = process.env
@@ -166,12 +206,36 @@ export async function readTabReadiness(
  * Refuses an operation that adds funds or acceptances to a tab while the
  * deployment is not ready. Withdrawals, cancellations and key revocations
  * never call it: a reader can always leave.
+ *
+ * It takes a mutation's context, so a read cannot call it: it reads the
+ * server clock, and also refuses when the Tab's state has not been read
+ * for too long (`TAB_STATE_MAX_SILENCE_MS`). When that limit alone
+ * refuses, it logs one line with `TAB_STATE_STALE_LOG_CODE`: no secret,
+ * only the two times.
  */
 export async function requireTabReady(
-  ctx: QueryCtx,
-  env: EnvLike = process.env
+  ctx: MutationCtx,
+  env: EnvLike = process.env,
+  now: number = Date.now()
 ): Promise<void> {
-  if (!(await readTabReadiness(ctx, env)).ready) {
+  const config = await cachedChainConfig(ctx, env)
+  if (!evaluateTabReadiness(env, config, now).ready) {
+    // Ready by every stored value and refused by the clock: the refresh
+    // has stopped or keeps failing to store.
+    if (evaluateTabReadiness(env, config).ready) {
+      console.error(
+        JSON.stringify({
+          code: TAB_STATE_STALE_LOG_CODE,
+          tabStateReadAt: config?.tabStateReadAt ?? null,
+          refreshedAt: config?.refreshedAt ?? null,
+          ageMs:
+            config?.tabStateReadAt === undefined
+              ? null
+              : now - config.tabStateReadAt,
+          limitMs: TAB_STATE_MAX_SILENCE_MS,
+        })
+      )
+    }
     throw new ConvexError({
       code: 'TAB_NOT_READY',
       message: 'Quick tips are unavailable right now.',

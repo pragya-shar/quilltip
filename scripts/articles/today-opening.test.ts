@@ -3,14 +3,17 @@
 // convex-test loads the functions through `import.meta.glob`, which plain
 // `bun test` does not provide.
 import { convexTest } from 'convex-test'
-import { describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Doc, Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import { canonicalText, sentencesOf } from '../../lib/passages/sentences'
+import shared from '../../contracts/shared/test-vectors.json'
+import { seedAddress } from '../chain/fixtures'
 import {
   EXCLUDE_LIMIT,
+  MIN_WORDS_AFTER_OPENING,
   MORE_LIMIT,
   PEEK_WORDS,
   WINDOW_MS,
@@ -50,25 +53,67 @@ const MINUTE = 60 * 1000
 /** Half past seven, inside the 07:00 window, for articles of that hour. */
 const HALF_PAST = NOW + 30 * MINUTE
 
+// Tips run on the balance contract of the shared test vectors.
+const EPOCH = 'testnet-today'
+beforeEach(() => {
+  vi.stubEnv('STELLAR_NETWORK', 'TESTNET')
+  vi.stubEnv('NETWORK_PASSPHRASE', shared.network.passphrase)
+  vi.stubEnv('CHAIN_EPOCH', EPOCH)
+  vi.stubEnv('TAB_CONTRACT_ID', shared.tab_contract)
+})
+
+/** A writer's verified receiving address, one per handle. */
+const addressOf = (username: string) =>
+  seedAddress(
+    50 + ([...username].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 200)
+  )
+
 async function writer(ctx: MutationCtx, username: string, name?: string) {
   return ctx.db.insert('users', {
     email: `${username}@example.test`,
     username,
     name,
+    stellarAddress: addressOf(username),
+    stellarAddressVerifiedAt: 1,
+    stellarAddressVerifiedNetwork: shared.network.passphrase,
     createdAt: 1,
     updatedAt: 1,
   })
 }
 
-function article(
+/** Turns tips on for an article: registered to its writer's address. */
+async function register(
+  ctx: MutationCtx,
+  articleId: Id<'articles'>,
+  authorAddress: string,
+  splits: { recipient: string; bps: number }[] = []
+) {
+  return ctx.db.insert('chainArticles', {
+    network: 'TESTNET',
+    chainEpoch: EPOCH,
+    articleId,
+    articleKey: articleId.padEnd(64, '0').slice(0, 64),
+    authorAddress,
+    contentHash: 'ab'.repeat(32),
+    contentVersion: 1,
+    splits,
+    totals: {},
+    status: 'REGISTERED',
+    updatedAt: 1,
+  })
+}
+
+/** A published article; tips are on unless `tips` is false. */
+async function article(
   ctx: MutationCtx,
   authorId: Id<'users'>,
   username: string,
   slug: string,
   publishedAt: number,
-  overrides: Partial<Doc<'articles'>> = {}
+  overrides: Partial<Doc<'articles'>> = {},
+  tips = true
 ) {
-  return ctx.db.insert('articles', {
+  const id = await ctx.db.insert('articles', {
     slug,
     title: `Title ${slug}`,
     // 12 paragraphs of 30 words: longer than the opening.
@@ -82,6 +127,8 @@ function article(
     updatedAt: 1,
     ...overrides,
   })
+  if (tips) await register(ctx, id, addressOf(username))
+  return id
 }
 
 /** n writers with one article each, published a day before NOW. */
@@ -953,5 +1000,205 @@ describe('the shorter openings', () => {
       minutesLeft(348 - 29),
       minutesLeft(348),
     ])
+  })
+})
+
+describe('the opening is an article a reader can tip', () => {
+  /** Three writers with one article each, published a day apart. */
+  async function three(t: ReturnType<typeof convexTest>, tipsOn: boolean[]) {
+    return t.run(async (ctx) => {
+      const ids: Id<'articles'>[] = []
+      for (let i = 0; i < 3; i++) {
+        const username = `w${i}`
+        const authorId = await writer(ctx, username)
+        ids.push(
+          await article(
+            ctx,
+            authorId,
+            username,
+            `t${i}`,
+            NOW - (i + 1) * 24 * HOUR,
+            {},
+            tipsOn[i]
+          )
+        )
+      }
+      return ids
+    })
+  }
+
+  test('only one has tips on: it opens, and the others stay in More to read', async () => {
+    for (const on of [0, 1, 2]) {
+      const t = convexTest(schema, modules)
+      const ids = await three(
+        t,
+        [0, 1, 2].map((i) => i === on)
+      )
+      const result = await t.query(api.today.opening, { at: NOW })
+      expect(result.opening!.articleId).toBe(ids[on])
+      expect(result.more.map((m) => m.articleId).sort()).toEqual(
+        ids.filter((_, i) => i !== on).sort()
+      )
+    }
+  })
+
+  test('the hour still chooses among the articles whose tips are on', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await three(t, [true, true, false])
+    const seen = new Set<string>()
+    for (let hour = 0; hour < 24; hour++) {
+      const result = await t.query(api.today.opening, {
+        at: NOW + hour * HOUR,
+      })
+      seen.add(result.opening!.articleId)
+    }
+    expect([...seen].sort()).toEqual([ids[0], ids[1]].sort())
+  })
+
+  test('a registration that pays someone else, or a writer who moved their address, is not tippable', async () => {
+    const t = convexTest(schema, modules)
+    const [split, moved, on] = await t.run(async (ctx) => {
+      const ids: Id<'articles'>[] = []
+      for (let i = 0; i < 3; i++) {
+        const username = `x${i}`
+        const authorId = await writer(ctx, username)
+        ids.push(
+          await article(
+            ctx,
+            authorId,
+            username,
+            `x${i}`,
+            NOW - (i + 1) * 24 * HOUR,
+            {},
+            false
+          )
+        )
+      }
+      // Pays a second recipient.
+      await register(ctx, ids[0]!, addressOf('x0'), [
+        { recipient: addressOf('x0'), bps: 5000 },
+        { recipient: addressOf('someone-else'), bps: 5000 },
+      ])
+      // Registered to an address the writer no longer has verified.
+      await register(ctx, ids[1]!, addressOf('an-old-wallet'))
+      await register(ctx, ids[2]!, addressOf('x2'))
+      return ids
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.articleId).toBe(on)
+    expect(result.more.map((m) => m.articleId)).toEqual(
+      expect.arrayContaining([split, moved])
+    )
+  })
+
+  test('with no article whose tips are on, the newest opens', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await three(t, [false, false, false])
+    // w0's article is the newest (a day before NOW).
+    for (let hour = 0; hour < 6; hour++) {
+      const result = await t.query(api.today.opening, {
+        at: NOW + hour * HOUR,
+      })
+      expect(result.opening!.articleId).toBe(ids[0])
+      expect(result.more).toHaveLength(2)
+    }
+  })
+
+  test('with the balance contract not configured, the newest opens', async () => {
+    vi.stubEnv('TAB_CONTRACT_ID', '')
+    const t = convexTest(schema, modules)
+    const ids = await three(t, [true, true, true])
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.articleId).toBe(ids[0])
+  })
+
+  test('an article the reader finished does not open over unfinished ones with tips off', async () => {
+    const t = convexTest(schema, modules)
+    // Only w1's article has tips on, and the reader has finished it.
+    const ids = await three(t, [false, true, false])
+    const result = await t.query(api.today.opening, {
+      at: NOW,
+      exclude: [ids[1]!],
+    })
+    // The newest unfinished article opens (w0's, a day before NOW).
+    expect(result.opening!.articleId).toBe(ids[0])
+  })
+
+  /** Two writers: `a` and `b`, a day and two days old, with these bodies. */
+  async function pair(
+    t: ReturnType<typeof convexTest>,
+    a: { content: unknown; tips: boolean },
+    b: { content: unknown; tips: boolean }
+  ) {
+    return t.run(async (ctx) => {
+      const ids: Id<'articles'>[] = []
+      for (const [i, x] of [a, b].entries()) {
+        const username = `p${i}`
+        const authorId = await writer(ctx, username)
+        ids.push(
+          await article(
+            ctx,
+            authorId,
+            username,
+            `p${i}`,
+            NOW - (i + 1) * 24 * HOUR,
+            { content: x.content as Doc<'articles'>['content'] },
+            x.tips
+          )
+        )
+      }
+      return ids
+    })
+  }
+
+  test('a short article does not open while a long one with tips on exists', async () => {
+    const t = convexTest(schema, modules)
+    // body(2, 4): 74 words, all shown. body(12, 3): 348 words, 87 shown.
+    expect(openingOf(body(12, 3))!.totalWords - 87).toBeGreaterThanOrEqual(
+      MIN_WORDS_AFTER_OPENING
+    )
+    const [short, long] = await pair(
+      t,
+      { content: body(2, 4), tips: true },
+      { content: body(12, 3), tips: true }
+    )
+    for (let hour = 0; hour < 12; hour++) {
+      const result = await t.query(api.today.opening, {
+        at: NOW + hour * HOUR,
+      })
+      expect(result.opening!.articleId).toBe(long)
+      expect(result.more.map((m) => m.articleId)).toEqual([short])
+    }
+  })
+
+  test('a long article with tips off and a short one with tips on: neither qualifies, so the newest opens', async () => {
+    const t = convexTest(schema, modules)
+    const [newestShort] = await pair(
+      t,
+      { content: body(2, 4), tips: true },
+      { content: body(12, 3), tips: false }
+    )
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.articleId).toBe(newestShort)
+  })
+
+  test('just under the words needed after the opening does not qualify; just enough does', async () => {
+    // Three paragraphs of 29 words shown (87), then paragraphs of 29.
+    const enough = body(3 + Math.ceil(MIN_WORDS_AFTER_OPENING / 29), 3)
+    const under = body(3 + Math.floor(MIN_WORDS_AFTER_OPENING / 29), 3)
+    const left = (doc: unknown) => {
+      const o = openingOf(doc)!
+      return o.totalWords - o.shownWords
+    }
+    expect(left(enough)).toBeGreaterThanOrEqual(MIN_WORDS_AFTER_OPENING)
+    expect(left(under)).toBeLessThan(MIN_WORDS_AFTER_OPENING)
+    const t = convexTest(schema, modules)
+    const [, ok] = await pair(
+      t,
+      { content: under, tips: true },
+      { content: enough, tips: true }
+    )
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.articleId).toBe(ok)
   })
 })

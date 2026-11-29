@@ -4,6 +4,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FIXTURES, SURFACES_GROUP, selectFixtures } from '../fixture-suites'
 import { SURFACE_SUITES } from '../../e2e/suites'
+import { shardSuiteNames } from './plan'
 import { SHARDS, shardProblems } from './shards'
 
 const workflow = readFileSync(
@@ -11,16 +12,12 @@ const workflow = readFileSync(
   'utf8'
 )
 
-/** The suites of each shard in scripts/ci/shards.ts, one entry per shard. */
+/**
+ * The suites of each shard in scripts/ci/shards.ts, one entry per shard, as
+ * the planner gives them to CI.
+ */
 function shardSuites(): string[][] {
-  return SHARDS.map((shard) =>
-    shard.suites
-      .split(',')
-      .map((name) => name.trim())
-      .flatMap((name) =>
-        name === SURFACES_GROUP ? SURFACE_SUITES.map((s) => s.name) : [name]
-      )
-  )
+  return SHARDS.map((shard) => shardSuiteNames(shard))
 }
 
 describe('concurrency', () => {
@@ -186,6 +183,61 @@ describe('suites from e2e/suites/', () => {
     expect(SHARDS.filter((s) => s.suites === SURFACES_GROUP)).toHaveLength(1)
   })
 
+  it('run in a shard of their own when they name one, and only there', () => {
+    const own = SURFACE_SUITES.filter((s) => s.shard)
+    expect(own.map((s) => s.name)).toEqual(['add-money'])
+    for (const suite of own) {
+      const lists = shardSuites()
+        .map((names, i) => ({ shard: SHARDS[i]!.shard, names }))
+        .filter((s) => s.names.includes(suite.name))
+      expect(lists.map((s) => s.shard)).toEqual([suite.shard])
+    }
+    const extra = {
+      name: 'long',
+      server: 'e2e/fixtures/long/server.mjs',
+      port: 4299,
+      spec: 'e2e/long.spec.ts',
+      env: {},
+      shard: 'long',
+    }
+    expect(selectFixtures(['--suite', '@surfaces'], [extra])).toEqual([])
+    expect(
+      shardProblems(
+        [{ shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium' }],
+        [extra],
+        [extra],
+        () => true
+      )
+    ).toEqual([
+      'Suite "long" names shard "long", which does not list it: add a shard "long" with suite "long" to scripts/ci/shards.ts.',
+      'Suite "long" is in no shard: add it to a shard in scripts/ci/shards.ts.',
+    ])
+  })
+
+  it('are a problem when they name one shard and another shard lists them', () => {
+    const extra = {
+      name: 'long',
+      server: 'e2e/fixtures/long/server.mjs',
+      port: 4299,
+      spec: 'e2e/long.spec.ts',
+      env: {},
+      shard: 'x',
+    }
+    expect(
+      shardProblems(
+        [
+          { shard: 'surfaces', suites: SURFACES_GROUP, browsers: 'chromium' },
+          { shard: 'y', suites: 'long', browsers: 'chromium' },
+        ],
+        [extra],
+        [extra],
+        () => true
+      )
+    ).toEqual([
+      'Suite "long" names shard "x", which does not list it: add a shard "x" with suite "long" to scripts/ci/shards.ts.',
+    ])
+  })
+
   it('keep names and ports unique across every suite', () => {
     const names = FIXTURES.map((f) => f.name)
     const ports = FIXTURES.map((f) => f.port)
@@ -216,8 +268,8 @@ describe('selectFixtures', () => {
 
   it('selects named suites in either form, in list order', () => {
     expect(
-      selectFixtures(['--suite', 'avatar,nft']).map((f) => f.name)
-    ).toEqual(['nft', 'avatar'])
+      selectFixtures(['--suite', 'recovery,nft']).map((f) => f.name)
+    ).toEqual(['nft', 'recovery'])
     expect(selectFixtures(['--suite=tab']).map((f) => f.name)).toEqual(['tab'])
   })
 

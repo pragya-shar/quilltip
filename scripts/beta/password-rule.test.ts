@@ -228,15 +228,13 @@ test('after EMAIL_IN_USE, the form signs in with the same password', async () =>
 
 test('a new-account answer is never counted: a free address can always sign up', async () => {
   const t = newTest()
-  // Someone else signs up, again and again, with spellings of the address.
   for (let attempt = 0; attempt < 12; attempt++)
-    await signUp(t, 'Fresh@example.test ', `passphrase ${attempt}`).catch(
-      () => null
-    )
-  // The address as the person types it has no account: it signs up.
+    await signUp(t, `someone${attempt}@example.test`, `passphrase ${attempt}`)
   expect(
     (await signUp(t, 'fresh@example.test', 'a fine passphrase')).tokens
   ).toBeTruthy()
+  const rows = await t.run((ctx) => ctx.db.query('rateLimits').collect())
+  expect(rows.filter((row) => row.key.startsWith('sign-up:'))).toEqual([])
 })
 
 test('the count is 5 in-use answers an hour per email, case and spaces folded', async () => {
@@ -244,11 +242,13 @@ test('the count is 5 in-use answers an hour per email, case and spaces folded', 
   expect(SIGN_UP_PER_EMAIL_WINDOW_MS).toBe(60 * 60 * 1000)
   const t = newTest()
   await signUp(t, 'fold@example.test', 'the right passphrase')
-  await signUp(t, ' FOLD@example.test', 'the right passphrase')
-  for (let attempt = 0; attempt < 6; attempt++)
-    await signUp(t, 'fold@example.test', `passphrase ${attempt}`).catch(
-      () => null
-    )
+  for (const spelling of [
+    ' FOLD@example.test',
+    'Fold@Example.test ',
+    'fold@example.test',
+  ])
+    for (let attempt = 0; attempt < 2; attempt++)
+      await signUp(t, spelling, `passphrase ${attempt}`).catch(() => null)
   const rows = await t.run((ctx) => ctx.db.query('rateLimits').collect())
   expect(
     rows
@@ -256,7 +256,6 @@ test('the count is 5 in-use answers an hour per email, case and spaces folded', 
       .map((row) => [row.key, row.count])
   ).toEqual([['sign-up:fold@example.test', 5]])
 })
-
 test('each sign-up refusal costs one hash, as a new account does', async () => {
   const t = newTest()
   const hash = vi.spyOn(Scrypt.prototype, 'hash')

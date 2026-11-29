@@ -119,8 +119,9 @@ function fixtureArticle(index: number, draft = false) {
  * queries below return published rows only, as the real Convex queries do.
  */
 const ROWS = [
-  ...Array.from({ length: 9 }, (_, index) => fixtureArticle(index)),
-  fixtureArticle(9, true),
+  // An opening and a full list: Today shows up to 12 after the opening.
+  ...Array.from({ length: 13 }, (_, index) => fixtureArticle(index)),
+  fixtureArticle(13, true),
 ]
 const publishedRows = () => ROWS.filter((row) => row.published)
 const ARTICLES = publishedRows()

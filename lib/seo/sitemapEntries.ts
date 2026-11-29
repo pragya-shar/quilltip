@@ -20,6 +20,7 @@ export const PRIVATE_PATH_PREFIXES = [
   '/library',
   '/profile',
   '/demo',
+  '/you',
 ] as const
 
 export type SitemapArticle = {
