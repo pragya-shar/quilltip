@@ -26,6 +26,7 @@ import {
   MIN_CONTRIBUTORS,
   publicArticleOf,
   publicLineOf,
+  writerLineOf,
 } from './lib/counts/public'
 import { tipSourceValidator } from './schema/counts'
 
@@ -207,12 +208,54 @@ async function snapshotArticle(
   return true
 }
 
+/**
+ * Copies one line's figure for its writer (no floor) to the writer's own
+ * copy, in the same daily run as the public one, so the writer's view moves
+ * once a day too and never at the moment of a tip. A line with no counted
+ * tip has no row there, and one that falls to none is removed.
+ */
+async function snapshotWriterLine(
+  ctx: MutationCtx,
+  stats: Doc<'passageStats'>,
+  day: string
+): Promise<void> {
+  const copy = await ctx.db
+    .query('writerLineSnapshots')
+    .withIndex('by_article_passage', (q) =>
+      q.eq('articleId', stats.articleId).eq('passageId', stats.passageId)
+    )
+    .unique()
+  const own = writerLineOf(stats)
+  if (own.count === 0) {
+    // A line with no counted tip left has no row in the writer's copy.
+    if (copy) await ctx.db.delete(copy._id)
+    return
+  }
+  if (
+    copy &&
+    copy.label === own.label &&
+    copy.count === own.count &&
+    copy.quote === stats.quote &&
+    copy.authorId === stats.authorId
+  )
+    return
+  const fields = { ...own, authorId: stats.authorId, quote: stats.quote, day }
+  if (copy) await ctx.db.patch(copy._id, fields)
+  else
+    await ctx.db.insert('writerLineSnapshots', {
+      articleId: stats.articleId,
+      passageId: stats.passageId,
+      ...fields,
+    })
+}
+
 /** Copies one line's public figure; true if it changed. */
 async function snapshotPassage(
   ctx: MutationCtx,
   stats: Doc<'passageStats'>,
   day: string
 ): Promise<boolean> {
+  await snapshotWriterLine(ctx, stats, day)
   const copy = await ctx.db
     .query('passageTipSnapshots')
     .withIndex('by_article_passage', (q) =>

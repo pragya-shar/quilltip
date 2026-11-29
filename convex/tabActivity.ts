@@ -6,8 +6,9 @@
  *
  * Settlement health is reported so the UI can say when settlement is off or
  * late, using the same windows as the settler (03-tab-contract.md, sections
- * 3.7 and 3.8): a pair is due 6 h after its oldest receipt, and a pair whose
- * key settle window ends within 2 days is urgent.
+ * 3.7 and 3.8): a pair is settled by the run that follows its acceptance, or
+ * by the fallback once it is 30 s old, and a pair whose key settle window ends
+ * within 2 days is urgent.
  */
 import { getAuthUserId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
@@ -259,13 +260,25 @@ export const getMyTabEarnings = query({
     let unpaidPairs = 0
     let shortfallPairs = 0
     let shortfallNet = BigInt(0)
+    let parkedPairs = 0
+    let parkedNet = BigInt(0)
+    let oldestParkedAt: number | null = null
     for (const row of vouchers) {
       settledGross += BigInt(row.paidOnChain)
       earnedNet += BigInt(row.earnedNet)
       pendingNet += BigInt(row.pendingNet)
       if (row.state === 'UNPAID') unpaidPairs += 1
-      // Skipped as SHORTFALL: waits for the reader to top up the tab.
-      if (row.state === 'ACTIVE' && row.settleQueue === 'blocked') {
+      if (row.state !== 'ACTIVE' || row.settleQueue !== 'blocked') continue
+      if (row.parked) {
+        // A settlement skipped it for a reason the settler does not handle:
+        // it is tried again about once an hour, a few times.
+        parkedPairs += 1
+        parkedNet += BigInt(row.pendingNet)
+        if (oldestParkedAt === null || row.parked.since < oldestParkedAt) {
+          oldestParkedAt = row.parked.since
+        }
+      } else {
+        // Skipped as SHORTFALL: waits for the reader to top up the tab.
         shortfallPairs += 1
         shortfallNet += BigInt(row.pendingNet)
       }
@@ -290,6 +303,9 @@ export const getMyTabEarnings = query({
       unpaidPairs,
       shortfallPairs,
       shortfallNet: shortfallNet.toString(),
+      parkedPairs,
+      parkedNet: parkedNet.toString(),
+      oldestParkedAt,
       settlementEnabled: settlementEnabled(),
       oldestUnsettledAt: oldestUnsettled(vouchers),
       settleWindowEndsSoon: windowEndsSoon(
