@@ -476,7 +476,16 @@ async function signOutFromMenu(page: Page) {
 async function watchSignOutFlow(page: Page, blocked: () => boolean) {
   const seen = { arrived: false }
   await page.route('**/_next/static/chunks/**', async (route) => {
-    const response = await route.fetch()
+    // The test's own fetch of a chunk can be cut (a reset under load, or
+    // the page leaving): the browser then fetches it itself, so a chunk
+    // the next page needs is never lost to the watch.
+    let response: Awaited<ReturnType<typeof route.fetch>>
+    try {
+      response = await route.fetch()
+    } catch {
+      await route.continue().catch(() => {})
+      return
+    }
     const body = await response.text()
     if (body.includes('Sign out anyway')) {
       if (blocked()) return route.abort()
