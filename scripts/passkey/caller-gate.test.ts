@@ -27,7 +27,7 @@ import {
   signGate,
 } from '../../convex/lib/passkey/callerGate'
 import { ADDS_PER_USER, CHALLENGES_PER_WINDOW } from '../../convex/passkeys'
-import { callerAddress } from '../../lib/passkey/callerAddress'
+import { callerAddress, sameOrigin } from '../../lib/passkey/callerAddress'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const SECRET = 'test-gate-secret-0123456789abcdef'
@@ -159,6 +159,49 @@ describe('the signed caller key', () => {
       '198.51.100.1'
     )
     expect(callerAddress(h({}))).toBe('unknown')
+  })
+})
+
+describe('the route takes only requests from its own page', () => {
+  const req = (headers: Record<string, string>) =>
+    // request.url names the bound address, as `next start -H ::` does.
+    new Request('http://[::]:3309/api/passkey/registration', {
+      method: 'POST',
+      headers,
+    })
+  it('answers the origin when Origin names the Host it came to', () => {
+    expect(
+      sameOrigin(
+        req({
+          origin: 'http://localhost:3309',
+          host: 'localhost:3309',
+          'sec-fetch-site': 'same-origin',
+        })
+      )
+    ).toBe('http://localhost:3309')
+    expect(
+      sameOrigin(
+        req({ origin: 'https://app.example.test', host: 'app.example.test' })
+      )
+    ).toBe('https://app.example.test')
+  })
+  it('refuses another site, a missing Origin and a cross-site fetch', () => {
+    expect(
+      sameOrigin(
+        req({ origin: 'https://evil.example', host: 'app.example.test' })
+      )
+    ).toBeNull()
+    expect(sameOrigin(req({ host: 'app.example.test' }))).toBeNull()
+    expect(
+      sameOrigin(
+        req({
+          origin: 'https://app.example.test',
+          host: 'app.example.test',
+          'sec-fetch-site': 'cross-site',
+        })
+      )
+    ).toBeNull()
+    expect(sameOrigin(req({ origin: 'not a url', host: 'x' }))).toBeNull()
   })
 })
 
