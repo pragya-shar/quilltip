@@ -171,8 +171,9 @@ export const passwordAccountId = internalQuery({
 
 /**
  * Where reset mail for a stored account id goes: its user's email, the
- * address as entered. Null when no account has exactly this id. Never the
- * address someone typed to ask for the reset.
+ * address as entered, with spaces at either end dropped (an account stored
+ * before ids were trimmed can hold them). Null when no account has exactly
+ * this id. Never the address someone typed to ask for the reset.
  */
 export const resetDeliveryAddress = internalQuery({
   args: { accountId: v.string() },
@@ -186,9 +187,8 @@ export const resetDeliveryAddress = internalQuery({
       .unique()
     if (!account) return null
     const user = await ctx.db.get(account.userId)
-    return typeof user?.email === 'string' && user.email.length > 0
-      ? user.email
-      : null
+    const to = typeof user?.email === 'string' ? deliveryEmail(user.email) : ''
+    return to.length > 0 ? to : null
   },
 })
 
