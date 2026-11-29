@@ -188,11 +188,25 @@ type Scope = {
 
 /** This page's open scopes, by lock name: its handles to the locks it
  * holds. */
-const open = new Map<string, Scope>()
+const open = new Set<Scope>()
+
+/** This page's open scope for the reader, under this lock manager. */
+function openFor(
+  locks: LockManagerLike,
+  tab: string,
+  reader: string
+): Scope | undefined {
+  return [...open].find(
+    (s) =>
+      s.locks === locks &&
+      s.tab === tab &&
+      s.reader === reader &&
+      !s.controller.signal.aborted
+  )
+}
 
 function close(scope: Scope): void {
-  const name = setupLock(scope.tab, scope.reader)
-  if (open.get(name) === scope) open.delete(name)
+  open.delete(scope)
   if (scope.timer) clearTimeout(scope.timer)
   scope.timer = undefined
   if (!scope.lost) writeDeadline(scope.storage, scope.tab, scope.reader, null)
@@ -292,7 +306,7 @@ export async function openKeySetup(
   const storage = deps.storage()
   if (!locks || !storage) return 'cannot-keep'
   const name = setupLock(tab, reader)
-  const mine = open.get(name)
+  const mine = openFor(locks, tab, reader)
   if (mine && !mine.controller.signal.aborted) return handle(mine, true)
 
   // Take the scope lock and keep it until the scope closes. A holder past
@@ -347,7 +361,7 @@ export async function openKeySetup(
   }
   if (got === 'held' || got === 'failed') return 'busy'
   const scope = got
-  open.set(name, scope)
+  open.add(scope)
 
   // Inside the scope: a sent request that may still land refuses a new key.
   const settling = await withCrossTabLock(
@@ -381,8 +395,14 @@ export function scopeKeysBound(
   reader: string,
   bound: ReadonlySet<string>
 ): void {
-  const scope = open.get(setupLock(tab, reader))
-  if (scope?.sentKey && bound.has(scope.sentKey)) close(scope)
+  for (const scope of [...open])
+    if (
+      scope.tab === tab &&
+      scope.reader === reader &&
+      scope.sentKey &&
+      bound.has(scope.sentKey)
+    )
+      close(scope)
 }
 
 /** The request with this hash failed on the network: it never registered
@@ -393,7 +413,7 @@ export function requestFailed(
   hash: string
 ): void {
   const storage = deps.storage()
-  for (const scope of [...open.values()]) {
+  for (const scope of [...open]) {
     if (scope.tab !== tab || !scope.sentKey) continue
     const note = sentKeyRequests(tab, scope.reader, storage).find(
       (r) => r.hash === hash
@@ -408,15 +428,17 @@ export function requestFailed(
  * whose request may still land is waited for, at most `waitMs`. Resolves
  * to the keys still landing when the wait ended.
  */
-export async function settleKeySetups(waitMs: number): Promise<string[]> {
-  for (const scope of [...open.values()])
-    if (scope.sentKey === null) close(scope)
-  const landing = () =>
-    [...open.values()].flatMap((s) => (s.sentKey ? [s.sentKey] : []))
+export async function settleKeySetups(
+  waitMs: number,
+  locks: LockManagerLike | null = crossTabLocks()
+): Promise<string[]> {
+  const mine = () => [...open].filter((s) => !locks || s.locks === locks)
+  for (const scope of mine()) if (scope.sentKey === null) close(scope)
+  const landing = () => mine().flatMap((s) => (s.sentKey ? [s.sentKey] : []))
   if (landing().length === 0) return []
   await Promise.race([
     Promise.all(
-      [...open.values()].map(
+      mine().map(
         (s) =>
           new Promise<void>((done) =>
             s.controller.signal.addEventListener('abort', () => done())
@@ -429,16 +451,18 @@ export async function settleKeySetups(waitMs: number): Promise<string[]> {
 }
 
 /** This page's open scopes, for checks and tests. */
-export function openScopes(): {
+export function openScopes(locks: LockManagerLike | null = crossTabLocks()): {
   tab: string
   reader: string
   sent: boolean
 }[] {
-  return [...open.values()].map((s) => ({
-    tab: s.tab,
-    reader: s.reader,
-    sent: s.sentKey !== null,
-  }))
+  return [...open]
+    .filter((s) => !locks || s.locks === locks)
+    .map((s) => ({
+      tab: s.tab,
+      reader: s.reader,
+      sent: s.sentKey !== null,
+    }))
 }
 
 /** This browser's locks, storage and clock, with the bounded wait. */

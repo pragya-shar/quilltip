@@ -808,6 +808,9 @@ export function createLiveServices(
           )
           .catch(() => null)
         if (!held) throw new StepError({ kind: 'not-ours' })
+        // Bound already: registered by an earlier request. The key store is
+        // shared by every tab at once, unlike the notes.
+        if (held.info.keyIds.length > 0) throw refusal('sent-elsewhere')
       }
       const current = wallet.getConnection()
       if (!current)
