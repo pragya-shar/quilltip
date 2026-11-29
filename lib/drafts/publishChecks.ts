@@ -24,6 +24,7 @@ import {
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import { canonicalJson } from './record'
+import { firstUnseenPart } from '@/lib/tiptap/readingAtoms'
 import { withoutDerivedAttrs } from './session'
 import { checkLimits, limitReason } from './limits'
 
@@ -76,6 +77,23 @@ export function readerShowsExactly(
   }
 }
 
+/**
+ * The first part of the document readers would not see, in words, by the
+ * account's own rule (lib/tiptap/readingAtoms): null when they see it all.
+ * Normalising is no loss.
+ */
+export function unseenPart(
+  doc: JSONContent,
+  sources: ReadingSources
+): string | null | 'too-large' {
+  try {
+    return firstUnseenPart(doc, sanitizeReadingDoc(doc, sources))
+  } catch (error) {
+    if (error instanceof DocumentTooLarge) return 'too-large'
+    throw error
+  }
+}
+
 export function publishCheck(input: PublishInput): PublishCheck {
   const refusals: PublishCheck['refusals'] = []
   const say = (reason: PublishRefusal, words: string) =>
@@ -99,12 +117,12 @@ export function publishCheck(input: PublishInput): PublishCheck {
   const limits = checkLimits(input.title, input.doc, input.sources)
   if (limits.over) say('too-large', limitReason(limits.over))
   else {
-    const exact = readerShowsExactly(input.doc, input.sources)
-    if (exact === 'too-large') say('too-large', limitReason('nodes'))
-    else if (!exact)
+    const unseen = unseenPart(input.doc, input.sources)
+    if (unseen === 'too-large') say('too-large', limitReason('nodes'))
+    else if (unseen)
       say(
         'not-readable',
-        'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get.'
+        `Readers would not see ${unseen}. Remove it, then publish. Open Read it to see what they would get.`
       )
   }
 
@@ -136,7 +154,12 @@ export function publishCheck(input: PublishInput): PublishCheck {
  * are for when the account refuses anyway (a change made elsewhere since).
  */
 export function publishRefusalWords(
-  refusal: { code: string; minLength?: number; message?: string } | null
+  refusal: {
+    code: string
+    minLength?: number
+    message?: string
+    part?: string
+  } | null
 ): string | null {
   switch (refusal?.code) {
     case 'not-signed-in':
@@ -158,7 +181,7 @@ export function publishRefusalWords(
     case 'image-not-allowed':
       return UNREADABLE_PICTURE_REFUSAL
     case 'document-not-readable':
-      return 'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
+      return `Readers would not see ${refusal.part ?? 'part of this article'}. Remove it, then publish. Open Read it to see what they would get. Nothing was published.`
     case 'title-required':
       return `Add a title of at least ${refusal.minLength ?? MIN_PUBLISHABLE_TITLE_LENGTH} characters. Nothing was published.`
     case 'body-empty':

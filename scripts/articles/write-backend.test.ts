@@ -1026,7 +1026,7 @@ describe('what a publish stores', () => {
     )
     await expect(
       w.writer.mutation(api.articles.publishArticle, { id: lossy.id })
-    ).rejects.toThrow(/cannot be shown to readers/)
+    ).rejects.toThrow(/readers would not see/)
     expect((await row(w, lossy.id))!.published).toBe(false)
     const reading = sanitizeReadingDoc(normalised as never, {
       storageOrigin: null,
@@ -1050,7 +1050,7 @@ describe('what a publish stores', () => {
         excerpt: 'A morning crossing.',
         published: true,
       })
-    ).rejects.toThrow(/cannot be shown to readers/)
+    ).rejects.toThrow(/readers would not see/)
     const created = await w.writer.mutation(api.articles.createArticle, {
       title: 'The Ferry Once More',
       content: normalised,
@@ -2039,11 +2039,10 @@ describe('a publish loses nothing a reader would see', () => {
         content: [{ type: 'text', text: 'x', marks: [{ type: 'bold' }] }],
       },
     ],
-  ])('%s is refused as not readable', (_name, node) => {
-    expect(publishedDocument(withNode(node), sources)).toEqual({
-      ok: false,
-      code: 'document-not-readable',
-    })
+  ])('%s is refused as not readable, the part named', (_name, node) => {
+    const result = publishedDocument(withNode(node), sources)
+    expect(result).toMatchObject({ ok: false, code: 'document-not-readable' })
+    expect((result as { part?: string }).part).toMatch(/\S/)
   })
 
   test('line ends and invisible controls the reader drops are no loss', () => {
@@ -2102,6 +2101,68 @@ describe('a publish loses nothing a reader would see', () => {
     const fixed = await w.writer.mutation(api.write.saveDraft, {
       id: d.id,
       baseUpdatedAt: d.updatedAt,
+      title: 'Morning crossing',
+      content: everyNode(),
+    })
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
+      id: d.id,
+      baseUpdatedAt: fixed.updatedAt,
+    })
+    expect((await row(w, d.id))!.published).toBe(true)
+  })
+
+  test('an article published lossy, back to a draft: an unchanged publish names the part; without it, it publishes', async () => {
+    vi.stubEnv('CONVEX_CLOUD_URL', STORAGE)
+    const w = await setup()
+    const lossy = withNode({
+      type: 'table',
+      content: [
+        {
+          type: 'tableRow',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'x' }] },
+          ],
+        },
+      ],
+    })
+    // Published by an earlier path, stored as sent, then made a draft
+    // again (a maintenance step can do it).
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Morning crossing',
+      content: lossy,
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, { published: true, publishedAt: 1 })
+    )
+    await w.t.run((ctx) => ctx.db.patch(d.id, { published: false }))
+    const base = (await row(w, d.id))!.updatedAt
+    const refusal = await refusalOf(
+      w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id: d.id,
+        baseUpdatedAt: base,
+      })
+    )
+    expect(refusal).toMatchObject({
+      code: 'document-not-readable',
+      part: 'a table',
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, { excerpt: 'A morning crossing.' })
+    )
+    await expect(
+      w.writer.mutation(api.articles.publishArticle, { id: d.id })
+    ).rejects.toThrow(
+      'Cannot publish: readers would not see a table. Remove it, then publish. Nothing was published.'
+    )
+    expect((await row(w, d.id))!.published).toBe(false)
+    // The writer removes the table (Keep editing saves what the editor
+    // shows), and the draft publishes.
+    vi.advanceTimersByTime(10)
+    const fixed = await w.writer.mutation(api.write.saveDraft, {
+      id: d.id,
+      baseUpdatedAt: (await row(w, d.id))!.updatedAt,
       title: 'Morning crossing',
       content: everyNode(),
     })

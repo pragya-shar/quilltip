@@ -136,7 +136,7 @@ describe('the checks before Publish mirror the account’s', () => {
     expect(reasons({ user: { name: 'Noor', username: 'noor' } })).toEqual([])
   })
 
-  it('refuses a document the reader would change or refuse', () => {
+  it('refuses a document readers would see less of, and names the part', () => {
     const styled: JSONContent = {
       type: 'doc',
       content: [
@@ -147,7 +147,23 @@ describe('the checks before Publish mirror the account’s', () => {
         },
       ],
     }
-    expect(reasons({ doc: styled })).toEqual(['not-readable'])
+    // An attribute the reader drops is normalising, not a loss.
+    expect(reasons({ doc: styled })).toEqual([])
+    const lossy: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Bright', marks: [{ type: 'highlight' }] },
+          ],
+        },
+      ],
+    }
+    expect(reasons({ doc: lossy })).toEqual(['not-readable'])
+    expect(publishCheck({ ...ready, doc: lossy }).refusals[0]!.words).toBe(
+      'Readers would not see highlighted text (“Bright”). Remove it, then publish. Open Read it to see what they would get.'
+    )
     expect(reasons({ doc: doc('x'.repeat(60_000)) })).toEqual(['too-large'])
   })
 
@@ -180,7 +196,6 @@ describe('the account’s publish refusals, in words', () => {
       'document-too-large',
       'storage-not-configured',
       'image-not-allowed',
-      // An earlier account's refusal, still said in words.
       'document-not-readable',
       'title-required',
       'body-empty',
@@ -195,8 +210,10 @@ describe('the account’s publish refusals, in words', () => {
     expect(publishRefusalWords({ code: 'title-required', minLength: 3 })).toBe(
       'Add a title of at least 3 characters. Nothing was published.'
     )
-    expect(publishRefusalWords({ code: 'document-not-readable' })).toBe(
-      'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get. Nothing was published.'
+    expect(
+      publishRefusalWords({ code: 'document-not-readable', part: 'a table' })
+    ).toBe(
+      'Readers would not see a table. Remove it, then publish. Open Read it to see what they would get. Nothing was published.'
     )
     expect(
       publishRefusalWords({ code: 'image-host', message: 'Upload this image.' })
