@@ -176,13 +176,23 @@ const run = (n: number) =>
   Array.from({ length: n }, (_, i) => `Word${i}`).join(' ')
 const S9 = 'The ledger sat in the drawer under the bread.'
 
-describe('the shorter openings', () => {
-  test('hold every rule over 5,000 seeded random articles', () => {
-    for (let i = 0; i < 5000; i++) {
-      const n = 2 + Math.floor(rnd() * 5)
-      check(Array.from({ length: n }, randomParagraph))
-    }
+/** 5,000 seeded random articles of 2 to 6 paragraphs, in ten batches. */
+const BATCHES: string[][][] = Array.from({ length: 10 }, () =>
+  Array.from({ length: 500 }, () => {
+    const n = 2 + Math.floor(rnd() * 5)
+    return Array.from({ length: n }, randomParagraph)
   })
+)
+
+describe('the shorter openings', () => {
+  // The same 5,000 seeded articles every run, checked in ten batches so
+  // each stays well inside the test time limit.
+  test.each(BATCHES.map((batch, i) => [i + 1, batch] as const))(
+    'hold every rule over seeded random articles, batch %i of 10',
+    (_, batch) => {
+      for (const ps of batch) check(ps)
+    }
+  )
 
   test.each([
     ['a 300-word sentence', [`${run(300)}.`, S9]],
