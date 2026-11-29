@@ -11,6 +11,7 @@ import {
 } from '../../../shell/balance'
 import { ResetPassword } from '../../../components/signin/ResetPassword'
 import { SignInPage } from '../../../components/signin/SignInPage'
+import { goBackPlan } from '../../../components/signin/goBack'
 import { returnPathFrom } from '../../../lib/auth/returnPath'
 import { useConvexAuth } from './fakeAuth'
 import './afterSteps'
@@ -35,13 +36,16 @@ function useReading(): BalanceReading {
 }
 
 const query = new URLSearchParams(location.search)
+const returnTo = returnPathFrom(query)
+const plan = goBackPlan(returnTo)
 const pages: Record<string, () => React.ReactNode> = {
   '/article': () => <TipStandIn />,
   '/confirm': () => <ConfirmStandIn />,
   '/signin': () => (
     <div className="qt-page qt-signin-page">
       <SignInPage
-        returnTo={returnPathFrom(query)}
+        returnTo={returnTo}
+        plan={plan}
         initialMode={query.get('mode') === 'create' ? 'create' : 'sign-in'}
         // `?first-paint=open|closed` stands in for the server's read of the
         // passkey switch; without it the form knows nothing at mount.

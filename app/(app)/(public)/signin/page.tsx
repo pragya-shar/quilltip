@@ -3,6 +3,7 @@ import { headers } from 'next/headers'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { SignInPage } from '@/components/signin/SignInPage'
+import { goBackPlan } from '@/components/signin/goBack'
 import { returnPathFrom } from '@/lib/auth/returnPath'
 import { EarlySubmitScript } from '@/components/auth/EarlySubmitScript'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
@@ -71,6 +72,7 @@ export default async function SignInRoute({
         <EarlySubmitScript nonce={nonce} />
         <SignInPage
           returnTo={returnTo}
+          plan={goBackPlan(returnTo)}
           initialMode={mode}
           passkeyRegistration={passkeyRegistration}
         >
