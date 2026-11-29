@@ -89,7 +89,11 @@ import {
   isPasskeyCode,
   type PasskeyCode,
 } from './lib/passkey/messages'
-import { FRESH_SESSION_MAX_AGE_MS } from './lib/freshSession'
+import {
+  FRESH_SESSION_MAX_AGE_MS,
+  hasFreshSession,
+  isSessionFresh,
+} from './lib/freshSession'
 
 export const PASSKEY_PROVIDER = 'passkey'
 /** Convex Auth's Password provider id (`convex/auth.ts`). */
@@ -352,11 +356,9 @@ export const beginAddPasskey = mutation({
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) fail('NOT_SIGNED_IN', 'Sign in first.')
-    const session = await ctx.db.get(sessionId)
-    if (
-      !session ||
-      Date.now() - session._creationTime > ADD_PASSKEY_SESSION_MAX_AGE_MS
-    ) {
+    // Fresh: signed in, or confirmed with the password, in the last ten
+    // minutes, on this session (lib/freshSession.ts).
+    if (!(await hasFreshSession(ctx, userId))) {
       fail('SIGN_IN_AGAIN', 'Sign in again to add a passkey.')
     }
     const user = await ctx.db.get(userId)
@@ -850,11 +852,7 @@ export const addPasskey = action({
 export const addProof = internalQuery({
   args: { userId: v.id('users'), sessionId: v.id('authSessions') },
   handler: async (ctx, args) => {
-    const session = await ctx.db.get(args.sessionId)
-    const sessionFresh =
-      !!session &&
-      session.userId === args.userId &&
-      Date.now() - session._creationTime <= ADD_PASSKEY_SESSION_MAX_AGE_MS
+    const sessionFresh = await isSessionFresh(ctx, args.userId, args.sessionId)
     const password = await ctx.db
       .query('authAccounts')
       .withIndex('userIdAndProvider', (q) =>
