@@ -232,7 +232,7 @@ describe('passkey ceremony', () => {
     c.dispose()
   })
 
-  it('L1: a tap while the renewal is on its way uses the old challenge', async () => {
+  it('a tap while the renewal is on its way uses the old challenge', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const c = ceremony()
@@ -260,7 +260,7 @@ describe('passkey ceremony', () => {
     }
   })
 
-  it('L2: with no usable challenge a tap starts nothing, returns null and fetches one', async () => {
+  it('with no usable challenge a tap starts nothing, returns null and fetches one', async () => {
     const c = ceremony()
     expect(c.run()).toBeNull()
     expect(startRegistration).not.toHaveBeenCalled()

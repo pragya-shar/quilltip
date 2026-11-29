@@ -18,8 +18,13 @@ export type CallerGate = { caller: string; at: number; mac: string }
 /** A signed key is accepted for this long after it was signed. */
 export const GATE_MAX_AGE_MS = 60_000
 
-/** Registrations one caller may begin per window. */
-export const REGISTRATIONS_PER_CALLER = 5
+/**
+ * Registrations one network address may begin per window. Many people can
+ * share one address (a campus, a mobile carrier), so it is set for a busy
+ * shared network, not one person; past it they are told the network is
+ * busy and offered email (`PASSKEY_BUSY_NETWORK`).
+ */
+export const REGISTRATIONS_PER_CALLER = 20
 export const CALLER_WINDOW_MS = 60 * 60_000
 
 const enc = new TextEncoder()

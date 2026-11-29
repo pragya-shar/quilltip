@@ -324,7 +324,12 @@ export const beginRegistration = mutation({
         REGISTRATIONS_PER_CALLER,
         CALLER_WINDOW_MS
       )
-      if (!mine.ok) fail('RATE_LIMITED', 'Too many tries. Wait a minute.')
+      if (!mine.ok) {
+        fail(
+          'PASSKEY_BUSY_NETWORK',
+          'Too many new accounts from this network right now.'
+        )
+      }
     }
     const userHandle = newUserHandle()
     const username = await newReaderHandle(ctx)

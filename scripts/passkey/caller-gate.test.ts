@@ -229,7 +229,7 @@ describe('beginRegistration on a hosted deployment', () => {
     for (let i = 0; i < REGISTRATIONS_PER_CALLER; i++) {
       expect(await code(begin(t, '203.0.113.7'))).toBeNull()
     }
-    expect(await code(begin(t, '203.0.113.7'))).toBe('RATE_LIMITED')
+    expect(await code(begin(t, '203.0.113.7'))).toBe('PASSKEY_BUSY_NETWORK')
     expect(await code(begin(t, '203.0.113.9'))).toBeNull()
     // The rows hold the keyed hash, never the address.
     const keys = await t.run(async (ctx) =>

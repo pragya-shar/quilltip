@@ -215,7 +215,11 @@ describe('createFlowLoader', () => {
   })
 
   it('a permanent refusal is unavailable, and no tap asks again', async () => {
-    for (const code of ['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED']) {
+    for (const code of [
+      'PASSKEY_UNAVAILABLE',
+      'ORIGIN_NOT_ALLOWED',
+      'PASSKEY_BUSY_NETWORK',
+    ]) {
       const flow = {
         ...fakeFlow(),
         prepare: vi.fn(async () => {
@@ -233,7 +237,7 @@ describe('createFlowLoader', () => {
     }
   })
 
-  it('L3: code that never loads fails after the time limit; a late load is dropped and a tap loads again', async () => {
+  it('code that never loads fails after the time limit; a late load is dropped and a tap loads again', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const chunk = deferred<LoadedFlow>()

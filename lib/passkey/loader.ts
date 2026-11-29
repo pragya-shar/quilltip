@@ -67,7 +67,12 @@ function loadWithin(load: () => Promise<LoadedFlow>): Promise<LoadedFlow> {
 }
 
 /** Refusals no retry can change: the button says passkeys are not here. */
-const PERMANENT = new Set(['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED'])
+const PERMANENT = new Set([
+  'PASSKEY_UNAVAILABLE',
+  'ORIGIN_NOT_ALLOWED',
+  // For the rest of the hour: a tap cannot change it, email can.
+  'PASSKEY_BUSY_NETWORK',
+])
 
 function serverCode(error: unknown): string | null {
   const data = (error as { data?: unknown } | null)?.data
