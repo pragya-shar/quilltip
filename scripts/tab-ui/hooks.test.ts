@@ -17,6 +17,7 @@ import {
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TabOperationProgress } from '../../components/tab/TabOperationProgress'
 import { TabServicesContext } from '../../hooks/tab/TabServicesContext'
 import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
@@ -38,6 +39,11 @@ import {
   TAB,
   WRITER_G,
 } from '../tab/helpers'
+
+// The operation screen renders the payment kit; its styles are not needed.
+vi.mock('@/components/payments/payments.css', () => ({}))
+vi.mock('@/components/tab/tab.css', () => ({}))
+vi.mock('@/components/payments/testnet-label.css', () => ({}))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -356,7 +362,185 @@ describe('useTabOperation', () => {
     emit(world)
     expect(out.op!.applied).toBe(true)
   })
+
+  it('when the device key cannot be made: no key, nothing sent, the key state with Try again (#764)', async () => {
+    const world = newWorld(openTab())
+    // Every WebCrypto check fails: the bounded attempts end in
+    // CRYPTO_UNAVAILABLE, with no fallback key.
+    const failing = new Proxy(crypto.subtle, {
+      get(target, prop) {
+        if (prop === 'sign')
+          return () =>
+            Promise.reject(new DOMException('stand-in', 'OperationError'))
+        const value = Reflect.get(target, prop)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        subtle: failing,
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+      sleep: async () => {},
+    })
+    const services = makeServices(world, store)
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationScreen, { services, world, out }))
+    await until(() => out.op !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.op!.view).toMatchObject({
+      kind: 'progress',
+      failure: FAILURE_COPY.keyTimedOut,
+    })
+    expect(world.calls).toEqual([])
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    expect(await store.list(scope)).toEqual([])
+    // What the reader sees: the heading, the sentence and one action.
+    const screen = container.querySelector('.pay-progress')
+    expect(screen?.getAttribute('data-phase')).toBe('failed')
+    expect(screen?.querySelector('h3')?.textContent).toBe(
+      'Quick tips could not be set up on this device'
+    )
+    expect(screen?.textContent).toContain(
+      'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.'
+    )
+    expect(
+      [...(screen?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
+    ).toEqual(['Try again'])
+  })
 })
+
+describe('a browser that cannot hold a protected key (#764)', () => {
+  it('a check that answers after the key step marked the page does not undo the mark', async () => {
+    const world = newWorld(openTab())
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+    })
+    const services = makeServices(world, store)
+    // The page's check answers "yes", but only after the key step.
+    let answer: (value: boolean) => void = () => {}
+    services.protectedKeySupport = () =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve
+      })
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.view !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.device!.protection).toBe('unsupported')
+    await act(async () => {
+      answer(true)
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(out.device!.protection).toBe('unsupported')
+    expect(out.device!.view).toEqual({ kind: 'unprotected' })
+  })
+
+  it('with no key here, the device view is unprotected', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    services.protectedKeySupport = async () => false
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(
+      () =>
+        out.device?.view !== undefined && out.device.protection !== undefined
+    )
+    expect(out.device!.protection).toBe('unsupported')
+    expect(out.device!.view).toEqual({ kind: 'unprotected' })
+  })
+
+  it('a check that gives no answer changes nothing: quick tips stay offered', async () => {
+    const world = newWorld(openTab())
+    const services = makeServices(world, createSessionKeyStore(db))
+    let checks = 0
+    services.protectedKeySupport = async () => {
+      checks += 1
+      throw new Error('stand-in: the check did not finish')
+    }
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationProbe, { services, world, out }))
+    await until(() => out.device?.view !== undefined && checks > 0)
+    expect(out.device!.protection).toBeUndefined()
+    expect(out.device!.view).toEqual({ kind: 'none' })
+  })
+
+  it('PROTECTED_KEY_UNSUPPORTED from the key step stops the operation: no key, nothing sent, no Try again', async () => {
+    const world = newWorld(openTab())
+    // No `subtle`: generate's definite answer is "no protected key here".
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+    })
+    const services = makeServices(world, store)
+    // The page's own check said yes, as a check that cannot see storage may.
+    services.protectedKeySupport = async () => true
+    const out: { op?: Op; device?: DeviceKey } = {}
+    render(services, createElement(OperationScreen, { services, world, out }))
+    await until(() => out.device?.protection === 'supported')
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.op!.view).toEqual({
+      kind: 'refusal',
+      flow: 'tab-new-key',
+      refusal: { kind: 'key-unprotected' },
+    })
+    expect(world.calls).toEqual([])
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    expect(await store.list(scope)).toEqual([])
+    // The page now knows: the device view follows, and stays.
+    await until(() => out.device?.view?.kind === 'unprotected')
+    expect(out.device!.protection).toBe('unsupported')
+    // What the reader sees: the explanation and no action.
+    const text = container.textContent ?? ''
+    expect(text).toContain('Quick tips are off in this browser')
+    expect(text).toContain(
+      'This browser can’t keep a quick-tip key safe, so quick tips are off here. You can still tip from your wallet.'
+    )
+    expect(
+      [...container.querySelectorAll('button')].map((b) => b.textContent)
+    ).toEqual([])
+  })
+})
+
+/** OperationProbe that also renders the operation's screen. */
+function OperationScreen(props: {
+  services: TabServices
+  world: World
+  out: { op?: Op; device?: DeviceKey }
+}) {
+  const { services, out } = props
+  const tab = services.useMyTab()
+  const device = useDeviceKey(services, tab, null, READER)
+  out.device = device
+  const op = useTabOperation({
+    surface: 'reader',
+    services,
+    address: READER,
+    gate: { kind: 'ready' },
+    tab,
+    device,
+  })
+  out.op = op
+  return op.view.kind === 'idle'
+    ? null
+    : createElement(TabOperationProgress, {
+        view: op.view,
+        onRetry: op.retry,
+        onDone: () => {},
+      })
+}
 
 const SCOPE = { tabContractId: TAB, readerAddress: READER }
 const LIMIT_MS = 150

@@ -41,6 +41,7 @@ import {
   type PendingOperation,
 } from '@/lib/tab-ui/device-memory'
 import { keyPlan } from '@/lib/tab-ui/key-plan'
+import { isTabClientError } from '@/lib/stellar/v2/tab'
 import { KeyStepTimeout, deviceKeyWithinLimit } from '@/lib/tab-ui/key-step'
 import { addUnits } from '@/lib/tab-ui/amounts'
 import { runTabOperation } from '@/lib/tab-ui/operation-flow'
@@ -471,14 +472,31 @@ export function useTabOperation(ctx: TabOperationContext) {
         }
       }
     } catch (error) {
-      // The key step ran out of time, key storage failed, or an unexpected
-      // error came before anything was signed.
+      // This browser cannot hold a protected key: no key, and no retry
+      // here (#764). Nothing was prepared or signed.
+      if (
+        isTabClientError(error) &&
+        error.code === 'PROTECTED_KEY_UNSUPPORTED'
+      ) {
+        ctxRef.current.device.markUnprotected()
+        setRunning(null)
+        setStopped({
+          kind: 'refusal',
+          flow: request.flow,
+          refusal: { kind: 'key-unprotected' },
+        })
+        return
+      }
+      // The key step ran out of time or made no key after its attempts
+      // (#764), key storage failed, or an unexpected error came before
+      // anything was signed.
       setRunning({
         ...base,
         step: null,
         poll: 'FAILED',
         failure:
-          error instanceof KeyStepTimeout
+          error instanceof KeyStepTimeout ||
+          (isTabClientError(error) && error.code === 'CRYPTO_UNAVAILABLE')
             ? FAILURE_COPY.keyTimedOut
             : FAILURE_COPY.notSent,
       })

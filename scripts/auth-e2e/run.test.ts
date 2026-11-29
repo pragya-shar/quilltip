@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { spawn } from 'child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
@@ -6,7 +6,13 @@ import { createServer as createTcpServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { listenOnFreePort } from '../perf/listen-on-free-port'
+import { waitUntilGone } from '../perf/port-state'
 import { runSuite, startApp } from './run'
+
+// Most tests here start the next-start stand-in. The slowest without a
+// timeout of its own took 1.3 s at load 19 (2026-11-28), against vitest's
+// 5 s default.
+vi.setConfig({ testTimeout: 15_000 })
 
 /**
  * The sign-in suite's runner (run.ts) serves its build through the perf
@@ -62,31 +68,18 @@ function start(port?: number, mode = 'ours') {
   return app
 }
 
-async function expectGone(port: number) {
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
-    const answers = await fetch(`http://127.0.0.1:${port}/`, {
-      signal: AbortSignal.timeout(500),
-    }).then(
-      () => true,
-      () => false
-    )
-    if (!answers) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  throw new Error(`Port ${port} still answers after the run stopped`)
-}
+/** The stopped run left no server on its port (../perf/port-state.ts). */
+const expectGone = waitUntilGone
 
 test('a port that accepts connections but never answers stops the run', async () => {
-  // The check resets its connections when its requests time out.
+  // The run's checks give up on a request that gets no answer (each has its
+  // own limit), so the run stops on such a port. A request without a limit
+  // would hang it, and the test's timeout ends that: no duration here.
   const silent = createTcpServer((socket) => socket.on('error', () => {}))
   // On every interface, as a server holding the port would be.
   const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
-  const startedAt = Date.now()
   await expect(start(port)).rejects.toThrow(`Port ${port} is taken`)
-  // Each request to the starting app is bounded by 2 s.
-  expect(Date.now() - startedAt).toBeLessThan(10_000)
 }, 20_000)
 
 test('it stops when another server already answers on the port', async () => {

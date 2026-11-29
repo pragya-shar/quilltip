@@ -12,6 +12,7 @@
  * the one test that runs the real key step end to end.
  */
 import {
+  TabClientError,
   sessionKeyStatus,
   supportsWebCryptoEd25519,
   type LocalSessionKeyInfo,
@@ -20,7 +21,7 @@ import {
   type SessionKeyStore,
 } from '../../../lib/stellar/v2/tab'
 import { bytesToHex } from '../../../lib/stellar/v2/tab/bytes'
-import type { KeyStepPlan } from './scenarios'
+import type { KeyStepPlan, Scenario } from './scenarios'
 
 /**
  * What the key store did for the operations, read by the tests. Public keys
@@ -294,6 +295,50 @@ export function countedKeyStore(
     async forget(scope, publicKey) {
       await real.forget(scope, publicKey)
       log.removed.push(publicKey)
+    },
+  }
+}
+
+type ProtectedKeys = Scenario['protectedKeys']
+
+/**
+ * The product's protected-key check in a #764 state: its answer, no answer
+ * (a rejection), or, unset, the library's own check.
+ */
+export function protectedKeySupport(
+  plan: ProtectedKeys
+): (() => Promise<boolean>) | undefined {
+  switch (plan) {
+    case 'supported':
+      return async () => true
+    case 'unsupported':
+      return async () => false
+    case 'stops':
+      return () => Promise.reject(new Error('The fixture gives no answer.'))
+    case undefined:
+      return undefined
+  }
+}
+
+/**
+ * The store of a browser without protected keys (#764): `generate` rejects
+ * as the library's does there, with PROTECTED_KEY_UNSUPPORTED and no key
+ * made, and is counted. An in-page key made before still lists and signs.
+ */
+export function withoutProtectedKeys(
+  plan: ProtectedKeys,
+  store: SessionKeyStore,
+  log: KeyStepLog
+): SessionKeyStore {
+  if (plan !== 'unsupported' && plan !== 'stops') return store
+  return {
+    ...store,
+    async generate() {
+      log.generateCalls += 1
+      throw new TabClientError(
+        'PROTECTED_KEY_UNSUPPORTED',
+        'This browser cannot make a protected key (fixture).'
+      )
     },
   }
 }

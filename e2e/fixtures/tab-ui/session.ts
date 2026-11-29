@@ -95,7 +95,10 @@ async function setUpDevice(kind: DeviceSetup) {
       return r.json() as Promise<{ keyId: number | null; again?: boolean }>
     })
   }
-  const store = createSessionKeyStore()
+  // An in-page key (#764) is made the way browsers without a protected key
+  // made one before: fixtures may force it, the product may not.
+  const inPage = kind === 'in-page' || kind === 'in-page-expired'
+  const store = createSessionKeyStore({ forceFallback: inPage })
   const listed = await store.list(scope)
   noteBoot('key store listed')
   if (listed.length > 0) return
@@ -115,7 +118,11 @@ async function setUpDevice(kind: DeviceSetup) {
   const key = await store.generate(scope)
   noteBoot('key generated')
   if (kind === 'pending') return
-  const { keyId } = await post({ kind, publicKey: key.info.publicKey })
+  const { keyId } = await post({
+    kind: inPage ? (kind === 'in-page' ? 'ready' : 'expired') : kind,
+    publicKey: key.info.publicKey,
+    extractable: key.info.extractable,
+  })
   if (keyId === null) return
   await store.bindKeyIds(scope, [{ keyId, publicKey: key.info.publicKey }])
   noteBoot('key bound')
@@ -128,6 +135,7 @@ export const services = createFixtureServices({
   session,
   state: stateId,
   keyStep: scenario?.keyStep,
+  protectedKeys: scenario?.protectedKeys,
 })
 ;(window as unknown as { tabFixture: unknown }).tabFixture = {
   snapshot: services.snapshot,

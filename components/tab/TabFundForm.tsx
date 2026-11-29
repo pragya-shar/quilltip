@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
-import { TestnetLabel } from '@/components/payments'
+import { PaymentNotice, TestnetLabel } from '@/components/payments'
 import { useTabServices } from '@/hooks/tab/TabServicesContext'
-import { TAB_ACTIONS, TAB_FUND_FORM } from '@/lib/copy/tab'
+import { TAB_ACTIONS, TAB_FUND_FORM, TAB_KEY_PROTECTION } from '@/lib/copy/tab'
 import { formatXlm } from '@/lib/payments/format'
 import {
   addUnits,
@@ -26,6 +26,11 @@ type TabFundFormProps = {
   tabBalance: string
   /** A deposit now cancels a pending withdrawal. */
   closing?: boolean
+  /**
+   * Opening only: this browser cannot hold a protected key, and a tab opens
+   * with one (#764). The form says so and offers no submit.
+   */
+  unprotected?: boolean
   onSubmit: (amount: string) => void
   onCancel: () => void
 }
@@ -73,6 +78,7 @@ export function TabFundForm({
   address,
   tabBalance,
   closing = false,
+  unprotected = false,
   onSubmit,
   onCancel,
 }: TabFundFormProps) {
@@ -134,8 +140,11 @@ export function TabFundForm({
     limits: limits ?? null,
     spendable: funds?.spendable ?? null,
   })
-  // No amount can pass: say why and offer no submit.
-  const blocked = range !== null && range.kind !== 'range'
+  // No amount can pass, or no tab can open in this browser: say why and
+  // offer no submit.
+  const rangeBlocked = range !== null && range.kind !== 'range'
+  const keyOff = mode === 'open' && unprotected
+  const blocked = rangeBlocked || keyOff
   const label = amount && amount !== '0' ? formatXlm(amount) : null
   const title =
     mode === 'open' ? TAB_FUND_FORM.openHeading : TAB_FUND_FORM.topUpHeading
@@ -201,7 +210,7 @@ export function TabFundForm({
         </div>
         <p
           id={`${id}-range`}
-          className={blocked ? 'tab-field-blocked' : 'tab-subtle'}
+          className={rangeBlocked ? 'tab-field-blocked' : 'tab-subtle'}
         >
           {range ? rangeText(range) : null}
         </p>
@@ -224,10 +233,19 @@ export function TabFundForm({
         {amount && !problem ? (
           <p>{TAB_FUND_FORM.after(formatXlm(addUnits(tabBalance, amount)))}</p>
         ) : null}
-        {mode === 'open' ? <p>{TAB_FUND_FORM.keyNote}</p> : null}
+        {mode === 'open' && !keyOff ? <p>{TAB_FUND_FORM.keyNote}</p> : null}
         {closing ? <p>{TAB_FUND_FORM.cancelsWithdrawal}</p> : null}
         <TestnetLabel />
       </div>
+      {keyOff ? (
+        <PaymentNotice
+          kind="refused"
+          copy={{
+            title: TAB_KEY_PROTECTION.offTitle,
+            detail: TAB_KEY_PROTECTION.offDetail,
+          }}
+        />
+      ) : null}
       <div className="tab-actions">
         {blocked ? null : (
           <button type="submit" className="tab-primary">

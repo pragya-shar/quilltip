@@ -10,6 +10,17 @@ const tipXlmPresetValidator = v.union(v.literal(1), v.literal(2), v.literal(5))
 
 export default defineSchema({
   ...authTables,
+  // Convex Auth's accounts, with the lookup key of a password account
+  // (`emailKey` in convex/lib/email.ts). The stored id stays the address as
+  // entered; the key is written with the account, or by the data step
+  // `auth:applyEmailKey` for an account stored before it.
+  authAccounts: defineTable({
+    ...authTables.authAccounts.validator.fields,
+    emailKey: v.optional(v.string()),
+  })
+    .index('userIdAndProvider', ['userId', 'provider'])
+    .index('providerAndAccountId', ['provider', 'providerAccountId'])
+    .index('providerAndEmailKey', ['provider', 'emailKey']),
 
   // Users table
   users: defineTable({

@@ -28,10 +28,12 @@ import {
   makeReadyKeys,
   memoryKeyStore,
   newKeyStepLog,
+  protectedKeySupport,
+  withoutProtectedKeys,
   type KeyStepLog,
   type ReadyKey,
 } from './key-store'
-import type { KeyStepPlan } from './scenarios'
+import type { KeyStepPlan, Scenario } from './scenarios'
 
 type Snapshot = {
   loading?: boolean
@@ -62,6 +64,7 @@ export function createFixtureServices(params: {
   session: string
   state: string
   keyStep?: KeyStepPlan
+  protectedKeys?: Scenario['protectedKeys']
 }): TabServices & {
   snapshot(): Snapshot | null
   keyStepLog: KeyStepLog
@@ -131,11 +134,15 @@ export function createFixtureServices(params: {
   const plan = params.keyStep
   let store: SessionKeyStore | null = null
   const keyStore = () =>
-    (store ??= !plan
-      ? createSessionKeyStore()
-      : plan.generate === 'real'
-        ? countedKeyStore(createSessionKeyStore(), keyStepLog)
-        : memoryKeyStore(plan, keyStepLog, () => readyKeys))
+    (store ??= withoutProtectedKeys(
+      params.protectedKeys,
+      !plan
+        ? createSessionKeyStore()
+        : plan.generate === 'real'
+          ? countedKeyStore(createSessionKeyStore(), keyStepLog)
+          : memoryKeyStore(plan, keyStepLog, () => readyKeys),
+      keyStepLog
+    ))
 
   const signer = { current: null as string | null }
 
@@ -152,6 +159,14 @@ export function createFixtureServices(params: {
         readyKeys.push(...(await makeReadyKeys(2, note)))
     },
     keyStepLimitMs: plan?.limitMs,
+    // The device key hook asks whether this browser can hold a protected key
+    // as the page loads (#764). A #764 state sets its answer. In `probe-hang`
+    // it gets its answer here too, so the library's support check, cached
+    // per page, stays for the key step to make: that is the check this plan
+    // stalls.
+    protectedKeySupport:
+      protectedKeySupport(params.protectedKeys) ??
+      (plan?.generate === 'probe-hang' ? async () => true : undefined),
     config: () => ({
       networkPassphrase: FIXTURE_PASSPHRASE,
       tabContractId: FIXTURE_TAB,

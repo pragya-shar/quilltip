@@ -289,7 +289,7 @@ voucher to one protocol, network, Tab instance and session key (I-14).
 
 1. **Generation.**
    - The client generates an ed25519 key pair with WebCrypto (`Ed25519`, non-extractable). It stores the key pair in IndexedDB, keyed by user, network and tab contract.
-   - Fallback: `@noble/curves` ed25519 with the private key in IndexedDB. Such keys are marked `extractable` in Convex.
+   - No fallback key (#764). A browser that cannot make or store the non-extractable key gets no session key and tips from the wallet. An `@noble/curves` key with the private key in IndexedDB is made only in test fixtures; keys of that kind made before this rule are marked `extractable` in Convex and keep working until they expire or are revoked.
    - Non-extractable stops a script from copying the key, not from using it. The limits below therefore apply to every key.
 2. **Registration.** One wallet-signed `register_key` or `open_session` per key.
    - App default lifetime: 7 days. Contract maximum: 30 days.
