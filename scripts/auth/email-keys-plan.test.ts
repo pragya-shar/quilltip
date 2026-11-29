@@ -273,5 +273,62 @@ describe('email key dry run summary', () => {
         fs.rmSync(dir, { recursive: true, force: true })
       }
     })
+
+    it('a page file that fails is named by its place in the list, never by a path that may hold an address', () => {
+      const lines: string[] = []
+      const keep = (...parts: unknown[]) =>
+        lines.push(parts.map(String).join(' '))
+      vi.spyOn(console, 'log').mockImplementation(keep)
+      vi.spyOn(console, 'error').mockImplementation(keep)
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'email-keys-'))
+      try {
+        const first = path.join(dir, 'email-keys-0001.json')
+        fs.writeFileSync(
+          first,
+          JSON.stringify({
+            rows: [row(ID_A, 'Plain@Example.test')],
+            startCursor: null,
+            continueCursor: 'next',
+            isDone: false,
+          })
+        )
+        // A folder and a file named after a synthetic address.
+        const named = path.join(dir, 'Named.Person@Example.test')
+        fs.mkdirSync(named)
+        const second = path.join(named, 'Named.Person@Example.test.json')
+        const cases: [string, () => void][] = [
+          [
+            'This file is not valid JSON.',
+            () => fs.writeFileSync(second, '{ "rows": ['),
+          ],
+          [
+            'A row is not in the dry run shape.',
+            () =>
+              fs.writeFileSync(
+                second,
+                JSON.stringify({
+                  rows: [{ ...row(ID_B, 'x@example.test'), accountId: 'bad' }],
+                  startCursor: 'next',
+                  continueCursor: 'end',
+                  isDone: true,
+                })
+              ),
+          ],
+          ['It cannot be read.', () => fs.rmSync(second, { force: true })],
+        ]
+        for (const [message, make] of cases) {
+          lines.length = 0
+          make()
+          expect(runEmailKeysPlan([first, second])).toBe(1)
+          const out = lines.join('\n')
+          expect(out).toContain(`Page file 2: ${message}`)
+          expect(out).not.toMatch(/named|person|example|email-keys-|\.json/i)
+          expect(out).not.toContain(dir)
+          expect(out).not.toContain(ID_A)
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
   })
 })

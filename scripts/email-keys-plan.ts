@@ -159,15 +159,19 @@ export function runEmailKeysPlan(files: string[]): number {
     return 2
   }
   const pages: PlanPage[] = []
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     try {
       pages.push(pageFromText(fs.readFileSync(file, 'utf8')))
     } catch (error) {
       // Only this file's own fixed messages, or that it cannot be read: never
       // a stack or a parser message, which could quote part of an address.
+      // The file is named by its place in the list, not its path: a path can
+      // hold an address too.
       const own =
         error instanceof PageError ? error.message : 'It cannot be read.'
-      console.error(`${file}: ${own} No account IDs can be used.`)
+      console.error(
+        `Page file ${index + 1}: ${own} No account IDs can be used.`
+      )
       return 1
     }
   }
