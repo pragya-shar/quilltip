@@ -12,7 +12,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import { PaymentsEngine } from '../../components/payments/PaymentsEngine'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
-import { shellController, viewsOf } from '../../lib/payments/runtime'
+import {
+  shellController,
+  shellRuntime,
+  viewsOf,
+} from '../../lib/payments/runtime'
 import { paymentsStore } from '../../lib/payments/store'
 import type { TipController, TipTarget } from '../../lib/payments/types'
 import { tokenNames } from './sessionToken'
@@ -419,5 +423,53 @@ describe('PaymentsEngine tip()', () => {
       passage: lineA.kind === 'passage' ? lineA.passage : null,
     })
     expect(paymentsStore.get().queuedTaps.control).toBeUndefined()
+  })
+})
+
+describe('a control id kept across a remount', () => {
+  /** A tip control drawn by `useTip`, as a surface's lazy code draws it. */
+  function Control({ id, target }: { id?: string; target: TipTarget }) {
+    shellRuntime.useTip(target, meta, id)
+    return null
+  }
+  function mountControl(id: string | undefined, target: TipTarget) {
+    const el = document.createElement('div')
+    document.body.append(el)
+    const control = createRoot(el)
+    act(() => control.render(h(Control, { id, target })))
+    return control
+  }
+
+  it('keeps a "sending" phase when the control is drawn again with the same id', async () => {
+    start()
+    const target = line('Line A', 0)
+    let control = mountControl('kept', target)
+    await mountEngine()
+    const tip = await readyTip('kept')
+    await act(async () => tip.tip())
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
+      timeout: 3000,
+    })
+    expect(paymentsStore.get().tips.kept!.state.phase).toBe('sending')
+    // The control's code is unmounted and drawn again (a throw, Try again).
+    act(() => control.unmount())
+    expect(paymentsStore.get().registrations.kept).toBeUndefined()
+    control = mountControl('kept', target)
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.kept?.state.phase).toBe('sending'),
+      { timeout: 3000 }
+    )
+    expect(await settle()).toHaveLength(1)
+    act(() => control.unmount())
+  })
+
+  it('leaves no registration behind when a control unmounts', () => {
+    start()
+    const a = mountControl(undefined, line('Line A', 0))
+    const b = mountControl(undefined, line('Line B', 20))
+    expect(Object.keys(paymentsStore.get().registrations)).toHaveLength(2)
+    act(() => a.unmount())
+    act(() => b.unmount())
+    expect(Object.keys(paymentsStore.get().registrations)).toHaveLength(0)
   })
 })

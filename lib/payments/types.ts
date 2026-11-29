@@ -279,7 +279,9 @@ export type OwnTipsView = {
 
 export type PaymentsRuntime = {
   useBalance(): BalanceView
-  useTip(target: TipTarget, meta: TipMeta): TipController
+  /** `id`: a control id the caller keeps across remounts (one per target),
+   * so a control drawn again reads the same phase. */
+  useTip(target: TipTarget, meta: TipMeta, id?: string): TipController
   useActivity(role: 'reader' | 'writer'): ActivityView
   useEarnings(): EarningsView
   /** This reader's own tips on an article with a tip control on the page. */

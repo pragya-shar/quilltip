@@ -12,6 +12,7 @@ import {
   type TipMeta,
   type TipTarget,
 } from '@/hooks/read/payments'
+import { targetKey } from '@/lib/payments/target'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -69,7 +70,9 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     }),
     [article.title, article.writer.name, article.href]
   )
-  const tip = useTip(target, meta)
+  // One control id per target, kept across a remount of this code (after a
+  // throw and Try again), so a tip on its way keeps its phase.
+  const tip = useTip(target, meta, `read:${targetKey(target)}`)
   useEffect(() => onLive({ tip, balance, short }), [tip, balance, onLive])
   useEffect(() => () => onLive(null), [onLive])
   return null

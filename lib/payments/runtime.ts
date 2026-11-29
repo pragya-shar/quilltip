@@ -191,12 +191,14 @@ const shellControllers = new Map<
   { key: string; value: TipController }
 >()
 
-function useShellTip(target: TipTarget, meta: TipMeta) {
-  const id = useId()
-  useEffect(
-    () => paymentsStore.register(id, { target, meta }),
-    [id, target, meta]
-  )
+function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
+  // A caller's id survives a remount, so the engine's phase for it does too.
+  const own = useId()
+  const id = controlId ?? own
+  useEffect(() => {
+    paymentsStore.register(id, { target, meta })
+    return () => paymentsStore.unregister(id)
+  }, [id, target, meta])
   return useStore((s) => {
     const computed = figuresShown(s) ? s.tips[id] : undefined
     if (computed) return computed
