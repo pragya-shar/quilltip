@@ -252,6 +252,42 @@
   .qt-today__more {
     margin-block-start: var(--qt-space-14);
   }
+
+  /* From 1024 px: the opening on the left and More to read as a side
+   * column, so the opening keeps its reading measure and the list is in
+   * view beside it. The end line and the testnet note stay under the
+   * opening; extra height from a long list goes to the last row. */
+  @media (min-width: 64rem) {
+    .qt-page.qt-today[data-width='read'] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 22.5rem;
+      grid-template-areas:
+        'main more'
+        'end more'
+        'note more';
+      grid-template-rows: auto auto 1fr;
+      align-content: start;
+      column-gap: calc(var(--qt-space-8) + var(--qt-space-4));
+      max-width: 70rem;
+    }
+    .qt-today__main {
+      grid-area: main;
+      min-width: 0;
+      max-width: 42.5rem;
+    }
+    .qt-today__more {
+      grid-area: more;
+      align-self: start;
+      margin-block-start: var(--qt-space-6);
+    }
+    .qt-today__end {
+      grid-area: end;
+    }
+    .qt-today__testnet {
+      grid-area: note;
+      align-self: start;
+    }
+  }
   .qt-today__more > .qt-heading {
     margin: 0 var(--qt-space-1) var(--qt-space-2);
     color: var(--qt-ink-2);
