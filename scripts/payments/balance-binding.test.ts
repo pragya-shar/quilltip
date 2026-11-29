@@ -304,10 +304,11 @@ describe('the real shell and engine', () => {
   })
 
   /** An unanswered tip of A's in this browser's outbox, as a reload finds. */
-  function unansweredOfA() {
+  function unansweredOfA(pressedFor: string | null = A) {
     createOutbox().put({
       requestId: 'left-from-before',
       userId: 'user-a',
+      ...(pressedFor ? { pressedFor } : {}),
       articleId: ARTICLE,
       passage: null,
       amountCents: 100,
@@ -330,6 +331,36 @@ describe('the real shell and engine', () => {
       { timeout: 4000 }
     )
   })
+
+  it.each([A, null])(
+    'ask for a fresh press on a later sign-in for an unsigned tip from %s',
+    async (previous) => {
+      unansweredOfA(previous)
+      fake.pair = A_AGAIN
+      writeToken(A_AGAIN)
+      root = createRoot(
+        document.body.appendChild(document.createElement('div'))
+      )
+      await act(async () => root!.render(h(PaymentsShell)))
+      await vi.waitFor(
+        () => {
+          const rows = viewsOf(paymentsStore.get()).readerActivity.items
+          expect(
+            rows.find((row) => row.requestId === 'left-from-before')?.waiting
+          ).toBe(true)
+        },
+        { timeout: 4000 }
+      )
+      expect(fake.sends).toHaveLength(0)
+      await act(async () => paymentsStore.sendWaiting('left-from-before'))
+      await vi.waitFor(() =>
+        expect(fake.sends).toEqual([
+          { requestId: 'left-from-before', userId: 'user-a' },
+        ])
+      )
+      expect(createOutbox().list('user-a')[0]?.pressedFor).toBe(A_AGAIN)
+    }
+  )
 
   it('never resume an unanswered tip of A’s while the token names B', async () => {
     unansweredOfA()

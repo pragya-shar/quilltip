@@ -35,6 +35,7 @@ import { centsToBaseUnits } from '@/lib/payments/money'
 import {
   OUTBOX_TTL_MS,
   createOutbox,
+  waitsForReader,
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
@@ -203,8 +204,17 @@ export function PaymentsEngine() {
     if (pair && owner !== pair) paymentsStore.claim(pair)
   }, [pair, owner])
   const entries = useMemo(
-    () => (userId ? outbox.list(userId) : []),
-    [outbox, userId, outboxVersion] // eslint-disable-line react-hooks/exhaustive-deps
+    () =>
+      userId && pair
+        ? outbox
+            .list(userId)
+            .map((entry) =>
+              waitsForReader(entry, pair)
+                ? { ...entry, waiting: true as const }
+                : entry
+            )
+        : [],
+    [outbox, userId, pair, outboxVersion] // eslint-disable-line react-hooks/exhaustive-deps
   )
   // The session lists only the newest accepted ids; ask about this device's
   // own unanswered tips by id, wherever they are in the reader's history.
@@ -364,7 +374,7 @@ export function PaymentsEngine() {
       context: () => latest.current,
       // Read when each job starts: the token is read again, so a send
       // queued behind one in flight never starts under another pair.
-      mayStart: () => paymentsStore.bound(pairRef.current),
+      mayStart: () => paymentsStore.bound(pair),
       outbox,
       convex: {
         prepareTip: (args) =>
@@ -385,7 +395,7 @@ export function PaymentsEngine() {
       newRequestId: () => crypto.randomUUID(),
       report,
     })
-  }, [bindingKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bindingKey, pair]) // eslint-disable-line react-hooks/exhaustive-deps
   // A new reader gets a new queue; the old one stops. (Not on effect
   // cleanup: a development remount must keep the queue it made.)
   const lastQueue = useRef<SendQueue | null>(null)
@@ -457,15 +467,16 @@ export function PaymentsEngine() {
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)
   useEffect(() => {
-    if (waitingSends.length === 0 || !queue || !userId) return
+    if (waitingSends.length === 0 || !queue || !userId || !pair) return
     paymentsStore.set({ waitingSends: [] })
     if (!paymentsStore.bound(pair)) return
     for (const requestId of waitingSends) {
       const entry = outbox.list(userId).find((e) => e.requestId === requestId)
-      if (!entry?.waiting) continue
+      if (!entry || !waitsForReader(entry, pair)) continue
       const { waiting: _sent, ...rest } = entry
-      outbox.put(rest)
-      queue.enqueue(rest)
+      const confirmed = { ...rest, pressedFor: pair }
+      outbox.put(confirmed)
+      queue.enqueue(confirmed)
     }
   }, [waitingSends, queue, userId, pair, outbox])
 
@@ -477,11 +488,13 @@ export function PaymentsEngine() {
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
       // another pair, and each job checks again when it starts.
-      if (!session || !binding || !queue || !paymentsStore.bound(pair)) return
+      if (!session || !binding || !queue || !pair || !paymentsStore.bound(pair))
+        return
       const price = session.prices[0]?.usd ?? 0
       const entry: OutboxEntry = {
         requestId,
         userId: binding.userId,
+        pressedFor: pair,
         articleId: target.articleId,
         passage: target.kind === 'passage' ? target.passage : null,
         amountCents: cents,

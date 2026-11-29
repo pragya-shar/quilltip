@@ -274,7 +274,10 @@ on the reader side, tips received on the writer side), `reader` (earnings
   boundary, and retries after a failure. Payments failing never takes the
   page with them.
 - `outbox.ts`: tips not yet answered, per user, in `localStorage`; a signed
-  submit is resent unchanged after a reload and accepted once.
+  submit is resent unchanged after a reload and accepted once. An unsigned
+  tip resumes in the session where the reader pressed Send. After a new
+  sign-in, or if an older entry has no session recorded, it waits in Balance
+  for the reader to press Send again.
 - `send-queue.ts`, `tip-machine.ts`, `tip.ts`, `live/signer.ts`: sending.
 - `views.ts`: server answers to the view types above.
 - `copy.ts`: the provisional screens' words.
