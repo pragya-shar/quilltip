@@ -2264,8 +2264,7 @@ test('back from the set-up, the line is chosen again where the reader left it', 
 test('back from the set-up, a reader who scrolled before sign-in answered stays where they are', async ({
   page,
 }) => {
-  // Sign-in answers 1.5 s after each load.
-  await open(page, '&pay=device&auth=delay-1500')
+  await open(page, '&pay=device&auth=delay-1500&hold-return-lines')
   await tapLine(page, 'person next to')
   await press(
     page,
@@ -2278,11 +2277,20 @@ test('back from the set-up, a reader who scrolled before sign-in answered stays 
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  // The reader scrolls on before sign-in answers.
+  // The text is already readable, but the returning line controls are
+  // still downloading. Wait for a real PageDown to move the viewport.
+  await page.waitForFunction(
+    () => typeof window.mountReadFixtureLines === 'function'
+  )
+  const before = await page.evaluate(() => window.scrollY)
   await page.keyboard.press('PageDown')
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(before)
   await settled(page)
   const after = await page.evaluate(() => window.scrollY)
-  // Sign-in answers and the line is chosen again; the page stays.
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  // The line is chosen again once both auth and the controls are ready.
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate,
     { timeout: 5000 }

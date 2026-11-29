@@ -48,6 +48,7 @@ import {
 } from './readModel'
 import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
+import { readerMoved } from './readingInput'
 
 type Tick = { top: number; height: number; kind: 'chosen' | 'place' }
 
@@ -131,7 +132,9 @@ const SCROLL_KEYS = new Set([
  */
 function keepInViewSoon(span: PaintedSpan) {
   stopFollowing?.()
-  requestAnimationFrame(() => requestAnimationFrame(() => keepInView(span)))
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => keepInView(span))
+  })
   const dock = document.querySelector('.qt-read__dock')
   if (!dock) return
   let height = dock.getBoundingClientRect().height
@@ -144,6 +147,7 @@ function keepInViewSoon(span: PaintedSpan) {
   watch.observe(dock)
   const moves = new AbortController()
   const stop = () => {
+    cancelAnimationFrame(frame)
     watch.disconnect()
     moves.abort()
     if (stopFollowing === stop) stopFollowing = null
@@ -163,36 +167,6 @@ function keepInViewSoon(span: PaintedSpan) {
 
 /** Set once a returning line was placed: no landing moves it after. */
 let placedOnReturn = false
-/** The reader's own input since the engine mounted: a wheel, a touch, a
- * key or a press. A returning line is then not placed over their reading. */
-let readerMoved = false
-
-/**
- * Puts a line back at `top` on the screen (two frames on, once the mark is
- * drawn), then keeps it clear of the bar. Landings on `#s-{p}-{k}` stop
- * after this: the line the reader returns to wins.
- */
-function placeAtSoon(span: PaintedSpan, top: number) {
-  // The reader has moved since the page loaded: the line is chosen again,
-  // and the page stays where they put it.
-  if (readerMoved) return
-  placedOnReturn = true
-  requestAnimationFrame(() =>
-    requestAnimationFrame(() => {
-      const root = body()
-      if (!root) return
-      const rect = rangeAt(
-        root,
-        span.startOffset,
-        span.endOffset
-      ).getBoundingClientRect()
-      if (rect.height)
-        window.scrollBy({ top: rect.top - top, behavior: 'instant' })
-      keepInViewSoon(span)
-    })
-  )
-}
-
 /** The block at the reading line, for the place tick. */
 function blockAtReadingLine(root: HTMLElement): HTMLElement | null {
   const line = window.innerHeight * READING_LINE
@@ -247,10 +221,13 @@ export function LineEngine({
   const [margin, setMargin] = useState<HTMLElement | null>(null)
   const [selecting, setSelecting] = useState(false)
 
+  const returning = useRef<{
+    passage: ChosenPassage
+    top: number | null
+  } | null>(null)
   const onChoose = useCallback((chosen: ChosenPassage) => {
-    // A line chosen again on return, for a reader who has moved since the
-    // page loaded: the page stays where they put it.
-    if (chosen.via === 'intent' && readerMoved) return
+    // A returning line is placed once its mark has been drawn.
+    if (chosen.via === 'intent') return
     // A tap leaves the page where it is; a line under the bar comes up.
     keepInViewSoon(chosen)
   }, [])
@@ -358,20 +335,6 @@ export function LineEngine({
   // The margin layer is server HTML beside the body.
   useEffect(() => setMargin(document.getElementById(READ_MARGIN_ID)), [])
 
-  // The reader's own input, from now on (see `placeAtSoon`).
-  useEffect(() => {
-    readerMoved = false
-    const moved = () => {
-      readerMoved = true
-    }
-    const kinds = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
-    for (const kind of kinds)
-      window.addEventListener(kind, moved, { once: true, passive: true })
-    return () => {
-      for (const kind of kinds) window.removeEventListener(kind, moved)
-    }
-  }, [])
-
   // The keys work from here on: their instructions show, and the body
   // names them as its description.
   useEffect(() => {
@@ -417,6 +380,21 @@ export function LineEngine({
       tipped,
       cursor,
     })
+    const saved = returning.current
+    if (saved && saved.passage === passage) {
+      const mark = root.querySelector('mark.qt-mark[data-state="chosen"]')
+      if (mark && !readerMoved(root)) {
+        if (saved.top !== null) {
+          placedOnReturn = true
+          window.scrollBy({
+            top: mark.getBoundingClientRect().top - saved.top,
+            behavior: 'instant',
+          })
+        }
+        keepInViewSoon(passage)
+      }
+      returning.current = null
+    }
     const place = () => {
       const frame = document.getElementById(READ_MARGIN_ID)
       if (!passage || !frame) return
@@ -580,12 +558,11 @@ export function LineEngine({
         endContainerPath: `text.${line.endOffset}`,
         via: 'intent',
       }
+      returning.current = {
+        passage: chosen,
+        top: takeReturnTop(location.pathname),
+      }
       choose(chosen)
-      // Back from sign-in or a set-up: at the place on the screen the
-      // reader left it, else just clear of the bar.
-      const top = takeReturnTop(location.pathname)
-      if (top !== null) placeAtSoon(chosen, top)
-      else if (!readerMoved) keepInViewSoon(chosen)
       return chosen
     },
     [choose]
