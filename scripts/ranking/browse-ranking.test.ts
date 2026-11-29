@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  applyBrowseOrder,
+  rankWindowOrder,
   sortArticlesForBrowse,
   type BrowseRanking,
 } from '../../convex/lib/articleBrowseSort'
@@ -277,22 +279,80 @@ describe('the window and the order', () => {
     ])
   })
 
-  it('trending: 3 per counted tip in the window, highlights everywhere', () => {
+  it('trending: the window by score, then the rest by highlights, then newest', () => {
     const list = [
-      article('out', 1, { highlightCount: 5 }),
-      article('tips', 2, { highlightCount: 0 }),
-      article('both', 3, { highlightCount: 1 }),
-      article('quiet', 4),
+      article('out-5-old', 0, { highlightCount: 5 }),
+      article('out-5-new', 1, { highlightCount: 5 }),
+      article('out-2', 2, { highlightCount: 2 }),
+      article('tips', 3, { highlightCount: 0 }),
+      article('both', 4, { highlightCount: 1 }),
+      article('quiet', 5),
     ]
-    // out: 5 (highlights only, no tip term); tips: 6; both: 3 + 1 = 4.
+    // Window scores: tips 6, both 3 + 1 = 4, quiet 0. Outside the window
+    // the highlights order the rest; more highlights than a window article
+    // with no tips do not move an outside article into the window's place.
     const r = sortArticlesForBrowse(
       list,
       'trending',
       'newest',
       ranking({ tips: 2, both: 1, quiet: 0 })
     )
-    expect(ids(r.articles)).toEqual(['tips', 'out', 'both', 'quiet'])
+    expect(ids(r.articles)).toEqual([
+      'tips',
+      'both',
+      'quiet',
+      'out-5-new',
+      'out-5-old',
+      'out-2',
+    ])
     expect(r.meta.trendingFallback).toBeUndefined()
+  })
+
+  it('trending falls back to the newest only when nothing scores anywhere', () => {
+    const quiet = [article('a', 1), article('b', 2)]
+    const none = sortArticlesForBrowse(
+      quiet,
+      'trending',
+      'newest',
+      ranking({ a: 0 })
+    )
+    expect(none.meta.trendingFallback).toBe(true)
+    expect(ids(none.articles)).toEqual(['b', 'a'])
+    // Highlights outside the window are enough to rank.
+    const outside = [article('a', 1, { highlightCount: 1 }), article('b', 2)]
+    const ranked = sortArticlesForBrowse(
+      outside,
+      'trending',
+      'newest',
+      ranking({ b: 0 })
+    )
+    expect(ranked.meta.trendingFallback).toBeUndefined()
+    expect(ids(ranked.articles)).toEqual(['b', 'a'])
+  })
+
+  it('the client applies the server order with the same function', () => {
+    const list = [
+      article('w1', 5, { highlightCount: 1 }),
+      article('w2', 4),
+      article('o1', 1, { highlightCount: 9 }),
+    ]
+    const r = ranking({ w1: 0, w2: 2 })
+    for (const [view, sort] of [
+      ['featured', 'newest'],
+      ['latest', 'most_tipped'],
+      ['trending', 'newest'],
+    ] as const) {
+      const server = sortArticlesForBrowse(list, view, sort, r)
+      const order = rankWindowOrder(list, view, r)
+      const client = applyBrowseOrder(list, view, sort, order, (a) => a)
+      expect(ids(client.articles), view).toEqual(ids(server.articles))
+      expect(client.meta, view).toEqual(server.meta)
+      // The order carries IDs only.
+      expect(Object.keys(order).sort()).toEqual(['featured', 'meta', 'order'])
+      expect(
+        [...order.order, ...order.featured].every((x) => typeof x === 'string')
+      ).toBe(true)
+    }
   })
 
   it('a count at the bound sorts as its value and ties by date', () => {

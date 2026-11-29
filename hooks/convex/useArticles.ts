@@ -149,13 +149,16 @@ export function useReadingRoomArticles(args: ListArticlesArgs | 'skip') {
         : null,
     [results, view, sort]
   )
-  const counts = useQuery(
-    api.articles.getRankingTallies,
-    rankIds ? { articleIds: rankIds } : 'skip'
+  const ranking = useQuery(
+    api.articles.getRankingOrder,
+    rankIds
+      ? { articleIds: rankIds, view: view ?? 'latest', sort: sort ?? 'newest' }
+      : 'skip'
   )
   const ranked = useMemo(() => {
-    if (!results || (rankIds && !counts)) return undefined
-    const { tallies, ...rankingMeta } = counts ?? { tallies: [] }
+    if (!results || (rankIds && !ranking)) return undefined
+    const { order, featured, ...meta } = ranking ?? { order: [], featured: [] }
+    // The server ranks the window; the same function places every row.
     return paginateReadingRoomMatches(results, {
       page,
       limit,
@@ -163,12 +166,9 @@ export function useReadingRoomArticles(args: ListArticlesArgs | 'skip') {
       bookmarkIds,
       view,
       sort,
-      tallies: new Map(
-        tallies.map((t) => [t.articleId, { ...t, rowsRead: 0 }])
-      ),
-      rankingMeta,
+      browseOrder: { order, featured, meta },
     })
-  }, [results, rankIds, counts, page, limit, author, bookmarkIds, view, sort])
+  }, [results, rankIds, ranking, page, limit, author, bookmarkIds, view, sort])
 
   const ids = useMemo(
     () => ranked?.slice.map(({ articleId }) => articleId),

@@ -80,6 +80,10 @@ function liveShape() {
       article('e2', 3, { tipCount: 5 }),
       article('e3', 4, { tipCount: 13 }),
       article('draft', 5, { published: false, tipCount: 50 }),
+      // Older than the newest 20, with the most highlights.
+      article('old', 0, { highlightCount: 9 }),
+      // 16 more make exactly 20 newer than 'old', so only 'old' is outside.
+      ...Array.from({ length: 16 }, (_, i) => article(`n${i}`, 5 + i)),
     ],
     tips: [
       ...Array.from({ length: 5 }, () => tip('test', 'qa')),
@@ -126,6 +130,13 @@ describe('the #818 comparison script', () => {
     expect(base.trim().split('\n')[2]).toMatch(/slug-test/)
     // An unpublished article is never listed.
     expect(out).not.toContain('slug-draft')
+    // Trending: the old article ranked on highlights before; it now
+    // follows the window, and the reason says why.
+    const trending = out.split('== Trending, T+P:')[1]!.split('==')[0]!
+    const oldLine = trending.split('\n').find((l) => l.includes(' slug-old |'))!
+    // Old rank 4 (behind three stored counts), new rank 21: last.
+    expect(oldLine).toMatch(/^ +21 +4 +slug-old \|/)
+    expect(oldLine).toContain('outside the window of the newest articles')
   })
 
   it('prints no personal data and writes nothing', () => {

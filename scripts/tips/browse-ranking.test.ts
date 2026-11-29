@@ -323,14 +323,18 @@ describe('browse ranking through the listing (#818)', () => {
     // All three count 50; equal counts sort newest first.
     expect(slugs(featured)).toEqual(['passages', 'exact', 'big'])
     expect(featured.browseMeta).toEqual({ rankingIncomplete: true })
-    const tallies = await t.query(api.articles.getRankingTallies, {
-      articleIds: [big, exact, passages],
+    // The scan path gets the same order and flag, and no count.
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [big, exact, passages],
+        view: 'featured',
+        sort: 'newest',
+      })
+    ).toEqual({
+      order: [passages, exact, big],
+      featured: [passages, exact, big],
+      rankingIncomplete: true,
     })
-    expect(tallies.tallies).toEqual([
-      { articleId: big, count: 50, complete: false },
-      { articleId: exact, count: 50, complete: true },
-      { articleId: passages, count: 50, complete: false },
-    ])
   })
 
   it('reads at most 51 rows per article across both tables', async () => {
@@ -413,27 +417,43 @@ describe('browse ranking through the listing (#818)', () => {
     await tips(t, a, reader, PAID, 1, 'highlightTips')
     const q = await article(t, qa, 'q', 2)
     await tips(t, q, reader, PAID, 3)
-    const result = await t.query(api.articles.getRankingTallies, {
-      articleIds: [a, q],
-    })
-    expect(result).toEqual({
-      tallies: [
-        { articleId: a, count: 3, complete: true },
-        { articleId: q, count: 0, complete: true },
-      ],
-    })
+    const ask = (
+      view: 'featured' | 'latest' | 'trending',
+      sort = 'newest' as const
+    ) =>
+      t.query(api.articles.getRankingOrder, { articleIds: [a, q], view, sort })
+    // Only IDs and flags: no count, no score.
+    expect(await ask('featured')).toEqual({ order: [a], featured: [a] })
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [q, a],
+        view: 'latest',
+        sort: 'most_tipped',
+      })
+    ).toEqual({ order: [a, q], featured: [a] })
+    expect(await ask('trending')).toEqual({ order: [a, q], featured: [a] })
+    // A view that is not ranked gets no order.
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [a, q],
+        view: 'latest',
+        sort: 'title',
+      })
+    ).toEqual({ order: [], featured: [] })
     await expect(
-      t.query(api.articles.getRankingTallies, {
+      t.query(api.articles.getRankingOrder, {
         articleIds: Array(RANKING_WINDOW + 1).fill(a),
+        view: 'featured',
+        sort: 'newest',
       })
     ).rejects.toThrow('Too many article IDs')
   })
 })
 
-describe('getRankingTallies: only listed articles get a count (#818)', () => {
-  // A refused ID is left out of the answer, never answered with a zero:
-  // a draft, a not-ready article and a missing ID all look the same, so
-  // the answer tells nothing about which of them an ID is.
+describe('getRankingOrder: only listed articles are ranked (#818)', () => {
+  // A refused ID is left out of the answer: a draft, a not-ready article
+  // and a missing ID all look the same, so the answer tells nothing about
+  // which of them an ID is.
   async function setup() {
     const t = newTest()
     const writer = await user(t, 'writer')
@@ -452,21 +472,26 @@ describe('getRankingTallies: only listed articles get a count (#818)', () => {
     return { t, writer, listed, draft, notReady, gone }
   }
   const ask = (t: T, articleIds: Id<'articles'>[]) =>
-    t.query(api.articles.getRankingTallies, { articleIds })
+    t.query(api.articles.getRankingOrder, {
+      articleIds,
+      view: 'latest',
+      sort: 'most_tipped',
+    })
 
-  it('gives no tally for a draft, a not-ready article or a missing ID', async () => {
+  it('ranks no draft, not-ready article or missing ID', async () => {
     const { t, draft, notReady, gone } = await setup()
     for (const id of [draft, notReady, gone]) {
-      expect(await ask(t, [id])).toEqual({ tallies: [] })
+      expect(await ask(t, [id])).toEqual({ order: [], featured: [] })
     }
-    expect(await ask(t, [draft, notReady, gone])).toEqual({ tallies: [] })
+    expect(await ask(t, [draft, notReady, gone])).toEqual({
+      order: [],
+      featured: [],
+    })
   })
 
   it('answers the listed IDs only when mixed with refused ones', async () => {
     const { t, listed, draft, notReady, gone } = await setup()
-    const expected = {
-      tallies: [{ articleId: listed, count: 2, complete: true }],
-    }
+    const expected = { order: [listed], featured: [listed] }
     expect(await ask(t, [draft, listed, notReady, gone])).toEqual(expected)
     expect(await ask(t, [listed, gone])).toEqual(expected)
     // The same answer as the listed ID alone.
@@ -485,9 +510,10 @@ describe('getRankingTallies: only listed articles get a count (#818)', () => {
     await expect(
       ask(t, Array(RANKING_WINDOW + 1).fill(listed))
     ).rejects.toThrow('Too many article IDs')
-    expect((await ask(t, Array(RANKING_WINDOW).fill(listed))).tallies).toEqual([
-      { articleId: listed, count: 2, complete: true },
-    ])
+    expect(await ask(t, Array(RANKING_WINDOW).fill(listed))).toEqual({
+      order: [listed],
+      featured: [listed],
+    })
   })
 })
 
@@ -573,10 +599,6 @@ describe('every listing path ranks and shows alike (#818)', () => {
     const window = rankingWindow(rows, readingRoomRankKey).map(
       (r) => r.articleId
     )
-    const { tallies, ...rankingMeta } = await t.query(
-      api.articles.getRankingTallies,
-      { articleIds: window }
-    )
     for (const [view, sort] of [
       ['featured', 'newest'],
       ['latest', 'most_tipped'],
@@ -592,14 +614,15 @@ describe('every listing path ranks and shows alike (#818)', () => {
         })
       ).articles.map((a) => a.slug)
       // The client scan path, as hooks/convex/useArticles.ts runs it.
+      const { order, featured, ...meta } = await t.query(
+        api.articles.getRankingOrder,
+        { articleIds: window, view, sort }
+      )
       const client = paginateReadingRoomMatches(rows, {
         view,
         sort,
         limit: 50,
-        tallies: new Map(
-          tallies.map((x) => [x.articleId, { ...x, rowsRead: 0 }])
-        ),
-        rankingMeta,
+        browseOrder: { order, featured, meta },
       }).slice.map((r) => slugOf.get(r.articleId))
       expect(indexed, `${view} ${sort} indexed`).toEqual(server)
       expect(client, `${view} ${sort} client`).toEqual(server)
@@ -613,6 +636,85 @@ describe('every listing path ranks and shows alike (#818)', () => {
       'd',
       'c',
     ])
+  })
+})
+
+describe('trending ranks the window, then the rest (#818)', () => {
+  it('places older articles after the window by highlights, on every path', async () => {
+    const t = newTest()
+    const writer = await user(t, 'stonewriter')
+    const reader = await user(t, 'reader')
+    // Three older articles, outside the newest 20, with many highlights.
+    await article(t, writer, 'old-5-a', 1, { highlightCount: 5 })
+    await article(t, writer, 'old-5-b', 2, { highlightCount: 5 })
+    await article(t, writer, 'old-2', 3, { highlightCount: 2 })
+    // The newest 20: one tipped, one with a highlight, the rest quiet.
+    for (let i = 0; i < RANKING_WINDOW; i++) {
+      const id = await article(t, writer, `w${i}`, 10 + i, {
+        ...(i === 3 ? { highlightCount: 1 } : {}),
+      })
+      if (i === 7) await tips(t, id, reader, PAID)
+    }
+    await t.mutation(internal.readingRoomIndex.backfill, {})
+    const server = slugs(await list(t, { view: 'trending' }))
+    const quiet = Array.from({ length: RANKING_WINDOW }, (_, i) => i)
+      .filter((i) => i !== 7 && i !== 3)
+      .reverse()
+      .map((i) => `w${i}`)
+    // w7 scores 3, w3 scores 1, the quiet window articles 0; then the older
+    // articles by highlights (5, 5, 2), newest first among equals.
+    expect(server).toEqual([
+      'w7',
+      'w3',
+      ...quiet,
+      'old-5-b',
+      'old-5-a',
+      'old-2',
+    ])
+    // The indexed branch and the client scan give the same order.
+    const indexed = (
+      await t.query(api.articles.listArticles, {
+        search: 'stonewriter',
+        searchByWriterOrTitle: true,
+        view: 'trending',
+        limit: 50,
+      })
+    ).articles.map((a) => a.slug)
+    expect(indexed).toEqual(server)
+    const rows: ReadingRoomRank[] = []
+    let cursor: string | null = null
+    for (;;) {
+      const batch: {
+        page: ReadingRoomRank[]
+        isDone: boolean
+        continueCursor: string
+      } = await t.query(api.articles.scanReadingRoomSearch, {
+        search: 'stonewriter',
+        paginationOpts: { cursor, numItems: 50 },
+      })
+      rows.push(...batch.page)
+      if (batch.isDone) break
+      cursor = batch.continueCursor
+    }
+    const window = rankingWindow(rows, readingRoomRankKey).map(
+      (r) => r.articleId
+    )
+    const { order, featured, ...meta } = await t.query(
+      api.articles.getRankingOrder,
+      { articleIds: window, view: 'trending', sort: 'newest' }
+    )
+    const slugOf = new Map(
+      (await t.run((ctx) => ctx.db.query('articles').collect())).map((r) => [
+        r._id as string,
+        r.slug,
+      ])
+    )
+    const client = paginateReadingRoomMatches(rows, {
+      view: 'trending',
+      limit: 50,
+      browseOrder: { order, featured, meta },
+    }).slice.map((r) => slugOf.get(r.articleId))
+    expect(client).toEqual(server)
   })
 })
 

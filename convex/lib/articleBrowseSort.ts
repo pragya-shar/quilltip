@@ -1,5 +1,6 @@
 import {
   compareNewest,
+  needsTipRanking,
   type RankingKey,
   type RankingMeta,
   type RankingTally,
@@ -64,8 +65,7 @@ function comparePublishedAtAsc(
 
 function sortByLatest<T extends BrowseSortableArticle>(
   articles: T[],
-  sort: BrowseSort,
-  ranking: BrowseRanking<T>
+  sort: 'newest' | 'oldest' | 'title'
 ): T[] {
   const copy = [...articles]
   if (sort === 'title') {
@@ -81,19 +81,114 @@ function sortByLatest<T extends BrowseSortableArticle>(
     copy.sort(comparePublishedAtAsc)
     return copy
   }
-  if (sort === 'most_tipped') {
-    // The window by count, then every other article newest first.
-    const newest = (a: T, b: T) =>
-      compareNewest(ranking.keyOf(a), ranking.keyOf(b))
-    const counted = copy.filter((a) => ranking.tallyOf(a) !== undefined)
-    const rest = copy.filter((a) => ranking.tallyOf(a) === undefined)
-    counted.sort(
-      (a, b) => tipsOf(ranking, b) - tipsOf(ranking, a) || newest(a, b)
-    )
-    return [...counted, ...rest.sort(newest)]
-  }
   copy.sort(comparePublishedAtDesc)
   return copy
+}
+
+/**
+ * The ranked order of the counted window, by article ID: what the server
+ * sends the client scan (`articles:getRankingOrder`) and what the listing
+ * applies itself. No count or score is part of it.
+ * - `order`: the window in the order of the view (Featured: the counted
+ *   articles only; "most tipped": by count; trending: by score).
+ * - `featured`: the window articles with a counted tip, by count.
+ */
+export type BrowseOrder = {
+  order: readonly string[]
+  featured: readonly string[]
+  meta: RankingMeta
+}
+
+/** Rank the counted window (the articles with a tally). Server side. */
+export function rankWindowOrder<T extends BrowseSortableArticle>(
+  articles: readonly T[],
+  view: BrowseView,
+  ranking: BrowseRanking<T>
+): BrowseOrder {
+  const id = (a: T) => ranking.keyOf(a).id
+  const newest = (a: T, b: T) =>
+    compareNewest(ranking.keyOf(a), ranking.keyOf(b))
+  const window = articles.filter((a) => ranking.tallyOf(a) !== undefined)
+  const byCount = [...window].sort(
+    (a, b) => tipsOf(ranking, b) - tipsOf(ranking, a) || newest(a, b)
+  )
+  const featured = byCount.filter((a) => tipsOf(ranking, a) > 0).map(id)
+  const order =
+    view === 'featured'
+      ? featured
+      : view === 'trending'
+        ? [...window]
+            .sort(
+              (a, b) =>
+                engagementScore(b, ranking) - engagementScore(a, ranking) ||
+                newest(a, b)
+            )
+            .map(id)
+        : byCount.map(id)
+  return { order, featured, meta: { ...ranking.meta } }
+}
+
+/**
+ * Apply a window's ranked order to the whole listing. The server listing
+ * and the client scan both sort through here, so they cannot differ.
+ * - Featured: the window's counted articles; none gives the newest-first
+ *   fallback.
+ * - "most tipped": the window in order, then every other article newest
+ *   first.
+ * - Trending: the window in order of its score (3 per counted tip plus the
+ *   highlights), then every other article by its highlights, then newest.
+ *   The highlight signal counts in full inside the window and among the
+ *   older articles, but an article older than the window can no longer
+ *   pass a window article on highlights alone (#818).
+ */
+export function applyBrowseOrder<T extends BrowseSortableArticle>(
+  articles: T[],
+  view: BrowseView,
+  sort: BrowseSort,
+  browseOrder: BrowseOrder,
+  keyOf: (article: T) => RankingKey
+): { articles: T[]; meta: BrowseSortMeta } {
+  const meta: BrowseSortMeta = { ...browseOrder.meta }
+  if (!needsTipRanking(view, sort)) {
+    return {
+      articles: sortByLatest(articles, sort as 'newest' | 'oldest' | 'title'),
+      meta,
+    }
+  }
+  const byId = new Map(articles.map((a) => [keyOf(a).id, a]))
+  const pick = (ids: readonly string[]) =>
+    ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []))
+  const newest = (a: T, b: T) => compareNewest(keyOf(a), keyOf(b))
+
+  if (view === 'featured') {
+    const featured = pick(browseOrder.featured)
+    if (featured.length === 0) {
+      meta.featuredFallback = true
+      return { articles: sortByLatest(articles, 'newest'), meta }
+    }
+    return { articles: featured, meta }
+  }
+
+  const ordered = pick(browseOrder.order)
+  const placed = new Set(ordered.map((a) => keyOf(a).id))
+  const rest = articles.filter((a) => !placed.has(keyOf(a).id))
+
+  if (view === 'trending') {
+    const windowScored =
+      browseOrder.featured.length > 0 ||
+      ordered.some((a) => (a.highlightCount ?? 0) > 0)
+    if (!windowScored && rest.every((a) => (a.highlightCount ?? 0) === 0)) {
+      meta.trendingFallback = true
+      return { articles: sortByLatest(articles, 'newest'), meta }
+    }
+    rest.sort(
+      (a, b) =>
+        (b.highlightCount ?? 0) - (a.highlightCount ?? 0) || newest(a, b)
+    )
+    return { articles: [...ordered, ...rest], meta }
+  }
+
+  return { articles: [...ordered, ...rest.sort(newest)], meta }
 }
 
 export function sortArticlesForBrowse<T extends BrowseSortableArticle>(
@@ -102,38 +197,13 @@ export function sortArticlesForBrowse<T extends BrowseSortableArticle>(
   sort: BrowseSort,
   ranking: BrowseRanking<T>
 ): { articles: T[]; meta: BrowseSortMeta } {
-  const meta: BrowseSortMeta = { ...ranking.meta }
-  const newest = (a: T, b: T) =>
-    compareNewest(ranking.keyOf(a), ranking.keyOf(b))
-
-  if (view === 'latest') {
-    return { articles: sortByLatest(articles, sort, ranking), meta }
-  }
-
-  if (view === 'featured') {
-    // Only a counted article with a counted tip is Featured.
-    const tipped = articles.filter((a) => tipsOf(ranking, a) > 0)
-    if (tipped.length === 0) {
-      meta.featuredFallback = true
-      return { articles: sortByLatest(articles, 'newest', ranking), meta }
-    }
-    const sorted = [...tipped].sort(
-      (a, b) => tipsOf(ranking, b) - tipsOf(ranking, a) || newest(a, b)
-    )
-    return { articles: sorted, meta }
-  }
-
-  const scored = [...articles].sort(
-    (a, b) =>
-      engagementScore(b, ranking) - engagementScore(a, ranking) || newest(a, b)
+  return applyBrowseOrder(
+    articles,
+    view,
+    sort,
+    rankWindowOrder(articles, view, ranking),
+    ranking.keyOf
   )
-
-  if (scored.every((a) => engagementScore(a, ranking) === 0)) {
-    meta.trendingFallback = true
-    return { articles: sortByLatest(articles, 'newest', ranking), meta }
-  }
-
-  return { articles: scored, meta }
 }
 
 export function normalizeBrowsePage({
@@ -163,6 +233,15 @@ export function paginateBrowseArticles<T extends BrowseSortableArticle>(
     sort,
     ranking
   )
+  return pageOf(sorted, meta, offset, limit)
+}
+
+function pageOf<T>(
+  sorted: T[],
+  meta: BrowseSortMeta,
+  offset: number,
+  limit: number
+) {
   const total = sorted.length
   const slice = sorted.slice(offset, offset + limit)
   return {
@@ -184,6 +263,7 @@ export function paginateReadingRoomMatches(
     bookmarkIds,
     tallies,
     rankingMeta = {},
+    browseOrder,
   }: {
     page?: number
     limit?: number
@@ -194,6 +274,8 @@ export function paginateReadingRoomMatches(
     /** Counts of the window (lib/browseRanking.ts), by article ID. */
     tallies?: ReadonlyMap<string, RankingTally>
     rankingMeta?: RankingMeta
+    /** The window's ranked order from the server (the client scan). */
+    browseOrder?: BrowseOrder
   }
 ) {
   // Stable ties inherit the same order as the original browse source.
@@ -221,11 +303,22 @@ export function paginateReadingRoomMatches(
       b.articleId.localeCompare(a.articleId)
     )
   })
+  const offset = (page - 1) * limit
+  if (browseOrder) {
+    const { articles: sorted, meta } = applyBrowseOrder(
+      ordered,
+      view,
+      sort,
+      browseOrder,
+      readingRoomRankKey
+    )
+    return pageOf(sorted, meta, offset, limit)
+  }
   return paginateBrowseArticles(
     ordered,
     view,
     sort,
-    (page - 1) * limit,
+    offset,
     limit,
     readingRoomRanking(tallies, rankingMeta)
   )

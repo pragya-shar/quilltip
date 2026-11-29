@@ -71,6 +71,7 @@ import {
   normalizeBrowsePage,
   paginateBrowseArticles,
   paginateReadingRoomMatches,
+  rankWindowOrder,
   readingRoomRankKey,
   unrankedBrowse,
   type BrowseRanking,
@@ -553,42 +554,50 @@ export const scanReadingRoomSearch = query({
 })
 
 /**
- * Tip counts for the ranking window of a reading-room scan, which the client
- * ranks (hooks/convex/useArticles.ts). The client sends the window's IDs;
- * the writer of each comes from the article itself, never from the client.
+ * The ranked order of a reading-room scan's window (#818). The client sends
+ * the window's IDs (at most RANKING_WINDOW) and applies the answer with the
+ * same function the listing uses (`applyBrowseOrder`). The answer holds
+ * IDs only, never a count or a score. An ID that is not a listed article
+ * (a draft, not ready, deleted) is left out; the writer of each article
+ * comes from the article itself.
  */
-export const getRankingTallies = query({
-  args: { articleIds: v.array(v.id('articles')) },
+export const getRankingOrder = query({
+  args: {
+    articleIds: v.array(v.id('articles')),
+    view: browseViewValidator,
+    sort: browseSortValidator,
+  },
   returns: v.object({
-    tallies: v.array(
-      v.object({
-        articleId: v.id('articles'),
-        count: v.number(),
-        complete: v.boolean(),
-      })
-    ),
+    order: v.array(v.id('articles')),
+    featured: v.array(v.id('articles')),
     rankingWindowShort: v.optional(v.boolean()),
     rankingIncomplete: v.optional(v.boolean()),
     testAccountsIncomplete: v.optional(v.boolean()),
   }),
-  handler: async (ctx, { articleIds }) => {
+  handler: async (ctx, { articleIds, view, sort }) => {
     if (articleIds.length > RANKING_WINDOW) {
       throw new Error('Too many article IDs')
     }
-    const window = []
+    const window: Doc<'articles'>[] = []
     for (const id of new Set(articleIds)) {
       const article = await ctx.db.get(id)
       if (!article?.published || !isArticleListingReady(article)) continue
-      window.push({ id: article._id, authorId: article.authorId })
+      window.push(article)
     }
-    const { tallies, meta } = await readRankingTallies(ctx, window)
+    if (!needsTipRanking(view, sort)) return { order: [], featured: [] }
+    const { tallies, meta } = await readRankingTallies(
+      ctx,
+      window.map((article) => ({ id: article._id, authorId: article.authorId }))
+    )
+    const ranked = rankWindowOrder(window, view, {
+      keyOf: articleRankingKey,
+      tallyOf: (article) => tallies.get(article._id),
+      meta,
+    })
     return {
-      tallies: [...tallies].map(([articleId, tally]) => ({
-        articleId: articleId as Id<'articles'>,
-        count: tally.count,
-        complete: tally.complete,
-      })),
-      ...meta,
+      order: ranked.order as Id<'articles'>[],
+      featured: ranked.featured as Id<'articles'>[],
+      ...ranked.meta,
     }
   },
 })
