@@ -5,12 +5,20 @@
  * (`scripts/ci/fixture-shards.test.ts`), and `scripts/ci/plan.ts` runs only
  * the shards a change can affect. The rebuilt surfaces' suites come
  * from `e2e/suites/` (one file per package) and run together in one shard,
- * selected as `--suite @surfaces`.
+ * selected as `--suite @surfaces`, except a suite that names a shard of its
+ * own.
  */
 import { SURFACE_SUITES, type FixtureSuite } from '../e2e/suites'
 
-/** Selects every suite from e2e/suites/. */
+/** Selects every suite from e2e/suites/ that has no shard of its own. */
 export const SURFACES_GROUP = '@surfaces'
+
+/** The suites `@surfaces` names: those with no shard of their own. */
+export function surfacesGroup<S extends { shard?: string }>(
+  surfaces: readonly S[]
+): S[] {
+  return surfaces.filter((suite) => !suite.shard)
+}
 
 const LEGACY_FIXTURES = [
   {
@@ -125,7 +133,9 @@ export function selectFixtures(
     throw new Error('--suite needs one or more suite names')
   }
   const names = asked.flatMap((name) =>
-    name === SURFACES_GROUP ? surfaces.map((suite) => suite.name) : [name]
+    name === SURFACES_GROUP
+      ? surfacesGroup(surfaces).map((suite) => suite.name)
+      : [name]
   )
   const known = new Set<string>(all.map((fixture) => fixture.name))
   const unknown = names.filter((name) => !known.has(name))

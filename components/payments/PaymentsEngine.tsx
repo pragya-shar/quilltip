@@ -38,6 +38,7 @@ import {
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import { bindingHolds, pairOf, paymentsStore } from '@/lib/payments/store'
+import { bindSignOutStop } from '@/lib/payments/signOutStop'
 import { targetKey } from '@/lib/payments/target'
 import { tipAmount } from '@/lib/payments/money'
 import {
@@ -143,6 +144,7 @@ export function PaymentsEngine() {
   )
   const prepareTip = useMutation(api.tabs.prepareTip)
   const submitTip = useMutation(api.tabs.submitTip)
+  const stopKey = useMutation(api.tabs.prepareRevokeKey)
 
   const outbox = outboxStore()
   const outboxVersion = useSyncExternalStore(
@@ -248,6 +250,23 @@ export function PaymentsEngine() {
   const devicesKey = (session?.devices ?? [])
     .map((d) => `${d.keyId}:${d.publicKey}:${d.revoked}:${d.validUntilLedger}`)
     .join(',')
+
+  // Before a sign-out, Quilltip stops accepting tips under this browser's
+  // keys for this reader (shell/signOut/pocket.ts runs it, bounded).
+  useEffect(() => {
+    if (!signer || !binding) return
+    // Only the reader this engine is bound to, only live keys held here; a
+    // stop an earlier sign-out did not confirm is tried again now.
+    return bindSignOutStop({
+      userId: binding.userId,
+      live: (session?.devices ?? [])
+        .filter((d) => !d.revoked)
+        .map((d) => d.keyId),
+      heldKeyIds: () => signer.heldKeyIds(),
+      stop: (keyId) => stopKey({ keyId }),
+    })
+  }, [signer, bindingKey, devicesKey, stopKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!signer || !session || session.status !== 'open') return
     if (signer.scope.readerAddress !== address) return
@@ -255,7 +274,15 @@ export function PaymentsEngine() {
     let alive = true
     void signer
       .deviceState(session.devices, session.ledger, Date.now())
-      .then((reading) => alive && setReadingState({ key, reading }))
+      .then((reading) => {
+        // A late answer for a reader no longer bound acts on nothing.
+        if (!alive) return
+        setReadingState({ key, reading })
+        // A new approval this browser sent is bound now: its older keys
+        // go, even when the sheet that sent it was closed meanwhile.
+        return signer.retireAfterBind?.((keyId) => stopKey({ keyId }))
+      })
+      .catch(() => {})
     return () => {
       alive = false
     }
@@ -407,11 +434,22 @@ export function PaymentsEngine() {
         session,
         outbox: entries,
         device,
+        deviceKind: reading?.view ?? null,
         online,
         now,
         asOf,
       }),
-    [isLoading, isAuthenticated, session, entries, device, online, now, asOf]
+    [
+      isLoading,
+      isAuthenticated,
+      session,
+      entries,
+      device,
+      reading,
+      online,
+      now,
+      asOf,
+    ]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
   const readerActivity = useMemo(
@@ -711,6 +749,7 @@ function unavailableOf(
   if (balance.status === 'none') return 'no-balance'
   if (balance.status === 'closing') return 'closing'
   if (!balance.settlement.enabled) return 'settlement-off'
+  if (balance.device === 'checking') return 'device-checking'
   if (!balance.deviceReady) return 'device'
   return null
 }
