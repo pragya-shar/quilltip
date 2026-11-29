@@ -262,6 +262,9 @@ export const storeTabContractStates = internalMutation({
               : { lastError: previous.lastError }),
           }
         : null
+      // A refresh that began before the stored one never replaces it,
+      // whatever epoch either was read for.
+      if (previous && startedAt < previous.refreshedAt) continue
       const next = mergeContractRead(
         kept,
         { tabContractId: read.tabContractId },
@@ -280,8 +283,9 @@ export const storeTabContractStates = internalMutation({
 })
 
 /**
- * Reads every balance contract the settings list (`refreshTargets`) and
- * stores one state per contract. The contract named by `TAB_CONTRACT_ID`
+ * Reads every balance contract that `BALANCE_CONTRACTS` lists
+ * (`refreshTargets`) and stores one state per contract. Called only while
+ * that setting is set. The contract named by `TAB_CONTRACT_ID`
  * takes the values the refresh already read for `chainConfig`; every other
  * contract is read here: `config()` (acceptor keys and token), its
  * `settler` role holders and its pause. Settings that disagree with
@@ -303,11 +307,17 @@ async function refreshTokenContracts(
   let targets: RefreshTarget[]
   try {
     targets = refreshTargets()
-  } catch {
+  } catch (error) {
+    // The registry's messages name a token id or a setting, never a value.
+    const data =
+      error instanceof ConvexError
+        ? (error.data as { message?: unknown } | undefined)
+        : undefined
     console.error(
       JSON.stringify({
         code: 'CHAIN_BALANCE_CONTRACTS_INVALID',
         message: 'The balance contract settings disagree; nothing stored.',
+        ...(typeof data?.message === 'string' ? { cause: data.message } : {}),
       })
     )
     return
@@ -367,9 +377,9 @@ async function refreshTokenContracts(
     startedAt,
     reads,
   })
-  if (chain.v2Enabled && process.env.BALANCE_CONTRACTS?.trim()) {
-    // With more than one token, one line per token and cause; the first
-    // contract's own lines above stay as they were.
+  if (chain.v2Enabled) {
+    // One line per token and cause; the first contract's own lines above
+    // stay as they were.
     const readiness = await ctx.runQuery(internal.chain.tokenReadiness.read, {})
     for (const token of readiness.tokens) {
       for (const cause of token.causes) {
@@ -460,11 +470,18 @@ export const refreshChainConfig = internalAction({
     const startedAt = Date.now()
     const rpc = createBackendRpcClient()
     const errors: string[] = []
-    const attempt = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
+    // The errors of the Tab contract's own reads, for its per-contract row.
+    const tabErrors: string[] = []
+    const attempt = async <T>(
+      fn: () => Promise<T>,
+      own?: string[]
+    ): Promise<T | undefined> => {
       try {
         return await fn()
       } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error))
+        const message = error instanceof Error ? error.message : String(error)
+        errors.push(message)
+        own?.push(message)
         return undefined
       }
     }
@@ -488,10 +505,12 @@ export const refreshChainConfig = internalAction({
       ),
       ...(chain.tabContractId
         ? {
-            tab: await attempt(async () =>
-              Boolean(
-                await readView(rpc, chain, chain.tabContractId!, 'paused')
-              )
+            tab: await attempt(
+              async () =>
+                Boolean(
+                  await readView(rpc, chain, chain.tabContractId!, 'paused')
+                ),
+              tabErrors
             ),
           }
         : {}),
@@ -507,8 +526,9 @@ export const refreshChainConfig = internalAction({
     }
     // Tab tip readiness compares TAB_SETTLER_SECRET with these.
     const tabSettlers = chain.tabContractId
-      ? await attempt(() =>
-          readRoleMembers(rpc, chain, chain.tabContractId!, 'settler')
+      ? await attempt(
+          () => readRoleMembers(rpc, chain, chain.tabContractId!, 'settler'),
+          tabErrors
         )
       : undefined
     const threshold = chain.nftContractId
@@ -528,7 +548,10 @@ export const refreshChainConfig = internalAction({
     const nftThresholdToken = threshold?.token
 
     const tabConfig = chain.tabContractId
-      ? await attempt(() => readTabConfig(rpc, chain, chain.tabContractId!))
+      ? await attempt(
+          () => readTabConfig(rpc, chain, chain.tabContractId!),
+          tabErrors
+        )
       : undefined
     const tabAcceptorKeys = tabConfig?.acceptorKeys
     // What the Tab holds, from its own config. Readiness compares it with
@@ -543,6 +566,7 @@ export const refreshChainConfig = internalAction({
       tabConfig !== undefined && tabTokenContractId === undefined
     if (tokenUnread) {
       errors.push('config: token is not a contract address')
+      tabErrors.push('config: token is not a contract address')
     }
     // Every part of the Tab's state that readiness uses was read in this
     // refresh: it counts as read when the refresh began.
@@ -610,20 +634,35 @@ export const refreshChainConfig = internalAction({
         paused: defined(paused),
         startedAt,
       })
-    // Every balance contract of the deployment, one state row each. The
-    // first contract's values are the ones just read; no view is read twice.
-    await refreshTokenContracts(ctx, rpc, chain, startedAt, {
-      tabConfig,
-      tabSettlers,
-      pausedTab: paused.tab,
-      errors,
-    })
     if (chain.v2Enabled) {
       // One line per cause, with its own code; never a secret or a key.
       const readiness = await ctx.runQuery(internal.chain.tabReadiness.read, {})
       for (const cause of readiness.causes) {
         console.error(
           JSON.stringify({ code: readinessLogCode(cause), source: 'refresh' })
+        )
+      }
+    }
+    // Only a deployment that lists its balance contracts keeps a state per
+    // contract: without BALANCE_CONTRACTS nothing more is read or written.
+    // Last, and contained: a fault here never stops the lines above or the
+    // refresh of chainConfig.
+    if (process.env.BALANCE_CONTRACTS?.trim()) {
+      try {
+        // The first contract's values are the ones just read; no view is
+        // read twice.
+        await refreshTokenContracts(ctx, rpc, chain, startedAt, {
+          tabConfig,
+          tabSettlers,
+          pausedTab: paused.tab,
+          errors: tabErrors,
+        })
+      } catch {
+        console.error(
+          JSON.stringify({
+            code: 'CHAIN_CONTRACT_STATES_FAILED',
+            message: 'The per-contract Tab states were not stored.',
+          })
         )
       }
     }
