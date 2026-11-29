@@ -96,6 +96,11 @@ describe('return paths are same-site paths only', () => {
     expect(sameSitePath(path, '/fallback')).toBe('/fallback')
   })
 
+  it('refuses a control character anywhere, the query included', () => {
+    expect(sameSitePath('/a?b\u0000', '/f')).toBe('/f')
+    expect(sameSitePath('/a#b\u007f', '/f')).toBe('/f')
+  })
+
   it('refuses what is not a string', () => {
     expect(sameSitePath(undefined)).toBe('/')
     expect(sameSitePath({ toString: () => '/x' })).toBe('/')
