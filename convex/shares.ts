@@ -63,6 +63,7 @@ import {
   type PassageIndex,
   type Sentence,
 } from '../lib/passages/sentences'
+import { readingForm } from './lib/readingForm'
 
 /** Longest quote a share stores; a longer passage cannot be shared. */
 export const MAX_SHARE_QUOTE = 500
@@ -181,7 +182,9 @@ const resolvedValidator = v.union(
 )
 
 /** The only state in which a share resolves to its article. */
-function isPublic(article: Doc<'articles'> | null): article is Doc<'articles'> {
+export function isPublic(
+  article: Doc<'articles'> | null
+): article is Doc<'articles'> {
   return article !== null && article.published === true
 }
 
@@ -206,7 +209,7 @@ export function shareCodeSecret(): string | null {
 }
 
 /** An article's text, ready to search. */
-type Shareable = {
+export type Shareable = {
   canonical: CanonicalText
   sentences: Sentence[]
   index: PassageIndex
@@ -217,15 +220,30 @@ type Shareable = {
  * a size limit (checked before the sentences are split).
  */
 export function readShareable(content: unknown): Shareable | null {
-  const canonical = canonicalText(content)
-  if (canonical.text.length > MAX_SHAREABLE_CHARACTERS) return null
+  const text = shareableOrWhy(content)
+  return typeof text === 'string' ? null : text
+}
+
+/**
+ * As `readShareable`, with the reason for a refusal: `reading-limits` when
+ * the page cannot show the article at all, `share-limits` when it is past
+ * the limits on what a line can be found in.
+ */
+export function shareableOrWhy(
+  content: unknown
+): Shareable | 'reading-limits' | 'share-limits' {
+  // Counted on the reading form, the text the page cuts lines from.
+  const form = readingForm(content)
+  if (!form) return 'reading-limits'
+  const canonical = canonicalText(form)
+  if (canonical.text.length > MAX_SHAREABLE_CHARACTERS) return 'share-limits'
   // Before any NFC: normalising a long run of combining marks is quadratic.
-  if (hasLongCombiningRun(canonical.text)) return null
+  if (hasLongCombiningRun(canonical.text)) return 'share-limits'
   let breaks = 0
   for (const block of canonical.blocks) breaks += block.gaps.length
-  if (breaks > MAX_SHAREABLE_BREAKS) return null
+  if (breaks > MAX_SHAREABLE_BREAKS) return 'share-limits'
   const sentences = sentencesOf(canonical)
-  if (sentences.length > MAX_SHAREABLE_SENTENCES) return null
+  if (sentences.length > MAX_SHAREABLE_SENTENCES) return 'share-limits'
   return { canonical, sentences, index: passageIndexOf(sentences) }
 }
 
@@ -312,6 +330,27 @@ function locate(
   return { status: 'changed' }
 }
 
+/**
+ * The current text of a share's line, as `resolve` shows it: for an `exact`
+ * or `moved` line, its sentences in the article now (at most
+ * `MAX_SHARE_QUOTE` characters); null when it is changed or gone, or when
+ * the article is past the size limits (`text` null). A cleared row has no
+ * line.
+ */
+export function currentLineText(
+  share: Doc<'shares'>,
+  article: Doc<'articles'>,
+  text: Shareable | null
+): string | null {
+  if (share.quote === null || !text) return null
+  const located = locate(share, article, text)
+  if (located.status !== 'exact' && located.status !== 'moved') return null
+  return sentenceRangeText(text.sentences, located.from, located.to).slice(
+    0,
+    MAX_SHARE_QUOTE
+  )
+}
+
 async function consumeLimits(
   ctx: MutationCtx,
   limits: Array<{ key: string; limit: number; windowMs: number }>,
@@ -367,10 +406,20 @@ export const create = mutation({
     if (!isPublic(article)) {
       throw new ConvexError({ code: 'NOT_FOUND' })
     }
-    const text = readShareable(article.content)
-    if (!text) {
+    const text = shareableOrWhy(article.content)
+    if (text === 'reading-limits') {
+      // The page cannot show the article at all.
       throw new ConvexError({
         code: 'ARTICLE_TOO_LONG',
+        reason: 'reading-limits',
+        message:
+          'This article is too large to show, so a line in it cannot be shared.',
+      })
+    }
+    if (text === 'share-limits') {
+      throw new ConvexError({
+        code: 'ARTICLE_TOO_LONG',
+        reason: 'share-limits',
         maxSentences: MAX_SHAREABLE_SENTENCES,
         maxCharacters: MAX_SHAREABLE_CHARACTERS,
         maxBreaks: MAX_SHAREABLE_BREAKS,

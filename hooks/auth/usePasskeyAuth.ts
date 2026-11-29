@@ -13,7 +13,7 @@ import { useAuthActions } from '@convex-dev/auth/react'
 import type { PasskeyKind, PasskeyResult } from '@/lib/passkey/ceremony'
 import { passkeysSupported } from '@/lib/passkey/support'
 import {
-  createFlowLoader,
+  startPasskeyLoader,
   type FlowLoader,
   type LoaderState,
 } from '@/lib/passkey/loader'
@@ -61,37 +61,34 @@ export function usePasskeyAuth(kind: PasskeyKind) {
   const [loader, setLoader] = useState<FlowLoader | null>(null)
 
   useEffect(() => {
-    if (!signedOut || !passkeysSupported()) return
+    if (!signedOut) return
     let http: ConvexHttpClient | null = null
-    const made = createFlowLoader(() =>
-      import('@/lib/passkey/flow').then(({ createPasskeyFlow }) =>
-        createPasskeyFlow(kind, {
-          // Made at the first fetch, inside it: with no client (a page
-          // without a backend) the fetch is refused and the tap tries
-          // again, and the screen still draws.
-          convex: {
-            mutation: async (fn, args) => {
-              http ??= new ConvexHttpClient(convex.url)
-              return http.mutation(fn, args)
+    const started = startPasskeyLoader({
+      supported: passkeysSupported,
+      doc: document,
+      loadFlow: (onStale) =>
+        import('@/lib/passkey/flow').then(({ createPasskeyFlow }) =>
+          createPasskeyFlow(kind, {
+            // Made at the first fetch, inside it: with no client (a page
+            // without a backend) the fetch is refused and the tap tries
+            // again, and the screen still draws.
+            convex: {
+              mutation: async (fn, args) => {
+                http ??= new ConvexHttpClient(convex.url)
+                return http.mutation(fn, args)
+              },
             },
-          },
-          signIn: (provider, params) => signInRef.current(provider, params),
-          // A renewal that failed: the button stops reading ready.
-          onStale: () => made.refresh(),
-        })
-      )
-    )
+            signIn: (provider, params) => signInRef.current(provider, params),
+            // A renewal that failed: the button stops reading ready.
+            onStale,
+          })
+        ),
+    })
+    if (!started) return
+    const made = started.loader
     setLoader(made)
-    made.start()
-    // Timers are held back in a hidden tab or a sleeping phone: on return,
-    // a challenge that ended is fetched again before the next tap.
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') made.refresh()
-    }
-    document.addEventListener('visibilitychange', onVisible)
     return () => {
-      document.removeEventListener('visibilitychange', onVisible)
-      made.dispose()
+      started.stop()
       setLoader((current) => (current === made ? null : current))
     }
   }, [signedOut, kind, convex])

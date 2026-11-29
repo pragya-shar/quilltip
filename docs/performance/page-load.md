@@ -895,7 +895,7 @@ secrets:
 1. Build with `NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3299`.
 2. The script starts a stand-in for the public queries on port 3299, serving
    synthetic data (`scripts/perf/convex-fixture.ts`), and `next start` on
-   `PERF_APP_PORT` or a free port. See [Starting the app](#starting-the-app).
+   `PERF_APP_PORT` or a port it picks. See [Starting the app](#starting-the-app).
 3. For each route it reads the server HTML, then loads the page in Chromium on
    mobile (Slow 4G and 4x CPU applied through the DevTools protocol) and on
    desktop: one unmeasured warm-up load, then three measured loads.
@@ -953,9 +953,12 @@ sign-in suite (`bun run test:e2e:auth`) start `next start` through one helper,
 `scripts/perf/production-app.ts`. It:
 
 1. uses the port in the check's variable (`PERF_APP_PORT`, `CSP_APP_PORT`,
-   `EARLY_TAPS_APP_PORT` or `AUTH_E2E_PORT`), or a free port;
-2. stops when that port already answers, when `next start` exits before it
-   answers, when the server serves another build than `.next/BUILD_ID`, or
+   `EARLY_TAPS_APP_PORT` or `AUTH_E2E_PORT`) exactly, with no retry on
+   another port; without one, it starts `next start -p 0` and reads the port
+   the app bound from its `- Local:` line, so no other check, test or browser
+   on the machine can take that port first;
+2. stops when a named port already answers or another server holds it, when
+   `next start` exits before it answers, when the server serves another build than `.next/BUILD_ID`, or
    when the app does not answer at `localhost`, where Next.js requests its
    own rewrites;
 3. for a check with the fixture backend, stops unless the app queries that
@@ -963,8 +966,8 @@ sign-in suite (`bun run test:e2e:auth`) start `next start` through one helper,
 4. gives each request to the starting app 2 s, and stops the app's whole
    process group when the check ends, fails, or gets SIGINT or SIGTERM.
 
-With `PERF_BASE_URL` set, `perf:budget`, `perf:font-fallbacks` and
-`perf:unpublish-refresh` start no app and use the server at that address. The
+With `PERF_BASE_URL` set, the perf checks and `bun run test:e2e:csp` start no
+app and use the server at that address. The
 sign-in suite always starts its own.
 
 #### Two checks at once
@@ -982,6 +985,13 @@ PERF_CONVEX_PORT=3301 bun run perf:unpublish-refresh
 
 A check whose `PERF_CONVEX_PORT` is not the backend port of its build stops
 with that reason before it measures.
+A check whose backend port is already taken stops too, and names the
+processes that hold it.
+
+`bun scripts/ci/local.ts --backend-port <port>` (or `PERF_CONVEX_PORT` set
+for the run) builds and checks on that port: each workflow address on CI's
+port 3299 becomes the given port, and every step gets `PERF_CONVEX_PORT`.
+Without it, a local run uses CI's port.
 
 ### Why LCP time is not gated
 
@@ -1137,6 +1147,16 @@ after the build. It runs `next experimental-analyze --output`, then for `/`,
    same chunk-group membership; the overage is that file's overhead. CI on
    the base: 215.7 and 218.8 KB, 15 and 16 files. After the removal: 216.4
    and 219.4 KB, 16 and 17 files.
+
+   **A budget with an account.** A route entry in `scripts/perf/routes/` may
+   carry an `account` (`FirstLoadAccount`): the size CI measured at a named
+   commit, one line for each thing added since, and 1 KB of room. The budget
+   is their sum, rounded up to 0.1 KB, and a unit test holds the entry's
+   `budgetKb` to it. A change that adds bytes adds a line saying what they
+   are, at most 0.5 KB; a larger change takes a new base from the job's
+   output, which prints every route's size. When the size check fails on
+   such a route, it prints the account. The application shell's routes
+   (`scripts/perf/routes/foundation.ts`) have accounts.
 
 2. Lists the source modules in the route's first load from the analyzer's
    data (the bootstrap and render chunk groups; on-demand chunks are left

@@ -1,3 +1,4 @@
+import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -1521,30 +1522,33 @@ test('a toast lets every tap through but its action', async ({ page }) => {
   await expect(again).toHaveCount(0)
 })
 
-test('links to articles prefetch on intent, never on sight', async ({
+test('links to articles never prefetch: not on sight, pointer, touch or focus; a click goes there', async ({
   page,
 }) => {
   await open(page)
   const links = page.locator('[data-article-links] a')
   await links.first().scrollIntoViewIfNeeded()
   await page.waitForTimeout(400)
-  const prefetched = () =>
-    page.evaluate(
-      () =>
-        (window as unknown as { __prefetched?: string[] }).__prefetched ?? []
-    )
-  // Four article links in view, and no route check for any of them.
-  expect((await prefetched()).filter((h) => h.startsWith('/tomas/'))).toEqual(
-    []
-  )
-  // Intent on one: that one, once.
-  if (hasTouch()) await links.nth(1).dispatchEvent('touchstart')
-  else await links.nth(1).hover()
-  await expect
-    .poll(async () =>
-      (await prefetched()).filter((h) => h.startsWith('/tomas/'))
-    )
-    .toEqual(['/tomas/lamp'])
+  const prefetched = async () =>
+    (
+      await page.evaluate(
+        () =>
+          (window as unknown as { __prefetched?: string[] }).__prefetched ?? []
+      )
+    ).filter((h) => h.startsWith('/tomas/'))
+  // Four article links in view: no read for any of them.
+  expect(await prefetched()).toEqual([])
+  // Pointer over one, a touch on another, keyboard focus on a third:
+  // still none (each would run the route check and read the article).
+  await links.nth(0).hover()
+  await links.nth(1).dispatchEvent('touchstart')
+  await links.nth(2).focus()
+  await page.waitForTimeout(400)
+  expect(await prefetched()).toEqual([])
+  // The click goes to the article. (Here next/link is a plain link; the
+  // production check e2e/page-journey.spec.ts shows it is one document.)
+  await links.nth(1).click()
+  await expect(page).toHaveURL(/\/tomas\/lamp$/)
 })
 
 test('Enter held on an amount chooses once and leaves the tray closed', async ({
@@ -1664,4 +1668,169 @@ test('icons draw from one sprite, and nothing moves while it arrives', async ({
   // One address for every icon, carrying the sprite's version.
   expect(new Set(sprites.map((u) => new URL(u).search)).size).toBe(1)
   expect(new URL(sprites[0]!).search).toMatch(/^\?v=[0-9a-f]{10}$/)
+})
+
+// The choices sheet (Choices, Choice, CopyLinkChoice). The clipboard is a
+// stand-in, so no test reads or writes the machine's real clipboard.
+async function stubClipboard(page: Page, copies: boolean) {
+  await page.addInitScript((works) => {
+    const copied: string[] = []
+    ;(window as unknown as { __copied: string[] }).__copied = copied
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: (text: string) =>
+          works
+            ? (copied.push(text), Promise.resolve())
+            : Promise.reject(new DOMException('denied', 'NotAllowedError')),
+      },
+    })
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: () => false,
+    })
+  }, copies)
+}
+
+async function openChoices(page: Page) {
+  const opener = page.getByRole('button', { name: 'Open the choices' })
+  await press(page, opener)
+  const sheet = page.getByRole('dialog', { name: 'Tip this line $1' })
+  await expect(sheet).toBeVisible()
+  await sheet.evaluate((el) =>
+    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished))
+  )
+  return { opener, sheet }
+}
+
+test('choices: the note, the choices in order, then Keep reading', async ({
+  page,
+}) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await expect(sheet.locator('.qt-choices button')).toHaveText([
+    'Copy link to this line',
+    'Tip $1 from your wallet',
+    'Keep reading',
+  ])
+  const wallet = sheet.getByRole('button', { name: 'Tip $1 from your wallet' })
+  await expect(wallet).toHaveAccessibleDescription(
+    'This spends $1 from your Stellar wallet, not from your Quilltip balance.'
+  )
+  // The cost is said before its button.
+  const cost = await sheet.locator('.qt-choice__cost').boundingBox()
+  const button = await wallet.boundingBox()
+  expect(cost!.y + cost!.height).toBeLessThanOrEqual(button!.y)
+  expect(await auditTextContrast(page)).toEqual([])
+  expect(await auditHitAreas(page)).toEqual([])
+})
+
+test('choices: Copy link copies the address and says so', async ({ page }) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
+  await expect(page.getByText('Link copied')).toBeVisible()
+  await expect(page.getByText('It opens on this line.')).toBeVisible()
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copied: string[] }).__copied
+  )
+  expect(copied).toEqual([new URL('/system/reading#s-p-1', page.url()).href])
+  await expect(sheet.getByRole('textbox')).toHaveCount(0)
+})
+
+test('choices: a refused copy shows the link, selected, for a copy by hand', async ({
+  page,
+}, info) => {
+  await stubClipboard(page, false)
+  await open(page)
+  const { sheet } = await openChoices(page)
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
+  const field = sheet.getByRole('textbox', { name: 'Copy this link' })
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue(/\/system\/reading#s-p-1$/)
+  await expect(field).not.toBeEditable()
+  const selected = await field.evaluate((el: HTMLInputElement) => [
+    el.selectionStart,
+    el.selectionEnd,
+    el.value.length,
+  ])
+  expect(selected).toEqual([0, selected[2], selected[2]])
+  await expect(page.getByText('Link copied')).toHaveCount(0)
+  // The field stays inside the sheet at phone widths.
+  if (info.project.name.endsWith('-390')) {
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 800 })
+      const box = await field.boundingBox()
+      const sheetBox = await sheet.boundingBox()
+      expect(box!.x).toBeGreaterThanOrEqual(sheetBox!.x)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(
+        sheetBox!.x + sheetBox!.width + 0.5
+      )
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+    }
+  }
+})
+
+test('choices: Keep reading closes the sheet onto its opener', async ({
+  page,
+}) => {
+  await stubClipboard(page, true)
+  await open(page)
+  const { opener, sheet } = await openChoices(page)
+  await sheet.getByRole('button', { name: 'Keep reading' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(sheet).toBeHidden()
+  await expect(opener).toBeFocused()
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copied: string[] }).__copied
+  )
+  expect(copied).toEqual([])
+})
+
+// Parts drawn only after a press load after the page (system/lazyPart.ts).
+// Here the part's own file is held back, so it is still loading at the
+// press: it must still open, take focus and be announced as before.
+
+test('the amount tray opens and takes focus when its code comes late', async ({
+  page,
+}) => {
+  await holdLazyPart(page, 'AmountTray')
+  await open(page)
+  const group = liveTip(page)
+  const amount = group.getByRole('button', { name: 'Change amount' })
+  await amount.focus()
+  await page.keyboard.press('Enter')
+  // Waiting: never "open" with nothing drawn.
+  await expect(amount).toHaveAttribute('aria-expanded', 'false')
+  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
+  await expect(tray).toBeVisible({ timeout: 5000 })
+  await expect(amount).toHaveAttribute('aria-expanded', 'true')
+  await expect(
+    tray.getByRole('radio', { name: '$1', exact: true })
+  ).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(tray).toBeHidden()
+  await expect(amount).toBeFocused()
+})
+
+test('a toast whose code comes late is shown and announced once', async ({
+  page,
+}) => {
+  await holdLazyPart(page, 'Toast')
+  await open(page)
+  await page.getByRole('button', { name: 'Sent', exact: true }).first().click()
+  const toast = page.getByText('You tipped Tomás $3')
+  await expect(toast).toBeVisible({ timeout: 5000 })
+  // In the polite region, once.
+  await expect(
+    page.locator('[role="status"]').getByText('You tipped Tomás $3')
+  ).toHaveCount(1)
 })

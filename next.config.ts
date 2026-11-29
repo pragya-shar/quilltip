@@ -23,7 +23,19 @@ const nextConfig: NextConfig = {
   // Two root layouts: the application shell, app/(app), and the pages it
   // replaces, app/(legacy). A URL that matches neither renders
   // app/global-not-found.tsx.
-  experimental: { globalNotFound: true },
+  experimental: {
+    globalNotFound: true,
+    // Turbopack merges a chunk smaller than this (unminified bytes) into
+    // others rather than serve it as one more file. With the default
+    // (50 KB), removing a few legacy pages split the code every page shares
+    // into one more file: +0.9 KB gzip on every route. At 80 KB every
+    // measured route's first load is smaller, the in-app moves fetch no
+    // more, and the build's client JS grows by about 8% (later-loaded
+    // files a few KB larger). An experimental Turbopack option, measured on
+    // Next.js 16.4.6 (figures in the pull request that set it): measure
+    // again at a Next.js upgrade.
+    turbopackChunking: { minChunkSize: 80_000 },
+  },
   // Vercel builds with immutable asset paths (`/_next/static/immutable/`).
   // QUILLTIP_IMMUTABLE_ASSETS=1 makes a local build match, for measurements
   // such as scripts/perf/tap-to-visible.ts. Off for every other build.
