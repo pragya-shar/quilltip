@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test'
 
-// Search on its fixture server (port 4250): server-rendered, then
+// Search on its fixture server (port 4260): server-rendered, then
 // hydrated, in the real application shell. Serve it first:
 //   bun e2e/fixtures/search/server.mjs
 // Phone (390, touch) in Chromium and WebKit, and with JavaScript off.
@@ -16,7 +16,7 @@ export default defineConfig({
   workers: 2,
   reporter: 'list',
   timeout: 60_000,
-  use: { baseURL: 'http://127.0.0.1:4250', trace: 'on-first-retry' },
+  use: { baseURL: 'http://127.0.0.1:4260', trace: 'on-first-retry' },
   projects: [
     {
       name: 'chromium-390',

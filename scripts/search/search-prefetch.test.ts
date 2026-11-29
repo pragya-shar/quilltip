@@ -75,8 +75,12 @@ test('a results page prefetches no article and no writer page', () => {
     [...markup.matchAll(/<a\b[^>]*>/g)]
       .map((m) => m[0])
       .find((tag) => tag.includes(`href="${href}"`))
+  // Either a plain link (a page an old layout serves: no prefetch at all)
+  // or next/link with prefetch off (prefetched only on intent).
   for (const href of ['/tomas/the-lamp-on-orchard-street', '/tomas']) {
-    expect(link(href)).toBeDefined()
-    expect(link(href)).toContain('data-prefetch="false"')
+    const tag = link(href)
+    expect(tag, href).toBeDefined()
+    const prefetch = /data-prefetch="([^"]*)"/.exec(tag!)?.[1] ?? 'none'
+    expect(['false', 'none'], href).toContain(prefetch)
   }
 })

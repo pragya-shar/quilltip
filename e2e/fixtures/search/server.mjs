@@ -1,5 +1,5 @@
 /* global Bun */
-// Run explicitly with Bun. Search fixture server (port 4250); it never ships
+// Run explicitly with Bun. Search fixture server (port 4260); it never ships
 // as an app route. Search's real components in the real application
 // shell, rendered to HTML on the server and hydrated in the browser (as
 // Next.js does), with next/link, next/form and next/navigation replaced by
@@ -9,7 +9,7 @@ import path from 'node:path'
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
 
-const PORT = Number(process.env.SEARCH_FIXTURE_PORT ?? 4250)
+const PORT = Number(process.env.SEARCH_FIXTURE_PORT ?? 4260)
 const here = import.meta.dirname
 const root = path.resolve(here, '../../..')
 const plugins = [

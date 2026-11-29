@@ -12,7 +12,7 @@ export const suites: readonly FixtureSuite[] = [
   {
     name: 'search',
     server: 'e2e/fixtures/search/server.mjs',
-    port: 4250,
+    port: 4260,
     spec: 'e2e/search.spec.ts',
     config: 'e2e/fixtures/search/playwright.config.ts',
     env: {},
