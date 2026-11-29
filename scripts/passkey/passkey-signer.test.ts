@@ -44,6 +44,12 @@ const DEVICE = 'ab'.repeat(32)
 const AMOUNT = BigInt(41_000_000)
 const UNTIL = 6_100_000
 const SEQ = 5_000_000
+/**
+ * The page's clock in every test: the signer's `now` and every ledger
+ * reading use this one value, never the real clock, so an age at a
+ * millisecond edge is exact.
+ */
+const NOW = 1_800_000_000_000
 const EXPIRY = SEQ + 100
 const NONCE = BigInt(77)
 const CRED = Buffer.alloc(16, 5)
@@ -126,7 +132,7 @@ function request(
     clock: { sequence: SEQ, closedAt: 0 },
     fee: { stroops: '100', paidBy: 'quilltip' },
     // Unix seconds; the sponsor keeps a request for five minutes.
-    maxTime: Math.floor(Date.now() / 1000) + 300,
+    maxTime: NOW / 1000 + 300,
     payload: {
       kind: 'auth',
       entries: entries.map((e) => ({
@@ -245,7 +251,7 @@ function der(raw: Uint8Array): Uint8Array {
 }
 
 /** The page's own ledger reading: the network's latest ledger, read now. */
-const ownLedger = () => ({ sequence: SEQ, readAt: Date.now() })
+const ownLedger = () => ({ sequence: SEQ, readAt: NOW })
 
 function signer(
   a: Awaited<ReturnType<typeof authenticator>>,
@@ -259,6 +265,7 @@ function signer(
     expected,
     ledger: ownLedger,
     credentials: { get: a.get } as unknown as CredentialsContainer,
+    now: () => NOW,
     ...over,
   })
 }
@@ -463,7 +470,7 @@ describe('the passkey BalanceSigner', () => {
     // And one RPC answer far ahead cannot extend it alone either: the lower
     // clock, the server's, sets the bound.
     const pinned = await signer(a, {
-      ledger: () => ({ sequence: far, readAt: Date.now() }),
+      ledger: () => ({ sequence: far, readAt: NOW }),
     })
       .approve(request([{ b64, expiration: far + 100 }]))
       .catch((e) => e)
@@ -543,7 +550,7 @@ describe('the passkey BalanceSigner', () => {
     expect(MIN_REQUEST_TIME_MS).toBe(10_000)
     const a = await authenticator()
     const b64 = preparedEntry().toXDR('base64')
-    const now = 1_800_000_000_000
+    const now = NOW
     const at = {
       now: () => now,
       ledger: () => ({ sequence: SEQ, readAt: now }),
@@ -600,11 +607,11 @@ describe('the passkey BalanceSigner', () => {
     for (const ledger of [
       () => null,
       // One ms past the limit.
-      () => ({ sequence: SEQ, readAt: Date.now() - (MAX_LEDGER_AGE_MS + 1) }),
-      () => ({ sequence: SEQ, readAt: Date.now() - 30_001 }),
-      () => ({ sequence: 0, readAt: Date.now() }),
-      () => ({ sequence: SEQ + 0.5, readAt: Date.now() }),
-      () => ({ sequence: SEQ, readAt: Date.now() + 60_000 }),
+      () => ({ sequence: SEQ, readAt: NOW - (MAX_LEDGER_AGE_MS + 1) }),
+      () => ({ sequence: SEQ, readAt: NOW - 30_001 }),
+      () => ({ sequence: 0, readAt: NOW }),
+      () => ({ sequence: SEQ + 0.5, readAt: NOW }),
+      () => ({ sequence: SEQ, readAt: NOW + 60_000 }),
     ]) {
       const r = await signer(a, { ledger })
         .approve(request([{ b64 }]))
@@ -612,6 +619,11 @@ describe('the passkey BalanceSigner', () => {
       expect((r as PasskeyApprovalRefused).code).toBe('LEDGER_UNKNOWN')
     }
     expect(a.get).not.toHaveBeenCalled()
+    // Exactly at the limit, the reading is still fresh.
+    await signer(a, {
+      ledger: () => ({ sequence: SEQ, readAt: NOW - 30_000 }),
+    }).approve(request([{ b64 }]))
+    expect(a.get).toHaveBeenCalledTimes(1)
   })
 
   it('signs an address (V1) entry as public testnet issues it, with the V1 preimage', async () => {
