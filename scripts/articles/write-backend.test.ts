@@ -16,9 +16,13 @@ import {
   MAX_ARRAY_ITEMS,
   MAX_CONTENT_VALUE_DEPTH,
   MAX_DOCUMENT_JSON_BYTES,
-  checkReadingDocument,
   firstLineOf,
+  publishedDocument,
 } from '../../convex/lib/write/document'
+import {
+  DocumentTooLarge,
+  sanitizeReadingDoc,
+} from '../../lib/tiptap/sanitizeReadingDoc'
 
 // No network: the permanent-copy uploader is replaced, and its scheduled run
 // is never started (fake timers, no finishAllScheduledFunctions).
@@ -96,6 +100,16 @@ async function errorCode(promise: Promise<unknown>) {
   )
   expect(error).toBeInstanceOf(ConvexError)
   return (error as ConvexError<Record<string, string | number>>).data.code
+}
+
+/** A refusal's data (code and words), as a client reads it. */
+async function refusalOf(promise: Promise<unknown>) {
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e
+  )
+  expect(error).toBeInstanceOf(ConvexError)
+  return (error as ConvexError<{ code?: string; message?: string }>).data
 }
 
 async function row(w: World, id: Id<'articles'>) {
@@ -242,6 +256,33 @@ describe('write.saveDraft refusals', () => {
     expect(await row(w, small.id)).toEqual(before)
   })
 
+  test('under 800 KB but past the reading view’s limits, a save is refused and nothing is written', async () => {
+    const w = await setup()
+    // 21,003 entries in lists of 7,000 (each list within Convex's own
+    // array bound).
+    const manyNodes = {
+      type: 'doc',
+      content: Array.from({ length: 3 }, () => ({
+        type: 'blockquote',
+        content: Array.from({ length: 7_000 }, () => ({ type: 'paragraph' })),
+      })),
+    }
+    const longText = doc('x'.repeat(50_001))
+    for (const content of [manyNodes, longText]) {
+      expect(JSON.stringify(content).length).toBeLessThan(
+        MAX_DOCUMENT_JSON_BYTES
+      )
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.saveDraft, { title: 'Wide', content })
+        )
+      ).toBe('draft-too-large')
+    }
+    expect(await w.t.run((ctx) => ctx.db.query('articles').collect())).toEqual(
+      []
+    )
+  })
+
   test('a published article is refused', async () => {
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
@@ -284,6 +325,15 @@ describe('write.saveDraft refusals', () => {
 })
 
 describe('write.saveDraft saves', () => {
+  test('a title is stored without direction controls, and its letters are kept', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Ferry \u202Esevle\u202C \u2067times\u2069',
+      content: doc('The ferry leaves at seven.'),
+    })
+    expect((await row(w, d.id))!.title).toBe('Ferry sevle times')
+  })
+
   test('a link is stored with its address only', async () => {
     const w = await setup()
     const linked = {
@@ -706,6 +756,7 @@ describe('write.publish', () => {
       w.writer.mutation(api.write.publish, {
         id: foreign.id,
         baseUpdatedAt: foreign.updatedAt,
+        shown: { cover: null, tags: [] },
       })
     )
     expect(data).toMatchObject({ code: 'image-host' })
@@ -719,6 +770,7 @@ describe('write.publish', () => {
       w.writer.mutation(api.write.publish, {
         id: own.id,
         baseUpdatedAt: own.updatedAt,
+        shown: { cover: null, tags: [] },
       })
     ).resolves.toMatchObject({ id: own.id })
   })
@@ -729,6 +781,7 @@ describe('write.publish', () => {
     expect(
       await errorCode(
         w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
           id: d.id,
           baseUpdatedAt: d.updatedAt - 1,
         })
@@ -743,6 +796,7 @@ describe('write.publish', () => {
     expect(
       await errorCode(
         w.other.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
           id: d.id,
           baseUpdatedAt: d.updatedAt,
         })
@@ -757,6 +811,7 @@ describe('write.publish', () => {
     vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
     const d = await draft(w)
     const result = await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
@@ -774,6 +829,7 @@ describe('write.publish', () => {
     const w = await setup()
     const first = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: first.id,
       baseUpdatedAt: first.updatedAt,
     })
@@ -800,6 +856,7 @@ describe('write.publish', () => {
       })
     })
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: (await row(w, d.id))!.updatedAt,
     })
@@ -820,6 +877,7 @@ describe('write.publish', () => {
     const w = await setup()
     const off = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: off.id,
       baseUpdatedAt: off.updatedAt,
       permanentCopy: true,
@@ -830,6 +888,7 @@ describe('write.publish', () => {
     vi.stubEnv('ARWEAVE_WALLET_KEY', '{"kty":"RSA"}')
     const on = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: on.id,
       baseUpdatedAt: on.updatedAt,
       permanentCopy: true,
@@ -851,7 +910,11 @@ describe('write.publish', () => {
     const base = (await row(w, d.id))!.updatedAt
     expect(
       await errorCode(
-        w.writer.mutation(api.write.publish, { id: d.id, baseUpdatedAt: base })
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: base,
+        })
       )
     ).toBe('document-too-large')
     expect((await row(w, d.id))!.published).toBe(false)
@@ -861,63 +924,483 @@ describe('write.publish', () => {
     const w = await setup()
     const d = await draft(w)
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
     const base = (await row(w, d.id))!.updatedAt
     expect(
       await errorCode(
-        w.writer.mutation(api.write.publish, { id: d.id, baseUpdatedAt: base })
+        w.writer.mutation(api.write.publish, {
+          shown: { cover: null, tags: [] },
+          id: d.id,
+          baseUpdatedAt: base,
+        })
       )
     ).toBe('already-published')
   })
 })
 
-describe('the reading check (sanitiser seam)', () => {
-  const sanitizer = (input: unknown) => {
-    const d = structuredClone(input) as { content: Array<{ attrs?: unknown }> }
-    if (JSON.stringify(input).includes('"too-many"')) {
-      const error = new Error('too large')
-      error.name = 'DocumentTooLarge'
-      throw error
-    }
-    for (const node of d.content) delete node.attrs
-    return d
+describe('what a publish stores', () => {
+  const crafted = {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: 'click',
+            marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
+          },
+        ],
+      },
+      { type: 'iframe', attrs: { src: 'https://elsewhere.example/' } },
+    ],
   }
 
-  test('a clean document passes', () => {
-    expect(checkReadingDocument(doc('Clean.'), sanitizer)).toEqual({ ok: true })
+  test('a draft is stored as sent; published, it is stored in its reading form', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'The Ferry Timetable',
+      content: crafted,
+    })
+    expect((await row(w, d.id))!.content).toEqual(crafted)
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.published).toBe(true)
+    const stored = JSON.stringify(published.content)
+    expect(stored).not.toContain('javascript:')
+    expect(stored).not.toContain('iframe')
+    expect(stored).toContain('click')
+    expect(published.content).toEqual(
+      sanitizeReadingDoc(crafted as never, { storageOrigin: null })
+    )
   })
 
-  test('an attribute outside the allowlist is not readable', () => {
-    const dirty = {
+  test('the earlier publish paths store the reading form too', async () => {
+    const w = await setup()
+    const reading = sanitizeReadingDoc(crafted as never, {
+      storageOrigin: null,
+    })
+    // articles.publishArticle
+    const legacy = await w.writer.mutation(api.write.saveDraft, {
+      title: 'The Ferry Timetable',
+      content: crafted,
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
+    )
+    await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
+    const viaPublish = (await row(w, legacy.id))!
+    expect(viaPublish.published).toBe(true)
+    expect(viaPublish.content).toEqual(reading)
+    // articles.createArticle, published
+    const created = await w.writer.mutation(api.articles.createArticle, {
+      title: 'The Ferry Once More',
+      content: crafted,
+      excerpt: 'A morning crossing.',
+      published: true,
+    })
+    expect((await row(w, created))!.content).toEqual(reading)
+    expect(JSON.stringify(reading)).not.toContain('javascript:')
+  })
+
+  test('the excerpt comes from the words; tags and the cover are kept', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Kept fields',
+      content: doc('Visible words.', 'More words.'),
+    })
+    // The earlier editor saved these values. The Publish sheet shows the cover and tags.
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, {
+        excerpt: 'An excerpt the writer cannot see in Write.',
+        tags: ['hidden-tag'],
+        coverImage: 'https://images.unsplash.com/photo-1?w=600',
+        updatedAt: d.updatedAt,
+      })
+    )
+    await w.writer.mutation(api.write.publish, {
+      shown: {
+        cover: 'https://images.unsplash.com/photo-1?w=600',
+        tags: ['hidden-tag'],
+      },
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.excerpt).toBe('Visible words.')
+    // Tags and the cover are the writer's: kept.
+    expect(published.tags).toEqual(['hidden-tag'])
+    expect(published.coverImage).toBe(
+      'https://images.unsplash.com/photo-1?w=600'
+    )
+  })
+
+  for (const remove of [false, true])
+    test(`tags the writer ${remove ? 'removed' : 'kept'} on the sheet are ${remove ? 'not ' : ''}in the public read and in search`, async () => {
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'Harbour Lights',
+        content: doc('The lamps come on at dusk.'),
+      })
+      await w.t.run((ctx) =>
+        ctx.db.patch(d.id, { tags: ['Lighthouses'], updatedAt: d.updatedAt })
+      )
+      await w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: ['Lighthouses'] },
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+        ...(remove ? { removeTags: true } : {}),
+      })
+      const published = (await row(w, d.id))!
+      const read = (await w.t.query(api.articles.getArticleBySlug, {
+        username: published.authorUsername,
+        slug: published.slug,
+      })) as { tags?: string[] } | null
+      expect(read?.tags ?? []).toEqual(remove ? [] : ['Lighthouses'])
+      const found = await w.t.query(api.articles.listArticles, {
+        search: 'Lighthouses',
+      })
+      const ids = (found as { articles: { _id: string }[] }).articles.map(
+        (a) => a._id
+      )
+      expect(ids.includes(d.id)).toBe(!remove)
+    })
+
+  test('a cover the writer removed on the sheet is not published', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Covered',
+      content: doc('Visible words.'),
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, {
+        coverImage: 'https://elsewhere.example/cover.png',
+        updatedAt: d.updatedAt,
+      })
+    )
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: 'https://elsewhere.example/cover.png', tags: [] },
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+      removeCover: true,
+    })
+    expect((await row(w, d.id))!.coverImage).toBeUndefined()
+  })
+
+  test('a cover or tags other than the sheet showed are a change: nothing is published', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Harbour Lights',
+      content: doc('The lamps come on at dusk.'),
+    })
+    // The sheet showed one tag and no cover; the earlier editor, on
+    // another device, then set others. The time is the draft's own, so
+    // asking again at it does not pass either.
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, { tags: ['Lighthouses'], updatedAt: d.updatedAt })
+    )
+    const shown = { cover: null, tags: ['Lighthouses'] }
+    for (const change of [
+      { tags: ['Politics'] },
+      { tags: ['Lighthouses', 'Politics'] },
+      { coverImage: 'https://elsewhere.example/cover.png' },
+    ]) {
+      await w.t.run((ctx) =>
+        ctx.db.patch(d.id, {
+          tags: ['Lighthouses'],
+          coverImage: undefined,
+          ...change,
+        })
+      )
+      const base = (await row(w, d.id))!.updatedAt
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown,
+            id: d.id,
+            baseUpdatedAt: base,
+          })
+        ),
+        JSON.stringify(change)
+      ).toBe('draft-changed')
+      // Removing what was shown does not pass either.
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown,
+            id: d.id,
+            baseUpdatedAt: base,
+            removeTags: true,
+            removeCover: true,
+          })
+        ),
+        JSON.stringify(change)
+      ).toBe('draft-changed')
+      expect((await row(w, d.id))!.published).toBe(false)
+    }
+  })
+
+  test('a blank tag is not shown and not published', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Harbour Lights',
+      content: doc('The lamps come on at dusk.'),
+    })
+    await w.t.run((ctx) =>
+      ctx.db.patch(d.id, {
+        tags: [' Lighthouses ', '', '   ', 'Ferries'],
+        coverImage: '  ',
+        updatedAt: d.updatedAt,
+      })
+    )
+    await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: ['Lighthouses', 'Ferries'] },
+      id: d.id,
+      baseUpdatedAt: d.updatedAt,
+    })
+    const published = (await row(w, d.id))!
+    expect(published.tags).toEqual(['Lighthouses', 'Ferries'])
+    expect(published.coverImage).toBeUndefined()
+  })
+
+  describe('pictures', () => {
+    const ORIGIN = 'https://quilltip-test.convex.cloud'
+    const picture = (src: string) => ({
       type: 'doc',
       content: [
         {
           type: 'paragraph',
-          attrs: { onclick: 'x' },
-          content: [{ type: 'text', text: 'Hi.' }],
+          content: [{ type: 'text', text: 'The ferry leaves at seven.' }],
         },
+        { type: 'resizableImage', attrs: { src, alt: 'The ferry' } },
       ],
-    }
-    expect(checkReadingDocument(dirty, sanitizer)).toEqual({
-      ok: false,
-      code: 'document-not-readable',
+    })
+    const pictures = (stored: unknown) =>
+      JSON.stringify(stored).match(/resizableImage/g)?.length ?? 0
+
+    test.each([
+      `${ORIGIN}/api/storage/abc123`,
+      'https://images.unsplash.com/photo-1?w=800&fit=crop',
+    ])('keeps %s through every publish path', async (source) => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const content = picture(source)
+      // write.publish
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content,
+      })
+      await w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+      })
+      expect(pictures((await row(w, d.id))!.content)).toBe(1)
+      expect(JSON.stringify((await row(w, d.id))!.content)).toContain(source)
+      // articles.publishArticle
+      const legacy = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Again',
+        content,
+      })
+      await w.t.run((ctx) =>
+        ctx.db.patch(legacy.id, { excerpt: 'A morning crossing.' })
+      )
+      await w.writer.mutation(api.articles.publishArticle, { id: legacy.id })
+      expect(pictures((await row(w, legacy.id))!.content)).toBe(1)
+      expect(JSON.stringify((await row(w, legacy.id))!.content)).toContain(
+        source
+      )
+      // articles.createArticle, published
+      const created = await w.writer.mutation(api.articles.createArticle, {
+        title: 'The Ferry Once More',
+        content,
+        excerpt: 'A morning crossing.',
+        published: true,
+      })
+      expect(pictures((await row(w, created))!.content)).toBe(1)
+      expect(JSON.stringify((await row(w, created))!.content)).toContain(source)
+    })
+
+    test('with no storage origin, a document with pictures is refused, and nothing is stored', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', '')
+      const w = await setup()
+      const content = picture(`${ORIGIN}/api/storage/abc123`)
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content,
+      })
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown: { cover: null, tags: [] },
+            id: d.id,
+            baseUpdatedAt: d.updatedAt,
+          })
+        )
+      ).toBe('storage-not-configured')
+      const kept = (await row(w, d.id))!
+      expect(kept.published).toBe(false)
+      expect(kept.content).toEqual(content)
+    })
+
+    test('with no storage origin, a picture from a listed host still publishes', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', '')
+      const w = await setup()
+      const source = 'https://images.unsplash.com/photo-1?w=800&fit=crop'
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: picture(source),
+      })
+      await w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+      })
+      const published = (await row(w, d.id))!
+      expect(published.published).toBe(true)
+      expect(pictures(published.content)).toBe(1)
+      expect(JSON.stringify(published.content)).toContain(source)
+    })
+
+    test('a kept cover from another site is refused image-host, and nothing is published', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: doc('The ferry leaves at seven.'),
+      })
+      const cover = 'https://elsewhere.example/cover.png'
+      await w.t.run((ctx) => ctx.db.patch(d.id, { coverImage: cover }))
+      const base = (await row(w, d.id))!.updatedAt
+      const refusal = await refusalOf(
+        w.writer.mutation(api.write.publish, {
+          shown: { cover, tags: [] },
+          id: d.id,
+          baseUpdatedAt: base,
+        })
+      )
+      expect(refusal?.code).toBe('image-host')
+      expect(refusal?.message).toMatch(/elsewhere\.example/)
+      const kept = (await row(w, d.id))!
+      expect(kept.published).toBe(false)
+      expect(kept.coverImage).toBe(cover)
+      // Removed on the sheet, the same draft publishes without it.
+      await w.writer.mutation(api.write.publish, {
+        shown: { cover, tags: [] },
+        id: d.id,
+        baseUpdatedAt: base,
+        removeCover: true,
+      })
+      const published = (await row(w, d.id))!
+      expect(published.published).toBe(true)
+      expect(published.coverImage).toBeUndefined()
+    })
+
+    test('a kept cover on a listed host that the article page would not draw is refused image-not-allowed', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: doc('The ferry leaves at seven.'),
+      })
+      // Allowed host, but past the reading view's address length.
+      const cover = `https://images.unsplash.com/photo-1?q=${'a'.repeat(2_100)}`
+      await w.t.run((ctx) => ctx.db.patch(d.id, { coverImage: cover }))
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown: { cover, tags: [] },
+            id: d.id,
+            baseUpdatedAt: (await row(w, d.id))!.updatedAt,
+          })
+        )
+      ).toBe('image-not-allowed')
+      expect((await row(w, d.id))!.published).toBe(false)
+    })
+
+    test('with no storage origin, a picture from another site is named as such', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', '')
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: picture('https://elsewhere.example/ferry.png'),
+      })
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown: { cover: null, tags: [] },
+            id: d.id,
+            baseUpdatedAt: d.updatedAt,
+          })
+        )
+      ).toBe('image-host')
+    })
+
+    test('a picture from another deployment’s storage is refused with words, never dropped', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const content = picture(
+        'https://another-deployment.convex.cloud/api/storage/abc123'
+      )
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content,
+      })
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown: { cover: null, tags: [] },
+            id: d.id,
+            baseUpdatedAt: d.updatedAt,
+          })
+        )
+      ).toBe('image-host')
+      expect((await row(w, d.id))!.published).toBe(false)
+      await w.t.run((ctx) => ctx.db.patch(d.id, { excerpt: 'A crossing.' }))
+      await expect(
+        w.writer.mutation(api.articles.publishArticle, { id: d.id })
+      ).rejects.toThrow(
+        /An image from another-deployment\.convex\.cloud cannot be used/
+      )
+      await expect(
+        w.writer.mutation(api.articles.createArticle, {
+          title: 'Another Ferry',
+          content,
+          excerpt: 'A crossing.',
+          published: true,
+        })
+      ).rejects.toThrow(
+        /An image from another-deployment\.convex\.cloud cannot be used/
+      )
     })
   })
 
-  test('a document the sanitiser finds too large, or over 800 KB, is too large', () => {
-    expect(checkReadingDocument(doc('too-many'), sanitizer)).toEqual({
+  test('past the reading view’s limits, or over 800 KB, it is too large', () => {
+    const many = {
+      type: 'doc',
+      content: Array.from({ length: 20_001 }, () => ({
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'a' }],
+      })),
+    }
+    expect(publishedDocument(many)).toEqual({
       ok: false,
       code: 'document-too-large',
     })
-    expect(
-      checkReadingDocument(doc('x'.repeat(MAX_DOCUMENT_JSON_BYTES)), sanitizer)
-    ).toEqual({ ok: false, code: 'document-too-large' })
-  })
-
-  test('with no sanitiser wired, only the size is checked', () => {
-    expect(checkReadingDocument(doc('Hi.'), null)).toEqual({ ok: true })
+    expect(publishedDocument(doc('x'.repeat(MAX_DOCUMENT_JSON_BYTES)))).toEqual(
+      {
+        ok: false,
+        code: 'document-too-large',
+      }
+    )
+    expect(new DocumentTooLarge('nodes').name).toBe('DocumentTooLarge')
   })
 })
 
@@ -1157,8 +1640,13 @@ describe('review: publish rules and steps', () => {
     })
     return { id: d.id, updatedAt: (await row(w, d.id))!.updatedAt }
   }
-  const publishOf = (w: World, d: { id: Id<'articles'>; updatedAt: number }) =>
+  const publishOf = (
+    w: World,
+    d: { id: Id<'articles'>; updatedAt: number },
+    tags: string[] = []
+  ) =>
     w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
     })
@@ -1193,7 +1681,7 @@ describe('review: publish rules and steps', () => {
     expect((await row(w, d.id))!.published).toBe(true)
   })
 
-  test('publish counts the article, lists it, anchors its content and keeps search text', async () => {
+  test('publish counts the article, lists it, anchors its content and searches its words', async () => {
     const w = await setup()
     const d = await ready(w, 'Harbour Lights', 'The lamps come on at dusk.')
     await w.t.run((ctx) =>
@@ -1203,7 +1691,9 @@ describe('review: publish rules and steps', () => {
     const expected = await w.t.run(async (ctx) =>
       publishContentAnchor((await ctx.db.get(d.id))!)
     )
-    const result = await publishOf(w, { id: d.id, updatedAt: base.updatedAt })
+    const result = await publishOf(w, { id: d.id, updatedAt: base.updatedAt }, [
+      'Essays',
+    ])
     expect(result.contentHash).toBe(expected.contentHash)
     const other = await ready(
       w,
@@ -1223,9 +1713,11 @@ describe('review: publish rules and steps', () => {
     )
     expect(listed).toMatchObject({ title: 'Harbour Lights' })
     const published = (await row(w, d.id))!
-    expect(published.searchContent).toContain('Notes from the pier')
-    expect(published.searchContent).toContain('Essays')
+    // The words and the writer's tags are searched; the excerpt comes from
+    // the words, not from an earlier editor.
     expect(published.searchContent).toContain('The lamps come on at dusk.')
+    expect(published.searchContent).toContain('Essays')
+    expect(published.searchContent).not.toContain('Notes from the pier')
   })
 
   test('a draft save keeps the stored excerpt and tags in the search text', async () => {
@@ -1269,6 +1761,7 @@ describe('publishing without a receiving address', () => {
       publishContentAnchor((await ctx.db.get(first.id))!)
     )
     const result = await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: first.id,
       baseUpdatedAt: first.updatedAt,
     })
@@ -1292,6 +1785,7 @@ describe('publishing without a receiving address', () => {
       })
     })
     await w.writer.mutation(api.write.publish, {
+      shown: { cover: null, tags: [] },
       id: again.id,
       baseUpdatedAt: (await row(w, again.id))!.updatedAt,
     })

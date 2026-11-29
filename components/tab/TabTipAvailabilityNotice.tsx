@@ -7,7 +7,13 @@ import {
 } from '@/components/payments'
 import { NoticeActionButton } from '@/components/payments/NoticeActionButton'
 import type { TabTipAvailability } from '@/lib/tab-ui/tip-availability'
-import { TAB_ACTIONS, TAB_KEYS, TAB_PAGE, TAB_TIP } from '@/lib/copy/tab'
+import {
+  TAB_ACTIONS,
+  TAB_KEYS,
+  TAB_KEY_PROTECTION,
+  TAB_PAGE,
+  TAB_TIP,
+} from '@/lib/copy/tab'
 
 /**
  * Why the reader cannot tip from the tab here, with its own next step. Shared
@@ -135,6 +141,13 @@ export function TabTipAvailabilityNotice({
           return notice(
             TAB_KEYS.uncheckedTitle,
             TAB_KEYS.uncheckedDetail,
+            walletAction
+          )
+        case 'unprotected':
+          // No protected key can live in this browser: the wallet is the way.
+          return notice(
+            TAB_KEY_PROTECTION.offTitle,
+            TAB_KEY_PROTECTION.offDetail,
             walletAction
           )
       }

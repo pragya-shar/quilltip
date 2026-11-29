@@ -76,14 +76,33 @@ The inputs come from the code, computed on every run:
 - Marking the draft ready starts a run (`ready_for_review`) that plans from
   the changes on the same head, as any ready pull request's push does. That
   run is the one Required can pass.
+- Whether the pull request is a draft is read from the GitHub API when What
+  changed runs, not from the event. A push and a mark-ready seconds apart
+  start two runs in one concurrency group. The one that survives may carry
+  the older draft flag in its event, but it plans from the state at that
+  moment.
+- What changed's first step reads the state with the runner's `gh`, before
+  any of the pull request's code is checked out or run. So only that step
+  has the token. The plan takes its answer as an argument (`draftState` in
+  `scripts/ci/plan.ts`), and Required reads the value the plan used from
+  What changed's `draft` output.
+- When the API gives no answer (an error, a refusal or a hang of more than a
+  minute), the event decides. Then a draft flag gives the draft set and a
+  failed Required, never fewer jobs on a green run. Required fails closed:
+  only `false` counts as ready.
 - The `ci-full` label also runs everything on a draft, for an early full run;
   Required still fails until the pull request is marked ready. Adding the
   label starts no run: it applies from the next push, reopen or mark-ready.
-- **Re-run all jobs** on a draft keeps the draft plan: a re-run uses the
-  event it re-runs, with the labels and the draft flag it had then.
-- Do not re-run an old draft run after marking the pull request ready: it
-  shares the pull request's concurrency group, so it cancels the ready run
-  and puts a failed Required back. Push, or mark the pull request ready again.
+- **Re-run all jobs** on a draft keeps the draft plan while it is a draft.
+  A re-run reads the draft state again, but its labels are the ones its
+  event had.
+- Do not re-run an old draft run after marking the pull request ready:
+  push, or mark the pull request ready again. The old run shares the pull
+  request's concurrency group, so it cancels the ready run.
+  - **Re-run all jobs** then reads the pull request as ready and runs
+    everything (attempt 2), which takes longer.
+  - **Re-run failed jobs** re-runs only Required, with the draft value of
+    the first attempt, so it puts a failed Required back.
 - A problem in the shard list gives a draft the full plan, as it does every
   run (more jobs, never fewer).
 - What a draft does not tell its author: the production build, the

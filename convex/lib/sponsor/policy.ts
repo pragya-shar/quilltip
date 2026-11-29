@@ -447,6 +447,12 @@ export function checkSignedMatchesPrepared(
     if (!Number.isInteger(expiry) || expiry <= 0 || expiry > maxExpiration) {
       refuse('SPONSOR_SIGNED_MISMATCH', 'The signature expiry is out of range.')
     }
+    // An entry left unsigned (a library that signs only V1 credentials leaves
+    // an address-V2 entry's signature empty) is refused here, before any
+    // simulation or fee.
+    if ((b.signature as unknown as { type: string }).type === 'scvVoid') {
+      refuse('SPONSOR_SIGNED_MISMATCH', 'A signed entry carries no signature.')
+    }
     return entry
   })
 }

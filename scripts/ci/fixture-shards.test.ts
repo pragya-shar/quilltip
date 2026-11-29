@@ -6,6 +6,7 @@ import { FIXTURES, SURFACES_GROUP, selectFixtures } from '../fixture-suites'
 import { SURFACE_SUITES } from '../../e2e/suites'
 import { shardSuiteNames } from './plan'
 import { SHARDS, shardProblems } from './shards'
+import { WRITE_PROJECTS } from '../../e2e/fixtures/write/projects'
 
 const workflow = readFileSync(
   path.join(__dirname, '../../.github/workflows/ci.yml'),
@@ -163,6 +164,7 @@ describe('Forcing the full plan', () => {
     DRAFT: 'false',
     FULL_LABEL: 'false',
     RUN_ATTEMPT: '1',
+    DRAFT_NOW: 'false',
   }
 
   it('reads the ci-full label and the draft flag from the pull request', () => {
@@ -174,15 +176,15 @@ describe('Forcing the full plan', () => {
     )
   })
 
-  it('hands the event, the draft flag, the label and the attempt to the planner', () => {
+  it('hands the event, the draft flag, the label, the attempt and the draft state read now to the planner', () => {
     // The choice itself is `modeFor` (scripts/ci/draft-plan.test.ts).
     const command = (env: Record<string, string>) =>
-      `scripts/ci/plan.ts --github --event ${env.EVENT_NAME} --draft ${env.DRAFT} --full-label ${env.FULL_LABEL} --attempt ${env.RUN_ATTEMPT} --base HEAD^1 --head HEAD`
+      `scripts/ci/plan.ts --github --event ${env.EVENT_NAME} --draft ${env.DRAFT} --full-label ${env.FULL_LABEL} --attempt ${env.RUN_ATTEMPT} --draft-now ${env.DRAFT_NOW} --base HEAD^1 --head HEAD`
     for (const env of [
       pr,
       { ...pr, FULL_LABEL: 'true' },
       { ...pr, RUN_ATTEMPT: '2' },
-      { ...pr, EVENT_NAME: 'push', DRAFT: 'false' },
+      { ...pr, EVENT_NAME: 'push', DRAFT: 'false', DRAFT_NOW: '' },
       { ...pr, DRAFT: 'true' },
     ])
       expect(plan(env)).toBe(command(env))
@@ -199,6 +201,9 @@ describe('suites from e2e/suites/', () => {
     expect(own.map((s) => [s.name, s.shard])).toEqual([
       ['add-money', 'add-money'],
       ['signin', 'account'],
+      ['write-phone', 'write-phone'],
+      ['write-wide', 'write-wide'],
+      ['write-webkit-wide', 'write-webkit-wide'],
       ['you', 'account'],
     ])
     for (const suite of own) {
@@ -295,5 +300,45 @@ describe('selectFixtures', () => {
       'Unknown fixture suite: nope'
     )
     expect(() => selectFixtures(['--suite'])).toThrow('one or more')
+  })
+})
+
+describe('the Write spec in three shards', () => {
+  const writeSuites = SURFACE_SUITES.filter(
+    (suite) => suite.config === 'e2e/fixtures/write/playwright.config.ts'
+  )
+  const projectsOf = (suite: (typeof writeSuites)[number]) =>
+    (suite.env.WRITE_PROJECTS ?? '').split(',').filter(Boolean)
+
+  it('names every project of the config exactly once', () => {
+    expect(writeSuites.map((suite) => suite.name)).toEqual([
+      'write-phone',
+      'write-wide',
+      'write-webkit-wide',
+    ])
+    const named = writeSuites.flatMap(projectsOf).sort()
+    expect(named).toEqual(WRITE_PROJECTS.map((p) => p.name).sort())
+  })
+
+  it('runs each project in a shard that installs its engine', () => {
+    for (const suite of writeSuites) {
+      const shard = SHARDS.find((s) => s.shard === suite.shard)!
+      expect(shard.suites.split(','), suite.name).toContain(suite.name)
+      const engines = shard.browsers.split(' ')
+      for (const name of projectsOf(suite)) {
+        const project = WRITE_PROJECTS.find((p) => p.name === name)
+        expect(project, name).toBeDefined()
+        expect(engines, `${suite.name} ${name}`).toContain(project!.engine)
+      }
+    }
+  })
+
+  it('gives each suite its own port, the server the same as the specs', () => {
+    const ports = writeSuites.map((suite) => suite.port)
+    expect(new Set(ports).size).toBe(ports.length)
+    for (const suite of writeSuites) {
+      expect(suite.env.WRITE_FIXTURE_PORT).toBe(String(suite.port))
+      expect(suite.serverEnv?.WRITE_FIXTURE_PORT).toBe(String(suite.port))
+    }
   })
 })

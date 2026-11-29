@@ -316,13 +316,31 @@ describe('create', () => {
   })
 
   test('an article beyond the sentence limit is ARTICLE_TOO_LONG', async () => {
-    const text = Array.from(
+    // In paragraphs of 1,000 sentences: one text node holds at most 50,000
+    // characters on the page (READING_LIMITS.textLength).
+    const lines = Array.from(
       { length: MAX_SHAREABLE_SENTENCES + 1 },
       (_, i) => `Line ${i}.`
-    ).join(' ')
-    const { ids, reader } = await setup(doc(text))
+    )
+    const many = {
+      type: 'doc',
+      content: Array.from(
+        { length: Math.ceil(lines.length / 1000) },
+        (_, p) => ({
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: lines.slice(p * 1000, (p + 1) * 1000).join(' '),
+            },
+          ],
+        })
+      ),
+    }
+    const { ids, reader } = await setup(many)
     expect(await errorData(shareAt(reader, ids.article, 0))).toEqual({
       code: 'ARTICLE_TOO_LONG',
+      reason: 'share-limits',
       maxSentences: MAX_SHAREABLE_SENTENCES,
       maxCharacters: MAX_SHAREABLE_CHARACTERS,
       maxBreaks: MAX_SHAREABLE_BREAKS,

@@ -2,46 +2,10 @@ import { cronJobs } from 'convex/server'
 import { internal } from './_generated/api'
 import { SETTLE_CRON_MINUTES } from './lib/chain/settleSchedule'
 import { SWEEP_RUNS_PER_DAY } from './shares'
+import { TAB_UNACCEPTED_SWEEP } from './lib/chain/tabLedger'
 import { TAB_STATE_WATCH_MINUTES } from './chain/tabStateWatch'
 
 const crons = cronJobs()
-
-// Reconcile recent CONFIRMED article tips against the Stellar blockchain.
-// Runs every 6 hours. The action respects the RECONCILE_TIPS_ENABLED env
-// var — default off means dry-run logs only (no mutations). See
-// convex/reconcileTips.ts for details.
-crons.interval(
-  'reconcile article tips',
-  { hours: 6 },
-  internal.reconcileTips.reconcileArticleTips
-)
-
-// Re-kick highlight tip verification for rows stuck in PENDING past the
-// retry window — covers process crashes mid-chain and indexing delays
-// beyond the in-action retry budget. Exact verification can confirm or fail
-// the tip and update accounting, so this recovery runs unconditionally.
-crons.interval(
-  'recover stuck pending highlight tips',
-  { hours: 6 },
-  internal.reconcileTips.recoverStuckPendingHighlightTips
-)
-
-// Whole-article tips use the same recovery principle, but run more frequently
-// so a reader does not need to keep the confirmation dialog open for a stuck
-// verification attempt to be recovered.
-crons.interval(
-  'recover stuck pending article tips',
-  { minutes: 10 },
-  internal.reconcileTips.recoverStuckPendingArticleTips
-)
-
-// Expired unsigned intents have no accounting value. Linked intent rows stay
-// as an audit trail; the action deletes only a bounded unlinked batch.
-crons.interval(
-  'cleanup expired tip intents',
-  { hours: 1 },
-  internal.reconcileTips.cleanupExpiredTipIntents
-)
 
 // Remove wallet-link challenges a day after they expire.
 crons.interval(
@@ -54,6 +18,14 @@ crons.interval(
   'prune passkey challenges',
   { hours: 6 },
   internal.passkeys.pruneChallenges,
+  {}
+)
+
+// Forget per-caller and per-person passkey limits a day after their window.
+crons.interval(
+  'prune passkey limits',
+  { hours: 6 },
+  internal.passkeys.pruneLimits,
   {}
 )
 
@@ -126,6 +98,26 @@ crons.interval(
   {}
 )
 
+// Payments v2: tab tips prepared but never accepted (a refused or abandoned
+// submit) move from PREPARED to EXPIRED 10 minutes after prepare (#706).
+// Bounded per run; does nothing while there are none.
+crons.interval(
+  'expire unaccepted tab tips',
+  { minutes: 10 },
+  internal.tabs.expireUnacceptedTips,
+  {}
+)
+
+// The same job once a day over every PREPARED row older than the cutoff,
+// newest first, so rows left behind while the 10-minute job did not run are
+// still expired (#706). The same pages of 100; at most 50 pages per table.
+crons.interval(
+  'sweep unaccepted tab tips',
+  { hours: 24 },
+  internal.tabs.expireUnacceptedTips,
+  { ...TAB_UNACCEPTED_SWEEP }
+)
+
 // Payments v2: credit CONFIRMED and MISMATCH direct and batch tips to
 // authorEarnings (section 6.2). Each row is credited once.
 crons.interval(
@@ -170,6 +162,16 @@ crons.interval(
   'check sponsor readiness',
   { minutes: 10 },
   internal.sponsor.checkReadiness,
+  {}
+)
+
+// Fenced tab accounts (events possibly handled out of chain order):
+// reconcile them against the contract (convex/chain/tabReconcile.ts
+// reconcileFenced), a few a call, each fence a bounded number of times.
+crons.interval(
+  'reconcile fenced tab accounts',
+  { minutes: 5 },
+  internal.chain.tabReconcile.reconcileFenced,
   {}
 )
 
