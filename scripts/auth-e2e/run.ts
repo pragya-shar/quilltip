@@ -389,6 +389,9 @@ async function main(): Promise<number> {
       // The deployer passkey accounts are derived from. Only its public key:
       // the sponsor stays off here, so nothing is ever deployed.
       ['SPONSOR_PUBLIC_KEY', Keypair.random().publicKey()],
+      // Making passkeys is closed unless a deployment opens it; this local
+      // backend does, for the passkey tests.
+      ['PASSKEY_REGISTRATION', 'open'],
     ] as const) {
       runOrFail(['x', 'convex', 'env', 'set', name, '--', value], convexEnv)
     }

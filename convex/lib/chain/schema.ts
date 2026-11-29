@@ -726,6 +726,13 @@ export const chainTables = {
     /** Holders of the Tab's `settler` role (`get_role_member`), G addresses. */
     tabSettlers: v.optional(v.array(v.string())),
     /**
+     * The token contract the Tab holds, as its own `config().token` reads:
+     * what the contract holds, not what the settings say
+     * (`tokenContractId`). The token check compares this
+     * (`stateFromChainConfig`); unset, the token counts as not checked.
+     */
+    tabTokenContractId: v.optional(v.string()),
+    /**
      * When one refresh last read all of the Tab's state that tab readiness
      * uses: acceptor keys, settler role holders and pause. A failed read
      * keeps the previous values; readiness counts them only while this is

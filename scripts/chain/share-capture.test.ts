@@ -269,11 +269,22 @@ describe('a tip opened from a share link', () => {
     await publish(w)
     const lines = await sharer.query(api.counts.mySharedLines, {})
     expect(lines).toEqual([
-      {
+      expect.objectContaining({
         articleId: w.s.articleId,
         passageId: 'p-shared-line',
         readers: 2,
-      },
+        code: 'abcdefgh',
+      }),
+    ])
+    expect(Object.keys(lines[0]!).sort()).toEqual([
+      'articleId',
+      'articleTitle',
+      'code',
+      'href',
+      'line',
+      'passageId',
+      'readers',
+      'writerName',
     ])
     // Nobody else reads it, and it carries no amount, time or name.
     expect(
