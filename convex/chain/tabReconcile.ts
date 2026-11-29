@@ -1460,6 +1460,48 @@ export const reconcileFenced = internalMutation({
 })
 
 /**
+ * Before a rollback to code from before the automatic reconciliation
+ * (internal): removes `orderFence.autoTries` and `orderFence.autoAt` from
+ * fenced accounts, which older code refuses when its schema is pushed. The
+ * fence itself stays. Without `apply` it is a dry run that counts them.
+ * One page per call; repeat with `cursor` until `isDone`.
+ *
+ *   bunx convex run chain/tabReconcile:clearAutoTries '{}'
+ *   bunx convex run chain/tabReconcile:clearAutoTries '{"apply":true}'
+ */
+export const clearAutoTries = internalMutation({
+  args: {
+    apply: v.optional(v.boolean()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query('tabAccounts')
+      .withIndex('by_order_fence', (q) => q.gt('orderFence.since', 0))
+      .paginate({ numItems: 500, cursor: args.cursor ?? null })
+    let withFields = 0
+    for (const account of page.page) {
+      const fence = account.orderFence
+      if (!fence) continue
+      if (fence.autoTries === undefined && fence.autoAt === undefined) continue
+      withFields++
+      if (args.apply === true) {
+        await ctx.db.patch(account._id, {
+          orderFence: { since: fence.since, reason: fence.reason },
+        })
+      }
+    }
+    return {
+      apply: args.apply === true,
+      fenced: page.page.length,
+      withFields,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    }
+  },
+})
+
+/**
  * An applying reconciliation of any size (internal):
  *
  *   bunx convex run chain/tabReconcile:runApply '{"reader":"G…","note":"…"}'

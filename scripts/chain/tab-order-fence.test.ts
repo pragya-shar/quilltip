@@ -2013,3 +2013,27 @@ describe('a reconciliation that cannot start', () => {
     ])
   })
 })
+
+describe("clearing the cron's fields before a rollback", () => {
+  it('counts them in a dry run, removes them with apply, and keeps every fence', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    await fencedAt(t, 'backfill', { autoTries: 3, autoAt: 1 })
+    const dry = await t.mutation(internal.chain.tabReconcile.clearAutoTries, {})
+    expect(dry).toMatchObject({
+      apply: false,
+      fenced: 1,
+      withFields: 1,
+      isDone: true,
+    })
+    expect((await account(t)).orderFence?.autoTries).toBe(3)
+    await t.mutation(internal.chain.tabReconcile.clearAutoTries, {
+      apply: true,
+    })
+    const fence = (await account(t)).orderFence
+    expect(fence).toEqual({ since: expect.any(Number), reason: 'backfill' })
+    expect(
+      await t.mutation(internal.chain.tabReconcile.clearAutoTries, {})
+    ).toMatchObject({ withFields: 0 })
+  })
+})

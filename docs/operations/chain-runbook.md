@@ -390,10 +390,19 @@ and run the correction by hand. When 1,000 fences of the epoch are waiting
 and none is due, the log has `CHAIN_TAB_FENCE_AUTO_SCAN_FULL`. Accounts
 marked `reconcileRequired` alone are not reconciled automatically.
 
-Before a rollback to code from before this cron, set
-`TAB_FENCE_AUTO_RECONCILE` off and clear `orderFence.autoTries` and
+Before a rollback to code from before this cron, leave
+`TAB_FENCE_AUTO_RECONCILE` unset and clear `orderFence.autoTries` and
 `orderFence.autoAt` on every fenced account: older code refuses those
-fields when its schema is pushed.
+fields when its schema is pushed. The fences stay.
+
+```bash
+bunx convex run chain/tabReconcile:clearAutoTries '{}'
+bunx convex run chain/tabReconcile:clearAutoTries '{"apply":true}'
+```
+
+Each call handles one page of 500 fenced accounts: repeat with
+`"cursor":"<continueCursor>"` until `isDone`, then run the dry run again
+and check `withFields` is 0 on every page.
 
 ### Handler errors
 
