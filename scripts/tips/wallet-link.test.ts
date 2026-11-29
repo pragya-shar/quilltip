@@ -680,10 +680,10 @@ describe('a change of the receiving address needs a fresh session', () => {
     const t = convexTest(schema, modules)
     const writer = await newUser(t, 'writer')
     await ageSessionTo(t, writer, FRESH_SESSION_MAX_AGE_MS - 1)
-    // The age, read from the stored session, is under the limit by about a ms.
+    // The age, read from the stored session, is under the limit by about a ms (creation times are fractions of a ms).
     const under = FRESH_SESSION_MAX_AGE_MS - (await sessionAge(t, writer))
     expect(under).toBeGreaterThan(0)
-    expect(under).toBeLessThanOrEqual(1)
+    expect(under).toBeLessThan(2)
     await expect(
       as(t, writer).mutation(api.walletLink.createWalletChallenge, {
         address: Keypair.random().publicKey(),
@@ -693,7 +693,7 @@ describe('a change of the receiving address needs a fresh session', () => {
     await ageSessionTo(t, writer, FRESH_SESSION_MAX_AGE_MS + 1)
     const over = (await sessionAge(t, writer)) - FRESH_SESSION_MAX_AGE_MS
     expect(over).toBeGreaterThan(0)
-    expect(over).toBeLessThanOrEqual(1)
+    expect(over).toBeLessThan(2)
     await expect(
       as(t, writer).mutation(api.walletLink.createWalletChallenge, {
         address: Keypair.random().publicKey(),
