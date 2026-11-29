@@ -29,7 +29,11 @@ export const setTestAccount = internalMutation({
       // lower case older accounts were stored in.
       const account = await findPasswordAccount(ctx, args.email)
       if (account.account) user = await ctx.db.get(account.account.userId)
-      else if (account.exists || account.overCap)
+      else if (account.overCap)
+        throw new Error(
+          'Too many accounts have no lookup key to tell which account this address names; pass the userId'
+        )
+      else if (account.exists)
         throw new Error(
           'This address names more than one account; pass the userId'
         )
