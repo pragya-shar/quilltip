@@ -391,18 +391,20 @@ test.describe('a phone too short for the whole opening', () => {
   test('an arrival from inside the app fits the opening too, and clears an old level', async ({
     page,
   }) => {
-    // Too short: the level is fitted again, not the one left on <html>.
+    // Font metrics vary by platform. A client arrival must choose the
+    // same cut as a fresh visit at this size, even with a different old cut.
     await page.setViewportSize({ width: 360, height: 640 })
-    await page.goto('/?arrive=client&stale=3&title=long')
+    await page.goto('/?title=long')
+    const root = page.locator('html')
+    await expect(root).toHaveAttribute('data-today-fit', /^[123]$/)
+    const fresh = (await root.getAttribute('data-today-fit'))!
+    const stale = fresh === '3' ? '1' : '3'
+    await page.goto(`/?arrive=client&stale=${stale}&title=long`)
     const readMore = page
       .getByRole('article')
       .getByRole('link', { name: /^Read more: / })
     await expect(readMore).toBeVisible()
-    expect(
-      await page.evaluate(() =>
-        document.documentElement.getAttribute('data-today-fit')
-      )
-    ).toBe('1')
+    await expect(root).toHaveAttribute('data-today-fit', fresh)
     const box = (await readMore.boundingBox())!
     const bar = (await page.locator('.qt-navbar__list').boundingBox())!
     expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
