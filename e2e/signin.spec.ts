@@ -1150,6 +1150,110 @@ test.describe('the passkey button loads after the page', () => {
   })
 })
 
+// While passkeys cannot be made here a newcomer has none: the email form
+// leads, and the passkey stays under it for people who already have one.
+// When the switch is open the passkey leads. The order is the one known at
+// the form's first paint (`?first-paint=` stands in for the /signin page's
+// server read) and never changes after it.
+test.describe('the order of the ways in follows the passkey switch', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithWebAuthn)
+  })
+  const passkey = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in with a passkey' })
+  const submit = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in', exact: true })
+  const primaries = (page: Page) =>
+    page.locator('.qt-signin [data-variant="primary"]')
+  const above = async (page: Page, a: Locator, b: Locator) => {
+    const [boxA, boxB] = [await a.boundingBox(), await b.boundingBox()]
+    return boxA!.y + boxA!.height <= boxB!.y
+  }
+  const answered = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { registrationAnswered: boolean })
+          .registrationAnswered
+    )
+  const ceremonies = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { passkeyFixture: { ceremonies: number } })
+          .passkeyFixture.ceremonies
+    )
+  async function emailLeads(page: Page) {
+    await expect(passkey(page)).toBeVisible()
+    await expect(submit(page)).toHaveAttribute('data-variant', 'primary')
+    await expect(primaries(page)).toHaveCount(1)
+    await expect(passkey(page)).toHaveAttribute('data-variant', 'quiet')
+    const leadIn = page.getByText('Already have a passkey?')
+    await expect(leadIn).toBeVisible()
+    await expect(page.getByText('Or with your email')).toHaveCount(0)
+    expect(await above(page, submit(page), leadIn)).toBe(true)
+    expect(await above(page, leadIn, passkey(page))).toBe(true)
+    // The email field still comes first for the keyboard.
+    await expect(
+      page.locator('.qt-signin input, .qt-signin button').first()
+    ).toHaveAccessibleName('Email')
+  }
+
+  for (const [name, search] of [
+    ['closed', '?first-paint=closed'],
+    ['not known at mount, not answered', '?passkey-registration=pending'],
+    ['not known at mount, and the read fails', '?passkey-registration=error'],
+  ] as const) {
+    test(`${name}: the email form leads, and the passkey is quiet under it`, async ({
+      page,
+    }) => {
+      await page.goto(`/signin${search}`)
+      await emailLeads(page)
+    })
+  }
+
+  test('open at the first paint: the passkey leads, above the email form, and nothing moves', async ({
+    page,
+  }) => {
+    await page.goto('/signin?first-paint=open&passkey-registration=open')
+    await expect(passkey(page)).toHaveAttribute('data-variant', 'primary')
+    await expect(primaries(page)).toHaveCount(1)
+    await expect(submit(page)).toHaveAttribute('data-variant', 'secondary')
+    await expect(page.getByText('Or with your email')).toBeVisible()
+    await expect(page.getByText('Already have a passkey?')).toHaveCount(0)
+    const email = page.getByLabel('Email')
+    expect(await above(page, passkey(page), email)).toBe(true)
+    const before = (await email.boundingBox())!.y
+    await page.waitForTimeout(500)
+    expect((await email.boundingBox())!.y).toBe(before)
+  })
+
+  test('an open answer that arrives after the first paint moves nothing, and a press meanwhile runs one ceremony', async ({
+    page,
+  }) => {
+    await page.goto('/signin?passkey-registration=late-open')
+    await emailLeads(page)
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    // Marks this button, to see it is the same one after the answer.
+    await passkey(page).evaluate((el) => {
+      ;(el as unknown as { kept: boolean }).kept = true
+    })
+    const email = page.getByLabel('Email')
+    const before = (await email.boundingBox())!.y
+    expect(await answered(page)).toBe(false)
+    await press(passkey(page))
+    await expect.poll(() => answered(page)).toBe(true)
+    await emailLeads(page)
+    expect((await email.boundingBox())!.y).toBe(before)
+    expect(
+      await passkey(page).evaluate(
+        (el) => (el as unknown as { kept?: boolean }).kept === true
+      )
+    ).toBe(true)
+    await expect.poll(() => ceremonies(page)).toBe(1)
+    await page.waitForTimeout(300)
+    expect(await ceremonies(page)).toBe(1)
+  })
+})
+
 test.describe('confirm it is you, over the sheet it was asked from', () => {
   const changeSheet = (page: Page) => sheet(page, 'Where your earnings go')
   const changeButton = (page: Page) =>

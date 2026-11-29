@@ -64,17 +64,22 @@ export function passkeySignInFailure(
 }
 
 /**
- * "Sign in with a passkey", above the email fields in sign-in mode only (a
- * newcomer is offered a passkey by the start sheet; the create form is for
- * people who chose email). It is the form's primary button. Nothing is drawn
- * where the browser has no passkeys. Success joins the form's own wait for
- * the backend; a failure goes to the form's one notice.
+ * "Sign in with a passkey", in sign-in mode only (a newcomer is offered a
+ * passkey by the start sheet; the create form is for people who chose
+ * email). Leading, it is the form's primary button above the email fields.
+ * Otherwise (no passkeys can be made here, so a newcomer has none) it is a
+ * quiet button under the form, for people who already have one. Nothing is
+ * drawn where the browser has no passkeys. Success joins the form's own wait
+ * for the backend; a failure goes to the form's one notice.
  */
 export function PasskeyChoice({
+  lead,
   onSignedIn,
   onFailure,
   hidden,
 }: {
+  /** Above the email form as the primary button; else quiet, under it. */
+  lead: boolean
   onSignedIn: () => void
   /** Called with null when a new try starts, to clear an earlier notice. */
   onFailure: (failure: AuthFailure | null) => void
@@ -103,10 +108,17 @@ export function PasskeyChoice({
   // The server refuses passkeys on this page for good: no press is offered.
   const unavailable = state === 'unavailable'
   return (
-    <div className="qt-signin__passkey" hidden={hidden}>
+    <div
+      className="qt-signin__passkey"
+      data-lead={lead || undefined}
+      hidden={hidden}
+    >
+      {lead ? null : (
+        <p className="qt-signin__passkey-lead-in">Already have a passkey?</p>
+      )}
       <Button
         type="button"
-        variant="primary"
+        variant={lead ? 'primary' : 'quiet'}
         size="l"
         block
         loading={busy}
@@ -129,9 +141,11 @@ export function PasskeyChoice({
             : 'Passkeys did not load. Tap to try again, or use your email.'}
         </p>
       ) : null}
-      <p className="qt-signin__divider">
-        <span>Or with your email</span>
-      </p>
+      {lead ? (
+        <p className="qt-signin__divider">
+          <span>Or with your email</span>
+        </p>
+      ) : null}
     </div>
   )
 }
