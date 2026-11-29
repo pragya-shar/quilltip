@@ -17,14 +17,15 @@ use quilltip_shared::ttl;
 
 use crate::errors::TabError;
 use crate::events::{
-    AcceptorSet, Claimed, Deposited, GiftGranted, GrantKeyRaised, KeyRegistered, KeyRevoked,
-    LimitsSet, Migrated, SessionGranted, TabSettled, TreasurySet, VoucherSkipped,
+    AcceptorSet, Claimed, Deposited, GiftGranted, GrantKeyRaised, GrantLimitsSet, KeyRegistered,
+    KeyRevoked, LimitsSet, Migrated, SessionGranted, TabSettled, TreasurySet, VoucherSkipped,
     WithdrawCancelled, WithdrawStarted, Withdrawn,
 };
 use crate::storage::{
-    self, GiftKey, ReaderAccount, SessionKey, SettleSummary, TabConfig, Voucher, MAX_ACCEPTOR_KEYS,
-    MAX_GRANT_KEY_LIFETIME, MAX_KEY_LIFETIME, MAX_SETTLE_BATCH, SCHEMA_VERSION, SKIP_KEY_EXPIRED,
-    SKIP_KEY_UNKNOWN, SKIP_NOT_ACCEPTED, SKIP_SHORTFALL, SKIP_STALE, WITHDRAW_DELAY,
+    self, GiftKey, GrantDay, GrantLimits, ReaderAccount, SessionKey, SettleSummary, TabConfig,
+    Voucher, MAX_ACCEPTOR_KEYS, MAX_GRANT_KEY_LIFETIME, MAX_KEY_LIFETIME, MAX_SETTLE_BATCH,
+    SCHEMA_VERSION, SKIP_KEY_EXPIRED, SKIP_KEY_UNKNOWN, SKIP_NOT_ACCEPTED, SKIP_SHORTFALL,
+    SKIP_STALE, WITHDRAW_DELAY,
 };
 
 /// Role that may pause.
@@ -90,6 +91,37 @@ fn payload_bytes(
         receipts_root.clone(),
     )
     .to_bytes(e)
+}
+
+/// The admin's grant limits; with none set, every grant is refused.
+fn grant_limits(e: &Env) -> GrantLimits {
+    storage::grant_limits(e).unwrap_or_else(|| err(e, TabError::GrantLimitsUnset))
+}
+
+/// Counts `amount` against the day's budget and the reader's total, or
+/// refuses. A grant of no money counts nothing.
+fn count_grant(e: &Env, limits: &GrantLimits, reader: &Address, amount: i128) {
+    if amount == 0 {
+        return;
+    }
+    let mut day = storage::grant_day(e);
+    day.given = checked_add(e, day.given, amount);
+    if day.given > limits.daily_cap {
+        err(e, TabError::GrantDailyCapReached);
+    }
+    let total = checked_add(e, storage::granted_total(e, reader), amount);
+    if total > limits.reader_cap {
+        err(e, TabError::GrantReaderCapReached);
+    }
+    storage::set_grant_day(e, &day);
+    storage::set_granted_total(e, reader, total);
+}
+
+/// Refuses a granted key's `spend_limit` above `key_cap`.
+fn check_key_cap(e: &Env, limits: &GrantLimits, spend_limit: i128) {
+    if spend_limit > limits.key_cap {
+        err(e, TabError::GrantKeyCapExceeded);
+    }
 }
 
 fn do_deposit(e: &Env, cfg: &TabConfig, reader: &Address, amount: i128) {
@@ -444,9 +476,11 @@ impl QuillTipTab {
     ) -> u32 {
         funder.require_auth();
         access_control::ensure_role(e, &ROLE_GRANTOR, &funder);
+        let limits = grant_limits(e);
         if spend_limit > amount {
             err(e, TabError::GrantCapAboveAmount);
         }
+        check_key_cap(e, &limits, spend_limit);
         check_key_args(e, &public_key, valid_until, spend_limit);
         check_grant_life(e, valid_until);
         if let Some(acct) = storage::account(e, &reader) {
@@ -454,6 +488,7 @@ impl QuillTipTab {
                 err(e, TabError::GrantAccountInUse);
             }
         }
+        count_grant(e, &limits, &reader, amount);
         let cfg = storage::config(e);
         do_deposit_from(e, &cfg, &funder, &reader, amount);
         let gift_after = checked_add(e, storage::gift(e, &reader), amount);
@@ -498,6 +533,7 @@ impl QuillTipTab {
     ) -> u32 {
         funder.require_auth();
         access_control::ensure_role(e, &ROLE_GRANTOR, &funder);
+        let limits = grant_limits(e);
         if amount != 0 {
             if let Some(acct) = storage::account(e, &reader) {
                 if acct.withdraw_unlock != 0 {
@@ -517,6 +553,7 @@ impl QuillTipTab {
                             && storage::is_granted(e, &reader, *id)
                     })
                     .unwrap_or_else(|| err(e, TabError::GrantKeyNotLive));
+                check_key_cap(e, &limits, checked_add(e, k.spend_limit, amount));
                 Some((*id, k))
             }
             GiftKey::New(public_key, valid_until) => {
@@ -538,12 +575,17 @@ impl QuillTipTab {
             }
             gift
         } else {
+            count_grant(e, &limits, &reader, amount);
             let cfg = storage::config(e);
             do_deposit_from(e, &cfg, &funder, &reader, amount);
             let gift_after = checked_add(e, storage::gift(e, &reader), amount);
             storage::set_gift(e, &reader, gift_after);
             gift_after
         };
+        if raised.is_none() {
+            // A new granted key is capped at the whole gift.
+            check_key_cap(e, &limits, gift_after);
+        }
         let key_id = match (key, raised) {
             (_, Some((id, mut k))) => {
                 k.spend_limit = checked_add(e, k.spend_limit, amount);
@@ -718,6 +760,21 @@ impl QuillTipTab {
         storage::claimable(e, &owner)
     }
 
+    /// The admin's grant limits, or none (then every grant is refused).
+    pub fn grant_limits(e: &Env) -> Option<GrantLimits> {
+        storage::grant_limits(e)
+    }
+
+    /// The current grant day (`timestamp / 86_400`) and what grantors gave on it.
+    pub fn grant_day(e: &Env) -> GrantDay {
+        storage::grant_day(e)
+    }
+
+    /// What grantors gave a reader in all.
+    pub fn granted_total(e: &Env, reader: Address) -> i128 {
+        storage::granted_total(e, &reader)
+    }
+
     /// The exact bytes a session key signs for these voucher fields.
     pub fn voucher_payload(
         e: &Env,
@@ -760,6 +817,32 @@ impl QuillTipTab {
         LimitsSet {
             max_balance,
             min_deposit,
+        }
+        .publish(e);
+        ttl::extend_instance(e);
+    }
+
+    /// Sets the grant limits. Admin only: a grantor cannot raise them. Each
+    /// must be positive. The limits are read only by `grant_session` and
+    /// `grant_gift`: no setting can stop a granted key's tips from settling,
+    /// a withdrawal or a revocation.
+    #[only_admin]
+    pub fn set_grant_limits(e: &Env, daily_cap: i128, reader_cap: i128, key_cap: i128) {
+        if daily_cap <= 0 || reader_cap <= 0 || key_cap <= 0 {
+            err(e, TabError::InvalidGrantLimits);
+        }
+        storage::set_grant_limits(
+            e,
+            &GrantLimits {
+                daily_cap,
+                reader_cap,
+                key_cap,
+            },
+        );
+        GrantLimitsSet {
+            daily_cap,
+            reader_cap,
+            key_cap,
         }
         .publish(e);
         ttl::extend_instance(e);

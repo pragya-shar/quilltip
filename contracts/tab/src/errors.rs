@@ -56,4 +56,14 @@ pub enum TabError {
     /// `grant_gift` with no amount, other than `GiftKey::New` onto an
     /// unspent gift.
     GrantNothingToKey = 52,
+    /// A grant while the admin has set no grant limits (`set_grant_limits`).
+    GrantLimitsUnset = 53,
+    /// A grant that would take the day's grants above `daily_cap`.
+    GrantDailyCapReached = 54,
+    /// A grant that would take the reader's grants in all above `reader_cap`.
+    GrantReaderCapReached = 55,
+    /// A grant that would give a granted key a `spend_limit` above `key_cap`.
+    GrantKeyCapExceeded = 56,
+    /// `set_grant_limits` with a limit that is not positive.
+    InvalidGrantLimits = 57,
 }

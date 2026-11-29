@@ -115,7 +115,39 @@ pub enum TabKey {
     /// Present for a key registered by `grant_session`: it spends gift only.
     /// Persistent (see `set_granted`).
     Granted(Address, u32),
+    /// The admin's grant limits (`GrantLimits`). Instance. Absent: every
+    /// grant is refused.
+    GrantLimits,
+    /// What grantors gave on the current grant day (`GrantDay`). Instance.
+    GrantDay,
+    /// What grantors gave a reader in all, ever. Persistent. Absent means 0.
+    GrantedTotal(Address),
 }
+
+/// Limits on grants, set by the admin only (`set_grant_limits`). A grantor
+/// cannot change them.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrantLimits {
+    /// The most all grants together may give in one grant day.
+    pub daily_cap: i128,
+    /// The most all grants together may give one reader, ever.
+    pub reader_cap: i128,
+    /// The highest `spend_limit` a granted key may have.
+    pub key_cap: i128,
+}
+
+/// The grants of one grant day. A grant day is the ledger's close time in
+/// whole days since the Unix epoch, `timestamp / 86_400`: a UTC day.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrantDay {
+    pub day: u64,
+    pub given: i128,
+}
+
+/// Seconds in a grant day.
+pub const GRANT_DAY_SECONDS: u64 = 86_400;
 
 pub fn config(e: &Env) -> TabConfig {
     e.storage()
@@ -262,4 +294,38 @@ pub fn set_granted(e: &Env, reader: &Address, key_id: u32) {
     let k = TabKey::Granted(reader.clone(), key_id);
     e.storage().persistent().set(&k, &true);
     ttl::extend_persistent(e, &k);
+}
+
+pub fn grant_limits(e: &Env) -> Option<GrantLimits> {
+    e.storage().instance().get(&TabKey::GrantLimits)
+}
+
+pub fn set_grant_limits(e: &Env, limits: &GrantLimits) {
+    e.storage().instance().set(&TabKey::GrantLimits, limits);
+}
+
+/// The current grant day and what grantors gave on it (0 on a new day).
+pub fn grant_day(e: &Env) -> GrantDay {
+    let day = e.ledger().timestamp() / GRANT_DAY_SECONDS;
+    match e.storage().instance().get::<_, GrantDay>(&TabKey::GrantDay) {
+        Some(stored) if stored.day == day => stored,
+        _ => GrantDay { day, given: 0 },
+    }
+}
+
+pub fn set_grant_day(e: &Env, grant_day: &GrantDay) {
+    e.storage().instance().set(&TabKey::GrantDay, grant_day);
+}
+
+pub fn granted_total(e: &Env, reader: &Address) -> i128 {
+    e.storage()
+        .persistent()
+        .get(&TabKey::GrantedTotal(reader.clone()))
+        .unwrap_or(0)
+}
+
+pub fn set_granted_total(e: &Env, reader: &Address, total: i128) {
+    let key = TabKey::GrantedTotal(reader.clone());
+    e.storage().persistent().set(&key, &total);
+    ttl::extend_persistent(e, &key);
 }

@@ -570,6 +570,38 @@ Events:
 
 Errors: 48 `GrantCapAboveAmount`, 49 `GrantAccountInUse`, 50 `GrantKeyNotLive`, 51 `GrantNotStarted`, 52 `GrantNothingToKey`.
 
+### Grant limits
+
+The admin bounds what grantors can give, so the bound holds on chain whatever the server or a stolen grantor key does.
+
+| Function                                                     | Auth  | Preconditions                                       | Effects and events                                                      |
+| ------------------------------------------------------------ | ----- | --------------------------------------------------- | ----------------------------------------------------------------------- |
+| `set_grant_limits(daily_cap, reader_cap, key_cap)`           | admin | each `> 0` (`InvalidGrantLimits`)                   | Stores `GrantLimits`. Emits `GrantLimitsSet`.                           |
+| `grant_limits() -> Option<GrantLimits>`                      | none  |                                                     | View. `None` until the admin sets them.                                 |
+| `grant_day() -> GrantDay`, `granted_total(reader) -> i128`   | none  |                                                     | Views: the current grant day and what it gave; what a reader was given. |
+
+The rules, checked in `grant_session` and `grant_gift` before any transfer:
+
+- **L-1: with no limits set, every grant is refused** (`GrantLimitsUnset`). After an in-place upgrade from code without limits, grants stay refused until the admin sets them.
+- **L-2: only the admin sets the limits.** A grantor cannot raise them.
+- **L-3: a daily budget.** A grant day is the ledger's close time in whole days since the Unix epoch, `timestamp / 86_400` (a UTC day). The amounts of all grants on one grant day never add up to more than `daily_cap` (`GrantDailyCapReached`). A new grant day starts at 0.
+- **L-4: a per-reader total.** The amounts granted to one reader, ever, never add up to more than `reader_cap` (`GrantReaderCapReached`).
+- **L-5: a per-key cap.** No granted key gets a `spend_limit` above `key_cap` (`GrantKeyCapExceeded`): the `spend_limit` of `grant_session`, a key raised by `Raise`, and a `New` key capped at the whole gift.
+- **L-6: a refused grant changes nothing.** The call fails, so its transfer and its counts are rolled back. A grant with no money (`New` with `amount == 0`) counts nothing.
+- **L-7: only grants read the limits.** No value of the limits can stop a granted key's tips from settling, a withdrawal or a revocation, so lowering them never strands a gift already given.
+
+Arithmetic is checked (`Overflow`). A refused call cannot publish an event, because a failed invocation's events are discarded with its state; a refusal is visible as its error code in the transaction result.
+
+Storage: `GrantLimits` and `GrantDay` in instance storage, and `GrantedTotal(Address)`, a persistent `i128` extended when written. They are new `TabKey` variants. `TabConfig` and every earlier entry are unchanged, so no migration is needed (`SCHEMA_VERSION` stays 1).
+
+| Event            | Topics             | Data                                   |
+| ---------------- | ------------------ | -------------------------------------- |
+| `GrantLimitsSet` | `grant_limits_set` | `daily_cap`, `reader_cap`, `key_cap`   |
+
+Errors: 53 `GrantLimitsUnset`, 54 `GrantDailyCapReached`, 55 `GrantReaderCapReached`, 56 `GrantKeyCapExceeded`, 57 `InvalidGrantLimits`.
+
+With the limits, a stolen grantor key, alone or with a settler or acceptor key, can give at most `daily_cap` a day and `reader_cap` per reader of new gifts, on top of the gifts already unspent, until the admin changes the limits or revokes its role.
+
 Rollback to code without these rules, and forward again:
 
 1. Switch grants off.
