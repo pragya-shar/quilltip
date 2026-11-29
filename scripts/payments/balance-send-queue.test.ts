@@ -13,7 +13,7 @@ import {
   type QueueSigner,
 } from '../../lib/payments/send-queue'
 import type { JobStatus } from '../../lib/payments/tip-machine'
-import type { TabTipOutcome } from '../../lib/tab-ui/tip-flow'
+import { convexErrorCode, type TabTipOutcome } from '../../lib/tab-ui/tip-flow'
 
 const A: QueueBinding = { userId: 'user-a', readerAddress: 'GREADERA' }
 const B: QueueBinding = { userId: 'user-b', readerAddress: 'GREADERB' }
@@ -484,5 +484,82 @@ describe('a job is bound to its user, not only to its address', () => {
     expect(outbox.list(A.userId).map((e) => e.requestId)).toEqual([
       tip.requestId,
     ])
+  })
+})
+
+describe('a job asks before each call to the server', () => {
+  /** A signer that prepares, lets the session change, then submits: as
+   * the tip flow does, a refused call becomes a refusal outcome. */
+  function twoCalls(user: QueueBinding, between: () => void): QueueSigner {
+    return {
+      scope: { readerAddress: user.readerAddress },
+      async send(e, _keyId, deps) {
+        try {
+          await deps.prepareTip({
+            requestId: e.requestId,
+          } as unknown as Parameters<typeof deps.prepareTip>[0])
+          between()
+          await deps.submitTip({} as Parameters<typeof deps.submitTip>[0])
+        } catch (error) {
+          return { kind: 'refused', ...convexErrorCode(error)! }
+        }
+        return {
+          kind: 'accepted',
+          receiptId: `r-${e.requestId}`,
+          amount: e.estimate,
+          writer: 'GWRITER',
+          alreadyAccepted: false,
+        }
+      },
+    }
+  }
+
+  function run(allowedAfter: boolean | (() => boolean)) {
+    const outbox = createOutbox(memoryStore())
+    const calls: string[] = []
+    const reports: Array<[string, JobStatus]> = []
+    let allowed = true
+    const signer = twoCalls(A, () => {
+      allowed =
+        typeof allowedAfter === 'function' ? allowedAfter() : allowedAfter
+    })
+    const queue = createSendQueue(A, {
+      context: () => ({ binding: A, signer, keyId: 0 }),
+      outbox,
+      mayStart: () => allowed,
+      convex: {
+        prepareTip: (async () => {
+          calls.push('prepare')
+          return {}
+        }) as never,
+        submitTip: (async () => {
+          calls.push('submit')
+          return {}
+        }) as never,
+      },
+      newRequestId: () => `fresh-${++seq}`,
+      report: (id, job) => reports.push([id, job]),
+    })
+    return { outbox, calls, reports, queue }
+  }
+
+  it('makes no submit once the session names someone else, and keeps the entry', async () => {
+    const { outbox, calls, reports, queue } = run(false)
+    const e = entry(A)
+    outbox.put(e)
+    queue.enqueue(e)
+    await queue.idle()
+    expect(calls).toEqual(['prepare'])
+    expect(outbox.list(A.userId).map((x) => x.requestId)).toContain(e.requestId)
+    expect(reports.filter(([, job]) => job.status === 'failed')).toEqual([])
+  })
+
+  it('submits when the session still names its reader', async () => {
+    const { outbox, calls, queue } = run(true)
+    const e = entry(A)
+    outbox.put(e)
+    queue.enqueue(e)
+    await queue.idle()
+    expect(calls).toEqual(['prepare', 'submit'])
   })
 })

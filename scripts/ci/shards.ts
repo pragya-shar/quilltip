@@ -82,24 +82,14 @@ export function shardProblems(
 }
 
 export const SHARDS: readonly Shard[] = [
-  {
-    shard: 'presentation',
-    suites: 'nft,recovery',
-    browsers: 'chromium',
-  },
+  { shard: 'presentation', suites: 'recovery', browsers: 'chromium' },
   { shard: 'payments', suites: 'payments', browsers: 'chromium' },
   { shard: 'wallet', suites: 'wallet', browsers: 'chromium' },
-  { shard: 'article-tips', suites: 'article-tips', browsers: 'chromium' },
-  // Every state in Chromium; keyboard, focus and results in WebKit.
+  // Article images (#615): the server HTML, the read-only body and the
+  // writing editor, in Chromium and WebKit.
   {
-    shard: 'tips-v2',
-    suites: 'tips-v2,article-images,passage-touch',
-    browsers: 'chromium webkit',
-  },
-  // Every state in Chromium; the transfer footer's layout in WebKit.
-  {
-    shard: 'nft-v2',
-    suites: 'nft-v2,tip-code-split',
+    shard: 'article-images',
+    suites: 'article-images',
     browsers: 'chromium webkit',
   },
   // The tab session-key suite runs in all three engines.

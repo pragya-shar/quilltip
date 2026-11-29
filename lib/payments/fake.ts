@@ -521,7 +521,8 @@ export function fakeRuntime(
   const views = fakePayments(name, options)
   return {
     useBalance: () => views.balance,
-    useTip: () => views.tip,
+    // The fake has one control: the target and the id are not read.
+    useTip: (_target, _meta, _id) => views.tip,
     useActivity: (role) =>
       role === 'reader' ? views.readerActivity : views.writerActivity,
     useEarnings: () => views.earnings,

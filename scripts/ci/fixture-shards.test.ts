@@ -256,8 +256,10 @@ describe('suites from e2e/suites/', () => {
     expect(selectFixtures(['--suite', '@surfaces'], [extra])).toEqual([extra])
     expect(selectFixtures(['--suite', '@surfaces'], [])).toEqual([])
     expect(
-      selectFixtures(['--suite', 'nft,@surfaces'], [extra]).map((f) => f.name)
-    ).toEqual(['nft', 'read-article'])
+      selectFixtures(['--suite', 'recovery,@surfaces'], [extra]).map(
+        (f) => f.name
+      )
+    ).toEqual(['recovery', 'read-article'])
   })
 })
 
@@ -268,8 +270,8 @@ describe('selectFixtures', () => {
 
   it('selects named suites in either form, in list order', () => {
     expect(
-      selectFixtures(['--suite', 'recovery,nft']).map((f) => f.name)
-    ).toEqual(['nft', 'recovery'])
+      selectFixtures(['--suite', 'payments,recovery']).map((f) => f.name)
+    ).toEqual(['recovery', 'payments'])
     expect(selectFixtures(['--suite=tab']).map((f) => f.name)).toEqual(['tab'])
   })
 

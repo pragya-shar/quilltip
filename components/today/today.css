@@ -110,6 +110,31 @@
     margin-block-start: var(--qt-space-8);
     padding-inline: var(--qt-space-1);
   }
+  /* Stored text sets its own direction: an Arabic title or paragraph runs
+   * right to left, with its full stop at its end. */
+  .qt-today__opening .qt-heading,
+  .qt-today__prose > p,
+  .qt-today__peek,
+  .qt-today__row-title,
+  .qt-today__clamp,
+  .qt-today__item-first {
+    unicode-bidi: plaintext;
+  }
+  /* Right-to-left text (marked on the server) is a plain block cut at its
+   * last line (no ellipsis), with no line clamp, so its lines start at the
+   * right in WebKit too. */
+  .qt-today__item-title > .qt-today__clamp[dir='rtl'] {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+    max-height: 3lh;
+  }
+  .qt-today__item-first[dir='rtl'] {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+    max-height: 2lh;
+  }
   .qt-today__opening .qt-heading {
     margin: 0;
     overflow-wrap: break-word;
@@ -177,8 +202,38 @@
     mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.45), transparent 80%);
     user-select: none;
   }
-  .qt-today__text[data-continues] + .qt-today__onward {
+  .qt-today__text[data-continues] ~ .qt-today__onward {
     margin-block-start: var(--qt-space-2);
+  }
+
+  /* A phone too short for the whole opening shows a shorter one, so Read
+   * more is on the first screen: the script in TodayOpening sets
+   * data-today-fit (1 to 3) before the first paint. Each level hides the
+   * words past its cut (data-l) and shows its own faded line, Read more and
+   * time left (data-fit lists the levels a part serves). With no script,
+   * level 0: the whole opening. The space Read more keeps clear of the bar
+   * is the opening's scroll margin, which the script reads. */
+  .qt-today__opening {
+    scroll-margin-bottom: calc(
+      var(--qt-nav-h) + var(--qt-space-3) + var(--qt-safe-bottom) +
+        var(--qt-space-2)
+    );
+  }
+  @media (min-width: 64rem) {
+    .qt-today__opening {
+      scroll-margin-bottom: 0;
+    }
+  }
+  :root:not([data-today-fit])
+    .qt-today__opening
+    [data-fit]:not([data-fit~='0']),
+  :root[data-today-fit='1'] .qt-today__opening [data-fit]:not([data-fit~='1']),
+  :root[data-today-fit='2'] .qt-today__opening [data-fit]:not([data-fit~='2']),
+  :root[data-today-fit='3'] .qt-today__opening [data-fit]:not([data-fit~='3']),
+  :root[data-today-fit='1'] .qt-today__prose [data-l='1'],
+  :root[data-today-fit='2'] .qt-today__prose :is([data-l='1'], [data-l='2']),
+  :root[data-today-fit='3'] .qt-today__prose [data-l] {
+    display: none;
   }
   .qt-today__onward {
     display: flex;
@@ -209,6 +264,10 @@
   }
   .qt-today__item {
     position: relative;
+    /* WebKit gives a list item text-align: -webkit-match-parent, which it
+     * resolves to left in a left-to-right list and its children inherit,
+     * so right-to-left text in the item started at the left. */
+    text-align: start;
     padding: var(--qt-space-5) var(--qt-space-1);
     /* Rounded for the press background only; the line under the item is
      * straight, drawn below. */
@@ -230,15 +289,31 @@
       background: var(--qt-hover);
     }
   }
+  /* A title in the list stops at three lines; it is read whole on the
+   * article. */
   .qt-today__item-title {
     margin: 0;
     font-size: var(--qt-text-ui-l);
     overflow-wrap: break-word;
   }
+  .qt-today__item-title > .qt-today__clamp {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+  }
   .qt-today__item-title.qt-heading[data-variant='title'] {
     font-size: 1.25rem;
   }
+  /* The first sentence, two lines at most, so every item keeps one
+   * rhythm. The whole sentence stays in the page for screen readers. */
   .qt-today__item-first {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
     margin: var(--qt-space-2) 0 var(--qt-space-3);
     font-family: var(--qt-font-read);
     font-size: var(--qt-text-ui-l);

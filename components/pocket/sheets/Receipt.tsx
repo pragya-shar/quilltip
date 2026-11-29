@@ -1,6 +1,7 @@
 'use client'
 
 import '../pocket.css'
+import { Button } from '@/system/components/Button'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { TextLink } from '@/system/components/TextLink'
 import { sheetStack } from '@/shell/sheetStack'
@@ -10,6 +11,7 @@ import type { ActivityItem } from '@/lib/pocket/types'
 import { recordHref, rowWords, whenLong } from '../copy'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount } from '../rowAmount'
+import { paymentsStore } from '@/lib/payments/store'
 import { AddMoneyLink } from '../money/AddMoneyLink'
 
 export type ReceiptProps = { item: ActivityItem }
@@ -95,7 +97,21 @@ export default function ReceiptBody({
           ) : null}
         </dl>
       </div>
-      {reader && words.waitingForBalance ? (
+      {reader && item.waiting && item.requestId ? (
+        // Sent only by this press, once, for the reader it belongs to.
+        <div className="qt-pocket__add">
+          <p className="qt-pocket__fine">{words.long}</p>
+          <Button
+            variant="primary"
+            onClick={() => {
+              paymentsStore.sendWaiting(item.requestId!)
+              close()
+            }}
+          >
+            {`Send ${item.amount.display}`}
+          </Button>
+        </div>
+      ) : reader && words.waitingForBalance ? (
         // What to do, with the action beside it.
         <div className="qt-pocket__add">
           <p className="qt-pocket__fine">{words.long}</p>
