@@ -78,12 +78,7 @@ export const storeChainConfig = internalMutation({
     nftThresholdToken: v.optional(v.string()),
     tabAcceptorKeys: v.optional(v.array(v.string())),
     tabSettlers: v.optional(v.array(v.string())),
-    /**
-     * The Tab's `config().token`. Null: the view answered and the token was
-     * not a contract address; the stored token is then removed, so a value
-     * read earlier never stands in for this read.
-     */
-    tabTokenContractId: v.optional(v.union(v.string(), v.null())),
+    tabTokenContractId: v.optional(v.string()),
     tabStateReadAt: v.optional(v.number()),
     paused: v.object({
       core: v.optional(v.boolean()),
@@ -116,18 +111,10 @@ export const storeChainConfig = internalMutation({
       value === undefined || !Number.isFinite(value)
         ? undefined
         : Math.min(value, now)
-    const {
-      startedAt,
-      tabStateReadAt: givenReadAt,
-      tabTokenContractId: givenToken,
-      ...values
-    } = args
+    const { startedAt, tabStateReadAt: givenReadAt, ...values } = args
     const tabStateReadAt = pastTime(givenReadAt)
     const row = {
       ...values,
-      ...(typeof givenToken === 'string'
-        ? { tabTokenContractId: givenToken }
-        : {}),
       ...(tabStateReadAt === undefined ? {} : { tabStateReadAt }),
       refreshedAt: pastTime(startedAt) ?? now,
     }
@@ -190,8 +177,6 @@ export const storeChainConfig = internalMutation({
       // Same set: a view that failed this time keeps its previous value.
       await ctx.db.patch(existing._id, {
         ...row,
-        // A token read that was not an address removes the stored one.
-        ...(givenToken === null ? { tabTokenContractId: undefined } : {}),
         paused: { ...existing.paused, ...args.paused },
         lastError: args.lastError,
       })
@@ -349,19 +334,21 @@ export const refreshChainConfig = internalAction({
     // What the Tab holds, from its own config. Readiness compares it with
     // TOKEN_CONTRACT_ID (cause `token_mismatch`, logged below with the other
     // causes), and so does the per-token check (`stateFromChainConfig`).
-    // Undefined: the view failed, and the stored token stays (it ages out
-    // with the rest of the Tab state). Null: the view answered without a
-    // contract address, so no token counts as read.
-    const tabTokenContractId = !tabConfig
-      ? undefined
-      : (tabConfig.token ?? null)
-    if (tabTokenContractId === null) {
+    // A view that failed, or answered with a token that is not a contract
+    // address, keeps the stored token. Such a refresh does not count as a
+    // whole read of the Tab (`tabStateReadAt` below), so a kept mismatch
+    // keeps refusing and a kept good token ages out to `config_missing`.
+    const tabTokenContractId = tabConfig?.token
+    const tokenUnread =
+      tabConfig !== undefined && tabTokenContractId === undefined
+    if (tokenUnread) {
       errors.push('config: token is not a contract address')
     }
     // Every part of the Tab's state that readiness uses was read in this
     // refresh: it counts as read when the refresh began.
     const tabStateReadAt =
       tabAcceptorKeys !== undefined &&
+      !tokenUnread &&
       tabSettlers !== undefined &&
       paused.tab !== undefined
         ? startedAt
@@ -458,8 +445,9 @@ async function readTabConfig(
     }
     return bytesToHex(key)
   })
-  // A token that does not read as a contract address is left unread: the
-  // token check then fails, while the acceptor keys still count.
+  // A token that does not read as a contract address is left unread. The
+  // refresh then keeps the stored token and does not count the Tab as read
+  // whole.
   const token =
     typeof config.token === 'string' && StrKey.isValidContract(config.token)
       ? config.token

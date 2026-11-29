@@ -662,6 +662,18 @@ describe('with two balance contracts, each token is ready on its own', () => {
     ).toEqual({ usdc: ['settler_unset'], xlm: ['settler_unset'] })
   })
 
+  it('a USDC contract is ready while TOKEN_CONTRACT_ID names the XLM token', () => {
+    // The rule for today's single contract compares a row's token with
+    // TOKEN_CONTRACT_ID; a second contract's state is never compared with
+    // it, only with its own registry entry.
+    expect(two.TOKEN_CONTRACT_ID).toBe(NATIVE)
+    const usdc = heldDeploymentTokens(two).find((t) => t.id === 'usdc')!
+    expect(tokenReadiness(two, usdc, usdcState())).toMatchObject({
+      ready: true,
+      causes: [],
+    })
+  })
+
   it('lists causes in one fixed order, the token check last', () => {
     expect(TOKEN_READINESS_CAUSES).toEqual(TAB_READINESS_CAUSES)
     expect(TOKEN_READINESS_CAUSES.at(-1)).toBe('token_mismatch')

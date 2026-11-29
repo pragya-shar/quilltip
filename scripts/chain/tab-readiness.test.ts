@@ -672,42 +672,39 @@ describe('tab tip readiness (#692)', () => {
       async (ctx) => (await ctx.db.query('chainConfig').first())!
     )
     expect(other.tabTokenContractId).toBe(CORE)
-    // A token that is not an address: the earlier token is removed, so it
-    // never stands in for this read; the acceptor keys still count, and the
-    // refresh says why. With no token read the rule for one contract has
-    // its meaning from before the token was read; the per-token rule reads
-    // the token as unread (not ready).
-    tabToken = null
-    errors.mockClear()
-    await t.action(internal.chain.config.refreshChainConfig, {})
-    const kept2 = await t.run(
-      async (ctx) => (await ctx.db.query('chainConfig').first())!
-    )
-    expect(kept2.tabTokenContractId).toBeUndefined()
-    expect(kept2.tabAcceptorKeys).toEqual([ACCEPTOR_PUBLIC])
-    expect(kept2.lastError).toContain('config: token is not a contract address')
-    expect(mismatch()).toEqual([])
-    // A G address is not a token contract: refused the same way.
-    tabToken = SETTLER.publicKey()
-    errors.mockClear()
-    await t.action(internal.chain.config.refreshChainConfig, {})
-    const notContract = await t.run(
-      async (ctx) => (await ctx.db.query('chainConfig').first())!
-    )
-    expect(notContract.tabTokenContractId).toBeUndefined()
-    expect(notContract.lastError).toContain(
-      'config: token is not a contract address'
-    )
-    // A whole-view failure keeps the last token; it ages out with the rest
-    // of the Tab state (`tabStateReadAt` does not move).
-    tabToken = CORE
-    await t.action(internal.chain.config.refreshChainConfig, {})
+    // A token that is not an address: the stored token stays and the Tab
+    // does not count as read whole, so a kept mismatch keeps refusing (it
+    // never turns back to ready on a bad read) and a kept good token ages
+    // out with the rest of the Tab state. The refresh says why.
+    const before = other.tabStateReadAt
+    for (const bad of [null, SETTLER.publicKey()]) {
+      // null: not an address at all; a G address: not a contract.
+      tabToken = bad
+      vi.advanceTimersByTime(60_000)
+      errors.mockClear()
+      await t.action(internal.chain.config.refreshChainConfig, {})
+      const kept2 = await t.run(
+        async (ctx) => (await ctx.db.query('chainConfig').first())!
+      )
+      expect(kept2.tabTokenContractId, String(bad)).toBe(CORE)
+      expect(kept2.tabStateReadAt, String(bad)).toBe(before)
+      expect(kept2.tabAcceptorKeys).toEqual([ACCEPTOR_PUBLIC])
+      expect(kept2.lastError).toContain(
+        'config: token is not a contract address'
+      )
+      expect(mismatch(), String(bad)).toHaveLength(1)
+      expect(
+        (await t.query(api.chain.config.getChainConfig, {})).tabReady
+      ).toBe(false)
+    }
+    // A whole-view failure keeps the last token too.
     configDown = true
     await t.action(internal.chain.config.refreshChainConfig, {})
     const viewDown = await t.run(
       async (ctx) => (await ctx.db.query('chainConfig').first())!
     )
     expect(viewDown.tabTokenContractId).toBe(CORE)
+    expect(viewDown.tabStateReadAt).toBe(before)
     configDown = false
     tabToken = TOKEN
     errors.mockClear()
@@ -724,7 +721,7 @@ describe('the token the Tab holds', () => {
     t: T,
     o: {
       tab: string
-      token?: string | null
+      token?: string
       startedAt: number
     }
   ) =>
@@ -754,15 +751,12 @@ describe('the token the Tab holds', () => {
     expect((await row(t)).tabTokenContractId).toBeUndefined()
   })
 
-  it('the same Tab keeps its token when the view failed and drops it when the token was not an address', async () => {
+  it('the same Tab keeps its token when no token was read', async () => {
     const t = convexTest(schema, modules)
     await store(t, { tab: TAB, token: CORE, startedAt: T0 })
     vi.setSystemTime(T0 + 1_000)
     await store(t, { tab: TAB, startedAt: T0 + 1_000 })
     expect((await row(t)).tabTokenContractId).toBe(CORE)
-    vi.setSystemTime(T0 + 2_000)
-    await store(t, { tab: TAB, token: null, startedAt: T0 + 2_000 })
-    expect((await row(t)).tabTokenContractId).toBeUndefined()
   })
 })
 
