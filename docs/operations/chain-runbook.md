@@ -187,12 +187,13 @@ lag alert.
 functions on the live deployment, outside a maintenance window. It replaces
 the dashboard for the daily reconciliation dry run.
 
-| Function                            | Arguments                 | Used in                                                         |
-| ----------------------------------- | ------------------------- | --------------------------------------------------------------- |
-| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}` | [Stale settlement reserves](#stale-settlement-reserves), step 2 |
-| `chain/config:getChainConfig`       | none                      | Cutover stages 1 and 3                                          |
-| `earningsTotalsBackfill:progress`   | none                      | Cutover stage 5A and section 9                                  |
-| `articleImageHosts:countImageHosts` | none                      | Cutover stage 1, step 4                                         |
+| Function                            | Arguments                                                  | Used in                                                                 |
+| ----------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}`                                  | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
+| `chain/config:getChainConfig`       | none                                                       | Cutover stages 1 and 3                                                  |
+| `earningsTotalsBackfill:progress`   | none                                                       | Cutover stage 5A and section 9                                          |
+| `articleImageHosts:countImageHosts` | none                                                       | Cutover stage 1, step 4                                                 |
+| `auth:planEmailKeys`                | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
 
 Every other function, argument or value is refused. The tool never sends
 `apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).
@@ -252,6 +253,70 @@ directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,
 
 There is no read-only function for the settler's last run yet. Check it in the
 dashboard's cron jobs list (`settle due tab vouchers`).
+
+## Email lookup key step
+
+Every sign-in flow finds a password account by its exact stored address, or
+else by its lookup key: the address with spaces at either end dropped and
+the letters A to Z in lower case, nothing else. The stored address and the
+user's email stay as entered, and mail goes only there. A new account gets
+its key at sign-up. Accounts stored before keys are found by a capped scan
+of the accounts without a key (1,000), so sign-in, sign-up and reset are
+correct before, during and after this step; the step only makes those reads
+fewer. It writes the key and nothing else, so the release that carries the
+key can be deployed ahead of it, and a code rollback leaves every address as
+it was. A rollback deploy must keep the `authAccounts` schema with
+`emailKey` and its index: keys exist from the first sign-up after the deploy,
+and Convex refuses a schema that stored documents do not match. Deploy the
+earlier functions with that schema (a rollback commit prepared with the
+release).
+
+1. Deploy the release that carries the key.
+2. Run the dry run, page by page, with the
+   [read-only tool](#read-only-operations-on-the-live-deployment). Pass
+   `continueCursor` back as `cursor` until `isDone`:
+
+   ```bash
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}' > <private folder>/email-keys-0001.json
+   ```
+
+   **The output holds email addresses.** It goes into the private folder
+   only, never into an issue, a pull request, a commit or a shared chat.
+   Number each page with four digits so the shell reads the files in page order.
+   Each row has `accountId`, `storedId`, `key`, `keyed` and `sharesKey`.
+
+3. Choose the accounts to key, offline, from the saved pages:
+
+   ```bash
+   bun scripts/email-keys-plan.ts <private folder>/email-keys-*.json
+   ```
+
+   It prints counts and account ids only, never an address. An account is
+   listed only when it has no key and no other account, keyed or not, has
+   its key. Two accounts not yet keyed that differ only by case both show
+   `sharesKey: false` in the dry run, so do not choose from that field
+   alone. The helper groups all pages by key, and every account in a group
+   of two or more is left for review. It prints account IDs only after it verifies every
+   cursor from the first page through the final page. If any page is missing
+   or out of order, it exits with 1. Supply the complete set in order.
+
+4. For each listed id, a window operation with exactly that id
+   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+
+   ```bash
+   bun scripts/live-window.ts run convex-run auth:applyEmailKey '{"accountId":"<accountId>"}'
+   ```
+
+   It writes the key and nothing else, and answers `keyed`. `shared`
+   should not occur for a listed id; if it does, stop and review.
+   `already-keyed`, `not-password` and `missing` write nothing, and running
+   it again answers `already-keyed`. Signed-in people stay signed in.
+
+5. Run the dry run and the helper again into new files. Check: `To key: 0`,
+   and `keyed` equals the accounts less those in shared keys. The shared
+   keys are for the owner to decide by hand; each address in a group still
+   opens with its exact spelling.
 
 ## Stale settlement reserves
 

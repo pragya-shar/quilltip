@@ -101,6 +101,21 @@ describe('read-only path: every runbook command', () => {
     // Cutover stage 1, step 4.
     [['articleImageHosts:countImageHosts'], '{}'],
     [['articleImageHosts:countImageHosts', '{}'], '{}'],
+    // Email lookup keys: the dry run, page by page.
+    [
+      [
+        'auth:planEmailKeys',
+        '{"paginationOpts":{"numItems":200,"cursor":null}}',
+      ],
+      '{"paginationOpts":{"numItems":200,"cursor":null}}',
+    ],
+    [
+      [
+        'auth:planEmailKeys',
+        `{"paginationOpts":{"cursor":"${'c'.repeat(40)}","numItems":50}}`,
+      ],
+      `{"paginationOpts":{"cursor":"${'c'.repeat(40)}","numItems":50}}`,
+    ],
   ])('allows %j', (args, sent) => {
     const decision = evaluateLiveRead(args, READ_ENV, READ_FACTS)
     expect(decision.request?.convexArgs).toEqual(['run', args[0], sent])
@@ -115,8 +130,34 @@ describe('read-only path: every runbook command', () => {
       'chain/tabReconcile:run',
       'chain/config:getChainConfig',
       'earningsTotalsBackfill:progress',
+      'auth:planEmailKeys',
       'articleImageHosts:countImageHosts',
     ])
+  })
+
+  it.each([
+    // The dry run: page options exactly, nothing else.
+    ['auth:planEmailKeys', undefined],
+    ['auth:planEmailKeys', '{}'],
+    ['auth:planEmailKeys', '{"paginationOpts":{"numItems":201,"cursor":null}}'],
+    ['auth:planEmailKeys', '{"paginationOpts":{"numItems":0,"cursor":null}}'],
+    ['auth:planEmailKeys', '{"paginationOpts":{"numItems":10}}'],
+    [
+      'auth:planEmailKeys',
+      '{"paginationOpts":{"numItems":10,"cursor":null,"maximumRowsRead":100000}}',
+    ],
+    ['auth:planEmailKeys', '{"paginationOpts":[10,null]}'],
+    [
+      'auth:planEmailKeys',
+      '{"paginationOpts":{"numItems":10,"cursor":null},"apply":true}',
+    ],
+    // The step is a window operation, and look-alike names.
+    ['auth:applyEmailKey', '{"accountId":"k57a1b2c3d4e5f6g7h8j9k0m1n2p3q4r"}'],
+    ['auth:planemailkeys', undefined],
+    ['auth:planEmailNormalization', undefined],
+  ])('refuses the near miss %s %s', (fn, json) => {
+    const args = json === undefined ? [fn] : [fn, json]
+    expect(readCodes(args)).toEqual(['LIVE_READ_OPERATION'])
   })
 
   it('checks the approval alone without an operation', () => {
@@ -847,9 +888,13 @@ function convexExport(fn: string): {
   const body = source.slice(start, end < 0 ? undefined : end + 3)
   const argsBlock =
     /\n {2}args: \{([\s\S]*?)\n {2}\},?\n|\n {2}args: \{\},?\n/.exec(body)
-  const args = [...(argsBlock?.[1] ?? '').matchAll(/^ {4}(\w+):/gm)].map(
-    (m) => m[1] as string
-  )
+  // A one-line block: `args: { name: validator },`.
+  const oneLine = /\n {2}args: \{ ([^{}\n]+) \},?\n/.exec(body)
+  const args = oneLine
+    ? [...oneLine[1]!.matchAll(/(?:^|, )(\w+):/g)].map((m) => m[1] as string)
+    : [...(argsBlock?.[1] ?? '').matchAll(/^ {4}(\w+):/gm)].map(
+        (m) => m[1] as string
+      )
   return { type, body, args }
 }
 
