@@ -318,6 +318,23 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       </RowBoundary>
     ) : null
 
+  // An account draft with no copy on this device, and no one signed in:
+  // nothing can open it here until the writer signs in, so say that, never
+  // an empty page or "not here".
+  if (
+    address.kind === 'account' &&
+    !auth.loading &&
+    !auth.userId &&
+    (!session || session.loading || session.status.kind === 'gone')
+  )
+    return (
+      <EditorFrame onClose={storeAndLeave}>
+        <div className="qt-write__column">
+          <SignedOutNotice onSignIn={signIn} />
+        </div>
+      </EditorFrame>
+    )
+
   if (!session || session.loading)
     return (
       <>

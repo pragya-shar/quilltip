@@ -92,6 +92,33 @@ const presses = (page: Page) =>
 const changed = (page: Page, test: string) =>
   page.waitForFunction(test, null, { polling: 'raf' })
 
+/**
+ * Waits for a selector to have matched at some moment from now on, even
+ * briefly: the watch starts before the action that brings it, so a state
+ * that comes and goes (a closing sheet) is never missed on a slow machine.
+ */
+async function watchFor(page: Page, selector: string) {
+  await page.evaluate((selector) => {
+    const w = window as unknown as { __seenNow?: boolean }
+    w.__seenNow = !!document.querySelector(selector)
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(selector)) {
+        w.__seenNow = true
+        observer.disconnect()
+      }
+    })
+    observer.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+    })
+  }, selector)
+  return () =>
+    page.waitForFunction(
+      () => (window as unknown as { __seenNow?: boolean }).__seenNow === true
+    )
+}
+
 /** Waits out Write's press guard: for 400 ms after a sheet opens or changes
  * on the heels of a press, a pointer press on it does nothing (a finger's
  * second tap). A deliberate tap comes later; so do the tests'. */
@@ -640,6 +667,34 @@ test.describe('the account and the session', () => {
     await control('/__fail?name=articles:getArticleById&on=0')
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(body(page)).toHaveText('Kept.', { timeout: 15_000 })
+  })
+
+  test('signed out, an article address with no copy on this device says so, with Sign in, never an empty page', async ({
+    page,
+  }) => {
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Far away',
+          authorId: 'u1',
+          authorUsername: 'kim',
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Kept.' }] },
+            ],
+          },
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    await page.goto(`/write/${id}`)
+    await expect(page.getByText('You are signed out')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
+    await expect(body(page)).toHaveCount(0)
+    await expect(page.getByText('Kept.', { exact: true })).toHaveCount(0)
   })
 
   for (const width of [360, 390])
@@ -1814,7 +1869,7 @@ test.describe('publishing', () => {
     expect(published?.tags).toEqual(many)
   })
 
-  test('a cover the article page would not draw: no picture, the line says so, and Remove stays', async ({
+  test('a cover the article page would not draw: no picture, the line says so, no Publish until it is removed', async ({
     context,
     page,
   }) => {
@@ -1853,6 +1908,22 @@ test.describe('publishing', () => {
     await expect(
       cover.getByRole('button', { name: 'Remove cover image' })
     ).toBeVisible()
+    // A cover that cannot be shown is never published: said, no button.
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(
+      sheet.getByText(
+        'The cover image cannot be shown on Quilltip. Remove it, then publish.'
+      )
+    ).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toHaveCount(0)
+    await press(page, cover.getByRole('button', { name: 'Remove cover image' }))
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const published = (await account()).articles.find((a) => a._id === id) as
+      | (Article & { coverImage?: string })
+      | undefined
+    expect(published?.published).toBe(true)
+    expect(published?.coverImage).toBeUndefined()
   })
 
   test('a draft whose time moved without an edit (a mint, a tip) still publishes: never “changed” for a change the writer did not make', async ({
@@ -2003,8 +2074,9 @@ test.describe('publishing', () => {
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(sheet.getByRole('button', { name: 'Close' }))
+    const closing = await watchFor(page, 'dialog[data-closing]')
     await page.mouse.click(at.x, at.y)
-    await changed(page, `!!document.querySelector('dialog[data-closing]')`)
+    await closing()
     await page.mouse.click(at.x, at.y)
     await expect(sheet).toHaveCount(0)
     await page.waitForTimeout(500)
@@ -2027,8 +2099,9 @@ test.describe('publishing', () => {
     await expect(sheet.getByLabel('The line card')).toBeVisible()
     await settle(page)
     await countPresses(page)
+    const closing = await watchFor(page, 'dialog[data-closing]')
     await moveTo(page, '/write')
-    await changed(page, `!!document.querySelector('dialog[data-closing]')`)
+    await closing()
     await page.mouse.click(195, 420)
     await expect(sheet).toHaveCount(0)
     expect(await presses(page)).toBe(0)
@@ -2777,8 +2850,9 @@ test.describe('turning tips on after publishing', () => {
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(row)
+    const closing = await watchFor(page, 'dialog[data-closing]')
     await page.mouse.click(at.x, at.y)
-    await changed(page, `!!document.querySelector('dialog[data-closing]')`)
+    await closing()
     await page.mouse.click(at.x, at.y)
     await expect(
       page.getByRole('dialog', { name: 'Choose your wallet' })
