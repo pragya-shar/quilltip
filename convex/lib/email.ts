@@ -28,3 +28,29 @@ export function normalizeEmail(value: string): string | null {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null
   return email
 }
+
+/** What an address given at sign-up may not hold, wherever it is: a comma
+ * or angle brackets (more than one address, or a name with an address) and
+ * control characters (code points below 32, and 127). */
+function holdsForbidden(value: string): boolean {
+  for (const char of value) {
+    const point = char.codePointAt(0) ?? 0
+    if (point < 32 || point === 127) return true
+    if (char === ',' || char === '<' || char === '>') return true
+  }
+  return false
+}
+
+/**
+ * The address a new password account is made with: `deliveryEmail` of what
+ * was typed, or null when it cannot be one address. Null for anything that
+ * is not a string, holds a comma, angle brackets or a control character, or
+ * that `normalizeEmail` refuses (spaces inside, no "@", no dot in the
+ * domain, longer than 254).
+ */
+export function signUpAddress(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const address = deliveryEmail(value)
+  if (holdsForbidden(address)) return null
+  return normalizeEmail(address) === null ? null : address
+}
