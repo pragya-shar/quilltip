@@ -2,8 +2,8 @@
  * A stand-in for a browser's Web Locks (`navigator.locks`) for unit tests:
  * exclusive locks by name, `ifAvailable`, released when the callback ends
  * or throws. One manager stands for every tab of one browser.
- * happy-dom's `navigator.locks` is null, so suites that mount the payments
- * engine there install this one.
+ * happy-dom's `navigator.locks` is null, so suites that run browser code
+ * there install this one (`installWebLocks`).
  */
 type Callback = (lock: { name: string } | null) => Promise<unknown> | unknown
 

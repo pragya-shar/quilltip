@@ -16,7 +16,7 @@ import type { Id } from '../../convex/_generated/dataModel'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
-import { installWebLocks } from './webLocks'
+import { installWebLocks } from '../browser/webLocks'
 import {
   shellController,
   shellRuntime,
