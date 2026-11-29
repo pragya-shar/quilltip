@@ -357,7 +357,7 @@ const setup = async () => {
 const unconfirmed = () => expect(show().phase).toBe('unconfirmed')
 
 describe('the neutral end, after another press', () => {
-  it('S1 another press’s row, this tip’s own prepare refused: not confirmed', async () => {
+  it('another press’s row, this tip’s own prepare refused: not confirmed', async () => {
     await setup()
     fake.answers.set('renamed-1', { requestId: 'renamed-1', state: 'closed' })
     fake.answers.set('prepare:prep-renamed-1', {

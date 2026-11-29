@@ -358,7 +358,7 @@ const setup = async () => {
 const unconfirmed = () => expect(show().phase).toBe('unconfirmed')
 
 describe('the neutral end', () => {
-  it('S2 a row of the same line and amount under no id of this tip: not confirmed, never found or Sent', async () => {
+  it('a row of the same line and amount under no id of this tip: not confirmed, never found or Sent', async () => {
     await setup()
     answers.page.results = [rowOf(null)]
     await wake(DAY + 1_000)
