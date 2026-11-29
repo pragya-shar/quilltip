@@ -15,6 +15,7 @@ import { readChainEnv } from './lib/chain/env'
 import {
   listedKeys,
   maxCentsWithin,
+  potsOf,
   readerSpendable,
   reservedOf,
   TAB_PRICE_MAX_AGE_MS,
@@ -124,6 +125,17 @@ export const session = query({
     const spendable = readerSpendable(account)
     const available = spendable > BigInt(0) ? spendable : BigInt(0)
     const availableCents = price ? centsFromBaseUnits(available, price.usd) : 0
+    // Two pots, each less what its own accepted tips still owe: the gift (a
+    // granted key spends it, and nothing else) and own money (every other
+    // key). The same figures the tip check uses.
+    const pots = await potsOf(ctx, account)
+    const pot = (n: bigint) => {
+      const units = n > BigInt(0) ? n : BigInt(0)
+      return {
+        available: units.toString(),
+        availableCents: price ? centsFromBaseUnits(units, price.usd) : 0,
+      }
+    }
     // A running figure kept with each receipt's state, never a scan.
     const pendingCents = account.reservedCents ?? 0
 
@@ -191,6 +203,9 @@ export const session = query({
           outstanding: reservedOf(account).toString(),
           available: available.toString(),
           availableCents,
+          /** Unspent gift in `confirmed`; "0" when none. */
+          gift: account.gift ?? '0',
+          pots: { gift: pot(pots.gift), own: pot(pots.own) },
         },
       ],
       availableCents,
@@ -201,6 +216,8 @@ export const session = query({
         publicKey: k.publicKey ?? null,
         validUntilLedger: k.validUntilLedger,
         revoked: k.revoked,
+        /** Registered by a grantor: it spends the gift only. */
+        granted: k.granted === true,
       })),
       recentRequestIds,
       // False while the account exists only because an open was prepared.

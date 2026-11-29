@@ -18,6 +18,7 @@ export type TipOutcome = 'sent' | 'refused' | 'unknown'
 /** The payment layer's refusal codes and the signer's stops before submit. */
 const outcomes = {
   TAB_OVER_BALANCE: 'refused',
+  TAB_OVER_GIFT: 'refused',
   TAB_OVER_KEY_LIMIT: 'refused',
   TAB_RECEIPT_CAP: 'refused',
   TAB_DAILY_LIMIT: 'refused',

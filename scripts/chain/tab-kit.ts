@@ -237,7 +237,10 @@ export const ev = {
 }
 
 export async function ingest(t: T, ...events: RawRpcEvent[]) {
-  return t.mutation(internal.chain.indexer.ingestBackfill, { events })
+  return t.mutation(internal.chain.indexer.ingestBackfill, {
+    inChainOrder: true,
+    events,
+  })
 }
 
 /** `declareKey` in `convex/tabs.ts`: the app declares a key before it is registered. */

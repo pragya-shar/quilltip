@@ -3431,7 +3431,11 @@ describe('spendable balance across settler records and indexed events', () => {
       return true
     } catch (error) {
       const code = await errorCode(Promise.reject(error))
-      if (code === 'TAB_OVER_BALANCE') return false
+      // A refusal: over the balance, or events handled out of chain order
+      // (a re-dispatch) wait for a reconciliation.
+      if (code === 'TAB_OVER_BALANCE' || code === 'TAB_RECONCILE_PENDING') {
+        return false
+      }
       throw error
     }
   }
