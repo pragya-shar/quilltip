@@ -1002,6 +1002,73 @@ describe('a Tab state that is no longer refreshed', () => {
     expect(stale()).toHaveLength(1)
   })
 
+  it('never refuses what a reader needs to leave: starting a withdrawal, withdrawing, turning off a key', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(async (ctx) => {
+      await insertTabAccount(ctx, {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        userId: s.readerId,
+        readerAddress: READER.publicKey(),
+        tabContractId: TAB,
+        now: T0,
+      })
+      const account = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.insert('tabSessionKeys', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabAccountId: account._id,
+        keyId: 7,
+        publicKey: 'ab'.repeat(32),
+        validUntilLedger: LEDGER + 1000,
+        spendLimit: '10000000',
+        spentOnChain: '0',
+        acceptedTotal: '0',
+        revoked: false,
+        extractable: false,
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const reader = as(t, s.readerId)
+    // Refreshes stopped a week ago.
+    vi.setSystemTime(T0 + 7 * 24 * 60 * MIN)
+    expect(
+      await errorCode(
+        reader.mutation(api.tabs.prepareDeposit, { amount: '10000000' })
+      )
+    ).toBe('TAB_NOT_READY')
+    errors.mockClear()
+    expect(
+      await errorCode(reader.mutation(api.tabs.prepareWithdrawStart, {}))
+    ).toBe('no error')
+    expect(
+      await errorCode(reader.mutation(api.tabs.prepareRevokeKey, { keyId: 7 }))
+    ).toBe('no error')
+    // No withdrawal is pending yet, so this one answers that, not readiness.
+    expect(await errorCode(reader.mutation(api.tabs.prepareWithdraw, {}))).toBe(
+      'TAB_NO_WITHDRAWAL'
+    )
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(account._id, {
+        status: 'CLOSING',
+        withdrawUnlockLedger: LEDGER + 10,
+      })
+    })
+    expect(await errorCode(reader.mutation(api.tabs.prepareWithdraw, {}))).toBe(
+      'no error'
+    )
+    // None of them reads the clock limit, so none logs its line.
+    expect(
+      errors.mock.calls.filter((c) =>
+        String(c[0]).includes(TAB_STATE_STALE_LOG_CODE)
+      )
+    ).toEqual([])
+  })
+
   it('opening a tab is refused the same way', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
