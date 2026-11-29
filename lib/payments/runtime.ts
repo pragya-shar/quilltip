@@ -197,8 +197,10 @@ function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
   const id = controlId ?? own
   useEffect(() => {
     paymentsStore.register(id, { target, meta })
-    return () => paymentsStore.unregister(id)
   }, [id, target, meta])
+  // Only when the control goes, or takes another id: a new target or meta
+  // updates the registration and keeps a press queued under this id.
+  useEffect(() => () => paymentsStore.unregister(id), [id])
   return useStore((s) => {
     const computed = figuresShown(s) ? s.tips[id] : undefined
     if (computed) return computed

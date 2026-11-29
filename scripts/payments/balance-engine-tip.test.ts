@@ -428,8 +428,16 @@ describe('PaymentsEngine tip()', () => {
 
 describe('a control id kept across a remount', () => {
   /** A tip control drawn by `useTip`, as a surface's lazy code draws it. */
-  function Control({ id, target }: { id?: string; target: TipTarget }) {
-    shellRuntime.useTip(target, meta, id)
+  function Control({
+    id,
+    target,
+    tipMeta = meta,
+  }: {
+    id?: string
+    target: TipTarget
+    tipMeta?: typeof meta
+  }) {
+    shellRuntime.useTip(target, tipMeta, id)
     return null
   }
   function mountControl(id: string | undefined, target: TipTarget) {
@@ -460,6 +468,31 @@ describe('a control id kept across a remount', () => {
       { timeout: 3000 }
     )
     expect(await settle()).toHaveLength(1)
+    act(() => control.unmount())
+  })
+
+  it('keeps a press queued before the engine through a new meta, and sends it once', async () => {
+    start()
+    const target = line('Line A', 0)
+    const el = document.createElement('div')
+    document.body.append(el)
+    const control = createRoot(el)
+    act(() => control.render(h(Control, { id: 'early', target })))
+    // Pressed while the engine is not there yet: queued.
+    await shellController('early').tip()
+    const pressed = paymentsStore.get().queuedTaps.early!
+    expect(pressed).toBeDefined()
+    // The surface draws again with a new meta object.
+    act(() =>
+      control.render(h(Control, { id: 'early', target, tipMeta: { ...meta } }))
+    )
+    expect(paymentsStore.get().queuedTaps.early).toBe(pressed)
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
+      timeout: 3000,
+    })
+    expect(await settle()).toHaveLength(1)
+    expect(fake.sends[0]!.requestId).toBe(pressed.requestId)
     act(() => control.unmount())
   })
 
