@@ -28,10 +28,13 @@
  * 4. **Account change mid-send.** Before every network call (a prepare, a
  *    submit, a resend after backoff, a fresh prepare), the job asks whether
  *    the page's session still names its reader (`bound`, which includes the
- *    engine's `mayStart`). If not, the call is not made: the job ends with
- *    the entry left as it is, counted as no error, so the client never asks
- *    the server for another account. A submit already in flight when the
- *    account changes may land for the reader who signed it (the server
+ *    engine's `mayStart`). If not, the call is not made: the job ends,
+ *    counted as no error, so the client never asks the server for another
+ *    account. The refusal ends the flow: the entry
+ *    is not renamed (`NOT_THIS_READER` is final in the tip flow). A voucher
+ *    signed here that the guard stopped before it left is marked waiting,
+ *    so it goes only on its reader's press. A submit already in flight when
+ *    the account changes may land for the reader who signed it (the server
  *    replays an acceptance, never a second one). A kept entry is never sent
  *    again by itself after a switch away and back (the engine marks it
  *    waiting for its reader). So each tip is accepted at most once, and only
@@ -191,6 +194,15 @@ export function createSendQueue(
     // saved by an earlier page, or one this job saved (a submit is sent only
     // after its save held). Known here, never read back from storage.
     let saved = !!fresh.submit
+    // Whether a voucher of this tip may have left the device: one an
+    // earlier page saved, or a submit call that got past the guard here.
+    let left = !!fresh.submit
+    const submitTip = guard(deps.convex.submitTip)
+    // A voucher saved here that never left, stopped by the guard: it waits
+    // for its reader's press, like an unsigned tip (`waitsForReader`).
+    const holdIfUnsent = () => {
+      if (saved && !left) deps.outbox.update(current, { waiting: true })
+    }
     // The control waits on the id it sent; a fresh prepare renames the entry.
     const report = (job: JobStatus) => {
       deps.report(fresh.requestId, job)
@@ -207,7 +219,10 @@ export function createSendQueue(
       outcome = await c.signer!.send(fresh, c.keyId, {
         // Each call checks the session again when it is made.
         prepareTip: guard(deps.convex.prepareTip),
-        submitTip: guard(deps.convex.submitTip),
+        submitTip: (args) => {
+          if (bound()) left = true
+          return submitTip(args)
+        },
         newRequestId: deps.newRequestId,
         saveSubmit: (requestId, submit) => {
           const kept = deps.outbox.update(requestId, { submit })
@@ -229,9 +244,7 @@ export function createSendQueue(
         },
       })
     } catch (error) {
-      // The session moved on before a call: nothing was asked of the
-      // server for another account, and the entry stays as it is.
-      if (error === NOT_THIS_READER) return
+      if (error === NOT_THIS_READER) holdIfUnsent()
       const n = (errors.get(fresh.requestId) ?? 0) + 1
       errors.set(fresh.requestId, n)
       if (current !== fresh.requestId) errors.set(current, n)
@@ -247,6 +260,8 @@ export function createSendQueue(
       finishRefusal(NOT_SENT)
       return
     }
+    if (outcome.kind === 'refused' && outcome.code === 'NOT_THIS_READER')
+      holdIfUnsent()
     if (!bound()) return
     if (outcome.kind === 'accepted') {
       report({ status: 'sent' })

@@ -28,6 +28,7 @@ import {
   useMutation,
   usePaginatedQuery,
   useQuery,
+  type ReactMutation,
 } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -93,6 +94,47 @@ const NO_JOBS: Record<string, JobStatus> = {}
 /** How often an unanswered tip is resubmitted while the page is open. */
 const RESUME_EVERY_MS = 10_000
 const CLOCK_MS = 30_000
+
+/**
+ * What outlives a remount of the engine for the same reader (the shell's
+ * boundary loads it again after a payments query throws): the send queue
+ * with the jobs it runs, their reports, and the controls' phases. So a
+ * remount never runs a second job on a tip in flight, and a control that
+ * says "Sending" still says it. Keyed by reader and pair; a new pair starts
+ * empty. The queue reads the mounted engine through `live`.
+ */
+const kept: {
+  queue: { key: string; queue: SendQueue } | null
+  jobs: { key: string; jobs: Record<string, JobStatus> }
+  tips: { pair: string | null; all: Record<string, unknown> }
+  live: {
+    context: QueueContext
+    mutations: {
+      prepareTip: ReactMutation<typeof api.tabs.prepareTip>
+      submitTip: ReactMutation<typeof api.tabs.submitTip>
+    } | null
+    onJobs:
+      | ((jobs: { key: string; jobs: Record<string, JobStatus> }) => void)
+      | null
+  }
+} = {
+  queue: null,
+  jobs: { key: '', jobs: {} },
+  tips: { pair: null, all: {} },
+  live: {
+    context: { binding: null, signer: null, keyId: null },
+    mutations: null,
+    onJobs: null,
+  },
+}
+
+/** Forgets what outlives a remount (tests start each case as a new page). */
+export function forgetEngineMemory(): void {
+  kept.queue?.queue.dispose()
+  kept.queue = null
+  kept.jobs = { key: '', jobs: {} }
+  kept.tips = { pair: null, all: {} }
+}
 
 let sharedOutbox: ReturnType<typeof createOutbox> | null = null
 function outboxStore() {
@@ -341,28 +383,37 @@ export function PaymentsEngine() {
         : reading.state
 
   // Tips in flight, by request id, for the current reader only.
-  const [jobState, setJobState] = useState<{
-    key: string
-    jobs: Record<string, JobStatus>
-  }>({ key: '', jobs: {} })
+  // Kept outside the component (`kept.jobs`), so a remount keeps them.
+  const [jobState, setJobStateHere] = useState(() => kept.jobs)
+  const setJobState = useCallback(
+    (update: (state: typeof kept.jobs) => typeof kept.jobs) => {
+      kept.jobs = update(kept.jobs)
+      kept.live.onJobs?.(kept.jobs)
+    },
+    []
+  )
+  useEffect(() => {
+    kept.live.onJobs = setJobStateHere
+    setJobStateHere(kept.jobs)
+    return () => {
+      if (kept.live.onJobs === setJobStateHere) kept.live.onJobs = null
+    }
+  }, [])
   const jobs = jobState.key === bindingKey ? jobState.jobs : NO_JOBS
 
-  // What a job sees when it runs: always the latest render.
-  const latest = useRef<QueueContext>({
-    binding: null,
-    signer: null,
-    keyId: null,
-  })
-  latest.current = {
+  // What a job sees when it runs: always the mounted engine's latest render.
+  kept.live.context = {
     binding,
     signer,
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
-  const mutations = useRef({ prepareTip, submitTip })
-  mutations.current = { prepareTip, submitTip }
+  kept.live.mutations = { prepareTip, submitTip }
 
   const queue = useMemo<SendQueue | null>(() => {
     if (!binding) return null
+    // The same reader and pair after a remount: the same queue.
+    const queueKey = `${bindingKey}#${pair}`
+    if (kept.queue?.key === queueKey) return kept.queue.queue
     const key = bindingKey
     const report = (requestId: string, job: JobStatus) =>
       setJobState((state) =>
@@ -370,23 +421,23 @@ export function PaymentsEngine() {
           ? { key, jobs: { ...state.jobs, [requestId]: job } }
           : state
       )
-    return createSendQueue(binding, {
-      context: () => latest.current,
+    const made = createSendQueue(binding, {
+      context: () => kept.live.context,
       // Read when each job starts: the token is read again, so a send
       // queued behind one in flight never starts under another pair.
       mayStart: () => paymentsStore.bound(pair),
       outbox,
       convex: {
         prepareTip: (args) =>
-          mutations.current
-            .prepareTip({
+          kept.live
+            .mutations!.prepareTip({
               ...args,
               articleId: args.articleId as Id<'articles'>,
             })
             .then((p) => ({ ...p, prepareId: p.prepareId as string })),
         submitTip: (args) =>
-          mutations.current
-            .submitTip({
+          kept.live
+            .mutations!.submitTip({
               ...args,
               prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
             })
@@ -395,6 +446,8 @@ export function PaymentsEngine() {
       newRequestId: () => crypto.randomUUID(),
       report,
     })
+    kept.queue = { key: queueKey, queue: made }
+    return made
   }, [bindingKey, pair]) // eslint-disable-line react-hooks/exhaustive-deps
   // A new reader gets a new queue; the old one stops. (Not on effect
   // cleanup: a development remount must keep the queue it made.)
@@ -504,7 +557,9 @@ export function PaymentsEngine() {
     if (waitingSends.length === 0 || !queue || !userId || !pair) return
     paymentsStore.set({ waitingSends: [] })
     if (!paymentsStore.bound(pair)) return
-    for (const requestId of waitingSends) {
+    for (const { requestId, pair: pressedUnder } of waitingSends) {
+      // A press made under another pair (or before a sign-out) sends nothing.
+      if (pressedUnder !== pair) continue
       const entry = outbox.list(userId).find((e) => e.requestId === requestId)
       if (!entry || !waitsForReader(entry, pair)) continue
       const { waiting: _sent, ...rest } = entry
@@ -615,20 +670,30 @@ export function PaymentsEngine() {
   const [tipStateByPair, setTipStateByPair] = useState<{
     pair: string | null
     all: TipStates
-  }>({ pair, all: {} })
+  }>(() =>
+    // A remount for the same pair keeps every control's phase.
+    kept.tips.pair === pair
+      ? { pair, all: kept.tips.all as TipStates }
+      : { pair, all: {} }
+  )
+  useEffect(() => {
+    kept.tips = tipStateByPair
+  }, [tipStateByPair])
   const tipState: TipStates =
     tipStateByPair.pair === pair ? tipStateByPair.all : NO_TIP_STATES
-  const setTipState = useCallback(
-    (update: (all: TipStates) => TipStates) =>
-      setTipStateByPair((state) => {
-        const all = state.pair === pairRef.current ? state.all : NO_TIP_STATES
-        const next = update(all)
-        return state.pair === pairRef.current && next === state.all
-          ? state
-          : { pair: pairRef.current, all: next }
-      }),
-    []
-  )
+  const setTipState = useCallback((update: (all: TipStates) => TipStates) => {
+    // The pair is read when the update is asked for: an update asked for
+    // under one pair never lands in another's state.
+    const at = pairRef.current
+    setTipStateByPair((state) => {
+      if (at !== pairRef.current) return state
+      const all = state.pair === at ? state.all : NO_TIP_STATES
+      const next = update(all)
+      return state.pair === at && next === state.all
+        ? state
+        : { pair: at, all: next }
+    })
+  }, [])
   const [contexts, setContexts] = useState<
     Record<string, { tippable: boolean; reason: string | null } | undefined>
   >({})

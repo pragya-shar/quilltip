@@ -58,6 +58,7 @@ describe('checkTipRequests', () => {
   it('answers open inside the window, closed only after the window and its margin', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
+    const at = Date.now()
     await prepare(t, s, { requestId: 'kept-1' })
     const check = async () =>
       (
@@ -66,10 +67,10 @@ describe('checkTipRequests', () => {
         })
       )[0]!.state
     expect(await check()).toBe('open')
-    vi.setSystemTime(T0 + TAB_PREPARE_TTL_MS + 1)
+    vi.setSystemTime(at + TAB_PREPARE_TTL_MS + 1)
     // The window ended, but a submit already running may still finish.
     expect(await check()).toBe('open')
-    vi.setSystemTime(T0 + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1)
+    vi.setSystemTime(at + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1_000)
     expect(await check()).toBe('closed')
     vi.setSystemTime(T0)
   })
