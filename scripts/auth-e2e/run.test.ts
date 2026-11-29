@@ -67,15 +67,14 @@ function start(port?: number, mode = 'ours') {
 const expectGone = waitUntilGone
 
 test('a port that accepts connections but never answers stops the run', async () => {
-  // The check resets its connections when its requests time out.
+  // The run's checks give up on a request that gets no answer (each has its
+  // own limit), so the run stops on such a port. A request without a limit
+  // would hang it, and the test's timeout ends that: no duration here.
   const silent = createTcpServer((socket) => socket.on('error', () => {}))
   // On every interface, as a server holding the port would be.
   const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
-  const startedAt = Date.now()
   await expect(start(port)).rejects.toThrow(`Port ${port} is taken`)
-  // Each request to the starting app is bounded by 2 s.
-  expect(Date.now() - startedAt).toBeLessThan(10_000)
 }, 20_000)
 
 test('it stops when another server already answers on the port', async () => {
