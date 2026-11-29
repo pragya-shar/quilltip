@@ -1,0 +1,27 @@
+/* The testnet label (TestnetLabel). Its own file, so a surface that shows
+   only the label, such as the article tip button (#691), loads these rules
+   and not the whole payment kit. */
+
+.pay-network {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--ui-muted-foreground);
+}
+.pay-network-name {
+  font: 600 11px/1.4 var(--ui-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.pay-network-detail {
+  font: 400 12px/1.4 var(--ui-font);
+}
+
+/* Beside a tip button (#691): centred on the button in a row, at the start of
+   its own line when the button fills the width. Here, not in tip-v2.css, so
+   the tip area's loading placeholder lines up the same way. */
+.tip-offer-network {
+  align-self: center;
+  justify-self: start;
+}
