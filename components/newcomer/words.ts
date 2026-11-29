@@ -125,7 +125,7 @@ export const words = {
       'Practice money works on two new phones a day, and this is the third today, so the tip was not sent.',
     paused: 'Practice money is paused right now, so the tip was not sent.',
     device:
-      'This browser cannot keep a key for tips, which some private windows do, so the tip was not sent.',
+      'This browser cannot tip with practice money, so the tip was not sent. If this is a private window, a normal one may work.',
     'rate-limited':
       'Too many tries just now, so the tip was not sent. Try again in a few minutes.',
     price:
