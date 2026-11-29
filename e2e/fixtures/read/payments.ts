@@ -245,6 +245,10 @@ function deviceOf(): Partial<
       device: 'unavailable',
       deviceReady: false,
       deviceKind: 'storage-unavailable',
+      // `?cause=no-lock`: the layer's reason (a newer field of the view).
+      ...((params.get('cause') === 'no-lock'
+        ? { deviceCause: 'no-lock' }
+        : {}) as object),
     }
   if (scenario === 'device')
     return {

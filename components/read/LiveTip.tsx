@@ -13,7 +13,12 @@ import {
   type TipTarget,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
-import { keyHoldOf, type DeviceCause, type KeyHold } from './protectedKey'
+import {
+  keyCheckOf,
+  type DeviceCause,
+  type KeyCause,
+  type KeyHold,
+} from './protectedKey'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
@@ -35,6 +40,8 @@ export type LiveTipValue = {
    * set-up cannot finish here.
    */
   keyHold: KeyHold
+  /** Why it cannot, when `keyHold` is 'no' and the evidence says. */
+  keyCause: KeyCause
 }
 
 export type LiveTipProps = {
@@ -100,13 +107,16 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   const [checked, setChecked] = useState<{
     kind: string
     hold: KeyHold
+    cause: KeyCause
   } | null>(null)
   useEffect(() => {
     if (!needsCheck || deviceKind === null) return
     let current = true
-    void keyHoldOf(deviceKind, undefined, deviceCause).then((hold) => {
-      if (current) setChecked({ kind: deviceKind, hold })
-    })
+    void keyCheckOf(deviceKind, undefined, deviceCause).then(
+      ({ hold, cause }) => {
+        if (current) setChecked({ kind: deviceKind, hold, cause })
+      }
+    )
     return () => {
       current = false
     }
@@ -116,9 +126,12 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
     : checked?.kind === deviceKind
       ? checked.hold
       : 'checking'
+  const keyCause: KeyCause =
+    shownHold === 'no' && checked ? checked.cause : null
   useEffect(
-    () => onLive({ tip, balance, short, outcome, keyHold: shownHold }),
-    [tip, balance, outcome, shownHold, onLive]
+    () =>
+      onLive({ tip, balance, short, outcome, keyHold: shownHold, keyCause }),
+    [tip, balance, outcome, shownHold, keyCause, onLive]
   )
   useEffect(() => () => onLive(null), [onLive])
   return null

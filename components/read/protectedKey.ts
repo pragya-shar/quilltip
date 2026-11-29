@@ -58,17 +58,40 @@ async function twice(
  * could otherwise run one tip; no storage is checked again here. */
 export type DeviceCause = 'no-lock' | 'no-storage' | null | undefined
 
+/**
+ * Why this browser cannot hold the key, when the evidence says: no Web
+ * Locks (the layer's cause), or a key store that cannot open (as in a
+ * private window). Null when the engine failed the key check, or with no
+ * "no" answer.
+ */
+export type KeyCause = 'no-lock' | 'private' | null
+
+export type KeyCheck = { hold: Exclude<KeyHold, 'checking'>; cause: KeyCause }
+
+export async function keyCheckOf(
+  deviceKind: DeviceKind | null | undefined,
+  checks: KeyChecks = liveChecks,
+  cause: DeviceCause = null
+): Promise<KeyCheck> {
+  if (deviceKind === null || deviceKind === undefined)
+    return { hold: 'unknown', cause: null }
+  if (deviceKind === 'ready' || deviceKind === 'unchecked')
+    return { hold: 'unknown', cause: null }
+  if (deviceKind === 'storage-unavailable' && cause === 'no-lock')
+    return { hold: 'no', cause: 'no-lock' }
+  // The money layer reads any error of its key store as
+  // `storage-unavailable`: the store is opened again here before "no".
+  if (!(await twice(() => checks.store(), checks.wait)))
+    return { hold: 'no', cause: 'private' }
+  if (!(await twice(checks.engine, checks.wait)))
+    return { hold: 'no', cause: null }
+  return { hold: 'yes', cause: null }
+}
+
 export async function keyHoldOf(
   deviceKind: DeviceKind | null | undefined,
   checks: KeyChecks = liveChecks,
   cause: DeviceCause = null
 ): Promise<Exclude<KeyHold, 'checking'>> {
-  if (deviceKind === null || deviceKind === undefined) return 'unknown'
-  if (deviceKind === 'ready' || deviceKind === 'unchecked') return 'unknown'
-  if (deviceKind === 'storage-unavailable' && cause === 'no-lock') return 'no'
-  // The money layer reads any error of its key store as
-  // `storage-unavailable`: the store is opened again here before "no".
-  if (!(await twice(() => checks.store(), checks.wait))) return 'no'
-  if (!(await twice(checks.engine, checks.wait))) return 'no'
-  return 'yes'
+  return (await keyCheckOf(deviceKind, checks, cause)).hold
 }
