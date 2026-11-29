@@ -1,3 +1,7 @@
+// Each prefetch request is made at most once per view of /articles, at 375,
+// 768 and 1440 px (#732); a guest's per-card bookmark link to sign-up once
+// prefetched the sign-up page for every card in view.
+//
 // Backend reads made by one view of /articles (#630). Article and writer
 // links do not prefetch (lib/articles/linkPrefetch.ts), so having every card
 // in view and the pointer over each link costs no backend read; a click
@@ -34,6 +38,7 @@ import {
 import { httpGet, portState } from './port-state'
 import { fixtureBackendPort, startProductionApp } from './production-app'
 import { READING } from './no-script-reading'
+import { prefetchKey } from './prefetch-key'
 
 const CONVEX_PORT = fixtureBackendPort()
 /**
@@ -45,6 +50,8 @@ const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
 )
 const MEASURE_ONLY = process.env.PERF_PREFETCH_MEASURE === '1'
+/** Viewport widths of the prefetch count (#732): phone, tablet, desktop. */
+const PREFETCH_WIDTHS = [375, 768, 1440]
 /** The server's data cache (unstable_cache entries), kept across restarts. */
 const DATA_CACHE = join(process.cwd(), '.next', 'cache', 'fetch-cache')
 
@@ -72,6 +79,58 @@ const describeReads = (reads: Record<string, number>) =>
   Object.entries(reads)
     .map(([path, n]) => `${path} ${n}`)
     .join(', ') || 'none'
+
+/** Where each link to `route` is on the page: header, menu, main or footer. */
+async function linksTo(page: Page, route: string) {
+  return page.evaluate((target) => {
+    const links = [
+      ...document.querySelectorAll<HTMLAnchorElement>('a[href]'),
+    ].filter((a) => new URL(a.href).pathname === target)
+    return links.map((a) => {
+      const part = a.closest('dialog')
+        ? 'menu'
+        : a.closest('header')
+          ? 'header'
+          : a.closest('main')
+            ? 'main'
+            : a.closest('footer')
+              ? 'footer'
+              : 'other'
+      return `${part}${a.getClientRects().length ? '' : ' (hidden)'}`
+    })
+  }, route)
+}
+
+/**
+ * One view of /articles at `width`: the page loads, then scrolls to the end.
+ * Returns how often each prefetch request was made, and the sign-up links.
+ */
+async function viewPrefetches(
+  browser: Awaited<ReturnType<typeof chromium.launch>>,
+  width: number
+) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } })
+  const seen = new Map<string, number>()
+  page.on('request', (request) => {
+    const key = prefetchKey(request)
+    if (key) seen.set(key, (seen.get(key) ?? 0) + 1)
+  })
+  try {
+    // Fixed waits: a prefetch that starts after them is not counted, which can
+    // hide a repeat but never fail the check falsely.
+    await page.goto(BASE_URL + READING.list, { waitUntil: 'load' })
+    await sleep(1500)
+    const height = await page.evaluate(() => document.body.scrollHeight)
+    for (let y = 0; y <= height; y += 300) {
+      await page.evaluate((top) => window.scrollTo(0, top), y)
+      await sleep(150)
+    }
+    await sleep(2000)
+    return { seen, signUp: await linksTo(page, '/register') }
+  } finally {
+    await page.close()
+  }
+}
 
 /** Brings every card into view and moves the pointer over each link. */
 async function scrollAndHover(page: Page) {
@@ -190,6 +249,26 @@ async function main() {
           console.log(
             `${engine}, reads from another process (not counted): ${describeReads(foreign)}`
           )
+        // Each prefetch request at most once per view (#732).
+        for (const width of PREFETCH_WIDTHS) {
+          const { seen, signUp } = await viewPrefetches(browser, width)
+          const routes = new Map<string, number>()
+          for (const [key, n] of seen) {
+            const route = key.split(' ')[0]!
+            routes.set(route, (routes.get(route) ?? 0) + n)
+          }
+          console.log(
+            `${engine} ${width}px, prefetch requests by route: ${[...routes].map(([route, n]) => `${route} ${n}`).join(', ') || 'none'}; links to /register: ${signUp.join(', ') || 'none'}`
+          )
+          for (const [key, n] of seen)
+            if (n > 1) {
+              console.log(`${engine} ${width}px, repeated: ${key} ×${n}`)
+              if (!MEASURE_ONLY)
+                failures.push(
+                  `${engine} ${width}px: one view of /articles made the prefetch ${key} ${n} times`
+                )
+            }
+        }
         if (MEASURE_ONLY) continue
         // The view's own list read proves this run's app served /articles.
         if (count(load, LIST_READ) === 0)

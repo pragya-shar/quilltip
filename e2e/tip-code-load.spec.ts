@@ -134,7 +134,7 @@ const focused = (page: Page) =>
       .slice(0, 40)
   })
 
-async function blockedAtLoad(page: Page) {
+async function blockedAtLoad(page: Page, query = '') {
   await page.addInitScript(installVarialEmulator, {
     mode: 'connected' as const,
     address: UNUSED,
@@ -147,7 +147,7 @@ async function blockedAtLoad(page: Page) {
     aborted.push(path)
     return route.abort('internetdisconnected')
   })
-  await page.goto('/')
+  await page.goto(`/${query}`)
   await expect(page.locator('h1')).toBeVisible()
   const notices = page
     .getByRole('alert')
@@ -235,4 +235,36 @@ test('keyboard: a retry in the tip dialog keeps focus in the dialog', async ({
   expect(
     await page.evaluate(() => document.activeElement?.getAttribute('role'))
   ).toBe('dialog')
+})
+
+test('keyboard: a retry whose control renders nothing keeps focus near it, not on the body (#709)', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName === 'webkit', 'Fixture-only: see the note above.')
+  // The reader's own article: once loaded, the passage tip renders nothing.
+  await blockedAtLoad(page, '?article=own')
+  const passage = page.getByRole('region', { name: 'Passage' })
+  const notice = passage
+    .getByRole('alert')
+    .filter({ hasText: 'Tips couldn’t load.' })
+  await expect(notice).toBeVisible()
+  await page.unroute('**/chunk-*.js')
+  await notice.getByRole('button', { name: 'Try again' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(notice).toBeHidden()
+  // Focus lands on the place the control was, so the reader keeps their
+  // place in the article; it does not fall to the page body.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const active = document.activeElement
+        return !active || active === document.body
+          ? 'BODY'
+          : active.closest('[aria-label="Passage"]')
+            ? 'IN PASSAGE'
+            : `OTHER ${active.tagName}`
+      })
+    )
+    .toBe('IN PASSAGE')
 })
