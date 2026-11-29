@@ -426,10 +426,18 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    happens in the last invocation, which checks the digest, the marks, the
    indexer and the events again before it writes.
 
-   The chain is bounded by count, not time: about 3 attempts × 3 read
-   restarts × one invocation per 48 pairs, and an RPC error ends it. When
-   it took more than one invocation, the last result is in the Convex
-   function logs, on the line `tabReconcile.run result`. A reader that
+   The chain is bounded by count, not time, and an RPC error ends it. Each
+   invocation makes at most 50 contract reads, shared by the key marks (one
+   per unmarked key), the pairs (one each) and the account reads (about
+   four per read). So one read takes about (unmarked keys + pairs + 4) / 50
+   invocations, rounded up: 404 reads and 9 invocations for 200 keys and
+   200 pairs. A read that moves starts again, up to 3 times in each of 3
+   attempts.
+
+   When it took more than one invocation, the last result is in the Convex
+   function logs, on the line `tabReconcile.run result`. Every way a later
+   invocation ends writes that line: a result, an error, or a refused
+   resume (`RESUME_MISMATCH`, for example after a restore). A reader that
    finishes in one invocation logs no such line; the answer itself is the
    result. `run` with `"apply":true` applies too, but like the dry run it
    never schedules: for a reader with more keys and pairs, call it again

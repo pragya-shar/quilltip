@@ -213,6 +213,55 @@ describe('a resume value', () => {
   })
 })
 
+describe('an applying chain whose account changes between invocations', () => {
+  it('ends with the refusal in the result line, schedules nothing more and writes nothing', async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const before = await account(t)
+    const rpc = chainAt(BigInt(before.confirmedBalance))
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const first = await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+      note: 'Ticket 1',
+    })
+    expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
+    const reads = rpc.calls()
+    // The account is replaced (a restore, say) before the next invocation.
+    const replaced = await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...row } = a
+      void _creationTime
+      await ctx.db.delete(_id)
+      return ctx.db.insert('tabAccounts', row)
+    })
+    const stored = await t.run((ctx) => ctx.db.get(replaced))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+
+    const lines = logged.filter((l) => l.startsWith('tabReconcile.run result'))
+    expect(lines).toHaveLength(1)
+    const parsed = JSON.parse(
+      lines[0]!.slice('tabReconcile.run result '.length)
+    )
+    expect(parsed).toMatchObject({
+      reader: READER,
+      invocation: 2,
+      result: { status: 'refused', reason: 'RESUME_MISMATCH' },
+    })
+    // Refused before any contract read; no invocation is left waiting.
+    expect(rpc.calls()).toBe(reads)
+    const pending = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+    )
+    expect(pending).toEqual([])
+    expect(await t.run((ctx) => ctx.db.get(replaced))).toEqual(stored)
+  })
+})
+
 describe('a read that is refused and read again', () => {
   it('after STALE_READ the next read waits for the next invocation: one read per invocation, three attempts, the refusal in the logs and in the answer', async () => {
     const t = convexTest(schema, modules)
