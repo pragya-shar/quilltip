@@ -42,11 +42,18 @@ writeFileSync(
   `import { createServer } from 'http'
 const { PORT, MODE, BUILD, BACKEND } = process.env
 if (MODE === 'exit') process.exit(3)
+let connections = 0
 const server = createServer(async (req, res) => {
   if (req.url === '/perf-backend-probe' && MODE === 'probe-hangs') return
   if (req.url === '/perf-backend-probe' && BACKEND)
     await fetch(BACKEND).catch(() => {})
   res.end(MODE === 'other' ? '<html>another app</html>' : '<html>' + BUILD + '</html>')
+})
+// 'reset-first': the first four connections are reset at once, as an app
+// that is still starting or dying can do; then it serves.
+server.on('connection', (socket) => {
+  connections += 1
+  if (MODE === 'reset-first' && connections <= 4) socket.resetAndDestroy()
 })
 server.listen(Number(PORT), MODE === 'ipv4-only' ? '127.0.0.1' : undefined, () => {
   if (MODE === 'no-port-line') return
@@ -189,6 +196,12 @@ test('it stops when the "- Local:" line has no port', async () => {
   await expect(start('odd-port-line')).rejects.toThrow(
     'which has no port this helper can read'
   )
+})
+
+test('the start goes on through connections the app resets, with no error outside it', async () => {
+  // fetch turned such a reset into an uncaught error on macOS (#742).
+  const app = await start('reset-first')
+  expect(await (await fetch(`${app.baseUrl}/login`)).text()).toContain(BUILD_ID)
 })
 
 test('two launches at once end on different ports, each on its own build', async () => {

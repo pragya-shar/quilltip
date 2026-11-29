@@ -55,9 +55,10 @@ export type HttpAnswer =
   | { answered: false; reason: string }
 
 /**
- * One GET with Node's http client, ended after `ms`, every failure resolved
- * here: a refusal, a reset while the request is written or read, or no
- * answer in time. Used where a fetch could meet a dying server.
+ * One GET with the http client (Node's, or Bun's under Bun), ended after
+ * `ms`, every failure resolved here: a refusal, a reset while the request is
+ * written or read, or no answer in time. Used where a fetch could meet a
+ * dying server.
  */
 export function httpGet(url: string, ms: number): Promise<HttpAnswer> {
   return new Promise((resolve) => {
@@ -65,8 +66,15 @@ export function httpGet(url: string, ms: number): Promise<HttpAnswer> {
     const done = (answer: HttpAnswer) => {
       if (settled) return
       settled = true
+      clearTimeout(limit)
       resolve(answer)
     }
+    // The limit is this timer, not only the request's `timeout` option: under
+    // Bun, which runs the perf checks, an idle request never fired it.
+    const limit = setTimeout(() => {
+      done({ answered: false, reason: 'no answer in time' })
+      request.destroy()
+    }, ms)
     const request = http.request(url, { timeout: ms }, (response) => {
       let body = ''
       response.setEncoding('utf8')

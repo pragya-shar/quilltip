@@ -1,7 +1,7 @@
 import { createServer, type Server, type Socket } from 'net'
 import { afterEach, expect, it } from 'vitest'
 import { listenOnFreePort } from './listen-on-free-port'
-import { portState, waitUntilGone } from './port-state'
+import { httpGet, portState, waitUntilGone } from './port-state'
 
 /**
  * The tests' port probe (port-state.ts, #742). On macOS, fetch against a
@@ -55,4 +55,34 @@ it('waitUntilGone returns once the server stops listening', async () => {
   }, 300)
   await gone
   expect(await portState(port)).toBe('gone')
+})
+
+it('httpGet against a server that resets each connection: every probe is no answer, and nothing escapes', async () => {
+  const port = await serve((socket) => socket.resetAndDestroy())
+  const reasons = new Set<string>()
+  for (let i = 0; i < 200; i++)
+    for (const answer of await Promise.all(
+      Array.from({ length: 3 }, () =>
+        httpGet(`http://127.0.0.1:${port}/login`, 500)
+      )
+    ))
+      reasons.add(answer.answered ? 'answered' : answer.reason)
+  expect(reasons.has('answered')).toBe(false)
+})
+
+it('httpGet gives the status and body of an answer, and "no answer" past its limit', async () => {
+  const answering = await serve((socket) =>
+    socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 4\r\n\r\ngone')
+  )
+  expect(await httpGet(`http://127.0.0.1:${answering}/`, 500)).toEqual({
+    answered: true,
+    status: 404,
+    body: 'gone',
+  })
+  server?.close()
+  const silent = await serve(() => {})
+  expect(await httpGet(`http://127.0.0.1:${silent}/`, 200)).toEqual({
+    answered: false,
+    reason: 'no answer in time',
+  })
 })

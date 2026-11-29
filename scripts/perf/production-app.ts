@@ -21,6 +21,7 @@ import { readFileSync } from 'fs'
 import type { Server } from 'http'
 import { createServer } from 'net'
 import { join } from 'path'
+import { httpGet } from './port-state'
 
 const START_TIMEOUT_MS = 60_000
 /** Longest the app may take to print the port it bound. */
@@ -130,13 +131,14 @@ export function fixtureBackendPort(): number {
   return Number(process.env.PERF_CONVEX_PORT ?? 3299)
 }
 
+/**
+ * Whether the server at `url` answers, with any status. The app's requests
+ * go through httpGet (port-state.ts), not fetch: an app that dies or resets
+ * the connection mid-request made fetch throw an uncaught error on macOS
+ * (#742); httpGet resolves every failure as "no answer".
+ */
 async function answers(url: string) {
-  try {
-    await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-    return true
-  } catch {
-    return false
-  }
+  return (await httpGet(url, REQUEST_TIMEOUT_MS)).answered
 }
 
 /** The build `next start` serves from this directory. */
@@ -327,15 +329,12 @@ export async function launchProductionApp(
       )
     }
     let html: string | undefined
-    if (port !== undefined)
-      try {
-        const response = await fetch(`${baseUrl}/login`, {
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        })
-        if (response.ok) html = await response.text()
-      } catch {
-        /* Not listening yet. */
-      }
+    if (port !== undefined) {
+      const answer = await httpGet(`${baseUrl}/login`, REQUEST_TIMEOUT_MS)
+      // No answer: not listening yet, or reset while it starts.
+      if (answer.answered && answer.status >= 200 && answer.status < 300)
+        html = answer.body
+    }
     if (port !== undefined && html !== undefined) {
       if (!html.includes(buildId))
         stop(
@@ -389,9 +388,7 @@ async function expectBackend(
   stop: (reason: string) => never
 ) {
   const before = requests()
-  await fetch(`${baseUrl}/perf-backend-probe`, {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  }).catch(() => {})
+  await httpGet(`${baseUrl}/perf-backend-probe`, REQUEST_TIMEOUT_MS)
   if (requests() === before)
     stop(
       `The app on ${baseUrl} did not query the fixture backend on port ${fixtureBackendPort()}. Build with NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:${fixtureBackendPort()}, or set PERF_CONVEX_PORT to the port of the build.`
