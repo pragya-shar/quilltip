@@ -9,7 +9,7 @@ import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
 import type { SheetBodyProps } from '@/shell/sheets/types'
-import { settleConfirm } from '@/shell/confirmYou'
+import { markConfirmed } from '@/shell/confirmYou'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
 import { confirmFailure } from './confirmFailure'
 
@@ -46,7 +46,7 @@ export default function ConfirmYouBody({ close }: SheetBodyProps<unknown>) {
     setNotice(null)
     try {
       await signIn('password', { email, password: secret, flow: 'signIn' })
-      settleConfirm('confirmed')
+      markConfirmed()
       close()
     } catch (caught) {
       const failure = confirmFailure(

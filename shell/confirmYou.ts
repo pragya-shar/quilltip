@@ -54,25 +54,34 @@ export function isSignInAgain(error: unknown): boolean {
 
 export type ConfirmOutcome = 'confirmed' | 'cancelled'
 
-/** The callers waiting on the sheet that is open, and its watch. */
+/** The callers waiting on the sheet, whether it confirmed, and its watch. */
 let waiting: ((outcome: ConfirmOutcome) => void)[] = []
+let confirmed = false
 let stopWatching: (() => void) | null = null
 
-/** Called by the sheet once the new session is made, and by the watch
- * when the sheet closes. The first outcome wins. */
+/** Called by the sheet once the new session is made, before it closes. */
+export function markConfirmed() {
+  if (waiting.length > 0) confirmed = true
+}
+
+/** Resolves every caller with `outcome` and stops the watch. Called once
+ * the sheet has left the stack; the first outcome wins. */
 export function settleConfirm(outcome: ConfirmOutcome) {
   const callers = waiting
   waiting = []
+  confirmed = false
   stopWatching?.()
   stopWatching = null
   for (const resolve of callers) resolve(outcome)
 }
 
 /**
- * Opens the confirm sheet over the current screen and resolves when it is
- * done: 'confirmed' once a new session is made for the same account,
- * 'cancelled' when it closes any other way (Back, the close button, a
- * change of page). A second call while one is open joins it.
+ * Opens the confirm sheet over the current screen and resolves once it has
+ * closed and left the screen, so the caller can move focus (while the
+ * sheet is open the page behind it takes no focus): 'confirmed' when a new
+ * session was made for the same account, 'cancelled' when it closed any
+ * other way (Back, the close button, a change of page). A second call while
+ * it is open joins the first.
  */
 export function confirmItsYou(): Promise<ConfirmOutcome> {
   return new Promise((resolve) => {
@@ -86,7 +95,9 @@ export function confirmItsYou(): Promise<ConfirmOutcome> {
     }
     waiting.push(resolve)
     stopWatching = sheetStack.subscribe(() => {
-      if (!sheetStack.isOpen(CONFIRM_YOU_SHEET)) settleConfirm('cancelled')
+      // Gone from the stack: its exit is over and focus was placed.
+      if (!sheetStack.get().some((entry) => entry.id === CONFIRM_YOU_SHEET))
+        settleConfirm(confirmed ? 'confirmed' : 'cancelled')
     })
   })
 }

@@ -1219,9 +1219,16 @@ test.describe('confirm it is you, over the screen', () => {
   test('closing it changes nothing, and a sheet open under it stays open', async ({
     page,
   }) => {
-    await page.goto('/confirm?as-reader&under-pocket')
+    await page.goto('/confirm?as-reader')
+    await expect(changeButton(page)).toBeVisible()
+    await page.evaluate(() =>
+      (
+        window as unknown as { signinFixturePocket: () => void }
+      ).signinFixturePocket()
+    )
     const under = page.getByRole('dialog')
     await expect(under).toHaveCount(1)
+    await settled(under)
     const underName = await under.getAttribute('aria-labelledby')
     await page.evaluate(() =>
       (

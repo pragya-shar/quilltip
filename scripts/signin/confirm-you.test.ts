@@ -1,10 +1,11 @@
 // "Confirm it's you": the API screens call (shell/confirmYou.ts) and what
 // the sheet says when confirming fails.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CONFIRM_YOU_SHEET,
   confirmItsYou,
   isSignInAgain,
+  markConfirmed,
   settleConfirm,
 } from '@/shell/confirmYou'
 import { sheetStack } from '@/shell/sheetStack'
@@ -33,40 +34,71 @@ describe('the refusal it answers', () => {
 })
 
 describe('confirmItsYou', () => {
-  it('opens the sheet over what is open, and resolves confirmed when the sheet says so', async () => {
-    sheetStack.open('pocket')
-    const outcome = confirmItsYou()
-    expect(sheetStack.isOpen(CONFIRM_YOU_SHEET)).toBe(true)
-    // What was open stays open under it.
-    expect(sheetStack.isOpen('pocket')).toBe(true)
-    settleConfirm('confirmed')
-    sheetStack.close(CONFIRM_YOU_SHEET)
-    expect(await outcome).toBe('confirmed')
-    expect(sheetStack.isOpen('pocket')).toBe(true)
+  // The stack keeps a closed sheet for its exit (220 ms) before it leaves.
+  const leave = () => vi.advanceTimersByTimeAsync(300)
+
+  it('opens over what is open, and resolves confirmed only once the sheet has left', async () => {
+    vi.useFakeTimers()
+    try {
+      sheetStack.open('pocket')
+      let outcome: string | null = null
+      void confirmItsYou().then((o) => (outcome = o))
+      expect(sheetStack.isOpen(CONFIRM_YOU_SHEET)).toBe(true)
+      expect(sheetStack.isOpen('pocket')).toBe(true)
+      markConfirmed()
+      sheetStack.close(CONFIRM_YOU_SHEET)
+      await vi.advanceTimersByTimeAsync(100)
+      // Still leaving: the caller cannot move focus yet.
+      expect(outcome).toBeNull()
+      await leave()
+      expect(outcome).toBe('confirmed')
+      expect(sheetStack.isOpen('pocket')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
-  it('resolves cancelled when the sheet closes any other way', async () => {
-    const outcome = confirmItsYou()
-    sheetStack.close(CONFIRM_YOU_SHEET)
-    expect(await outcome).toBe('cancelled')
+  it('resolves cancelled when it closes without confirming', async () => {
+    vi.useFakeTimers()
+    try {
+      const outcome = confirmItsYou()
+      sheetStack.close(CONFIRM_YOU_SHEET)
+      await leave()
+      expect(await outcome).toBe('cancelled')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a second call while it is open joins the first', async () => {
-    const first = confirmItsYou()
-    const second = confirmItsYou()
-    expect(
-      sheetStack.get().filter((e) => e.id === CONFIRM_YOU_SHEET && e.open)
-    ).toHaveLength(1)
-    settleConfirm('confirmed')
-    expect(await first).toBe('confirmed')
-    expect(await second).toBe('confirmed')
+    vi.useFakeTimers()
+    try {
+      const first = confirmItsYou()
+      const second = confirmItsYou()
+      expect(
+        sheetStack.get().filter((e) => e.id === CONFIRM_YOU_SHEET && e.open)
+      ).toHaveLength(1)
+      markConfirmed()
+      sheetStack.close(CONFIRM_YOU_SHEET)
+      await leave()
+      expect(await first).toBe('confirmed')
+      expect(await second).toBe('confirmed')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
-  it('the first outcome wins: a close after confirming changes nothing', async () => {
-    const outcome = confirmItsYou()
-    settleConfirm('confirmed')
-    settleConfirm('cancelled')
-    expect(await outcome).toBe('confirmed')
+  it('a confirm with no caller waiting counts for nothing later', async () => {
+    vi.useFakeTimers()
+    try {
+      markConfirmed()
+      const outcome = confirmItsYou()
+      sheetStack.close(CONFIRM_YOU_SHEET)
+      await leave()
+      expect(await outcome).toBe('cancelled')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

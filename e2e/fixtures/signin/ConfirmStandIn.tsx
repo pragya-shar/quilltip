@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button } from '../../../system/components/Button'
 import { Notice } from '../../../system/components/Notice'
 import {
@@ -16,9 +16,9 @@ import { fixtureAuth } from './fakeAuth'
 // Stands in for a screen that changes where earnings go (Add money, the
 // editor's wallet): the change is refused on the session the page opened
 // with, as the server refuses an older session, and allowed once a new
-// sign-in was made. ?under-pocket opens the Pocket first, as a sheet the
-// confirm sheet must leave in place (the test opens the confirm sheet over
-// it with window.signinFixtureConfirm()). `data-saves` counts saved
+// sign-in was made. window.signinFixturePocket() opens the Pocket, a sheet
+// the confirm sheet must leave in place, and window.signinFixtureConfirm()
+// opens the confirm sheet over it. `data-saves` counts saved
 // changes.
 const atLoad = fixtureAuth.signIns()
 // For the test of a sheet left in place: what the last call resolved to.
@@ -27,6 +27,9 @@ const fixtureWindow = window as unknown as {
   signinFixtureConfirmed: string | null
 }
 fixtureWindow.signinFixtureConfirmed = null
+;(
+  window as unknown as { signinFixturePocket: () => void }
+).signinFixturePocket = () => void sheetStack.open('pocket')
 fixtureWindow.signinFixtureConfirm = () => {
   void confirmItsYou().then((outcome) => {
     fixtureWindow.signinFixtureConfirmed = outcome
@@ -38,10 +41,6 @@ export function ConfirmStandIn() {
   const [refused, setRefused] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const [saves, setSaves] = useState(0)
-  useEffect(() => {
-    if (new URLSearchParams(location.search).has('under-pocket'))
-      sheetStack.open('pocket')
-  }, [])
   const save = () => {
     try {
       if (fixtureAuth.signIns() === atLoad)
