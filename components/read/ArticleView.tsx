@@ -64,7 +64,11 @@ export function ArticleView({
               <span className="qt-read__byline-text">
                 {/* A plain link while the writer page is a legacy page; an
                     in-app link once it is the app's (AppLink decides). */}
-                <AppLink className="qt-read__writer" href={article.writer.href}>
+                <AppLink
+                  className="qt-read__writer"
+                  href={article.writer.href}
+                  prefetch={false}
+                >
                   {article.writer.name}
                 </AppLink>
                 {article.readTime || article.published ? (
