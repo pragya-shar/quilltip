@@ -204,15 +204,30 @@ describe('practice money limits', () => {
     )
   })
 
+  // You's money sentence rests on this (components/you/YouView.tsx,
+  // ONLY_YOU): an account that is not a passkey account holds only money
+  // its reader added, because no grant of any kind reaches it.
   it('serves a passkey account only', async () => {
     const t = convexTest(schema, modules)
     for (const id of [
       await user(t, Keypair.random().publicKey()),
       await user(t, null),
     ]) {
-      expect(await code(reserve(t, args(id, { kind: 'session' })))).toBe(
-        'PRACTICE_NOT_PASSKEY'
-      )
+      for (const kind of ['session', 'gift', 'key'] as const)
+        expect(
+          await code(
+            reserve(
+              t,
+              args(id, {
+                kind,
+                ...(kind === 'gift'
+                  ? {}
+                  : { devicePublicKey: 'ab'.repeat(32) }),
+              })
+            )
+          ),
+          kind
+        ).toBe('PRACTICE_NOT_PASSKEY')
     }
   })
 

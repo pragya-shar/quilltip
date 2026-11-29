@@ -74,9 +74,11 @@ export function answerView(
           ? i128(tab.paid(Number(args[1]), String(args[2]), n))
           : method === 'is_granted_key'
             ? xdr.ScVal.scvBool(tab.granted(Number(args[1])))
-            : (() => {
-                throw new Error(`unexpected view ${method}`)
-              })()
+            : method === 'config'
+              ? xdr.ScVal.scvVoid()
+              : (() => {
+                  throw new Error(`unexpected view ${method}`)
+                })()
   return { method, ledger: tab.ledger(n), value }
 }
 
