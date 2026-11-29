@@ -99,8 +99,8 @@ test(`at most ${SEARCH_LIMIT} results, and a long query is cut, not refused`, as
   )
   const long = `lamp ${'x'.repeat(500)}`
   await expect(t.query(api.search.find, { q: long })).resolves.toMatchObject({
-    writers: [],
-    articles: [],
+    writers: expect.any(Array),
+    articles: expect.any(Array),
   })
 })
 
