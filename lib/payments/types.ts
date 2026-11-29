@@ -337,4 +337,7 @@ export type TipMeta = {
   articleTitle: string
   writerName: string
   href: string | null
+  /** The share code of the link the reader arrived by (`/p/<code>`): sent
+   * with the tip so the sharer's count sees it. Never changes the tip. */
+  shareCode?: string
 }

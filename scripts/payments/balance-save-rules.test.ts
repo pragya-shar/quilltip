@@ -1,0 +1,345 @@
+/**
+ * The save rules around a balance tip's signed voucher: a resend is never saved again, so a failed re-save never turns a
+ * voucher that left into "not charged"; a refusal made on the device ends
+ * the flow instead of renaming a voucher that may be accepted; a rename
+ * drops the old voucher; the outbox survives a value it cannot read, and a
+ * shared device keeps no old entries; the share code rides inside the
+ * signed submit.
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  OUTBOX_MAX_AGE_MS,
+  createOutbox,
+  type OutboxEntry,
+  type SignedSubmit,
+} from '../../lib/payments/outbox'
+import { createSendQueue } from '../../lib/payments/send-queue'
+import { sendBalanceTip, type BalanceTipDeps } from '../../lib/payments/tip'
+import type { JobStatus } from '../../lib/payments/tip-machine'
+import type {
+  PreparedTabTip,
+  SignTabTipResult,
+  SubmittedTabTip,
+} from '../../lib/stellar/v2/tab'
+
+function memoryStore(initial?: string) {
+  const data = new Map<string, string>()
+  if (initial !== undefined) data.set('quilltip-balance-outbox', initial)
+  return {
+    data,
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+  }
+}
+
+const entry = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
+  requestId: 'req-1',
+  userId: 'u',
+  articleId: 'article-1',
+  passage: null,
+  amountCents: 100,
+  estimate: '1',
+  createdAt: Date.now(),
+  meta: { articleTitle: 'T', writerName: 'W', href: null },
+  ...o,
+})
+
+const prepared = (requestId: string) =>
+  ({
+    prepareId: `p-${requestId}`,
+    receipt: { clientRef: `ref-${requestId}` },
+  }) as unknown as PreparedTabTip
+const signedOf = (p: PreparedTabTip) =>
+  ({
+    kind: 'signed',
+    submit: { prepareId: p.prepareId, receipt: p.receipt, signature: 's' },
+  }) as unknown as SignTabTipResult
+const acceptedOf = () =>
+  ({
+    receiptId: 'r',
+    receipt: { amount: '1' },
+    voucher: { writer: 'GW' },
+    alreadyAccepted: false,
+  }) as unknown as SubmittedTabTip
+
+/** Deps over a scripted server; every call is recorded. */
+function deps(o: {
+  submit: (n: number) => Promise<SubmittedTabTip>
+  save?: (n: number) => boolean
+  rename?: () => void
+  sign?: (p: PreparedTabTip, n: number) => SignTabTipResult
+}) {
+  const calls = {
+    prepares: [] as string[],
+    submits: [] as SignedSubmit[],
+    saves: 0,
+    renames: [] as string[],
+  }
+  let signs = 0
+  const d: BalanceTipDeps = {
+    prepareTip: async (a) => {
+      calls.prepares.push(a.requestId)
+      return prepared(a.requestId)
+    },
+    submitTip: async (a) => {
+      calls.submits.push(a as SignedSubmit)
+      return o.submit(calls.submits.length)
+    },
+    sign: async (p) => o.sign?.(p, ++signs) ?? signedOf(p),
+    commit: async () => {},
+    newRequestId: () => `fresh-${calls.prepares.length}`,
+    saveSubmit: () => (o.save ? o.save(++calls.saves) : (++calls.saves, true)),
+    renameRequest: (from, to) => {
+      calls.renames.push(`${from}->${to}`)
+      o.rename?.()
+    },
+    sleep: async () => {},
+  }
+  return { d, calls }
+}
+
+const lost = () => Promise.reject(new Error('network'))
+
+describe('a resend is never saved again', () => {
+  it('saves the voucher once and resends it, even when a second save would fail', async () => {
+    const { d, calls } = deps({
+      submit: (n) => (n < 3 ? lost() : Promise.resolve(acceptedOf())),
+      save: (n) => n === 1,
+    })
+    const out = await sendBalanceTip(entry(), 0, d)
+    expect(out.kind).toBe('accepted')
+    expect(calls.saves).toBe(1)
+    expect(calls.submits).toHaveLength(3)
+    expect(new Set(calls.submits)).toHaveLength(1)
+  })
+
+  it('in the queue: a lost reply then a failed re-save stays not known, never "not charged"', async () => {
+    const store = memoryStore()
+    const outbox = createOutbox(store)
+    const reports: Array<[string, JobStatus]> = []
+    outbox.put(entry(), true)
+    let saves = 0
+    const queue = createSendQueue(
+      { userId: 'u', readerAddress: 'G' },
+      {
+        context: () => ({
+          binding: { userId: 'u', readerAddress: 'G' },
+          signer: {
+            scope: { readerAddress: 'G' },
+            send: (e, keyId, q) =>
+              sendBalanceTip(e, keyId, {
+                ...q,
+                sign: async (p) => signedOf(p),
+                commit: async () => {},
+                // The first save holds; a later one would not.
+                saveSubmit: (id, s) =>
+                  ++saves === 1 ? q.saveSubmit(id, s) : false,
+                sleep: async () => {},
+              }),
+          },
+          keyId: 0,
+        }),
+        outbox,
+        convex: {
+          prepareTip: async (a) => prepared(a.requestId) as never,
+          submitTip: async () => {
+            throw new Error('network')
+          },
+        },
+        newRequestId: () => 'fresh',
+        report: (id, job) => reports.push([id, job]),
+        lock: async (_n, fn) => ({ ran: true, value: await fn() }),
+      }
+    )
+    queue.enqueue(entry())
+    await queue.idle()
+    expect(reports.at(-1)).toEqual(['req-1', { status: 'checking' }])
+    expect(outbox.list('u')[0]?.submit).toBeDefined()
+  })
+
+  it('a refusal made on the device after a submit left (NOT_SENT) is not known', async () => {
+    const store = memoryStore()
+    const outbox = createOutbox(store)
+    const reports: Array<[string, JobStatus]> = []
+    const signedEntry = entry({
+      submit: { prepareId: 'p', receipt: {} as never, signature: 's' },
+    })
+    outbox.put(signedEntry, true)
+    const queue = createSendQueue(
+      { userId: 'u', readerAddress: 'G' },
+      {
+        context: () => ({
+          binding: { userId: 'u', readerAddress: 'G' },
+          signer: {
+            scope: { readerAddress: 'G' },
+            send: async () => ({
+              kind: 'refused',
+              code: 'NOT_SENT',
+              message: null,
+            }),
+          },
+          keyId: 0,
+        }),
+        outbox,
+        convex: {
+          prepareTip: async () => undefined as never,
+          submitTip: async () => undefined as never,
+        },
+        newRequestId: () => 'fresh',
+        report: (id, job) => reports.push([id, job]),
+        lock: async (_n, fn) => ({ ran: true, value: await fn() }),
+      }
+    )
+    queue.enqueue(signedEntry)
+    await queue.idle()
+    expect(reports.at(-1)).toEqual(['req-1', { status: 'checking' }])
+    expect(outbox.list('u')).toHaveLength(1)
+  })
+})
+
+describe('a refusal made on the device ends the flow', () => {
+  for (const code of ['NOT_THIS_READER', 'NOT_SENT'])
+    it(`${code} on a submit never renames the voucher or prepares again`, async () => {
+      const { d, calls } = deps({
+        submit: () =>
+          Promise.reject(
+            Object.assign(new Error(code), { data: { code, message: null } })
+          ),
+      })
+      const out = await sendBalanceTip(entry(), 0, d)
+      expect(out).toMatchObject({ kind: 'refused', code })
+      expect(calls.renames).toEqual([])
+      expect(calls.prepares).toEqual(['req-1'])
+    })
+
+  it('a rename drops the old voucher from the entry', async () => {
+    const outbox = createOutbox(memoryStore())
+    outbox.put(entry({ submit: { signature: 's' } as never }), true)
+    const reports: Array<[string, JobStatus]> = []
+    const queue = createSendQueue(
+      { userId: 'u', readerAddress: 'G' },
+      {
+        context: () => ({
+          binding: { userId: 'u', readerAddress: 'G' },
+          signer: {
+            scope: { readerAddress: 'G' },
+            send: async (_e, _k, q) => {
+              q.renameRequest('req-1', 'fresh')
+              return new Promise(() => {})
+            },
+          },
+          keyId: 0,
+        }),
+        outbox,
+        convex: {
+          prepareTip: async () => undefined as never,
+          submitTip: async () => undefined as never,
+        },
+        newRequestId: () => 'fresh',
+        report: (id, job) => reports.push([id, job]),
+        lock: async (_n, fn) => ({ ran: true, value: await fn() }),
+      }
+    )
+    queue.enqueue(outbox.list('u')[0]!)
+    await new Promise((r) => setTimeout(r, 0))
+    const [renamed] = outbox.list('u')
+    expect(renamed).toMatchObject({ requestId: 'fresh', originId: 'req-1' })
+    expect(renamed!.submit).toBeUndefined()
+  })
+})
+
+describe('rules of the flow around a failed save or rename', () => {
+  it('after a failed save the flow asks for no new request id', async () => {
+    const { d, calls } = deps({
+      submit: () => Promise.resolve(acceptedOf()),
+      save: () => false,
+      sign: (p, n) =>
+        n === 1 ? signedOf(p) : ({ kind: 'retry_prepare' } as SignTabTipResult),
+    })
+    const out = await sendBalanceTip(entry(), 0, d)
+    expect(out).toMatchObject({ kind: 'refused', code: 'NOT_SENT' })
+    expect(calls.submits).toHaveLength(0)
+    expect(calls.renames).toEqual([])
+  })
+
+  it('a rename that cannot be saved stops the flow before a second prepare', async () => {
+    const { d, calls } = deps({
+      submit: () => Promise.resolve(acceptedOf()),
+      sign: (p, n) =>
+        n === 1 ? ({ kind: 'retry_prepare' } as SignTabTipResult) : signedOf(p),
+      rename: () => {
+        throw new Error('Could not save the new tip request ID')
+      },
+    })
+    await expect(sendBalanceTip(entry(), 0, d)).rejects.toThrow(
+      'Could not save'
+    )
+    expect(calls.prepares).toEqual(['req-1'])
+    expect(calls.submits).toHaveLength(0)
+  })
+})
+
+describe('the stored outbox', () => {
+  it('a stored value it cannot read is no entries, and tips can be saved again', () => {
+    for (const bad of ['{not json', '{"a":1}', '42']) {
+      const store = memoryStore(bad)
+      const outbox = createOutbox(store)
+      expect(outbox.list('u')).toEqual([])
+      expect(outbox.put(entry(), true)).toBe(true)
+      expect(outbox.list('u')).toHaveLength(1)
+    }
+  })
+
+  it('keeps nothing durable when storage itself refuses to read', () => {
+    const outbox = createOutbox({
+      getItem: () => {
+        throw new Error('SecurityError')
+      },
+      setItem: () => {},
+    })
+    expect(outbox.put(entry(), true)).toBe(false)
+  })
+
+  it('drops entries older than a day, for every user', () => {
+    const store = memoryStore()
+    const outbox = createOutbox(store)
+    const old = Date.now() - OUTBOX_MAX_AGE_MS - 1
+    outbox.put(entry({ requestId: 'old-a', createdAt: old }))
+    outbox.put(entry({ requestId: 'old-b', userId: 'v', createdAt: old }))
+    outbox.put(entry({ requestId: 'new-a' }))
+    expect(outbox.list('u').map((e) => e.requestId)).toEqual(['new-a'])
+    expect(outbox.list('v')).toEqual([])
+    expect(store.data.get('quilltip-balance-outbox')).not.toContain('old-b')
+  })
+
+  it('sign-out drops unsent tips and keeps signed ones for their outcome', () => {
+    const outbox = createOutbox(memoryStore())
+    outbox.put(entry({ requestId: 'unsent' }))
+    outbox.put(
+      entry({ requestId: 'signed', submit: { signature: 's' } as never })
+    )
+    outbox.dropUnsigned()
+    expect(outbox.list('u').map((e) => e.requestId)).toEqual(['signed'])
+  })
+})
+
+describe('the share code', () => {
+  it('rides inside the saved, signed submit, and a resume sends the same', async () => {
+    const saved: SignedSubmit[] = []
+    const { d, calls } = deps({ submit: () => Promise.resolve(acceptedOf()) })
+    d.saveSubmit = (_id, s) => (saved.push(s), true)
+    await sendBalanceTip(entry({ shareCode: 'abc123' }), 0, d)
+    expect(saved[0]).toMatchObject({ shareCode: 'abc123' })
+    expect(calls.submits[0]).toMatchObject({ shareCode: 'abc123' })
+    // A resume after a reload resubmits exactly what was saved.
+    const again = deps({ submit: () => Promise.resolve(acceptedOf()) })
+    await sendBalanceTip(entry({ submit: saved[0] }), 0, again.d)
+    expect(again.calls.submits[0]).toEqual(saved[0])
+  })
+
+  it('is absent when the reader came by no share link', async () => {
+    const { d, calls } = deps({ submit: () => Promise.resolve(acceptedOf()) })
+    await sendBalanceTip(entry(), 0, d)
+    expect(calls.submits[0]).not.toHaveProperty('shareCode')
+  })
+})
