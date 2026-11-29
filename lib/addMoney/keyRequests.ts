@@ -75,8 +75,10 @@ function write(
 ): boolean {
   if (!storage) return false
   try {
+    // No cap: a note goes only when its key is bound or its request failed,
+    // and a dropped note would leave a sent key looking never sent.
     if (list.length === 0) storage.removeItem(noteKey(tab, reader))
-    else storage.setItem(noteKey(tab, reader), JSON.stringify(list.slice(-20)))
+    else storage.setItem(noteKey(tab, reader), JSON.stringify(list))
     return true
   } catch {
     return false
@@ -86,7 +88,9 @@ function write(
 /**
  * Noted before the request is sent, so a closed page still knows it. False
  * when the note could not be kept: such a browser cannot keep quick tips,
- * since nothing would stop it sending one key twice.
+ * since nothing would stop it sending one key twice. False too when this
+ * key is noted already under another request: the earlier note is kept,
+ * and this request must not be sent.
  */
 export function noteSentKey(
   tab: string,
@@ -95,10 +99,10 @@ export function noteSentKey(
   storage: Storage | null = safeLocalStorage()
 ): boolean {
   const publicKey = request.publicKey.toLowerCase()
-  const others = sentKeyRequests(tab, reader, storage).filter(
-    (r) => r.publicKey !== publicKey
-  )
-  return write(tab, reader, [...others, { ...request, publicKey }], storage)
+  const notes = sentKeyRequests(tab, reader, storage)
+  const same = notes.find((r) => r.publicKey === publicKey)
+  if (same) return same.hash === request.hash
+  return write(tab, reader, [...notes, { ...request, publicKey }], storage)
 }
 
 /** The request is over: refused by the network, or its key is bound. */

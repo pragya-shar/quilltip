@@ -81,6 +81,9 @@ export function TurnOffFlow({
   const made = useRef(false)
   // When each request was prepared: an old one is never signed.
   const preparedAt = useRef(new Map<string, number>())
+  // Other approvals this browser holds whose stop Quilltip did not take:
+  // the wallet turns off one key, so they would still be on.
+  const othersOn = useRef(0)
   const message = useRef<HTMLDivElement>(null)
   const settle = useSettlingPresses<HTMLDivElement>(step.at)
   const address = reading?.address ?? null
@@ -223,6 +226,9 @@ export function TurnOffFlow({
       ids.map((id) => services.stopKey(id, address))
     ).then((results) => {
       if (left.current) return
+      othersOn.current = results.filter(
+        (r, i) => r.status === 'rejected' && ids[i] !== keyId
+      ).length
       confirm(
         prepared,
         results.every((r) => r.status === 'fulfilled')
@@ -370,7 +376,10 @@ export function TurnOffFlow({
     body = (
       <div className="qt-add__step">
         <p className="qt-add__done">
-          <Icon icon={DoneIcon} size={20} /> Quick tips are off for this device.
+          <Icon icon={DoneIcon} size={20} />{' '}
+          {othersOn.current > 0
+            ? 'This approval is off. Another approval on this device is still on: turn it off in Balance.'
+            : 'Quick tips are off for this device.'}
         </p>
         <Button variant="primary" size="l" block onClick={close}>
           Done

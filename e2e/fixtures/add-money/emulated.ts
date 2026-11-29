@@ -18,6 +18,7 @@
  *   ?many=<n>         n other devices have quick tips
  *   ?floor=<xlm>      the contract's smallest deposit (default 1, as deployed)
  *   ?stop-fails       Quilltip cannot be told to stop a key (it is behind)
+ *   ?two-here         this browser holds a second, older live approval
  *
  * `window.__wallet.next`: approve (default), slow, decline, close, blocked,
  * wrong-network, wrong-account, offline, fail, locked, poll-fail (sent, then
@@ -120,6 +121,19 @@ for (let i = 0; i < Number(params.get('many') ?? 0); i++)
     spendLimit: (BigInt(50) * XLM).toString(),
     acceptedTotal: '0',
     here: false,
+    retired: false,
+  })
+if (params.has('two-here'))
+  // An older approval this browser still holds (its retire did not reach
+  // Quilltip).
+  startKeys.push({
+    keyId: 3,
+    publicKey: '33'.repeat(32),
+    validUntilLedger: ledger.sequence + 4 * DAY,
+    revoked: false,
+    spendLimit: (BigInt(20) * XLM).toString(),
+    acceptedTotal: '0',
+    here: true,
     retired: false,
   })
 if (params.has('other-key'))

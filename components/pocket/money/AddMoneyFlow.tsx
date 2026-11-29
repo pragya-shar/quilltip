@@ -293,7 +293,8 @@ export function AddMoneyFlow({
             slow: false,
           })
           const hash = await services.submit(signed, prepared)
-          if (left.current) return
+          // The poll starts even when the sheet closed during the send: a
+          // failure it finds ends the confirming state at once.
           setStep((s) => (s.at === 'adding' ? { ...s, hash } : s))
           const result = await services.poll(
             hash,

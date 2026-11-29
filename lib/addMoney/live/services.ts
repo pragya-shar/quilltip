@@ -711,6 +711,22 @@ export function createLiveServices(
       const c = deps.config()
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
       const { hash, source } = deps.parse(signedCall.signedXdr, c)
+      // Another page may have sent this key since this one was approved
+      // (both wallets were open at once): the earlier request stands, and
+      // this one is never sent.
+      if (
+        prepared.key &&
+        sentKeyRequests(c.tabContractId, source, deps.storage()).some(
+          (r) =>
+            r.publicKey === prepared.key!.publicKey.toLowerCase() &&
+            r.hash !== hash
+        )
+      )
+        throw new StepError({
+          kind: 'refused',
+          message:
+            'This device’s approval was already sent from another page. Try again for a new request.',
+        })
       // Noted before it is sent: a request that may register this device's
       // key is confirming from now, even if this page closes. A browser
       // that cannot keep the note cannot keep quick tips: nothing would
