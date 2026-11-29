@@ -202,6 +202,16 @@ describe('the registration switch', () => {
 
   it('createAccount refuses while closed, before the caps are counted', async () => {
     const t = newTest()
+    const challengeId = await t.run((ctx) =>
+      ctx.db.insert('passkeyChallenges', {
+        purpose: 'register',
+        challenge: 'c',
+        origin: ORIGIN,
+        rpId: RP,
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      })
+    )
     expect(
       await code(
         t.mutation(internal.passkeys.createAccount, {
@@ -210,6 +220,7 @@ describe('the registration switch', () => {
           username: null,
           rpId: RP,
           salt: newAccountSalt(),
+          challengeId,
         })
       )
     ).toBe('PASSKEY_UNAVAILABLE')

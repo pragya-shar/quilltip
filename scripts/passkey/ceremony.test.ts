@@ -308,6 +308,9 @@ describe('passkey ceremony', () => {
       now += 5 * 60_000 - RENEW_BEFORE_MS
       await vi.advanceTimersByTimeAsync(5 * 60_000)
       expect(onStale).toHaveBeenCalledTimes(1)
+      // The old challenge serves a tap until its last seconds, then not.
+      expect(c.hasFresh()).toBe(true)
+      now += RENEW_BEFORE_MS - USE_MARGIN_MS
       expect(c.hasFresh()).toBe(false)
       c.dispose()
     } finally {
@@ -332,7 +335,8 @@ describe('passkey ceremony', () => {
     await c.prepare()
     now += 5 * 60_000 - USE_MARGIN_MS
     expect(c.run()).toBeNull()
-    await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
+    expect(begin).toHaveBeenCalledTimes(2)
     expect(startRegistration).not.toHaveBeenCalled()
     const run = c.run()
     expect(startRegistration).toHaveBeenCalledTimes(1)
@@ -393,7 +397,7 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
     const run = flow.run()
     expect(startRegistration).toHaveBeenCalledTimes(1)
     expect(flow.run()).toBeNull()
-    expect(await run).toEqual({ ok: true })
+    expect(await run).toEqual({ ok: true, credentialId: 'x' })
     expect(signInSession.confirmingSince()).not.toBeNull()
 
     signInSession.settle()
