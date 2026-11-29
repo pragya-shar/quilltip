@@ -524,6 +524,7 @@ export function PaymentsEngine() {
       if (!session || !binding || !queue || !pair || !paymentsStore.bound(pair))
         return
       const price = session.prices[0]?.usd ?? 0
+      const { shareCode, ...shown } = meta
       const entry: OutboxEntry = {
         requestId,
         userId: binding.userId,
@@ -533,7 +534,9 @@ export function PaymentsEngine() {
         amountCents: cents,
         estimate: centsToBaseUnits(cents, price).toString(),
         createdAt: Date.now(),
-        meta,
+        meta: shown,
+        // Saved before anything is sent, so every send of it carries it.
+        ...(shareCode ? { shareCode } : {}),
       }
       if (!outbox.put(entry, true)) {
         setJob(requestId, { status: 'failed', code: 'NOT_SENT' })

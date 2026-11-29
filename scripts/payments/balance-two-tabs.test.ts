@@ -17,6 +17,12 @@ import {
 } from '../../lib/payments/send-queue'
 import type { JobStatus } from '../../lib/payments/tip-machine'
 import type { TabTipOutcome } from '../../lib/tab-ui/tip-flow'
+import { sendBalanceTip } from '../../lib/payments/tip'
+import type {
+  PreparedTabTip,
+  SignTabTipResult,
+  SubmittedTabTip,
+} from '../../lib/stellar/v2/tab'
 import { createWebLocks } from './webLocks'
 
 const A: QueueBinding = { userId: 'user-a', readerAddress: 'GREADERA' }
@@ -45,7 +51,7 @@ const entry = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
 function tab(
   name: string,
   store: ReturnType<typeof memoryStore>,
-  locks: LockManagerLike | null,
+  locks: LockManagerLike | null | 'none',
   send: QueueSigner['send']
 ) {
   const outbox = createOutbox(store)
@@ -57,18 +63,19 @@ function tab(
   const queue = createSendQueue(A, {
     context: () => ({ binding: A, signer, keyId: 0 }),
     outbox,
+    // Pass through: each test's signer stands in for the server.
     convex: {
-      prepareTip: async () => {
-        throw new Error('unused')
-      },
-      submitTip: async () => {
-        throw new Error('unused')
-      },
+      prepareTip: async () => undefined as never,
+      submitTip: async () => undefined as never,
     },
     newRequestId: () => `${name}-fresh`,
     report: (id, job) => reports.push([id, job]),
-    lock: (lockName, fn) =>
-      withCrossTabLock(lockName, fn, { ifAvailable: true, locks }),
+    lock:
+      locks === 'none'
+        ? // The queue as it was before the lock: every tab runs the job.
+          async (_lockName, fn) => ({ ran: true, value: await fn() })
+        : (lockName, fn) =>
+            withCrossTabLock(lockName, fn, { ifAvailable: true, locks }),
   })
   return { outbox, queue, reports }
 }
@@ -271,5 +278,118 @@ describe('two tabs and one queued tip', () => {
     await lone.queue.idle()
     expect(lone.reports.at(-1)).toEqual(['req-2', { status: 'checking' }])
     expect(lone.outbox.list(A.userId)).toHaveLength(1)
+  })
+})
+
+/**
+ * The order from the read of 780: tab 2 reads the local ledger, tab 1
+ * submits and commits, tab 2's compare-and-set fails, it gets
+ * `retry_prepare`, renames the shared entry and prepares a new request id,
+ * which the server accepts as a second tip for one press.
+ */
+function twoTabRace(locks: LockManagerLike | 'none') {
+  const store = memoryStore()
+  // The server: one prepared row per request id, one acceptance per row.
+  const accepted = new Set<string>()
+  const prepareTip = async (args: { requestId: string }) =>
+    ({
+      prepareId: `p-${args.requestId}`,
+      receipt: {
+        amount: '1',
+        articleId: 'A',
+        clientRef: `ref-${args.requestId}`,
+        contentHash: 'H',
+        cumulativeAfter: '1',
+        highlightId: null,
+        seq: 1,
+      },
+    }) as unknown as PreparedTabTip
+  const submitTip = async (args: { prepareId: string }) => {
+    accepted.add(args.prepareId)
+    return {
+      receiptId: `r-${args.prepareId}`,
+      receipt: { amount: '1' },
+      voucher: { writer: 'GW' },
+      alreadyAccepted: false,
+    } as unknown as SubmittedTabTip
+  }
+  const signed = (p: PreparedTabTip): SignTabTipResult =>
+    ({
+      kind: 'signed',
+      submit: { prepareId: p.prepareId, receipt: p.receipt, signature: 's' },
+    }) as unknown as SignTabTipResult
+  let tabOneDone!: () => void
+  const oneCommitted = new Promise<void>((r) => (tabOneDone = r))
+  let twoSigns = 0
+  const sendWith =
+    (
+      sign: (p: PreparedTabTip) => Promise<SignTabTipResult>,
+      after?: () => void
+    ) =>
+    async (
+      e: OutboxEntry,
+      keyId: number,
+      deps: Parameters<QueueSigner['send']>[2]
+    ) => {
+      const out = await sendBalanceTip(e, keyId, {
+        ...deps,
+        prepareTip: (a) => deps.prepareTip(a).then(() => prepareTip(a)),
+        submitTip: (a) => deps.submitTip(a).then(() => submitTip(a)),
+        sign,
+        commit: async () => after?.(),
+      })
+      return out
+    }
+  const one = tab(
+    'one',
+    store,
+    locks,
+    sendWith(
+      async (p) => signed(p),
+      () => tabOneDone()
+    )
+  )
+  const two = tab(
+    'two',
+    store,
+    locks,
+    sendWith(async (p) => {
+      twoSigns++
+      if (twoSigns === 1) {
+        // Frozen between its ledger read and its write. If tab 1 submits
+        // and commits meanwhile, the compare-and-set fails.
+        const lost = await Promise.race([
+          oneCommitted.then(() => true),
+          new Promise<boolean>((r) => setTimeout(() => r(false), 30)),
+        ])
+        if (lost) return { kind: 'retry_prepare' } as SignTabTipResult
+      }
+      return signed(p)
+    })
+  )
+  return { one, two, accepted }
+}
+
+describe('the second acceptance from two tabs (read of 780, High 2)', () => {
+  const runRace = async (locks: LockManagerLike | 'none') => {
+    const race = twoTabRace(locks)
+    race.one.outbox.put(entry(), true)
+    const shared = race.two.outbox.list(A.userId)[0]!
+    // Tab 2 starts first and freezes in its sign; tab 1 then runs.
+    race.two.queue.enqueue(shared)
+    await new Promise((r) => setTimeout(r, 0))
+    race.one.queue.enqueue(entry())
+    await Promise.all([race.one.queue.idle(), race.two.queue.idle()])
+    return race.accepted
+  }
+
+  it('is reached without the lock: two tips accepted for one press', async () => {
+    const accepted = await runRace('none')
+    expect([...accepted].sort()).toEqual(['p-req-1', 'p-two-fresh'])
+  })
+
+  it('cannot happen with the lock: one tip accepted', async () => {
+    const accepted = await runRace(createWebLocks())
+    expect(accepted.size).toBe(1)
   })
 })

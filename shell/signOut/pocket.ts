@@ -12,6 +12,17 @@ export const cleanups: readonly SignOutCleanup[] = [
       ),
   },
   {
+    // Tips this browser kept for the last reader that never left it: their
+    // titles, names, lines and amounts do not stay on a shared device.
+    // A signed tip stays (at most a day) so its outcome can still be read
+    // from the server when its reader returns.
+    name: 'unsent tips',
+    run: () =>
+      import('@/lib/payments/outbox').then((m) =>
+        m.createOutbox().dropUnsigned()
+      ),
+  },
+  {
     // Whether the last person writes.
     name: 'balance writer state',
     run: () =>

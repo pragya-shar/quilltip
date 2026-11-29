@@ -30,6 +30,8 @@ export type SignedSubmit = {
     seq: number
   }
   signature: string
+  /** The share link the reader came from (`/p/<code>`), if any. */
+  shareCode?: string
 }
 
 export type OutboxEntry = {
@@ -42,6 +44,9 @@ export type OutboxEntry = {
   estimate: string
   createdAt: number
   meta: TipMeta
+  /** The share link the reader came from, saved at the press and sent
+   * inside the signed submit (never shown, logged or counted here). */
+  shareCode?: string
   submit?: SignedSubmit
   /** The tip's first request id, kept when a fresh prepare renames it: the
    * name of its lock across tabs (`tipLockName`). */
@@ -61,6 +66,12 @@ export function waitsForReader(entry: OutboxEntry, pair: string): boolean {
 
 /** Prepared tips expire after 5 minutes on the server; stop just before. */
 export const OUTBOX_TTL_MS = 4.5 * 60 * 1000
+/**
+ * Past this age an entry goes, for every user on the device, answered or
+ * not: a shared device keeps no titles, names, lines or amounts for long.
+ * Far beyond any prepare window, so the server's read has ended it first.
+ */
+export const OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const KEY = 'quilltip-balance-outbox'
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>
@@ -76,6 +87,9 @@ export type Outbox = {
   update(requestId: string, patch: Partial<OutboxEntry>): boolean
   /** False if a reload could still find the entry. */
   remove(requestId: string): boolean
+  /** Removes every entry with no signed submit (nothing of it left the
+   * device), for every user: what a sign-out leaves behind. */
+  dropUnsigned(): void
   subscribe(listener: () => void): () => void
   /** A stable value per change, for `useSyncExternalStore`. */
   version(): number
@@ -112,13 +126,27 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
 
   const storedEntries = (): OutboxEntry[] | null => {
     if (!store) return null
+    let raw: string | null
     try {
-      const raw = store.getItem(KEY)
-      const parsed: unknown = raw ? JSON.parse(raw) : []
-      return Array.isArray(parsed) ? parsed.filter(isEntry) : null
+      raw = store.getItem(KEY)
     } catch {
+      // Storage itself refuses: nothing can be saved durably.
       return null
     }
+    // A value that cannot be read is no entries, so it never blocks every
+    // later tip; the next write replaces it.
+    let parsed: unknown = []
+    try {
+      parsed = raw ? JSON.parse(raw) : []
+    } catch {
+      parsed = []
+    }
+    const now = Date.now()
+    return Array.isArray(parsed)
+      ? parsed
+          .filter(isEntry)
+          .filter((e) => now - e.createdAt <= OUTBOX_MAX_AGE_MS)
+      : []
   }
   const change = (
     edit: (entries: OutboxEntry[]) => OutboxEntry[] | null,
@@ -187,6 +215,12 @@ export function createOutbox(store: Store | null = defaultStore()): Outbox {
         return remaining.length === entries.length ? entries : remaining
       }, store !== null)
       return removed || store === null
+    },
+    dropUnsigned: () => {
+      change((entries) => {
+        const signed = entries.filter((e) => e.submit)
+        return signed.length === entries.length ? entries : signed
+      })
     },
     subscribe: (listener) => {
       listeners.add(listener)

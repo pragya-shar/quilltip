@@ -211,10 +211,13 @@ export function createSendQueue(
           return kept
         },
         renameRequest: (from, to) => {
+          // The old voucher belongs to the old request: never resent
+          // under the new one.
           if (
             !deps.outbox.update(from, {
               requestId: to,
               originId: fresh.originId ?? fresh.requestId,
+              submit: undefined,
             })
           )
             throw new Error('Could not save the new tip request ID')
@@ -252,6 +255,12 @@ export function createSendQueue(
       return
     }
     if (outcome.kind === 'refused' && KEEP_ON_REFUSAL.has(outcome.code)) return
+    // A voucher this job or an earlier page saved may have left: a refusal
+    // made on the device (NOT_SENT after a resend's save) proves nothing.
+    if (outcome.kind === 'refused' && outcome.code === NOT_SENT && saved) {
+      report({ status: 'checking' })
+      return
+    }
     if (outcome.kind === 'refused' && tipOutcome(outcome.code) !== 'refused') {
       // A code that is not a confirmed refusal (a duplicate reference, an
       // unlisted code): after a signed submit it may have been accepted, so
