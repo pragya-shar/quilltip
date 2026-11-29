@@ -21,15 +21,20 @@ export function StaleReservesReview() {
         <article className="ops-review-item">
           <h3>Waiting for a reconciliation</h3>
           <p className="ops-chain-note">
-            A balance event came after more settlements than one update can
-            read, so it was not applied. These tabs take no quick tip until they
-            are reconciled.
+            A balance event that could not be applied (more settlements came
+            after it than one update can read), or events that may have been
+            handled out of chain order (a fence). These tabs take no quick tip
+            until they are reconciled.
           </p>
           <ul>
             {stale.required.map((row) => (
               <li key={row.tabAccountId} className="ops-chain-note">
-                {row.readerAddress} · {row.status} · event {row.eventId} ·
-                ledger {row.ledger} · since {new Date(row.since).toISOString()}
+                {row.readerAddress} · {row.status}
+                {row.eventId
+                  ? ` · event ${row.eventId} · ledger ${row.ledger}`
+                  : ''}
+                {row.fence ? ` · fence ${row.fence}` : ''} · since{' '}
+                {new Date(row.since).toISOString()}
               </li>
             ))}
           </ul>

@@ -37,6 +37,7 @@ import {
   stopCursor,
   type ContractRoles,
 } from '../lib/chain/indexerStore'
+import { chunksByTransaction } from '../lib/chain/chunks'
 import { readView } from './config'
 
 export const INDEXER_LEASE_TTL_MS = 90_000
@@ -46,6 +47,7 @@ export const INDEXER_PAGE_LIMIT = 1000
 export const INDEXER_MAX_PAGES = 10
 /** Events per ingest mutation; a page is split into chunks of this size. */
 export const INDEXER_CHUNK_SIZE = 250
+export { chunksByTransaction }
 
 const rawEventValidator = v.object({
   type: v.string(),
@@ -356,6 +358,7 @@ export const pollEvents = internalAction({
         INDEXER_MAX_PAGES
       )
       let pageCursor = resumeCursor
+      const pageLimit = limit
       let pages = 0
       let stored = 0
       let duplicates = 0
@@ -363,24 +366,56 @@ export const pollEvents = internalAction({
       while (pages < maxPages && Date.now() - started < INDEXER_RUN_BUDGET_MS) {
         const params: GetEventsParams = {
           filters: [{ type: 'contract', contractIds }],
-          pagination: pageCursor ? { cursor: pageCursor, limit } : { limit },
+          pagination: pageCursor
+            ? { cursor: pageCursor, limit: pageLimit }
+            : { limit: pageLimit },
           ...(pageCursor ? {} : { startLedger: firstLedger }),
         }
         const page = await rpc.getEvents(params)
+        // A full page can end inside a transaction: Stellar RPC counts the
+        // limit in events. Its trailing events are held back for the next
+        // page, and the cursor sent next is the id of the last event kept.
+        //
+        // What is known about that cursor: the RPC `getEvents` examples
+        // (developers.stellar.org) return a full page's cursor equal to its
+        // last event's id, and both are TOID strings of one fixed-width
+        // format. js-stellar-sdk 17 says to set `cursor` from an event's
+        // `pagingToken`, but its event type has no such field, only `id`.
+        // Whether the next page starts after the cursor or at it is not
+        // documented, so the indexer is safe either way: events at or before
+        // the cursor it sent are dropped here (a repeated event can neither
+        // stall a run nor be applied twice; stored events are skipped as
+        // duplicates too). `scripts/chain/check-rpc-cursor.ts` checks a real
+        // node, read-only.
+        const raw = page.events.length
+        const fetched = [...page.events.map(trimEvent)]
+          .filter((e) => !pageCursor || e.id > pageCursor)
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        const full = raw >= pageLimit
+        const lastHash = fetched[fetched.length - 1]?.txHash
+        let cut = fetched.length
+        if (full && lastHash) {
+          while (cut > 0 && fetched[cut - 1]!.txHash === lastHash) cut--
+        }
+        // A page that is all one transaction's part is taken whole: holding
+        // it back would make no progress. At INDEXER_PAGE_LIMIT (1000) that
+        // needs a transaction of more than 1000 events; ours publish well
+        // under 100.
+        if (cut === 0) cut = fetched.length
         pages++
-        const events = page.events.map(trimEvent)
+        const events = fetched.slice(0, cut)
+        const pageEndCursor =
+          cut < fetched.length ? events[events.length - 1]!.id : page.cursor
         // RPC scans at most 10,000 ledgers per request. A short page means the
         // scan window is exhausted, and its cursor marks the window's last
         // ledger. Only a window that reached the latest ledger proves coverage.
         const cursorLedger = page.cursor ? ledgerOfCursor(page.cursor) : null
         const finalPage =
-          events.length < limit &&
-          cursorLedger !== null &&
-          cursorLedger >= page.latestLedger
-        const chunks: RawRpcEvent[][] = []
-        for (let i = 0; i < events.length; i += INDEXER_CHUNK_SIZE) {
-          chunks.push(events.slice(i, i + INDEXER_CHUNK_SIZE))
-        }
+          !full && cursorLedger !== null && cursorLedger >= page.latestLedger
+        const chunks: RawRpcEvent[][] = chunksByTransaction(
+          events,
+          INDEXER_CHUNK_SIZE
+        )
         if (chunks.length === 0) chunks.push([])
         for (const [index, chunk] of chunks.entries()) {
           const last = index === chunks.length - 1
@@ -392,7 +427,7 @@ export const pollEvents = internalAction({
               ...(last
                 ? {
                     cursor: {
-                      cursor: page.cursor,
+                      cursor: pageEndCursor,
                       latestLedger: page.latestLedger,
                       oldestLedger: health.oldestLedger,
                       // Every ledger up to the response's latest ledger has
@@ -412,11 +447,11 @@ export const pollEvents = internalAction({
           duplicates += result.duplicates
         }
         if (finalPage) lastLedger = page.latestLedger
-        pageCursor = page.cursor
+        pageCursor = pageEndCursor
         if (
           finalPage ||
-          !page.cursor ||
-          page.cursor === params.pagination?.cursor
+          !pageEndCursor ||
+          pageEndCursor === params.pagination?.cursor
         )
           break
       }
@@ -518,8 +553,19 @@ export const replayFrom = internalMutation({
  * the indexer fell behind retention. Same storage and handlers as a run; the
  * cursor is not moved.
  */
+/**
+ * Operator backfill (`scripts/chain/backfill-events.ts`). Its events may
+ * reach the handlers out of chain order, and the tab mirror is exact only in
+ * chain order, so every Tab account it touches is fenced (`orderFence`)
+ * until a reconciliation. `inChainOrder` is for callers that hand whole
+ * transactions in chain order (tests): nothing is fenced, whatever the
+ * order, so a test can check that the handlers agree in any order.
+ */
 export const ingestBackfill = internalMutation({
-  args: { events: v.array(rawEventValidator) },
+  args: {
+    events: v.array(rawEventValidator),
+    inChainOrder: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     return ingestEvents(ctx, {
@@ -528,6 +574,7 @@ export const ingestBackfill = internalMutation({
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       now: Date.now(),
+      ...(args.inChainOrder ? { inChainOrder: true } : { fence: 'backfill' }),
     })
   },
 })

@@ -1,18 +1,21 @@
 import { ConvexCredentials } from '@convex-dev/auth/providers/ConvexCredentials'
 import { Password } from '@convex-dev/auth/providers/Password'
 import { convexAuth } from '@convex-dev/auth/server'
+import { paginationOptsValidator } from 'convex/server'
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api'
 import {
   internalMutation,
+  internalQuery,
   type ActionCtx,
   type MutationCtx,
+  type QueryCtx,
 } from './_generated/server'
-import type { Id } from './_generated/dataModel'
+import type { Doc, Id } from './_generated/dataModel'
 import { markWaitlistJoined } from './waitlist'
 import { PASSKEY_PROVIDER, authorizePasskey } from './passkeys'
 import { classifyNewAccount } from './lib/internalAccounts'
-import { normalizeEmail } from './lib/email'
+import { deliveryEmail, emailKey } from './lib/email'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
 import { passwordMeetsRule as meetsSharedRule } from '../lib/validations/password-rules'
 import {
@@ -32,7 +35,7 @@ export const SIGN_UP_RATE_LIMITED = 'SIGN_UP_RATE_LIMITED'
 export const INVALID_CREDENTIALS = 'INVALID_CREDENTIALS'
 export const TOO_MANY_ATTEMPTS = 'TOO_MANY_ATTEMPTS'
 
-// Sign-up refusals per normalized email: only answers for an email that
+// Sign-up refusals per lookup key (`emailKey`): only answers for an email that
 // already has an account (or is being created), never a new account's
 // answer, so nobody can keep a free address from being registered. A
 // refusal already says the email is in use, so its count tells nothing more.
@@ -57,10 +60,140 @@ function passwordMeetsRule(value: unknown): value is string {
 // hold only outlasts it when the action stops before it can release it.
 export const SIGN_UP_CLAIM_MS = 60 * 1000
 
-/** The hold on one account id (the email as given), in `rateLimits`. */
+/** The hold on one lookup key (`emailKey`), in `rateLimits`, so sign-ups
+ * under two spellings of one address hold the same key. */
 function claimKey(email: string) {
-  return `sign-up-claim:${email}`
+  return `sign-up-claim:${emailKey(email)}`
 }
+
+/** Sign-up's answer while the accounts not yet keyed are more than the scan
+ * may read: a refusal that says nothing about the address. */
+export const ACCOUNT_LOOKUP_UNAVAILABLE = 'ACCOUNT_LOOKUP_UNAVAILABLE'
+
+/**
+ * How many password accounts with no lookup key a public flow may read to
+ * find the one an email names. Accounts get keys at sign-up and from the
+ * data step, so the scan reads only accounts stored before keys (and any a
+ * person must decide about). Beyond the cap the flow does not guess from a
+ * partial scan: sign-in and reset answer as for an email with no account,
+ * sign-up answers ACCOUNT_LOOKUP_UNAVAILABLE, and an alert is logged
+ * without the address.
+ */
+export const UNKEYED_SCAN_CAP = 1000
+
+/** Up to `want` password accounts with no key whose stored id has `key`. */
+async function unkeyedWithKey(
+  ctx: QueryCtx,
+  key: string,
+  want: number
+): Promise<{ found: Doc<'authAccounts'>[]; overCap: boolean }> {
+  const found: Doc<'authAccounts'>[] = []
+  let read = 0
+  const unkeyed = ctx.db
+    .query('authAccounts')
+    .withIndex('providerAndEmailKey', (q) =>
+      q.eq('provider', 'password').eq('emailKey', undefined)
+    )
+  for await (const account of unkeyed) {
+    read += 1
+    if (read > UNKEYED_SCAN_CAP) {
+      console.error(
+        '[auth] password accounts without a lookup key exceed the scan cap; run auth:applyEmailKey',
+        { cap: UNKEYED_SCAN_CAP }
+      )
+      return { found, overCap: true }
+    }
+    if (emailKey(account.providerAccountId) !== key) continue
+    found.push(account)
+    if (found.length >= want) break
+  }
+  return { found, overCap: false }
+}
+
+/**
+ * The password account an email names, for every flow:
+ * 1. the account stored with exactly this address (ends trimmed), if any;
+ * 2. else the accounts whose lookup key is this address's key, together
+ *    with the password accounts that have no key yet whose stored id has
+ *    this key (stored before keys; none once `applyEmailKey` has run,
+ *    except accounts a person must decide about).
+ * Exactly one account found: that one. None, or more than one (accounts
+ * that differ only by case, left for a person to decide): no account, and
+ * the flows treat the email as naming none. `exists` says whether any was
+ * found, for sign-up, which refuses an email that names one or more.
+ * `overCap`: step 2 could not read every account without a key
+ * (`UNKEYED_SCAN_CAP`), so no answer is given.
+ * Reads: one, plus at most two keyed accounts, plus at most
+ * `UNKEYED_SCAN_CAP` accounts not yet keyed.
+ */
+export async function findPasswordAccount(
+  ctx: QueryCtx,
+  email: string
+): Promise<{
+  account: Doc<'authAccounts'> | null
+  exists: boolean
+  overCap: boolean
+}> {
+  const exact = await ctx.db
+    .query('authAccounts')
+    .withIndex('providerAndAccountId', (q) =>
+      q.eq('provider', 'password').eq('providerAccountId', deliveryEmail(email))
+    )
+    .unique()
+  if (exact) return { account: exact, exists: true, overCap: false }
+  const key = emailKey(email)
+  const found = await ctx.db
+    .query('authAccounts')
+    .withIndex('providerAndEmailKey', (q) =>
+      q.eq('provider', 'password').eq('emailKey', key)
+    )
+    .take(2)
+  if (found.length < 2) {
+    const more = await unkeyedWithKey(ctx, key, 2 - found.length)
+    if (more.overCap) return { account: null, exists: false, overCap: true }
+    found.push(...more.found)
+  }
+  return {
+    account: found.length === 1 ? found[0]! : null,
+    exists: found.length > 0,
+    overCap: false,
+  }
+}
+
+/**
+ * The stored id of the one password account an email names
+ * (`findPasswordAccount`), or null. Sign-in, reset and reset verification
+ * run with this id, so any case variant opens the account it names.
+ */
+export const passwordAccountId = internalQuery({
+  args: { email: v.string() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { email }) =>
+    (await findPasswordAccount(ctx, email)).account?.providerAccountId ?? null,
+})
+
+/**
+ * Where reset mail for a stored account id goes: its user's email, the
+ * address as entered, with spaces at either end dropped (an account stored
+ * before ids were trimmed can hold them). Null when no account has exactly
+ * this id. Never the address someone typed to ask for the reset.
+ */
+export const resetDeliveryAddress = internalQuery({
+  args: { accountId: v.string() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { accountId }) => {
+    const account = await ctx.db
+      .query('authAccounts')
+      .withIndex('providerAndAccountId', (q) =>
+        q.eq('provider', 'password').eq('providerAccountId', accountId)
+      )
+      .unique()
+    if (!account) return null
+    const user = await ctx.db.get(account.userId)
+    const to = typeof user?.email === 'string' ? deliveryEmail(user.email) : ''
+    return to.length > 0 ? to : null
+  },
+})
 
 /**
  * Sign-up hands Convex Auth its password behind this prefix, which marks the
@@ -87,41 +220,38 @@ function withoutCreateOnly(secret: string): string {
 }
 
 /**
- * Before a sign-up: says whether a password account exists for this email,
- * by the account id Convex Auth uses (the email as given). An email in use
- * is answered as such, whatever the password; signing in to it goes through
- * sign-in. Only these answers are counted.
+ * Before a sign-up: says whether this email names a password account
+ * (`findPasswordAccount`: its exact stored id, its lookup key, or an
+ * account stored before keys). An email in use is answered as such,
+ * whatever the password; signing in to it goes through sign-in. Only these
+ * answers are counted.
  *
  * The library creates the account in a later, separate transaction. A new
- * id is held here, in this transaction, until `endSignUp`, so a second
- * sign-up for the same id in the meantime is answered as in use.
+ * key is held here, in this transaction, until `endSignUp`, so a second
+ * sign-up for any spelling of the address in the meantime is answered as in
+ * use.
  */
 export const beginSignUp = internalMutation({
   args: { email: v.string() },
-  returns: v.union(v.literal('new'), v.literal('in-use'), v.literal('limited')),
+  returns: v.union(
+    v.literal('new'),
+    v.literal('in-use'),
+    v.literal('limited'),
+    v.literal('unavailable')
+  ),
   handler: async (ctx, { email }) => {
     const refuse = async () => {
       const perEmail = await consumeFixedWindow(
         ctx,
-        `sign-up:${normalizeEmail(email) ?? 'invalid'}`,
+        `sign-up:${emailKey(email)}`,
         SIGN_UP_PER_EMAIL_LIMIT,
         SIGN_UP_PER_EMAIL_WINDOW_MS
       )
       return perEmail.ok ? ('in-use' as const) : ('limited' as const)
     }
-    // Exactly the stored id, never a normalized form: stored ids keep the
-    // case and spaces they were given, and the lookup must find each account
-    // by its own id. Pinned by the test "an account stored in mixed case is
-    // found by its own id" (scripts/beta/signup-existing-email.test.ts).
-    // Normalize the lookup only together with the profile email and every
-    // stored id.
-    const account = await ctx.db
-      .query('authAccounts')
-      .withIndex('providerAndAccountId', (q) =>
-        q.eq('provider', 'password').eq('providerAccountId', email)
-      )
-      .unique()
-    if (account) return await refuse()
+    const named = await findPasswordAccount(ctx, email)
+    if (named.overCap) return 'unavailable'
+    if (named.exists) return await refuse()
     const now = Date.now()
     const claim = await ctx.db
       .query('rateLimits')
@@ -142,11 +272,28 @@ export const beginSignUp = internalMutation({
   },
 })
 
-/** Releases the hold `beginSignUp` took, whatever the sign-up's outcome. */
+/**
+ * After a sign-up, whatever its outcome: gives the account it created its
+ * lookup key, then releases the hold `beginSignUp` took. The library runs
+ * the user callback before it inserts the account, so the key is written
+ * here, in the transaction after creation; until then the hold refuses
+ * sign-ups under any spelling, and `findPasswordAccount` finds the account
+ * among those not yet keyed.
+ */
 export const endSignUp = internalMutation({
   args: { email: v.string() },
   returns: v.null(),
   handler: async (ctx, { email }) => {
+    const account = await ctx.db
+      .query('authAccounts')
+      .withIndex('providerAndAccountId', (q) =>
+        q.eq('provider', 'password').eq('providerAccountId', email)
+      )
+      .unique()
+    if (account && account.emailKey === undefined)
+      await ctx.db.patch(account._id, {
+        emailKey: emailKey(account.providerAccountId),
+      })
     const claim = await ctx.db
       .query('rateLimits')
       .withIndex('by_key', (q) => q.eq('key', claimKey(email)))
@@ -224,9 +371,28 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
         // Reset requests answer the same way for every email, so the response
         // never reveals whether an account exists.
         authorize: async (
-          params: Parameters<typeof baseAuthorize>[0],
+          given: Parameters<typeof baseAuthorize>[0],
           ctx: Parameters<typeof baseAuthorize>[1]
         ) => {
+          // Sign-up stores the address as entered (ends trimmed) as the
+          // account id and the user's email, through `profile`, which the
+          // library calls with these params. Sign-in, reset and reset
+          // verification run with the stored id of the account the email
+          // names (`passwordAccountId`), so any case variant finds it.
+          const typed =
+            typeof given.email === 'string' ? deliveryEmail(given.email) : null
+          const params =
+            typed === null
+              ? given
+              : given.flow === 'signUp'
+                ? { ...given, email: typed }
+                : {
+                    ...given,
+                    email:
+                      (await ctx.runQuery(internal.auth.passwordAccountId, {
+                        email: typed,
+                      })) ?? typed,
+                  }
           if (params.flow === 'reset-verification') {
             try {
               return await baseAuthorize(params, ctx)
@@ -252,7 +418,11 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
               // hash, as a new account costs, so they take the same time.
               await passwordOptions.crypto.hashSecret(secret)
               throw new ConvexError(
-                state === 'limited' ? SIGN_UP_RATE_LIMITED : EMAIL_IN_USE
+                state === 'limited'
+                  ? SIGN_UP_RATE_LIMITED
+                  : state === 'unavailable'
+                    ? ACCOUNT_LOOKUP_UNAVAILABLE
+                    : EMAIL_IN_USE
               )
             }
             try {
@@ -348,3 +518,92 @@ export async function afterAccountCreatedOrUpdated(
   // Internal (staff) accounts by email domain, for usage metrics.
   await classifyNewAccount(ctx, args.userId, args.email)
 }
+
+/** How many accounts one page of the dry run lists, at most. */
+export const EMAIL_KEY_PLAN_PAGE = 200
+
+/**
+ * The data step, as a dry run, one page at a time (pass `continueCursor`
+ * back until `isDone`). Each row is a password account: its stored address
+ * (the dry run is the only part of the step that shows addresses, to the
+ * operator's terminal), the key it has or would get, whether it has one,
+ * and whether another account already has that key. Accounts with no key
+ * come first. Two accounts with no key whose addresses differ only by case
+ * show as sharing once the step has keyed them. Writes nothing.
+ */
+export const planEmailKeys = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const page = await ctx.db
+      .query('authAccounts')
+      .withIndex('providerAndEmailKey', (q) => q.eq('provider', 'password'))
+      .paginate({
+        ...paginationOpts,
+        numItems: Math.min(paginationOpts.numItems, EMAIL_KEY_PLAN_PAGE),
+      })
+    const rows = []
+    for (const account of page.page) {
+      const key = account.emailKey ?? emailKey(account.providerAccountId)
+      rows.push({
+        accountId: account._id,
+        storedId: account.providerAccountId,
+        key,
+        keyed: account.emailKey !== undefined,
+        sharesKey: (await keyedOthers(ctx, key, account._id)).length > 0,
+      })
+    }
+    return { rows, isDone: page.isDone, continueCursor: page.continueCursor }
+  },
+})
+
+/** Up to one other password account that has `key` as its key. */
+async function keyedOthers(
+  ctx: QueryCtx,
+  key: string,
+  self: Id<'authAccounts'>
+) {
+  const keyed = await ctx.db
+    .query('authAccounts')
+    .withIndex('providerAndEmailKey', (q) =>
+      q.eq('provider', 'password').eq('emailKey', key)
+    )
+    .take(2)
+  return keyed.filter((a) => a._id !== self).slice(0, 1)
+}
+
+/**
+ * Sets the lookup key of one password account. It writes `emailKey` only:
+ * never the stored address, the user's email or anything else, and it
+ * returns no address. It reads that account and at most two accounts with
+ * the same key. Answers:
+ * - 'keyed': the key is set;
+ * - 'shared': the key is set and another account has the same key; the two
+ *   addresses differ only by case and a person decides about them. Access
+ *   is the same as before: each opens with its exact address, and any
+ *   other spelling names no single account (`findPasswordAccount`);
+ * - 'already-keyed', 'not-password', 'missing': nothing written.
+ * Running it again answers 'already-keyed'. Sign-in, sign-up and reset are
+ * correct before, during and after the step; the step makes their reads
+ * fewer.
+ */
+export const applyEmailKey = internalMutation({
+  args: { accountId: v.id('authAccounts') },
+  returns: v.union(
+    v.literal('keyed'),
+    v.literal('shared'),
+    v.literal('already-keyed'),
+    v.literal('not-password'),
+    v.literal('missing')
+  ),
+  handler: async (ctx, { accountId }) => {
+    const account = await ctx.db.get(accountId)
+    if (!account) return 'missing'
+    if (account.provider !== 'password') return 'not-password'
+    if (account.emailKey !== undefined) return 'already-keyed'
+    const key = emailKey(account.providerAccountId)
+    await ctx.db.patch(accountId, { emailKey: key })
+    return (await keyedOthers(ctx, key, accountId)).length > 0
+      ? 'shared'
+      : 'keyed'
+  },
+})

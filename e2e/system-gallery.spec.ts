@@ -40,6 +40,57 @@ async function open(page: Page, path = '/') {
 const liveTip = (page: Page) =>
   page.getByRole('group', { name: 'Tip Tomás Reyes' }).first()
 
+for (const scheme of ['light', 'dark'] as const)
+  test(`under a dollar a figure is one size, from a dollar the cents are small (${scheme})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await open(page)
+    const figures = await page
+      .locator('[data-around-dollar] .qt-money')
+      .evaluateAll((all) =>
+        all.map((el) => {
+          const whole =
+            el.querySelector('.qt-money__whole') ??
+            el.querySelector('.qt-money__digits')!
+          const fraction = el.querySelector('.qt-money__fraction')
+          const style = (node: Element) => getComputedStyle(node)
+          return {
+            drawn: el.querySelector('[aria-hidden="true"]')!.textContent!,
+            spoken: el.querySelector('.qt-visually-hidden')!.textContent!,
+            whole: parseFloat(style(whole).fontSize),
+            fraction: fraction ? parseFloat(style(fraction).fontSize) : null,
+            sameInk: fraction
+              ? style(fraction).color === style(whole).color
+              : true,
+          }
+        })
+      )
+    const by = Object.fromEntries(figures.map((f) => [f.drawn, f]))
+    for (const under of [
+      '$0.00',
+      '$0.05',
+      '$0.10',
+      '$0.6825',
+      '$0.975',
+      '$0.99',
+      '≈$0.40',
+    ]) {
+      const f = by[under]!
+      expect(f, under).toBeDefined()
+      expect(f.fraction, `${under}: one size`).toBe(f.whole)
+      expect(f.sameInk, `${under}: one ink`).toBe(true)
+    }
+    for (const over of ['$1.00', '$1.05']) {
+      const f = by[over]!
+      expect(f.fraction!, `${over}: the cents smaller`).toBeLessThan(f.whole)
+      expect(f.sameInk, `${over}: the cents quieter`).toBe(false)
+    }
+    // Spoken in cents under a dollar.
+    expect(by['$0.975']!.spoken).toBe('97.5 cents')
+    expect(by['$0.10']!.spoken).toBe('10 cents')
+  })
+
 for (const scheme of ['light', 'dark'] as const) {
   test(`every text and control pair meets contrast (${scheme})`, async ({
     page,
@@ -310,7 +361,9 @@ test('a refused tip moves focus to the reason, and Try again is there', async ({
   await expect(group.getByRole('button', { name: 'Not now' })).toBeVisible()
   await expect
     .poll(async () => (await focused(page)).text)
-    .toBe('That tip did not go through. You were not charged.')
+    .toBe(
+      'That tip did not go through. Your $1 is back in your balance. You were not charged.'
+    )
   await expect(
     group.getByRole('button', { name: 'Try again: tip $1' })
   ).toHaveAttribute('aria-describedby', /.+/)
@@ -401,6 +454,8 @@ test('Enter held on Cancel or Not now never sends', async ({ page }) => {
   await held.getByRole('button', { name: 'Cancel' }).focus()
   await holdKey(page, 'Enter')
   await expect(held).toHaveAttribute('data-phase', 'idle')
+  // Cancel went with the hold: focus is on the tip, not the page body.
+  await expect(held.getByRole('button', { name: 'Tip Ama $1' })).toBeFocused()
   await page.waitForTimeout(400)
   await expect(held).toHaveAttribute('data-phase', 'idle')
 
@@ -412,8 +467,79 @@ test('Enter held on Cancel or Not now never sends', async ({ page }) => {
   await notNow.focus()
   await holdKey(page, 'Enter')
   await expect(live).toHaveAttribute('data-phase', 'idle')
+  expect(await bodyHasFocus(page), 'Not now went').toBe(false)
   await page.waitForTimeout(400)
   await expect(live).toHaveAttribute('data-phase', 'idle')
+})
+
+/** Whether focus fell to the page body (or nowhere). */
+const bodyHasFocus = (page: Page) =>
+  page.evaluate(
+    () => !document.activeElement || document.activeElement === document.body
+  )
+
+test('a toast that leaves with focus gives it back where it came from', async ({
+  page,
+}) => {
+  await open(page)
+  const sent = page.getByRole('button', { name: 'Sent', exact: true })
+  await sent.focus()
+  await page.keyboard.press('Enter')
+  const toast = page.locator('.qt-toast', { hasText: 'You tipped Tomás $3' })
+  // Its own action: the toast leaves, focus goes back to what made it.
+  await toast.getByRole('button', { name: 'Share' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(toast).toHaveCount(0)
+  await expect(sent).toBeFocused()
+  // Pushed out by newer toasts while its action has focus. The newer ones
+  // say the same, so this one is followed by its element.
+  await page.keyboard.press('Enter')
+  const first = await toast.first().elementHandle()
+  await toast.getByRole('button', { name: 'Share' }).focus()
+  for (let i = 0; i < 3; i += 1)
+    await sent.evaluate((el) => (el as HTMLElement).click())
+  await expect.poll(() => first!.evaluate((el) => el.isConnected)).toBe(false)
+  await expect(sent).toBeFocused()
+})
+
+test('a sheet that closes after its action gives focus back to its opener', async ({
+  page,
+}) => {
+  await open(page)
+  const opener = page.getByRole('button', { name: 'Open the sheet' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: 'Add $10 and tip $3' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(sheet).toBeHidden()
+  await expect(opener).toBeFocused()
+})
+
+test('a link in a menu closes the menu onto its button', async ({ page }) => {
+  await open(page)
+  const trigger = page.getByRole('button', { name: 'Share options' })
+  await trigger.focus()
+  await page.keyboard.press('ArrowDown')
+  const menu = page.getByRole('menu', { name: 'Share options' })
+  const link = menu.getByRole('menuitem', { name: 'Back to the top' })
+  await link.focus()
+  await page.keyboard.press('Enter')
+  await expect(menu).toBeHidden()
+  // The link goes to a place on this page (#content), which may take focus
+  // itself; else focus is on the button. Never on the page body.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const active = document.activeElement
+        return active?.id === 'content' ||
+          active?.getAttribute('aria-label') === 'Share options'
+          ? 'kept'
+          : (active?.tagName ?? 'none')
+      })
+    )
+    .toBe('kept')
 })
 
 test("the hold's countdown band shows on the button in both themes", async ({
@@ -1171,15 +1297,48 @@ test('the tray says what is ready to tip, from the money value', async ({
   ).toBeVisible()
 })
 
-test('the amount control can carry its word', async ({ page }) => {
+test('the amount control is a chip that says the amount', async ({ page }) => {
+  await open(page)
+  const group = liveTip(page)
+  const chip = group.getByRole('button', { name: /^Change amount, / })
+  await expect(chip).toHaveAccessibleName('Change amount, 1 dollar')
+  await expect(chip).toContainText('$1')
+  await press(page, chip)
+  await press(page, group.getByRole('radio', { name: '$5', exact: true }))
+  await expect(chip).toContainText('$5')
+  await expect(chip).toHaveAccessibleName('Change amount, 5 dollars')
+})
+
+test('at 360 px the longest label stays on one line beside the chip', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 })
   await open(page)
   const specimen = page.locator(
-    '[data-specimen="Amount control with its word"]'
+    '[data-specimen="Needs money, the longest label"]'
   )
-  const control = specimen.getByRole('button', { name: 'Amount', exact: true })
-  await expect(control).toBeVisible()
-  await press(page, control)
-  await expect(specimen.getByRole('radiogroup')).toBeVisible()
+  const button = specimen.getByRole('button', { name: /Add money to tip \$10/ })
+  const chip = specimen.getByRole('button', { name: /^Change amount, / })
+  await button.scrollIntoViewIfNeeded()
+  const b = (await button.boundingBox())!
+  const c = (await chip.boundingBox())!
+  // One line: every piece of the label's text on the same row.
+  const rows = await button.evaluate((el) => {
+    const tops: number[] = []
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue
+      range.selectNodeContents(node)
+      for (const r of range.getClientRects()) tops.push(r.top + r.height / 2)
+    }
+    // Rows: middles more than 4 px apart.
+    return tops
+      .sort((a, b) => a - b)
+      .filter((t, i, all) => i === 0 || t - all[i - 1]! > 4).length
+  })
+  expect(rows).toBe(1)
+  expect(Math.abs(b.y + b.height / 2 - (c.y + c.height / 2))).toBeLessThan(4)
 })
 
 test('after a refusal the button states the amount chosen since', async ({

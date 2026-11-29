@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SignOutWarning } from '@/shell/signOut'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
 import { SignOutViewerContext } from '@/shell/signOut/viewer'
+import { setSignOutFlowLoader } from '@/shell/signOut/loadSignOutFlow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -48,7 +49,7 @@ const signOutButton = () =>
 async function pressSignOut() {
   await act(async () => {
     signOutButton().click()
-    await new Promise((done) => setTimeout(done, 150))
+    await vi.dynamicImportSettled()
   })
 }
 
@@ -76,8 +77,36 @@ describe('SignOutControl', () => {
     act(() => root.render(control(signOut, () => new Promise(() => {}))))
     await pressSignOut()
     await act(async () => {
-      await new Promise((done) => setTimeout(done, 150))
+      await vi.waitFor(() => expect(signOut).toHaveBeenCalledTimes(1))
     })
-    expect(signOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when its code does not load, and Try again loads afresh', async () => {
+    let tries = 0
+    setSignOutFlowLoader(() => {
+      tries += 1
+      return Promise.reject(new Error('chunk failed'))
+    })
+    try {
+      const signOut = vi.fn(async () => {})
+      act(() => root.render(control(signOut)))
+      await pressSignOut()
+      expect(document.body.textContent).toContain('Sign-out did not load.')
+      const buttons = () =>
+        [...document.querySelectorAll('button')].map((b) => b.textContent)
+      expect(buttons()).toContain('Try again')
+      expect(buttons()).toContain('Sign out on this device')
+      const before = tries
+      await act(async () => {
+        ;[...document.querySelectorAll('button')]
+          .find((b) => b.textContent === 'Try again')!
+          .click()
+        await new Promise((done) => setTimeout(done, 50))
+      })
+      expect(tries).toBe(before + 1)
+      expect(signOut).not.toHaveBeenCalled()
+    } finally {
+      setSignOutFlowLoader(() => import('@/shell/signOut/signOutFlow'))
+    }
   })
 })

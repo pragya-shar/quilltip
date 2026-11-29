@@ -49,7 +49,9 @@ export default async function RootLayout({
           {children}
           <PaymentsShell />
         </Providers>
-        <Analytics />
+        {/* Vercel serves the analytics script; anywhere else it is a 404
+            and a refused script on every page. */}
+        {process.env.VERCEL ? <Analytics /> : null}
         {analyticsServerKey() && <AnalyticsConsent />}
       </body>
     </html>

@@ -24,6 +24,11 @@ const RESERVED_HANDLES = new Set([
   'signin',
   'today',
   'you',
+  // Old pages that now redirect (lib/routing/redirects): a writer holding
+  // one would be sent away from their own page.
+  'profile',
+  'settings',
+  'welcome',
 ])
 
 // Handles given to new accounts until the writer picks one: an email account's
@@ -82,5 +87,9 @@ export function handleFormatError(handle: string): string | null {
   if (APP_ROUTE_SEGMENTS.has(key) || RESERVED_HANDLES.has(key)) {
     return 'That handle is reserved.'
   }
+  // The shape Quilltip gives a new account until its person chooses one:
+  // a chosen handle never takes it, so a made-up handle is always the
+  // person's own unchosen one.
+  if (isGeneratedHandle(key)) return 'Choose a handle of your own.'
   return null
 }

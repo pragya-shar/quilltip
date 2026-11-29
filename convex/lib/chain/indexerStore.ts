@@ -20,7 +20,12 @@ import {
 import type { RawRpcEvent } from './rpc'
 import { CORE_EVENT_HANDLERS } from './coreEventHandlers'
 import { NFT_EVENT_HANDLERS } from './nftEventHandlers'
-import { TAB_EVENT_HANDLERS } from './tabEventHandlers'
+import {
+  TAB_EVENT_HANDLERS,
+  afterTabEvent,
+  fenceEventAccount,
+  handledAfter,
+} from './tabEventHandlers'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
 
 /** About one hour of ledgers. Beyond this lag the cursor is `LAGGING`. */
@@ -103,6 +108,8 @@ export type IngestResult = {
   skipped: number
   byResult: Partial<Record<HandlerResult, number>>
   maxEventId: string | null
+  /** With `fence`: the readers whose tab accounts were fenced. */
+  fenced?: string[]
 }
 
 async function dispatch(
@@ -110,15 +117,27 @@ async function dispatch(
   doc: Doc<'chainEvents'>,
   role: ContractRole,
   now: number,
-  budget: DebitBudget
+  budget: DebitBudget,
+  /** The caller hands events in chain order (`inChainOrder`): no fence. */
+  inChainOrder = false
 ): Promise<HandlerResult> {
   const handler = EVENT_HANDLERS[`${role}:${doc.type}`]
   if (!handler) return 'pending'
+  // A Tab event handled for the first time after a newer one of its
+  // account: out of chain order, whichever path brought it (a re-dispatch,
+  // a replay over a gap, a backfill).
+  const outOfOrder =
+    role === 'tab' &&
+    !inChainOrder &&
+    doc.firstHandledAt === undefined &&
+    (await handledAfter(ctx, doc))
+  let result: HandlerResult
   try {
-    return await handler(ctx, { doc, role, now, budget })
+    result = await handler(ctx, { doc, role, now, budget })
   } catch (error) {
     // A handler bug must not block the cursor: the event is kept as `error`
-    // for review and can be dispatched again after a fix.
+    // for review and can be dispatched again after a fix. A Tab account it
+    // belongs to is fenced (`afterTabEvent`).
     console.error(
       JSON.stringify({
         code: 'CHAIN_INDEXER_HANDLER_ERROR',
@@ -127,8 +146,15 @@ async function dispatch(
         message: error instanceof Error ? error.message : String(error),
       })
     )
-    return 'error'
+    result = 'error'
   }
+  if (result !== 'pending') {
+    if (role === 'tab') await afterTabEvent(ctx, doc, result, outOfOrder, now)
+    if (doc.firstHandledAt === undefined) {
+      await ctx.db.patch(doc._id, { firstHandledAt: now })
+    }
+  }
+  return result
 }
 
 function handledFor(result: HandlerResult): Doc<'chainEvents'>['handled'] {
@@ -153,6 +179,13 @@ export async function ingestEvents(
     network: 'TESTNET' | 'MAINNET'
     chainEpoch: string
     now: number
+    /**
+     * Fence every Tab account the events touch (`orderFence`): set where
+     * events may reach the handlers out of chain order.
+     */
+    fence?: string
+    /** The caller hands whole transactions in chain order: no order fence. */
+    inChainOrder?: boolean
   }
 ): Promise<IngestResult> {
   const budget = newDebitBudget()
@@ -163,6 +196,7 @@ export async function ingestEvents(
     byResult: {},
     maxEventId: null,
   }
+  const fenced = new Set<string>()
   for (const raw of args.events) {
     if (raw.inSuccessfulContractCall === false || raw.type !== 'contract') {
       result.skipped++
@@ -241,11 +275,23 @@ export async function ingestEvents(
     })
     result.stored++
     const doc = (await ctx.db.get(id))!
-    const handled = await dispatch(ctx, doc, role, args.now, budget)
+    const handled = await dispatch(
+      ctx,
+      doc,
+      role,
+      args.now,
+      budget,
+      args.inChainOrder === true
+    )
+    if (args.fence && role === 'tab') {
+      const reader = await fenceEventAccount(ctx, doc, args.fence, args.now)
+      if (reader) fenced.add(reader)
+    }
     result.byResult[handled] = (result.byResult[handled] ?? 0) + 1
     if (handled !== 'pending')
       await ctx.db.patch(id, { handled: handledFor(handled) })
   }
+  if (args.fence) result.fenced = [...fenced].sort()
   return result
 }
 

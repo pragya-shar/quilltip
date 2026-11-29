@@ -178,6 +178,7 @@ describe('settleDue end to end', () => {
         pagination: { limit: 1000 },
       })
       return t.mutation(internal.chain.indexer.ingestBackfill, {
+        inChainOrder: true,
         events: page.events,
       })
     }

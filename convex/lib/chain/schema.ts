@@ -230,6 +230,25 @@ export const tabTables = {
     /** `YYYY-MM-DD` (UTC) that `acceptedToday` counts. */
     acceptedDay: v.string(),
     /**
+     * Unspent gift in `confirmedBalance` (base units), from `SessionGranted`
+     * and `GiftGranted`, less what granted keys' settled tips spent of it.
+     * Two pots: only a granted key spends the gift, any other key only
+     * `confirmedBalance − gift`. Tippable, never withdrawn. Unset is zero.
+     */
+    gift: v.optional(v.string()),
+    /**
+     * RPC id of the newest gift event (or reconciliation) that set `gift`
+     * absolutely; `gift` is that value less the granted debits after it
+     * (`tabGiftDebits`).
+     */
+    giftEventId: v.optional(v.string()),
+    /**
+     * Set by `Withdrawn`, whose balance is the mirror's gift: while
+     * `balanceEventId` is still this event, a granted settlement older than it
+     * that arrives late was not in that gift, and lowers the balance too.
+     */
+    balanceFromGiftEventId: v.optional(v.string()),
+    /**
      * Accepted on `acceptedDay`, in the tips' own US cents: the daily limit
      * is in dollars, so a price move during the day does not change it.
      * Unset on accounts from before it existed (read as the base units at
@@ -262,6 +281,22 @@ export const tabTables = {
     reconcileRequired: v.optional(
       v.object({ eventId: v.string(), ledger: v.number(), since: v.number() })
     ),
+    /**
+     * Set when events of this reader may have been handled out of chain
+     * order: an operator backfill (`backfill`), an event older than
+     * `lastEventId` (`out_of_order`), a handler that threw
+     * (`handler_error`), a grant event without its key
+     * (`grant_without_key`). The mirror is exact only in chain order, so the
+     * account accepts no tab tip until a reconciliation against the
+     * contract clears it.
+     */
+    orderFence: v.optional(v.object({ since: v.number(), reason: v.string() })),
+    /**
+     * The newest Tab event id handled for this account (its high-water
+     * mark). An older event handled after it is out of chain order and
+     * fences the account (`orderFence`, `out_of_order`).
+     */
+    lastEventId: v.optional(v.string()),
     /** RPC id of the newest event that set `status`. */
     statusEventId: v.optional(v.string()),
     /**
@@ -285,7 +320,8 @@ export const tabTables = {
     .index('by_reader', ['readerAddress'])
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
-    .index('by_reconcile_required', ['reconcileRequired.since']),
+    .index('by_reconcile_required', ['reconcileRequired.since'])
+    .index('by_order_fence', ['orderFence.since']),
 
   tabSessionKeys: defineTable({
     network: chainNetworkValidator,
@@ -304,10 +340,16 @@ export const tabTables = {
     revoked: v.boolean(),
     revokedInApp: v.optional(v.boolean()),
     extractable: v.boolean(),
+    /** Registered by `grant_session`: it spends gift only. */
+    granted: v.optional(v.boolean()),
     registeredEventId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_account_key', ['tabAccountId', 'keyId']),
+  })
+    .index('by_account_key', ['tabAccountId', 'keyId'])
+    // The keys not turned off, by their end: live keys without reading the
+    // turned-off or ended ones.
+    .index('by_account_live', ['tabAccountId', 'revoked', 'validUntilLedger']),
 
   tabReceipts: defineTable({
     network: chainNetworkValidator,
@@ -557,6 +599,33 @@ export const tabTables = {
   }).index('by_account_event', ['tabAccountId', 'eventId']),
 
   /**
+   * Every `TabSettled`, one row per event with its key: the gift's debits,
+   * kept as the balance keeps its own (`tabBalanceDebits`). A gift event sets
+   * the gift to its `gift_after` less the applied debits after it, so a
+   * settlement indexed late, twice, around a gift event or before its key's
+   * mark is counted once and in order. Rows at or before the account's
+   * `giftEventId` are deleted when a gift event or a reconciliation sets it
+   * (`pruneGiftDebits`).
+   */
+  tabGiftDebits: defineTable({
+    tabAccountId: v.id('tabAccounts'),
+    /** RPC id of the `TabSettled` event. */
+    eventId: v.string(),
+    gross: v.string(),
+    /** The settling key; unset on rows written before it. */
+    keyId: v.optional(v.number()),
+    /**
+     * True when it counts against the gift: its key was granted when it
+     * was recorded, or was marked later. False waits for a mark. Unset
+     * reads as true (rows written before it).
+     */
+    applied: v.optional(v.boolean()),
+    createdAt: v.number(),
+  })
+    .index('by_account_event', ['tabAccountId', 'eventId'])
+    .index('by_account_key', ['tabAccountId', 'keyId', 'applied']),
+
+  /**
    * Settlement reserves released without their `TabSettled` event: by a
    * later absolute balance (`balance_event`) or by an operator
    * reconciliation against the contract (`reconcile`). One row per release.
@@ -747,11 +816,19 @@ export const chainTables = {
       v.literal('orphan'),
       v.literal('error')
     ),
+    /**
+     * When a handler first ran for this row (ms). A row dispatched again
+     * after that (forced back to `pending`, an `error` retried) is handled
+     * again idempotently and is not counted as out of chain order.
+     */
+    firstHandledAt: v.optional(v.number()),
   })
     .index('by_event_id', ['eventId'])
     .index('by_type_ledger', ['type', 'ledger'])
     .index('by_tx', ['txHash'])
-    .index('by_handled', ['handled'])
+    // Chain order within a state: a re-dispatch takes pending events oldest
+    // first.
+    .index('by_handled', ['handled', 'eventId'])
     .index('by_client_ref', ['clientRef']),
 
   chainCursor: defineTable({

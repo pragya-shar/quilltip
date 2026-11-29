@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   AWAIT_PROBE_EVERY_MS,
+  PROBE_EVERY_MS,
   QUIET_WAIT_MS,
   REFRESH_START_WAIT_MS,
   UNLOAD_PROBE,
@@ -72,16 +73,31 @@ describe('leaving the sign-in page', () => {
   })
 
   it('waiting for a guard, sees a refresh of about 10 ms and goes after it, not at the end of the wait', async () => {
-    const t0 = Date.now()
-    const busy = () => {
-      const at = Date.now() - t0
-      return at >= 20 && at < 32
+    // On the suite's fake clock: a loaded machine cannot stretch the 10 ms
+    // window past the checks that should see it.
+    vi.useFakeTimers()
+    try {
+      const t0 = Date.now()
+      const busy = () => {
+        const at = Date.now() - t0
+        // About 10 ms, between two checks PROBE_EVERY_MS apart.
+        return at >= 26 && at < 36
+      }
+      let wentAt: number | null = null
+      const go = vi.fn(() => (wentAt = Date.now() - t0))
+      const left = leaveWhenQuiet(go, 2_000, pageWithGuard(busy), 600)
+      await vi.advanceTimersByTimeAsync(2_000)
+      await left
+      expect(go).toHaveBeenCalledTimes(1)
+      // After the refresh ends: at the first check once it is over, long
+      // before the 600 ms wait would end.
+      expect(wentAt).toBeGreaterThanOrEqual(36)
+      expect(wentAt).toBeLessThanOrEqual(
+        36 + PROBE_EVERY_MS + AWAIT_PROBE_EVERY_MS
+      )
+    } finally {
+      vi.useRealTimers()
     }
-    const go = vi.fn()
-    await leaveWhenQuiet(go, 2_000, pageWithGuard(busy), 600)
-    expect(go).toHaveBeenCalledTimes(1)
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(32)
-    expect(Date.now() - t0).toBeLessThan(300)
   })
 
   it('waiting for a guard that never begins, goes once the wait is over', async () => {
