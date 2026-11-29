@@ -466,16 +466,22 @@ describe('one balance contract reads as before tokens', () => {
       const token = defaultToken(env)!
       expect(token.balanceContract).toBe(TAB_XLM)
       let notReady = 0
-      for (const [name, row] of configs) {
+      for (const [name, configRow] of configs) {
+        // The refresh read the Tab's own token, and it is the one the
+        // settings name: then nothing differs from before tokens.
+        const row = configRow && {
+          ...configRow,
+          tabTokenContractId: token.sac,
+        }
         const before = evaluateTabReadiness(env, row)
-        const now = tokenReadiness(env, token, stateFromChainConfig(row, token))
+        const now = tokenReadiness(env, token, stateFromChainConfig(row))
         expect({ ready: now.ready, causes: now.causes }, name).toEqual(before)
         if (!before.ready) notReady++
         // The list form of the same deployment gives the same again.
         expect(
           readinessByToken(
             env,
-            [stateFromChainConfig(row, token)].flatMap((s) => (s ? [s] : []))
+            [stateFromChainConfig(row)].flatMap((s) => (s ? [s] : []))
           ),
           name
         ).toEqual([now])
@@ -488,11 +494,54 @@ describe('one balance contract reads as before tokens', () => {
     // The cached row is read by network, so such a row does not reach the
     // rule. If one did, it is no state of this deployment.
     const token = defaultToken(one)!
-    const row = config({ network: 'MAINNET' })
+    const row = config({ network: 'MAINNET', tabTokenContractId: NATIVE })
     expect(evaluateTabReadiness(one, row).ready).toBe(true)
     expect(
-      tokenReadiness(one, token, stateFromChainConfig(row, token)).causes
+      tokenReadiness(one, token, stateFromChainConfig(row)).causes
     ).toEqual(['config_missing'])
+  })
+
+  it('a row on which the Tab’s own token was never read does not pass the token check', () => {
+    const token = defaultToken(one)!
+    const row = config()
+    expect(row.tabTokenContractId).toBeUndefined()
+    // The rule before tokens says ready: it never looked at the token.
+    expect(evaluateTabReadiness(one, row).ready).toBe(true)
+    expect(contractTokenCheck(stateFromChainConfig(row), token)).toBe('unread')
+    expect(tokenReadiness(one, token, stateFromChainConfig(row))).toMatchObject(
+      { ready: false, causes: ['config_missing'] }
+    )
+    // The settings' token on the row is not a read of the Tab.
+    expect(row.tokenContractId).toBe(token.sac)
+    expect(stateFromChainConfig(row)?.tokenContractId).toBeUndefined()
+  })
+
+  it('a Tab that holds another token than the settings name is never ready', () => {
+    const token = defaultToken(one)!
+    const row = config({ tabTokenContractId: USDC })
+    expect(evaluateTabReadiness(one, row).ready).toBe(true)
+    expect(
+      tokenReadiness(one, token, stateFromChainConfig(row)).causes
+    ).toEqual(['token_mismatch'])
+  })
+
+  it('with two contracts listed, the first contract’s row passes only on a read of its token', () => {
+    const xlm = heldDeploymentTokens(two).find((t) => t.id === 'xlm')!
+    expect(xlm.balanceContract).toBe(TAB_XLM)
+    const unread = stateFromChainConfig(config())!
+    // Before the fix both tokens read ready here, the first on no read.
+    expect(byToken(two, [usdcState(), unread])).toEqual({
+      usdc: [],
+      xlm: ['config_missing'],
+    })
+    const read = stateFromChainConfig(config({ tabTokenContractId: NATIVE }))!
+    expect(byToken(two, [usdcState(), read])).toEqual({ usdc: [], xlm: [] })
+    // The first contract holding USDC is refused for XLM.
+    const wrong = stateFromChainConfig(config({ tabTokenContractId: USDC }))!
+    expect(byToken(two, [usdcState(), wrong])).toEqual({
+      usdc: [],
+      xlm: ['token_mismatch'],
+    })
   })
 
   it('the comparison covers every cause of the existing rule', () => {

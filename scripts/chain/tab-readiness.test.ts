@@ -535,6 +535,8 @@ describe('tab tip readiness (#692)', () => {
     const u32 = (n: number) => nativeToScVal(n, { type: 'u32' })
     const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' })
     let rolesDown = false
+    /** The Tab's `config().token`: an address, or null for a malformed value. */
+    let tabToken: string | null = TOKEN
     const fetch = fakeRpcFetch((method, params) => {
       if (method !== 'simulateTransaction') throw new Error(method)
       const bytes = Buffer.from(
@@ -565,6 +567,13 @@ describe('tab tip readiness (#692)', () => {
                       xdr.ScVal.scvBytes(Buffer.from(ACCEPTOR_PUBLIC, 'hex')),
                     ]),
                   }),
+                  new xdr.ScMapEntry({
+                    key: xdr.ScVal.scvSymbol('token'),
+                    val:
+                      tabToken === null
+                        ? xdr.ScVal.scvSymbol('not_an_address')
+                        : new Address(tabToken).toScVal(),
+                  }),
                 ])
               : fn === 'paused'
                 ? xdr.ScVal.scvBool(false)
@@ -583,6 +592,9 @@ describe('tab tip readiness (#692)', () => {
       async (ctx) => (await ctx.db.query('chainConfig').first())!
     )
     expect(row.tabSettlers).toEqual([SETTLER.publicKey()])
+    // What the Tab itself holds, beside the settings' word.
+    expect(row.tabTokenContractId).toBe(TOKEN)
+    expect(row.tokenContractId).toBe(TOKEN)
     expect(row.tabStateReadAt).toBe(T0)
     expect(row.lastError ?? null).toBeNull()
     expect((await t.query(api.chain.config.getChainConfig, {})).tabReady).toBe(
@@ -628,6 +640,43 @@ describe('tab tip readiness (#692)', () => {
       'TAB_NOT_READY_ACCEPTOR_NOT_LISTED',
     ])
     expectNoSecret(errors.mock.calls.flat().map(String).join('\n'))
+
+    // A Tab that holds another token than the settings name: logged, and
+    // the row keeps what the Tab holds. Tab tips today do not read it; the
+    // token check does (`stateFromChainConfig`).
+    vi.stubEnv('TAB_SETTLER_SECRET', SETTLER.secret())
+    vi.stubEnv('TAB_ACCEPTOR_SECRET', ACCEPTOR_SEED)
+    tabToken = CORE
+    errors.mockClear()
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    const mismatch = () =>
+      errors.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes('TAB_TOKEN_MISMATCH'))
+        .map((l) => JSON.parse(l))
+    expect(mismatch()).toEqual([
+      {
+        code: 'TAB_TOKEN_MISMATCH',
+        tabTokenContractId: CORE,
+        tokenContractId: TOKEN,
+      },
+    ])
+    const other = await t.run(
+      async (ctx) => (await ctx.db.query('chainConfig').first())!
+    )
+    expect(other.tabTokenContractId).toBe(CORE)
+    // A token that is not an address: not stored as read, the acceptor
+    // keys still count, and the refresh says why.
+    tabToken = null
+    errors.mockClear()
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    const kept2 = await t.run(
+      async (ctx) => (await ctx.db.query('chainConfig').first())!
+    )
+    expect(kept2.tabTokenContractId).toBe(CORE)
+    expect(kept2.tabAcceptorKeys).toEqual([ACCEPTOR_PUBLIC])
+    expect(kept2.lastError).toContain('config: token is not a contract address')
+    expect(mismatch()).toEqual([])
   })
 })
 
@@ -699,6 +748,10 @@ describe('two refreshes that overlap', () => {
                     val: xdr.ScVal.scvVec([
                       xdr.ScVal.scvBytes(Buffer.from(ACCEPTOR_PUBLIC, 'hex')),
                     ]),
+                  }),
+                  new xdr.ScMapEntry({
+                    key: xdr.ScVal.scvSymbol('token'),
+                    val: new Address(TOKEN).toScVal(),
                   }),
                 ])
               : fn === 'paused'

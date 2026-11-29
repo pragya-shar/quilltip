@@ -23,9 +23,10 @@
  *   an event belongs to the token of the contract that emitted it.
  *
  * For a deployment with one balance contract, the row `chainConfig` already
- * keeps reads as that contract's state (`stateFromChainConfig`), and the
- * token's readiness is exactly what `evaluateTabReadiness` gives today (a
- * test compares).
+ * keeps reads as that contract's state (`stateFromChainConfig`). Where the
+ * Tab's own token was read and is the registry's, the token's readiness is
+ * exactly what `evaluateTabReadiness` gives today (a test compares); where
+ * it was never read, the token is not ready.
  */
 import type { Doc } from '../../_generated/dataModel'
 import type { TokenId } from '../../../lib/tokens/registry'
@@ -162,29 +163,22 @@ export function mergeContractRead(
 
 /**
  * The single contract's state, from the row `chainConfig` already keeps.
- * Its token is taken as the configured one (`token`, the deployment's
- * default token): before tokens the refresh did not read `config().token`,
- * and a deployment with one contract keeps that meaning. Null when the row
- * has no balance contract.
- *
- * Only for a deployment with one balance contract. The token here is the
- * settings' word, not a read of what the contract holds, so the token
- * check always passes for this state. Before any caller uses it where
- * `BALANCE_CONTRACTS` lists contracts, the refresh must keep the Tab
- * config's own `token` field on the row and this function must compare
- * that; or it must leave `tokenContractId` unset when the list is set, so
- * the token reads as not checked and is not ready.
+ * Its token is what the Tab's own `config().token` read
+ * (`tabTokenContractId`), never the settings' word: a row on which no
+ * token was ever read has no token, so the token check reads `unread` and
+ * the token is not ready. Null when the row has no balance contract.
  */
 export function stateFromChainConfig(
-  config: Doc<'chainConfig'> | null,
-  token: Pick<HeldToken, 'sac'>
+  config: Doc<'chainConfig'> | null
 ): TabContractState | null {
   if (!config || !config.tabContractId) return null
   return {
     network: config.network,
     chainEpoch: config.chainEpoch,
     tabContractId: config.tabContractId,
-    tokenContractId: token.sac,
+    ...(config.tabTokenContractId === undefined
+      ? {}
+      : { tokenContractId: config.tabTokenContractId }),
     ...(config.tabAcceptorKeys === undefined
       ? {}
       : { acceptorKeys: config.tabAcceptorKeys }),

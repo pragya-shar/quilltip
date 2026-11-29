@@ -11,6 +11,7 @@ import {
   Account,
   Address,
   Contract,
+  StrKey,
   TransactionBuilder,
   nativeToScVal,
   scValToNative,
@@ -77,6 +78,7 @@ export const storeChainConfig = internalMutation({
     nftThresholdToken: v.optional(v.string()),
     tabAcceptorKeys: v.optional(v.array(v.string())),
     tabSettlers: v.optional(v.array(v.string())),
+    tabTokenContractId: v.optional(v.string()),
     tabStateReadAt: v.optional(v.number()),
     paused: v.object({
       core: v.optional(v.boolean()),
@@ -325,11 +327,30 @@ export const refreshChainConfig = internalAction({
     const nftThreshold = threshold?.amount
     const nftThresholdToken = threshold?.token
 
-    const tabAcceptorKeys = chain.tabContractId
-      ? await attempt(() =>
-          readTabAcceptorKeys(rpc, chain, chain.tabContractId!)
-        )
+    const tabConfig = chain.tabContractId
+      ? await attempt(() => readTabConfig(rpc, chain, chain.tabContractId!))
       : undefined
+    const tabAcceptorKeys = tabConfig?.acceptorKeys
+    // What the Tab holds, from its own config: the token check compares it
+    // (`stateFromChainConfig`), never the settings' word.
+    const tabTokenContractId = tabConfig?.token
+    if (tabConfig && tabTokenContractId === undefined) {
+      errors.push('config: token is not a contract address')
+    }
+    if (
+      tabTokenContractId !== undefined &&
+      chain.tokenContractId &&
+      tabTokenContractId !== chain.tokenContractId
+    ) {
+      // Both are public contract addresses; nothing secret.
+      console.error(
+        JSON.stringify({
+          code: 'TAB_TOKEN_MISMATCH',
+          tabTokenContractId,
+          tokenContractId: chain.tokenContractId,
+        })
+      )
+    }
     // Every part of the Tab's state that readiness uses was read in this
     // refresh: it counts as read when the refresh began.
     const tabStateReadAt =
@@ -386,6 +407,7 @@ export const refreshChainConfig = internalAction({
           nftThresholdToken,
           tabAcceptorKeys,
           tabSettlers,
+          tabTokenContractId,
           tabStateReadAt,
           lastError: errors.length
             ? errors.join('; ').slice(0, 500)
@@ -407,24 +429,35 @@ export const refreshChainConfig = internalAction({
   },
 })
 
-/** Tab `config().acceptor_keys`, as lowercase hex (current first). */
-async function readTabAcceptorKeys(
+/**
+ * Tab `config()`: `acceptor_keys` as lowercase hex (current first), and
+ * `token`, the token contract the Tab holds.
+ */
+async function readTabConfig(
   rpc: RpcClient,
   chain: Pick<ChainEnv, 'passphrase'>,
   tabContractId: string
-): Promise<string[]> {
+): Promise<{ acceptorKeys: string[]; token: string | undefined }> {
   const config = (await readView(rpc, chain, tabContractId, 'config')) as {
     acceptor_keys?: unknown
+    token?: unknown
   }
   if (!Array.isArray(config.acceptor_keys)) {
     throw new Error('config: acceptor_keys is not a list')
   }
-  return config.acceptor_keys.map((key) => {
+  const acceptorKeys = config.acceptor_keys.map((key) => {
     if (!(key instanceof Uint8Array) || key.length !== 32) {
       throw new Error('config: acceptor key is not 32 bytes')
     }
     return bytesToHex(key)
   })
+  // A token that does not read as a contract address is left unread: the
+  // token check then fails, while the acceptor keys still count.
+  const token =
+    typeof config.token === 'string' && StrKey.isValidContract(config.token)
+      ? config.token
+      : undefined
+  return { acceptorKeys, token }
 }
 
 /** The fixed message of an acceptor refusal; never the secret. */
@@ -501,11 +534,13 @@ export const checkAcceptor = internalAction({
     }
     let acceptorKeys: string[]
     try {
-      acceptorKeys = await readTabAcceptorKeys(
-        createBackendRpcClient(),
-        chain,
-        chain.tabContractId
-      )
+      acceptorKeys = (
+        await readTabConfig(
+          createBackendRpcClient(),
+          chain,
+          chain.tabContractId
+        )
+      ).acceptorKeys
     } catch (error) {
       return {
         status: 'keys_unread' as const,
