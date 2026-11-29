@@ -42,6 +42,17 @@ state and verify a narrow title search, a broad writer search, and pagination
 against the intended backend after deploy. The job reads existing articles and
 writes search metadata only.
 
+When a deploy changes what the index stores (for example, names without
+accents for Search), rebuild it once with one call to the internal
+`readingRoomIndex:restartBackfill`: it sets the state row back to
+`complete: false` with no cursor and schedules `readingRoomIndex:backfill`.
+Do not patch the state row by hand. Until the backfill finishes, every reader
+of the index sees it as incomplete: the Reading Room's writer and title search
+at `/articles` falls back to bounded scans (`scanRequired`), and Search finds
+writers by handle only and answers `incomplete: true` ("Search is not ready
+yet." when it finds nothing). Check that the state row is `complete: true`
+again, then that a name written with an accent is found by its plain spelling.
+
 The frontend and Convex code negotiate support for cursor scans. Existing
 frontend sessions continue to use the legacy search contract. New frontend
 sessions enable bounded search when the backend advertises support.
