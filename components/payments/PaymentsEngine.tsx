@@ -427,7 +427,7 @@ export function PaymentsEngine() {
         setJob(entry.requestId, { status: 'failed', code: 'EXPIRED' })
       }
     }
-  }, [recent, entries]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [recent, entries, now]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Resume this reader's unanswered tips while the page is open.
   useEffect(() => {
@@ -469,8 +469,7 @@ export function PaymentsEngine() {
       if (!entry || !waitsForReader(entry, pair)) continue
       const { waiting: _sent, ...rest } = entry
       const confirmed = { ...rest, pressedFor: pair }
-      outbox.put(confirmed)
-      queue.enqueue(confirmed)
+      if (outbox.put(confirmed, true)) queue.enqueue(confirmed)
     }
   }, [waitingSends, queue, userId, pair, outbox])
 
@@ -496,7 +495,10 @@ export function PaymentsEngine() {
         createdAt: Date.now(),
         meta,
       }
-      outbox.put(entry)
+      if (!outbox.put(entry, true)) {
+        setJob(requestId, { status: 'failed', code: 'NOT_SENT' })
+        return
+      }
       setJob(requestId, { status: 'sending' })
       queue.enqueue(entry)
     },

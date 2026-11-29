@@ -5,7 +5,11 @@
  * bound to one reader across sign-out and sign-in.
  */
 import { describe, expect, it } from 'vitest'
-import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
+import {
+  createOutbox,
+  OUTBOX_TTL_MS,
+  type OutboxEntry,
+} from '../../lib/payments/outbox'
 import {
   createSendQueue,
   type QueueBinding,
@@ -13,6 +17,7 @@ import {
   type QueueSigner,
 } from '../../lib/payments/send-queue'
 import type { JobStatus } from '../../lib/payments/tip-machine'
+import { sendBalanceTip } from '../../lib/payments/tip'
 import { convexErrorCode, type TabTipOutcome } from '../../lib/tab-ui/tip-flow'
 
 const A: QueueBinding = { userId: 'user-a', readerAddress: 'GREADERA' }
@@ -154,10 +159,10 @@ describe('one job, one outcome', () => {
     q.enqueue(first)
     q.enqueue(second)
     await q.idle()
-    // Nothing was signed for the first: removed and shown as failed.
+    // Nothing was signed for the first: removed, and it was not sent.
     expect(last(reports, first.requestId)).toEqual({
       status: 'failed',
-      code: 'ERROR',
+      code: 'NOT_SENT',
     })
     expect(outbox.list(A.userId).map((e) => e.requestId)).toEqual([
       second.requestId,
@@ -265,11 +270,11 @@ describe('one job, one outcome', () => {
     await expect(q.idle()).resolves.toBeUndefined()
     expect(last(reports, a.requestId)).toEqual({
       status: 'failed',
-      code: 'ERROR',
+      code: 'NOT_SENT',
     })
     expect(last(reports, b.requestId)).toEqual({
       status: 'failed',
-      code: 'ERROR',
+      code: 'NOT_SENT',
     })
     expect(last(reports, c.requestId)).toEqual({ status: 'sent' })
   })
@@ -561,5 +566,252 @@ describe('a job asks before each call to the server', () => {
     queue.enqueue(e)
     await queue.idle()
     expect(calls).toEqual(['prepare', 'submit'])
+  })
+})
+
+/** A signed submit, as the signer saves it. */
+const SIGNED = {
+  prepareId: 'p-1',
+  receipt: {
+    amount: '10000000',
+    articleId: 'aa',
+    clientRef: 'c-1',
+    contentHash: 'cc',
+    cumulativeAfter: '10000000',
+    highlightId: null,
+    seq: 1,
+  },
+  signature: 'sig',
+}
+
+describe('a tip is never sent unsaved', () => {
+  /** The tip flow as the live signer runs it, over this queue's deps. */
+  function liveSigner(user: QueueBinding, submits: string[]): QueueSigner {
+    return {
+      scope: { readerAddress: user.readerAddress },
+      send: (e, keyId, deps) =>
+        sendBalanceTip(e, keyId, {
+          ...deps,
+          prepareTip: async () => ({ prepareId: 'p-1' }) as never,
+          submitTip: async (args) => {
+            submits.push(e.requestId)
+            return deps.submitTip(args)
+          },
+          sign: async () => ({ kind: 'signed', submit: SIGNED }) as never,
+          commit: async () => {},
+          sleep: async () => {},
+        }),
+    }
+  }
+
+  it('requires durable storage for the signed submit', () => {
+    const outbox = createOutbox(null)
+    const tip = entry(A)
+    outbox.put(tip)
+    expect(outbox.update(tip.requestId, { submit: SIGNED })).toBe(false)
+  })
+
+  it('reports an unsuccessful save when the entry has already been removed', () => {
+    const outbox = createOutbox(memoryStore())
+    const tip = entry(A)
+    outbox.put(tip)
+    outbox.remove(tip.requestId)
+    expect(outbox.update(tip.requestId, { submit: SIGNED })).toBe(false)
+    expect(outbox.list(A.userId)).toEqual([])
+  })
+
+  it('makes no submit when storage refuses the signed tip, and says it was not sent', async () => {
+    const data = new Map<string, string>()
+    const outbox = createOutbox({
+      getItem: (k) => data.get(k) ?? null,
+      // Storage is full once the entry carries its signed submit.
+      setItem: (k, v) => {
+        if (v.includes('"submit"')) throw new Error('quota exceeded')
+        data.set(k, v)
+      },
+    })
+    const submits: string[] = []
+    const reports: Array<[string, JobStatus]> = []
+    const q = createSendQueue(A, {
+      context: () => ({ binding: A, signer: liveSigner(A, submits), keyId: 0 }),
+      outbox,
+      convex: {
+        prepareTip: async () => ({ prepareId: 'p-1' }) as never,
+        submitTip: async () => ({}) as never,
+      },
+      newRequestId: () => `fresh-${++seq}`,
+      report: (id, job) => reports.push([id, job]),
+    })
+    const tip = entry(A)
+    outbox.put(tip)
+    q.enqueue(tip)
+    await q.idle()
+    expect(submits).toEqual([])
+    expect(last(reports, tip.requestId)).toEqual({
+      status: 'failed',
+      code: 'NOT_SENT',
+    })
+    // Gone from what a reload would read: nothing is resumed, prepared again
+    // under its request id, or sent later.
+    expect(outbox.list(A.userId)).toEqual([])
+    expect(JSON.parse(data.get('quilltip-balance-outbox') ?? '[]')).toEqual([])
+  })
+
+  it('keeps the same tip pending when neither saving nor discarding is possible', async () => {
+    const backing = memoryStore()
+    let blocked = false
+    const store = {
+      getItem: backing.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new Error('storage is read only')
+        backing.setItem(key, value)
+      },
+    }
+    const submits: string[] = []
+    const reports: Array<[string, JobStatus]> = []
+    const page = () => {
+      const outbox = createOutbox(store)
+      const queue = createSendQueue(A, {
+        outbox,
+        context: () => ({
+          binding: A,
+          signer: liveSigner(A, submits),
+          keyId: 0,
+        }),
+        convex: {
+          prepareTip: async () => ({ prepareId: SIGNED.prepareId }) as never,
+          submitTip: async () =>
+            ({
+              receiptId: 'accepted',
+              receipt: SIGNED.receipt,
+              voucher: { writer: 'GWRITER' },
+              alreadyAccepted: false,
+            }) as never,
+        },
+        newRequestId: () => {
+          throw new Error('expected the original request ID')
+        },
+        report: (id, job) => reports.push([id, job]),
+      })
+      return { outbox, queue }
+    }
+    const first = page()
+    const tip = entry(A, { pressedFor: 'user-a|session-1' })
+    first.outbox.put(tip)
+    blocked = true
+    first.queue.enqueue(tip)
+    await first.queue.idle()
+    expect(submits).toEqual([])
+    expect(last(reports, tip.requestId)).toEqual({ status: 'sending' })
+    expect(first.outbox.list(A.userId)).toEqual([tip])
+    first.queue.dispose()
+
+    // Reload in the same session, once the device can save again.
+    blocked = false
+    const reloaded = page()
+    const [pending] = reloaded.outbox.list(A.userId)
+    expect(pending).toEqual(tip)
+    reloaded.queue.enqueue(pending!)
+    await reloaded.queue.idle()
+    expect(submits).toEqual([tip.requestId])
+    expect(last(reports, tip.requestId)).toEqual({ status: 'sent' })
+  })
+
+  it('never signs an expired unsigned entry left in read-only storage', async () => {
+    const server = fakeServer()
+    const signer = signerFor(
+      A,
+      accepting(server, A, () => A)
+    )
+    const { outbox, make } = setup(A, signer)
+    const tip = entry(A, { createdAt: Date.now() - OUTBOX_TTL_MS - 1 })
+    outbox.put(tip)
+    const queue = make(A)
+    queue.enqueue(tip)
+    await queue.idle()
+    expect(signer.calls).toEqual([])
+    expect(server.submits).toEqual([])
+  })
+
+  it('keeps a tip as not known when the outbox cannot be read after its submit was saved', async () => {
+    const outbox = createOutbox(memoryStore())
+    let unreadable = false
+    const reader = {
+      list: (userId: string) => {
+        if (unreadable) throw new Error('storage blocked')
+        return outbox.list(userId)
+      },
+      update: outbox.update,
+      remove: outbox.remove,
+    }
+    const reports: Array<[string, JobStatus]> = []
+    const signer = signerFor(A, async (e, deps) => {
+      expect(deps.saveSubmit(e.requestId, SIGNED)).toBe(true)
+      unreadable = true
+      throw new Error('the answer was lost in a callback')
+    })
+    const q = createSendQueue(A, {
+      context: () => ({ binding: A, signer, keyId: 0 }),
+      outbox: reader,
+      convex: {
+        prepareTip: async () => ({}) as never,
+        submitTip: async () => ({}) as never,
+      },
+      newRequestId: () => `fresh-${++seq}`,
+      report: (id, job) => reports.push([id, job]),
+    })
+    const tip = entry(A)
+    outbox.put(tip)
+    q.enqueue(tip)
+    await q.idle()
+    // It may have reached the server: never "not sent", never removed.
+    expect(last(reports, tip.requestId)).toEqual({ status: 'sending' })
+    unreadable = false
+    expect(outbox.list(A.userId)[0]?.submit?.signature).toBe('sig')
+  })
+
+  it('stops the tip flow at the failed save: no submit and no second prepare', async () => {
+    const prepares: string[] = []
+    const submits: string[] = []
+    const outcome = await sendBalanceTip(entry(A), 0, {
+      prepareTip: async (args) => {
+        prepares.push(args.requestId)
+        return { prepareId: 'p-1' } as never
+      },
+      submitTip: async () => {
+        submits.push('submit')
+        return {} as never
+      },
+      sign: async () => ({ kind: 'signed', submit: SIGNED }) as never,
+      commit: async () => {},
+      newRequestId: () => `fresh-${++seq}`,
+      saveSubmit: () => false,
+      renameRequest: () => {},
+      sleep: async () => {},
+    })
+    expect(outcome).toMatchObject({ kind: 'refused', code: 'NOT_SENT' })
+    expect(submits).toEqual([])
+    expect(prepares).toHaveLength(1)
+  })
+
+  it('treats a throwing save like a refused one', async () => {
+    const submits: string[] = []
+    const outcome = await sendBalanceTip(entry(A), 0, {
+      prepareTip: async () => ({ prepareId: 'p-1' }) as never,
+      submitTip: async () => {
+        submits.push('submit')
+        return {} as never
+      },
+      sign: async () => ({ kind: 'signed', submit: SIGNED }) as never,
+      commit: async () => {},
+      newRequestId: () => `fresh-${++seq}`,
+      saveSubmit: () => {
+        throw new Error('storage blocked')
+      },
+      renameRequest: () => {},
+      sleep: async () => {},
+    })
+    expect(outcome).toMatchObject({ kind: 'refused', code: 'NOT_SENT' })
+    expect(submits).toEqual([])
   })
 })

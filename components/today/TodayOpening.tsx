@@ -95,13 +95,14 @@ export function TodayOpening({
   nonce?: string
 }) {
   const writerHref = `/${encodeURIComponent(article.author.username)}`
+  const shorter = article.shorter ?? []
   const levels = [
     {
       readMoreHref: article.readMoreHref,
       minutesLeft: article.minutesLeft,
       peek: article.continues ? article.peek : '',
     },
-    ...article.shorter,
+    ...shorter,
   ]
   const peeks = grouped(levels, (level) => level.peek).filter(
     (group) => group.item.peek
@@ -114,7 +115,7 @@ export function TodayOpening({
     <article
       className="qt-today__opening"
       aria-labelledby="today-title"
-      data-fits={article.shorter.length || undefined}
+      data-fits={shorter.length || undefined}
     >
       <Heading level={1} variant="display" id="today-title">
         {article.title}
@@ -142,7 +143,7 @@ export function TodayOpening({
         <Prose className="qt-today__prose" leadIn>
           <Paragraphs
             paragraphs={article.paragraphs}
-            cuts={article.shorter.map((cut) => cut.words)}
+            cuts={shorter.map((cut) => cut.words)}
           />
         </Prose>
         {/* What comes next, faded: a sign the article goes on. Read more
@@ -174,7 +175,7 @@ export function TodayOpening({
       ))}
       {/* Fits the opening before the first paint of a full load; on an
           arrival from inside the app, OpeningFit does. */}
-      {article.shorter.length ? (
+      {shorter.length ? (
         <>
           <script
             nonce={nonce}

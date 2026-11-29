@@ -261,6 +261,36 @@ describe('the real shell and engine', () => {
     expect(figuresShown(paymentsStore.get())).toBe(false)
   })
 
+  it('reports an unsaved first tap as failed and leaves no tip to resume', async () => {
+    const control = await readyA()
+    const storage = window.localStorage
+    const setItem = storage.setItem
+    Object.defineProperty(storage, 'setItem', {
+      configurable: true,
+      value(key: string, value: string) {
+        if (key === 'quilltip-balance-outbox')
+          throw new Error('read-only storage')
+        setItem.call(storage, key, value)
+      },
+    })
+    try {
+      await act(async () => control.tip())
+      await vi.waitFor(() =>
+        expect(paymentsStore.get().tips.control?.state).toMatchObject({
+          phase: 'failed',
+          code: 'NOT_SENT',
+        })
+      )
+      expect(fake.sends).toHaveLength(0)
+      expect(createOutbox().list('user-a')).toEqual([])
+    } finally {
+      Object.defineProperty(storage, 'setItem', {
+        configurable: true,
+        value: setItem,
+      })
+    }
+  })
+
   it('send nothing from a controller held across a token change no event announced', async () => {
     const held = await readyA()
     writeToken(B)

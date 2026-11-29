@@ -2,16 +2,14 @@ import { expect, test } from '@playwright/test'
 import { FIXTURE_ARTICLE_PATH } from '../scripts/perf/convex-fixture'
 
 // From Today's Read more to the article, on a production build with the
-// fixture backend: the article lands on the continuation (the opening shows
-// paragraphs 0 and 1, so it continues at paragraph 2), stays there, and the
+// fixture backend: the article lands where the visible opening ends,
+// stays there, and the
 // header and the reading place behave as on any open.
 
 test.skip(
   !process.env.NO_SCRIPT_CHECK,
   'Needs a production build (bun scripts/app-checks/run.ts)'
 )
-
-const CONTINUES_AT = 's-2-0'
 
 test("a tap on Today's Read more lands on the continuation, with no jump", async ({
   page,
@@ -20,13 +18,26 @@ test("a tap on Today's Read more lands on the continuation, with no jump", async
   const readMore = page
     .getByRole('article')
     .getByRole('link', { name: /^Read more: / })
+  // This fixture has two full opening paragraphs. A short screen can hide
+  // a paragraph or its last words before first paint, depending on font metrics.
+  const paragraphs = page.locator('.qt-today__prose > p')
+  await expect(paragraphs).toHaveCount(2)
+  const nextParagraph = await paragraphs.evaluateAll((blocks) => {
+    const firstCut = blocks.findIndex((block) =>
+      [block, ...block.querySelectorAll('[data-l]')].some(
+        (part) => getComputedStyle(part).display === 'none'
+      )
+    )
+    return firstCut < 0 ? blocks.length : firstCut
+  })
+  const continuesAt = `s-${nextParagraph}-0`
   await expect(readMore).toHaveAttribute(
     'href',
-    `${FIXTURE_ARTICLE_PATH}#${CONTINUES_AT}`
+    `${FIXTURE_ARTICLE_PATH}#${continuesAt}`
   )
   const box = (await readMore.boundingBox())!
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
-  await expect(page).toHaveURL((url) => url.hash === `#${CONTINUES_AT}`)
+  await expect(page).toHaveURL((url) => url.hash === `#${continuesAt}`)
   const header = page.locator('.qt-pushed__header')
   await expect(header).toHaveAttribute('data-watching', '')
   await expect(header).not.toHaveAttribute('data-scrolling', '')
@@ -44,7 +55,7 @@ test("a tap on Today's Read more lands on the continuation, with no jump", async
         top: block.getBoundingClientRect().top,
         y: window.scrollY,
       }
-    }, CONTINUES_AT)
+    }, continuesAt)
   await expect.poll(async () => (await landed()).off).toBeLessThanOrEqual(4)
   const first = await landed()
   expect(first.top).toBeGreaterThan(0)
