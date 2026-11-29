@@ -20,8 +20,8 @@ import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { useBalanceReading } from '@/shell/balance'
-import { firstTip as firstTipStore } from '@/shell/firstTip'
-import { openFirstTip, useFirstTip } from '@/shell/firstTipBar'
+// The state and the switch only: the first tip's rules load with it.
+import { firstTipState, useFirstTip } from '@/shell/firstTipState'
 import { useEarlyPress } from '@/hooks/read/useEarlyPress'
 // The store only (a first load may hold it): the session a press is made in.
 import { paymentsStore } from '@/lib/payments/store'
@@ -411,15 +411,25 @@ export function TipBar({
                 passage: linePassage,
               })
             : null
+      const toSignIn = () => {
+        if (openSignIn(intent ?? undefined)) return
+        if (intent) {
+          saveIntent(intent)
+          saveReturnTop(article.href)
+        }
+        window.location.assign(href)
+      }
       // A newcomer's tip: the first-tip sheet (a passkey, then this tip),
       // when that path is on; else sign-in, as before.
-      if (kind === 'tip' && intent && openFirstTip(intent)) return
-      if (openSignIn(intent ?? undefined)) return
-      if (intent) {
-        saveIntent(intent)
-        saveReturnTop(article.href)
+      if (kind === 'tip' && intent && firstTipState.enabled()) {
+        void import('@/shell/firstTipBar')
+          .then((m) => m.openFirstTip(intent))
+          .then((opened) => {
+            if (!opened) toSignIn()
+          }, toSignIn)
+        return
       }
-      window.location.assign(href)
+      toSignIn()
     })
   }
 
@@ -729,8 +739,10 @@ export function TipBar({
       ? passage?.startOffset === line.startOffset &&
         passage?.endOffset === line.endOffset
       : passage === null
+    // The first tip's rules are loaded already: they wrote this state.
+    const store = import('@/shell/firstTip').then((m) => m.firstTip)
     if (!sameAsShown) {
-      firstTipStore.dropped(newcomer.id)
+      void store.then((firstTip) => firstTip.dropped(newcomer.id))
       return
     }
     // The controller's amount first; this runs again once it is set.
@@ -739,10 +751,14 @@ export function TipBar({
       return
     }
     if (!aligned || !sendable) return
-    if (!firstTipStore.handed(newcomer.id)) return
-    newcomerSent.current = { id: newcomer.id, note: newcomer.note ?? null }
-    setHandedOver(true)
-    send(passage)
+    const { id, note } = newcomer
+    void store.then((firstTip) => {
+      // False when the store let it go, or an earlier run took it.
+      if (!firstTip.handed(id)) return
+      newcomerSent.current = { id, note: note ?? null }
+      setHandedOver(true)
+      send(passage)
+    })
     // `send` and `tip.setAmount` read the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newcomer, live, tip.ready, tip.amount, aligned, sendable, signedOut])
@@ -753,7 +769,7 @@ export function TipBar({
     // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
     const refused = state.phase === 'failed' && !checking
     if (state.phase !== 'sent' && !refused) return
-    firstTipStore.settled(handed.id)
+    void import('@/shell/firstTip').then((m) => m.firstTip.settled(handed.id))
     if (state.phase === 'sent' && handed.note) setSaid(handed.note)
     newcomerSent.current = null
   }, [state.phase, checking])

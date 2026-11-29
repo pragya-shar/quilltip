@@ -1,0 +1,83 @@
+import { useSyncExternalStore } from 'react'
+import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
+
+/**
+ * The first tip's state and its switch, with no logic: what every page may
+ * read in its first load (the balance item, the tip bar). The rules that
+ * change it (timers, hand-off, refusals) live in ./firstTip, which loads
+ * only once a first tip starts.
+ */
+export type FirstTipState =
+  | { phase: 'idle' }
+  | {
+      phase: 'opening'
+      id: string
+      articleId: string
+      passage: IntentPassage | null
+      amount: IntentAmount
+      /** The words under "Sending $1". */
+      detail: string
+    }
+  | {
+      phase: 'ready'
+      id: string
+      articleId: string
+      passage: IntentPassage | null
+      amount: IntentAmount
+      /** One sentence the bar shows with the Sent result, once. */
+      note?: string
+    }
+  /** The bar took it and its controller is sending: still not accepted,
+   * so no figure moves yet. Settled by the bar on acceptance or refusal
+   * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
+  | { phase: 'handed'; id: string; articleId: string }
+  | { phase: 'refused'; id: string; articleId: string }
+
+type Listener = () => void
+
+export const IDLE: FirstTipState = { phase: 'idle' }
+let state: FirstTipState = IDLE
+const listeners = new Set<Listener>()
+
+/**
+ * Switched on by the build (`NEXT_PUBLIC_FIRST_TIP=passkey`); a page or a
+ * fixture may switch it on or off before any press.
+ */
+let enabled = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+
+export const firstTipState = {
+  get: (): FirstTipState => state,
+  subscribe(listener: Listener) {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  },
+  enabled: () => enabled,
+  setEnabled(on: boolean) {
+    enabled = on
+  },
+  /** Only ./firstTip calls this. */
+  write(next: FirstTipState) {
+    state = next
+    listeners.forEach((listener) => listener())
+  },
+}
+
+/** Whether figures must wait: a first tip is on its way, not accepted. */
+export function firstTipUnderWay(): boolean {
+  const phase = state.phase
+  return phase === 'opening' || phase === 'ready' || phase === 'handed'
+}
+
+/** The first tip as this article's bar should show it. */
+export function useFirstTip(articleId: string): FirstTipState {
+  const current = useSyncExternalStore(
+    firstTipState.subscribe,
+    firstTipState.get,
+    () => IDLE
+  )
+  return 'articleId' in current && current.articleId === articleId
+    ? current
+    : IDLE
+}

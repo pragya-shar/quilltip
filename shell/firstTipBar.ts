@@ -1,11 +1,9 @@
-import { useSyncExternalStore } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
 import {
   FIRST_TIP_SHEET,
   firstTip,
   firstTipUnderWay,
   firstTipWriter,
-  type FirstTipState,
 } from './firstTip'
 import { knownSheet, sheetStack } from './sheetStack'
 
@@ -14,8 +12,6 @@ import { knownSheet, sheetStack } from './sheetStack'
  * on a phone (the store is ./firstTip). Only a page with a tip bar loads
  * this module.
  */
-
-const IDLE: FirstTipState = { phase: 'idle' }
 
 /**
  * Opens the first-tip sheet for a signed-out tip press, or for a signed-in
@@ -36,17 +32,7 @@ export function openFirstTip(
   )
 }
 
-/** The first tip as this article's bar should show it. */
-export function useFirstTip(articleId: string): FirstTipState {
-  const current = useSyncExternalStore(
-    firstTip.subscribe,
-    firstTip.get,
-    () => IDLE
-  )
-  return 'articleId' in current && current.articleId === articleId
-    ? current
-    : IDLE
-}
+export { useFirstTip } from './firstTipState'
 
 let practiceRuns = 0
 

@@ -1,11 +1,19 @@
-import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
+import {
+  IDLE,
+  firstTipState,
+  firstTipUnderWay,
+  type FirstTipState,
+} from './firstTipState'
+
+export { firstTipUnderWay, type FirstTipState }
 
 /**
  * A newcomer's first tip: a signed-out press on "Tip this line $1" that
  * makes an account with a passkey and sends that tip. This module is the
- * first tip's store. Every page loads it (the balance hides its figure
- * while a first tip is under way), so it imports nothing; what the tip bar
- * calls lives in ./firstTipBar.
+ * first tip's store: the rules that change its state. The state itself and
+ * the switch are in ./firstTipState, which a page's first load may hold;
+ * this module loads with the first tip. What the tip bar calls lives in
+ * ./firstTipBar.
  *
  * 1. The tip bar's signed-out tip press calls `openFirstTip(intent)` with
  *    the intent it built for sign-in. False: the path is off, or the
@@ -45,96 +53,46 @@ export const HANDED_LIMIT_MS = 30_000
  * store ends it, so the figures are never held for ever. */
 export const OPENING_LIMIT_MS = 45_000
 
-export type FirstTipState =
-  | { phase: 'idle' }
-  | {
-      phase: 'opening'
-      id: string
-      articleId: string
-      passage: IntentPassage | null
-      amount: IntentAmount
-      /** The words under "Sending $1". */
-      detail: string
-    }
-  | {
-      phase: 'ready'
-      id: string
-      articleId: string
-      passage: IntentPassage | null
-      amount: IntentAmount
-      /** One sentence the bar shows with the Sent result, once. */
-      note?: string
-    }
-  /** The bar took it and its controller is sending: still not accepted,
-   * so no figure moves yet. Settled by the bar on acceptance or refusal
-   * (`firstTip.settled`), or after HANDED_LIMIT_MS at the latest. */
-  | { phase: 'handed'; id: string; articleId: string }
-  | { phase: 'refused'; id: string; articleId: string }
-
-type Listener = () => void
-
-const IDLE: FirstTipState = { phase: 'idle' }
-let state: FirstTipState = IDLE
 let handedTimer: ReturnType<typeof setTimeout> | null = null
 /** Ends a `ready` no bar takes, and an `opening` past its backstop. */
 let untakenTimer: ReturnType<typeof setTimeout> | null = null
-const listeners = new Set<Listener>()
-const emit = () => listeners.forEach((listener) => listener())
-
-/**
- * Switched on by the build (`NEXT_PUBLIC_FIRST_TIP=passkey`); a page or a
- * fixture may switch it on or off before any press.
- */
-let enabled = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+const set = (next: FirstTipState) => firstTipState.write(next)
 
 /** What the bar and the flow call. */
 export const firstTip = {
-  get: (): FirstTipState => state,
-  subscribe(listener: Listener) {
-    listeners.add(listener)
-    return () => {
-      listeners.delete(listener)
-    }
-  },
+  get: firstTipState.get,
+  subscribe: firstTipState.subscribe,
   /** The bar takes the `ready` tip to send it through its controller.
    * False when it is no longer there to take (the store let it go): the
    * bar then sends nothing. */
   handed(id: string): boolean {
+    const state = firstTipState.get()
     if (state.phase !== 'ready' || state.id !== id) return false
     if (untakenTimer) clearTimeout(untakenTimer)
     untakenTimer = null
-    state = { phase: 'handed', id, articleId: state.articleId }
-    emit()
+    set({ phase: 'handed', id, articleId: state.articleId })
     if (handedTimer) clearTimeout(handedTimer)
     handedTimer = setTimeout(() => firstTip.settled(id), HANDED_LIMIT_MS)
     return true
   },
   /** The bar's controller accepted it (Sent) or refused it. */
   settled(id: string) {
+    const state = firstTipState.get()
     if (state.phase !== 'handed' || state.id !== id) return
     if (handedTimer) clearTimeout(handedTimer)
     handedTimer = null
-    state = IDLE
-    emit()
+    set(IDLE)
   },
   /** The bar could not send it (its controller never became ready): it
    * says nothing was sent, in its own words. */
   dropped(id: string) {
+    const state = firstTipState.get()
     if (state.phase !== 'ready' || state.id !== id) return
-    state = IDLE
-    emit()
+    set(IDLE)
   },
   /** For pages and fixtures: switch the path on or off. */
-  setEnabled(on: boolean) {
-    enabled = on
-  },
-  enabled: () => enabled,
-}
-
-/** Whether figures must wait: a first tip is on its way, not accepted. */
-export function firstTipUnderWay(): boolean {
-  const phase = state.phase
-  return phase === 'opening' || phase === 'ready' || phase === 'handed'
+  setEnabled: firstTipState.setEnabled,
+  enabled: firstTipState.enabled,
 }
 
 /** Only the flow writes the state (components/newcomer/flow.ts). The store
@@ -144,9 +102,8 @@ export function firstTipUnderWay(): boolean {
  * again. */
 export const firstTipWriter = {
   set(next: FirstTipState) {
-    const before = state
-    state = next
-    emit()
+    const before = firstTipState.get()
+    set(next)
     // The same tip in the same phase (its words changed): the clock runs on.
     if (
       before.phase === next.phase &&
@@ -162,10 +119,10 @@ export const firstTipWriter = {
     untakenTimer = setTimeout(
       () => {
         untakenTimer = null
+        const state = firstTipState.get()
         if (state.phase !== phase || !('id' in state) || state.id !== id) return
         // Nothing was sent: the bar says so, as for any refusal.
-        state = { phase: 'refused', id, articleId }
-        emit()
+        set({ phase: 'refused', id, articleId })
       },
       phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
     )
