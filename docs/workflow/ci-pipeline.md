@@ -76,14 +76,24 @@ The inputs come from the code, computed on every run:
 - Marking the draft ready starts a run (`ready_for_review`) that plans from
   the changes on the same head, as any ready pull request's push does. That
   run is the one Required can pass.
+- Whether the pull request is a draft is read from the GitHub API when What
+  changed plans, not from the event (`draftNow` in `scripts/ci/plan.ts`).
+  A push and a mark-ready seconds apart start two runs in one concurrency
+  group. The one that survives may carry the older draft flag in its event,
+  but it plans from the state at that moment. Required reads the same value
+  from What changed's `draft` output. Only when the API cannot answer does
+  the event decide, and then a draft flag gives the draft set and a failed
+  Required, never fewer jobs on a green run.
 - The `ci-full` label also runs everything on a draft, for an early full run;
   Required still fails until the pull request is marked ready. Adding the
   label starts no run: it applies from the next push, reopen or mark-ready.
-- **Re-run all jobs** on a draft keeps the draft plan: a re-run uses the
-  event it re-runs, with the labels and the draft flag it had then.
-- Do not re-run an old draft run after marking the pull request ready: it
-  shares the pull request's concurrency group, so it cancels the ready run
-  and puts a failed Required back. Push, or mark the pull request ready again.
+- **Re-run all jobs** on a draft keeps the draft plan while it is a draft.
+  A re-run reads the draft state again, but its labels are the ones its
+  event had.
+- Do not re-run an old draft run after marking the pull request ready. It
+  shares the pull request's concurrency group, so it cancels the ready run.
+  It then reads the pull request as ready and runs everything (attempt 2),
+  which takes longer. Push, or mark the pull request ready again.
 - A problem in the shard list gives a draft the full plan, as it does every
   run (more jobs, never fewer).
 - What a draft does not tell its author: the production build, the
