@@ -19,6 +19,18 @@ async function noindex(page: Page) {
     .evaluateAll((tags) => tags.map((tag) => tag.getAttribute('content')))
 }
 
+/**
+ * Every robots tag says noindex, and none says index: a second tag that
+ * allows indexing must not sit beside the not-found page's own (#793).
+ */
+function expectNoindexOnly(contents: (string | null)[]) {
+  expect(contents.length).toBeGreaterThan(0)
+  for (const content of contents) {
+    expect(content).toMatch(/(^|,\s*)noindex(,|$)/)
+    expect(content).not.toMatch(/(^|,\s*)index(,|$)/)
+  }
+}
+
 test('without JavaScript, an unknown writer gets 404, a not-found title (not the site default) and noindex', async ({
   request,
 }) => {
@@ -43,6 +55,10 @@ test('without JavaScript, an unknown writer gets 404, a not-found title (not the
     `unknown writer, server HTML noindex tags: ${robots?.length ?? 0}`
   )
   expect(robots?.length ?? 0).toBeGreaterThanOrEqual(1)
+  // No tag that allows indexing beside it (#793).
+  expect(html).not.toMatch(
+    /<meta name="robots" content="(index|[^"]*,\s*index)(,|")/
+  )
 })
 
 test('an unknown writer: 404, "Writer not found · Quilltip", one h1, and a link to the article search', async ({
@@ -56,7 +72,7 @@ test('an unknown writer: 404, "Writer not found · Quilltip", one h1, and a link
   ).toBeVisible()
   await expect(page).toHaveTitle('Writer not found · Quilltip')
   expect(await headings(page)).toEqual(['No writer by that name.'])
-  expect(await noindex(page)).toContain('noindex')
+  expectNoindexOnly(await noindex(page))
   const links = main.getByRole('link')
   await expect(links).toHaveText([
     'Search for articles',
@@ -145,7 +161,7 @@ test('an unknown one-segment address with a dot ends on "Writer not found · Qui
   await page.waitForTimeout(2_000)
   await expect(page).toHaveTitle('Writer not found · Quilltip')
   expect(await titleElements(page)).toEqual(['Writer not found · Quilltip'])
-  expect(await noindex(page)).toContain('noindex')
+  expectNoindexOnly(await noindex(page))
 })
 
 test('an unknown article under a real writer: 404, "Page not found · Quilltip", one h1', async ({
@@ -158,7 +174,7 @@ test('an unknown article under a real writer: 404, "Page not found · Quilltip",
   ).toBeVisible()
   await expect(page).toHaveTitle('Page not found · Quilltip')
   expect(await headings(page)).toEqual(['This page is missing.'])
-  expect(await noindex(page)).toContain('noindex')
+  expectNoindexOnly(await noindex(page))
   const main = page.getByRole('main')
   await expect(main.getByRole('link')).toHaveText([
     'Go home',

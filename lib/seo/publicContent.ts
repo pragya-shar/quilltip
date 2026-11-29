@@ -210,6 +210,19 @@ export const getPublicProfileArticles = cache(
 )
 
 /**
+ * The moved-handle lookup, once per request for each address: a writer
+ * page's metadata and the page itself both ask it, and must get the same
+ * answer (#793).
+ */
+const movedHandleLookup = cache(
+  async (username: string, slug: string | undefined) =>
+    publicQuery(await pageReadLimit(), api.publicRoutes.resolvePublicRoute, {
+      username,
+      slug,
+    })
+)
+
+/**
  * When a writer page is missing, checks whether the handle moved (an earlier
  * handle or different letter case). Returns the new path, null when the
  * handle did not move, or undefined when the lookup failed or ran out of
@@ -222,11 +235,7 @@ export async function movedPublicPath(
   searchParams: Record<string, string | string[] | undefined>
 ): Promise<string | null | undefined> {
   try {
-    const route = await publicQuery(
-      await pageReadLimit(),
-      api.publicRoutes.resolvePublicRoute,
-      { username, slug }
-    )
+    const route = await movedHandleLookup(username, slug)
     if (route.kind !== 'moved') return null
     const base = `/${encodeURIComponent(route.username)}`
     const path =

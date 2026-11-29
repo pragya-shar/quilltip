@@ -43,7 +43,14 @@ export async function generateMetadata({
   // browser after the not-found page's, and its title would win (#793).
   if (await proxyAnsweredMissing()) return WRITER_NOT_FOUND_METADATA
   const profile = await getPublicProfile(username)
-  if (profile === null) return WRITER_NOT_FOUND_METADATA
+  if (profile === null) {
+    // The same answers as the page below (one lookup per request): not found
+    // only when the handle did not move. A moved handle redirects before any
+    // HTML, and a failed lookup shows the "unavailable" screen: site defaults
+    // for both, never a not-found title or noindex.
+    const moved = await movedPublicPath(username, undefined, {})
+    return moved === null ? WRITER_NOT_FOUND_METADATA : {}
+  }
   // Backend unreachable: site defaults; the page shows its own notice.
   if (!profile) return {}
 
