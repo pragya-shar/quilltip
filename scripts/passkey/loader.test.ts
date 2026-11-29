@@ -4,7 +4,11 @@
  * and a tap once ready opens the system sheet inside that tap.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { createFlowLoader, type LoadedFlow } from '../../lib/passkey/loader'
+import {
+  LOAD_TIMEOUT_MS,
+  createFlowLoader,
+  type LoadedFlow,
+} from '../../lib/passkey/loader'
 
 function fakeFlow() {
   const result = Promise.resolve({ ok: true } as const)
@@ -226,6 +230,36 @@ describe('createFlowLoader', () => {
       await tick()
       expect(loader.state()).toBe('unavailable')
       expect(flow.prepare).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('L3: code that never loads fails after the time limit; a late load is dropped and a tap loads again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const chunk = deferred<LoadedFlow>()
+      const second = fakeFlow()
+      const load = vi
+        .fn<() => Promise<LoadedFlow>>()
+        .mockImplementationOnce(() => chunk.promise)
+        .mockImplementationOnce(async () => second)
+      const loader = createFlowLoader(load)
+      loader.start()
+      expect(loader.state()).toBe('loading')
+      await vi.advanceTimersByTimeAsync(LOAD_TIMEOUT_MS + 1)
+      expect(loader.state()).toBe('failed')
+      const late = fakeFlow()
+      chunk.resolve(late)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(late.dispose).toHaveBeenCalledTimes(1)
+      expect(late.prepare).not.toHaveBeenCalled()
+      expect(loader.state()).toBe('failed')
+      expect(loader.run()).toBeNull()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(load).toHaveBeenCalledTimes(2)
+      expect(loader.state()).toBe('ready')
+      loader.dispose()
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

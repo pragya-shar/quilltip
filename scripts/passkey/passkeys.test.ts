@@ -1908,3 +1908,87 @@ describe('adding a passkey', () => {
     }
   })
 })
+
+describe('sign in with the passkey just made', () => {
+  async function signInOnly(t: T, only: string, credential: SoftCredential) {
+    const begun = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+      credentialId: only,
+    })
+    const response = await getAssertion(credential, {
+      challenge: begun.options.challenge,
+      origin: ORIGIN,
+      rpId: RP,
+    })
+    return {
+      begun,
+      run: () =>
+        t.action(api.auth.signIn, {
+          provider: 'passkey',
+          params: {
+            flow: 'signIn',
+            challengeId: begun.challengeId,
+            response: JSON.stringify(response),
+          },
+        }),
+    }
+  }
+
+  it('offers only that passkey, and it signs in', async () => {
+    const t = newTest()
+    const made = await createAccount(t)
+    const { begun, run } = await signInOnly(
+      t,
+      made.credential.id,
+      made.credential
+    )
+    expect(begun.options.allowCredentials).toEqual([
+      { id: made.credential.id, type: 'public-key' },
+    ])
+    const out = (await run()) as { tokens: { token: string } }
+    expect(subject(out.tokens.token).userId).toBe(made.userId)
+  })
+
+  it('refuses any other passkey with that challenge, and writes nothing', async () => {
+    const t = newTest()
+    const first = await createAccount(t)
+    const other = await createAccount(t)
+    const { run } = await signInOnly(t, first.credential.id, other.credential)
+    expect(await errorCode(run())).toBe('PASSKEY_NOT_RECOGNIZED')
+    const rows = await t.run((ctx) =>
+      ctx.db
+        .query('passkeyChallenges')
+        .filter((q) => q.eq(q.field('purpose'), 'signIn'))
+        .collect()
+    )
+    expect(rows).toHaveLength(0)
+  })
+
+  it('looks nothing up: an unknown id gets a challenge like a known one', async () => {
+    const t = newTest()
+    const begun = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+      credentialId: Buffer.alloc(16, 9).toString('base64url'),
+    })
+    expect(begun.options.allowCredentials).toHaveLength(1)
+  })
+
+  it('refuses an id that is not a credential id', async () => {
+    const t = newTest()
+    for (const id of [
+      '',
+      'short',
+      'not base64url!!'.repeat(3),
+      'A'.repeat(1400),
+    ]) {
+      expect(
+        await errorCode(
+          t.mutation(api.passkeys.beginSignIn, {
+            origin: ORIGIN,
+            credentialId: id,
+          })
+        )
+      ).toBe('PASSKEY_INVALID')
+    }
+  })
+})

@@ -35,7 +35,7 @@ import {
 export type PasskeyConvex = {
   mutation(
     fn: typeof api.passkeys.beginRegistration | typeof api.passkeys.beginSignIn,
-    args: { origin: string }
+    args: { origin: string; credentialId?: string }
   ): Promise<unknown>
 }
 
@@ -62,6 +62,11 @@ export function createPasskeyFlow(
     signIn: CeremonyDeps['signIn']
     /** Told when the held challenge is gone and its renewal failed. */
     onStale?: () => void
+    /**
+     * Signing in: only this passkey (the one a creating run just made, when
+     * its outcome was not known: `PasskeyResult.credentialId`).
+     */
+    credentialId?: string
   }
 ): PasskeyFlow {
   const ceremony = createCeremony(kind, {
@@ -72,7 +77,9 @@ export function createPasskeyFlow(
         kind === 'register'
           ? api.passkeys.beginRegistration
           : api.passkeys.beginSignIn,
-        { origin }
+        kind === 'signIn' && deps.credentialId
+          ? { origin, credentialId: deps.credentialId }
+          : { origin }
       )) as Prepared,
     signIn: deps.signIn,
     onStale: deps.onStale,

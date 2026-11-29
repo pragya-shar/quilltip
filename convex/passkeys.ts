@@ -86,6 +86,7 @@ import {
 } from './lib/passkey/webauthn'
 import { accountAddress, newAccountSalt } from './lib/passkey/account'
 import {
+  isCredentialId,
   issueSignInChallenge,
   openSignInChallenge,
 } from './lib/passkey/signInChallenge'
@@ -291,7 +292,16 @@ export const beginRegistration = mutation({
 
 /** Before the tap: a challenge to sign in with any passkey for this site. */
 export const beginSignIn = mutation({
-  args: { origin: v.string() },
+  args: {
+    origin: v.string(),
+    /**
+     * Only this passkey (the one just made, when an account's opening had no
+     * answer): the sheet offers it alone, and no other passkey signs in with
+     * this challenge. Nothing is looked up, so it tells nothing about who
+     * holds it.
+     */
+    credentialId: v.optional(v.string()),
+  },
   returns: v.object({
     /** A signed token, not a stored row: nothing is written until it is used. */
     challengeId: v.string(),
@@ -310,13 +320,18 @@ export const beginSignIn = mutation({
     if (!originAllowed(cfg, args.origin)) {
       fail('ORIGIN_NOT_ALLOWED', 'Passkeys are not allowed on this page.')
     }
+    const only = args.credentialId ?? null
+    if (only !== null && !isCredentialId(only)) {
+      fail('PASSKEY_INVALID', 'Unknown passkey step.')
+    }
     let issued
     try {
       issued = await issueSignInChallenge(
         process.env,
         new URL(args.origin).origin,
         cfg.rpId,
-        Date.now()
+        Date.now(),
+        only
       )
     } catch (error) {
       if (error instanceof PasskeyConfigError) {
@@ -333,7 +348,7 @@ export const beginSignIn = mutation({
         rpId: cfg.rpId,
         timeout: WEBAUTHN_TIMEOUT_MS,
         userVerification: 'required' as const,
-        allowCredentials: [],
+        allowCredentials: only ? [{ id: only, type: 'public-key' }] : [],
       },
     }
   },
@@ -802,6 +817,10 @@ export async function authorizePasskey(
         challengeId,
         Date.now()
       )
+      // A challenge for one passkey signs in with that one only.
+      if (issued.credentialId !== null && response.id !== issued.credentialId) {
+        fail('PASSKEY_NOT_RECOGNIZED', 'That passkey is not recognized.')
+      }
       const stored = await ctx.runQuery(internal.passkeys.credentialForSignIn, {
         credentialId: response.id,
       })

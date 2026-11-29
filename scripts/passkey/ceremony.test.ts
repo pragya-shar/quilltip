@@ -19,6 +19,7 @@ const {
   RENEW_BEFORE_MS,
   BEGIN_TIMEOUT_MS,
   RESEND_MARGIN_MS,
+  USE_MARGIN_MS,
 } = await import('../../lib/passkey/ceremony')
 
 let now = 1_000_000
@@ -69,7 +70,7 @@ describe('passkey ceremony', () => {
       expect(first).toMatchObject({ ok: false })
       expect(c.hasUnsent()).toBe(true)
       const again = await c.run()
-      expect(again).toEqual({ ok: true })
+      expect(again).toEqual({ ok: true, credentialId: 'x' })
       expect(startRegistration).toHaveBeenCalledTimes(1)
       expect(signIn.mock.calls.map((call) => call[1])).toEqual([
         {
@@ -92,9 +93,12 @@ describe('passkey ceremony', () => {
       await c.prepare()
       signIn.mockRejectedValueOnce(lost())
       await c.run()
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
       now += 5 * 60_000 - RESEND_MARGIN_MS
       expect(c.hasUnsent()).toBe(false)
-      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      // The challenge fetched after the run has ended too: a tap fetches.
+      expect(c.run()).toBeNull()
+      await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
       await c.run()
       expect(startRegistration).toHaveBeenCalledTimes(2)
       c.dispose()
@@ -111,6 +115,7 @@ describe('passkey ceremony', () => {
       expect(await c.run()).toEqual({
         ok: false,
         failure: { kind: 'refused', code: 'ACCOUNTS_PAUSED' },
+        credentialId: 'x',
       })
       expect(c.hasUnsent()).toBe(false)
       await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
@@ -147,7 +152,7 @@ describe('passkey ceremony', () => {
     expect(startRegistration.mock.calls[0]![0]).toEqual({
       optionsJSON: { challenge: 'ch1' },
     })
-    expect(await run).toEqual({ ok: true })
+    expect(await run).toEqual({ ok: true, credentialId: 'x' })
     expect(signIn).toHaveBeenCalledWith('passkey', {
       flow: 'register',
       challengeId: 'c1',
@@ -214,13 +219,56 @@ describe('passkey ceremony', () => {
     expect(begin).toHaveBeenCalledTimes(1)
   })
 
-  it('says whether a fresh challenge is held', async () => {
+  it('says whether a usable challenge is held', async () => {
     const c = ceremony()
     expect(c.hasFresh()).toBe(false)
     await c.prepare()
     expect(c.hasFresh()).toBe(true)
+    // Due for renewal, still usable for a tap.
     now += 5 * 60_000 - RENEW_BEFORE_MS + 1
+    expect(c.hasFresh()).toBe(true)
+    now = now - (5 * 60_000 - RENEW_BEFORE_MS + 1) + 5 * 60_000 - USE_MARGIN_MS
     expect(c.hasFresh()).toBe(false)
+    c.dispose()
+  })
+
+  it('L1: a tap while the renewal is on its way uses the old challenge', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const c = ceremony()
+      await c.prepare()
+      let answer!: (p: unknown) => void
+      begin.mockImplementationOnce(
+        () => new Promise((r) => (answer = r)) as never
+      )
+      // The renewal timer fires; its answer has not come.
+      now += 5 * 60_000 - RENEW_BEFORE_MS
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - RENEW_BEFORE_MS)
+      expect(begin).toHaveBeenCalledTimes(2)
+      expect(c.hasFresh()).toBe(true)
+      const run = c.run()
+      expect(run).not.toBeNull()
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      expect(startRegistration.mock.calls[0]![0]).toEqual({
+        optionsJSON: { challenge: 'ch1' },
+      })
+      answer({ challengeId: 'c9', expiresAt: now + 5 * 60_000, options: {} })
+      await run
+      c.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('L2: with no usable challenge a tap starts nothing, returns null and fetches one', async () => {
+    const c = ceremony()
+    expect(c.run()).toBeNull()
+    expect(startRegistration).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
+    expect(begin).toHaveBeenCalledTimes(1)
+    const run = c.run()
+    expect(startRegistration).toHaveBeenCalledTimes(1)
+    await run
     c.dispose()
   })
 
@@ -279,14 +327,16 @@ describe('passkey ceremony', () => {
     c.dispose()
   })
 
-  it('fetches first when the held challenge is about to end', async () => {
+  it('never opens the sheet after an await when the held challenge is about to end', async () => {
     const c = ceremony()
     await c.prepare()
-    now += 5 * 60_000 - RENEW_BEFORE_MS + 1
-    const run = c.run()
+    now += 5 * 60_000 - USE_MARGIN_MS
+    expect(c.run()).toBeNull()
+    await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
     expect(startRegistration).not.toHaveBeenCalled()
-    await run
+    const run = c.run()
     expect(startRegistration).toHaveBeenCalledTimes(1)
+    await run
     expect(signIn.mock.calls[0]![1]).toMatchObject({ challengeId: 'c2' })
     c.dispose()
   })
