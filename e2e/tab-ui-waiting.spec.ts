@@ -52,9 +52,20 @@ type State = {
   earnings: Record<string, unknown> & { pendingNet: string }
 }
 
+/**
+ * The stand-in backend's state for this page's session. The scenario goes
+ * with the session, as the page's own reads send it: the page can show
+ * `fixture-state` before its first read, and a session first met without its
+ * scenario would start as the default one.
+ */
 async function backend(page: Page): Promise<State> {
-  const session = new URL(page.url()).searchParams.get('session')
-  const res = await page.request.get(`/api/state?session=${session}`)
+  const query = new URL(page.url()).searchParams
+  const res = await page.request.get(
+    `/api/state?${new URLSearchParams({
+      session: query.get('session') ?? '',
+      state: query.get('state') ?? '',
+    })}`
+  )
   return res.json()
 }
 
