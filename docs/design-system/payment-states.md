@@ -499,11 +499,15 @@ When to show:
   `TAB_KEY_REVOKED`. **Session key missing** is for a key this browser had
   and lost, or the Tab contract's `KeyNotFound`.
 - **Settlement delayed:** `isSettlementDelayed(oldestAcceptedAt, now)`, true
-  when the oldest accepted, unsettled tab tip is older than 8 hours. The
-  threshold was set when a small pair was due at 6 hours. A tip now settles
-  about a minute after it is accepted
-  ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)),
-  so on these screens the notice comes hours after a settlement is late.
+  when the oldest accepted, unsettled tab tip has waited more than 5 minutes
+  (the settler's first lag alert), or more than the server's own expected
+  time where that is longer. It is one rule for every screen
+  (`lib/payments/settlement-delay.ts`): Balance, a writer's earnings and the
+  tab screens give the same answer for the same tip. A tip settles about a
+  minute after it is accepted
+  ([section 3.8](../architecture/v2/03-tab-contract.md#38-settlement-policy-convex-settler)).
+  Settlement that is switched off is paused, a state of its own, and never
+  shows this notice.
 - **Withdrawal pending:** the date comes from
   `formatDay(estimateLedgerTime(withdrawUnlockLedger, latest))`; ledger times
   vary, so the copy says "around".

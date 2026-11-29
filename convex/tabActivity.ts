@@ -17,6 +17,7 @@ import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { DAY_LEDGERS, tabAccountForReader } from './lib/chain/tabLedger'
 import { readTabReadiness } from './lib/chain/tabReadiness'
+import { settlementExpectation } from './lib/moneyViews'
 import { verifiedStellarAddress } from './lib/walletVerification'
 
 /** The settler alerts while unsettled value is this close to its window end. */
@@ -226,6 +227,9 @@ export const getMyTabTips = query({
     }
     return {
       settlementEnabled: settlementEnabled(),
+      // How long settlement normally takes here: the screens call a tip
+      // delayed only past it (`lib/payments/settlement-delay`).
+      settlementExpectedWithinMs: settlementExpectation().expectedWithinMs,
       oldestUnsettledAt: oldestUnsettled(vouchers),
       settleWindowEndsSoon: windowEndsSoon(
         vouchers,
@@ -307,6 +311,9 @@ export const getMyTabEarnings = query({
       parkedNet: parkedNet.toString(),
       oldestParkedAt,
       settlementEnabled: settlementEnabled(),
+      // How long settlement normally takes here: the screens call a tip
+      // delayed only past it (`lib/payments/settlement-delay`).
+      settlementExpectedWithinMs: settlementExpectation().expectedWithinMs,
       oldestUnsettledAt: oldestUnsettled(vouchers),
       settleWindowEndsSoon: windowEndsSoon(
         vouchers,
