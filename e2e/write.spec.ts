@@ -2000,8 +2000,21 @@ test.describe('publishing', () => {
           (window as unknown as { __publishPresses: number }).__publishPresses
       )
     ).toBe(1)
+    // A taken link: Publish is not pressable, and says why under it.
+    await expect(publish).toHaveAttribute('aria-disabled', 'true')
+    await expect(
+      sheet.locator('.qt-write-publish__note', {
+        hasText: 'That link is taken. Try another.',
+      })
+    ).toBeVisible()
     expect((await account()).articles[0]!.published).toBe(false)
+    expect(
+      (await account()).calls.some((c) => c.name === 'write:publish')
+    ).toBe(false)
+    // A free link again: pressable once checked.
     await control('/__delay?name=handles:checkHandle&ms=0')
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await expect(publish).not.toHaveAttribute('aria-disabled', 'true')
   })
 
   test('an existing writer is never asked for a name or a link', async ({
@@ -2417,6 +2430,15 @@ test.describe('turning tips on after publishing', () => {
     await expect(
       sheet.getByText('Tips are off for this article until you turn them on.')
     ).toBeVisible()
+    // What the writer keeps, then the one testnet line, under the action.
+    await expect(
+      sheet.getByText(
+        'Tips are off for this article until you turn them on. You keep 97.5% of every tip.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('Stellar testnet. No cash value.')
+    ).toBeVisible()
     // The sheet holds the tips step: the page under it draws no second one.
     await expect(
       page.getByText('Tips are off for this article until you turn them on.')
@@ -2756,13 +2778,11 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible({ timeout: 10_000 })
     await control('/__chain?payoutOutdated=1')
     await expect(
-      sheet.getByText(/^Paused\. Tips for this article go to/)
+      sheet.getByText(/^Tips for this article are paused\. They go to /)
     ).toBeVisible({
       timeout: 5_000,
     })
-    await expect(
-      sheet.getByRole('link', { name: 'Confirm your receiving address' })
-    ).toHaveAttribute('href', '/dashboard/wallet')
+    await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
@@ -2979,17 +2999,18 @@ test.describe('turning tips on after publishing', () => {
     await expect(status(page)).toHaveText('Saved')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
-    // Before publishing: nothing promised.
-    await expect(
-      sheet.getByText('Tips are not available here yet.')
-    ).toBeVisible()
+    // Before publishing: what is true, nothing promised.
+    await expect(sheet.getByText('Not available right now')).toBeVisible()
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    // After publishing the same words: nothing was promised, nothing is
-    // taken back.
+    // After publishing: what readers can do, and no share promised for a
+    // tip that cannot happen.
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
-      sheet.getByText('Tips are not available here yet.')
+      sheet.getByText(
+        'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
+      )
     ).toBeVisible()
+    await expect(sheet.getByText(/97\.5%|when they are/i)).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
@@ -2998,7 +3019,7 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
   })
 
-  test('a writer with no confirmed receiving address publishes, and is told how to turn tips on after', async ({
+  test('a writer with no confirmed receiving address publishes, and is told what tips need, with no way to the earlier pages', async ({
     context,
     page,
   }) => {
@@ -3010,19 +3031,21 @@ test.describe('turning tips on after publishing', () => {
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(
-      sheet.getByText('Tips are off. You can turn them on after publishing.')
+      sheet.getByText('Need an address for your earnings')
     ).toBeVisible()
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
-        'Tips are off. To turn them on, first confirm the address they are paid to.'
+        'Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.'
       )
     ).toBeVisible()
+    // No way to the earlier pages: the new app has no address step yet.
+    await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
-      sheet.getByRole('link', { name: 'Confirm your receiving address' })
-    ).toHaveAttribute('href', '/dashboard/wallet')
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
     expect((await account()).articles[0]!.published).toBe(true)
   })
 

@@ -231,6 +231,9 @@ export function TipsStep({
               ? 'Try again: turn on tips'
               : 'Turn on tips'}
           </Button>
+          {view.foot ? (
+            <p className="qt-write-publish__note">{view.foot}</p>
+          ) : null}
         </div>
       ) : null}
       {/* Last and quiet: the way to the article, known address or not. */}

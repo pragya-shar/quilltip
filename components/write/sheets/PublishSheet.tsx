@@ -89,6 +89,18 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const formReady = !form || (!nameError && handle.status === 'available')
   const linkError =
     tried || handle.status === 'taken' ? (handle.error ?? null) : null
+  // Publish is not pressable until the name is given and the link is
+  // checked free; the reason is said above it, as the writer types.
+  const notReady = !form
+    ? null
+    : (nameError ??
+      (handle.status === 'available'
+        ? null
+        : handle.status === 'checking'
+          ? 'Checking that the link is free…'
+          : handle.status === 'empty'
+            ? 'Add your link.'
+            : (handle.error ?? 'Choose another link.')))
   const blocked = publish.check.refusals.length > 0
 
   // Publishing happens only on the Publish button: Enter in a field never
@@ -261,16 +273,26 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         </Notice>
       ) : null}
       {blocked || publish.alreadyLive ? null : (
-        <Button
-          type="button"
-          variant="primary"
-          size="l"
-          block
-          loading={publish.busy}
-          onClick={publishNow}
-        >
-          Publish
-        </Button>
+        <>
+          <Button
+            type="button"
+            variant="primary"
+            size="l"
+            block
+            loading={publish.busy}
+            unavailable={notReady ?? undefined}
+            onClick={publishNow}
+          >
+            Publish
+          </Button>
+          {/* Under the button, so the button never moves as the reason
+              comes and goes. */}
+          {notReady ? (
+            <p className="qt-write-publish__note" aria-live="polite">
+              {notReady}
+            </p>
+          ) : null}
+        </>
       )}
     </form>
   )
