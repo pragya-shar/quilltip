@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 
 // The fixture's server, in memory: who is signed in, what they can tip,
 // and the tips this reader sent. Enough for the tip bar's stand-in. A
-// passkey reader holds practice money only, spent by this phone's key.
+// passkey reader holds no money but practice money, spent by this phone's key.
 type Session = {
   auth: 'signed-out' | 'signed-in'
   /** Practice money, in cents. */

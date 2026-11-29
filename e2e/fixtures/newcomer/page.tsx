@@ -421,7 +421,6 @@ function Article() {
           onNotNow={() => setPhase({ phase: 'idle' })}
           recipient={WRITER}
           target={chosen === null ? 'article' : 'passage'}
-          onClearTarget={() => setChosen(null)}
         />
       </Dock>
     </article>

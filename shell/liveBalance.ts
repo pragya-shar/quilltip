@@ -6,6 +6,8 @@ import { figuresShown, paymentsStore } from '@/lib/payments/store'
 import type { BalanceReading } from './balance'
 import { firstTip, firstTipUnderWay } from './firstTip'
 
+const noFirstTip = () => false
+
 /** The balance, only while it is held for the user in this session. */
 const balanceOf = () => {
   const s = paymentsStore.get()
@@ -20,8 +22,6 @@ const balanceOf = () => {
  * `loading`, is loading; anything else (including no known price,
  * `available: null`) is unavailable, so the item says "Balance".
  */
-const noFirstTip = () => false
-
 export function useLiveBalance(): BalanceReading {
   const { isAuthenticated, isLoading } = useConvexAuth()
   const balance = useSyncExternalStore(
