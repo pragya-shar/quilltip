@@ -539,6 +539,16 @@ export const fail = internalMutation({
     const row = await ctx.db.get(args.grantId)
     if (!row || row.status !== 'pending') return
     if (row.txHash && !args.force) return
+    // The indexer saw this grant's event: it landed, so it never fails.
+    if (row.indexedAt !== undefined) {
+      console.error(
+        JSON.stringify({
+          code: 'PRACTICE_FAIL_REFUSED_INDEXED',
+          txHash: row.txHash ?? null,
+        })
+      )
+      return
+    }
     // Before the status changes, so a first seeding of the total counts it.
     await addGiven(ctx, row.day, -BigInt(row.amount))
     await ctx.db.patch(args.grantId, {

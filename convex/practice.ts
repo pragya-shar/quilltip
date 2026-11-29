@@ -474,7 +474,9 @@ async function checkTreasury(
     if (minDeposit <= BigInt(0)) failed.push('config_unreadable')
     else if (price) {
       const gift = centsToStroops(cfg.giftCents, price.priceUsd)
-      if (gift < minDeposit) failed.push('gift_below_min_deposit')
+      // Not a failure: it refuses gifts only (in the grant), never a key
+      // renewal, which moves no money.
+      if (gift < minDeposit) warnings.push('gift_below_min_deposit')
       else if (gift * BigInt(4) < minDeposit * BigInt(5)) {
         warnings.push('gift_near_min_deposit')
       }
@@ -561,7 +563,7 @@ const WAIT_LIMIT_MS = 10_000
  * recently; one caller runs a missing or stale check under the lease, the
  * others wait for its result.
  */
-async function requireReady(ctx: ActionCtx, cfg: Config): Promise<void> {
+async function requireReady(ctx: ActionCtx, cfg: Config): Promise<string[]> {
   const derived = derivedPublicKey()
   const fp = fingerprint(cfg, readChainEnv().rpcUrl, derived)
   const current = async () => {
@@ -584,7 +586,7 @@ async function requireReady(ctx: ActionCtx, cfg: Config): Promise<void> {
       const r = await runCheck(ctx, cfg, derived)
       if (!r.ready)
         refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
-      return
+      return r.warnings
     }
     for (
       let waited = 0;
@@ -597,6 +599,7 @@ async function requireReady(ctx: ActionCtx, cfg: Config): Promise<void> {
   }
   if (!row?.ready)
     refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+  return row.warnings ?? []
 }
 
 /** Runs the treasury's readiness check (cron, and on demand). */
@@ -776,7 +779,12 @@ async function grantSteps(
         now: Date.now(),
       })
     }
-    await requireReady(ctx, cfg)
+    const warnings = await requireReady(ctx, cfg)
+    // A gift below the Tab's minimum deposit is refused; a new key for an
+    // unspent gift moves no money, so it goes on.
+    if (g.kind !== 'key' && warnings.includes('gift_below_min_deposit')) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
     const treasury = Keypair.fromSecret(
       process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
     )

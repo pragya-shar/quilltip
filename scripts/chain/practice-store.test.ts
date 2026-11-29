@@ -15,6 +15,7 @@ import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { renewalMessage } from '../../lib/balance/renewal'
+import { matchPracticeGrant } from '../../convex/lib/chain/practiceMatch'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -951,5 +952,153 @@ describe('the caps on practice money (per reader, per day, in all)', () => {
     expect(await code(reserve(t, args(id)))).toBe('ALLOWED')
     // Still closed a day later.
     expect(await code(reserve(t, args(id, { now: NOW + DAY })))).toBe('ALLOWED')
+  })
+})
+
+describe('a grant made by the reservation matches the event it publishes', () => {
+  /** Reserve, finish with the key id the action passes, then match. */
+  async function landed(
+    t: T,
+    a: ReturnType<typeof args>,
+    keyId: number,
+    event: 'session_granted' | 'gift_granted',
+    amount: bigint,
+    o: { legacy?: boolean } = {}
+  ) {
+    const r = await reserve(t, a)
+    const txHash = `h-${String(r.grantId)}`
+    await t.mutation(internal.practiceStore.finish, {
+      grantId: r.grantId,
+      txHash,
+      keyId,
+      now: NOW,
+    })
+    if (o.legacy) {
+      // A record from before records named their event.
+      await t.run((ctx) =>
+        ctx.db.patch(r.grantId, { expectedEvent: undefined })
+      )
+    }
+    return t.run((ctx) =>
+      matchPracticeGrant(ctx, {
+        event,
+        eventId: `e-${txHash}`,
+        txHash,
+        ledger: LEDGER,
+        funder: Keypair.random().publicKey(),
+        reader: r.reader,
+        amount,
+        now: NOW,
+      })
+    )
+  }
+  const unexplained = (t: T) =>
+    t.run((ctx) => ctx.db.query('practiceUnexplained').collect())
+
+  for (const legacy of [false, true]) {
+    const label = legacy ? ' (a record from before the field)' : ''
+    it(`a key grant with no money publishes SessionGranted${label}`, async () => {
+      const t = convexTest(schema, modules)
+      const id = await started(t)
+      const out = await landed(
+        t,
+        args(id, { kind: 'key', devicePublicKey: device() }),
+        1,
+        'session_granted',
+        BigInt(0),
+        { legacy }
+      )
+      expect(out).toBe('matched')
+      expect(await unexplained(t)).toEqual([])
+    })
+
+    it(`a gift with a new key publishes SessionGranted${label}`, async () => {
+      const t = convexTest(schema, modules)
+      // The first key ended: the gift comes with a new key.
+      const id = await started(t, { validUntilLedger: LEDGER - 10 })
+      const out = await landed(
+        t,
+        args(id, { devicePublicKey: device() }),
+        1,
+        'session_granted',
+        AMOUNT,
+        { legacy }
+      )
+      expect(out).toBe('matched')
+      expect(await unexplained(t)).toEqual([])
+    })
+
+    it(`a gift that raises the live key publishes GiftGranted${label}`, async () => {
+      const t = convexTest(schema, modules)
+      const id = await started(t)
+      const out = await landed(t, args(id), 0, 'gift_granted', AMOUNT, {
+        legacy,
+      })
+      expect(out).toBe('matched')
+      expect(await unexplained(t)).toEqual([])
+    })
+  }
+
+  it('a grant whose event was seen while pending never fails afterwards', async () => {
+    const t = convexTest(schema, modules)
+    const r = await reserve(t, args(await user(t), { kind: 'session' }))
+    await t.mutation(internal.practiceStore.markSigned, {
+      grantId: r.grantId,
+      txHash: 'h-seen',
+      maxTime: 1,
+      now: NOW,
+    })
+    await t.run((ctx) =>
+      matchPracticeGrant(ctx, {
+        event: 'session_granted',
+        eventId: 'e-seen',
+        txHash: 'h-seen',
+        ledger: LEDGER,
+        funder: Keypair.random().publicKey(),
+        reader: r.reader,
+        amount: AMOUNT,
+        now: NOW,
+      })
+    )
+    const errors: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+      errors.push(a.map(String).join(' '))
+    })
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: r.grantId,
+      error: 'PRACTICE_NOT_LANDED',
+      force: true,
+      now: NOW,
+    })
+    vi.restoreAllMocks()
+    const row = await t.run((ctx) => ctx.db.get(r.grantId))
+    expect(row?.status).toBe('pending')
+    expect(
+      errors.some((l) => l.includes('PRACTICE_FAIL_REFUSED_INDEXED'))
+    ).toBe(true)
+    expect(
+      (await t.run((ctx) => ctx.db.query('practiceTotals').collect()))[0]
+        ?.givenStroops
+    ).toBe(AMOUNT.toString())
+  })
+
+  it('the total seeded with two pending grants and no total row, then one fails', async () => {
+    const t = convexTest(schema, modules)
+    const a = await reserve(t, args(await user(t), { kind: 'session' }))
+    await reserve(t, args(await user(t), { kind: 'session' }))
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query('practiceTotals').collect()) {
+        await ctx.db.delete(row._id)
+      }
+    })
+    await t.mutation(internal.practiceStore.fail, {
+      grantId: a.grantId,
+      error: 'SPONSOR_SIMULATION_FAILED',
+      now: NOW,
+    })
+    expect(
+      (await t.run((ctx) => ctx.db.query('practiceTotals').collect()))[0]
+        ?.givenStroops
+    ).toBe(AMOUNT.toString())
   })
 })

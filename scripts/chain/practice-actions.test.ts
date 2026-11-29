@@ -22,6 +22,7 @@ const node = vi.hoisted(() => ({
   minDeposit: BigInt(10_000_000),
   /** The Tab's grant limits; null when none are set. */
   grantLimits: BigInt(1_000_000_000_000) as bigint | null,
+  configThrows: false,
   rpcThrows: '',
   sent: [] as string[],
   simulated: [] as string[],
@@ -36,6 +37,7 @@ const node = vi.hoisted(() => ({
     this.grantor = true
     this.minDeposit = BigInt(10_000_000)
     this.grantLimits = BigInt(1_000_000_000_000)
+    this.configThrows = false
     this.rpcThrows = ''
     this.sent = []
     this.simulated = []
@@ -68,6 +70,9 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
             )
           : 'other'
       node.simulated.push(name)
+      if (name === 'config' && node.configThrows) {
+        throw new Error('socket hang up')
+      }
       if (func?.type === 'hostFunctionTypeInvokeContract') {
         const args = (func.invokeContract as { args: unknown[] }).args
         node.calls.push({ name, args })
@@ -418,6 +423,83 @@ describe("a gift just above the Tab's min_deposit", () => {
   })
 })
 
+describe("the gift against the Tab's min_deposit", () => {
+  // The gift is 500 cents at 0.1273 USD: 392,772,977 stroops.
+  const GIFT = BigInt(392_772_977)
+
+  it('a gift exactly at min_deposit is not below it; one stroop more is', async () => {
+    const { t } = await setup()
+    node.minDeposit = GIFT
+    let r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).not.toContain('gift_below_min_deposit')
+    expect(r?.warnings).toContain('gift_near_min_deposit')
+    node.minDeposit = GIFT + BigInt(1)
+    r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).toContain('gift_below_min_deposit')
+  })
+
+  it('the near warning starts below 125% of min_deposit', async () => {
+    const { t } = await setup()
+    // 4 × gift = 1,571,091,908; 5 × min crosses it between these two.
+    node.minDeposit = BigInt(314_218_381)
+    let r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).not.toContain('gift_near_min_deposit')
+    node.minDeposit = BigInt(314_218_382)
+    r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.warnings).toContain('gift_near_min_deposit')
+  })
+
+  it('below it, readiness is ready with the warning and a gift is refused', async () => {
+    const { t, as } = await setup()
+    node.minDeposit = GIFT + BigInt(1)
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true, failed: [] })
+    expect(r?.warnings).toContain('gift_below_min_deposit')
+    expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    expect(node.sent).toEqual([])
+  })
+
+  it('below it, a new key for an unspent gift is not refused', async () => {
+    const s = await setup()
+    expect((await first(s.as)).code).toBe('ALLOWED')
+    await s.t.run(async (ctx) => {
+      const chain = readChainEnv()
+      const user = (await ctx.db.query('users').first())!
+      await ctx.db.insert('tabAccounts', {
+        network: chain.network,
+        chainEpoch: chain.chainEpoch,
+        userId: user._id,
+        readerAddress: READER,
+        tabContractId: TAB,
+        settledSinceBalance: [],
+        confirmedBalance: '50000000',
+        gift: '50000000',
+        outstanding: '0',
+        acceptedToday: '0',
+        acceptedDay: '2026-11-27',
+        status: 'OPEN',
+        pendingKeys: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      // The first grant's event was seen.
+      for (const g of await ctx.db.query('practiceGrants').collect()) {
+        await ctx.db.patch(g._id, { indexedAt: Date.now() })
+      }
+    })
+    node.minDeposit = BigInt(1_000_000_000_000)
+    // A setting change makes readiness run again.
+    vi.stubEnv('PRACTICE_GIFT_CENTS', '499')
+    const r = await s.t.action(internal.practice.checkReadiness, {})
+    expect(r).toMatchObject({ ready: true })
+    expect(r?.warnings).toContain('gift_below_min_deposit')
+    const key = await outcome(
+      s.as.action(api.practice.grantKey, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(key.code).toBe('ALLOWED')
+  })
+})
+
 describe('the treasury readiness fails closed', () => {
   const cases: [
     string,
@@ -454,10 +536,12 @@ describe('the treasury readiness fails closed', () => {
       'below_floor_plus_gift',
     ],
     [
-      "a gift below the Tab's min_deposit at the current price",
-      () => ({ PRACTICE_GIFT_CENTS: '10' }),
-      () => {},
-      'gift_below_min_deposit',
+      'a Tab config read that throws',
+      () => ({}),
+      () => {
+        node.configThrows = true
+      },
+      'config_unreadable',
     ],
     [
       'a Tab with no grant limits set',
@@ -498,7 +582,11 @@ describe('the treasury readiness fails closed', () => {
       const g = await first(as)
       expect(g.code).toBe('PRACTICE_NOT_READY')
       expect(g.message).toBe('Practice money is not available right now.')
-      expect(node.simulated.filter((f) => f === 'grant_session' || f === 'grant_gift')).toEqual([])
+      expect(
+        node.simulated.filter(
+          (f) => f === 'grant_session' || f === 'grant_gift'
+        )
+      ).toEqual([])
       expect(node.sent).toEqual([])
       // The refused grant gives its place in the day back.
       expect((await grants(t))[0]!.status).toBe('failed')

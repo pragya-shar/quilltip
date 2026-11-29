@@ -30,11 +30,13 @@ export async function matchPracticeGrant(
     .query('practiceGrants')
     .withIndex('by_tx_hash', (q) => q.eq('txHash', e.txHash))
     .first()
-  // The event the reservation expected; a record from before that field:
-  // a raise publishes `GiftGranted`, everything else `SessionGranted`.
+  // The event the reservation expected. A record from before that field: a
+  // gift with no device key of its own raised a live key (`GiftGranted`);
+  // everything else made a key (`SessionGranted`). `keyId` cannot tell,
+  // since `finish` sets it on every grant that made a key too.
   const expected = row
     ? (row.expectedEvent ??
-      (row.kind !== 'session' && row.keyId !== undefined
+      (row.kind === 'gift' && row.devicePublicKey === undefined
         ? 'gift_granted'
         : 'session_granted'))
     : null
