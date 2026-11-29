@@ -10,6 +10,7 @@ import { passagesTables } from './schema/passages'
 import { passkeyTables } from './schema/passkeys'
 import { practiceTables } from './schema/practice'
 import { sponsorTables } from './schema/sponsor'
+import { tokensTables } from './schema/tokens'
 import { writeTables } from './schema/write'
 
 export default defineSchema({
@@ -897,5 +898,6 @@ export default defineSchema({
   ...countsTables,
   ...sponsorTables,
   ...practiceTables,
+  ...tokensTables,
   ...writeTables,
 })
