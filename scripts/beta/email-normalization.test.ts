@@ -38,7 +38,11 @@ const OTHER_PASSWORD = 'AnotherPassword2'
 const NEW_PASSWORD = 'BrandNewPassword3'
 // v2 maps no sign-in failure to a code (the other line answers
 // INVALID_CREDENTIALS): a refused sign-in is the library's plain error, which
-// `code` reads as 'error'. It is the same for every kind of address.
+// `code` reads as 'error'. So these checks show that no session is given and
+// how many hashes run; they do not show one answer for every kind of
+// address. The library's text differs for an unknown address and a wrong
+// password (production redacts both); mapping them to one code is a
+// separate change on this line.
 const SIGN_IN_REFUSED = 'error'
 
 beforeAll(async () => {
