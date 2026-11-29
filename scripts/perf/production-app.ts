@@ -15,12 +15,13 @@
 //   app's queries. The backend's port is fixed when the app is built, by
 //   NEXT_PUBLIC_CONVEX_URL, so the build and the check must agree on it.
 
-import { spawn, type ChildProcess } from 'child_process'
+import { execFileSync, spawn, type ChildProcess } from 'child_process'
 import { promises as dns } from 'dns'
 import { readFileSync } from 'fs'
 import type { Server } from 'http'
 import { createServer } from 'net'
 import { join } from 'path'
+import { httpGet } from './port-state'
 
 const START_TIMEOUT_MS = 60_000
 /** Longest the app may take to print the port it bound. */
@@ -130,13 +131,14 @@ export function fixtureBackendPort(): number {
   return Number(process.env.PERF_CONVEX_PORT ?? 3299)
 }
 
+/**
+ * Whether the server at `url` answers, with any status. The app's requests
+ * go through httpGet (port-state.ts), not fetch: an app that dies or resets
+ * the connection mid-request made fetch throw an uncaught error on macOS
+ * (#742); httpGet resolves every failure as "no answer".
+ */
 async function answers(url: string) {
-  try {
-    await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-    return true
-  } catch {
-    return false
-  }
+  return (await httpGet(url, REQUEST_TIMEOUT_MS)).answered
 }
 
 /** The build `next start` serves from this directory. */
@@ -201,6 +203,8 @@ export interface StartOptions {
    */
   command?: [string, ...string[]]
   buildDir?: string
+  /** For tests: each start-up step, for a report when a start waits too long. */
+  trace?: (step: string) => void
 }
 
 /** The started app, with the port it serves on. */
@@ -239,7 +243,68 @@ export async function launchProductionApp(
 
   let backendRequests = 0
   options.backend?.on('request', () => (backendRequests += 1))
+  const trace = options.trace ?? (() => {})
+  const once = () =>
+    startOnce(options, named, buildId, () => backendRequests, trace)
+  if (named !== undefined) return once()
 
+  // On macOS a port-0 bind on "::" can get a number another local process
+  // listens on at 127.0.0.1; the checks and browsers would then reach that
+  // process. startOnce notices and stops the app; start again on a fresh
+  // port, at most three times. (Linux refuses such a bind.)
+  const held: string[] = []
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await once()
+    } catch (error) {
+      if (!(error instanceof LoopbackTakenError)) throw error
+      held.push(`${error.port} (${error.holder})`)
+      if (attempt === 3)
+        throw new Error(
+          `Each port the app got was held on 127.0.0.1 by another local process: ${held.join(', ')}. The app answered on [::1] but not on 127.0.0.1, where the checks and the browsers reach it. Stop that process, or set the port variable to a free port.`
+        )
+      trace(`starting again on a fresh port (${attempt} of 3 taken)`)
+    }
+  }
+}
+
+/** 127.0.0.1 on the app's port reaches another local process, not the app. */
+class LoopbackTakenError extends Error {
+  constructor(
+    readonly port: number,
+    readonly holder: string
+  ) {
+    super(`127.0.0.1:${port} is held by another local process: ${holder}`)
+  }
+}
+
+/** Who listens on 127.0.0.1:`port`, from lsof, best effort. */
+function loopbackHolder(port: number) {
+  try {
+    const lines = execFileSync(
+      'lsof',
+      ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'],
+      { encoding: 'utf8', timeout: 3000 }
+    )
+      .split('\n')
+      .filter((line) => line.includes(`127.0.0.1:${port}`))
+      .map((line) => line.split(/\s+/))
+    return lines.length
+      ? lines.map(([command, pid]) => `${command} pid ${pid}`).join(', ')
+      : 'no listener found'
+  } catch {
+    return 'unknown (lsof failed)'
+  }
+}
+
+/** One start of the app; see launchProductionApp. */
+async function startOnce(
+  options: StartOptions,
+  named: number | undefined,
+  buildId: string,
+  backendRequests: () => number,
+  trace: (step: string) => void
+): Promise<ProductionApp> {
   const [file, ...args] = options.command ?? nextStartCommand(named ?? 0)
   // Its own process group: `bunx` starts next-server as a grandchild, which a
   // signal to `bunx` alone would leave serving.
@@ -254,6 +319,7 @@ export async function launchProductionApp(
     },
   })
   stopWithThisProcess(app)
+  trace(`spawned pid ${app.pid}, PORT=${named ?? 0}`)
   let exit: string | undefined
   let spawnError: Error | undefined
   let reported: number | undefined
@@ -264,6 +330,7 @@ export async function launchProductionApp(
   app.on('error', (error) => (spawnError = error))
   app.on('exit', (code, signal) => {
     exit = signal ? `signal ${signal}` : `code ${code}`
+    trace(`child exited: ${exit}`)
   })
   const read = (stream: keyof typeof output, chunk: Buffer) => {
     output[stream] = (output[stream] + chunk.toString()).slice(-4000)
@@ -274,6 +341,7 @@ export async function launchProductionApp(
       .slice(0, -1)
       .map((l) => l.trim()))
       if (line.startsWith('- Local:')) {
+        trace(`port line on ${stream}: "${line}"`)
         reported = portFromLocalLine(line)
         if (reported === undefined) unreadable = line
         break
@@ -291,9 +359,12 @@ export async function launchProductionApp(
   })
 
   const stop = (reason: string): never => {
+    trace(`stop: ${reason.split('\n')[0]}`)
     app.kill()
-    throw new Error(reason)
+    // The stopped child goes with the error, for a caller that reports it.
+    throw Object.assign(new Error(reason), { app })
   }
+  let lastLogin = ''
   const deadline = Date.now() + START_TIMEOUT_MS
   const portLineMs = options.portLineTimeoutMs ?? PORT_LINE_TIMEOUT_MS
   const portDeadline = Date.now() + portLineMs
@@ -327,23 +398,56 @@ export async function launchProductionApp(
       )
     }
     let html: string | undefined
-    if (port !== undefined)
-      try {
-        const response = await fetch(`${baseUrl}/login`, {
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        })
-        if (response.ok) html = await response.text()
-      } catch {
-        /* Not listening yet. */
+    if (port !== undefined) {
+      const answer = await httpGet(`${baseUrl}/login`, REQUEST_TIMEOUT_MS)
+      const seen = answer.answered ? `status ${answer.status}` : answer.reason
+      if (seen !== lastLogin) trace(`/login on ${port}: ${seen}`)
+      lastLogin = seen
+      // No answer: not listening yet, or reset while it starts.
+      if (answer.answered && answer.status >= 200 && answer.status < 300)
+        html = answer.body
+      // A port the app picked, where 127.0.0.1 does not show this build and
+      // the connection was not refused: is 127.0.0.1 another process's? The
+      // app listens on "::", so [::1] reaches it; ask 127.0.0.1 once more
+      // first, as a cold first request can be slow.
+      const ours = (got: typeof answer) =>
+        got.answered &&
+        got.status >= 200 &&
+        got.status < 300 &&
+        got.body.includes(buildId)
+      if (
+        named === undefined &&
+        !ours(answer) &&
+        !(!answer.answered && answer.reason === 'ECONNREFUSED')
+      ) {
+        const own = await httpGet(
+          `http://[::1]:${port}/login`,
+          REQUEST_TIMEOUT_MS
+        )
+        if (ours(own)) {
+          const again = await httpGet(`${baseUrl}/login`, REQUEST_TIMEOUT_MS)
+          if (!ours(again)) {
+            const holder = loopbackHolder(port)
+            trace(`127.0.0.1:${port} is not this app: ${holder}`)
+            app.kill()
+            throw new LoopbackTakenError(port, holder)
+          }
+          html = (again as { body: string }).body
+        }
       }
+    }
     if (port !== undefined && html !== undefined) {
       if (!html.includes(buildId))
         stop(
           `The server on ${baseUrl} serves another build than .next/BUILD_ID (${buildId}).`
         )
+      trace('build id matches; checking localhost')
       await expectLocalhost(port, baseUrl, stop)
-      if (options.backend)
-        await expectBackend(baseUrl, () => backendRequests, stop)
+      if (options.backend) {
+        trace('checking the fixture backend')
+        await expectBackend(baseUrl, backendRequests, stop)
+      }
+      trace('started')
       return Object.assign(app, { port, baseUrl })
     }
     await new Promise((resolve) => setTimeout(resolve, port ? 500 : 100))
@@ -389,9 +493,7 @@ async function expectBackend(
   stop: (reason: string) => never
 ) {
   const before = requests()
-  await fetch(`${baseUrl}/perf-backend-probe`, {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  }).catch(() => {})
+  await httpGet(`${baseUrl}/perf-backend-probe`, REQUEST_TIMEOUT_MS)
   if (requests() === before)
     stop(
       `The app on ${baseUrl} did not query the fixture backend on port ${fixtureBackendPort()}. Build with NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:${fixtureBackendPort()}, or set PERF_CONVEX_PORT to the port of the build.`

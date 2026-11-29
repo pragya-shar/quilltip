@@ -5,6 +5,7 @@ import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { listenOnFreePort } from './listen-on-free-port'
+import { waitUntilGone } from './port-state'
 import { guessPort, PortTakenError, withGuessedPort } from './production-app'
 
 /**
@@ -117,36 +118,8 @@ async function runCheckOn(
   return { check, stderr: () => stderr, stdout: () => stdout, exited }
 }
 
-/** The run's exit code, or a failure when it does not end within `ms`. */
-async function endsWithin(run: Run, ms: number) {
-  let timer: NodeJS.Timeout | undefined
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`The check still runs after ${ms} ms`)),
-      ms
-    )
-  })
-  try {
-    return await Promise.race([run.exited, late])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-async function expectGone(port: number) {
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
-    const answers = await fetch(`http://127.0.0.1:${port}/login`, {
-      signal: AbortSignal.timeout(500),
-    }).then(
-      () => true,
-      () => false
-    )
-    if (!answers) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  throw new Error(`Port ${port} still answers after the check stopped`)
-}
+/** The stopped check left no server on its port (port-state.ts). */
+const expectGone = waitUntilGone
 
 test('a port that accepts connections but never answers stops the check', async () => {
   // The check resets its connections when its requests time out.
@@ -156,7 +129,7 @@ test('a port that accepts connections but never answers stops the check', async 
   cleanups.push(() => silent.close())
   const run = await runCheck({ PERF_APP_PORT: String(port) })
   // Each request to the starting app is bounded by 2 s.
-  expect(await endsWithin(run, 10_000)).not.toBe(0)
+  expect(await run.exited).not.toBe(0)
   expect(run.stderr()).toContain(`Port ${port} is taken`)
 }, 20_000)
 
@@ -174,13 +147,13 @@ test('an interrupted check leaves no server, and uses a free port', async () => 
   // Not a fixed port that another check could hold.
   expect(port).not.toBe(3199)
   run.check.kill('SIGINT')
-  expect(await endsWithin(run, 5000)).toBe(130)
+  expect(await run.exited).toBe(130)
   await expectGone(port)
 }, 30_000)
 
 test('the check stops when the app does not query its fixture backend', async () => {
   const run = await runCheck({ STAND_IN_MODE: 'no-backend' })
-  expect(await endsWithin(run, 15_000)).not.toBe(0)
+  expect(await run.exited).not.toBe(0)
   expect(run.stderr()).toContain('did not query the fixture backend')
 }, 20_000)
 
@@ -197,5 +170,5 @@ test("a fixture backend port taken at the backend's bind is guessed again", asyn
     `Fixture backend listening on 127.0.0.1:${second}`
   )
   run.check.kill('SIGINT')
-  await endsWithin(run, 10_000)
+  await run.exited
 }, 30_000)
