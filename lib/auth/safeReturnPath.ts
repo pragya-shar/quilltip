@@ -63,12 +63,20 @@ export function getSafeReturnPath(
   ) {
     return fallback
   }
+  // An encoded slash, backslash, percent sign or control character would
+  // change the path's shape if any later step decoded it again.
+  if (ENCODED_SHAPE_CHARACTER.test(resolved.pathname)) {
+    return fallback
+  }
 
   return trimmed
 }
 
 /** A stand-in origin for resolving a return path; never requested. */
 const RESOLVE_BASE = 'https://return-path.invalid'
+
+/** `%2F`, `%5C`, `%25`, `%00` to `%1F` and `%7F`, in either letter case. */
+const ENCODED_SHAPE_CHARACTER = /%(?:2f|5c|25|[01][0-9a-f]|7f)/i
 
 /**
  * Reads the post-auth return path from `redirect`, then `returnTo`, then

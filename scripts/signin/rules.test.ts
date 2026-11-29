@@ -130,6 +130,14 @@ describe('return paths are same-site paths only', () => {
     ).toBe('/')
   })
 
+  it('refuses an encoded slash, backslash, percent or control character in the path', () => {
+    for (const path of ['/%2F/x', '/a%5cb', '/%25', '/x%0Ay', '/x%7f'])
+      expect(getSafeReturnPath(path, '/f'), path).toBe('/f')
+    // Other encoded characters, and anything in the query, stay.
+    expect(getSafeReturnPath('/caf%C3%A9')).toBe('/caf%C3%A9')
+    expect(getSafeReturnPath('/search?q=a%2Fb')).toBe('/search?q=a%2Fb')
+  })
+
   it('keeps a dot segment that stays on the site', () => {
     expect(sameSitePath('/a/../b')).toBe('/a/../b')
     expect(getSafeReturnPath('/a/../b')).toBe('/a/../b')
