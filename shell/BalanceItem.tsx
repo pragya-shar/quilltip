@@ -2,10 +2,12 @@
 
 import {
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type MouseEvent,
 } from 'react'
+import { canTakeFocus } from '@/system/focusRescue'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
 import { BalanceIcon } from '@/system/icons'
@@ -32,7 +34,7 @@ import { useSheets } from './useSheets'
  *   script found a session token (`data-session` on <html>), "Balance", a
  *   link to /pocket, so a signed-in person never sees "Sign in" flash, and a
  *   press before the scripts run opens their balance, not the sign-in page;
- * - signed out: "Sign in";
+ * - signed out: "Sign in", a dark pill with no icon;
  * - signed in: the amount ("≈ $18.40" when it is a conversion), or
  *   "Balance" while it loads or when payments cannot answer.
  * A screen reader hears "Balance, about 18 dollars 40. Open balance".
@@ -65,6 +67,26 @@ export function BalanceItem({ className }: { className: string }) {
       marker.set(true)
     else if (reading.auth === 'signed-out') marker.set(false)
   }, [reading.auth, held, marker])
+  // The marker can hide the link that has focus (auth answered while a
+  // keyboard user was on it): focus moves to the link that now shows.
+  const switcher = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const node = switcher.current
+    if (!node) return
+    const observer = new MutationObserver(() => {
+      const active = document.activeElement
+      if (!active || !node.contains(active) || canTakeFocus(active)) return
+      const shown = [...node.querySelectorAll('[data-balance]')].find(
+        canTakeFocus
+      )
+      shown?.focus({ preventScroll: true })
+    })
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-session'],
+    })
+    return () => observer.disconnect()
+  }, [])
   const open = useSheets().some((entry) => entry.id === 'pocket' && entry.open)
   const unknown = reading.auth === 'loading'
   const signedOut = reading.auth === 'signed-out'
@@ -90,6 +112,7 @@ export function BalanceItem({ className }: { className: string }) {
   // answers; until then, the pre-paint marker chose.
   return (
     <span
+      ref={switcher}
       className="qt-balance-switch"
       data-session-switch=""
       onPointerDown={marker.pointerDown}
@@ -108,7 +131,6 @@ export function BalanceItem({ className }: { className: string }) {
           if (signedOut && openSignIn()) event.preventDefault()
         }}
       >
-        <Icon icon={BalanceIcon} size={24} />
         <span className="qt-nav__label qt-balance-slot">Sign in</span>
       </a>
       <a

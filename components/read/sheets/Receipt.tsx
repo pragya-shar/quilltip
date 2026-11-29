@@ -10,7 +10,6 @@ import { roundCents, writerShareCents } from '@/convex/lib/authorEarnings'
 import { formatMoney } from '@/lib/payments/money'
 import { firstName } from '@/system/money/tip'
 import type { ReceiptProps } from '../receipt'
-import { TESTNET_SENTENCE } from '../testnet'
 
 /**
  * The receipt for a tip the server accepted: what was sent, to whom, for
@@ -60,7 +59,7 @@ export default function Receipt({
           <dd>Final</dd>
         </div>
       </dl>
-      <TestnetNote>{TESTNET_SENTENCE}</TestnetNote>
+      <TestnetNote />
       <Button variant="primary" block onClick={close}>
         Keep reading
       </Button>

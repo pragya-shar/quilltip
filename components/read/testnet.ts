@@ -1,8 +1,7 @@
 import { markTipAcceptedHere as markOn } from '@/shell/prePaint'
 
 /** The one testnet sentence, the same words wherever money is shown. */
-export const TESTNET_SENTENCE =
-  'Quilltip runs on Stellar testnet. Tips are practice money.'
+export { TESTNET_NOTE as TESTNET_SENTENCE } from '@/system/components/TestnetNote'
 
 /**
  * Marks this device once a tip was accepted here, with the shell's own mark

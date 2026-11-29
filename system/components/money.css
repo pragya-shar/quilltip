@@ -38,13 +38,30 @@
     font-weight: var(--qt-weight-ui-strong);
     letter-spacing: 0;
   }
-  /* Serif figures draw cents raised, at half size, in the quieter ink. */
-  .qt-money:not([data-size='s']) .qt-money__fraction {
+  /* Serif figures draw cents raised, at half size, in the quieter ink,
+   * from $1 up. Under a dollar the whole figure is one size: the cents are
+   * the amount ("$0.975"). */
+  .qt-money:not([data-size='s'], [data-under-dollar]) .qt-money__fraction {
     margin-inline-start: 0.05em;
     font-size: var(--qt-money-cents-size);
     color: var(--qt-ink-3);
     letter-spacing: 0;
     vertical-align: var(--qt-money-cents-raise);
+  }
+  /* A changed amount fades in where it stands (MoneyDigits): never a
+   * count-up. */
+  .qt-money__digits[data-changed] {
+    animation: qt-money-change var(--qt-dur-quick) var(--qt-ease-out);
+  }
+  @keyframes qt-money-change {
+    from {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .qt-money__digits[data-changed] {
+      animation: none;
+    }
   }
   /* "≈" and "→" come from one face, the platform's: Literata has
    * neither. */
@@ -134,14 +151,27 @@
     color: var(--qt-action-ink);
     box-shadow: none;
   }
-  .qt-tip__round[data-labelled] {
+  /* The amount control: a chip that says the amount ("$1 ▾"). */
+  .qt-tip__chip {
     display: inline-flex;
-    gap: var(--qt-space-2);
-    width: auto;
-    padding-inline: var(--qt-space-3) var(--qt-space-4);
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--qt-space-1);
+    min-height: var(--qt-control-h);
+    padding-inline: var(--qt-space-3) var(--qt-space-2);
+    border: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-surface);
+    color: var(--qt-ink);
     font-weight: var(--qt-weight-ui-strong);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    transition: transform var(--qt-dur-press) var(--qt-ease-out);
   }
-  .qt-tip__round[aria-expanded='true'] {
+  .qt-tip__chip:active {
+    transform: scale(0.96);
+  }
+  :is(.qt-tip__round, .qt-tip__chip)[aria-expanded='true'] {
     outline: 2px solid var(--qt-marker-ink);
     outline-offset: 2px;
   }

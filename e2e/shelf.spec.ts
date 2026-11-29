@@ -269,7 +269,10 @@ test.describe('with script', () => {
       'Did not complete. $1.00 is back in your balance.'
     )
     await expect(
-      tips(page).getByText('Testnet. Practice money only.')
+      tips(page).getByText(
+        'Quilltip runs on Stellar testnet. Tips are practice money.',
+        { exact: true }
+      )
     ).toHaveCount(1)
     await first.click()
     const receipt = page.getByRole('dialog', { name: 'Receipt' })

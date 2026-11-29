@@ -154,11 +154,9 @@ export function toReadArticle(
   }
 }
 
-/** The body's ids in the server HTML, which the islands attach to. */
-export const READ_BODY_ID = 'read-body'
-/** The article's title, the h1. */
-export const READ_TITLE_ID = 'read-title'
-export const READ_MARGIN_ID = 'read-margin'
-
-/** The keyboard's instructions for the body: shown once its keys work. */
-export const READ_KEYS_ID = 'read-keys'
+export {
+  READ_BODY_ID,
+  READ_TITLE_ID,
+  READ_MARGIN_ID,
+  READ_KEYS_ID,
+} from './readIds'

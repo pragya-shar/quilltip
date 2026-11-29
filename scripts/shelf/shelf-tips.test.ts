@@ -8,6 +8,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, test } from 'vitest'
+import { TESTNET_NOTE } from '../../system/components/TestnetNote'
 import { TipsSection } from '../../components/shelf/TipsSection'
 import { shelfTipsOf } from '../../hooks/shelf/tips'
 import { statusCopy } from '../../lib/payments/copy'
@@ -98,7 +99,7 @@ describe('a tip that was not paid in full', () => {
 test('tip amounts on the Shelf come with the testnet line, once', () => {
   const html = render([notPaid('expired', 0), notPaid('shortfall', 0)])
   expect(html).toContain('$1.00')
-  expect(html.match(/Testnet\. Practice money only\./g)).toHaveLength(1)
+  expect(html.split(TESTNET_NOTE)).toHaveLength(2)
 })
 
 test('a stored name or title is isolated from the words around it', () => {

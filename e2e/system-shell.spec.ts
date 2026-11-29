@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectFocusWraps, expectOpensOnTitle } from './helpers/modalFocus'
 import { signInPathFromRoutes } from '../lib/routing/signInPath'
+import sharp from 'sharp'
 
 // The application shell around the gallery, the sample reading page
 // and the shell's own pages (e2e/fixtures/system): the bar or the rail with
@@ -66,6 +67,95 @@ test('signed out, the balance item reads Sign in', async ({ page }) => {
   await expect(item).toHaveAttribute('href', signInPathFromRoutes())
 })
 
+test('signed out, Sign in is a dark pill, and no line shows beside the bar', async ({
+  page,
+}) => {
+  test.skip(wide(), 'The phone bar')
+  await page.goto('/shelf?balance=signed-out')
+  const item = nav(page).getByRole('link', { name: 'Sign in' })
+  await expect(item).toBeVisible()
+  // The action colours, and the word alone.
+  const look = await item.evaluate((el) => {
+    const probe = document.createElement('span')
+    probe.style.backgroundColor = 'var(--qt-action-bg)'
+    probe.style.color = 'var(--qt-action-ink)'
+    document.body.append(probe)
+    const want = getComputedStyle(probe)
+    const got = getComputedStyle(el)
+    const result = {
+      background: got.backgroundColor === want.backgroundColor,
+      ink: got.color === want.color,
+      icons: el.querySelectorAll('svg').length,
+    }
+    probe.remove()
+    return result
+  })
+  expect(look).toEqual({ background: true, ink: true, icons: 0 })
+
+  // Text runs behind the bar: beside it there is only paper.
+  await page.evaluate(() => {
+    const main = document.querySelector('main')!
+    const block = document.createElement('div')
+    block.style.font = '20px/1.5 serif'
+    block.textContent = 'Every line of this page is ink on paper. '.repeat(400)
+    main.append(block)
+    window.scrollTo(0, 600)
+  })
+  const bar = (await nav(page).locator('ul').boundingBox())!
+  // Clear of the bar's own shadow.
+  const width = Math.floor(bar.x - 32)
+  expect(width).toBeGreaterThan(0)
+  const shot = await page.screenshot({
+    clip: { x: 0, y: bar.y, width, height: bar.height },
+  })
+  const { data, info } = await sharp(shot)
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  let spread = 0
+  for (let at = 0; at < data.length; at += info.channels)
+    for (let c = 0; c < 3; c += 1)
+      spread = Math.max(spread, Math.abs(data[at + c]! - data[c]!))
+  expect(spread).toBeLessThanOrEqual(2)
+})
+
+for (const width of [320, 360, 390]) {
+  test(`with the root font at 200%, the bar stays on screen (${width} px)`, async ({
+    page,
+  }) => {
+    test.skip(wide(), 'The phone bar')
+    await page.setViewportSize({ width, height: 800 })
+    for (const state of ['signed-out', 'converted']) {
+      await page.goto(`/shelf?balance=${state}`)
+      await page.addStyleTag({
+        content: 'html { font-size: 200% !important; }',
+      })
+      const links = nav(page).getByRole('link')
+      await expect(links).toHaveCount(4)
+      // The places keep their names when they drop to icons.
+      for (const name of ['Today', 'Shelf', 'Write'])
+        await expect(nav(page).getByRole('link', { name })).toBeVisible()
+      await expect(
+        nav(page).getByRole('link', {
+          name: state === 'signed-out' ? 'Sign in' : /^Balance/,
+        })
+      ).toBeVisible()
+      // Nothing runs wider than the page (a classic scrollbar takes room
+      // from the page, not from the bar).
+      const { scrollWidth, clientWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }))
+      expect(scrollWidth, state).toBeLessThanOrEqual(clientWidth)
+      for (const link of await links.all()) {
+        const box = (await link.boundingBox())!
+        expect(box.x, state).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width, state).toBeLessThanOrEqual(width)
+        expect(box.width, state).toBeGreaterThanOrEqual(44)
+      }
+    }
+  })
+}
+
 test('the balance opens the Pocket over the page and gives focus back', async ({
   page,
 }) => {
@@ -79,7 +169,11 @@ test('the balance opens the Pocket over the page and gives focus back', async ({
   await expect(pocket).toBeVisible()
   await expect(pocket.locator('.qt-money')).toContainText('$18.40')
   await expect(pocket.getByText('Ready to tip')).toBeVisible()
-  await expect(pocket.getByText('Testnet. Practice money only.')).toBeVisible()
+  await expect(
+    pocket.getByText(
+      'Quilltip runs on Stellar testnet. Tips are practice money.'
+    )
+  ).toBeVisible()
   await expect(pocket.getByRole('heading', { name: 'Balance' })).toBeFocused()
   expect(
     await page.evaluate(
@@ -909,8 +1003,24 @@ test('a sheet whose code fails to load says so and tries again', async ({
   )
   const sheet = page.getByRole('dialog', { name: 'Withdraw' })
   await expect(sheet.getByText('This did not load')).toBeVisible()
-  await press(sheet.getByRole('button', { name: 'Try again' }))
+  await sheet.getByRole('button', { name: 'Try again' }).focus()
+  await page.keyboard.press('Enter')
   await expect(sheet.getByText('Loaded on demand.')).toBeVisible()
+  // Try again went with the notice: focus is on the sheet's title.
+  await expect(sheet.getByRole('heading', { name: 'Withdraw' })).toBeFocused()
+})
+
+test('when auth hides the balance link that has focus, focus moves to the one shown', async ({
+  page,
+}) => {
+  await page.goto('/shelf?balance=signed-out')
+  const signIn = nav(page).getByRole('link', { name: 'Sign in' })
+  await signIn.focus()
+  // Auth answers: the session marker shows the other link.
+  await page.evaluate(() => {
+    document.documentElement.dataset.session = 'held'
+  })
+  await expect(nav(page).getByRole('link', { name: /^Balance/ })).toBeFocused()
 })
 
 test('a converted balance reads about, and every state keeps the slot width', async ({
@@ -933,7 +1043,14 @@ test('a converted balance reads about, and every state keeps the slot width', as
     await page.goto(`/shelf?balance=${state}`)
     const slot = nav(page).locator('.qt-balance-slot:visible')
     await expect(slot).toBeVisible()
-    widths.push(Math.round((await slot.boundingBox())!.width))
+    // Read once it holds still: the item may swap its link as auth answers.
+    let width = 0
+    await expect(async () => {
+      const box = await slot.boundingBox()
+      expect(box).not.toBeNull()
+      width = Math.round(box!.width)
+    }).toPass()
+    widths.push(width)
   }
   expect(new Set(widths).size).toBe(1)
 })

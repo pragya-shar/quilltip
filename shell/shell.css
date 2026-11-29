@@ -12,10 +12,9 @@
     display: block;
     min-width: 0;
     min-height: 100dvh;
-    /* Room for the floating bar, the home indicator and a host toolbar. */
-    padding-block-end: calc(
-      var(--qt-nav-h) + var(--qt-safe-bottom) + var(--qt-space-10)
-    );
+    /* Room for the floating bar and its paper fade, the home indicator
+     * and a host toolbar: the last line clears the fade. */
+    padding-block-end: calc(var(--qt-nav-ground) + var(--qt-safe-bottom));
     /* Safe areas are physical (a notch is on a side of the glass). */
     padding-left: max(var(--qt-gutter), var(--qt-safe-left));
     padding-right: max(var(--qt-gutter), var(--qt-safe-right));
@@ -54,10 +53,17 @@
     justify-content: center;
     min-height: calc(var(--qt-nav-ground) + var(--qt-safe-bottom));
     align-items: flex-end;
-    padding: var(--qt-space-8) var(--qt-gutter)
+    /* The side room stays 16 px with large text, for the bar's sake. */
+    padding: var(--qt-space-8) min(var(--qt-gutter), 16px)
       calc(var(--qt-safe-bottom) + var(--qt-space-3));
-    /* A paper fade so text never runs under the bar unreadably. */
-    background: linear-gradient(to top, var(--qt-paper) 45%, transparent);
+    container: qt-navbar / inline-size;
+    /* A paper fade, 110 px: solid paper up to the bar's top edge, so no
+     * line shows beside the bar, then a short fade above it. */
+    background: linear-gradient(
+      to top,
+      var(--qt-paper) 72%,
+      color-mix(in oklch, var(--qt-paper) 0%, transparent)
+    );
     pointer-events: none;
   }
   .qt-navbar__list {
@@ -103,6 +109,15 @@
     .qt-navbar__item:hover {
       color: var(--qt-ink);
     }
+  }
+  /* Signed out, the balance item is a dark "Sign in" pill, the same width
+   * as the balance it becomes, so nothing beside it moves. */
+  .qt-navbar__item[data-when='signed-out'],
+  .qt-navbar__item[data-when='signed-out']:hover {
+    flex-direction: row;
+    background: var(--qt-action-bg);
+    color: var(--qt-action-ink);
+    font-size: 0.875rem;
   }
   .qt-nav__label {
     max-width: 100%;
@@ -158,6 +173,51 @@
   .qt-nav__pending[data-pending] {
     opacity: 1;
     transition-delay: 120ms;
+  }
+
+  /* Large text (a raised root font): when the four items no longer fit at
+   * their size, the bar spans the width, Today, Shelf and Write drop to
+   * their icons (their names stay for assistive technology), and the
+   * balance keeps its word and may wrap. Nothing leaves the screen. The
+   * bar needs about 19.7rem; 18rem of room still fits it, with the side
+   * room. */
+  @container qt-navbar (width < 18rem) {
+    .qt-navbar__list {
+      width: 100%;
+      height: auto;
+      min-height: 64px;
+    }
+    .qt-navbar__list > li {
+      display: flex;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    .qt-navbar__list > li:last-child {
+      flex: 2 1 auto;
+    }
+    .qt-navbar__item {
+      flex: 1;
+      min-width: 44px;
+      max-width: none;
+      height: auto;
+      min-height: 54px;
+      padding: 6px 8px;
+    }
+    .qt-navbar__item:not([data-balance]) .qt-nav__label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .qt-navbar__item .qt-balance-slot {
+      width: auto;
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.1;
+    }
   }
 
   /* The bar steps aside for pushed screens and the on-screen keyboard. */
@@ -370,6 +430,16 @@
     }
     .qt-rail__balance {
       margin-block-start: auto;
+    }
+    .qt-rail__item[data-when='signed-out'],
+    .qt-rail__item[data-when='signed-out']:hover {
+      justify-content: center;
+      border-radius: var(--qt-radius-pill);
+      background: var(--qt-action-bg);
+      color: var(--qt-action-ink);
+    }
+    .qt-rail__item[data-when='signed-out'] .qt-balance-slot {
+      text-align: center;
     }
     .qt-rail__item .qt-nav__pending {
       inset-block-start: 50%;
