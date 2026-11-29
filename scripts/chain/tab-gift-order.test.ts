@@ -271,6 +271,7 @@ describe('the gift in any event order', () => {
         balance: (BigInt(15) * XLM).toString(),
         gift: GIFT.toString(),
         granted: [0, 1],
+        marksRead: snap!.unmarkedKeyIds,
         paid: [],
       },
       apply: true,
@@ -531,6 +532,7 @@ describe("a key's mark and its settlement in either order", () => {
         balance: a0.confirmedBalance,
         gift: '0',
         granted: [1],
+        marksRead: snap!.unmarkedKeyIds,
         paid: [],
       },
       apply: true,
@@ -581,6 +583,7 @@ describe('a reader with many keys', () => {
         balance: a0.confirmedBalance,
         gift: '0',
         granted: [],
+        marksRead: snap!.unmarkedKeyIds,
         paid: [],
       },
       apply: true,
@@ -630,6 +633,7 @@ describe('events out of chain order fence the account', () => {
         balance: a.confirmedBalance,
         gift: gift.toString(),
         granted: [],
+        marksRead: snap!.unmarkedKeyIds,
         paid: [],
       },
       apply: true,
@@ -696,18 +700,21 @@ describe('events out of chain order fence the account', () => {
     await tip(t, s, { cents: 100, keyId: 1 })
   })
 
-  it('a re-dispatch of a Tab event after a later event of its reader was handled fences its reader', async () => {
+  it('a Tab event handled for the first time after a later event of its reader fences its reader', async () => {
     const t = convexTest(schema, modules)
     const s = await granted(t)
-    // The first Tab event left pending (no handler then), dispatched after
-    // the reader's later events.
+    // The first Tab event as if stored before its handler shipped: pending
+    // and never handled, dispatched after the reader's later events.
     await t.run(async (ctx) => {
       const e = (await ctx.db.query('chainEvents').first())!
-      await ctx.db.patch(e._id, { handled: 'pending' })
+      await ctx.db.patch(e._id, {
+        handled: 'pending',
+        firstHandledAt: undefined,
+      })
     })
     await t.mutation(internal.chain.indexer.redispatch, {})
     expect((await account(t)).orderFence).toMatchObject({
-      reason: 'redispatch',
+      reason: 'out_of_order',
     })
     expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
       'TAB_RECONCILE_PENDING'
@@ -857,7 +864,7 @@ describe('gift debit rows are pruned', () => {
     expect((await account(t)).gift).toBe(GIFT.toString())
   })
 
-  it('a pruned settlement handled again after a later event of the reader fences the account and changes no gift', async () => {
+  it('a pruned settlement handled again changes no gift, and the row it writes goes with the next gift event', async () => {
     const t = convexTest(schema, modules)
     const s = await granted(t)
     const first = settle(0, XLM, LEDGER + 1)
@@ -871,12 +878,14 @@ describe('gift debit rows are pruned', () => {
       await ctx.db.patch(row._id, { handled: 'pending' })
     })
     await t.mutation(internal.chain.indexer.redispatch, {})
+    // Handled before, so handled again as it was: not out of chain order.
     expect((await account(t)).gift).toBe(GIFT.toString())
-    expect((await account(t)).orderFence).toMatchObject({
-      reason: 'redispatch',
-    })
+    expect((await account(t)).orderFence).toBeUndefined()
+    expect(await rows(t)).toEqual([first.id])
+    await ingest(t, ...raise(XLM, GIFT + XLM, GIFT + XLM, LEDGER + 3))
+    expect(await rows(t)).toEqual([])
     expect(await errorCode(tip(t, s, { cents: 100, keyId: 0 }))).toBe(
-      'TAB_RECONCILE_PENDING'
+      'no error'
     )
   })
 
@@ -904,6 +913,7 @@ describe('gift debit rows are pruned', () => {
         // A settlement the mirror lost: the contract's gift is 2, not 3.
         gift: (BigInt(2) * XLM).toString(),
         granted: [],
+        marksRead: snap!.unmarkedKeyIds,
         paid: [],
       },
       apply: true,

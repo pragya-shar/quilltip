@@ -198,6 +198,7 @@ describe('the read window', () => {
           balance: a.confirmedBalance,
           gift: CHAIN_GIFT.toString(),
           granted: [],
+          marksRead: snap.unmarkedKeyIds,
           paid: snap.pairs.map((p) => ({ ...p, paid: '0' })),
         },
         apply: false,

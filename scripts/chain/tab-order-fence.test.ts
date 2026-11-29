@@ -1,0 +1,608 @@
+/// <reference types="vite/client" />
+/**
+ * The order fence and the reconciliation around it: a Tab handler that
+ * throws fences its account; an account's high-water mark (`lastEventId`)
+ * fences an older event handled for the first time, on every path, at a
+ * constant cost and never for another reader's events; a key registered
+ * after the snapshot keeps the fence; a Tab without the grant views reads
+ * as no gift and no marks; a reconciliation that fails part way says so;
+ * a run limited to one pair stays limited; fenced readers are listed.
+ */
+import { convexTest } from 'convex-test'
+import { describe, expect, it, vi } from 'vitest'
+import { Keypair } from '@stellar/stellar-sdk'
+import schema from '../../convex/schema'
+import { internal } from '../../convex/_generated/api'
+import {
+  EVENT_HANDLERS,
+  ingestEvents,
+  redispatchPending,
+  type ChainEventHandler,
+} from '../../convex/lib/chain/indexerStore'
+import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
+import { fakeRpcFetch } from './fixtures'
+import {
+  EPOCH,
+  LEDGER,
+  READER,
+  TAB,
+  VALID_UNTIL,
+  WRITER,
+  XLM,
+  account,
+  errorCode,
+  ev,
+  i128,
+  ingest,
+  modules,
+  seed,
+  tabEvent,
+  tip,
+  u32,
+  voucherRow,
+  withTabEnv,
+} from './tab-kit'
+import { answerView, type FakeTab } from './tab-views'
+
+withTabEnv()
+
+type T = ReturnType<typeof convexTest>
+const FUNDER = Keypair.random().publicKey()
+const GIFT = BigInt(5) * XLM
+const Z = BigInt(0)
+const START = LEDGER + 1000
+const MISSING =
+  'HostError: Error(WasmVm, MissingValue): trying to invoke non-existent contract function'
+
+const sessionGranted = (
+  keyId: number,
+  amount: bigint,
+  giftAfter: bigint,
+  o = {}
+) =>
+  tabEvent(
+    'session_granted',
+    [FUNDER, READER],
+    [
+      ['key_id', u32(keyId)],
+      ['amount', i128(amount)],
+      ['spend_limit', i128(GIFT)],
+      ['gift_after', i128(giftAfter)],
+    ],
+    o
+  )
+const grantKeyRaised = (keyId: number, spendLimit: bigint) =>
+  tabEvent(
+    'grant_key_raised',
+    [READER],
+    [
+      ['key_id', u32(keyId)],
+      ['spend_limit', i128(spendLimit)],
+    ]
+  )
+const giftGranted = (amount: bigint, giftAfter: bigint) =>
+  tabEvent(
+    'gift_granted',
+    [FUNDER, READER],
+    [
+      ['amount', i128(amount)],
+      ['gift_after', i128(giftAfter)],
+    ]
+  )
+
+/** Gives each event of one transaction the same, distinct hash. */
+let txSeq = 0
+function tx(...events: RawRpcEvent[]): RawRpcEvent[] {
+  txSeq++
+  const hash = txSeq.toString(16).padStart(64, 'c')
+  return events.map((e) => ({ ...e, txHash: hash }))
+}
+
+/** Runs `body` while the handler for `name` throws, then restores it. */
+async function whileThrowing<R>(
+  name: string,
+  body: () => Promise<R>
+): Promise<R> {
+  const key = `tab:${name}`
+  const handlers = EVENT_HANDLERS as Record<string, ChainEventHandler>
+  const original = handlers[key]!
+  handlers[key] = async () => {
+    throw new Error(`${name}: a handler bug`)
+  }
+  try {
+    return await body()
+  } finally {
+    handlers[key] = original
+  }
+}
+
+/** The first grant (gift 5 on key 0), own key 2, and `own` deposited. */
+async function opened(t: T, own: bigint) {
+  const s = await seed(t, { open: false })
+  await ingest(
+    t,
+    ...tx(
+      ev.deposited(READER, GIFT, GIFT),
+      ev.keyRegistered(READER, 0, VALID_UNTIL, GIFT),
+      sessionGranted(0, GIFT, GIFT)
+    )
+  )
+  await ingest(t, ...tx(ev.keyRegistered(READER, 2)))
+  if (own > Z) await ingest(t, ...tx(ev.deposited(READER, own, GIFT + own)))
+  return s
+}
+
+const env = () => ({
+  roles: { tab: TAB },
+  network: 'TESTNET' as const,
+  chainEpoch: EPOCH,
+  now: Date.now(),
+})
+
+describe('a Tab handler that throws fences its account', () => {
+  it('a raise whose GiftGranted throws: the Deposited applies, and the account takes no tab tip', async () => {
+    const t = convexTest(schema, modules)
+    const s = await opened(t, Z)
+    await whileThrowing('gift_granted', () =>
+      ingest(
+        t,
+        ...tx(
+          ev.deposited(READER, GIFT, GIFT * BigInt(2)),
+          grantKeyRaised(0, GIFT * BigInt(2)),
+          giftGranted(GIFT, GIFT * BigInt(2))
+        )
+      )
+    )
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'handler_error',
+    })
+    expect(await errorCode(tip(t, s, { cents: 500, keyId: 2 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+
+  it('a new granted key whose SessionGranted throws: its tips, and every other tab tip, wait for a reconciliation', async () => {
+    const t = convexTest(schema, modules)
+    const s = await opened(t, GIFT)
+    expect(await errorCode(tip(t, s, { cents: 500, keyId: 0 }))).toBe(
+      'no error'
+    )
+    await whileThrowing('session_granted', () =>
+      ingest(
+        t,
+        ...tx(
+          ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT),
+          sessionGranted(1, Z, GIFT)
+        )
+      )
+    )
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'handler_error',
+    })
+    expect(await errorCode(tip(t, s, { cents: 500, keyId: 1 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+})
+
+/** Counts the chainEvents documents read through ctx.db. */
+function counting<C extends { db: unknown }>(ctx: C) {
+  const tally = { docs: 0 }
+  const note = (res: unknown) => {
+    tally.docs += Array.isArray(res) ? res.length : res ? 1 : 0
+    return res
+  }
+  const wrap = (q: object): object =>
+    new Proxy(q, {
+      get(target, prop) {
+        const value = (target as Record<string | symbol, unknown>)[prop]
+        if (typeof value !== 'function') return value
+        return (...args: unknown[]) => {
+          const r = (value as (...a: unknown[]) => unknown).apply(target, args)
+          if (['take', 'collect', 'first', 'unique'].includes(String(prop))) {
+            return (r as Promise<unknown>).then(note)
+          }
+          return r && typeof r === 'object' && !(r instanceof Promise)
+            ? wrap(r as object)
+            : r
+        }
+      },
+    })
+  const db = ctx.db as { query: (table: string) => object }
+  const proxyDb = new Proxy(db, {
+    get(target, prop) {
+      const value = (target as Record<string | symbol, unknown>)[prop]
+      if (prop === 'query') {
+        return (table: string) => {
+          const q = target.query(table)
+          return table === 'chainEvents' ? wrap(q) : q
+        }
+      }
+      return typeof value === 'function'
+        ? (value as () => unknown).bind(target)
+        : value
+    },
+  })
+  return { ctx: { ...ctx, db: proxyDb } as C, tally }
+}
+
+describe("an account's high-water mark", () => {
+  it("another reader's later events never fence a reader, and a re-dispatch reads only the pending rows", async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    // 20 events of this reader, each its newest when stored: pending and
+    // never handled (as before their handler shipped).
+    const own: RawRpcEvent[] = []
+    for (let i = 0; i < 20; i++) {
+      const e = tx(
+        ev.keyRevoked(READER, 100 + i, VALID_UNTIL, { ledger: LEDGER + 1 })
+      )
+      own.push(...e)
+      await ingest(t, ...e)
+    }
+    // 300 later events of another reader.
+    const other = Keypair.random().publicKey()
+    for (let i = 0; i < 300; i += 100) {
+      await ingest(
+        t,
+        ...Array.from({ length: 100 }, (_, j) =>
+          tx(
+            ev.deposited(other, XLM, XLM * BigInt(i + j + 1), {
+              ledger: LEDGER + 10 + i + j,
+            })
+          )
+        ).flat()
+      )
+    }
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').collect()).find(
+        (row) => row.readerAddress === READER
+      )!
+      // The mark stands before the 20: they are handled in chain order.
+      await ctx.db.patch(a._id, { lastEventId: undefined })
+      for (const e of await ctx.db.query('chainEvents').collect()) {
+        if (e.type === 'key_revoked') {
+          await ctx.db.patch(e._id, {
+            handled: 'pending',
+            firstHandledAt: undefined,
+          })
+        }
+      }
+    })
+    const read = await t.run(async (ctx) => {
+      const { ctx: c, tally } = counting(ctx)
+      const r = await redispatchPending(c as never, {
+        roles: { tab: TAB },
+        limit: 200,
+        now: Date.now(),
+      })
+      return { r, docs: tally.docs }
+    })
+    expect(read.r).toMatchObject({ checked: 20, resolved: 20 })
+    // The 20 pending rows; no scan of later events.
+    expect(read.docs).toBe(20)
+    expect((await account(t)).orderFence).toBeUndefined()
+    expect((await account(t)).lastEventId).toBe(own[own.length - 1]!.id)
+  })
+
+  it('the live ingest path fences an older event it never stored (a replay over a gap)', async () => {
+    const t = convexTest(schema, modules)
+    const s = await opened(t, GIFT)
+    const older = ev.deposited(READER, XLM, GIFT + GIFT + XLM, {
+      ledger: LEDGER - 5,
+    })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [older] }))
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'out_of_order',
+    })
+    expect(await errorCode(tip(t, s, { cents: 100, keyId: 2 }))).toBe(
+      'TAB_RECONCILE_PENDING'
+    )
+  })
+
+  it('in chain order the live ingest path fences nothing and raises the mark', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const newer = ev.deposited(READER, XLM, GIFT + XLM, { ledger: LEDGER + 5 })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [newer] }))
+    expect(await account(t)).toMatchObject({ lastEventId: newer.id })
+    expect((await account(t)).orderFence).toBeUndefined()
+  })
+
+  it('a claim changes no tab account: its writer is never fenced or marked by it', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const before = await account(t)
+    const claim = ev.claimed(READER, XLM, { ledger: LEDGER - 5 })
+    await t.run((ctx) => ingestEvents(ctx, { ...env(), events: [claim] }))
+    const after = await account(t)
+    expect(after.orderFence).toBeUndefined()
+    expect(after.lastEventId).toBe(before.lastEventId)
+  })
+})
+
+describe('a key registered after the snapshot', () => {
+  it('keeps the fence: the reconciliation refuses CHANGED until it has read that key', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, GIFT)
+    // grant_gift New with no money: key 1, granted on chain; its
+    // SessionGranted handled before its KeyRegistered.
+    await ingest(t, ...tx(sessionGranted(1, Z, GIFT, { ledger: LEDGER + 2 })))
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'grant_without_key',
+    })
+    const L = LEDGER + 10
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: L })
+    })
+    const snap = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    await ingest(
+      t,
+      ...tx(
+        ev.keyRegistered(READER, 1, VALID_UNTIL, GIFT, { ledger: LEDGER + 2 })
+      )
+    )
+    const a = await account(t)
+    const reconcile = (s: typeof snap) =>
+      t.mutation(internal.chain.tabReconcile.reconcile, {
+        tabAccountId: s.tabAccountId,
+        digest: s.digest,
+        pairs: s.pairs,
+        chain: {
+          ledger: L,
+          balance: a.confirmedBalance,
+          gift: GIFT.toString(),
+          granted: s.unmarkedKeyIds.filter((k) => k === 1),
+          marksRead: s.unmarkedKeyIds,
+          paid: [],
+        },
+        apply: true,
+      })
+    expect(await reconcile(snap)).toMatchObject({
+      status: 'refused',
+      reason: 'CHANGED',
+    })
+    expect((await account(t)).orderFence).toBeDefined()
+    // Without `marksRead` the marks read are `granted`: still refused.
+    const bare = await t.mutation(internal.chain.tabReconcile.reconcile, {
+      tabAccountId: snap.tabAccountId,
+      digest: snap.digest,
+      pairs: snap.pairs,
+      chain: {
+        ledger: L,
+        balance: a.confirmedBalance,
+        gift: GIFT.toString(),
+        paid: [],
+      },
+      apply: true,
+    })
+    expect(bare).toMatchObject({ status: 'refused', reason: 'CHANGED' })
+    // A new snapshot reads key 1's mark: applied, key 1 granted.
+    const again = (await t.query(internal.chain.tabReconcile.snapshot, {
+      reader: READER,
+    }))!
+    expect(again.unmarkedKeyIds).toContain(1)
+    expect((await reconcile(again)).status).toBe('applied')
+    const key1 = await t.run(async (ctx) =>
+      (await ctx.db.query('tabSessionKeys').collect()).find(
+        (k) => k.keyId === 1
+      )
+    )
+    expect(key1?.granted).toBe(true)
+    expect((await account(t)).orderFence).toBeUndefined()
+  })
+})
+
+/** One pair and `keys` keys; the cursor far ahead. */
+async function keysAndPairs(t: T, keys: number, pairs: number) {
+  const s = await seed(t)
+  for (let i = 1; i < keys; i += 50) {
+    await ingest(
+      t,
+      ...Array.from({ length: Math.min(50, keys - i) }, (_, j) =>
+        ev.keyRegistered(READER, i + j)
+      )
+    )
+  }
+  await tip(t, s, { cents: 10, keyId: 0 })
+  const row = await voucherRow(t)
+  await t.run(async (ctx) => {
+    const { _id, _creationTime, ...base } = row
+    void _id
+    void _creationTime
+    for (let keyId = 1; keyId < pairs; keyId++) {
+      await ctx.db.insert('tabVouchers', {
+        ...base,
+        keyId,
+        cumulative: '0',
+        paidOnChain: '0',
+        unsettled: false,
+      })
+    }
+    const cursor = (await ctx.db.query('chainCursor').first())!
+    await ctx.db.patch(cursor._id, { lastLedger: START + 100_000 })
+  })
+  return s
+}
+
+function chainAt(
+  balance: bigint,
+  o: Partial<FakeTab> & { failAt?: number; noGrantViews?: boolean } = {}
+) {
+  const tab: FakeTab = {
+    ledger: (n) => START + Math.floor(n / 25),
+    balance: () => balance,
+    gift: () => Z,
+    paid: () => Z,
+    granted: () => false,
+    ...o,
+  }
+  let n = 0
+  const methods: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    fakeRpcFetch((method, params) => {
+      if (method !== 'simulateTransaction') {
+        throw new Error(`unexpected RPC ${method}`)
+      }
+      if (o.failAt !== undefined && n === o.failAt) {
+        n++
+        return { httpStatus: 503 }
+      }
+      const view = answerView(
+        tab,
+        (params as { transaction: string }).transaction,
+        n++
+      )
+      methods.push(view.method)
+      if (
+        o.noGrantViews &&
+        (view.method === 'gift' || view.method === 'is_granted_key')
+      ) {
+        return { latestLedger: view.ledger, error: MISSING }
+      }
+      return {
+        latestLedger: view.ledger,
+        results: [{ xdr: view.value.toXDR('base64') }],
+      }
+    })
+  )
+  return { calls: () => n, methods }
+}
+
+function resultLines() {
+  const lines: string[] = []
+  vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    lines.push(args.map(String).join(' '))
+  })
+  return () =>
+    lines
+      .filter((l) => l.startsWith('tabReconcile.run result'))
+      .map((l) => JSON.parse(l.slice('tabReconcile.run result '.length)))
+}
+
+describe('a Tab contract without the grant views', () => {
+  it('reads as no gift and no marks: one call finds the views missing, the reconciliation completes', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: START + 5000 })
+    })
+    const balance = BigInt((await account(t)).confirmedBalance)
+    const rpc = chainAt(balance, { noGrantViews: true })
+    const r = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(r.status).not.toBe('refused')
+    expect(['nothing_to_do', 'dry_run']).toContain(r.status)
+    // The mark of key 0 finds the views missing; no gift view is called.
+    expect(rpc.methods).toEqual([
+      'is_granted_key',
+      'account',
+      'paid',
+      'account',
+    ])
+  })
+
+  it('a reader with no unmarked key finds the views missing at the opening gift read', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: START + 5000 })
+      const key = (await ctx.db.query('tabSessionKeys').first())!
+      await ctx.db.patch(key._id, { granted: true })
+    })
+    const balance = BigInt((await account(t)).confirmedBalance)
+    const rpc = chainAt(balance, { noGrantViews: true })
+    const r = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(r.status).not.toBe('refused')
+    expect(rpc.methods).toEqual(['account', 'gift', 'paid', 'account'])
+  })
+})
+
+describe('a reconciliation that fails part way', () => {
+  it('an RPC error writes a result line with the error, and a fence stays', async () => {
+    const t = convexTest(schema, modules)
+    await keysAndPairs(t, 120, 120)
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, {
+        orderFence: { since: Date.now(), reason: 'backfill' },
+      })
+    })
+    const results = resultLines()
+    chainAt(BigInt((await account(t)).confirmedBalance), { failAt: 75 })
+    await t.action(internal.chain.tabReconcile.run, { reader: READER })
+    await t
+      .finishAllScheduledFunctions(() => vi.runAllTimers())
+      .catch(() => undefined)
+    const lines = results()
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ reader: READER, invocation: 2 })
+    expect(String(lines[0].error)).toMatch(/503|simulateTransaction/)
+    expect((await account(t)).orderFence).toBeDefined()
+  })
+})
+
+describe('a run limited to one pair', () => {
+  it('stays limited to that pair when it is read again in a later invocation', async () => {
+    const t = convexTest(schema, modules)
+    await keysAndPairs(t, 60, 2)
+    // A key of the reader inside the first read's window: STALE_READ, and
+    // the read again goes to the next invocation with a new snapshot.
+    await ingest(
+      t,
+      ev.keyRegistered(READER, 100, undefined, undefined, {
+        ledger: START + 5,
+      })
+    )
+    // 61 unmarked keys: marks are calls 0 to 60, the opening read 61 and 62,
+    // the pair 63, the closing read 64 and 65. The ledger moves at call 63.
+    chainAt(BigInt((await account(t)).confirmedBalance), {
+      ledger: (n) => START + (n >= 63 ? 10 : 0),
+    })
+    const results = resultLines()
+    await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+      keyId: 0,
+      writer: WRITER,
+    })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    const [last] = results()
+    expect(last.invocation).toBeGreaterThan(1)
+    expect(last.result.pairs.map((p: { keyId: number }) => p.keyId)).toEqual([
+      0,
+    ])
+  })
+})
+
+describe('fenced readers are listed', () => {
+  it('with the readers whose balance waits for a reconciliation, one row each, with the reason', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    await whileThrowing('deposited', () =>
+      ingest(t, ...tx(ev.deposited(READER, XLM, GIFT + XLM)))
+    )
+    const rows = await t.query(
+      internal.chain.tabReconcile.listReconcileRequired,
+      {}
+    )
+    expect(rows).toEqual([
+      expect.objectContaining({
+        readerAddress: READER,
+        fence: 'handler_error',
+        eventId: null,
+        ledger: null,
+      }),
+    ])
+  })
+})

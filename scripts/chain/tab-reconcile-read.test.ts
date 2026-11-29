@@ -101,6 +101,7 @@ describe('reconciliation chain read (#573)', () => {
       balance: '5000000',
       gift: '300000',
       granted: [3],
+      marksRead: [1, 3],
       paid: [
         { keyId: 0, writer: WRITER, paid: '0' },
         { keyId: 2, writer: OTHER, paid: '2000' },

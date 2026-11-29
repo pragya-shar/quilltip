@@ -484,6 +484,7 @@ export async function main(
   }
   let stored = 0
   let duplicates = 0
+  const fenced = new Set<string>()
   // Whole transactions only: a chunk may run past --chunk to the end of its
   // transaction. Every Tab account these events touch is fenced until a
   // reconciliation (`chain/tabReconcile:run`): a backfill can hand events to
@@ -504,12 +505,20 @@ export async function main(
     const counts = JSON.parse(result.stdout || '{}') as {
       stored?: number
       duplicates?: number
+      fenced?: string[]
     }
     stored += counts.stored ?? 0
     duplicates += counts.duplicates ?? 0
+    for (const reader of counts.fenced ?? []) fenced.add(reader)
     log(`wrote events ${i + 1} to ${i + part.length}`)
   }
   log(`backfill: ${stored} stored, ${duplicates} already stored`)
+  if (fenced.size > 0) {
+    log(
+      `backfill: ${fenced.size} tab account(s) take no tab tip until a reconciliation (chain/tabReconcile:run with the reader):`
+    )
+    for (const reader of [...fenced].sort()) log(`  ${reader}`)
+  }
 
   if (options.resume) {
     if (toLedger + 1 < health.oldestLedger) {

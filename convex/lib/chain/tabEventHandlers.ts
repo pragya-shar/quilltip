@@ -894,22 +894,23 @@ async function fence(
 }
 
 /**
- * Fences the tab account a stored Tab event belongs to: its reader is the
- * second topic of a grant event (the funder is the first) and the first of
- * every other Tab event. Used where events reach the handlers out of chain
- * order (a backfill, a re-dispatch). A writer's account is fenced for a
- * `claimed`, which is harmless.
+ * Fences the tab account a stored Tab event belongs to (`accountReader`)
+ * and returns its reader, or null when there is no such account. Used
+ * where events may reach the handlers out of chain order (an operator
+ * backfill).
  */
 export async function fenceEventAccount(
   ctx: MutationCtx,
   doc: Doc<'chainEvents'>,
   reason: string,
   now: number
-): Promise<void> {
-  const reader = eventReader(doc)
-  if (!reader) return
+): Promise<string | null> {
+  const reader = accountReader(doc)
+  if (!reader) return null
   const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
-  if (account) await fence(ctx, account, reason, now)
+  if (!account) return null
+  await fence(ctx, account, reason, now)
+  return reader
 }
 
 /** The reader a Tab event names: second topic, third for grant events. */
@@ -922,31 +923,52 @@ export function eventReader(doc: Doc<'chainEvents'>): string | null {
     : null
 }
 
-/** Later events a re-dispatch looks through for one of the same reader. */
-export const LATER_EVENTS_CHECKED = 2000
+/**
+ * The reader whose tab account a Tab event changes: `eventReader`, except
+ * for `claimed`, whose address is a writer's and changes no tab account.
+ */
+export function accountReader(doc: Doc<'chainEvents'>): string | null {
+  return doc.type === 'claimed' ? null : eventReader(doc)
+}
 
 /**
- * Whether an event of `doc`'s reader, later in chain order and on the same
- * contract and epoch, has already been handled (any state but `pending`):
- * handling `doc` now is then out of chain order. Past
- * `LATER_EVENTS_CHECKED` later events it answers yes.
+ * Before a Tab event is handled: whether a newer event of the same reader
+ * account was handled already (`tabAccounts.lastEventId`, the account's
+ * high-water mark). Handling this one now is then out of chain order. The
+ * account is looked up in the event's epoch, so ids from before a testnet
+ * reset never compare.
  */
-export async function laterEventHandled(
+export async function handledAfter(
   ctx: MutationCtx,
   doc: Doc<'chainEvents'>
 ): Promise<boolean> {
-  const reader = eventReader(doc)
+  const reader = accountReader(doc)
   if (!reader) return false
-  const later = await ctx.db
-    .query('chainEvents')
-    .withIndex('by_event_id', (q) => q.gt('eventId', doc.eventId))
-    .take(LATER_EVENTS_CHECKED + 1)
-  if (later.length > LATER_EVENTS_CHECKED) return true
-  return later.some(
-    (row) =>
-      row.handled !== 'pending' &&
-      row.chainEpoch === doc.chainEpoch &&
-      row.contractId === doc.contractId &&
-      eventReader(row) === reader
-  )
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  return account?.lastEventId !== undefined && doc.eventId < account.lastEventId
+}
+
+/**
+ * After a Tab event's handler ran (any result but `pending`, which ran no
+ * handler): fences the account when the event was handled out of chain
+ * order (`out_of_order`) or its handler threw (`handler_error`: part of its
+ * writes may stand, and later events go on applying), then raises the
+ * account's high-water mark to this event.
+ */
+export async function afterTabEvent(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  result: 'done' | 'orphan' | 'error',
+  outOfOrder: boolean,
+  now: number
+): Promise<void> {
+  const reader = accountReader(doc)
+  if (!reader) return
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  if (!account) return
+  if (result === 'error') await fence(ctx, account, 'handler_error', now)
+  else if (outOfOrder) await fence(ctx, account, 'out_of_order', now)
+  if (account.lastEventId === undefined || doc.eventId > account.lastEventId) {
+    await ctx.db.patch(account._id, { lastEventId: doc.eventId })
+  }
 }

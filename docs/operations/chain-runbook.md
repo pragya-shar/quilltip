@@ -307,6 +307,33 @@ the accepted amounts still unpaid. Running it on a reader with a pair limit
 (`keyId`, `writer`) may leave other pairs' reserves in place: that is safe,
 and a reader-wide run releases them.
 
+### Order fence
+
+The tab mirror is exact only when a reader's Tab events are handled in
+chain order. When they may not be, the account is fenced (`orderFence`) and
+the indexer logs `CHAIN_TAB_ORDER_FENCE` with the reason:
+
+| Reason              | What set it                                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backfill`          | `chain/indexer:ingestBackfill` (the backfill script) handled events of this reader. The script prints the readers it fenced.                                                       |
+| `out_of_order`      | An event of this reader was handled for the first time after a newer one (`tabAccounts.lastEventId`): a re-dispatch of an event stored before its handler, or a replay over a gap. |
+| `handler_error`     | A handler threw on an event of this reader (`CHAIN_INDEXER_HANDLER_ERROR`). The event is stored as `error`; later events of the reader still apply.                                |
+| `grant_without_key` | A `SessionGranted` was handled before the `KeyRegistered` of its key.                                                                                                              |
+
+A fenced reader sees the tab tip refused with `TAB_RECONCILE_PENDING` ("The
+tab balance is being checked against Stellar. Tip from your wallet for
+now."). Wallet tips are not affected. An event handled again after it was
+handled once (a row forced back to `pending`) is handled as before and sets
+no fence.
+
+`/ops/chain` and `chain/tabReconcile:listReconcileRequired` list fenced
+readers under "Waiting for a reconciliation", with the reason. Only a
+reconciliation lifts the fence (step 3 of the correction above, with
+`apply`): it sets the contract's balance and gift and reads the granted mark
+of every key the server holds unmarked. It refuses `CHANGED` while the
+account holds a key whose mark it did not read, and `EVENTS_UNHANDLED` while
+an event of the reader is `pending` or `error`.
+
 ## Collected earnings
 
 A writer's collected tab earnings (`authorEarnings.collectedBaseUnits`) are

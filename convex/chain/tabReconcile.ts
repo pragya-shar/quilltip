@@ -204,6 +204,12 @@ export type ChainRead = {
    * not matter.
    */
   granted?: number[]
+  /**
+   * The keys whose marks were read: the snapshot's unmarked keys. With it,
+   * `reconcile` refuses `CHANGED` while the account holds an unmarked key
+   * outside it (a key row that arrived after the snapshot).
+   */
+  marksRead?: number[]
   paid: Array<Pair & { paid: string }>
 }
 
@@ -226,6 +232,12 @@ export type ReadProgress = {
   pairLedger: number
   /** Reads started again because the account moved. */
   restarts: number
+  /**
+   * Whether the contract has the grant views (`gift`, `is_granted_key`):
+   * unset until the first of them answers. A Tab from before the grant
+   * work has neither; it reads as no gift and no marks.
+   */
+  grantViews?: boolean
 }
 
 export const NEW_READ: ReadProgress = {
@@ -249,7 +261,38 @@ const readProgressValidator = v.object({
   ),
   pairLedger: v.number(),
   restarts: v.number(),
+  grantViews: v.optional(v.boolean()),
 })
+
+/** A view call to a function the deployed contract does not have. */
+export function isMissingFunction(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error)
+  return /non-existent contract function/i.test(text)
+}
+
+/**
+ * A grant view (`gift`, `is_granted_key`), or null when the contract has
+ * none: `p.grantViews` records the answer for the rest of the read.
+ */
+async function grantView(
+  view: View,
+  p: ReadProgress,
+  method: 'gift' | 'is_granted_key',
+  args: xdr.ScVal[]
+): Promise<{ value: unknown; ledger: number } | null> {
+  if (p.grantViews === false) return null
+  try {
+    const read = await view(method, args)
+    p.grantViews = true
+    return read
+  } catch (error) {
+    if (p.grantViews === undefined && isMissingFunction(error)) {
+      p.grantViews = false
+      return null
+    }
+    throw error
+  }
+}
 
 async function viewAt(
   rpc: RpcClient,
@@ -283,17 +326,19 @@ type View = (
 /** `account(reader)` and `gift(reader)`, or null when their ledgers differ. */
 async function readAccountAndGift(
   view: View,
-  readerArg: xdr.ScVal
+  readerArg: xdr.ScVal,
+  p: ReadProgress
 ): Promise<{ ledger: number; balance: string; gift: string } | null> {
   const account = await view('account', [readerArg])
-  const gift = await view('gift', [readerArg])
-  if (account.ledger !== gift.ledger) return null
+  const gift = await grantView(view, p, 'gift', [readerArg])
+  if (gift && account.ledger !== gift.ledger) return null
   const value = account.value as { balance?: bigint } | null | undefined
   return {
     ledger: account.ledger,
     // A reader without an account on chain (after a withdrawal) has 0.
     balance: BigInt(value?.balance ?? 0).toString(),
-    gift: BigInt((gift.value as bigint | null | undefined) ?? 0).toString(),
+    // A contract without the grant views has no gift.
+    gift: BigInt((gift?.value as bigint | null | undefined) ?? 0).toString(),
   }
 }
 
@@ -345,10 +390,15 @@ export async function advanceRead(
 
   while (p.marksRead < unmarkedKeyIds.length && calls < budget) {
     const keyId = unmarkedKeyIds[p.marksRead]!
-    const read = await view('is_granted_key', [
+    const read = await grantView(view, p, 'is_granted_key', [
       readerArg,
       nativeToScVal(keyId, { type: 'u32' }),
     ])
+    // A contract without the grant views marks no key.
+    if (!read) {
+      p.marksRead = unmarkedKeyIds.length
+      break
+    }
     if (read.value === true) p.granted.push(keyId)
     p.marksRead++
   }
@@ -356,7 +406,7 @@ export async function advanceRead(
 
   if (!p.start) {
     if (budget - calls < 2) return { progress: p }
-    const start = await readAccountAndGift(view, readerArg)
+    const start = await readAccountAndGift(view, readerArg, p)
     if (!start) return { progress: restart(p) }
     p.start = start
   }
@@ -378,7 +428,7 @@ export async function advanceRead(
   if (p.paid.length < pairs.length) return { progress: p }
 
   if (budget - calls < 2) return { progress: p }
-  const end = await readAccountAndGift(view, readerArg)
+  const end = await readAccountAndGift(view, readerArg, p)
   if (
     !end ||
     end.ledger < p.pairLedger ||
@@ -395,6 +445,7 @@ export async function advanceRead(
       balance: end.balance,
       gift: end.gift,
       granted: p.granted,
+      marksRead: unmarkedKeyIds,
       paid: p.paid,
     },
   }
@@ -492,6 +543,8 @@ export const reconcile = internalMutation({
       gift: v.optional(v.string()),
       /** Key ids the contract marks as granted; unset leaves the marks. */
       granted: v.optional(v.array(v.number())),
+      /** Key ids whose marks were read (`ChainRead.marksRead`). */
+      marksRead: v.optional(v.array(v.number())),
       paid: v.array(
         v.object({ keyId: v.number(), writer: v.string(), paid: v.string() })
       ),
@@ -506,6 +559,25 @@ export const reconcile = internalMutation({
     const vouchers = await accountVouchers(ctx, account._id)
     if (stateDigest(account, vouchers) !== args.digest) {
       return refuse('CHANGED', 'The account changed since the snapshot.')
+    }
+    // A key the server holds unmarked and whose mark was not read (its row
+    // arrived after the snapshot) may be granted on chain: lifting the fence
+    // would let it tip against own money. Checked whenever the read sets
+    // marks or the account is fenced; the marks read default to `granted`.
+    if (args.chain.granted !== undefined || account.orderFence !== undefined) {
+      const read = new Set([
+        ...(args.chain.marksRead ?? []),
+        ...(args.chain.granted ?? []),
+      ])
+      const unread = (await unmarkedKeys(ctx, account._id)).find(
+        (keyId) => !read.has(keyId)
+      )
+      if (unread !== undefined) {
+        return refuse(
+          'CHANGED',
+          `Key ${unread} was registered after the snapshot; read its mark.`
+        )
+      }
     }
     const L = args.chain.ledger
     const cursor = await ctx.db
@@ -957,6 +1029,9 @@ export const run = internalAction({
     ): Promise<Continuing> => {
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
         reader: args.reader,
+        // A run limited to one pair stays limited to it.
+        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+        ...(args.writer !== undefined ? { writer: args.writer } : {}),
         ...(args.apply !== undefined ? { apply: args.apply } : {}),
         ...(args.note ? { note: args.note } : {}),
         resume: { snapshot: snap, progress, invocation, attempt },
@@ -968,74 +1043,89 @@ export const run = internalAction({
         pairsRead: progress.paid.length,
       }
     }
-    const result = await reconcileWhenIndexed(
-      {
-        snapshot: async () => {
-          snapshots++
-          if (snapshots === 1 && resume) return resume.snapshot
-          if (snapshots > 1) attempt++
-          const snap = await ctx.runQuery(
-            internal.chain.tabReconcile.snapshot,
-            {
-              reader: args.reader,
-              ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
-              ...(args.writer !== undefined ? { writer: args.writer } : {}),
-            }
-          )
-          return snap
-            ? {
-                tabAccountId: snap.tabAccountId,
-                readerAddress: snap.readerAddress,
-                tabContractId: snap.tabContractId,
-                digest: snap.digest,
-                pairs: snap.pairs,
-                unmarkedKeyIds: snap.unmarkedKeyIds,
+    let result: ReconcileResult
+    try {
+      result = await reconcileWhenIndexed(
+        {
+          snapshot: async () => {
+            snapshots++
+            if (snapshots === 1 && resume) return resume.snapshot
+            if (snapshots > 1) attempt++
+            const snap = await ctx.runQuery(
+              internal.chain.tabReconcile.snapshot,
+              {
+                reader: args.reader,
+                ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+                ...(args.writer !== undefined ? { writer: args.writer } : {}),
               }
-            : null
+            )
+            return snap
+              ? {
+                  tabAccountId: snap.tabAccountId,
+                  readerAddress: snap.readerAddress,
+                  tabContractId: snap.tabContractId,
+                  digest: snap.digest,
+                  pairs: snap.pairs,
+                  unmarkedKeyIds: snap.unmarkedKeyIds,
+                }
+              : null
+          },
+          readChain: async (snap) => {
+            reads++
+            const from =
+              reads === 1 && snapshots === 1 && resume
+                ? resume.progress
+                : NEW_READ
+            if (reads > 1) return continueWith(snap, from)
+            const step = await advanceRead(
+              rpc,
+              chain,
+              snap.tabContractId,
+              snap.readerAddress,
+              snap.pairs,
+              snap.unmarkedKeyIds,
+              from
+            )
+            return 'progress' in step
+              ? continueWith(snap, step.progress)
+              : step.read
+          },
+          coveredLedger: async () =>
+            coveredLedgerOf(
+              await ctx.runQuery(internal.chain.indexer.readCursor, {}),
+              chain.chainEpoch
+            ),
+          reconcile: (snap, read) =>
+            ctx.runMutation(internal.chain.tabReconcile.reconcile, {
+              tabAccountId: snap.tabAccountId,
+              digest: snap.digest,
+              pairs: snap.pairs,
+              chain: read,
+              apply: args.apply === true,
+              ...(args.note ? { note: args.note } : {}),
+            }),
+          now: () => Date.now(),
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         },
-        readChain: async (snap) => {
-          reads++
-          const from =
-            reads === 1 && snapshots === 1 && resume
-              ? resume.progress
-              : NEW_READ
-          if (reads > 1) return continueWith(snap, from)
-          const step = await advanceRead(
-            rpc,
-            chain,
-            snap.tabContractId,
-            snap.readerAddress,
-            snap.pairs,
-            snap.unmarkedKeyIds,
-            from
-          )
-          return 'progress' in step
-            ? continueWith(snap, step.progress)
-            : step.read
-        },
-        coveredLedger: async () =>
-          coveredLedgerOf(
-            await ctx.runQuery(internal.chain.indexer.readCursor, {}),
-            chain.chainEpoch
-          ),
-        reconcile: (snap, read) =>
-          ctx.runMutation(internal.chain.tabReconcile.reconcile, {
-            tabAccountId: snap.tabAccountId,
-            digest: snap.digest,
-            pairs: snap.pairs,
-            chain: read,
-            apply: args.apply === true,
-            ...(args.note ? { note: args.note } : {}),
-          }),
-        now: () => Date.now(),
-        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      },
-      {
-        waitMs: INDEXER_WAIT_MS,
-        pollMs: INDEXER_POLL_MS,
-        attempts: RECONCILE_ATTEMPTS - attempt,
-      }
-    )
+        {
+          waitMs: INDEXER_WAIT_MS,
+          pollMs: INDEXER_POLL_MS,
+          attempts: RECONCILE_ATTEMPTS - attempt,
+        }
+      )
+    } catch (error) {
+      // An RPC error or a read that moved every time: the result line says
+      // so, and the fence (if any) stays.
+      console.log(
+        'tabReconcile.run result',
+        JSON.stringify({
+          reader: args.reader,
+          invocation,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      )
+      throw error
+    }
     if (invocation > 1 && result.status !== 'continuing') {
       console.log(
         'tabReconcile.run result',
@@ -1083,27 +1173,49 @@ async function staleReserves(
 }
 
 /** Accounts that wait for a reconciliation (`reconcileRequired`). */
+/**
+ * Accounts that take no tab tip until a reconciliation, one row each:
+ * `reconcileRequired` (an absolute balance that could not be applied, with
+ * its event and ledger) or `orderFence` (events possibly handled out of
+ * chain order, with its reason), oldest first.
+ */
 async function reconcileRequired(ctx: QueryCtx, limit: number) {
-  const accounts = await ctx.db
+  const required = await ctx.db
     .query('tabAccounts')
     .withIndex('by_reconcile_required', (q) =>
       q.gt('reconcileRequired.since', 0)
     )
     .take(limit)
-  return accounts.map((account) => ({
-    tabAccountId: account._id as string,
-    readerAddress: account.readerAddress,
-    status: account.status,
-    eventId: account.reconcileRequired!.eventId,
-    ledger: account.reconcileRequired!.ledger,
-    since: account.reconcileRequired!.since,
-  }))
+  const fenced = await ctx.db
+    .query('tabAccounts')
+    .withIndex('by_order_fence', (q) => q.gt('orderFence.since', 0))
+    .take(limit)
+  const byId = new Map(
+    [...required, ...fenced].map((a) => [String(a._id), a] as const)
+  )
+  return [...byId.values()]
+    .map((account) => ({
+      tabAccountId: account._id as string,
+      readerAddress: account.readerAddress,
+      status: account.status,
+      eventId: account.reconcileRequired?.eventId ?? null,
+      ledger: account.reconcileRequired?.ledger ?? null,
+      /** Why the account is fenced (`orderFence.reason`), or null. */
+      fence: account.orderFence?.reason ?? null,
+      since: Math.min(
+        account.reconcileRequired?.since ?? Infinity,
+        account.orderFence?.since ?? Infinity
+      ),
+    }))
+    .sort((x, y) => x.since - y.since)
+    .slice(0, limit)
 }
 
 /**
- * Accounts whose absolute balance event could not be applied because more
- * debits followed it than one transaction may read. They take no tab tip
- * until `run` reconciles them (or a newer absolute balance applies).
+ * Accounts that take no tab tip until `run` reconciles them: an absolute
+ * balance event that could not be applied because more debits followed it
+ * than one transaction may read (or a newer absolute balance applies), or
+ * a fence after events handled out of chain order.
  */
 export const listReconcileRequired = internalQuery({
   args: { limit: v.optional(v.number()) },

@@ -282,12 +282,21 @@ export const tabTables = {
       v.object({ eventId: v.string(), ledger: v.number(), since: v.number() })
     ),
     /**
-     * Set when events of this reader were handled out of chain order (an
-     * operator backfill, a re-dispatch, a grant event without its key): the
-     * mirror is exact only in chain order, so the account accepts no tab tip
-     * until a reconciliation against the contract clears it.
+     * Set when events of this reader may have been handled out of chain
+     * order: an operator backfill (`backfill`), an event older than
+     * `lastEventId` (`out_of_order`), a handler that threw
+     * (`handler_error`), a grant event without its key
+     * (`grant_without_key`). The mirror is exact only in chain order, so the
+     * account accepts no tab tip until a reconciliation against the
+     * contract clears it.
      */
     orderFence: v.optional(v.object({ since: v.number(), reason: v.string() })),
+    /**
+     * The newest Tab event id handled for this account (its high-water
+     * mark). An older event handled after it is out of chain order and
+     * fences the account (`orderFence`, `out_of_order`).
+     */
+    lastEventId: v.optional(v.string()),
     /** RPC id of the newest event that set `status`. */
     statusEventId: v.optional(v.string()),
     /**
@@ -311,7 +320,8 @@ export const tabTables = {
     .index('by_reader', ['readerAddress'])
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
-    .index('by_reconcile_required', ['reconcileRequired.since']),
+    .index('by_reconcile_required', ['reconcileRequired.since'])
+    .index('by_order_fence', ['orderFence.since']),
 
   tabSessionKeys: defineTable({
     network: chainNetworkValidator,
@@ -802,6 +812,12 @@ export const chainTables = {
       v.literal('orphan'),
       v.literal('error')
     ),
+    /**
+     * When a handler first ran for this row (ms). A row dispatched again
+     * after that (forced back to `pending`, an `error` retried) is handled
+     * again idempotently and is not counted as out of chain order.
+     */
+    firstHandledAt: v.optional(v.number()),
   })
     .index('by_event_id', ['eventId'])
     .index('by_type_ledger', ['type', 'ledger'])

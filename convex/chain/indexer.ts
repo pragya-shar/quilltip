@@ -558,7 +558,8 @@ export const replayFrom = internalMutation({
  * reach the handlers out of chain order, and the tab mirror is exact only in
  * chain order, so every Tab account it touches is fenced (`orderFence`)
  * until a reconciliation. `inChainOrder` is for callers that hand whole
- * transactions in chain order (tests).
+ * transactions in chain order (tests): nothing is fenced, whatever the
+ * order, so a test can check that the handlers agree in any order.
  */
 export const ingestBackfill = internalMutation({
   args: {
@@ -573,7 +574,7 @@ export const ingestBackfill = internalMutation({
       network: chain.network,
       chainEpoch: chain.chainEpoch,
       now: Date.now(),
-      ...(args.inChainOrder ? {} : { fence: 'backfill' }),
+      ...(args.inChainOrder ? { inChainOrder: true } : { fence: 'backfill' }),
     })
   },
 })
