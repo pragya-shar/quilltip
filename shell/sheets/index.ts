@@ -6,7 +6,7 @@
  * sheet opens. Ids are unique across packages (scripts/system/sheets.test.ts).
  */
 import type { SheetDeclaration, SheetDeclarations } from './types'
-import { sheets as newcomer } from './newcomer'
+import { sheets as firstTipSheets } from './newcomer'
 import { sheets as ops } from './ops'
 import { sheets as pocket } from './pocket'
 import { sheets as read } from './read'
@@ -20,6 +20,11 @@ import { sheets as writer } from './writer'
 import { sheets as you } from './you'
 
 export type { SheetBodyProps, SheetDeclaration } from './types'
+
+// The first-tip sheet is declared only in a build with that path on
+// (NEXT_PUBLIC_FIRST_TIP=passkey): with it off, none of it is in a first load.
+const newcomer: SheetDeclarations =
+  process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey' ? firstTipSheets : {}
 
 export const SHEET_PACKAGES = {
   newcomer,
