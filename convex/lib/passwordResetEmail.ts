@@ -82,8 +82,10 @@ export const ResendPasswordReset = Email({
     ...rest: unknown[]
   ) {
     const ctx = rest[0] as ActionCtx
+    // `to` is the stored id, in the shape earlier code also accepts, so a
+    // job queued across a deploy or a rollback runs (`sendResetEmail`).
     await ctx.scheduler.runAfter(0, internal.passwordReset.sendResetEmail, {
-      accountId,
+      to: accountId,
       code: token,
     })
   },

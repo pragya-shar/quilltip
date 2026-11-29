@@ -44,18 +44,28 @@ export type PlanSummary = {
   complete: boolean
 }
 
+/** A page file that cannot be used; its message is fixed text only. */
+class PageError extends Error {}
+
 /**
  * The JSON object a page file holds. The file also holds the tool's own
  * lines; the result is the text from the first line that starts with "{".
  */
 export function pageFromText(text: string): PlanPage {
   const start = text.search(/^\{/m)
-  if (start < 0) throw new Error('No dry run result in this file.')
-  const page = JSON.parse(text.slice(start)) as {
+  if (start < 0) throw new PageError('No dry run result in this file.')
+  let page: {
     rows?: unknown
     startCursor?: unknown
     continueCursor?: unknown
     isDone?: unknown
+  }
+  try {
+    page = JSON.parse(text.slice(start))
+  } catch {
+    // The parser's own message can quote the text it stopped at, which may
+    // be part of an address: a fixed message only.
+    throw new PageError('This file is not valid JSON.')
   }
   if (
     !Array.isArray(page.rows) ||
@@ -63,7 +73,7 @@ export function pageFromText(text: string): PlanPage {
     (page.startCursor !== null && typeof page.startCursor !== 'string') ||
     typeof page.continueCursor !== 'string'
   ) {
-    throw new Error('This file is not a page of auth:planEmailKeys.')
+    throw new PageError('This file is not a page of auth:planEmailKeys.')
   }
   for (const row of page.rows as PlanRow[]) {
     if (
@@ -73,7 +83,7 @@ export function pageFromText(text: string): PlanPage {
       typeof row.sharesKey !== 'boolean' ||
       typeof row.keyed !== 'boolean'
     ) {
-      throw new Error('A row is not in the dry run shape.')
+      throw new PageError('A row is not in the dry run shape.')
     }
   }
   return {
@@ -136,9 +146,20 @@ export function runEmailKeysPlan(files: string[]): number {
     console.error('Usage: bun scripts/email-keys-plan.ts <page.json> …')
     return 2
   }
-  const summary = summarizePlan(
-    files.map((file) => pageFromText(fs.readFileSync(file, 'utf8')))
-  )
+  const pages: PlanPage[] = []
+  for (const file of files) {
+    try {
+      pages.push(pageFromText(fs.readFileSync(file, 'utf8')))
+    } catch (error) {
+      // Only this file's own fixed messages, or that it cannot be read: never
+      // a stack or a parser message, which could quote part of an address.
+      const own =
+        error instanceof PageError ? error.message : 'It cannot be read.'
+      console.error(`${file}: ${own} No account IDs can be used.`)
+      return 1
+    }
+  }
+  const summary = summarizePlan(pages)
   console.log(
     [
       `Accounts: ${summary.accounts} (keyed: ${summary.keyed}).`,
