@@ -17,7 +17,10 @@ import {
   AGGREGATE_LIMIT,
   LIST_LIMIT,
   chainArticleFor,
+  SENT_READ_LIMIT,
   clampPageSize,
+  notUnacceptedTabRow,
+  sentPageOptions,
   contractVersionOf,
   countsAsPaid,
   ownTipFields,
@@ -126,19 +129,27 @@ export const getArticleTipStats = query({
 // (PREPARED / SUBMITTED / CONFIRMED / MISMATCH / FAILED / EXPIRED for v2, and
 // PENDING / CONFIRMED / FAILED / FRAUDULENT for v1) so the tipper sees
 // in-flight and rejected tips in their own history — do NOT add a status
-// filter here. Every row is labelled by `contractVersion`. At most
-// `LIST_LIMIT` rows; use `listMySentTips` to page.
+// filter here. The one exception is a tab tip that was never accepted
+// (`notUnacceptedTabRow`, #739): it moved no value, so it is not a sent tip.
+// That filter runs inside the indexed scan before the limit, which stops at
+// `LIST_LIMIT` rows to show or `SENT_READ_LIMIT` rows read. Every row is
+// labelled by `contractVersion`. Use `listMySentTips` to page.
 export const getUserSentTips = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return []
 
-    const tips = await ctx.db
+    const { page: tips } = await ctx.db
       .query('tips')
       .withIndex('by_tipper', (q) => q.eq('tipperId', userId))
       .order('desc')
-      .take(LIST_LIMIT)
+      .filter(notUnacceptedTabRow)
+      .paginate({
+        cursor: null,
+        numItems: LIST_LIMIT,
+        maximumRowsRead: SENT_READ_LIMIT,
+      })
 
     return await Promise.all(
       tips.map(async (tip) => {
@@ -161,7 +172,13 @@ export const getUserSentTips = query({
   },
 })
 
-/** Paginated tip history of the caller (every status), newest first. */
+/**
+ * Paginated tip history of the caller (every status but unaccepted tab tips),
+ * newest first. A page reads at most `SENT_READ_LIMIT` rows, so a page can end
+ * at that cap with fewer than `numItems` rows, even none, and `isDone` false.
+ * No client pages this list today; a caller that does must keep offering more
+ * while `isDone` is false, whatever the length of the last page.
+ */
 export const listMySentTips = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
@@ -171,10 +188,8 @@ export const listMySentTips = query({
       .query('tips')
       .withIndex('by_tipper', (q) => q.eq('tipperId', userId))
       .order('desc')
-      .paginate({
-        ...args.paginationOpts,
-        numItems: clampPageSize(args.paginationOpts.numItems),
-      })
+      .filter(notUnacceptedTabRow)
+      .paginate(sentPageOptions(args.paginationOpts))
     const page = await Promise.all(
       result.page.map(async (tip) => ({
         ...ownTipFields(tip),

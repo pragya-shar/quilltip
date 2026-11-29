@@ -2,6 +2,7 @@ import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import type { Id } from '@/types/convex'
 import { articleHref } from '@/lib/library/bookmarks'
+import { isUnacceptedTabRow } from '@/convex/lib/unacceptedTabTips'
 
 export type TipActivitySources = {
   sentArticles: FunctionReturnType<typeof api.tips.getUserSentTips>
@@ -45,17 +46,14 @@ export type TipActivityItem = ActivityBase &
   )
 
 /**
- * A tab tip that was prepared but never accepted (#706): a refused or
- * abandoned submit leaves it `PREPARED`, and the expiry cron moves it to
- * `EXPIRED`. It moved no value, so it is not a sent tip.
+ * A tab tip that was prepared but never accepted (#706): the one rule in
+ * `convex/lib/unacceptedTabTips.ts`, which the sent-tip reads also apply
+ * (#739). Kept here as a second guard on the rows the history shows.
  */
 export function isUnacceptedTabTip(
   item: Pick<ActivityBase, 'channel' | 'status'>
 ): boolean {
-  return (
-    item.channel === 'tab' &&
-    (item.status === 'PREPARED' || item.status === 'EXPIRED')
-  )
+  return isUnacceptedTabRow(item)
 }
 
 /** The rows of the tip history, newest first, without unaccepted tab tips. */

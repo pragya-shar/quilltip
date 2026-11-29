@@ -14,7 +14,14 @@ import {
   type StoredTippedEvent,
 } from '../../convex/lib/chain/submissionStore'
 import { recipientShares } from '../../convex/lib/v2Earnings'
-import { AGGREGATE_LIMIT, MAX_PAGE_SIZE } from '../../convex/lib/tipReads'
+import {
+  AGGREGATE_LIMIT,
+  LIST_LIMIT,
+  MAX_PAGE_SIZE,
+  SENT_READ_LIMIT,
+  isUnacceptedTabRow,
+  sentPageOptions,
+} from '../../convex/lib/tipReads'
 import { AUTHOR, CORE, OTHER_AUTHOR, TIPPER, TOKEN } from '../chain/fixtures'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
@@ -1019,4 +1026,337 @@ describe('earnings sync robustness', () => {
       v2TipCount: 1,
     })
   })
+})
+
+/**
+ * The sent-tip reads leave out tab tips that were never accepted (#739),
+ * inside the indexed scan before the limit, with the same rule the code
+ * paths use (`isUnacceptedTabRow`).
+ */
+describe('sent tips without unaccepted tab tips (#739)', () => {
+  const STATUSES = [
+    'PENDING',
+    'CONFIRMING',
+    'CONFIRMED',
+    'FAILED',
+    'FRAUDULENT',
+    'UNVERIFIED',
+    'PREPARED',
+    'SUBMITTED',
+    'MISMATCH',
+    'EXPIRED',
+    'ACCEPTED',
+    'SETTLED',
+    'SHORTFALL',
+    'UNPAID',
+    'REJECTED',
+    'VOID_RESET',
+  ]
+  const CHANNELS = [undefined, 'direct', 'batch', 'tab'] as const
+
+  async function sentRow(
+    t: T,
+    s: Seeded,
+    table: 'tips' | 'highlightTips',
+    fields: { status: string; channel?: 'direct' | 'batch' | 'tab' }
+  ) {
+    return t.run(async ({ db }) => {
+      const now = Date.now()
+      const row = {
+        articleId: s.articleId,
+        tipperId: s.readerId,
+        authorId: s.authorId,
+        articleTitle: 'Words',
+        articleSlug: 'words',
+        amountUsd: 0.1,
+        amountCents: 10,
+        stellarNetwork: 'TESTNET',
+        contractVersion: 'v2' as const,
+        ...(fields.channel ? { channel: fields.channel } : {}),
+        status: fields.status,
+        createdAt: now,
+        updatedAt: now,
+      }
+      return table === 'tips'
+        ? ((await db.insert('tips', row)) as string)
+        : ((await db.insert('highlightTips', {
+            ...row,
+            highlightId: 'h1',
+            highlightText: 'words',
+            startOffset: 0,
+            endOffset: 5,
+          })) as string)
+    })
+  }
+
+  const reader = (t: T, s: Seeded) => asUser(t, s.readerId)
+  const page = (numItems: number) => ({
+    paginationOpts: { numItems, cursor: null },
+  })
+
+  it('the query filter and isUnacceptedTabRow agree on every status and channel', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    const expected: string[] = []
+    for (const status of STATUSES)
+      for (const channel of CHANNELS) {
+        const id = await sentRow(t, s, 'tips', { status, channel })
+        if (!isUnacceptedTabRow({ status, channel })) expected.push(id)
+      }
+    // Only tab PREPARED and tab EXPIRED are left out.
+    expect(expected).toHaveLength(STATUSES.length * CHANNELS.length - 2)
+    const listed = await reader(t, s).query(api.tips.listMySentTips, page(100))
+    expect(listed.page.map((r) => r._id as string).sort()).toEqual(
+      [...expected].sort()
+    )
+    const array = await reader(t, s).query(api.tips.getUserSentTips, {})
+    expect(array.map((r) => r._id as string).sort()).toEqual(
+      [...expected].sort()
+    )
+  })
+
+  it('120 unaccepted tab tips newer than 3 real ones: the lists still show the 3, and a wallet tip in flight stays', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    const real: string[] = []
+    const realPassages: string[] = []
+    real.push(
+      await sentRow(t, s, 'tips', { status: 'CONFIRMED', channel: 'direct' })
+    )
+    real.push(
+      await sentRow(t, s, 'tips', { status: 'SETTLED', channel: 'tab' })
+    )
+    // A wallet tip in flight is a sent tip.
+    real.push(
+      await sentRow(t, s, 'tips', { status: 'PREPARED', channel: 'direct' })
+    )
+    realPassages.push(
+      await sentRow(t, s, 'highlightTips', {
+        status: 'ACCEPTED',
+        channel: 'tab',
+      })
+    )
+    for (let i = 0; i < 120; i += 1) {
+      const status = i % 2 ? 'PREPARED' : 'EXPIRED'
+      await sentRow(t, s, 'tips', { status, channel: 'tab' })
+      await sentRow(t, s, 'highlightTips', { status, channel: 'tab' })
+    }
+    const ids = (rows: { _id: unknown }[]) =>
+      rows.map((r) => r._id as string).sort()
+    expect(ids(await reader(t, s).query(api.tips.getUserSentTips, {}))).toEqual(
+      [...real].sort()
+    )
+    expect(
+      ids(await reader(t, s).query(api.highlightTips.getByTipper, {}))
+    ).toEqual(realPassages)
+    const listed = await reader(t, s).query(api.tips.listMySentTips, page(10))
+    expect(ids(listed.page)).toEqual([...real].sort())
+    const passages = await reader(t, s).query(
+      api.highlightTips.listMySent,
+      page(10)
+    )
+    expect(ids(passages.page)).toEqual(realPassages)
+  })
+
+  it('reads at most SENT_READ_LIMIT rows: real tips behind more unaccepted rows than that are not reached in one read', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    await sentRow(t, s, 'tips', { status: 'CONFIRMED', channel: 'direct' })
+    for (let i = 0; i < SENT_READ_LIMIT + 50; i += 1)
+      await sentRow(t, s, 'tips', { status: 'EXPIRED', channel: 'tab' })
+    // The read stops at the cap and returns what it found, without an error.
+    expect(await reader(t, s).query(api.tips.getUserSentTips, {})).toEqual([])
+  }, 120_000)
+})
+
+/** The bounds of the sent-tip reads and who can read them (#739). */
+describe('sent tip read bounds and ownership (#739)', () => {
+  type SentTable = 'tips' | 'highlightTips'
+
+  /** Inserts `count` rows for one tipper in one transaction, oldest first. */
+  async function sentRows(
+    t: T,
+    s: Seeded,
+    table: SentTable,
+    count: number,
+    fields: {
+      status: string
+      channel?: 'direct' | 'batch' | 'tab'
+      tipperId?: Id<'users'>
+    }
+  ): Promise<string[]> {
+    return t.run(async ({ db }) => {
+      const ids: string[] = []
+      for (let i = 0; i < count; i += 1) {
+        const now = Date.now()
+        const row = {
+          articleId: s.articleId,
+          tipperId: fields.tipperId ?? s.readerId,
+          authorId: s.authorId,
+          articleTitle: 'Words',
+          articleSlug: 'words',
+          amountUsd: 0.1,
+          amountCents: 10,
+          stellarNetwork: 'TESTNET',
+          contractVersion: 'v2' as const,
+          ...(fields.channel ? { channel: fields.channel } : {}),
+          status: fields.status,
+          createdAt: now,
+          updatedAt: now,
+        }
+        ids.push(
+          table === 'tips'
+            ? ((await db.insert('tips', row)) as string)
+            : ((await db.insert('highlightTips', {
+                ...row,
+                highlightId: 'h1',
+                highlightText: 'words',
+                startOffset: 0,
+                endOffset: 5,
+              })) as string)
+        )
+      }
+      return ids
+    })
+  }
+
+  const page = (numItems: number, maximumRowsRead?: number) => ({
+    paginationOpts: {
+      numItems,
+      cursor: null,
+      ...(maximumRowsRead === undefined ? {} : { maximumRowsRead }),
+    },
+  })
+
+  it('pins the bounds: 100 rows to show, 1000 rows read, pages of at most 100', () => {
+    expect(LIST_LIMIT).toBe(100)
+    expect(SENT_READ_LIMIT).toBe(1_000)
+    expect(MAX_PAGE_SIZE).toBe(100)
+  })
+
+  it('sentPageOptions: a client may lower the rows read, not raise them, and the page size is clamped', () => {
+    const cursor = 'cursor-1'
+    // Above the cap: the cap.
+    expect(
+      sentPageOptions({ numItems: 10, cursor, maximumRowsRead: 5_000 })
+    ).toEqual({ numItems: 10, cursor, maximumRowsRead: SENT_READ_LIMIT })
+    // Below the cap: kept.
+    expect(
+      sentPageOptions({ numItems: 10, cursor, maximumRowsRead: 10 })
+    ).toEqual({ numItems: 10, cursor, maximumRowsRead: 10 })
+    // Absent: the cap.
+    expect(sentPageOptions({ numItems: 10, cursor })).toEqual({
+      numItems: 10,
+      cursor,
+      maximumRowsRead: SENT_READ_LIMIT,
+    })
+    // At the cap: the cap.
+    expect(
+      sentPageOptions({ numItems: 10, cursor, maximumRowsRead: 1_000 })
+        .maximumRowsRead
+    ).toBe(1_000)
+    // The page size is clamped to 100, and to at least 1.
+    expect(sentPageOptions({ numItems: 10_000, cursor }).numItems).toBe(100)
+    expect(sentPageOptions({ numItems: 0, cursor }).numItems).toBe(1)
+    expect(
+      sentPageOptions({ numItems: 500, cursor, maximumRowsRead: 5_000 })
+    ).toEqual({ numItems: 100, cursor, maximumRowsRead: 1_000 })
+  })
+
+  it('the array reads show at most 100 rows, newest first', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    for (const table of ['tips', 'highlightTips'] as const) {
+      const ids = await sentRows(t, s, table, LIST_LIMIT + 5, {
+        status: 'CONFIRMED',
+        channel: 'direct',
+      })
+      vi.advanceTimersByTime(1)
+      const newest = [...ids].reverse().slice(0, LIST_LIMIT)
+      const rows =
+        table === 'tips'
+          ? await asUser(t, s.readerId).query(api.tips.getUserSentTips, {})
+          : await asUser(t, s.readerId).query(api.highlightTips.getByTipper, {})
+      expect([table, rows.map((r) => r._id as string)]).toEqual([table, newest])
+    }
+  })
+
+  it('another reader gets none of the tipper’s rows from any sent read', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    for (const table of ['tips', 'highlightTips'] as const) {
+      await sentRows(t, s, table, 3, { status: 'CONFIRMED', channel: 'direct' })
+    }
+    const own = {
+      tips: await sentRows(t, s, 'tips', 1, {
+        status: 'CONFIRMED',
+        channel: 'direct',
+        tipperId: s.coAuthorId,
+      }),
+      highlightTips: await sentRows(t, s, 'highlightTips', 1, {
+        status: 'CONFIRMED',
+        channel: 'direct',
+        tipperId: s.coAuthorId,
+      }),
+    }
+    const other = asUser(t, s.coAuthorId)
+    const ids = (rows: { _id: unknown }[]) => rows.map((r) => r._id as string)
+    expect(ids(await other.query(api.tips.getUserSentTips, {}))).toEqual(
+      own.tips
+    )
+    expect(ids(await other.query(api.highlightTips.getByTipper, {}))).toEqual(
+      own.highlightTips
+    )
+    expect(
+      ids((await other.query(api.tips.listMySentTips, page(100))).page)
+    ).toEqual(own.tips)
+    expect(
+      ids((await other.query(api.highlightTips.listMySent, page(100))).page)
+    ).toEqual(own.highlightTips)
+    // Signed out: nothing.
+    expect(await t.query(api.tips.getUserSentTips, {})).toEqual([])
+    expect(await t.query(api.highlightTips.getByTipper, {})).toEqual([])
+    expect(await t.query(api.highlightTips.listMySent, page(10))).toEqual({
+      page: [],
+      isDone: true,
+      continueCursor: '',
+    })
+  })
+
+  it('every sent read stops at 1000 rows read, also when the client asks for more; a page continues past the cap', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    const real: Record<SentTable, string[]> = { tips: [], highlightTips: [] }
+    for (const table of ['tips', 'highlightTips'] as const) {
+      // One real tip, then more unaccepted tab tips than one read reaches.
+      real[table] = await sentRows(t, s, table, 1, {
+        status: 'CONFIRMED',
+        channel: 'direct',
+      })
+      await sentRows(t, s, table, SENT_READ_LIMIT + 50, {
+        status: 'EXPIRED',
+        channel: 'tab',
+      })
+    }
+    const reader = asUser(t, s.readerId)
+    const ids = (rows: { _id: unknown }[]) => rows.map((r) => r._id as string)
+
+    // The array reads return what the first 1000 rows held: nothing.
+    expect(await reader.query(api.tips.getUserSentTips, {})).toEqual([])
+    expect(await reader.query(api.highlightTips.getByTipper, {})).toEqual([])
+
+    for (const [name, list] of [
+      ['tips', api.tips.listMySentTips],
+      ['highlightTips', api.highlightTips.listMySent],
+    ] as const) {
+      // A client asking to read 5000 rows still reads 1000.
+      const first = await reader.query(list, page(10, 5_000))
+      expect([name, first.page, first.isDone]).toEqual([name, [], false])
+      // The next page reads the rest and reaches the real tip.
+      const next = await reader.query(list, {
+        paginationOpts: { numItems: 10, cursor: first.continueCursor },
+      })
+      expect([name, ids(next.page)]).toEqual([name, real[name]])
+    }
+  }, 120_000)
 })
