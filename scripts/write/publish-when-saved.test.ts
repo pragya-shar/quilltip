@@ -137,6 +137,23 @@ describe('a publish refused as changed is asked again only with the words the wr
     await expect(retry).resolves.toBe(250)
   })
 
+  it('a subscription that calls its listener at once is still ended', async () => {
+    const listeners = new Set<() => void>()
+    const draft = {
+      record: {
+        baseUpdatedAt: 200 as number | null,
+        baseFingerprint: 'what I saw',
+      },
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        listener()
+        return () => listeners.delete(listener)
+      },
+    }
+    await expect(retryBase(draft, 200, 'what I saw')).resolves.toBe(200)
+    expect(listeners.size).toBe(0)
+  })
+
   it('the copy is not heard in time, or there is nothing to compare: the refusal stands', async () => {
     const { draft } = hearing(100, 'what I saw')
     const retry = retryBase(draft, 200, 'what I saw')

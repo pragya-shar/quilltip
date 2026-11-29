@@ -125,6 +125,9 @@ export function retryBase(
     }
     timer = timers.setTimeout(() => done(null), waitMs)
     stop = draft.subscribe(check)
-    check()
+    // A subscription that called the listener at once may have finished
+    // before `stop` was assigned: end it now.
+    if (finished) stop()
+    else check()
   })
 }
