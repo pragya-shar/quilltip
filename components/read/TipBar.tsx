@@ -594,6 +594,7 @@ export function TipBar({
       articleHref: article.href,
       anchor: passage?.anchor ?? null,
       funded: deviceAmount !== null && available >= deviceAmount.cents,
+      cause: live?.keyCause ?? null,
     }
     sheetStack.open(NO_KEY_TIP_SHEET, props)
   }
