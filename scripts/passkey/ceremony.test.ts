@@ -791,31 +791,83 @@ describe('the lost passkey across a reload', () => {
     }
   })
 
-  it('starts over only once the lost answer can no longer arrive', async () => {
-    const ends = now + 5 * 60_000
-    const store = memoryStore(ID, ends)
+  it("starts over only on the bound sign-in's answer that this passkey made no account", async () => {
+    const store = memoryStore(ID, now - 10 * 60_000)
     const c = createCeremony('register', {
       begin,
       signIn,
       now: () => now,
       lost: store,
     })
-    const saved = now
-    try {
-      expect(c.canStartOver()).toBe(false)
-      expect(c.forgetLost()).toBe(false)
+    const refused = (code: string) => ({
+      ok: false as const,
+      failure: { kind: 'refused' as const, code },
+      credentialId: ID,
+    })
+    // Long after the end, without that answer, nothing is forgotten: the
+    // lost answer may have made the account.
+    for (const answer of [
+      { ok: true as const, credentialId: ID },
+      { ok: false as const, failure: { kind: 'cancelled' as const } },
+      refused('PASSKEY_NOT_RECOGNIZED'),
+      { ...refused('PASSKEY_NO_ACCOUNT'), notYet: true as const, retryAt: 1 },
+      {
+        ...refused('PASSKEY_NO_ACCOUNT'),
+        noAccount: true as const,
+        credentialId: 'BBBBBBBBBBBBBBBBBBBBBB',
+      },
+    ]) {
+      expect(c.forgetLost(answer)).toBe(false)
       expect(store.held()).toBe(ID)
       expect(c.lostCredential()).toBe(ID)
-      now = ends + 60_000 - 1
-      expect(c.canStartOver()).toBe(false)
-      now = ends + 60_000
-      expect(c.canStartOver()).toBe(true)
-      expect(c.forgetLost()).toBe(true)
-      expect(store.held()).toBeNull()
-      expect(c.lostPasskey()).toBeNull()
+    }
+    expect(
+      c.forgetLost({ ...refused('PASSKEY_NO_ACCOUNT'), noAccount: true })
+    ).toBe(true)
+    expect(store.held()).toBeNull()
+    expect(c.lostPasskey()).toBeNull()
+    c.dispose()
+  })
+
+  it('renews no challenge while the page is hidden; a shown page renews', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let visibility = 'hidden'
+    vi.stubGlobal('document', {
+      get visibilityState() {
+        return visibility
+      },
+    })
+    const saved = now
+    // The page's clock moves with the timers.
+    const pass = async (ms: number) => {
+      now += ms
+      await vi.advanceTimersByTimeAsync(ms)
+    }
+    try {
+      const c = createCeremony('register', {
+        begin,
+        signIn,
+        now: () => now,
+      })
+      await c.prepare()
+      expect(begin).toHaveBeenCalledTimes(1)
+      await pass(5 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(1)
+      c.dispose()
+      visibility = 'visible'
+      const d = createCeremony('register', {
+        begin,
+        signIn,
+        now: () => now,
+      })
+      await d.prepare()
+      expect(begin).toHaveBeenCalledTimes(2)
+      await pass(5 * 60_000)
+      expect(begin).toHaveBeenCalledTimes(3)
+      d.dispose()
     } finally {
       now = saved
-      c.dispose()
+      vi.useRealTimers()
     }
   })
 
@@ -843,7 +895,12 @@ describe('the lost passkey across a reload', () => {
       lost: store,
     })
     expect(begin).not.toHaveBeenCalled()
-    c.forgetLost()
+    c.forgetLost({
+      ok: false,
+      failure: { kind: 'refused', code: 'PASSKEY_NO_ACCOUNT' },
+      credentialId: ID,
+      noAccount: true,
+    })
     expect(store.held()).toBeNull()
     expect(c.lostCredential()).toBeNull()
     // It fetches the next challenge itself, so the next tap can use it.

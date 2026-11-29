@@ -112,7 +112,17 @@ export function isLocalDeployment(
   cfg: PasskeyConfig,
   env: Record<string, string | undefined>
 ): boolean {
-  return cfg.rpId === 'localhost' && !onCloud(env)
+  if (cfg.rpId !== 'localhost') return false
+  // Unset (a test backend) is local; a value that is set must name this
+  // machine, or it is taken as cloud, the safe side.
+  const url = env.CONVEX_CLOUD_URL
+  if (url === undefined) return true
+  try {
+    const host = new URL(url.trim()).hostname
+    return host === '127.0.0.1' || host === 'localhost'
+  } catch {
+    return false
+  }
 }
 
 export function originAllowed(cfg: PasskeyConfig, origin: string): boolean {

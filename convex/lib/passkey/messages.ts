@@ -16,6 +16,8 @@ export const PASSKEY_MESSAGES = {
     'Passkeys are busy right now, so no passkey was made. Nothing was sent. You can try again in a few minutes.',
   PASSKEY_BUSY_NETWORK:
     'No new account can be made from this network right now, so no passkey was made. Nothing was sent.',
+  PASSKEY_NETWORK_FULL:
+    'No new account can be made from this network right now. Your phone saved a passkey named Quilltip that cannot sign in. You can delete it from your passwords.',
   PASSKEY_BUSY_REQUESTS:
     'Many passkey requests are coming from this network right now, so no passkey was made. Nothing was sent. You can try again in a few minutes.',
   PASSKEY_EXISTS: 'This account already has a passkey.',

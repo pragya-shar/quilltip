@@ -368,15 +368,16 @@ async function countedCaller(
   return opened.caller
 }
 
-/** Counts one account made for `caller`, if a caller was counted. */
+/**
+ * Counts one account made for `caller`, if a caller was counted. Past the
+ * count, after the sheet: a passkey was saved and its answer sent, so the
+ * refusal says so (`PASSKEY_NETWORK_FULL`), unlike the one before the sheet.
+ */
 async function countCallerAccount(ctx: MutationCtx, caller: string | null) {
   if (!caller) return
   for (const [key, max, ms] of callerAccountCaps(caller)) {
     if (!(await consumeFixedWindow(ctx, key, max, ms)).ok) {
-      fail(
-        'PASSKEY_BUSY_NETWORK',
-        'Too many new accounts from this network right now.'
-      )
+      fail('PASSKEY_NETWORK_FULL', 'This network made its accounts already.')
     }
   }
 }
@@ -989,9 +990,11 @@ export async function authorizePasskey(
       })
       // A challenge bound to one passkey (the one a create screen just made)
       // says when there is no such passkey here, so that screen can tell a
-      // passkey that made no account from one whose check failed. Credential
-      // ids are public on chain, so this tells a caller nothing new; an
-      // unbound sign-in keeps one answer for both.
+      // passkey that made no account from one whose check failed. Asking
+      // needs the credential id, which is random: it tells whoever holds it
+      // only whether a passkey with that id exists here (a deployed
+      // account's id is on chain anyway). An unbound sign-in keeps one answer
+      // for both.
       if (!stored && issued.credentialId !== null) {
         fail('PASSKEY_NO_ACCOUNT', 'No passkey with that id here.')
       }

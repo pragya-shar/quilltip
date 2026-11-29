@@ -23,9 +23,10 @@ export const GATE_MAX_AGE_MS = 60_000
 /**
  * Registration challenges one caller may be issued per 10 minutes, the
  * length of the shared challenge window (`CHALLENGES_PER_WINDOW`), so one
- * caller takes at most a thirtieth of it. A create screen left open asks
- * for about 2.5 in that time, so this leaves room for several open screens
- * behind one shared address (a home, a campus, a carrier).
+ * caller takes at most a thirtieth of it. A create screen left open and
+ * shown asks for up to 3 in that time, so about 6 such screens behind one
+ * shared address (a home, a campus, a carrier) fit; a seventh is told the
+ * network is busy, and asked again later. A hidden page renews nothing.
  */
 export const CHALLENGES_PER_CALLER = 20
 export const CALLER_CHALLENGE_WINDOW_MS = 10 * 60_000
@@ -35,7 +36,9 @@ export const CALLER_WINDOW_MS = 60 * 60_000
  * New passkey accounts one caller may make, per hour and per day. Checked
  * before the system sheet (so a device is not left with a passkey for
  * nothing) and counted when the account is made. Past either, the person
- * is told the network is busy and offered email (`PASSKEY_BUSY_NETWORK`).
+ * is told so: before the sheet `PASSKEY_BUSY_NETWORK` (no passkey made);
+ * after it, for answers begun together, `PASSKEY_NETWORK_FULL` (a passkey
+ * was saved that cannot sign in).
  */
 export const ACCOUNTS_PER_CALLER_HOUR = 3
 export const ACCOUNTS_PER_CALLER_DAY = 10

@@ -256,11 +256,24 @@ describe('beginRegistration on a hosted deployment', () => {
     expect(
       await code(t.mutation(api.passkeys.beginRegistration, { origin: LOCAL }))
     ).toBe('PASSKEY_UNAVAILABLE')
+    // A value that is set but blank or unreadable is cloud, the safe side.
+    for (const url of ['', '   ', 'not a url']) {
+      process.env.CONVEX_CLOUD_URL = url
+      expect(
+        await code(
+          t.mutation(api.passkeys.beginRegistration, { origin: LOCAL })
+        )
+      ).toBe('PASSKEY_UNAVAILABLE')
+    }
     // On this machine, the same site needs no key.
-    process.env.CONVEX_CLOUD_URL = 'http://127.0.0.1:3210'
-    expect(
-      await code(t.mutation(api.passkeys.beginRegistration, { origin: LOCAL }))
-    ).toBeNull()
+    for (const url of ['http://127.0.0.1:3210', 'http://localhost:3210']) {
+      process.env.CONVEX_CLOUD_URL = url
+      expect(
+        await code(
+          t.mutation(api.passkeys.beginRegistration, { origin: LOCAL })
+        )
+      ).toBeNull()
+    }
   })
 
   it('refuses a call with no signed key: a script cannot skip the route', async () => {
@@ -292,6 +305,19 @@ describe('beginRegistration on a hosted deployment', () => {
     }
     // Requests, not accounts: no account was made.
     expect(await code(begin(t, '203.0.113.7'))).toBe('PASSKEY_BUSY_REQUESTS')
+    // Counted over 10 minutes, not the hour: once the window has passed,
+    // the caller is asked again.
+    const caller = await callerKey(SECRET, '203.0.113.7')
+    await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) => q.eq('key', `passkey-register:${caller}`))
+        .unique()
+      await ctx.db.patch(row!._id, {
+        windowStart: Date.now() - CALLER_CHALLENGE_WINDOW_MS - 1,
+      })
+    })
+    expect(await code(begin(t, '203.0.113.7'))).toBeNull()
     expect(await code(begin(t, '203.0.113.9'))).toBeNull()
     // The rows hold the keyed hash, never the address.
     const keys = await t.run(async (ctx) =>
@@ -377,7 +403,8 @@ describe('beginRegistration on a hosted deployment', () => {
       sends.push(await register(t, '203.0.113.7'))
     }
     for (const send of sends.slice(0, -1)) expect(await code(send())).toBeNull()
-    expect(await code(sends.at(-1)!())).toBe('PASSKEY_BUSY_NETWORK')
+    // After the sheet: a passkey was saved, so its own code and words.
+    expect(await code(sends.at(-1)!())).toBe('PASSKEY_NETWORK_FULL')
     expect(await users(t)).toBe(ACCOUNTS_PER_CALLER_HOUR)
     // The refused account counted nothing against the caps for everyone.
     const all = await t.run((ctx) =>

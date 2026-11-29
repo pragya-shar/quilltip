@@ -63,15 +63,13 @@ export type PasskeyFlow = {
    * the answer can no longer arrive even with no storage.
    */
   lostPasskey(): KeptPasskey | null
-  /** Creating: whether the screen may offer to start over (see `forgetLost`). */
-  canStartOver(): boolean
   /**
-   * Creating: forget the lost passkey so the next tap may make a new one,
-   * after a bound sign-in answered `noAccount`, or when the person chooses to
-   * start over. Only once the lost answer can no longer arrive
-   * (`canStartOver()`); before that it does nothing and returns false.
+   * Creating: forget the lost passkey so the next tap may make a new one.
+   * Only with the bound sign-in's `noAccount` answer for this passkey; any
+   * other answer does nothing and returns false, since the lost answer may
+   * have made the account.
    */
-  forgetLost(): boolean
+  forgetLost(answer: PasskeyResult): boolean
   run(): Promise<PasskeyResult> | null
   dispose(): void
 }
@@ -130,8 +128,7 @@ export function createPasskeyFlow(
     hasFresh: () => ceremony.hasFresh(),
     lostCredential: () => ceremony.lostCredential(),
     lostPasskey: () => ceremony.lostPasskey(),
-    canStartOver: () => ceremony.canStartOver(),
-    forgetLost: () => ceremony.forgetLost(),
+    forgetLost: (answer) => ceremony.forgetLost(answer),
     run() {
       const started = ceremony.run()
       if (!started) return null
@@ -154,6 +151,9 @@ export function createPasskeyFlow(
 }
 
 /**
+ * One screen keeps one bound flow: with nothing kept, the wait counts from
+ * that flow's first answer, so a new flow would start it again.
+ *
  * A sign-in bound to the lost passkey. Signed in: it is no longer lost. The
  * server knows no such passkey (`PASSKEY_NO_ACCOUNT`, for that passkey's own
  * answer) while its lost answer may still arrive late and make the account:

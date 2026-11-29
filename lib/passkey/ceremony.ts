@@ -32,7 +32,6 @@ import { passkeysSupported } from './support'
 
 import {
   CHALLENGE_LIFE_MS,
-  LATE_ANSWER_MARGIN_MS,
   type KeptPasskey,
   type LostStore,
 } from './lostPasskey'
@@ -206,6 +205,12 @@ const NO_CHALLENGE: Prepared = {
   options: null as unknown as Prepared['options'],
 }
 
+function pageHidden(): boolean {
+  return (
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  )
+}
+
 export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
   const now = deps.now ?? Date.now
   let held: Prepared | null = null
@@ -253,7 +258,11 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
     if (timer) clearTimeout(timer)
     const wait = Math.max(1_000, p.expiresAt - now() - RENEW_BEFORE_MS)
     // The old challenge stays held, and usable, until the new one arrives.
+    // A hidden page renews nothing: it asks again when it is shown
+    // (`startPasskeyLoader`), so screens left open in the background do not
+    // use up their network's challenges.
     timer = setTimeout(() => {
+      if (pageHidden()) return
       void prepare().catch(() => deps.onStale?.())
     }, wait)
   }
@@ -427,17 +436,18 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
      * ended, plus a margin for the clocks), so a new passkey cannot lead to
      * a second account: the screen may offer to start over.
      */
-    canStartOver: () =>
-      lost !== null && now() >= lost.answerExpiresAt + LATE_ANSWER_MARGIN_MS,
     /**
      * Creating: forget the lost passkey (here and across a reload) so the
-     * next tap may make a new one; a challenge is fetched for it. Only once
-     * `canStartOver()`: before that, the lost answer may still make the
-     * account. Returns whether it forgot.
+     * next tap may make a new one; a challenge is fetched for it. Only with
+     * the bound sign-in's answer that this passkey made no account here
+     * (`noAccount`, which comes only once the lost answer can no longer
+     * arrive): without it, the lost answer may have made the account, and a
+     * new passkey would make a second one. Returns whether it forgot.
      */
-    forgetLost(): boolean {
+    forgetLost(answer: PasskeyResult): boolean {
       if (kind !== 'register' || !lost) return false
-      if (now() < lost.answerExpiresAt + LATE_ANSWER_MARGIN_MS) return false
+      if (answer.ok || answer.noAccount !== true) return false
+      if (answer.credentialId !== lost.credentialId) return false
       keepLost(null)
       lostPrepared = null
       if (!disposed) void prepare().catch(() => deps.onStale?.())
