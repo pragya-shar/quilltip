@@ -93,10 +93,63 @@
     list-style: none;
   }
   .qt-shelf__item {
+    position: relative;
     display: flex;
     align-items: flex-start;
     gap: var(--qt-space-2);
     border-block-end: 1px solid var(--qt-line);
+    border-radius: var(--qt-radius-tag);
+    transition: background-color var(--qt-dur-quick) var(--qt-ease-out);
+  }
+  /* A row that opens an article: its text, then one Read more link whose
+   * box covers the row, so a tap anywhere opens it. The remove control
+   * sits above that box. */
+  .qt-shelf__row {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+    min-width: 0;
+    padding: var(--qt-space-4) var(--qt-space-1);
+    color: var(--qt-ink);
+  }
+  .qt-shelf__foot {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+  }
+  .qt-shelf__foot > .qt-shelf__meta {
+    flex: 1;
+    min-width: 0;
+  }
+  .qt-shelf__read {
+    flex-shrink: 0;
+    line-height: var(--qt-hit);
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+    text-decoration: none;
+  }
+  .qt-shelf__read::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .qt-shelf__read:focus-visible {
+    outline: none;
+  }
+  .qt-shelf__item:has(.qt-shelf__read:focus-visible) {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: calc(-1 * var(--qt-focus-width));
+  }
+  .qt-shelf__item:has(.qt-shelf__read:active) {
+    background: var(--qt-press);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .qt-shelf__item:has(.qt-shelf__read:hover) {
+      background: var(--qt-hover);
+    }
   }
   .qt-shelf__link {
     display: flex;
@@ -127,6 +180,8 @@
     outline-offset: -2px;
   }
   .qt-shelf__remove {
+    position: relative;
+    z-index: 1;
     flex-shrink: 0;
     margin-block-start: var(--qt-space-3);
   }

@@ -37,7 +37,7 @@ export function ReadingSection({
             const percent = Math.round(place.percent * 100)
             return (
               <li key={place.articleId} className="qt-shelf__item">
-                <AppLink href={place.href} className="qt-shelf__link">
+                <div className="qt-shelf__row">
                   <span
                     className="qt-shelf__title"
                     dir={directionOf(place.title)}
@@ -55,13 +55,24 @@ export function ReadingSection({
                   <span className="qt-shelf__progress" aria-hidden="true">
                     <span style={{ inlineSize: `${percent}%` }} />
                   </span>
-                  <span className="qt-shelf__meta">
-                    {percent}% read
-                    <span aria-hidden="true"> · </span>
-                    <span className="qt-visually-hidden">, </span>
-                    left {dayLabel(place.updatedAt, now).toLowerCase()}
+                  <span className="qt-shelf__foot">
+                    <span className="qt-shelf__meta">
+                      {percent}% read
+                      <span aria-hidden="true"> · </span>
+                      <span className="qt-visually-hidden">, </span>
+                      left {dayLabel(place.updatedAt, now).toLowerCase()}
+                    </span>
+                    {/* The article at the reader's sentence. Its box covers
+                        the row, so a tap anywhere opens it. */}
+                    <AppLink
+                      href={place.href}
+                      className="qt-shelf__read"
+                      aria-label={`Read more: ${place.title}`}
+                    >
+                      Read more
+                    </AppLink>
                   </span>
-                </AppLink>
+                </div>
                 <IconButton
                   icon={CloseIcon}
                   label={`Remove ${place.title} from your Shelf`}

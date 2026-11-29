@@ -44,20 +44,31 @@ export function KeptSection({
           {view.items.map((line) => {
             return (
               <li key={line.id} className="qt-shelf__item">
-                <AppLink href={line.href} className="qt-shelf__link">
+                <div className="qt-shelf__row">
                   <span className="qt-shelf__line" dir={directionOf(line.text)}>
                     <PassageMark state="kept">{line.text}</PassageMark>
                   </span>
-                  <span className="qt-shelf__meta">
-                    <bdi>{line.writer}</bdi>
-                    <span aria-hidden="true"> · </span>
-                    <span className="qt-visually-hidden">, </span>
-                    <bdi>{line.articleTitle}</bdi>
-                    <span aria-hidden="true"> · </span>
-                    <span className="qt-visually-hidden">, </span>
-                    {dayLabel(line.at, now)}
+                  <span className="qt-shelf__foot">
+                    <span className="qt-shelf__meta">
+                      <bdi>{line.writer}</bdi>
+                      <span aria-hidden="true"> · </span>
+                      <span className="qt-visually-hidden">, </span>
+                      <bdi>{line.articleTitle}</bdi>
+                      <span aria-hidden="true"> · </span>
+                      <span className="qt-visually-hidden">, </span>
+                      {dayLabel(line.at, now)}
+                    </span>
+                    {/* The article at the kept line. Its box covers the row,
+                        so a tap anywhere opens it. */}
+                    <AppLink
+                      href={line.href}
+                      className="qt-shelf__read"
+                      aria-label={`Read more: ${line.articleTitle}, at the line you kept`}
+                    >
+                      Read more
+                    </AppLink>
                   </span>
-                </AppLink>
+                </div>
                 <IconButton
                   icon={CloseIcon}
                   label="Remove this line from your Shelf"

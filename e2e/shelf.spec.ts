@@ -105,13 +105,30 @@ test.describe('with script', () => {
   }) => {
     await seed(page, [PLACE])
     await page.goto('/shelf')
+    // One Read more per row, named for its article, covering the row.
     const row = reading(page).getByRole('link', {
-      name: /Notes on a borrowed kitchen/,
+      name: 'Read more: Notes on a borrowed kitchen',
     })
     await expect(row).toHaveAttribute('href', PLACE.href)
-    await expect(row).toContainText(`“${PLACE.sentence}”`)
-    await expect(row).toContainText('46% read')
-    await expect(row).toContainText('left yesterday')
+    await expect(row).toHaveText('Read more')
+    const item = reading(page).getByRole('listitem').first()
+    await expect(item).toContainText(`“${PLACE.sentence}”`)
+    await expect(item).toContainText('46% read')
+    await expect(item).toContainText('left yesterday')
+    // A tap on the row's text opens the article.
+    const rowBox = await row.evaluate((a) => {
+      const r = a.closest('li')!.getBoundingClientRect()
+      return { x: r.x, y: r.y }
+    })
+    expect(
+      await page.evaluate(
+        ({ x, y }) =>
+          (document.elementFromPoint(x + 20, y + 20) as HTMLElement | null)
+            ?.closest('a')
+            ?.getAttribute('href'),
+        rowBox
+      )
+    ).toBe(PLACE.href)
     await expect(
       page.getByText(
         'Your reading places are saved in this browser. Sign in to keep lines and see your tips.'
@@ -316,13 +333,13 @@ test.describe('with script', () => {
   }) => {
     await page.goto('/shelf?auth=signed-in')
     const line = kept(page).getByRole('link', {
-      name: /He kept it so the dark/,
+      name: 'Read more: The last keeper of the Ras al-Hadd light, at the line you kept',
     })
     await expect(line).toHaveAttribute(
       'href',
       '/noor/ras-al-hadd?highlight=keptfixture0001'
     )
-    await expect(line).toContainText(
+    await expect(kept(page).getByRole('listitem').first()).toContainText(
       /noor\b.*The last keeper of the Ras al-Hadd light/
     )
     const texts = () => kept(page).locator('.qt-shelf__line').allInnerTexts()
@@ -338,7 +355,9 @@ test.describe('with script', () => {
     await expect(toast).toContainText('From your kept lines.')
     await toast.getByRole('button', { name: 'Undo' }).click()
     await expect(
-      kept(page).getByRole('link', { name: /He kept it so the dark/ })
+      kept(page).getByRole('link', {
+        name: /^Read more: The last keeper of the Ras al-Hadd light/,
+      })
     ).toBeVisible()
     expect(await texts()).toEqual(before)
 
