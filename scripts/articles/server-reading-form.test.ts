@@ -164,3 +164,36 @@ describe("Today's opening is the page's text, and its Read more the page's sente
     expect(html, `${anchor} is on the page`).toContain(`id="${anchor}"`)
   })
 })
+
+describe('the storage origin never moves a line', () => {
+  it('an image kept on one side and dropped on the other leaves the same text', () => {
+    // The server reads its origin from CONVEX_CLOUD_URL, the page from
+    // NEXT_PUBLIC_CONVEX_URL. If they ever differ, an image is drawn on one
+    // side only; images carry no text, so every line keeps its offsets.
+    const origin = 'https://example-123.convex.cloud'
+    const image = (src: string) => ({ type: 'image', attrs: { src } })
+    const content = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Before the pictures. One more.' }],
+        },
+        image(`${origin}/api/storage/a`),
+        image('https://elsewhere.example/b.png'),
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Inline ' },
+            image(`${origin}/api/storage/c`),
+            { type: 'text', text: 'and after. The end.' },
+          ],
+        },
+      ],
+    }
+    const withOrigin = readingCanonicalText(content, { storageOrigin: origin })
+    const without = readingCanonicalText(content, { storageOrigin: null })
+    expect(withOrigin.text).toBe(without.text)
+    expect(sentencesOf(withOrigin)).toEqual(sentencesOf(without))
+  })
+})
