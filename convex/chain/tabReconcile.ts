@@ -358,10 +358,18 @@ async function isPreGrantTab(
   readerArg: xdr.ScVal,
   contractId: string
 ): Promise<boolean> {
+  let config: { codeHashes: string[] }
   try {
-    await view('config', [])
+    config = await view('config', [])
   } catch {
     return false
+  }
+  // The answer must have run the code the setting names: its footprint
+  // reads that contract code.
+  if (!config.codeHashes.includes(PRE_GRANT_TAB_WASM)) {
+    throw new Error(
+      `The Tab has no grant views, but its config answer did not run the code ${PRE_GRANT_TAB_WASM.slice(0, 8)}…; the read stops.`
+    )
   }
   try {
     if (missing === 'gift') {
@@ -413,23 +421,40 @@ async function grantView(
   if (p.grantViews === false) return null
   try {
     const read = await view(method, args)
+    if (p.grantViews === undefined && preGrantTabDeclared()) {
+      // The Tab answers the grant views, so it runs newer code, while the
+      // setting still says it does not: unset TAB_PRE_GRANT_WASM.
+      console.error(
+        JSON.stringify({
+          code: 'CHAIN_TAB_PRE_GRANT_WASM_STALE',
+          method,
+          contractId,
+        })
+      )
+    }
     p.grantViews = true
     return read
   } catch (error) {
     if (
       p.grantViews === undefined &&
-      isMissingFunction(error, method, contractId) &&
-      (await isPreGrantTab(view, method, args[0]!, contractId))
+      isMissingFunction(error, method, contractId)
     ) {
-      if (!preGrantTabDeclared()) {
-        throw new Error(
-          'The Tab has no grant views and TAB_PRE_GRANT_WASM does not name the code from before them; the read stops.'
-        )
+      requirePreGrantDeclared()
+      if (await isPreGrantTab(view, method, args[0]!, contractId)) {
+        p.grantViews = false
+        return null
       }
-      p.grantViews = false
-      return null
     }
     throw error
+  }
+}
+
+/** Stops the read unless `preGrantTabDeclared`. */
+function requirePreGrantDeclared(): void {
+  if (!preGrantTabDeclared()) {
+    throw new Error(
+      `The Tab has no grant views and TAB_PRE_GRANT_WASM is not ${PRE_GRANT_TAB_WASM.slice(0, 8)}… (the code from before them); the read stops.`
+    )
   }
 }
 
@@ -439,7 +464,7 @@ async function viewAt(
   contractId: string,
   method: string,
   args: xdr.ScVal[]
-): Promise<{ value: unknown; ledger: number }> {
+): Promise<{ value: unknown; ledger: number; codeHashes: string[] }> {
   const tx = new TransactionBuilder(new Account(VIEW_SOURCE, '0'), {
     fee: '100',
     networkPassphrase: passphrase,
@@ -459,13 +484,39 @@ async function viewAt(
   return {
     value: scValToNative(xdr.ScVal.fromXdr(result.retvalXdr, 'base64')),
     ledger: result.latestLedger,
+    codeHashes: codeHashesOf(result.transactionData ?? null),
+  }
+}
+
+/**
+ * The contract code hashes (lowercase hex) a simulation's footprint reads:
+ * the code the contract ran. Empty when the answer carries no footprint.
+ */
+export function codeHashesOf(transactionData: string | null): string[] {
+  if (!transactionData) return []
+  try {
+    const data = xdr.SorobanTransactionData.fromXDR(transactionData, 'base64')
+    const footprint = data.resources.footprint
+    return [...footprint.readOnly, ...footprint.readWrite]
+      .filter((key) => key.type === 'contractCode')
+      .map((key) =>
+        Buffer.from(
+          (
+            key as unknown as {
+              contractCode: { hash: { toXDR(): Uint8Array } }
+            }
+          ).contractCode.hash.toXDR()
+        ).toString('hex')
+      )
+  } catch {
+    return []
   }
 }
 
 type View = (
   method: string,
   args: xdr.ScVal[]
-) => Promise<{ value: unknown; ledger: number }>
+) => Promise<{ value: unknown; ledger: number; codeHashes: string[] }>
 
 /** `account(reader)` and `gift(reader)`, or null when their ledgers differ. */
 async function readAccountAndGift(
@@ -601,6 +652,9 @@ export async function advanceRead(
   // upgraded since answers it, and a node behind the closing ledger proves
   // nothing; either way the reads start again.
   if (end && p.grantViews === false) {
+    // The setting is checked again at the close: unset meanwhile, the read
+    // stops.
+    requirePreGrantDeclared()
     try {
       await view('gift', [readerArg])
       return { progress: restart(p) }
@@ -1526,11 +1580,13 @@ export const reconcileFenced = internalMutation({
           autoAt: now,
           autoDue: nextAutoDue(tries, now),
           autoRunUntil: now + AUTO_HOLD_MS,
+          autoRunTry: tries,
         },
       })
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.runApply, {
         reader: account.readerAddress,
         automatic: true,
+        autoTry: tries,
         ...(tries === AUTO_TRIES ? { lastTry: true } : {}),
         note: `automatic, order fence ${fence.reason}, try ${tries}`,
       })
@@ -1546,12 +1602,17 @@ export const reconcileFenced = internalMutation({
 })
 
 /**
- * Renews (`until`) or releases (no `until`) the hold of an automatic try on
- * the reader's fence (internal; `runApply` calls it). A fence the try
- * lifted, or one with no hold, is left as it is.
+ * Renews (`until`) or releases (no `until`) the hold of automatic try
+ * `autoTry` on the reader's fence (internal; `runApply` calls it). A fence
+ * the try lifted, one with no hold, or one held by another try is left as
+ * it is.
  */
 export const holdAutoRun = internalMutation({
-  args: { reader: v.string(), until: v.optional(v.number()) },
+  args: {
+    reader: v.string(),
+    autoTry: v.number(),
+    until: v.optional(v.number()),
+  },
   handler: async (ctx, args) => {
     const chain = readChainEnv()
     const accounts = await ctx.db
@@ -1567,12 +1628,13 @@ export const holdAutoRun = internalMutation({
       }
       const fence = account.orderFence
       if (!fence || fence.autoRunUntil === undefined) continue
-      const { autoRunUntil: _held, ...rest } = fence
+      if (fence.autoRunTry !== args.autoTry) continue
+      const { autoRunUntil: _held, autoRunTry: _try, ...rest } = fence
       await ctx.db.patch(account._id, {
         orderFence:
           args.until === undefined
             ? rest
-            : { ...rest, autoRunUntil: args.until },
+            : { ...rest, autoRunUntil: args.until, autoRunTry: args.autoTry },
       })
     }
   },
@@ -1580,8 +1642,8 @@ export const holdAutoRun = internalMutation({
 
 /**
  * Before a rollback to code from before the automatic reconciliation
- * (internal): removes `orderFence.autoTries`, `autoAt`, `autoDue` and
- * `autoRunUntil` from fenced accounts, which older code refuses when its
+ * (internal): removes `orderFence.autoTries`, `autoAt`, `autoDue`,
+ * `autoRunUntil` and `autoRunTry` from fenced accounts, which older code refuses when its
  * schema is pushed. The
  * fence itself stays. Without `apply` it is a dry run that counts them.
  * One page per call; repeat with `cursor` until `isDone`.
@@ -1607,7 +1669,8 @@ export const clearAutoTries = internalMutation({
         fence.autoTries === undefined &&
         fence.autoAt === undefined &&
         fence.autoDue === undefined &&
-        fence.autoRunUntil === undefined
+        fence.autoRunUntil === undefined &&
+        fence.autoRunTry === undefined
       ) {
         continue
       }
@@ -1652,10 +1715,12 @@ export const runApply = internalAction({
     automatic: v.optional(v.boolean()),
     /** The fence's last automatic try: its failure is logged as an alert. */
     lastTry: v.optional(v.boolean()),
+    /** The automatic try's number: only its own hold is renewed or released. */
+    autoTry: v.optional(v.number()),
     resume: v.optional(resumeValidator),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
-    const { automatic, lastTry, ...rest } = args
+    const { automatic, lastTry, autoTry, ...rest } = args
     const lastTryFailed = () =>
       console.error(
         JSON.stringify({
@@ -1665,9 +1730,10 @@ export const runApply = internalAction({
       )
     // An automatic try releases its hold on the fence when it ends.
     const release = async () => {
-      if (automatic) {
+      if (automatic && autoTry !== undefined) {
         await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
           reader: args.reader,
+          autoTry,
         })
       }
     }
@@ -1692,9 +1758,10 @@ export const runApply = internalAction({
     if (result.status !== 'continuing') {
       await release()
     } else {
-      if (automatic) {
+      if (automatic && autoTry !== undefined) {
         await ctx.runMutation(internal.chain.tabReconcile.holdAutoRun, {
           reader: args.reader,
+          autoTry,
           until: Date.now() + AUTO_HOLD_MS,
         })
       }
@@ -1704,6 +1771,7 @@ export const runApply = internalAction({
         ...(args.writer !== undefined ? { writer: args.writer } : {}),
         ...(args.note ? { note: args.note } : {}),
         ...(automatic ? { automatic: true } : {}),
+        ...(autoTry !== undefined ? { autoTry } : {}),
         ...(lastTry ? { lastTry: true } : {}),
         resume: result.resume,
       })

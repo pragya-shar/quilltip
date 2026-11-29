@@ -24,6 +24,7 @@ import {
   AUTO_SCAN,
   AUTO_TRIES,
   PRE_GRANT_TAB_WASM,
+  codeHashesOf,
   READ_TIME_MS,
   RECONCILE_ATTEMPTS,
   UNHANDLED_SCAN,
@@ -63,7 +64,12 @@ import {
   voucherRow,
   withTabEnv,
 } from './tab-kit'
-import { answerView, type FakeTab } from './tab-views'
+import {
+  OLD_TAB_CONFIG_DATA,
+  answerView,
+  viewData,
+  type FakeTab,
+} from './tab-views'
 
 withTabEnv()
 // The cron runs only when the switch is exactly `on`; its own test checks
@@ -646,6 +652,10 @@ function chainAt(
     missingViews?: string[]
     /** `config` fails too (no such contract, or a node fault). */
     configFails?: string
+    /** `config` answers with no footprint of the old code. */
+    otherCode?: boolean
+    /** Runs before each call is answered, with its method and number. */
+    onCall?: (method: string, call: number) => void
     /** With `noGrantViews`: the views answer from this call on (an upgrade). */
     upgradedAt?: number
     /** Milliseconds the clock moves at each call. */
@@ -688,6 +698,7 @@ function chainAt(
         n++
       )
       methods.push(view.method)
+      o.onCall?.(view.method, call)
       if (
         o.noGrantViews &&
         (o.upgradedAt === undefined || call < o.upgradedAt) &&
@@ -720,6 +731,7 @@ function chainAt(
       return {
         latestLedger: view.ledger,
         results: [{ xdr: view.value.toXDR('base64') }],
+        ...(o.otherCode ? {} : viewData(view.method)),
       }
     })
   )
@@ -836,6 +848,67 @@ describe('a Tab contract without the grant views', () => {
       )
     }
   )
+
+  it('the recorded testnet config answer ran the code the setting names', () => {
+    expect(codeHashesOf(OLD_TAB_CONFIG_DATA)).toContain(PRE_GRANT_TAB_WASM)
+    expect(codeHashesOf(null)).toEqual([])
+    expect(codeHashesOf('not xdr')).toEqual([])
+  })
+
+  it('a config answer that did not run the old code stops the read, naming the code', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    await fencedAt(t, 'backfill')
+    chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+      otherCode: true,
+    })
+    await expect(
+      t.action(internal.chain.tabReconcile.runApply, { reader: READER })
+    ).rejects.toThrow(/2773ff1e/)
+    expect((await account(t)).orderFence).toMatchObject({ reason: 'backfill' })
+  })
+
+  it('the setting unset during a read stops the read at its close', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    await fencedAt(t, 'backfill')
+    chainAt(BigInt((await account(t)).confirmedBalance), {
+      noGrantViews: true,
+      onCall: (method) => {
+        if (method === 'paid') vi.stubEnv('TAB_PRE_GRANT_WASM', '')
+      },
+    })
+    await expect(
+      t.action(internal.chain.tabReconcile.runApply, { reader: READER })
+    ).rejects.toThrow(/TAB_PRE_GRANT_WASM/)
+    expect((await account(t)).orderFence).toMatchObject({ reason: 'backfill' })
+  })
+
+  it('grant views that answer while the setting is set log an alert', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    await far(t)
+    chainAt(BigInt((await account(t)).confirmedBalance))
+    const alerts: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => {
+      alerts.push(a.map(String).join(' '))
+    })
+    await t.action(internal.chain.tabReconcile.run, { reader: READER })
+    expect(
+      alerts.filter((l) => l.includes('CHAIN_TAB_PRE_GRANT_WASM_STALE')).length
+    ).toBeGreaterThanOrEqual(1)
+    vi.stubEnv('TAB_PRE_GRANT_WASM', '')
+    alerts.length = 0
+    chainAt(BigInt((await account(t)).confirmedBalance))
+    await t.action(internal.chain.tabReconcile.run, { reader: READER })
+    expect(alerts.filter((l) => l.includes('PRE_GRANT_WASM_STALE'))).toEqual([])
+  })
 
   it('TAB_PRE_GRANT_WASM is the hash of the old Tab in the test data', async () => {
     const { createHash } = await import('node:crypto')
@@ -1118,7 +1191,6 @@ describe('error rows go back to pending', () => {
     expect((await account(t)).orderFence).toEqual({
       since: 1,
       reason: 'backfill',
-      autoDue: expect.any(Number),
     })
   })
 
@@ -2152,18 +2224,32 @@ describe("the cron's switch, cap and alerts", () => {
   it('renews and releases a hold only on a fence that has one', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
-    await fencedAt(t, 'backfill', { autoTries: 1, autoRunUntil: 5 })
+    await fencedAt(t, 'backfill', {
+      autoTries: 1,
+      autoRunUntil: 5,
+      autoRunTry: 1,
+    })
+    // Another try's call leaves the hold.
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
+      autoTry: 2,
+    })
+    expect((await account(t)).orderFence?.autoRunUntil).toBe(5)
+    await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
+      reader: READER,
+      autoTry: 1,
       until: 9,
     })
     expect((await account(t)).orderFence?.autoRunUntil).toBe(9)
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
+      autoTry: 1,
     })
     expect((await account(t)).orderFence).not.toHaveProperty('autoRunUntil')
+    expect((await account(t)).orderFence).not.toHaveProperty('autoRunTry')
     await t.mutation(internal.chain.tabReconcile.holdAutoRun, {
       reader: READER,
+      autoTry: 1,
       until: 9,
     })
     expect((await account(t)).orderFence).not.toHaveProperty('autoRunUntil')
@@ -2203,6 +2289,7 @@ describe("clearing the cron's fields before a rollback", () => {
       autoAt: 1,
       autoDue: 2,
       autoRunUntil: 3,
+      autoRunTry: 3,
     })
     const dry = await t.mutation(internal.chain.tabReconcile.clearAutoTries, {})
     expect(dry).toMatchObject({

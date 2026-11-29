@@ -433,9 +433,15 @@ SHA-256 of that code's Wasm), the RPC names the missing function for that Tab in
 answers, the other grant view is missing too, and `gift` is still missing at
 a ledger at or after the closing read. Anything else stops the read; a node
 behind the closing read starts the reads again. No call carries that
-decision into the next one. Set the setting only while that code is
-deployed, and unset it before the Tab is upgraded: from then on a node that
-still answers with the old code stops the read instead of lifting a fence.
+decision into the next one. The `config` answer must also have run that
+code (its footprint reads the contract code with that hash), and the setting
+is checked again at the close of the read. Every reconciliation of the old
+Tab needs the setting, with the cron on or off: without it the read stops.
+Set it only while that code is deployed, and unset it before the Tab is
+upgraded: from then on a node that still answers with the old code stops
+the read instead of lifting a fence. While it is set, practice readiness
+fails (`pre_grant_wasm_set`) and every practice grant is refused, and a
+grant view that answers logs `CHAIN_TAB_PRE_GRANT_WASM_STALE` (unset it).
 
 It refuses, and writes nothing, when it cannot prove the release:
 
@@ -531,12 +537,15 @@ The cron `reconcile fenced tab accounts` (every 5 minutes,
 starts nothing, so a deploy turns nothing on by itself. While on, it starts
 that reconciliation (`chain/tabReconcile:runApply`) for up to 5 fenced
 readers of the current network and chain epoch a call, whose next try is
-due (`orderFence.autoDue`), the earliest due first. Each fence gets 6
+due (`orderFence.autoDue`), the earliest due first. A new fence has no due
+time; the cron dates it when it first sees it, and it is due at once. Each fence gets 6
 tries: the first at once, the next after 10 minutes, then 20, 40, 80 and
 160 minutes. A fence with no try left (`autoDue` 0) leaves the scan, so it
 never holds back a newer fence. A try holds its fence while it runs
 (`autoRunUntil`, 15 minutes, renewed by each call of the try and released
-when it ends), so two tries of one fence never overlap. A refused try writes
+when it ends; it names its try, `autoRunTry`, and only that try renews or
+releases it), so two tries of one fence never overlap. A try that never
+releases its hold is retried at the first cron call after the hold ends. A refused try writes
 nothing and leaves the fence. The last call of each automatic try (the one
 that does not answer `continuing`) writes its result on the
 `tabReconcile.run result` line, and so does a call refused
@@ -545,17 +554,21 @@ sixth try fails, the log has `CHAIN_TAB_FENCE_AUTO_LAST_TRY` and the reader
 waits for an operator: find the refusal on the result line, fix its cause
 and run the correction by hand. When 100 fences or more are due at once, the
 log has `CHAIN_TAB_FENCE_AUTO_BACKLOG`: fences wait longer than their
-backoff (5 readers a call is 60 an hour). Accounts
+backoff. Throughput is 5 readers a call, 60 an hour: a backfill that fences
+thousands of readers leaves them fenced for hours. Accounts
 marked `reconcileRequired` alone are not reconciled automatically.
 
 Before a rollback to code from before this cron or before due times, in
-this order (older code refuses `orderFence.autoTries`, `autoAt`, `autoDue`
-and `autoRunUntil` when its schema is pushed; every new fence has `autoDue`,
-and the cron writes the others again while it is on):
+this order (older code refuses `orderFence.autoTries`, `autoAt`, `autoDue`,
+`autoRunUntil` and `autoRunTry` when its schema is pushed, and the cron
+writes them while it is on; a rollback target must still come after the
+released-line merge `d77eca41`):
 
 1. Unset `TAB_FENCE_AUTO_RECONCILE` (any value but `on` stops the cron).
-2. Clear the four fields on every fenced account (below). The fences stay.
-3. Roll back.
+2. Clear the fields on every fenced account (below). The fences stay.
+3. Run the dry run once more immediately before the rollback push, and push
+   only when `withFields` is 0 on every page: a failed push prints rows.
+4. Roll back.
 
 ```bash
 bunx convex run chain/tabReconcile:clearAutoTries '{}'

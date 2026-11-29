@@ -302,11 +302,13 @@ export const tabTables = {
         autoAt: v.optional(v.number()),
         /**
          * When the next automatic try is due; 0 when no try is left. Unset
-         * on a fence no automatic try has seen yet, which is due at once.
+         * on a fence the cron has not seen yet, which is due at once.
          */
         autoDue: v.optional(v.number()),
         /** An automatic try runs until this time unless it ends first. */
         autoRunUntil: v.optional(v.number()),
+        /** The number of the try that holds `autoRunUntil`. */
+        autoRunTry: v.optional(v.number()),
       })
     ),
     /**
