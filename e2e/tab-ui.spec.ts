@@ -7,7 +7,10 @@ import { expectFixtureReady } from './fixtures/tab-ui/ready'
 import { SCENARIOS } from './fixtures/tab-ui/scenarios'
 import { contrastScan, surfaceColours } from './helpers/lightSurface'
 import { expectNoticeTookFocus } from './helpers/noticeFocus'
+import { forwardKeygenLines } from './fixtures/keygen-console'
 
+// Counts the fixtures' retried Ed25519 support checks (#658).
+test.beforeEach(({ context }) => forwardKeygenLines(context))
 /**
  * The tab screens (issue #449) in every state, against the fixture page on
  * port 4183: the real components, hooks and browser tab library, with a

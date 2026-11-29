@@ -37,6 +37,23 @@ interface AmountSummaryProps {
    * `ESTIMATE.tabCaption` while a tab can send the same amount.
    */
   estimateCaption?: string
+  /**
+   * No estimate for now, and why: the rows keep their labels, each figure
+   * shows a dash that assistive technology reads as "Not available", and
+   * this text is the caption (#701). `total` and the amounts are not shown.
+   */
+  unavailable?: string
+  /**
+   * Every caption this place can show: the line under the figures keeps room
+   * for the tallest, so it keeps its height when the caption changes (#701).
+   * `captions` go with a quote, reserved at `quoteCents`; `reasons` go
+   * without one.
+   */
+  reserve?: {
+    captions: readonly string[]
+    reasons: readonly string[]
+    quoteCents: number
+  }
   className?: string
 }
 
@@ -52,6 +69,8 @@ export function AmountSummary({
   quoteCents,
   estimate = false,
   estimateCaption = ESTIMATE.caption,
+  unavailable,
+  reserve,
   className,
 }: AmountSummaryProps) {
   const labelId = useId()
@@ -72,11 +91,37 @@ export function AmountSummary({
       }
     : null
   const figure = (amount: BaseUnits, shown: string | undefined) =>
-    shown === undefined ? (
+    unavailable !== undefined ? (
+      <span className="pay-xlm pay-amount-figure" data-none="">
+        <span aria-hidden="true">–</span>
+        <span className="sr-only">{ESTIMATE.none}</span>
+      </span>
+    ) : shown === undefined ? (
       <XlmAmount className="pay-amount-figure" amount={amount} />
     ) : (
       <span className="pay-xlm pay-amount-figure">{shown}</span>
     )
+  const widestQuote = reserve
+    ? quoteCopy(formatCentsQuote(reserve.quoteCents)!)
+    : null
+  /** One version of the caption; `sizer` ones are unseen and only hold room. */
+  const captionLine = (
+    quoteText: string | null,
+    text: string | null,
+    sizer?: string
+  ) => (
+    <span
+      key={sizer ?? 'shown'}
+      className="pay-amount-caption-line"
+      data-sizer={sizer ? '' : undefined}
+      aria-hidden={sizer ? true : undefined}
+    >
+      {/* An estimate is where a reader first meets the amount (#670). */}
+      <TestnetLabel detail={estimate} />
+      {quoteText ? <span>{quoteText}</span> : null}
+      {text ? <span>{text}</span> : null}
+    </span>
+  )
   return (
     <section
       className={cn('pay-amount', className)}
@@ -116,10 +161,20 @@ export function AmountSummary({
         </strong>
       </p>
       <p className="pay-amount-caption">
-        {/* An estimate is where a reader first meets the amount (#670). */}
-        <TestnetLabel detail={estimate} />
-        {quote ? <span>{quoteCopy(quote)}</span> : null}
-        {estimate ? <span>{estimateCaption}</span> : null}
+        {captionLine(
+          unavailable === undefined && quote ? quoteCopy(quote) : null,
+          unavailable ?? (estimate ? estimateCaption : null)
+        )}
+        {reserve ? (
+          <>
+            {reserve.captions.map((text) =>
+              captionLine(widestQuote, text, `c-${text}`)
+            )}
+            {reserve.reasons.map((text) =>
+              captionLine(null, text, `r-${text}`)
+            )}
+          </>
+        ) : null}
       </p>
       {breakdown.length > 0 ? (
         <dl className="pay-amount-breakdown">

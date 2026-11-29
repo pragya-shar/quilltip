@@ -9,7 +9,7 @@ import {
   useState,
   type FormEvent,
 } from 'react'
-import { useMutation } from 'convex/react'
+import { useMutation, useQuery } from 'convex/react'
 import { CircleAlert, Heart, ShoppingBasket } from 'lucide-react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -18,13 +18,13 @@ import { Button } from '@/components/ui/button'
 import {
   AmountSummary,
   PaymentNotice,
-  TestnetLabel,
   TransactionProgress,
   WalletGate,
 } from '@/components/payments'
 import { InstallWalletDialog } from '@/components/stellar/InstallWalletDialog'
 import { LazyTabTipAction } from '@/components/tab/LazyTabTipAction'
 import type { TabTipDialogPhase } from '@/components/tab/TabTipDialogSection'
+import type { TabTipPlaceholder } from '@/components/tab/TabTipDialogSkeleton'
 import { WalletSetupHelp } from '@/components/stellar/WalletSetupHelp'
 import { TipPassageContext } from '@/components/tipping/TipPassageContext'
 import { useAuth } from '@/components/providers/AuthContext'
@@ -32,13 +32,18 @@ import { useTipV2Flow } from '@/hooks/useTipV2Flow'
 import { useTipBasket } from '@/hooks/useTipBasket'
 import { useWalletOwnership } from '@/hooks/useWalletOwnership'
 import { resolvePaymentView } from '@/lib/payments/ui-state'
-import { coreTipSplit, formatXlm } from '@/lib/payments/format'
+import { coreTipSplit } from '@/lib/payments/format'
 import { buildLoginHref } from '@/lib/auth/safeReturnPath'
 import { v2Runtime } from '@/lib/stellar/v2/chain-runtime'
 import { AMOUNT_ERRORS, BASKET_COPY, TIP_DIALOG } from '@/lib/copy/tip-flow'
 import { TAB_TIP_DIALOG } from '@/lib/copy/tab'
 import { ESTIMATE } from '@/lib/copy/payment-states'
-import { tabTipPresets, type TabTipMax } from '@/lib/tab-ui/tip-limits'
+import {
+  tabMaxSentence,
+  tabTipMaxOf,
+  tabTipPresets,
+  type TabTipMax,
+} from '@/lib/tab-ui/tip-limits'
 import {
   TIP_MAX_CENTS,
   TIP_PRESET_CENTS,
@@ -51,6 +56,7 @@ import { tipGateState } from '@/lib/tip/v2/gate'
 import { articleScope, highlightScope } from '@/lib/tip/v2/pending'
 import { conditionView, eligibilityCondition } from '@/lib/tip/v2/conditions'
 import type { BasketHighlight } from '@/lib/tip/v2/basket'
+import { TipDialogLoading } from './TipDialogLoading'
 import { usePathname, useRouter } from 'next/navigation'
 
 interface TipDialogV2Props {
@@ -87,6 +93,13 @@ function focusWalletAction(actions: HTMLDivElement | null) {
  * payment kit (docs/design-system/tip-flows.md). The server record decides
  * every result.
  */
+/**
+ * The longest the form waits for the reader's tab (#701), from when the
+ * dialog's code is ready: past it, the form shows with the no-tab shape, and
+ * a tab that answers later changes the dialog once, below the tab section.
+ */
+const TAB_SHAPE_WAIT_MS = 800
+
 export function TipDialogV2({
   variant,
   articleId,
@@ -114,18 +127,56 @@ export function TipDialogV2({
   const prepareHighlight = useMutation(api.tipsV2.prepareHighlightTip)
   const [installOpen, setInstallOpen] = useState(false)
 
+  // The reader's tab before its code loads (#701): the read the tab section
+  // makes anyway (one Convex subscription), and the wallet link that decides
+  // whether a reader without a tab sees the section's line at all. The form
+  // waits for them, at most TAB_SHAPE_WAIT_MS from when this code is ready,
+  // so its first paint already has the tab section's shape.
+  const myTab = useQuery(api.tabs.getMyTab, isAuthenticated ? {} : 'skip')
+  const walletLink = useQuery(
+    api.walletLink.getMyWalletLink,
+    isAuthenticated && myTab === null ? {} : 'skip'
+  )
+  const [waitedOut, setWaitedOut] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setWaitedOut(true), TAB_SHAPE_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  const [openedAt] = useState(() => Date.now())
+  const tabKnown = isAuthenticated
+    ? myTab !== undefined && (myTab !== null || walletLink !== undefined)
+    : !authLoading
+  const holdForm = !tabKnown && !waitedOut
+
   /** The preset the reader pressed; null until then (the first preset). */
   const [picked, setPicked] = useState<number | null>(null)
   /** The largest tab tip at today's price while the tab can send. */
   const [tabMax, setTabMax] = useState<TabTipMax | null>(null)
   const tabMaxCents = tabMax?.cents ?? null
-  const [tabPhase, setTabPhase] = useState<TabTipDialogPhase>('unavailable')
+  const [tabPhase, setTabPhase] = useState<TabTipDialogPhase>('loading')
   const [custom, setCustom] = useState('')
   const [message, setMessage] = useState('')
   const [amountError, setAmountError] = useState<string | null>(null)
   const [added, setAdded] = useState<AddResult>(null)
-  const ids = { custom: useId(), error: useId(), note: useId(), hint: useId() }
+  const ids = {
+    custom: useId(),
+    error: useId(),
+    note: useId(),
+    hint: useId(),
+    tabMax: useId(),
+  }
   const customRef = useRef<HTMLInputElement>(null)
+  // The tab maximum is said once per opening when it first arrives, and only
+  // to a reader in the amount field; the field's description holds it too.
+  const [tabMaxNews, setTabMaxNews] = useState('')
+  const tabMaxSaid = useRef(false)
+  useEffect(() => {
+    if (tabMax === null || tabMaxSaid.current) return
+    tabMaxSaid.current = true
+    if (document.activeElement === customRef.current) {
+      setTabMaxNews(tabMaxSentence(tabMax))
+    }
+  }, [tabMax])
   const sendRef = useRef<HTMLButtonElement>(null)
   /** The wallet tip's actions: its send, or the gate's next step. */
   const walletActionsRef = useRef<HTMLDivElement>(null)
@@ -183,6 +234,35 @@ export function TipDialogV2({
   const tabReady = tabPhase === 'ready'
   /** The tab section has its heading: the wallet tip gets one too. */
   const tabShown = tabReady || tabPhase === 'blocked'
+
+  // The shape the tab section is expected to take (#701). Until the section
+  // reports a phase of its own, the dialog lays out for that shape.
+  const tabPlaceholder: TabTipPlaceholder = !isAuthenticated
+    ? { shape: 'none' }
+    : myTab === undefined
+      ? { shape: 'line' }
+      : myTab === null
+        ? walletLink?.state === 'verified'
+          ? { shape: 'line' }
+          : { shape: 'none' }
+        : myTab.status === 'CLOSED'
+          ? { shape: 'line' }
+          : { shape: 'section', free: myTab.available }
+  const tabExpected = tabPlaceholder.shape === 'section'
+  const walletTitled = tabPhase === 'loading' ? tabExpected : tabShown
+  // The tab maximum's line: reserved for the sentence the tab's limits give,
+  // so it is in place before the section reports it.
+  const expectedMax =
+    myTab && myTab.status !== 'CLOSED' && myTab.tipLimits
+      ? tabTipMaxOf(myTab.tipLimits, openedAt)
+      : null
+  // Decided at the form's first paint: a line that came later would move
+  // everything under the amount field. A tab that answers after the wait gets
+  // no line this time; its presets and notices still keep to the maximum.
+  const [tabMaxLine, setTabMaxLine] = useState<boolean | null>(null)
+  if (!holdForm && tabMaxLine === null) {
+    setTabMaxLine(tabExpected && expectedMax !== null)
+  }
   const sendLabel = tabReady
     ? chosen
       ? TAB_TIP_DIALOG.sendFromWalletAmount(chosen)
@@ -380,6 +460,23 @@ export function TipDialogV2({
     check.ok && eligibility.price
       ? estimateBaseUnits(check.cents, eligibility.price.priceUsd)
       : null
+  // Why there is no estimate, if there is none (#701). The price first: it
+  // holds whatever the amount.
+  const noEstimate =
+    !eligibility.price || estimate === '0'
+      ? ESTIMATE.noPrice
+      : estimate === null
+        ? ESTIMATE.noAmount
+        : null
+  // Said once when the estimate goes away, by typing or by the price going:
+  // not on open, and not again while it stays away.
+  const [estimateNews, setEstimateNews] = useState('')
+  const lastNoEstimate = useRef(noEstimate)
+  useEffect(() => {
+    if (lastNoEstimate.current === noEstimate) return
+    lastNoEstimate.current = noEstimate
+    setEstimateNews(noEstimate ?? '')
+  }, [noEstimate])
   const prepared = flow.prepared
   const record = flow.record
   const chainNet = record?.chainTotals?.netBaseUnits ?? null
@@ -409,6 +506,9 @@ export function TipDialogV2({
       />
     ) : null
   ) : null
+
+  // The form waits, briefly, for the tab's shape (TAB_SHAPE_WAIT_MS).
+  if (holdForm) return <TipDialogLoading forTab />
 
   return (
     <div className="tip-v2-body">
@@ -527,9 +627,13 @@ export function TipDialogV2({
                       placeholder="0.00"
                       value={custom}
                       aria-invalid={amountError ? true : undefined}
-                      aria-describedby={
-                        amountError ? `${ids.error} ${ids.hint}` : ids.hint
-                      }
+                      aria-describedby={[
+                        amountError ? ids.error : null,
+                        ids.hint,
+                        tabMaxLine ? ids.tabMax : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
                       onChange={(event) => {
                         setCustom(event.target.value)
                         if (amountError) {
@@ -566,9 +670,6 @@ export function TipDialogV2({
                       data-covered={amountError ? '' : undefined}
                     >
                       {TIP_DIALOG.customHint(minLabel, maxLabel)}
-                      {tabMax !== null
-                        ? ` ${TAB_TIP_DIALOG.maxHint(formatXlm(tabMax.stroops), formatCents(tabMax.cents))}`
-                        : null}
                     </p>
                     {amountError ? (
                       <p id={ids.error} className="tip-v2-field-error">
@@ -595,31 +696,61 @@ export function TipDialogV2({
                       <span>{longestAmountError}</span>
                     </p>
                   </div>
+                  {/* The tab maximum on a line of its own, its room held for
+                      the sentence the tab's limits give (#701). */}
+                  {tabMaxLine ? (
+                    <p className="tip-hint tip-v2-tab-max">
+                      <span id={ids.tabMax}>
+                        {tabMax !== null ? tabMaxSentence(tabMax) : null}
+                      </span>
+                      <span data-sizer="" aria-hidden="true">
+                        {expectedMax !== null
+                          ? tabMaxSentence(expectedMax)
+                          : null}
+                      </span>
+                    </p>
+                  ) : null}
+                  <p className="sr-only" aria-live="polite">
+                    {tabMaxNews}
+                  </p>
                 </div>
               </fieldset>
 
-              {estimate && estimate !== '0' ? (
-                <AmountSummary
-                  total={estimate}
-                  breakdown={(() => {
-                    const split = coreTipSplit(estimate)
-                    return split
-                      ? [
-                          { label: 'To the author', amount: split.writer },
-                          { label: 'Platform fee', amount: split.fee },
-                        ]
-                      : []
-                  })()}
-                  quoteCents={check.ok ? check.cents : null}
-                  estimate
-                  // A tab tip has no wallet prompt (#670).
-                  estimateCaption={
-                    tabReady ? ESTIMATE.tabCaption : ESTIMATE.caption
-                  }
-                />
-              ) : (
-                <TestnetLabel detail />
-              )}
+              {/* Before the block: the tab section's rule depends on following
+                  the block directly (tip-v2.css). */}
+              <p className="sr-only tip-v2-estimate-news" aria-live="polite">
+                {estimateNews}
+              </p>
+              {/* One shape in every state (#701): without an estimate the
+                  rows stay, each figure "Not available", and the caption
+                  says why. */}
+              {(() => {
+                const split =
+                  noEstimate === null ? coreTipSplit(estimate!) : null
+                return (
+                  <AmountSummary
+                    total={noEstimate === null ? estimate! : '0'}
+                    breakdown={[
+                      { label: 'To the author', amount: split?.writer ?? '0' },
+                      { label: 'Platform fee', amount: split?.fee ?? '0' },
+                    ]}
+                    quoteCents={
+                      noEstimate === null && check.ok ? check.cents : null
+                    }
+                    estimate
+                    // A tab tip has no wallet prompt (#670).
+                    estimateCaption={
+                      tabReady ? ESTIMATE.tabCaption : ESTIMATE.caption
+                    }
+                    unavailable={noEstimate ?? undefined}
+                    reserve={{
+                      captions: [ESTIMATE.caption, ESTIMATE.tabCaption],
+                      reasons: [ESTIMATE.noAmount, ESTIMATE.noPrice],
+                      quoteCents: TIP_MAX_CENTS,
+                    }}
+                  />
+                )
+              })()}
             </>
           )}
 
@@ -634,6 +765,7 @@ export function TipDialogV2({
             amountCents={check.ok ? check.cents : null}
             onMaxChange={setTabMax}
             onPhaseChange={onTabPhase}
+            placeholder={tabPlaceholder}
             onInvalidAmount={onTabInvalidAmount}
             onDone={onDone}
             // Focus only: the amount and passage stay, no wallet prompt.
@@ -642,7 +774,7 @@ export function TipDialogV2({
 
           {tabOwns ? null : (
             <>
-              {tabShown ? (
+              {walletTitled ? (
                 <h3 className="tip-wallet-title">
                   {TAB_TIP_DIALOG.walletHeading}
                 </h3>

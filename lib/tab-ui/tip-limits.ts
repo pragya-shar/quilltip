@@ -5,6 +5,9 @@
  * reader sends, so an expected refusal never reaches Convex. Convex still
  * decides on prepare.
  */
+import { TAB_TIP_DIALOG } from '@/lib/copy/tab'
+import { formatXlm } from '@/lib/payments/format'
+import { formatCents } from '@/lib/tip/v2/amount'
 import type { MyTab } from './types'
 
 export type TabTipLimits = NonNullable<MyTab['tipLimits']>
@@ -71,6 +74,24 @@ export function nextLimitsChange(limits: TabTipLimits, now: number): number {
  * price (#676).
  */
 export type TabTipMax = { cents: number; stroops: string }
+
+/**
+ * The tab tip maximum from `getMyTab`'s limits at `now`: what the tab section
+ * reports while a quick tip is on offer, and what the dialog reserves room
+ * for before the section loads (#701). Null without a fresh price.
+ */
+export function tabTipMaxOf(
+  limits: TabTipLimits,
+  now: number
+): TabTipMax | null {
+  const cents = tabTipLimitsAt(limits, now).tipMaxCents
+  return cents === null ? null : { cents, stroops: limits.tipMax }
+}
+
+/** The sentence under the amount field that states the tab tip maximum. */
+export function tabMaxSentence(max: TabTipMax): string {
+  return TAB_TIP_DIALOG.maxHint(formatXlm(max.stroops), formatCents(max.cents))
+}
 
 export type TabTipAmountCheck =
   | { ok: true; amount: string }

@@ -61,7 +61,7 @@ shared components in `components/payments/` that render them.
 | --------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `WalletGate`          | Signed out, no wallet, not connected, locked, wrong network, unverified      | `state`, `onSignIn`, `onInstall`, `onConnect`, `onRecheck`, `onVerify` or `verifyHref`, `busy`, `help`                                                                                                                              |
 | `TransactionProgress` | Steps (prepare, approve, send, confirm), then the result panel               | `flow`, `source`, `audience`, `txHash`, `summary`, `onRetry`, `retryAllowed`, `startedByUser`, `onCancel`, `failure`, `slow`, `resultPlace`, `reference`, `helpHref`, `unlocksAround`, `doneAction`, `resultDetail`, `headingLevel` |
-| `AmountSummary`       | Total in XLM, testnet label, cents quote, breakdown and basket rows          | `total`, `breakdown`, `items` (each with optional `status` and `note`), `quoteCents`, `label`, `estimate`                                                                                                                           |
+| `AmountSummary`       | Total in XLM, testnet label, cents quote, breakdown and basket rows          | `total`, `breakdown`, `items` (each with optional `status` and `note`), `quoteCents`, `label`, `estimate`, `unavailable`, `reserve`                                                                                                 |
 | `PaymentNotice`       | Standing conditions and refusals (below)                                     | `kind` plus kind-specific fields; `action` (`onClick` or `href`, optional `label`, `emphasis`); `announce`                                                                                                                          |
 | `PaymentStatusLabel`  | One status in a history or basket row, for example "Settling"                | `phase`                                                                                                                                                                                                                             |
 | `SessionKeyRow`       | One quick-tip key on the tab page: device, expiry, spend used, revoke, renew | `label`, `expiresAround`, `expired`, `revoked`, `used`, `limit`, `onRevoke`, `onRenew`                                                                                                                                              |
@@ -658,6 +658,14 @@ Notes:
   `estimateCaption={ESTIMATE.tabCaption}`:
   "The exact amount shows once you send." Once prepare returns, show its
   exact figures instead: never an estimate where an exact figure exists.
+  With no estimate to show (an amount out of range, or no XLM price), pass
+  `unavailable` with the reason instead of dropping the block: the rows keep
+  their labels, and each figure shows "–" and reads "Not available". The
+  caption is the reason:
+  "No estimate for this amount." or
+  "No estimate without an XLM price."
+  Pass `reserve` with every caption the place can show, so the caption keeps
+  its height when it changes (#701).
   `coreTipSplit` mirrors the Core rule for that preview only: the fee is
   `floor(gross × 250 / 10,000)` and the author side gets the remainder
   (I-1). A 40-stroop tip splits 39 and 1.
