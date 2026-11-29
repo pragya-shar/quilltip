@@ -432,11 +432,6 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
           }
         : null,
     /**
-     * Creating: whether the lost answer can no longer arrive (its challenge
-     * ended, plus a margin for the clocks), so a new passkey cannot lead to
-     * a second account: the screen may offer to start over.
-     */
-    /**
      * Creating: forget the lost passkey (here and across a reload) so the
      * next tap may make a new one; a challenge is fetched for it. Only with
      * the bound sign-in's answer that this passkey made no account here
