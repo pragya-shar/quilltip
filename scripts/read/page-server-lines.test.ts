@@ -1,16 +1,14 @@
 // @vitest-environment happy-dom
 // Every passage vector, through both sides: the page's cut (the reading
 // HTML, `lineSentences`) and the server's sentences counted on the reading
-// form of the stored document (`sanitizeReadingDoc`, then `canonicalText`).
+// form of the stored document (`readingCanonicalText`, which every server
+// count of a reader's line uses).
 // A line a reader chooses must be the same sentence on the server, at the
 // same offsets, or a tip or a share names another line.
 import { describe, expect, it } from 'vitest'
 import { lineSentences } from '@/hooks/read/passageOffsets'
-import {
-  canonicalText,
-  sentenceRange,
-  sentencesOf,
-} from '@/lib/passages/sentences'
+import { readingCanonicalText } from '@/lib/passages/readingText'
+import { sentenceRange, sentencesOf } from '@/lib/passages/sentences'
 import { identityVectors } from '@/lib/passages/vectors'
 import { readingCases } from '@/lib/passages/vectors/reading-cases'
 import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
@@ -24,8 +22,8 @@ function bothSides(content: unknown) {
   if (html === null || html === undefined) return null
   document.body.innerHTML = `<div id="read-body">${html}</div>`
   const page = lineSentences(document.getElementById('read-body')!)
-  const reading = sanitizeReadingDoc(content as never, SOURCES)
-  const sentences = sentencesOf(canonicalText(reading))
+  // As the server counts it.
+  const sentences = sentencesOf(readingCanonicalText(content, SOURCES))
   return page.map((line) => {
     const range = sentenceRange(sentences, line.startOffset, line.endOffset)
     return {
