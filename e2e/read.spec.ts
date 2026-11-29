@@ -342,7 +342,7 @@ test('a tip on a line is sent once, keeps the line in view, and has a receipt', 
   expect(accepted[0]!.target.passage?.text).toBe(LINES.gate)
 
   // The tipped line stays visible above the dock and the confirmation.
-  const toast = page.getByText('You tipped Tomás')
+  const toast = page.getByText('You tipped Tomás', { exact: true })
   await expect(toast).toBeVisible()
   const measure = () =>
     page.evaluate((line) => {
@@ -2250,9 +2250,10 @@ test('set-up in place: the quick-tips sheet over the same line, then the tip is 
   // Never a control that cannot be pressed.
   await expect(setUp).toBeEnabled()
   await expect(setUp).not.toHaveAttribute('aria-disabled', 'true')
-  const loads: string[] = []
-  page.on('framenavigated', (frame) => {
-    if (frame === page.mainFrame()) loads.push(frame.url())
+  // A mark on this document: a page load would drop it. (The sheet's own
+  // history entries keep the document and the address.)
+  await page.evaluate(() => {
+    ;(window as unknown as { __sameDocument?: boolean }).__sameDocument = true
   })
   await press(page, setUp)
   const sheet = page.getByRole('dialog', { name: 'Quick tips' })
@@ -2267,7 +2268,11 @@ test('set-up in place: the quick-tips sheet over the same line, then the tip is 
   await press(page, sheet.getByRole('button', { name: 'Back to your tip' }))
   await expect(sheet).toBeHidden()
   // The same page, the same line, where it was; the tip ready, not sent.
-  expect(loads).toEqual([])
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __sameDocument?: boolean }).__sameDocument
+    )
+  ).toBe(true)
   expect(page.url()).toBe(before.url)
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
