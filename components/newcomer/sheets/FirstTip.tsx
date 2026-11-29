@@ -396,7 +396,9 @@ export default function FirstTipBody({
           {to}
           {line}
           <p className="qt-newcomer__notice">
-            <strong>{words.noGiftLead}</strong>
+            <strong>
+              {view.why === 'key' ? words.noKeyLead : words.noGiftLead}
+            </strong>
             {words.noGiftRest}
           </p>
           <div className="qt-newcomer__actions">

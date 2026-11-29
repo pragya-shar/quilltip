@@ -922,3 +922,31 @@ describe("sign-out forgets this browser's practice key", () => {
     expect(r.services.forgetGiftKey).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('a browser that cannot hold a key script cannot read', () => {
+  it('routes to a wallet before any passkey, signed in or not', async () => {
+    for (const signedIn of [false, true]) {
+      const r = rig({
+        prepare: vi.fn(
+          async (): Promise<Prepared> => ({
+            create: 'challenge-1',
+            mode: 'grant',
+            gift,
+            perTip: gift,
+            keys: 'no',
+          })
+        ),
+      })
+      r.flow.open(one, { signedIn })
+      await flush()
+      expect(r.flow.get()).toEqual({ name: 'no-gift', why: 'key' })
+      r.flow.create()
+      await flush()
+      expect({
+        passkeys: r.services.createPasskey.mock.calls.length,
+        grants: r.services.grantGift.mock.calls.length,
+        bar: firstTip.get().phase,
+      }).toEqual({ passkeys: 0, grants: 0, bar: 'idle' })
+    }
+  })
+})

@@ -72,6 +72,8 @@ export const fixtureServices: NewcomerServices = {
     return {
       create: { challenge: random(32), handle: 'reader-7f3k' },
       mode,
+      // ?keys=no: this browser cannot hold a key script cannot read.
+      keys: params.get('keys') === 'no' ? ('no' as const) : ('yes' as const),
       gift: { cents: 500, display: '$5.00', short: '$5' },
       perTip: { cents: 500, display: '$5.00', short: '$5' },
     }

@@ -159,7 +159,7 @@ describe('the start sheet', () => {
       perTip,
     }))
     const s = await opened(setup({ prepare }))
-    expect(s.flow.get()).toEqual({ name: 'no-gift' })
+    expect(s.flow.get()).toEqual({ name: 'no-gift', why: 'practice' })
     s.flow.create()
     expect(s.services.createPasskey).not.toHaveBeenCalled()
     expect(firstTip.get().phase).toBe('idle')
@@ -604,7 +604,7 @@ describe('the live availability', () => {
     s.flow.watch()
     expect(s.flow.get()).toEqual({ name: 'start', note: null })
     tell(false)
-    expect(s.flow.get()).toEqual({ name: 'no-gift' })
+    expect(s.flow.get()).toEqual({ name: 'no-gift', why: 'practice' })
     tell(true)
     expect(s.flow.get()).toEqual({ name: 'start', note: null })
   })

@@ -32,6 +32,10 @@ export type Prepared = {
   /** The per-tip limit (the money layer's, from the server). A first tip
    * is at most the smaller of this and the gift. */
   perTip: Money
+  /** Whether this browser can hold a device key that script cannot read
+   * (the money layer's own check). 'no': this tip needs a wallet, and the
+   * sheet says so before any passkey. Absent means 'yes'. */
+  keys?: 'yes' | 'no'
 }
 
 /** Opaque to the sheet: what `openAccount` needs. */

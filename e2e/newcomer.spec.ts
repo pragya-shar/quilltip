@@ -531,6 +531,26 @@ test.describe('when it stops', () => {
     expect(await prompts(page)).toEqual([])
   })
 
+  test('a browser that cannot keep a key for tips: a wallet or Keep reading, no passkey, the line still chosen', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?keys=no')
+    await pressTip(page)
+    await expect(sheet(page)).toContainText(
+      'This browser cannot keep a key for tips, so this tip needs a Stellar wallet.'
+    )
+    await expect(
+      sheet(page).locator('.qt-newcomer__actions').getByRole('button')
+    ).toHaveText(['Use a Stellar wallet', 'Keep reading'])
+    await sheet(page).getByRole('button', { name: 'Keep reading' }).tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
+    expect(await prompts(page)).toEqual([])
+  })
+
   test('signed in, practice money never started: the same start, no passkey, and the tip is sent', async ({
     page,
     context,

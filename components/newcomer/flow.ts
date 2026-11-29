@@ -39,8 +39,9 @@ export type View =
   | { name: 'start'; note: StartNote | null }
   | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
   /** No first tip with a passkey now, known before the press: the other
-   * ways in, and no passkey asked for. */
-  | { name: 'no-gift' }
+   * ways in, and no passkey asked for. 'practice': no practice money now;
+   * 'key': this browser cannot hold a device key that script cannot read. */
+  | { name: 'no-gift'; why: 'practice' | 'key' }
   /** The system's passkey sheet is up. */
   | { name: 'prompting' }
   /** 'unknown': no answer, the account may exist (Try again finds out);
@@ -256,8 +257,12 @@ export function createFlow(deps: Deps) {
 
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
+    if (prepared?.keys === 'no') {
+      set({ name: 'no-gift', why: 'key' })
+      return
+    }
     if (prepared?.mode === 'none') {
-      set({ name: 'no-gift' })
+      set({ name: 'no-gift', why: 'practice' })
       return
     }
     set({ name: 'start', note })
@@ -520,8 +525,9 @@ export function createFlow(deps: Deps) {
           Math.min(prepared.gift.cents, prepared.perTip.cents)
       )
         return
-      // No practice money now: the sheet offers the other ways in.
-      if (prepared.mode !== 'grant') return
+      // No practice money now, or no key this browser can hold: the sheet
+      // offers the other ways in, and no passkey.
+      if (prepared.mode !== 'grant' || prepared.keys === 'no') return
       if (!lock.take()) {
         set({ name: 'other-tab' })
         return
