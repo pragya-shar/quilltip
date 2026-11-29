@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 /**
- * The real PaymentsEngine with a stand-in Convex client and signer. Before a
- * tip another tab ran ends as not confirmed, the reader's own activity: a
- * row under one of this tip's ids ends it as Sent; an accepted tip to the
- * same article, line and amount under no id of it ends it as "Previous tip
- * found", with that row's facts.
+ * The real PaymentsEngine with a stand-in Convex client and signer. A tip
+ * another tab ran, at its neutral end: only an id proves anything. A row of
+ * the reader's activity under one of its ids ends it as Sent; a row under
+ * no id of it, even one of the same line and amount, proves nothing: it
+ * cannot be confirmed here.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -101,7 +101,7 @@ const answers = vi.hoisted(() => {
     },
     page: {
       results: [] as unknown[],
-      status: 'Exhausted',
+      status: 'Exhausted' as string,
       loadMore: () => {},
     },
     auth: { isAuthenticated: true, isLoading: false },
@@ -255,6 +255,7 @@ const control = () => paymentsStore.get().tips.control!
 
 afterEach(async () => {
   answers.page.results = []
+  answers.page.status = 'Exhausted'
   releaseOther?.()
   releaseOther = null
   forgetEngineMemory()
@@ -349,33 +350,23 @@ const rowOf = (requestId: string | null) => ({
   at: Date.now() + 1,
 })
 
+const setup = async () => {
+  await pressWhileOtherTabHoldsIt()
+  otherTabRunsWhileFrozen()
+  releaseOther?.()
+}
+const unconfirmed = () => expect(show().phase).toBe('unconfirmed')
+
 describe('the neutral end', () => {
-  it('reads an accepted tip to the same article, line and amount, with no id of this tip, as found, never Sent', async () => {
-    await pressWhileOtherTabHoldsIt()
-    otherTabRunsWhileFrozen()
-    releaseOther?.()
+  it('S2 a row of the same line and amount under no id of this tip: not confirmed, never found or Sent', async () => {
+    await setup()
     answers.page.results = [rowOf(null)]
     await wake(DAY + 1_000)
-    const state = control().state as {
-      phase: string
-      receipt?: {
-        amount: { cents: number }
-        writerName: string
-        targetLabel: string | null
-      }
-    }
-    expect(state.phase).toBe('found')
-    expect(state.receipt).toMatchObject({
-      amount: { cents: 100 },
-      writerName: 'Mara Lind',
-      targetLabel: 'a line of “Twenty grams”',
-    })
+    unconfirmed()
   }, 60000)
 
-  it('reads a row under this press’s own id as Sent', async () => {
-    await pressWhileOtherTabHoldsIt()
-    otherTabRunsWhileFrozen()
-    releaseOther?.()
+  it('a row under this press’s own id ends it as Sent', async () => {
+    await setup()
     answers.page.results = [rowOf('pressed-1')]
     await wake(DAY + 1_000)
     expect(show().phase).toBe('sent')

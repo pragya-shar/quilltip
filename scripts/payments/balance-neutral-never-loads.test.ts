@@ -1,10 +1,8 @@
 // @vitest-environment happy-dom
 /**
- * The real PaymentsEngine with a stand-in Convex client and signer. A tip
- * another tab ran, at its neutral end, while the reader's activity lists two
- * accepted tips of the same line and amount under no id of it: one may be
- * this tip under an id this tab never saw, so nothing is found or Sent; it
- * cannot be confirmed here.
+ * The real PaymentsEngine with a stand-in Convex client and signer. At a
+ * tip's neutral end the reader's activity never loads: after the wait it
+ * cannot be confirmed here; an empty, unloaded list is never read as a fact.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -12,6 +10,7 @@ import { getFunctionName } from 'convex/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
+  ACTIVITY_WAIT_MS,
   PaymentsEngine,
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
@@ -101,7 +100,7 @@ const answers = vi.hoisted(() => {
     },
     page: {
       results: [] as unknown[],
-      status: 'Exhausted',
+      status: 'Exhausted' as string,
       loadMore: () => {},
     },
     auth: { isAuthenticated: true, isLoading: false },
@@ -255,6 +254,7 @@ const control = () => paymentsStore.get().tips.control!
 
 afterEach(async () => {
   answers.page.results = []
+  answers.page.status = 'Exhausted'
   releaseOther?.()
   releaseOther = null
   forgetEngineMemory()
@@ -349,16 +349,32 @@ const rowOf = (requestId: string | null) => ({
   at: Date.now() + 1,
 })
 
-describe('the neutral end, with two matching rows', () => {
-  it('with two such rows, one may be this tip: it cannot be confirmed here', async () => {
-    await pressWhileOtherTabHoldsIt()
-    otherTabRunsWhileFrozen()
-    releaseOther?.()
-    answers.page.results = [
-      { ...rowOf('other-press-1'), id: 'row-a' },
-      { ...rowOf(null), id: 'row-b' },
-    ]
-    await wake(DAY + 1_000)
-    expect(show().phase).toBe('unconfirmed')
+const setup = async () => {
+  await pressWhileOtherTabHoldsIt()
+  otherTabRunsWhileFrozen()
+  releaseOther?.()
+}
+const unconfirmed = () => expect(show().phase).toBe('unconfirmed')
+
+describe('the neutral end, with an activity list that never loads', () => {
+  it('ends as not confirmed once the wait has passed', async () => {
+    answers.page.status = 'LoadingFirstPage'
+    await setup()
+    vi.setSystemTime(Date.now() + DAY + 1_000)
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+    await tick(ACTIVITY_WAIT_MS - 5_000)
+    expect(show().phase).toBe('checking')
+    // A render first, as the list's own update makes one; then a question.
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
+      await Promise.resolve()
+    })
+    // The next question, at most five minutes on.
+    for (let i = 0; i < 36; i++) await tick(10_000)
+    unconfirmed()
   }, 60000)
 })

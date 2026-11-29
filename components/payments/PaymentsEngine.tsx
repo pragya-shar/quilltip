@@ -48,7 +48,6 @@ import {
   PREPARE_KEY,
   SERVER_WINDOW_MS,
   conclude,
-  foundTipFrom,
   idsOf,
   idsToCheck,
   keysOf,
@@ -100,6 +99,9 @@ import { TipContextWatch } from './TipContextWatch'
 import { WriterWatch } from './WriterWatch'
 
 const READER_PAGE = 20
+/** How long the neutral end waits for the reader's activity to load. */
+export const ACTIVITY_WAIT_MS = 60_000
+
 const NO_JOBS: Record<string, JobStatus> = {}
 /** How often an unanswered tip is resubmitted while the page is open. */
 const RESUME_EVERY_MS = 10_000
@@ -132,6 +134,8 @@ const kept: {
     tips: Map<string, OutboxEntry>
     /** When a tip never seen here was first asked about: its age. */
     firstAsked: Map<string, number>
+    /** When each tip's neutral end was first due, for the activity wait. */
+    dueSince: Map<string, number>
   }
   live: {
     context: QueueContext
@@ -147,35 +151,17 @@ const kept: {
   queue: null,
   jobs: { key: '', jobs: {} },
   tips: { pair: null, all: {} },
-  seen: { pair: null, tips: new Map(), firstAsked: new Map() },
+  seen: {
+    pair: null,
+    tips: new Map(),
+    firstAsked: new Map(),
+    dueSince: new Map(),
+  },
   live: {
     context: { binding: null, signer: null, keyId: null },
     mutations: null,
     onJobs: null,
   },
-}
-
-/**
- * Whether a row of the reader's own activity is a tip to the same article,
- * line and amount as `entry`, accepted since it was pressed. A row states
- * its line as preview text, shortened with "…" past a limit.
- */
-function sameTip(row: ActivityEntry, entry: OutboxEntry): boolean {
-  const plain = (t: string) => t.replace(/\s+/g, ' ').trim()
-  const preview = row.passage === null ? null : plain(row.passage)
-  const line = entry.passage ? plain(entry.passage.text) : null
-  const sameLine =
-    preview === null || line === null
-      ? preview === line
-      : preview.endsWith('…')
-        ? line.startsWith(preview.slice(0, -1).trimEnd())
-        : preview === line
-  return (
-    row.article.id === entry.articleId &&
-    row.amountCents === entry.amountCents &&
-    row.at >= entry.createdAt &&
-    sameLine
-  )
 }
 
 /** A pair's control phases: its own, else what a remount kept for it. */
@@ -201,7 +187,12 @@ export function forgetEngineMemory(): void {
   kept.queue = null
   kept.jobs = { key: '', jobs: {} }
   kept.tips = { pair: null, all: {} }
-  kept.seen = { pair: null, tips: new Map(), firstAsked: new Map() }
+  kept.seen = {
+    pair: null,
+    tips: new Map(),
+    firstAsked: new Map(),
+    dueSince: new Map(),
+  }
 }
 
 let sharedOutbox: ReturnType<typeof createOutbox> | null = null
@@ -265,6 +256,9 @@ export function PaymentsEngine() {
   )
   const readerRef = useRef<unknown[] | undefined>(undefined)
   readerRef.current = reader.results
+  // Whether the reader's activity has loaded its first page.
+  const readerListedRef = useRef(false)
+  readerListedRef.current = reader.status !== 'LoadingFirstPage'
   const prepareTip = useMutation(api.tabs.prepareTip)
   const submitTip = useMutation(api.tabs.submitTip)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
@@ -873,7 +867,12 @@ export function PaymentsEngine() {
   // What this page has seen of each tip, under every id it has had, for a
   // control whose tip leaves the outbox without an end reported here.
   if (pair && kept.seen.pair !== pair)
-    kept.seen = { pair, tips: new Map(), firstAsked: new Map() }
+    kept.seen = {
+      pair,
+      tips: new Map(),
+      firstAsked: new Map(),
+      dueSince: new Map(),
+    }
   if (pair)
     for (const e of entries) {
       const ids = idsOf(e)
@@ -1019,34 +1018,25 @@ export function PaymentsEngine() {
             continue
           }
           // Not every id is known here, and no id the tip may have had can
-          // still be accepted. Before saying it cannot be confirmed, the
-          // reader's own activity: an accepted tip to the same article,
-          // line and amount since the press may be another press (another
-          // device, another tab), so it is never this tip's Sent. When it
-          // is the only such row, either it is this tip or this tip was not
-          // accepted, so "Previous tip found", stated from that row's own
-          // facts, is true either way. With none, or with more than one
-          // (one may be this tip under an id this tab never saw), it cannot
-          // be found out here: not a refusal, and the questions stop.
+          // still be accepted. Only an id proves anything: with no row
+          // under one of its ids, it cannot be confirmed here, and the page
+          // says nothing about whether money moved. A row with the same
+          // line and amount may be another press, so it is never taken as
+          // this tip. The end waits for the activity list to load, at most
+          // ACTIVITY_WAIT_MS from when it was first due: a list that has not
+          // loaded is not a fact.
           if (
-            !t.complete &&
-            at - t.entry.createdAt > OUTBOX_TTL_MS + SERVER_WINDOW_MS
-          ) {
-            const matches = activity.filter((e) => sameTip(e, t.entry))
-            const same = matches.length === 1 ? matches[0] : undefined
-            const ended: JobStatus = same
-              ? {
-                  status: 'found',
-                  receipt: foundTipFrom({
-                    amountCents: same.amountCents,
-                    writerName: same.counterparty.name,
-                    articleTitle: same.article.title,
-                    onLine: same.passage !== null,
-                  }),
-                }
-              : { status: 'unconfirmed' }
-            for (const id of t.ids) setJob(id, ended)
-          }
+            t.complete ||
+            at <= t.entry.createdAt + OUTBOX_TTL_MS + SERVER_WINDOW_MS
+          )
+            continue
+          if (!kept.seen.dueSince.has(t.pressed))
+            kept.seen.dueSince.set(t.pressed, at)
+          if (
+            readerListedRef.current ||
+            at - kept.seen.dueSince.get(t.pressed)! > ACTIVITY_WAIT_MS
+          )
+            for (const id of t.ids) setJob(id, { status: 'unconfirmed' })
         }
       })
     }

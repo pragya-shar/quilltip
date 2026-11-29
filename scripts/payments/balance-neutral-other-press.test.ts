@@ -2,8 +2,8 @@
 /**
  * The real PaymentsEngine with a stand-in Convex client and signer. A tip
  * another tab ran, at its neutral end, while the reader's activity lists
- * another press of the same line and amount: that press is found, and this
- * tip is never Sent, even when its own prepare was refused.
+ * another press of the same line and amount and this tip's own prepare was
+ * refused: it cannot be confirmed here, never Sent or found.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -100,7 +100,7 @@ const answers = vi.hoisted(() => {
     },
     page: {
       results: [] as unknown[],
-      status: 'Exhausted',
+      status: 'Exhausted' as string,
       loadMore: () => {},
     },
     auth: { isAuthenticated: true, isLoading: false },
@@ -254,6 +254,7 @@ const control = () => paymentsStore.get().tips.control!
 
 afterEach(async () => {
   answers.page.results = []
+  answers.page.status = 'Exhausted'
   releaseOther?.()
   releaseOther = null
   forgetEngineMemory()
@@ -348,12 +349,16 @@ const rowOf = (requestId: string | null) => ({
   at: Date.now() + 1,
 })
 
+const setup = async () => {
+  await pressWhileOtherTabHoldsIt()
+  otherTabRunsWhileFrozen()
+  releaseOther?.()
+}
+const unconfirmed = () => expect(show().phase).toBe('unconfirmed')
+
 describe('the neutral end, after another press', () => {
-  it('reads such a tip under another press’s id as found, even when this tip’s own prepare was refused', async () => {
-    await pressWhileOtherTabHoldsIt()
-    otherTabRunsWhileFrozen()
-    releaseOther?.()
-    // This tip's own voucher was never accepted.
+  it('S1 another press’s row, this tip’s own prepare refused: not confirmed', async () => {
+    await setup()
     fake.answers.set('renamed-1', { requestId: 'renamed-1', state: 'closed' })
     fake.answers.set('prepare:prep-renamed-1', {
       requestId: 'prepare:prep-renamed-1',
@@ -361,6 +366,6 @@ describe('the neutral end, after another press', () => {
     })
     answers.page.results = [rowOf('other-press-1')]
     await wake(DAY + 1_000)
-    expect(show().phase).toBe('found')
+    unconfirmed()
   }, 60000)
 })
