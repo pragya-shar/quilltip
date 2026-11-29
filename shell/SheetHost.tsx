@@ -131,7 +131,9 @@ export function SheetHost() {
     const release = holdPressedLook(sheetOpener())
     return () => {
       clearInterval(again)
-      release()
+      // After the commit: the sheet that now draws takes its own hold in
+      // the same commit (LazySheet), so the opener never loses its look.
+      queueMicrotask(release)
     }
   }, [waitingForLayer])
   const retry = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
