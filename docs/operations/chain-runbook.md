@@ -181,6 +181,143 @@ lag alert.
    `TabSettled` no source has keeps its reserve; correct it with
    [Stale settlement reserves](#stale-settlement-reserves).
 
+## Read-only operations on the live deployment
+
+`bun scripts/live-read.ts` runs a short, fixed list of read-only Convex
+functions on the live deployment, outside a maintenance window. It replaces
+the dashboard for the daily reconciliation dry run.
+
+| Function                            | Arguments                                                  | Used in                                                                 |
+| ----------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}`                                  | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
+| `chain/config:getChainConfig`       | none                                                       | Cutover stages 1 and 3                                                  |
+| `earningsTotalsBackfill:progress`   | none                                                       | Cutover stage 5A and section 9                                          |
+| `articleImageHosts:countImageHosts` | none                                                       | Cutover stage 1, step 4                                                 |
+| `auth:planEmailKeys`                | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
+
+Every other function, argument or value is refused. The tool never sends
+`apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).
+It rebuilds the arguments it sends from the checked values.
+
+It runs only when all of these hold:
+
+- `QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL` is exactly
+  `upbeat-mockingbird-579`, given on the command line, never in a `.env`
+  file;
+- `CONVEX_DEPLOY_KEY` is a development deploy key for that deployment, and
+  no other Convex target is set (`CONVEX_DEPLOYMENT`, a URL for another
+  deployment, `CONVEX_SELF_HOSTED_URL` and similar);
+- `QUILLTIP_LIVE_WINDOW_APPROVAL` is not set;
+- the checkout is clean and the command runs from it;
+- the Stellar settings are TESTNET. Mainnet is refused as always.
+
+Each `run` builds the Convex CLI as a window run does: it exports the
+checkout's HEAD commit from git's objects into a private folder under
+`~/.quilltip/live-read/builds/`, checks it against the commit, installs the
+dependencies there with `bun install --frozen-lockfile --ignore-scripts`, and
+runs `convex run` there with system Node and an environment that holds only
+`CONVEX_DEPLOY_KEY`. It never pushes code. The first run after HEAD changes
+downloads the packages (about 10 seconds); the package caches of other
+commits are removed. Every check and run appends a line to
+`~/.quilltip/live-window.log`.
+
+The deploy key can run any function. The tool limits what it sends, not what
+the key allows. Use a development deploy key that the owner keeps for these
+runs in the password manager. Give the key and the approval on the command
+line of each run, as below, never with `export` and never in a file: then no
+other command in the shell receives them. The tool refuses either one in a
+`.env` file in the checkout, because Bun loads those files on its own.
+
+```bash
+unset CONVEX_DEPLOYMENT CONVEX_DEPLOYMENT_TOKEN CONVEX_SELF_HOSTED_URL CONVEX_SELF_HOSTED_ADMIN_KEY QUILLTIP_LIVE_WINDOW_APPROVAL QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL CONVEX_DEPLOY_KEY
+export QUILLTIP_NETWORK_GUARD_OPT_IN=testnet NEXT_PUBLIC_STELLAR_NETWORK=TESTNET
+read -rs LIVE_READ_KEY # a shell variable only: not exported
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts check
+CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+  npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'
+unset LIVE_READ_KEY
+```
+
+A `run` takes the same per-deployment lock as the window tool
+([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+while a window or another read run holds it, the run is refused with the
+holder's details. Use `run --take-over-lock <function> …` only for a lock
+from another host whose run you know has ended. The lock cannot see a run on
+another machine.
+
+`check` lists the functions, or checks one command with
+`check <function> '<json>'`, and sends nothing. Run the tool with Bun
+directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,
+`/bin`, `/usr/local/bin` or `/opt/homebrew/bin`.
+
+There is no read-only function for the settler's last run yet. Check it in the
+dashboard's cron jobs list (`settle due tab vouchers`).
+
+## Email lookup key step
+
+Every sign-in flow finds a password account by its exact stored address, or
+else by its lookup key: the address with spaces at either end dropped and
+the letters A to Z in lower case, nothing else. The stored address and the
+user's email stay as entered, and mail goes only there. A new account gets
+its key at sign-up. Accounts stored before keys are found by a capped scan
+of the accounts without a key (1,000), so sign-in, sign-up and reset are
+correct before, during and after this step; the step only makes those reads
+fewer. It writes the key and nothing else, so the release that carries the
+key can be deployed ahead of it, and a code rollback leaves every address as
+it was. A rollback deploy must keep the `authAccounts` schema with
+`emailKey` and its index: keys exist from the first sign-up after the deploy,
+and Convex refuses a schema that stored documents do not match. Deploy the
+earlier functions with that schema (a rollback commit prepared with the
+release).
+
+1. Deploy the release that carries the key.
+2. Run the dry run, page by page, with the
+   [read-only tool](#read-only-operations-on-the-live-deployment). Pass
+   `continueCursor` back as `cursor` until `isDone`:
+
+   ```bash
+   CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
+     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}' > <private folder>/email-keys-0001.json
+   ```
+
+   **The output holds email addresses.** It goes into the private folder
+   only, never into an issue, a pull request, a commit or a shared chat.
+   Number each page with four digits so the shell reads the files in page order.
+   Each row has `accountId`, `storedId`, `key`, `keyed` and `sharesKey`.
+
+3. Choose the accounts to key, offline, from the saved pages:
+
+   ```bash
+   bun scripts/email-keys-plan.ts <private folder>/email-keys-*.json
+   ```
+
+   It prints counts and account ids only, never an address. An account is
+   listed only when it has no key and no other account, keyed or not, has
+   its key. Two accounts not yet keyed that differ only by case both show
+   `sharesKey: false` in the dry run, so do not choose from that field
+   alone. The helper groups all pages by key, and every account in a group
+   of two or more is left for review. It prints account IDs only after it verifies every
+   cursor from the first page through the final page. If any page is missing
+   or out of order, it exits with 1. Supply the complete set in order.
+
+4. For each listed id, a window operation with exactly that id
+   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+
+   ```bash
+   bun scripts/live-window.ts run convex-run auth:applyEmailKey '{"accountId":"<accountId>"}'
+   ```
+
+   It writes the key and nothing else, and answers `keyed`. `shared`
+   should not occur for a listed id; if it does, stop and review.
+   `already-keyed`, `not-password` and `missing` write nothing, and running
+   it again answers `already-keyed`. Signed-in people stay signed in.
+
+5. Run the dry run and the helper again into new files. Check: `To key: 0`,
+   and `keyed` equals the accounts less those in shared keys. The shared
+   keys are for the owner to decide by hand; each address in a group still
+   opens with its exact spelling.
+
 ## Stale settlement reserves
 
 A tab settlement moves the paid amount from the reader's `outstanding` to
@@ -235,10 +372,15 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
    ```
 
+   On the live deployment, run it with
+   [the read-only tool](#read-only-operations-on-the-live-deployment):
+   `npx bun@1.4.4 scripts/live-read.ts run chain/tabReconcile:run '{"reader":"G…"}'`.
+
    The result shows the ledger it read at, the account figures before and
    after, and for each pair the stored and on-chain paid amounts and the
-   amount it would mark as indexed. Add `"keyId"` and `"writer"` to limit
-   it to one pair.
+   amount it would mark as indexed. On other deployments, add `"keyId"` and
+   `"writer"` to limit it to one pair; the read-only tool accepts only
+   `reader`.
 
    One call makes at most 50 contract reads. For a reader with more keys
    and pairs it returns `continuing`, and the read goes on in scheduled
@@ -257,6 +399,13 @@ stays for an hour means a `TabSettled` the indexer has not applied.
    ```bash
    bunx convex run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'
    ```
+
+   On the live deployment an apply is a window operation, with a new window
+   approval
+   ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+   `bun scripts/live-window.ts run convex-run chain/tabReconcile:run '{"reader":"G…","apply":true,"note":"<ticket or reason>"}'`.
+   The window accepts exactly these three arguments: `apply` must be `true`
+   and the note is printable ASCII, up to 500 characters.
 
    It applies the contract's balance as the account's balance at the end of
    the ledger it read, and marks each pair's `[0, paid]` as indexed.
