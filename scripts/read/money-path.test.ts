@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { onJob, tapOnce } from '@/lib/payments/tip-machine'
 import { createSendQueue } from '@/lib/payments/send-queue'
 import { createOutbox, type OutboxEntry } from '@/lib/payments/outbox'
+import { installWebLocks } from '../payments/webLocks'
 import { sendBalanceTip } from '@/lib/payments/tip'
 import { formatMoney, tipAmount } from '@/lib/payments/money'
 import {
@@ -27,6 +28,8 @@ import {
   tipIntent,
 } from '@/components/read/signInIntent'
 import { cleanups } from '@/shell/signOut/read'
+// happy-dom has no Web Locks; the send queue needs one.
+installWebLocks()
 
 const check = { online: true, available: tipAmount(10_000), unavailable: null }
 

@@ -16,6 +16,7 @@ import type { Id } from '../../convex/_generated/dataModel'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { convertedMoney, money } from '../../lib/payments/money'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
+import { installWebLocks } from './webLocks'
 import {
   shellController,
   shellRuntime,
@@ -33,6 +34,8 @@ import { A, A_AGAIN, B, jwt, storageEvent, writeToken } from './sessionToken'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
+// happy-dom has no Web Locks; the send queue needs one.
+installWebLocks()
 
 /** Who the stand-in server answers for: `<userId>|<sessionId>`. */
 const fake = vi.hoisted(() => ({

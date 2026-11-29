@@ -36,9 +36,19 @@
  *    again by itself after a switch away and back (the engine marks it
  *    waiting for its reader). So each tip is accepted at most once, and only
  *    for the reader who pressed it.
+ * 5. **One tab per tip.** A job runs only while its tab holds the tip's
+ *    lock across tabs (`tipLockName`, kept through a fresh prepare's new
+ *    request id); a tip another tab is running is skipped here, and read
+ *    again from the outbox under the lock. A browser without such locks
+ *    sends nothing: an unsigned tip is reported `NOT_SENT`, a signed one
+ *    stays `checking` for the server's answer.
  */
 import type { TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
+import {
+  withCrossTabLock,
+  type CrossTabLockResult,
+} from '@/lib/browser/crossTabLock'
 import { OUTBOX_TTL_MS, type Outbox, type OutboxEntry } from './outbox'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
@@ -77,7 +87,21 @@ export type SendQueueDeps = {
   mayStart?(): boolean
   /** Throwing attempts per tip before this page stops running it. */
   maxErrors?: number
+  /**
+   * Runs `fn` only while this tab holds the named lock across tabs, and
+   * not at all when another tab holds it (`withCrossTabLock` with
+   * `ifAvailable`, the default).
+   */
+  lock?(
+    name: string,
+    fn: () => Promise<void>
+  ): Promise<CrossTabLockResult<void>>
 }
+
+/** The lock a tip's job holds: one name for the tip, whatever its request
+ * id becomes after a fresh prepare. */
+export const tipLockName = (entry: OutboxEntry) =>
+  `quilltip:tip:${entry.originId ?? entry.requestId}`
 
 export type SendQueue = {
   binding: QueueBinding
@@ -134,9 +158,28 @@ export function createSendQueue(
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
 
+  const lock =
+    deps.lock ??
+    ((name: string, fn: () => Promise<void>) =>
+      withCrossTabLock(name, fn, { ifAvailable: true }))
+
+  /** One tip, run only by the tab that holds its lock (rule 5). */
   async function job(entry: OutboxEntry): Promise<void> {
+    if (!bound()) return
+    const held = await lock(tipLockName(entry), () => run(entry))
+    if (held.ran || held.reason === 'held') return
+    // No lock across tabs in this browser: nothing is sent from here.
+    const fresh = find(entry.requestId)
+    if (!fresh || !bound()) return
+    if (fresh.submit) deps.report(fresh.requestId, { status: 'checking' })
+    else if (deps.outbox.remove(fresh.requestId))
+      deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
+  }
+
+  async function run(entry: OutboxEntry): Promise<void> {
     const c = bound()
     if (!c || c.keyId === null) return
+    // Read again under the lock: another tab may have ended or renamed it.
     const fresh = find(entry.requestId)
     if (!fresh || Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
@@ -168,7 +211,12 @@ export function createSendQueue(
           return kept
         },
         renameRequest: (from, to) => {
-          if (!deps.outbox.update(from, { requestId: to }))
+          if (
+            !deps.outbox.update(from, {
+              requestId: to,
+              originId: fresh.originId ?? fresh.requestId,
+            })
+          )
             throw new Error('Could not save the new tip request ID')
           current = to
         },

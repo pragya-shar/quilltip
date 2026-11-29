@@ -18,6 +18,7 @@ import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
 import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { retireAfterBind } from '@/lib/addMoney/retire'
+import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import type { OutboxEntry } from '../outbox'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
 
@@ -93,6 +94,14 @@ export function createSigner(readerAddress: string): Signer {
   return {
     scope,
     async deviceState(devices, clock, now) {
+      // Without a lock across tabs, two tabs could run one tip: no tip is
+      // sent from this browser (the send queue's rule 5).
+      if (!crossTabLocksSupported())
+        return {
+          state: 'unavailable',
+          keyId: null,
+          view: 'storage-unavailable',
+        }
       try {
         const bound = await keys.bindKeyIds(
           scope,
