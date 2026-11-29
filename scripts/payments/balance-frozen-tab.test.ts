@@ -100,7 +100,11 @@ const answers = vi.hoisted(() => {
         )
       return cache.get(key)
     },
-    page: { results: [], status: 'Exhausted', loadMore: () => {} },
+    page: {
+      results: [] as unknown[],
+      status: 'Exhausted',
+      loadMore: () => {},
+    },
     auth: { isAuthenticated: true, isLoading: false },
   }
 })
@@ -200,8 +204,11 @@ let detach: (() => void) | null = null
 let users = 0
 let releaseOther: (() => void) | null = null
 
+/** Every test starts at the same time: a clock moved a day ahead by one
+ * test never carries into the next. */
+const START = Date.now()
 function start() {
-  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: START })
   fake.user = `reader-o${++users}`
   fake.answers = new Map()
   fake.checks = []
@@ -248,6 +255,7 @@ function otherTabHolds(requestId: string) {
 const control = () => paymentsStore.get().tips.control!
 
 afterEach(async () => {
+  answers.page.results = []
   releaseOther?.()
   releaseOther = null
   forgetEngineMemory()
@@ -358,19 +366,16 @@ describe('a tab frozen while another tab ran its tip', () => {
 
   it('records older than a day are swept when the engine starts', async () => {
     start()
-    writeTipIds(fake.user, ['old-1', 'old-2'])
+    // Written three days ago (the clock itself is not moved).
+    writeTipIds(fake.user, ['old-1', 'old-2'], undefined, Date.now() - 3 * DAY)
     const records = () =>
       Object.keys(window.localStorage).filter((k) =>
         k.startsWith('quilltip-tip-')
       ).length
     expect(records()).toBe(2)
-    vi.setSystemTime(Date.now() + 3 * DAY)
     paymentsStore.register('control', { target: LINE, meta })
     await mountEngine()
-    await vi.waitFor(() => expect(control()?.ready).toBe(true), {
-      timeout: 3000,
-    })
-    await tick(30_000)
+    await tick(1_000)
     expect(records()).toBe(0)
   }, 60000)
 })

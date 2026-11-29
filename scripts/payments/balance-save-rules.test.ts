@@ -15,6 +15,7 @@ import {
   type SignedSubmit,
 } from '../../lib/payments/outbox'
 import { createSendQueue } from '../../lib/payments/send-queue'
+import { writeTipIds } from '../../lib/payments/tipEnds'
 import { sendBalanceTip, type BalanceTipDeps } from '../../lib/payments/tip'
 import type { JobStatus } from '../../lib/payments/tip-machine'
 import type {
@@ -348,8 +349,15 @@ describe('the stored outbox', () => {
     const run = cleanups.find((c) => c.name === 'unsent tips')!
     const before = window.localStorage.getItem('quilltip-balance-outbox')
     createOutbox().put(entry({ requestId: 'unsent-2' }), true)
+    writeTipIds('u', ['unsent-2', 'renamed-2'])
     await run.run({ unfinished: [] } as never)
     expect(createOutbox().list('u')).toEqual([])
+    // The records of tips' ids go too.
+    expect(
+      Object.keys(window.localStorage).filter((k) =>
+        k.startsWith('quilltip-tip-')
+      )
+    ).toEqual([])
     if (before === null)
       window.localStorage.removeItem('quilltip-balance-outbox')
   })

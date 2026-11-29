@@ -44,7 +44,8 @@ export type TipControlPhase =
   /**
    * It could not be confirmed here whether the tip went through (the money
    * layer cannot ask about every id it had). No promise either way: the
-   * note sends the reader to Balance, and the button is the usual one.
+   * main button opens Balance, and tipping again is a separate, smaller
+   * button ("Tip $1 again", `onTipAgain`).
    */
   | { phase: 'unconfirmed'; amount: MoneyValue }
   /** Refused, confirmed by the server, or stopped before anything was
@@ -175,8 +176,11 @@ export function tipButtonParts(
       return { words: state.words, amount: labelAmount(state.amount) }
     // A previous tip was found: the note says what it was; the button is
     // the usual one for this article or line.
-    case 'found':
+    // Could not be confirmed here: the main action opens Balance; tipping
+    // again is the control's separate, smaller button.
     case 'unconfirmed':
+      return { words: 'Open Balance', amount: null }
+    case 'found':
     case 'idle': {
       if (!amount) return { words: 'Choose an amount', amount: null }
       if (target === 'passage')
@@ -216,7 +220,7 @@ export function tipNote(state: TipControlPhase): string | null {
 
 /** The note for a tip whose outcome could not be confirmed here. */
 export const TIP_UNCONFIRMED_WORDS =
-  'This tip could not be confirmed here. Balance lists every tip that went through.'
+  'This tip could not be confirmed here. It may have gone through. Balance lists every tip that went through.'
 
 /** The tip the reader chose, by identity: what a receipt must match. */
 export type TipIntent = { cents: number; writer: string; target: string }

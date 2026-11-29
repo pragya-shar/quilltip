@@ -34,6 +34,7 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { centsToBaseUnits } from '@/lib/payments/money'
 import {
+  OUTBOX_TTL_MS,
   createOutbox,
   waitsForReader,
   type OutboxEntry,
@@ -153,6 +154,29 @@ const kept: {
   },
 }
 
+/**
+ * Whether a row of the reader's own activity is a tip to the same article,
+ * line and amount as `entry`, accepted since it was pressed. A row states
+ * its line as preview text, shortened with "…" past a limit.
+ */
+function sameTip(row: ActivityEntry, entry: OutboxEntry): boolean {
+  const plain = (t: string) => t.replace(/\s+/g, ' ').trim()
+  const preview = row.passage === null ? null : plain(row.passage)
+  const line = entry.passage ? plain(entry.passage.text) : null
+  const sameLine =
+    preview === null || line === null
+      ? preview === line
+      : preview.endsWith('…')
+        ? line.startsWith(preview.slice(0, -1).trimEnd())
+        : preview === line
+  return (
+    row.article.id === entry.articleId &&
+    row.amountCents === entry.amountCents &&
+    row.at >= entry.createdAt &&
+    sameLine
+  )
+}
+
 /** A pair's control phases: its own, else what a remount kept for it. */
 function tipsFor(
   state: { pair: string | null; all: Record<string, unknown> },
@@ -238,6 +262,8 @@ export function PaymentsEngine() {
     isAuthenticated && hasBalance ? { role: 'reader' } : 'skip',
     { initialNumItems: READER_PAGE }
   )
+  const readerRef = useRef<unknown[] | undefined>(undefined)
+  readerRef.current = reader.results
   const prepareTip = useMutation(api.tabs.prepareTip)
   const submitTip = useMutation(api.tabs.submitTip)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
@@ -958,8 +984,10 @@ export function PaymentsEngine() {
           },
         ]
       })
+      // A renamed id can still be accepted until the last run's start plus
+      // its own window and margin: asked about as often until then.
       wait = nextAskIn(
-        tips.map((t) => t.entry),
+        tips.map((t) => ({ createdAt: t.entry.createdAt + OUTBOX_TTL_MS })),
         now,
         wait
       )
@@ -979,10 +1007,30 @@ export function PaymentsEngine() {
             for (const id of t.ids) setJob(id, ended.job)
             continue
           }
-          // Not every id is known here, and the window has passed: it cannot
-          // be found out here. Not a refusal; the questions stop.
-          if (!t.complete && at - t.entry.createdAt > SERVER_WINDOW_MS)
-            for (const id of t.ids) setJob(id, { status: 'unconfirmed' })
+          // The reader's own activity, from the server: a receipt under one
+          // of its ids is this tip, accepted.
+          const activity = (readerRef.current ?? []) as ActivityEntry[]
+          const own = activity.find(
+            (e) => e.requestId && t.ids.includes(e.requestId)
+          )
+          if (own) {
+            for (const id of t.ids) setJob(id, { status: 'sent' })
+            continue
+          }
+          // Not every id is known here, and no id the tip may have had can
+          // still be accepted. Before saying it cannot be confirmed, the
+          // reader's own activity: an accepted tip to the same article,
+          // line and amount since the press is taken as this tip, with its
+          // receipt. Otherwise it cannot be found out here: not a refusal,
+          // and the questions stop.
+          if (
+            !t.complete &&
+            at - t.entry.createdAt > OUTBOX_TTL_MS + SERVER_WINDOW_MS
+          ) {
+            const same = activity.find((e) => sameTip(e, t.entry))
+            for (const id of t.ids)
+              setJob(id, same ? { status: 'sent' } : { status: 'unconfirmed' })
+          }
         }
       })
     }
@@ -1199,6 +1247,14 @@ export function PaymentsEngine() {
           })
         },
         tip,
+        tipAgain: async () => {
+          // Only from "could not be confirmed", on the reader's own choice.
+          const now = phases.current[id] ?? { phase: 'idle' as const }
+          if (now.phase !== 'unconfirmed') return
+          phases.current[id] = { phase: 'idle' }
+          setPhase({ phase: 'idle' })
+          await tip()
+        },
         reset: () =>
           setTipState((all) => {
             const prev = all[id]

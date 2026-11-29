@@ -158,6 +158,7 @@ function firstPaintTip(
     amounts: offer ? [offer] : [],
     setAmount: () => {},
     tip: async () => {},
+    tipAgain: async () => {},
     reset: () => {},
     ready: false,
     warming: false,
@@ -638,6 +639,10 @@ export function TipBar({
         amounts={tip.amounts.map(short)}
         onAmountChange={tip.setAmount}
         onTip={press}
+        // After a tip that could not be confirmed here: the main button
+        // opens Balance, and tipping again is the reader's separate choice.
+        onShowBalance={() => sheetStack.open('pocket')}
+        onTipAgain={() => void tip.tipAgain?.()}
         onAddMoney={() => openAddMoney(need)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}

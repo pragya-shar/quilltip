@@ -153,24 +153,66 @@ describe('a tip that could not be confirmed here', () => {
     expect(pressHoldAfter('unconfirmed')).toBe(500)
   })
 
-  it('says so, opens Balance from the note, and a new tip takes a fresh press after the hold', () => {
+  it('opens Balance from the main button, never a tip; "Tip $3 again" is the separate choice', () => {
     balanceOpened = 0
-    render({ phase: 'checking', amount: three })
-    render(unconfirmed)
+    let again = 0
+    act(() =>
+      root.render(
+        createElement(TipControl, {
+          state: { phase: 'checking', amount: three },
+          amount: three,
+          amounts: [three],
+          onAmountChange: () => {},
+          onTip: () => {
+            sent++
+          },
+          onShowBalance: () => {
+            balanceOpened++
+          },
+          onTipAgain: () => {
+            again++
+          },
+          recipient: 'Jo Bell',
+        })
+      )
+    )
+    act(() =>
+      root.render(
+        createElement(TipControl, {
+          state: unconfirmed,
+          amount: three,
+          amounts: [three],
+          onAmountChange: () => {},
+          onTip: () => {
+            sent++
+          },
+          onShowBalance: () => {
+            balanceOpened++
+          },
+          onTipAgain: () => {
+            again++
+          },
+          recipient: 'Jo Bell',
+        })
+      )
+    )
     const note = host.querySelector('.qt-tip__note') as HTMLElement
     expect(note.textContent).toBe(TIP_UNCONFIRMED_WORDS)
     expect(document.activeElement).toBe(note)
     expect(allText()).not.toMatch(/not charged|Sent/)
-    act(() => (note.querySelector('button') as HTMLElement).click())
-    expect(balanceOpened).toBe(1)
-    const button = () =>
+    const byText = (t: RegExp) =>
       [...host.querySelectorAll('button')].find((b) =>
-        /^Tip Jo/.test(b.textContent ?? '')
+        t.test(b.textContent ?? '')
       )!
-    act(() => button().click())
-    expect(sent).toBe(0)
+    // A tap already on its way when the state came does nothing.
+    act(() => byText(/^Open Balance/).click())
+    expect(balanceOpened).toBe(0)
     act(() => vi.advanceTimersByTime(600))
-    act(() => button().click())
-    expect(sent).toBe(1)
+    act(() => byText(/^Open Balance/).click())
+    expect(balanceOpened).toBe(1)
+    expect(sent).toBe(0)
+    act(() => byText(/^Tip \$3 again$/).click())
+    expect(again).toBe(1)
+    expect(sent).toBe(0)
   })
 })

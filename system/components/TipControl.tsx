@@ -50,6 +50,12 @@ export type TipControlProps = {
   /** Sends the chosen amount, or retries after a failure: the amount is
    * the one the button states (`buttonAmount`). */
   onTip: (amount: MoneyValue) => void
+  /** After a tip that could not be confirmed here: the reader chose to
+   * tip again (a new tip). Without it, no "Tip again" is offered. */
+  onTipAgain?: () => void
+  /** After a tip that could not be confirmed here: the main button opens
+   * Balance with this. */
+  onShowBalance?: () => void
   /** Opens the add-money sheet when the balance is short. */
   onAddMoney?: () => void
   /** After a failure: leaves it, back to idle ("Not now"). */
@@ -114,6 +120,8 @@ export function TipControl({
   amounts,
   onAmountChange,
   onTip,
+  onTipAgain,
+  onShowBalance,
   onAddMoney,
   onNotNow,
   recipient,
@@ -290,6 +298,11 @@ export function TipControl({
       onAddMoney?.()
       return
     }
+    // Could not be confirmed: the main button opens Balance, never a tip.
+    if (state.phase === 'unconfirmed') {
+      ;(onShowBalance ?? onOpenBalance)?.()
+      return
+    }
     // The amount the button states is the one a press sends.
     const sending = buttonAmount(state, amount)
     if (!sending) {
@@ -364,23 +377,7 @@ export function TipControl({
     >
       {noteText ? (
         <p className="qt-tip__note" id={noteId} ref={note} tabIndex={-1}>
-          {state.phase === 'unconfirmed' && onOpenBalance ? (
-            // "Balance" opens it, so the reader can check before tipping
-            // again.
-            <>
-              This tip could not be confirmed here.{' '}
-              <button
-                type="button"
-                className="qt-tip__note-link"
-                onClick={onOpenBalance}
-              >
-                Balance
-              </button>{' '}
-              lists every tip that went through.
-            </>
-          ) : (
-            noteText
-          )}
+          {noteText}
         </p>
       ) : null}
       {trayOpen ? (
@@ -486,6 +483,20 @@ export function TipControl({
             {face}
           </button>
         )}
+        {state.phase === 'unconfirmed' && onTipAgain ? (
+          <button
+            type="button"
+            className="qt-tip__again"
+            onKeyDown={refuseRepeat}
+            onClick={() => {
+              if (latch.current !== null) return
+              latch.current = window.setTimeout(releaseLatch, PRESS_LATCH_MS)
+              onTipAgain()
+            }}
+          >
+            {`Tip ${labelAmount(buttonAmount(state, amount) ?? state.amount)} again`}
+          </button>
+        ) : null}
         {holding && hold ? (
           <button
             type="button"

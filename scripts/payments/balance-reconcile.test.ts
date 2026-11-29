@@ -13,6 +13,7 @@ import {
   conclude,
   entriesToCheck,
   idsToCheck,
+  nextAskIn,
   receiptMatches,
   type AcceptedFacts,
   type RequestAnswer,
@@ -353,5 +354,20 @@ describe('a signed tip, and a tip renamed by a fresh prepare', () => {
         facts({ passage: { startOffset: 4, endOffset: 9 } })
       )
     ).toBe(false)
+  })
+})
+
+describe('how soon the next question goes', () => {
+  it('right after a window ends, never later', () => {
+    const now = 1_800_000_000_000
+    // A tip whose window ends in 5 s, after a wait of 20 s.
+    const tip = { createdAt: now - SERVER_WINDOW_MS + 5_000 }
+    expect(nextAskIn([tip], now, 20_000)).toBe(6_000)
+    // Inside the window: at most 30 s.
+    expect(nextAskIn([{ createdAt: now }], now, 60_000)).toBe(30_000)
+    // After every window: up to 5 minutes.
+    expect(
+      nextAskIn([{ createdAt: now - SERVER_WINDOW_MS - 1 }], now, 400_000)
+    ).toBe(300_000)
   })
 })

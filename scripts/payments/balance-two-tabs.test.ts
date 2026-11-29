@@ -346,3 +346,34 @@ describe('a lock request that fails in a browser that has locks', () => {
     expect(reports.at(-1)).toEqual(['req-1', { status: 'checking' }])
   })
 })
+
+describe('a lock taken away while the tip ran', () => {
+  it('reports the tip as not known, and leaves the entry', async () => {
+    const outbox = createOutbox(memoryStore())
+    const reports: Array<[string, JobStatus]> = []
+    const queue = createSendQueue(A, {
+      context: () => ({
+        binding: A,
+        signer: {
+          scope: { readerAddress: A.readerAddress },
+          send: async () => accepted,
+        },
+        keyId: 0,
+      }),
+      outbox,
+      convex: {
+        prepareTip: async () => undefined as never,
+        submitTip: async () => undefined as never,
+      },
+      newRequestId: () => 'fresh',
+      report: (id, job) => reports.push([id, job]),
+      lock: async () => ({ ran: false, reason: 'lost' }),
+      locksSupported: () => true,
+    })
+    outbox.put(entry(), true)
+    queue.enqueue(entry())
+    await queue.idle()
+    expect(reports.at(-1)).toEqual(['req-1', { status: 'checking' }])
+    expect(outbox.list(A.userId)).toHaveLength(1)
+  })
+})

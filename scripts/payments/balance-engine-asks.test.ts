@@ -40,6 +40,8 @@ const fake = vi.hoisted(() => ({
   recent: [] as string[],
   /** Renders that get no session answer yet (it comes late). */
   coldRenders: 0,
+  /** Holds every answer until released. */
+  hold: null as Promise<void> | null,
 }))
 
 const answers = vi.hoisted(() => {
@@ -137,6 +139,7 @@ vi.mock('convex/react', () => ({
     }) => {
       const keys = [...requestIds, ...prepareIds.map((p) => `prepare:${p}`)]
       fake.questions.push(keys)
+      if (fake.hold) await fake.hold
       return keys.map(
         (key): RequestAnswer =>
           (fake.answers.get(key) as RequestAnswer | undefined) ?? {
@@ -183,6 +186,7 @@ function start() {
   fake.reads = 0
   fake.recent = []
   fake.coldRenders = 0
+  fake.hold = null
   detach = paymentsStore.attachShell()
   tokenNames(`${fake.user}|session-${fake.user}`)
   paymentsStore.setAuth('signed-in')
@@ -348,10 +352,11 @@ describe('a tip this page never saw', () => {
     await mountEngine()
     await tick(2_000)
     expect(fake.questions.flat()).toContain('never-seen')
-    // Five minutes after the first question: still not known.
-    for (let i = 0; i < 10; i++) await tick(30_000)
+    // Ten minutes after the first question: still not known, since a
+    // renamed id could still be accepted until the last run's own window.
+    for (let i = 0; i < 20; i++) await tick(30_000)
     expect(paymentsStore.get().tips.control?.state.phase).toBe('checking')
-    for (let i = 0; i < 4; i++) await tick(30_000)
+    for (let i = 0; i < 3; i++) await tick(30_000)
     expect(paymentsStore.get().tips.control?.state.phase).toBe('unconfirmed')
     // And the questions stop.
     const asked = fake.questions.length
@@ -421,5 +426,117 @@ describe('a device read that keeps failing', () => {
     for (let i = 0; i < 15; i++) await tick(5_000)
     expect(fake.reads).toBeGreaterThanOrEqual(4)
     expect(fake.reads).toBeLessThanOrEqual(6)
+  })
+})
+
+describe('the engine’s own wiring', () => {
+  it('writes the record of a pressed tip’s ids before anything is asked of the server', async () => {
+    start()
+    paymentsStore.register('control', { target: LINE, meta })
+    await mountEngine()
+    await vi.waitFor(
+      () => expect(paymentsStore.get().tips.control?.ready).toBe(true),
+      { timeout: 3000 }
+    )
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(
+      'pressed-w' as `${string}-${string}-${string}-${string}-${string}`
+    )
+    await act(async () => paymentsStore.get().tips.control!.tip())
+    await tick(100)
+    expect(
+      window.localStorage.getItem(`quilltip-tip-ids:${fake.user}:pressed-w`)
+    ).toContain('pressed-w')
+    vi.restoreAllMocks()
+  })
+
+  it('reads the outbox again when the page is shown, with no storage event', async () => {
+    start()
+    createOutbox().put(signed('gone-1'), true)
+    await mountEngine()
+    await vi.waitFor(() =>
+      expect(
+        paymentsStore
+          .get()
+          .readerActivity?.items.some((i) => i.requestId === 'gone-1')
+      ).toBe(true)
+    )
+    // Another tab removes it; no event reaches this page.
+    const raw = JSON.parse(
+      window.localStorage.getItem('quilltip-balance-outbox')!
+    )
+    window.localStorage.setItem(
+      'quilltip-balance-outbox',
+      JSON.stringify(raw.filter((e: OutboxEntry) => e.requestId !== 'gone-1'))
+    )
+    await act(async () => {
+      window.dispatchEvent(new Event('pageshow'))
+      await Promise.resolve()
+    })
+    await vi.waitFor(() =>
+      expect(
+        paymentsStore
+          .get()
+          .readerActivity?.items.some((i) => i.requestId === 'gone-1')
+      ).toBe(false)
+    )
+  })
+
+  it('asks at once when the session newly lists a tip another tab ran', async () => {
+    start()
+    const memory = engineMemoryForTest()
+    memory.tips = {
+      pair: pair(),
+      all: {
+        control: {
+          phase: {
+            phase: 'checking',
+            requestId: 'orphan-1',
+            amount: { cents: 100, display: '$1.00', short: '$1' },
+          },
+          chosen: null,
+        },
+      },
+    }
+    paymentsStore.register('control', { target: LINE, meta })
+    await mountEngine()
+    await tick(2_000)
+    const before = fake.questions.length
+    expect(before).toBeGreaterThan(0)
+    fake.recent = ['orphan-1']
+    await act(async () => {
+      paymentsStore.register('other', {
+        target: { kind: 'article', articleId: ARTICLE },
+        meta,
+      })
+    })
+    await tick(1_100)
+    expect(fake.questions.length).toBeGreaterThan(before)
+  })
+
+  it('a late answer, after the session names another reader, ends nothing', async () => {
+    start()
+    const old = { ...signed('late-1'), createdAt: Date.now() - 20 * 60_000 }
+    createOutbox().put(old, true)
+    fake.answers.set('late-1', { requestId: 'late-1', state: 'closed' })
+    fake.answers.set('prepare:prep-late-1', {
+      requestId: 'prepare:prep-late-1',
+      state: 'closed',
+    })
+    let release!: () => void
+    fake.hold = new Promise<void>((r) => (release = r))
+    await mountEngine()
+    await vi.waitFor(() => expect(fake.questions.length).toBeGreaterThan(0))
+    // Another tab signs someone else in before the answer lands.
+    tokenNames('someone-else|session-x')
+    await act(async () => {
+      release()
+      await Promise.resolve()
+    })
+    await tick(100)
+    expect(
+      createOutbox()
+        .list(fake.user)
+        .map((e) => e.requestId)
+    ).toEqual(['late-1'])
   })
 })

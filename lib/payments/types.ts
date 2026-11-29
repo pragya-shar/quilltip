@@ -297,8 +297,13 @@ export type TipController = {
   blocked: 'cap' | 'daily' | 'balance' | 'price' | 'choose' | null
   amounts: Money[]
   setAmount(cents: Cents): void
-  /** Sends the chosen amount from the balance. Ignored while sending. */
+  /** Sends the chosen amount from the balance. Ignored while sending,
+   * while not known, and when the last tip could not be confirmed. */
   tip(): Promise<void>
+  /** After a tip that could not be confirmed here, the reader's separate,
+   * deliberate choice to tip again: a new tip. Does nothing in any other
+   * phase. */
+  tipAgain?(): Promise<void>
   reset(): void
   /** False while the balance, the device or the article check is loading. */
   ready: boolean

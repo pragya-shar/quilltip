@@ -50,10 +50,14 @@ export function onTap(
   // Double tap: one tip in flight at a time, and none while the last one
   // still shows as just accepted.
   // Not known yet: nothing new is sent for that press, and none beside it.
+  // Could not be confirmed: the tip may have gone through, so a press on
+  // the control sends nothing; a new tip goes only through the reader's
+  // separate choice (`TipController.tipAgain`).
   if (
     phase.phase === 'sending' ||
     phase.phase === 'sent' ||
-    phase.phase === 'checking'
+    phase.phase === 'checking' ||
+    phase.phase === 'unconfirmed'
   )
     return { send: false, phase }
   const amount = tipAmount(cents)
