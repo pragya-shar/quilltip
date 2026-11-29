@@ -104,7 +104,7 @@ export function SignInPage({
     return () => window.clearTimeout(id)
   }, [])
   // A sign-out the server did not answer in time ended on this device only:
-  // said once, here (shell/signOut/thisDevice.ts).
+  // said once, here, within a minute (shell/signOut/note.ts).
   const [signedOutHere, setSignedOutHere] = useState(false)
   useEffect(() => setSignedOutHere(takeSignedOutThisDevice()), [])
   // While a held token is being checked the form is hidden (CSS reads the
