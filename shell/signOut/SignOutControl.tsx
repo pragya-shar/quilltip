@@ -79,6 +79,9 @@ export function SignOutControl({
   }
 
   const start = async () => {
+    // A sign-out already under way (here, or on this device only) is not
+    // started twice.
+    if (leaving) return
     setChecking(true)
     setUnverified(false)
     setUnloaded(false)
@@ -124,7 +127,11 @@ export function SignOutControl({
           live
           title="Sign-out did not load."
           action={
-            <Button variant="secondary" onClick={() => void start()}>
+            <Button
+              variant="secondary"
+              unavailable={leaving}
+              onClick={() => void start()}
+            >
               Try again
             </Button>
           }

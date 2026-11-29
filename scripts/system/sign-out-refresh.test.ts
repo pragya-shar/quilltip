@@ -19,6 +19,16 @@ import {
   takeSignedOutThisDevice,
 } from '@/shell/signOut/thisDevice'
 import { REMEMBERED_WALLET_PREFIX } from '@/lib/wallet/remembered-wallet'
+import { readIntent, saveIntent, tipIntent } from '@/lib/auth/intent'
+import { signInSession } from '@/lib/auth/session'
+
+const TIP = tipIntent({
+  path: '/tomas/ledger',
+  articleId: 'k57rdfxtrartc1e0000000000000000001',
+  passage: null,
+  amount: { cents: 100, display: '$1.00', short: '$1' },
+  writer: 'Tomás Reyes',
+})!
 
 const TOKEN = '__convexAuthJWT_example'
 const REFRESH = '__convexAuthRefreshToken_example'
@@ -216,6 +226,45 @@ describe('the one sign-out every caller uses', () => {
   })
 })
 
+describe('an answered sign-out erases under the lock too', () => {
+  it("another tab's refresh that answers after the library's erase is erased after it", async () => {
+    const lock = locks()
+    vi.stubGlobal('navigator', { locks: lock.manager })
+    const storage = memoryStorage({ [TOKEN]: 't', [REFRESH]: 'r' })
+    const release = lock.hold(refreshWrites(storage))
+    const outcome = signOutHere(
+      async () => {
+        // The library erases outside the lock.
+        storage.removeItem(TOKEN)
+        storage.removeItem(REFRESH)
+      },
+      storage,
+      WHO,
+      async () => {},
+      null
+    )
+    await vi.advanceTimersByTimeAsync(300)
+    release()
+    expect(await outcome).toBe('confirmed')
+    expect(storage.getItem(TOKEN)).toBeNull()
+    expect(storage.getItem(REFRESH)).toBeNull()
+  })
+
+  it('settles the sign-in session and drops the kept intent', async () => {
+    expect(saveIntent(TIP)).toBe(true)
+    signInSession.markSignedIn()
+    const storage = memoryStorage({ [TOKEN]: 't' })
+    await signOutEverywhere(
+      async () => void storage.removeItem(TOKEN),
+      'user-1',
+      storage,
+      async () => {}
+    )
+    expect(readIntent()).toBeNull()
+    expect(signInSession.confirmingSince()).toBeNull()
+  })
+})
+
 describe('"Signed out on this device." is said only right after', () => {
   it('shows within a minute, once', () => {
     noteSignedOutThisDevice(1_000)
@@ -261,6 +310,52 @@ describe('when the sign-out code cannot load', () => {
     expect(replaced).toEqual(['/signin'])
     // The server answered: nothing to say on the sign-in page.
     expect(takeSignedOutThisDevice()).toBe(false)
+  })
+
+  it('erases under the refresh lock, after a refresh under way', async () => {
+    const lock = locks()
+    vi.stubGlobal('navigator', { locks: lock.manager })
+    const release = lock.hold(refreshWrites(localStorage as unknown as Memory))
+    const ended = endOnThisDevice(never, 100)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(lock.requested).toEqual([REFRESH_LOCK])
+    release()
+    expect(await ended).toBe(true)
+    expect(localStorage.getItem(TOKEN)).toBeNull()
+    expect(localStorage.getItem(REFRESH)).toBeNull()
+  })
+
+  it('erases again as the page goes', async () => {
+    expect(await endOnThisDevice(null)).toBe(true)
+    localStorage.setItem(REFRESH, 'late')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(localStorage.getItem(REFRESH)).toBeNull()
+  })
+
+  it('marks a legacy page signed in, settles the session and drops the kept intent', async () => {
+    expect(saveIntent(TIP)).toBe(true)
+    signInSession.markSignedIn()
+    expect(localStorage.getItem(SIGNED_IN_MARKER)).toBeNull()
+    // The marker is set before the server call, while the token is held.
+    let markedFirst = false
+    await endOnThisDevice(async () => {
+      markedFirst = localStorage.getItem(SIGNED_IN_MARKER) === '1'
+    })
+    expect(markedFirst).toBe(true)
+    expect(localStorage.getItem(SIGNED_IN_MARKER)).toBe('1')
+    expect(readIntent()).toBeNull()
+    expect(signInSession.confirmingSince()).toBeNull()
+  })
+
+  it('a second press joins the first', async () => {
+    const signOut = vi.fn(never)
+    const first = endOnThisDevice(signOut)
+    const second = endOnThisDevice(signOut)
+    expect(second).toBe(first)
+    await vi.advanceTimersByTimeAsync(SIGN_OUT_SERVER_LIMIT_MS)
+    expect(await first).toBe(true)
+    expect(signOut).toHaveBeenCalledTimes(1)
+    expect(replaced).toEqual(['/signin'])
   })
 
   it('a server that never answers is waited for only up to the limit', async () => {

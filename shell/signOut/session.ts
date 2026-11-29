@@ -156,6 +156,10 @@ async function signOutOnce(
     if (!answered) {
       if (!(await eraseUnderRefreshLock(storage))) return 'unverified'
       eraseAgainOnLeave(storage)
+    } else {
+      // The library erased outside the refresh lock: a refresh in another
+      // tab that answers after it could write a token back.
+      await eraseUnderRefreshLock(storage)
     }
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'

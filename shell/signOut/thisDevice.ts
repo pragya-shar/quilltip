@@ -6,8 +6,11 @@
  * sign-out's own code cannot load (`endOnThisDevice`).
  */
 
+import { clearIntent } from '@/lib/auth/intent'
+import { signInSession } from '@/lib/auth/session'
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
-import type { MarkerStorage } from './state'
+import { hasAuthToken } from '../prePaint'
+import { markSignedIn, type MarkerStorage } from './state'
 import { noteSignedOutThisDevice } from './note'
 
 export {
@@ -152,13 +155,28 @@ async function settlesWithin(call: () => Promise<unknown>, limitMs: number) {
  * the refresh lock and again as the page goes, every remembered wallet is
  * forgotten, and the sign-in page is reached with a full page load, so no
  * copy of the token stays in memory. It says "Signed out on this device."
- * when the server did not answer. The shell's signed-in marker stays, so
- * the next shell page runs the packages' cleanups (shell/SignOutWatch.tsx).
- * False, and nothing moves, when the erase could not be confirmed.
+ * when the server did not answer. The shell's signed-in marker is set
+ * (and stays), so the next shell page runs the packages' cleanups
+ * (shell/SignOutWatch.tsx). False, and nothing moves, when the erase could
+ * not be confirmed.
  */
-export async function endOnThisDevice(
+export function endOnThisDevice(
   signOut: (() => Promise<void>) | null,
   limitMs = SIGN_OUT_SERVER_LIMIT_MS
+): Promise<boolean> {
+  // One at a time: a second press, or Try again, joins the first.
+  if (!ending)
+    ending = endOnce(signOut, limitMs).finally(() => {
+      ending = null
+    })
+  return ending
+}
+
+let ending: Promise<boolean> | null = null
+
+async function endOnce(
+  signOut: (() => Promise<void>) | null,
+  limitMs: number
 ): Promise<boolean> {
   let storage: MarkerStorage | null = null
   try {
@@ -166,6 +184,12 @@ export async function endOnThisDevice(
   } catch {
     storage = null
   }
+  // Nothing the person was about to do waits for the next person, and a
+  // legacy page that never showed the shell is marked signed in, so the
+  // next shell page runs the cleanups.
+  signInSession.settle()
+  clearIntent()
+  if (storage && hasAuthToken(storage)) markSignedIn(storage)
   forgetAllRememberedWallets(storage)
   const answered = signOut ? await settlesWithin(signOut, limitMs) : false
   const erased = await eraseUnderRefreshLock(storage)
