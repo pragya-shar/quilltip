@@ -6,8 +6,10 @@
  * - `ready`: the code is here and a fresh challenge is held;
  * - `failed`: the code or the challenge did not come, or did not come in
  *   time (`LOAD_TIMEOUT_MS`, `BEGIN_TIMEOUT_MS`); a tap tries again;
- * - `busy`: the server said this network has made enough accounts for now
- *   (`PASSKEY_BUSY_NETWORK`); it is asked again by itself after
+ * - `busy`: the server said this network has made enough accounts or
+ *   requests for now, or passkeys are busy for everyone
+ *   (`PASSKEY_BUSY_NETWORK`, `PASSKEY_BUSY_REQUESTS`, `PASSKEY_BUSY`); it
+ *   is asked again by itself after
  *   `BUSY_RETRY_MS`, and a tap asks again at once;
  * - `unavailable`: the server refuses passkeys on this page for good
  *   (`PASSKEY_UNAVAILABLE`, `ORIGIN_NOT_ALLOWED`); no tap can change that.
@@ -73,6 +75,13 @@ function loadWithin(load: () => Promise<LoadedFlow>): Promise<LoadedFlow> {
 /** Refusals no retry can change: the button says passkeys are not here. */
 const PERMANENT = new Set(['PASSKEY_UNAVAILABLE', 'ORIGIN_NOT_ALLOWED'])
 
+/** Answers that pass with time: the caller's network, or everyone's. */
+const BUSY = new Set([
+  'PASSKEY_BUSY_NETWORK',
+  'PASSKEY_BUSY_REQUESTS',
+  'PASSKEY_BUSY',
+])
+
 /** After a busy network answer, the challenge is asked for again this late. */
 export const BUSY_RETRY_MS = 5 * 60_000
 
@@ -122,7 +131,7 @@ export function createFlowLoader(load: () => Promise<LoadedFlow>) {
         (error: unknown) => {
           if (gone) return
           const code = serverCode(error)
-          if (code === 'PASSKEY_BUSY_NETWORK') {
+          if (code && BUSY.has(code)) {
             set('busy')
             if (retry) clearTimeout(retry)
             retry = setTimeout(() => {

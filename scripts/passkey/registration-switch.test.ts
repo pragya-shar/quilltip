@@ -343,6 +343,7 @@ describe('the registration switch', () => {
             userId: who.userId,
             verified: verified('BBBBBBBBBBBBBBBBBBBBBB'),
             userHandle: 'h',
+            caller: null,
             rpId: RP,
             salt: newAccountSalt(),
           })
@@ -400,6 +401,7 @@ describe('the switch for adding a passkey (PASSKEY_ADD)', () => {
             userId: who.userId,
             verified: verified('CCCCCCCCCCCCCCCCCCCCCC'),
             userHandle: 'h',
+            caller: null,
             rpId: RP,
             salt: newAccountSalt(),
           })
@@ -486,6 +488,7 @@ describe('the switch for adding a passkey (PASSKEY_ADD)', () => {
         userId: who.userId,
         verified: verified('DDDDDDDDDDDDDDDDDDDDDD'),
         userHandle: 'h',
+        caller: null,
         rpId: RP,
         salt: newAccountSalt(),
       })

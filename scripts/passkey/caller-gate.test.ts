@@ -22,6 +22,7 @@ import {
   ACCOUNTS_PER_CALLER_DAY,
   ACCOUNTS_PER_CALLER_HOUR,
   CALLER_DAY_MS,
+  CALLER_CHALLENGE_WINDOW_MS,
   CALLER_WINDOW_MS,
   CHALLENGES_PER_CALLER,
   GATE_MAX_AGE_MS,
@@ -247,6 +248,21 @@ describe('the route takes only requests from its own page', () => {
 })
 
 describe('beginRegistration on a hosted deployment', () => {
+  it('a cloud deployment whose site is localhost is not local: no key, no challenge', async () => {
+    process.env.SITE_URL = LOCAL
+    process.env.CONVEX_CLOUD_URL = 'https://some-name.convex.cloud'
+    delete process.env.PASSKEY_GATE_SECRET
+    const t = newTest()
+    expect(
+      await code(t.mutation(api.passkeys.beginRegistration, { origin: LOCAL }))
+    ).toBe('PASSKEY_UNAVAILABLE')
+    // On this machine, the same site needs no key.
+    process.env.CONVEX_CLOUD_URL = 'http://127.0.0.1:3210'
+    expect(
+      await code(t.mutation(api.passkeys.beginRegistration, { origin: LOCAL }))
+    ).toBeNull()
+  })
+
   it('refuses a call with no signed key: a script cannot skip the route', async () => {
     hosted()
     const t = newTest()
@@ -264,15 +280,18 @@ describe('beginRegistration on a hosted deployment', () => {
     ).toBe('PASSKEY_UNAVAILABLE')
   })
 
-  it(`issues ${CHALLENGES_PER_CALLER} challenges per caller per hour; another caller is not blocked`, async () => {
-    expect(CHALLENGES_PER_CALLER).toBe(120)
+  it(`issues ${CHALLENGES_PER_CALLER} challenges per caller per 10 minutes, a thirtieth of the shared window; another caller is not blocked`, async () => {
+    expect(CHALLENGES_PER_CALLER).toBe(20)
+    expect(CALLER_CHALLENGE_WINDOW_MS).toBe(10 * 60_000)
+    expect(CHALLENGES_PER_WINDOW / CHALLENGES_PER_CALLER).toBe(30)
     expect(CALLER_WINDOW_MS).toBe(60 * 60_000)
     hosted()
     const t = newTest()
     for (let i = 0; i < CHALLENGES_PER_CALLER; i++) {
       expect(await code(begin(t, '203.0.113.7'))).toBeNull()
     }
-    expect(await code(begin(t, '203.0.113.7'))).toBe('PASSKEY_BUSY_NETWORK')
+    // Requests, not accounts: no account was made.
+    expect(await code(begin(t, '203.0.113.7'))).toBe('PASSKEY_BUSY_REQUESTS')
     expect(await code(begin(t, '203.0.113.9'))).toBeNull()
     // The rows hold the keyed hash, never the address.
     const keys = await t.run(async (ctx) =>
@@ -294,7 +313,8 @@ describe('beginRegistration on a hosted deployment', () => {
         count: CHALLENGES_PER_WINDOW,
       })
     )
-    expect(await code(begin(t, '203.0.113.7'))).toBe('RATE_LIMITED')
+    // Everyone's traffic, not this caller's tries.
+    expect(await code(begin(t, '203.0.113.7'))).toBe('PASSKEY_BUSY')
     const mine = await t.run((ctx) =>
       ctx.db
         .query('rateLimits')
@@ -405,6 +425,98 @@ describe('beginRegistration on a hosted deployment', () => {
     const row = await t.run((ctx) => ctx.db.get(begun.challengeId))
     expect(row?.caller).toBe(await callerKey(SECRET, '203.0.113.7'))
     expect(JSON.stringify(row)).not.toContain('203.0.113')
+  })
+})
+
+describe('adding a passkey on a hosted deployment counts the caller', () => {
+  async function signedUp(t: T, email: string) {
+    const result = (await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: { email, password: PASSWORD, flow: 'signUp' },
+    })) as { tokens: { token: string } }
+    const payload = JSON.parse(
+      Buffer.from(result.tokens.token.split('.')[1]!, 'base64url').toString()
+    ) as { sub: string }
+    return t.withIdentity({ subject: payload.sub })
+  }
+  async function beginAdd(
+    as: Awaited<ReturnType<typeof signedUp>>,
+    address?: string
+  ) {
+    const gate = address
+      ? await signGate(SECRET, await callerKey(SECRET, address), Date.now())
+      : undefined
+    return as.mutation(
+      api.passkeys.beginAddPasskey,
+      gate ? { origin: SITE, gate } : { origin: SITE }
+    )
+  }
+
+  it('refuses an add with no signed key, and stores the caller key with one', async () => {
+    hosted()
+    const t = newTest()
+    const as = await signedUp(t, 'gate1@example.test')
+    expect(await code(beginAdd(as))).toBe('PASSKEY_UNAVAILABLE')
+    const begun = await beginAdd(as, '203.0.113.7')
+    const row = await t.run((ctx) => ctx.db.get(begun.challengeId))
+    expect(row?.caller).toBe(await callerKey(SECRET, '203.0.113.7'))
+  })
+
+  it('a caller past its accounts is refused an add that would make one, before the sheet', async () => {
+    hosted()
+    const t = newTest()
+    const caller = await callerKey(SECRET, '203.0.113.7')
+    await t.run((ctx) =>
+      ctx.db.insert('rateLimits', {
+        key: `passkey-accounts-caller:hour:${caller}`,
+        windowStart: Date.now(),
+        count: ACCOUNTS_PER_CALLER_HOUR,
+      })
+    )
+    const as = await signedUp(t, 'gate2@example.test')
+    expect(await code(beginAdd(as, '203.0.113.7'))).toBe('PASSKEY_BUSY_NETWORK')
+    expect(await code(beginAdd(as, '203.0.113.9'))).toBeNull()
+  })
+
+  it('counts the account an add makes against its caller', async () => {
+    hosted()
+    const t = newTest()
+    const caller = await callerKey(SECRET, '203.0.113.7')
+    const userId = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'writer_one',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    const verified = {
+      credentialId: 'EEEEEEEEEEEEEEEEEEEEEE',
+      publicKey: 'x',
+      publicKeyRaw: '04' + 'ab'.repeat(64),
+      counter: 0,
+      backupEligible: true,
+      backedUp: true,
+      aaguid: '0',
+    }
+    expect(
+      await t.mutation(internal.passkeys.attachPasskey, {
+        userId,
+        verified,
+        userHandle: 'h',
+        caller,
+        rpId: new URL(SITE).hostname,
+        salt: 'ab'.repeat(32),
+      })
+    ).toEqual({ withAccount: true })
+    const row = await t.run((ctx) =>
+      ctx.db
+        .query('rateLimits')
+        .withIndex('by_key', (q) =>
+          q.eq('key', `passkey-accounts-caller:hour:${caller}`)
+        )
+        .unique()
+    )
+    expect(row?.count).toBe(1)
   })
 })
 

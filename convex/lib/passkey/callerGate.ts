@@ -21,13 +21,15 @@ export type CallerGate = { caller: string; at: number; mac: string }
 export const GATE_MAX_AGE_MS = 60_000
 
 /**
- * Registration challenges one caller may be issued per hour. A create
- * screen left open renews its challenge about every four minutes, so this
- * leaves room for several open screens behind one shared address (a home,
- * a campus, a carrier); it bounds only how much of the shared challenge
- * window one caller can take.
+ * Registration challenges one caller may be issued per 10 minutes, the
+ * length of the shared challenge window (`CHALLENGES_PER_WINDOW`), so one
+ * caller takes at most a thirtieth of it. A create screen left open asks
+ * for about 2.5 in that time, so this leaves room for several open screens
+ * behind one shared address (a home, a campus, a carrier).
  */
-export const CHALLENGES_PER_CALLER = 120
+export const CHALLENGES_PER_CALLER = 20
+export const CALLER_CHALLENGE_WINDOW_MS = 10 * 60_000
+/** The hour over which a caller's accounts are counted. */
 export const CALLER_WINDOW_MS = 60 * 60_000
 /**
  * New passkey accounts one caller may make, per hour and per day. Checked

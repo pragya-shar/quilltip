@@ -1,23 +1,12 @@
 import { NextResponse } from 'next/server'
 import { ConvexHttpClient } from 'convex/browser'
 import { api } from '@/convex/_generated/api'
-import { callerKey, signGate } from '@/convex/lib/passkey/callerGate'
-import { callerGroup, sameOrigin } from '@/lib/passkey/callerAddress'
+import { sameOrigin } from '@/lib/passkey/callerAddress'
+import { codeOf, gateFor } from '@/lib/passkey/routeGate'
 
 // The challenge to create a passkey account, fetched through this site so
-// the per-caller limit can count the caller (convex/lib/passkey/callerGate).
-// The caller's address is turned into a keyed hash here and goes no further.
-// No key is signed unless the site runs on Vercel and Vercel named the
-// caller; a hosted backend then refuses registration. Same-origin only;
-// nothing is stored here.
-
-function codeOf(error: unknown): string {
-  const data = (error as { data?: unknown } | null)?.data
-  if (data && typeof data === 'object' && 'code' in data) {
-    return String((data as { code: unknown }).code)
-  }
-  return 'PASSKEY_FAILED'
-}
+// the per-caller limit can count the caller (lib/passkey/routeGate.ts).
+// Same-origin only; nothing is stored here.
 
 export async function POST(request: Request) {
   const origin = sameOrigin(request)
@@ -31,12 +20,7 @@ export async function POST(request: Request) {
   if (!url) {
     return NextResponse.json({ ok: false, code: 'PASSKEY_UNAVAILABLE' })
   }
-  const secret = process.env.PASSKEY_GATE_SECRET?.trim()
-  const group = callerGroup(request.headers)
-  const gate =
-    secret && group
-      ? await signGate(secret, await callerKey(secret, group), Date.now())
-      : undefined
+  const gate = await gateFor(request)
   try {
     const begun = await new ConvexHttpClient(url).mutation(
       api.passkeys.beginRegistration,

@@ -15,11 +15,15 @@
 export type KeptPasskey = {
   credentialId: string
   /**
-   * When the lost answer's challenge ends, ms since the epoch: until then
+   * When the lost answer's challenge ends, by this page's own clock (when
+   * the challenge arrived plus its life), ms since the epoch: until then
    * that answer may still reach the server, late, and make the account.
    */
   answerExpiresAt: number
 }
+
+/** A registration challenge's life on the server (`CHALLENGE_TTL_MS`). */
+export const CHALLENGE_LIFE_MS = 5 * 60_000
 
 export type LostStore = {
   read(): KeptPasskey | null
@@ -41,6 +45,9 @@ export const LOST_MAX_AGE_MS = 24 * 60 * 60_000
 export function isCredentialIdText(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{16,1366}$/.test(id)
 }
+
+/** The latest end a kept record can name, from when it was written. */
+const LONGEST_WAIT_MS = CHALLENGE_LIFE_MS + LATE_ANSWER_MARGIN_MS
 
 const isTime = (t: unknown): t is number =>
   typeof t === 'number' && Number.isInteger(t) && t > 0
@@ -76,12 +83,18 @@ export function sessionLostStore(
           until?: unknown
           at?: unknown
         }
-        const fresh =
-          typeof kept.at === 'number' &&
-          kept.at <= now() &&
-          now() - kept.at < LOST_MAX_AGE_MS
-        if (isCredentialIdText(kept.id) && isTime(kept.until) && fresh) {
-          return { credentialId: kept.id, answerExpiresAt: kept.until }
+        const { id, until, at } = kept
+        // No end past what one challenge could have: a stored record that a
+        // script wrote cannot hold the sign-in back for longer.
+        if (
+          typeof at === 'number' &&
+          at <= now() &&
+          now() - at < LOST_MAX_AGE_MS &&
+          isCredentialIdText(id) &&
+          isTime(until) &&
+          until <= at + LONGEST_WAIT_MS
+        ) {
+          return { credentialId: id, answerExpiresAt: until }
         }
       } catch {
         // Unreadable: dropped below.
@@ -92,6 +105,7 @@ export function sessionLostStore(
     write(kept) {
       if (!isCredentialIdText(kept.credentialId)) return
       if (!isTime(kept.answerExpiresAt)) return
+      if (kept.answerExpiresAt > now() + LONGEST_WAIT_MS) return
       try {
         storage?.setItem(
           KEY,
@@ -107,4 +121,13 @@ export function sessionLostStore(
     },
     clear,
   }
+}
+
+/**
+ * Forgets this tab's lost passkey: on any sign-in (`signInSession`), since a
+ * record is only ever written while signed out, so it never passes to the
+ * next person who uses this tab.
+ */
+export function forgetLostPasskey(): void {
+  sessionLostStore().clear()
 }

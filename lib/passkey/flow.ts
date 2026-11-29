@@ -26,8 +26,10 @@ import {
   type Prepared,
 } from './ceremony'
 import {
+  CHALLENGE_LIFE_MS,
   LATE_ANSWER_MARGIN_MS,
   sessionLostStore,
+  type KeptPasskey,
   type LostStore,
 } from './lostPasskey'
 
@@ -56,10 +58,20 @@ export type PasskeyFlow = {
    */
   lostCredential(): string | null
   /**
-   * Creating: forget the lost passkey after a sign-in bound to it answered
-   * `noAccount`; the next tap may make a new passkey.
+   * Creating: the lost passkey with the end of its answer's challenge (this
+   * page's clock). Hand it to the bound sign-in (`kept`), so it knows when
+   * the answer can no longer arrive even with no storage.
    */
-  forgetLost(): void
+  lostPasskey(): KeptPasskey | null
+  /** Creating: whether the screen may offer to start over (see `forgetLost`). */
+  canStartOver(): boolean
+  /**
+   * Creating: forget the lost passkey so the next tap may make a new one,
+   * after a bound sign-in answered `noAccount`, or when the person chooses to
+   * start over. Only once the lost answer can no longer arrive
+   * (`canStartOver()`); before that it does nothing and returns false.
+   */
+  forgetLost(): boolean
   run(): Promise<PasskeyResult> | null
   dispose(): void
 }
@@ -85,10 +97,18 @@ export function createPasskeyFlow(
     credentialId?: string
     /** Where the lost passkey's id is kept; this tab's session by default. */
     lost?: LostStore
+    /**
+     * Signing in with `credentialId`: the creating flow's own record of it
+     * (`lostPasskey()`), used when nothing is kept in storage.
+     */
+    kept?: KeptPasskey | null
     now?: () => number
   }
 ): PasskeyFlow {
   const lost = deps.lost ?? sessionLostStore()
+  const now = deps.now ?? Date.now
+  /** Signing in bound: when this flow first heard "no such passkey". */
+  const heard = { firstNoAccountAt: null as number | null }
   const ceremony = createCeremony(kind, {
     lost,
     // Async, so a client that throws makes a rejected fetch (retried by
@@ -109,6 +129,8 @@ export function createPasskeyFlow(
     prepare: () => ceremony.prepare(),
     hasFresh: () => ceremony.hasFresh(),
     lostCredential: () => ceremony.lostCredential(),
+    lostPasskey: () => ceremony.lostPasskey(),
+    canStartOver: () => ceremony.canStartOver(),
     forgetLost: () => ceremony.forgetLost(),
     run() {
       const started = ceremony.run()
@@ -116,7 +138,14 @@ export function createPasskeyFlow(
       return started.then((result) => {
         if (result.ok) signInSession.markSignedIn()
         return deps.credentialId
-          ? bound(result, deps.credentialId, lost, (deps.now ?? Date.now)())
+          ? bound(
+              result,
+              deps.credentialId,
+              lost,
+              deps.kept ?? null,
+              heard,
+              now()
+            )
           : result
       })
     },
@@ -125,30 +154,41 @@ export function createPasskeyFlow(
 }
 
 /**
- * A sign-in bound to the lost passkey: signed in, it is no longer lost. Not
- * recognized (with that passkey's own answer) while its lost answer may still
- * arrive late and make the account: not yet, try again then. Not recognized
- * after that: it made no account here, and the kept id is cleared.
+ * A sign-in bound to the lost passkey. Signed in: it is no longer lost. The
+ * server knows no such passkey (`PASSKEY_NO_ACCOUNT`, for that passkey's own
+ * answer) while its lost answer may still arrive late and make the account:
+ * not yet, try again at `retryAt`. After that: it made no account here, and
+ * the kept id is cleared. The end comes from the stored record, or the
+ * creating flow's own, or, with neither, a whole challenge life from when
+ * this flow first heard it (the lost answer was sent before then).
  */
 function bound(
   result: PasskeyResult,
   credentialId: string,
   lost: LostStore,
+  given: KeptPasskey | null,
+  heard: { firstNoAccountAt: number | null },
   now: number
 ): PasskeyResult {
-  const kept = lost.read()
-  const mine = kept?.credentialId === credentialId
+  const stored = lost.read()
+  const mine = stored?.credentialId === credentialId
   if (result.ok) {
     if (mine) lost.clear()
     return result
   }
   if (
     result.failure.kind === 'refused' &&
-    result.failure.code === 'PASSKEY_NOT_RECOGNIZED' &&
+    result.failure.code === 'PASSKEY_NO_ACCOUNT' &&
     result.credentialId === credentialId
   ) {
-    const retryAt =
-      kept && mine ? kept.answerExpiresAt + LATE_ANSWER_MARGIN_MS : 0
+    const known =
+      (mine ? stored : null) ??
+      (given?.credentialId === credentialId ? given : null)
+    heard.firstNoAccountAt ??= now
+    const ends = known
+      ? known.answerExpiresAt
+      : heard.firstNoAccountAt + CHALLENGE_LIFE_MS
+    const retryAt = ends + LATE_ANSWER_MARGIN_MS
     if (now < retryAt) return { ...result, notYet: true, retryAt }
     if (mine) lost.clear()
     return { ...result, noAccount: true }
