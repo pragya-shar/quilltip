@@ -25,13 +25,22 @@ const EMPTY: LegacyRouteTree = { home: false, segments: [], writer: false }
 export function servedByLegacy(href: string, tree: LegacyRouteTree): boolean {
   if (!href.startsWith('/') || href.startsWith('//')) return false
   const pathname = href.split(/[?#]/)[0] ?? '/'
-  const first = pathname.split('/').filter(Boolean)[0]?.toLowerCase()
+  const parts = pathname.split('/').filter(Boolean)
+  const first = parts[0]?.toLowerCase()
   if (!first) return tree.home
   if (tree.segments.some((segment) => segment.toLowerCase() === first))
     return true
-  // Anything else at the top level is a writer's page, or the shell's: a
-  // segment the registry reserves (lib/routing/segments) is never a writer.
-  return tree.writer && !first.includes('.') && !APP_ROUTE_SEGMENTS.has(first)
+  // Anything else is a writer's page (`/{handle}`, one segment), or the
+  // shell's: a segment the registry reserves (lib/routing/segments) is never
+  // a writer, and a deeper path (`/{handle}/{slug}`, an article) is the
+  // shell's own. Read as a writer's page, an article link would be a plain
+  // link and every Read more a full page load.
+  return (
+    tree.writer &&
+    parts.length === 1 &&
+    !first.includes('.') &&
+    !APP_ROUTE_SEGMENTS.has(first)
+  )
 }
 
 /**

@@ -122,7 +122,7 @@ test('the old layout still serves writers and the desk, so the rule applies', ()
   expect(tree.segments).toContain('write')
 })
 
-test('a rendered Today links each page the old layout serves with a plain link', () => {
+test('a rendered Today links the writer page with a plain link and articles through next/link', () => {
   const links = [...markup.matchAll(/<a\b[^>]*>/g)].map((m) => m[0])
   const pages = links
     .map((tag) => ({
@@ -130,16 +130,13 @@ test('a rendered Today links each page the old layout serves with a plain link',
       prefetch: /data-prefetch="([^"]*)"/.exec(tag)?.[1] ?? 'none',
     }))
     .filter((link) => link.href.startsWith('/'))
-  // The writer, Read more, and the article in More to read.
-  expect(pages.map((p) => p.href)).toEqual(
-    expect.arrayContaining([
-      '/tomas',
-      '/tomas/what-the-ledger-kept#s-7-0',
-      '/ama/noon',
-    ])
-  )
-  // Not drawn by next/link, so no client navigation and no prefetch.
-  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+  const by = (href: string) => pages.find((p) => p.href === href)
+  // The writer's page is the old layout's: a plain link, no prefetch.
+  expect(by('/tomas')?.prefetch).toBe('none')
+  // Read more and the article in More to read are the new app's article
+  // view: next/link, so no full page load, prefetched on intent only.
+  for (const href of ['/tomas/what-the-ledger-kept#s-7-0', '/ama/noon'])
+    expect(by(href)?.prefetch, href).toBe('false')
 })
 
 test('the opening’s Read more is named after its article, in one hidden span', () => {

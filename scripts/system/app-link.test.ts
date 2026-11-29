@@ -68,7 +68,7 @@ function draw(element: ReactElement): HTMLAnchorElement {
 
 it('a page a legacy layout serves is a plain link, and the caller handles the click first', () => {
   const calls: string[] = []
-  for (const href of ['/tomas', '/tomas/ledger#s-2-0', '/write']) {
+  for (const href of ['/tomas', '/write']) {
     const a = draw(
       createElement(
         AppLink,
@@ -101,13 +101,26 @@ it('a page a legacy layout serves is a plain link, and the caller handles the cl
   expect(calls).toEqual([
     'focus /tomas',
     'click /tomas',
-    'focus /tomas/ledger#s-2-0',
-    'click /tomas/ledger#s-2-0',
     'focus /write',
     'click /write',
   ])
   // A legacy page is never prefetched.
   expect(prefetch).not.toHaveBeenCalled()
+})
+
+it("an article under a writer's handle is the shell's own page: next/link, no full load", () => {
+  // Only /{handle} is the old layout's writer page; /{handle}/{slug} is the
+  // new app's article view.
+  for (const href of [
+    '/tomas/ledger',
+    '/tomas/ledger#s-2-0',
+    '/tomas/ledger?x=1',
+  ]) {
+    const a = draw(createElement(AppLink, { href }, 'Read more'))
+    expect(a.hasAttribute('data-next-link'), href).toBe(true)
+    // Behind the proxy's route check: prefetched on intent only.
+    expect(a.getAttribute('data-prefetch'), href).toBe('false')
+  }
 })
 
 it("the shell's own places stay next/link, prefetched as Next.js does", () => {

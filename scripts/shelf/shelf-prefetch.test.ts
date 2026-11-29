@@ -89,7 +89,7 @@ beforeAll(async () => {
   )
 })
 
-test('a rendered Shelf links each page the old layout serves with a plain link', () => {
+test('a rendered Shelf links its articles through next/link, never a full page load', () => {
   const pages = [...markup.matchAll(/<a\b[^>]*>/g)]
     .map((m) => ({
       href: /href="([^"]*)"/.exec(m[0])?.[1] ?? '',
@@ -100,6 +100,6 @@ test('a rendered Shelf links each page the old layout serves with a plain link',
     '/priya/notes-on-a-borrowed-kitchen',
     '/noor/ras-al-hadd?highlight=keptfixture0001',
   ])
-  // Not drawn by next/link, so no client navigation and no prefetch.
-  for (const link of pages) expect(link.prefetch, link.href).toBe('none')
+  // The new app's article view: next/link, prefetched on intent only.
+  for (const link of pages) expect(link.prefetch, link.href).toBe('false')
 })
