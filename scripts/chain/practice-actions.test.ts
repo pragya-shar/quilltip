@@ -621,6 +621,15 @@ describe("readiness reads the Tab's grant limits", () => {
   )
 })
 
+/** The Tab's names for its grant refusals (`TabError`). */
+const NAMES: Record<number, string> = {
+  53: 'GrantLimitsUnset',
+  54: 'GrantDailyCapReached',
+  55: 'GrantReaderCapReached',
+  56: 'GrantKeyCapExceeded',
+  57: 'InvalidGrantLimits',
+}
+
 describe("the Tab's grant refusals as the server's own", () => {
   it.each([
     [53, 'PRACTICE_NOT_READY'],
@@ -645,7 +654,8 @@ describe("the Tab's grant refusals as the server's own", () => {
         lines.filter(
           (l) =>
             l.includes('PRACTICE_TAB_REFUSED') &&
-            l.includes(`"tabCode":${code}`)
+            l.includes(`"tabCode":${code}`) &&
+            l.includes(`"name":"${NAMES[code]}"`)
         )
       ).toHaveLength(1)
       expect(g.code).toBe(answer)

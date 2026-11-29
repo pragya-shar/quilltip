@@ -114,6 +114,17 @@ describe('practice grant events and their records', () => {
     expect(await alerts(t)).toMatchObject({ unexplained: 0, unindexed: 0 })
   })
 
+  it('a SessionGranted through the indexer gives its record the key id', async () => {
+    const t = convexTest(schema, modules)
+    await seed(t)
+    const id = await record(t, { status: 'pending' })
+    expect((await t.run((ctx) => ctx.db.get(id)))?.keyId).toBeUndefined()
+    await ingest(t, ...granted(GIFT))
+    const row = await t.run((ctx) => ctx.db.get(id))
+    expect(row?.keyId).toBe(0)
+    expect(row?.indexedAt).toEqual(expect.any(Number))
+  })
+
   it('an event seen before its record is finished still matches by hash', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
