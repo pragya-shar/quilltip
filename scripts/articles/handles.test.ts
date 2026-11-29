@@ -117,32 +117,48 @@ test('a change updates the account, its articles and keeps the old handle', asyn
     { userId: ids.writer, username: 'q6da1413b91a046bf95c' },
   ])
 
-  // The old handle stays with its writer and redirects.
+  // The old made-up handle has a shape no chosen handle takes.
   await expect(
     other.mutation(api.handles.changeHandle, { handle: 'q6da1413b91a046bf95c' })
-  ).rejects.toThrow('That handle is taken.')
+  ).rejects.toThrow('Choose a handle of your own.')
   expect(
     await t.query(api.publicRoutes.resolvePublicRoute, {
       username: 'q6da1413b91a046bf95c',
       slug: 'words-to-keep',
     })
   ).toEqual({ kind: 'moved', username: 'Pragya_S' })
+
+  // A chosen handle, once retired, stays with its writer.
+  await writer.mutation(api.handles.changeHandle, { handle: 'Pragya_T' })
+  await expect(
+    other.mutation(api.handles.changeHandle, { handle: 'pragya_s' })
+  ).rejects.toThrow('That handle is taken.')
+  await t.finishAllScheduledFunctions(vi.runAllTimers)
+  expect(
+    await t.query(api.publicRoutes.resolvePublicRoute, {
+      username: 'Pragya_S',
+      slug: 'words-to-keep',
+    })
+  ).toEqual({ kind: 'moved', username: 'Pragya_T' })
 })
 
 test('writers can switch back to an earlier handle or change only its case', async () => {
   const { t, ids, writer } = await setup()
   await writer.mutation(api.handles.changeHandle, { handle: 'Pragya' })
-  await writer.mutation(api.handles.changeHandle, {
-    handle: 'q6da1413b91a046bf95c',
-  })
+  await writer.mutation(api.handles.changeHandle, { handle: 'Pragya_two' })
+  await writer.mutation(api.handles.changeHandle, { handle: 'Pragya' })
   let history = await t.run((ctx) => ctx.db.query('usernameHistory').collect())
-  expect(history.map((row) => row.username)).toEqual(['Pragya'])
+  expect(history.map((row) => row.username).sort()).toEqual([
+    'Pragya_two',
+    'q6da1413b91a046bf95c',
+  ])
 
   await writer.mutation(api.handles.changeHandle, { handle: 'pragya' })
   await writer.mutation(api.handles.changeHandle, { handle: 'PRAGYA' })
   history = await t.run((ctx) => ctx.db.query('usernameHistory').collect())
   // Case-only changes do not add history.
   expect(history.map((row) => row.username).sort()).toEqual([
+    'Pragya_two',
     'q6da1413b91a046bf95c',
   ])
   expect(await t.run((ctx) => ctx.db.get(ids.writer))).toMatchObject({

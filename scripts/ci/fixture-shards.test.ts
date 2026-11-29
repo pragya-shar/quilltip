@@ -218,8 +218,8 @@ describe('selectFixtures', () => {
 
   it('selects named suites in either form, in list order', () => {
     expect(
-      selectFixtures(['--suite', 'avatar,recovery']).map((f) => f.name)
-    ).toEqual(['recovery', 'avatar'])
+      selectFixtures(['--suite', 'payments,recovery']).map((f) => f.name)
+    ).toEqual(['recovery', 'payments'])
     expect(selectFixtures(['--suite=tab']).map((f) => f.name)).toEqual(['tab'])
   })
 

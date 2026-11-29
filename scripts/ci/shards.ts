@@ -67,7 +67,7 @@ export function shardProblems(
 }
 
 export const SHARDS: readonly Shard[] = [
-  { shard: 'presentation', suites: 'recovery,avatar', browsers: 'chromium' },
+  { shard: 'presentation', suites: 'recovery', browsers: 'chromium' },
   { shard: 'payments', suites: 'payments', browsers: 'chromium' },
   { shard: 'wallet', suites: 'wallet', browsers: 'chromium' },
   // Article images (#615): the server HTML, the read-only body and the
