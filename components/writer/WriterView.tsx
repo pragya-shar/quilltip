@@ -33,6 +33,8 @@ type WriterViewProps = {
   lines: WriterLine[]
   /** The newest article whose tips are on: the dock tips it. */
   tipArticle: WriterArticle | null
+  /** Every candidate article is known to have its tips off. */
+  nothingToTip: boolean
   tipTerms?: PublicTerms
 }
 
@@ -49,6 +51,7 @@ export function WriterView({
   shown,
   lines,
   tipArticle,
+  nothingToTip,
   tipTerms,
 }: WriterViewProps) {
   const publicLines =
@@ -93,7 +96,7 @@ export function WriterView({
             <OwnNothingPublished userId={writer.userId} />
           ) : (
             <>
-              {tipArticle ? null : (
+              {!nothingToTip ? null : (
                 <p className="qt-writer__fine">{`${writer.firstName} has no article to tip yet.`}</p>
               )}
               <ul className="qt-writer__articles">

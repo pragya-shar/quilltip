@@ -102,16 +102,22 @@ export async function generateMetadata({
   }
 }
 
-/** The newest of the first few articles whose tips are on, or null. */
+/**
+ * The newest of the first few articles whose tips are on. `none` only when
+ * every one of them is known to be off; a late or failed read is `unknown`
+ * (no dock, and no sentence that says there is nothing to tip).
+ */
 async function newestTippable(
   articles: WriterArticle[],
   limitMs: number
-): Promise<WriterArticle | null> {
+): Promise<WriterArticle | 'none' | 'unknown'> {
   const candidates = articles.slice(0, DOCK_CANDIDATES)
   const answers = await Promise.all(
     candidates.map((article) => articleTippable(article.id, limitMs))
   )
-  return candidates.find((_, index) => answers[index] === true) ?? null
+  const found = candidates.find((_, index) => answers[index] === true)
+  if (found) return found
+  return answers.every((answer) => answer === false) ? 'none' : 'unknown'
 }
 
 /**
@@ -170,7 +176,8 @@ export default async function WriterPage({
       more={load.page.more}
       shown={shown}
       lines={lines.map(toWriterLine)}
-      tipArticle={tipArticle}
+      tipArticle={typeof tipArticle === 'string' ? null : tipArticle}
+      nothingToTip={tipArticle === 'none'}
       tipTerms={tipTerms}
     />
   )

@@ -63,7 +63,16 @@
   .qt-writer__article {
     position: relative;
     text-align: start;
+  }
+  /* The line under a row is straight; only the press background is
+   * rounded. */
+  .qt-writer__line::before,
+  .qt-writer__article::before {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
     border-block-end: 1px solid var(--qt-line);
+    pointer-events: none;
   }
   .qt-writer__line-link {
     display: flex;
