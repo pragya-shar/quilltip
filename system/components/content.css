@@ -684,4 +684,37 @@
     font-weight: var(--qt-weight-ui-strong);
     text-decoration: none;
   }
+  /* Choices: a sheet body that offers ways forward (Choices.tsx) */
+  .qt-choices {
+    display: grid;
+    gap: var(--qt-space-4);
+  }
+  .qt-choices__lead {
+    display: grid;
+    gap: var(--qt-space-2);
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+  .qt-choices__note {
+    margin: 0;
+    color: var(--qt-ink-2);
+    text-wrap: pretty;
+  }
+  .qt-choices__list {
+    display: grid;
+    gap: var(--qt-space-3);
+  }
+  .qt-choice {
+    display: grid;
+    gap: var(--qt-space-2);
+  }
+  .qt-choice__cost {
+    margin: 0;
+    color: var(--qt-ink-2);
+    text-wrap: pretty;
+  }
+  .qt-choice__by-hand .qt-field__input {
+    font-family: var(--qt-font-ui);
+    text-overflow: ellipsis;
+  }
 }
