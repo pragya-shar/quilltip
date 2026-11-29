@@ -166,8 +166,8 @@ function pictureCount(content: unknown): number {
  * What a publish stores: the document's reading form, or why nothing is
  * stored. What the editor never makes (a script, a frame, an odd link) is
  * removed silently; a picture the reading view would not show refuses the
- * publish, with words, and so does a missing storage origin when there are
- * pictures.
+ * publish, with words, and so does a missing storage origin when a picture
+ * needs it.
  */
 export function publishedDocument(
   content: unknown,
@@ -181,9 +181,6 @@ export function publishedDocument(
     return { ok: false, code: 'document-too-large' }
   }
   const pictures = pictureCount(content)
-  if (pictures > 0 && !sources.storageOrigin) {
-    return { ok: false, code: 'storage-not-configured' }
-  }
   let reading: JSONContent
   try {
     reading = sanitize(content as JSONContent, sources) as JSONContent
@@ -191,8 +188,17 @@ export function publishedDocument(
     if (tooLargeError(error)) return { ok: false, code: 'document-too-large' }
     throw error
   }
+  // A picture the reading view drops: an upload with no storage origin to
+  // show it from is a missing setting; anything else is a picture the image
+  // rule (lib/security/imageSources) would not show. A listed host's picture
+  // needs no storage origin.
   if (pictureCount(reading) < pictures) {
-    return { ok: false, code: 'image-not-allowed' }
+    return {
+      ok: false,
+      code: sources.storageOrigin
+        ? 'image-not-allowed'
+        : 'storage-not-configured',
+    }
   }
   return { ok: true, content: reading }
 }

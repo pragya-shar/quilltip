@@ -1204,6 +1204,25 @@ describe('what a publish stores', () => {
       expect(kept.content).toEqual(content)
     })
 
+    test('with no storage origin, a picture from a listed host still publishes', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', '')
+      const w = await setup()
+      const source = 'https://images.unsplash.com/photo-1?w=800&fit=crop'
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: picture(source),
+      })
+      await w.writer.mutation(api.write.publish, {
+        shown: { cover: null, tags: [] },
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+      })
+      const published = (await row(w, d.id))!
+      expect(published.published).toBe(true)
+      expect(pictures(published.content)).toBe(1)
+      expect(JSON.stringify(published.content)).toContain(source)
+    })
+
     test('a picture from another deployment’s storage is refused with words, never dropped', async () => {
       vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
       const w = await setup()
