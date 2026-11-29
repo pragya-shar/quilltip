@@ -9,5 +9,7 @@ import type { Redirect } from './types'
  */
 export const redirects: readonly Redirect[] = [
   { from: '/articles', to: '/' },
-  { from: '/demo/write', to: '/write' },
+  // A function: `/write` redirects too (its old queries, write.ts), and the
+  // table reads a fixed target that is also a `from` as a chain.
+  { from: '/demo/write', to: () => '/write' },
 ]
