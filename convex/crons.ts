@@ -1,5 +1,6 @@
 import { cronJobs } from 'convex/server'
 import { internal } from './_generated/api'
+import { SETTLE_CRON_MINUTES } from './lib/chain/settleSchedule'
 import { SWEEP_RUNS_PER_DAY } from './shares'
 
 const crons = cronJobs()
@@ -92,10 +93,11 @@ crons.interval(
 )
 
 // Payments v2: settle due tab vouchers (section 3.8) under the settler lease.
-// Does nothing unless SETTLEMENT_ENABLED=true and TAB_CONTRACT_ID is set.
+// The fallback for the run an acceptance schedules. Does nothing unless
+// SETTLEMENT_ENABLED=true and TAB_CONTRACT_ID is set.
 crons.interval(
   'settle due tab vouchers',
-  { minutes: 10 },
+  { minutes: SETTLE_CRON_MINUTES },
   internal.tabSettler.settleDue,
   {}
 )

@@ -444,12 +444,31 @@ export const tabTables = {
     pendingNet: v.string(),
     lastSkipReason: v.optional(voucherSkipReasonValidator),
     lastSkipEventId: v.optional(v.string()),
+    /**
+     * Set while the pair is parked because a confirmed settlement skipped it
+     * for a reason the settler does not handle, or did not answer for it
+     * (`settlementStore.ts`, `parkUnsettled`). `since`: when it was first
+     * parked (ms). `returns`: how often the fallback run has put it back in
+     * the queue. `retryAt`: when it may be put back next, or null when it is
+     * in the queue again or has used every return. Unset on a pair parked
+     * for a short payment, which waits for the reader's deposit.
+     */
+    parked: v.optional(
+      v.object({
+        since: v.number(),
+        returns: v.number(),
+        retryAt: v.union(v.number(), v.null()),
+        reason: voucherSkipReasonValidator,
+      })
+    ),
     /** RPC id of the newest `TabSettled` applied. */
     lastSettledEventId: v.optional(v.string()),
     acceptedAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_pair', ['tabAccountId', 'keyId', 'writerAddress'])
+    .index('by_parked_retry', ['parked.retryAt'])
+    .index('by_parked_since', ['parked.since'])
     .index('by_writer', ['writerAddress'])
     .index('by_due', ['unsettled', 'oldestUnsettledAt'])
     .index('by_queue_settle_by', ['settleQueue', 'settleBy'])

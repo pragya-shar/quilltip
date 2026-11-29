@@ -542,7 +542,7 @@ test('recent tab tips label every receipt status', async ({ page }) => {
 // (its name matches "keyboard and screen readers").
 
 const WAITING = 'Waiting for balance'
-const TIMED = 'Settles at 5 XLM to this writer, or after 6 hours'
+const TIMED = 'Settles on Stellar testnet, usually within a minute'
 const ACCEPTED_TITLE = 'The quiet economics of attention'
 const SETTLED_TITLE = 'Why marginalia matter'
 
@@ -641,10 +641,8 @@ for (const width of [375, 1440]) {
       // The tips are known; only the tab is not. Nothing renders early.
       await page.waitForTimeout(500)
       await expect(page.locator('.account-tip-row')).toHaveCount(0)
-      await expect(page.getByText(/Settles at 5 XLM/)).toHaveCount(0)
-      expect(await page.locator('.tab-ui').ariaSnapshot()).not.toContain(
-        'Settles at 5 XLM'
-      )
+      await expect(page.getByText(TIMED)).toHaveCount(0)
+      expect(await page.locator('.tab-ui').ariaSnapshot()).not.toContain(TIMED)
     })
   })
 }
