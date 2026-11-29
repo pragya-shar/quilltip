@@ -36,6 +36,11 @@ import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
+import {
+  lineAddress,
+  NO_KEY_TIP_SHEET,
+  type NoKeyTipProps,
+} from './noKeyTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
@@ -565,6 +570,48 @@ export function TipBar({
         <button type="button" className="qt-read__chip" onClick={onRetryLive}>
           Try again
         </button>
+      </p>
+    )
+  } else if (tip.unavailable === 'device' && live?.keyHold === 'no') {
+    // A balance, on a browser that cannot hold a protected key: a set-up
+    // cannot finish here. The button keeps the tip's own words and opens
+    // the choices (the line's address, Keep reading); it never sends.
+    const amount =
+      tip.amount ??
+      balance?.limits?.defaultTip ??
+      firstPaint.offer?.amount ??
+      null
+    held = (
+      <Button
+        variant="primary"
+        icon={TipIcon}
+        block
+        onClick={() => {
+          if (!amount) return
+          const props: NoKeyTipProps = {
+            amount: short(amount),
+            writerName: article.writer.name,
+            writerFirstName: article.writer.firstName,
+            line: passage?.text ?? null,
+            href: lineAddress(
+              window.location.origin,
+              article.href,
+              passage?.anchor ?? null
+            ),
+          }
+          sheetStack.open(NO_KEY_TIP_SHEET, props)
+        }}
+      >
+        {amount ? `${label} ${short(amount).display}` : label}
+      </Button>
+    )
+  } else if (tip.unavailable === 'no-balance' && live?.keyHold === 'no') {
+    // No balance and no way to tip from one here: adding money would not
+    // help on this browser, so the bar says so and offers nothing.
+    held = (
+      <p className="qt-read__dock-line" role="status">
+        This browser cannot tip from your balance. A normal window in an
+        updated browser can.
       </p>
     )
   } else if (tip.unavailable === 'device') {
