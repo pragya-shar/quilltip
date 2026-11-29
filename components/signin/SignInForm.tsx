@@ -2,6 +2,8 @@
 
 import './signin.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useQuery } from 'convex/react'
+import { api } from '@/convex/_generated/api'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
@@ -78,9 +80,28 @@ export function SignInForm({
   const [formError, setFormError] = useState<string | null>(null)
   const [showPassword, setShowPassword] = useState(false)
   const [waiting, setWaiting] = useState(false)
-  // Signing in where passkeys work, the passkey is the one primary button.
-  const passkeyFirst = usePasskeySupported() && mode === 'sign-in'
+  // Signing in where passkeys work, the passkey leads only while passkeys
+  // can be made here: closed, a newcomer has none, so the email form leads
+  // and the passkey stays below it for people who already have one. Until
+  // the server answers, the first paint's order (the email form) stays.
+  const registrationOpen = useQuery(api.passkeys.registrationIsOpen, {})
+  const passkeyFirst =
+    usePasskeySupported() && mode === 'sign-in' && registrationOpen === true
   const { submit, pending } = usePasswordAuth()
+  const passkeyChoice =
+    mode === 'sign-in' ? (
+      <PasskeyChoice
+        lead={passkeyFirst}
+        hidden={waiting}
+        onSignedIn={() => {
+          // The intent kept in this tab is this sign-in's, as for a password.
+          markIntentSignedIn()
+          setFormError(null)
+          setWaiting(true)
+        }}
+        onFailure={(failure) => setFormError(failure?.message ?? null)}
+      />
+    ) : null
   const phase = useAuthPhase()
   const email = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
@@ -215,22 +236,11 @@ export function SignInForm({
               : 'Signing you in…'}
         </p>
       ) : null}
-      {/* Signing in, a passkey first: one system prompt signs in. Its
+      {/* Signing in with a passkey: one system prompt signs in. Its
           success joins the same wait as a password's; its failure is the
           form's one notice. Outside the kept block: the fields and the
           submit stay above the keyboard, not this button. */}
-      {mode === 'sign-in' ? (
-        <PasskeyChoice
-          hidden={waiting}
-          onSignedIn={() => {
-            // The intent kept in this tab is this sign-in's, as for a password.
-            markIntentSignedIn()
-            setFormError(null)
-            setWaiting(true)
-          }}
-          onFailure={(failure) => setFormError(failure?.message ?? null)}
-        />
-      ) : null}
+      {passkeyFirst ? passkeyChoice : null}
       {/* method="post" keeps an email and password out of the address if
           the form is sent before the page's script has loaded; on /signin
           the early-submit script holds that press until the script runs. */}
@@ -349,6 +359,7 @@ export function SignInForm({
               </span>
             </div>
           ) : null}
+          {passkeyFirst ? null : passkeyChoice}
           {mode === 'create' ? (
             <p className="qt-signin__fine">
               Creating an account sends no money.

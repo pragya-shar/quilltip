@@ -194,27 +194,38 @@ export function useConvex() {
 }
 
 // The signed-in person's own row (users.getCurrentUser), for the confirm
-// sheet; every other query has no answer.
+// sheet, and the passkey registration switch (passkeys.registrationIsOpen:
+// closed, as on the backend by default; `?passkey-registration=open` opens
+// it, `=pending` never answers). Every other query has no answer.
 const currentUser = () =>
   state.authenticated && state.email
     ? { _id: 'user-reader', email: state.email }
     : null
+const registration = params.get('passkey-registration')
+const answers: Record<string, () => unknown> = {
+  'users:getCurrentUser': currentUser,
+  'passkeys:registrationIsOpen': () =>
+    registration === 'pending' ? undefined : registration === 'open',
+}
 export function useQuery(fn?: FunctionReference<'query'>) {
-  const wanted = (() => {
+  const answer = (() => {
     try {
-      return fn ? getFunctionName(fn) === 'users:getCurrentUser' : false
+      return fn ? answers[getFunctionName(fn)] : undefined
     } catch {
-      return false
+      return undefined
     }
   })()
-  const user = useSyncExternalStore(
+  const value = useSyncExternalStore(
     (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    () => (wanted ? JSON.stringify(currentUser()) : 'undefined')
+    () => {
+      const v = answer?.()
+      return v === undefined ? 'undefined' : JSON.stringify(v)
+    }
   )
-  return user === 'undefined' ? undefined : JSON.parse(user)
+  return value === 'undefined' ? undefined : JSON.parse(value)
 }
 
 export function usePaginatedQuery() {

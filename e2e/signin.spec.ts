@@ -1150,6 +1150,82 @@ test.describe('the passkey button loads after the page', () => {
   })
 })
 
+// While passkeys cannot be made here a newcomer has none: the email form
+// leads, and the passkey stays under it for people who already have one.
+// When the switch is open the passkey leads again.
+test.describe('the order of the ways in follows the passkey switch', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithWebAuthn)
+  })
+  const passkey = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in with a passkey' })
+  const submit = (page: Page) =>
+    page.getByRole('button', { name: 'Sign in', exact: true })
+  const primaries = (page: Page) =>
+    page.locator('.qt-signin [data-variant="primary"]')
+  const above = async (page: Page, a: Locator, b: Locator) => {
+    const [boxA, boxB] = [await a.boundingBox(), await b.boundingBox()]
+    return boxA!.y + boxA!.height <= boxB!.y
+  }
+
+  for (const switchState of ['closed', 'pending'] as const) {
+    test(`${switchState}: the email form leads, and the passkey is quiet under it`, async ({
+      page,
+    }) => {
+      await page.goto(
+        switchState === 'closed'
+          ? '/signin'
+          : '/signin?passkey-registration=pending'
+      )
+      await expect(passkey(page)).toBeVisible()
+      await expect(submit(page)).toHaveAttribute('data-variant', 'primary')
+      await expect(primaries(page)).toHaveCount(1)
+      await expect(passkey(page)).toHaveAttribute('data-variant', 'quiet')
+      const leadIn = page.getByText('Already have a passkey?')
+      await expect(leadIn).toBeVisible()
+      await expect(page.getByText('Or with your email')).toHaveCount(0)
+      expect(await above(page, submit(page), leadIn)).toBe(true)
+      expect(await above(page, leadIn, passkey(page))).toBe(true)
+      // The email field still comes first for the keyboard.
+      await expect(
+        page.locator('.qt-signin input, .qt-signin button').first()
+      ).toHaveAccessibleName('Email')
+    })
+  }
+
+  test('open: the passkey leads, above the email form', async ({ page }) => {
+    await page.goto('/signin?passkey-registration=open')
+    await expect(passkey(page)).toHaveAttribute('data-variant', 'primary')
+    await expect(primaries(page)).toHaveCount(1)
+    await expect(submit(page)).toHaveAttribute('data-variant', 'secondary')
+    await expect(page.getByText('Or with your email')).toBeVisible()
+    await expect(page.getByText('Already have a passkey?')).toHaveCount(0)
+    expect(await above(page, passkey(page), page.getByLabel('Email'))).toBe(
+      true
+    )
+  })
+
+  test('closed: a passkey made earlier still signs in from the quiet button', async ({
+    page,
+  }) => {
+    await page.goto('/signin')
+    await expect(passkey(page)).not.toHaveAttribute('data-loading')
+    await press(passkey(page))
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                passkeyFixture: { ceremonies: number }
+              }
+            ).passkeyFixture.ceremonies
+        )
+      )
+      .toBe(1)
+  })
+})
+
 test.describe('confirm it is you, over the sheet it was asked from', () => {
   const changeSheet = (page: Page) => sheet(page, 'Where your earnings go')
   const changeButton = (page: Page) =>
