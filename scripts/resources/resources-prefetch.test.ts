@@ -45,8 +45,12 @@ beforeAll(async () => {
 
 test('a link to a page the old layout serves never prefetches', () => {
   expect(tree.segments).toContain('wallet')
-  expect(render('/wallet/practice')).toContain('data-prefetch="false"')
-  expect(render('/tomas')).toContain('data-prefetch="false"')
+  // A plain link (no next/link, so no prefetch at all).
+  for (const href of ['/wallet/practice', '/tomas']) {
+    const html = render(href)
+    expect(html, href).toContain(`href="${href}"`)
+    expect(html, href).not.toContain('data-prefetch')
+  }
 })
 
 test('a link to a page of the application keeps the default', () => {
