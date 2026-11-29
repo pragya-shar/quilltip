@@ -29,7 +29,7 @@ describe('holdCrossTabLock', () => {
     // The browser frees it after the callback's promise settles.
     await new Promise((r) => setTimeout(r, 0))
     expect(await holdCrossTabLock(NAME, two.locks)).toBe('taken')
-    // This page's record of it went with the release (M19).
+    // This page's record of it went with the release.
     expect(await holdCrossTabLock(NAME, one.locks)).toBe('held')
   })
 

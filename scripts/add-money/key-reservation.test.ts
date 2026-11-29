@@ -35,13 +35,25 @@ function depsFor(page: { locks: LockManagerLike; storage: Storage }) {
   } satisfies ReservationDeps
 }
 
+const none = async () => new Set<string>()
+const reserve = (
+  deps: ReservationDeps,
+  over: Partial<typeof request> = {},
+  reader = READER
+) =>
+  reserveKey(deps, {
+    tab: TAB,
+    reader,
+    source: reader,
+    request: { ...request, ...over },
+    bound: none,
+  })
+
 describe('reserving a device key', () => {
   it('reserves a key once, holds the key and the reader’s setup, and notes it', async () => {
     const page = browser().open()
     const deps = depsFor(page)
-    expect(await reserveKey(deps, { tab: TAB, reader: READER, request })).toBe(
-      'reserved'
-    )
+    expect(await reserve(deps)).toBe('reserved')
     expect(page.holding()).toEqual(
       expect.arrayContaining([sentKeyLock(TAB, KEY), setupLock(TAB, READER)])
     )
@@ -52,52 +64,121 @@ describe('reserving a device key', () => {
     expect(sentKeyRequests(TAB, READER, page.storage)).toEqual([])
   })
 
-  it('refuses another page’s new key while one page sets up, whatever its storage shows', async () => {
+  it('refuses another tab’s new key while one tab sets up, whatever its storage shows', async () => {
     const b = browser()
     const [one, two] = [b.open(), b.open()]
-    await reserveKey(depsFor(one), { tab: TAB, reader: READER, request })
-    // Page two's storage has not seen page one's note.
-    expect(await setupCheck(depsFor(two), TAB, READER)).toBe('in-progress')
+    await reserve(depsFor(one))
+    // Tab two's storage has not seen tab one's note.
+    expect(await setupCheck(depsFor(two), TAB, READER, none)).toBe(
+      'in-progress'
+    )
     expect(
-      await reserveKey(depsFor(two), {
-        tab: TAB,
-        reader: READER,
-        request: {
-          ...request,
-          publicKey: 'cd'.repeat(32),
-          hash: 'bb'.repeat(32),
-        },
+      await reserve(depsFor(two), {
+        publicKey: 'cd'.repeat(32),
+        hash: 'bb'.repeat(32),
       })
     ).toBe('in-progress')
     expect(sentKeyRequests(TAB, READER, two.storage)).toEqual([])
-    // The setting-up page itself may go on (a retry after a time-out).
-    expect(await setupCheck(depsFor(one), TAB, READER)).toBe('free')
   })
 
-  it('is busy when a lock request fails in a browser that has locks, and keeps nothing', async () => {
-    const page = browser().open()
-    const failing: LockManagerLike = {
-      request: (name, options, callback) =>
-        name === sentKeyLock(TAB, KEY)
-          ? Promise.reject(new Error('refused'))
-          : page.locks.request(name, options, callback),
+  it('offers no new key while a noted request may still register its key, in this tab or another', async () => {
+    const b = browser()
+    const [one, two] = [b.open(), b.open()]
+    await reserve(depsFor(one))
+    // This tab: its own request is still confirming.
+    expect(await setupCheck(depsFor(one), TAB, READER, none)).toBe('confirming')
+    // A tab whose storage shows the note, once the sending tab has closed.
+    one.close()
+    two.sync()
+    expect(await setupCheck(depsFor(two), TAB, READER, none)).toBe('confirming')
+    // Bound here, it no longer counts.
+    expect(
+      await setupCheck(depsFor(two), TAB, READER, async () => new Set([KEY]))
+    ).toBe('free')
+    // Past its time bound and the grace, it no longer counts either.
+    const later = {
+      ...depsFor(two),
+      now: () => request.maxTime * 1000 + 11 * 60_000,
     }
-    const deps = { ...depsFor(page), locks: () => failing }
-    expect(await reserveKey(deps, { tab: TAB, reader: READER, request })).toBe(
-      'busy'
+    expect(await setupCheck(later, TAB, READER, none)).toBe('free')
+  })
+
+  it('a second request in one page keeps the first one’s holds', async () => {
+    const page = browser().open()
+    const deps = depsFor(page)
+    expect(await reserve(deps)).toBe('reserved')
+    // The same key under another request: refused, and nothing let go.
+    expect(await reserve(deps, { hash: 'bb'.repeat(32) })).toBe(
+      'sent-elsewhere'
     )
     await tick()
+    expect(page.holding()).toEqual(
+      expect.arrayContaining([sentKeyLock(TAB, KEY), setupLock(TAB, READER)])
+    )
+    expect(sentKeyRequests(TAB, READER, page.storage)).toHaveLength(1)
+  })
+
+  it('refuses a scope that is not the envelope’s source', async () => {
+    const page = browser().open()
+    await expect(
+      reserveKey(depsFor(page), {
+        tab: TAB,
+        reader: READER,
+        source: 'G'.padEnd(56, 'X'),
+        request,
+        bound: none,
+      })
+    ).rejects.toThrow(/does not match the envelope source/)
     expect(page.holding()).toEqual([])
-    expect(sentKeyRequests(TAB, READER, page.storage)).toEqual([])
+  })
+
+  it('is busy, never “cannot use”, when a lock request fails in a browser that has locks', async () => {
+    const page = browser().open()
+    for (const failing of [
+      sentKeyLock(TAB, KEY),
+      setupLock(TAB, READER),
+      readerKeysLock(TAB, READER),
+    ]) {
+      const locks: LockManagerLike = {
+        request: (name, options, callback) =>
+          name === failing
+            ? Promise.reject(new Error('refused'))
+            : page.locks.request(name, options, callback),
+      }
+      const deps = { ...depsFor(page), locks: () => locks }
+      expect(await reserve(deps), failing).toBe('busy')
+      if (failing !== sentKeyLock(TAB, KEY))
+        expect(await setupCheck(deps, TAB, READER, none), failing).toBe('busy')
+      await tick()
+      expect(page.holding(), failing).toEqual([])
+      expect(sentKeyRequests(TAB, READER, page.storage), failing).toEqual([])
+    }
+  })
+
+  it('is busy when the note cannot be written, and cannot keep a key only without storage', async () => {
+    const page = browser().open()
+    const full = {
+      ...depsFor(page),
+      storage: () =>
+        ({
+          ...page.storage,
+          getItem: (k: string) => page.storage.getItem(k),
+          setItem: () => {
+            throw new Error('quota')
+          },
+        }) as unknown as Storage,
+    }
+    expect(await reserve(full)).toBe('busy')
+    const none2 = { ...depsFor(page), storage: () => null }
+    expect(await reserve(none2)).toBe('cannot-keep')
+    expect(await setupCheck(none2, TAB, READER, none)).toBe('cannot-keep')
   })
 
   it('cannot keep a key without Web Locks', async () => {
     const page = browser().open()
     const deps = { ...depsFor(page), locks: () => null }
-    expect(await reserveKey(deps, { tab: TAB, reader: READER, request })).toBe(
-      'cannot-keep'
-    )
-    expect(await setupCheck(deps, TAB, READER)).toBe('cannot-keep')
+    expect(await reserve(deps)).toBe('cannot-keep')
+    expect(await setupCheck(deps, TAB, READER, none)).toBe('cannot-keep')
   })
 
   it('undoes its note and holds when the reader’s lock is lost mid-way', async () => {
@@ -116,9 +197,7 @@ describe('reserving a device key', () => {
             }),
     }
     const deps = { ...depsFor(page), locks: () => stealing }
-    expect(await reserveKey(deps, { tab: TAB, reader: READER, request })).toBe(
-      'busy'
-    )
+    expect(await reserve(deps)).toBe('busy')
     await tick()
     expect(sentKeyRequests(TAB, READER, page.storage)).toEqual([])
     expect(page.holding()).toEqual([])

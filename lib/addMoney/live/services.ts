@@ -64,7 +64,8 @@ import {
   browserReservationDeps,
   cancelReservation,
   keysNotToReuse,
-  releaseKeyHold,
+  releaseBound,
+  requestSettled,
   reserveKey,
   setupCheck,
   type Reservation,
@@ -319,6 +320,8 @@ export async function readDevice(
     scope,
     serverKeys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
   )
+  // A key bound now needs no hold: its note guards it until it is cleared.
+  releaseBound(deps, tab, address, await boundKeys(deps, scope))
   const now = deps.now()
   await retireAfterBind({
     scope,
@@ -497,6 +500,9 @@ const IN_PROGRESS =
   'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab.'
 /** The locks were not had this time; trying again may work. */
 const BUSY = 'Another Quilltip tab is busy with quick tips.'
+/** A request of this reader's may still register its key. */
+const CONFIRMING =
+  'Quick tips on this device are still being confirmed. This takes a few minutes.'
 
 /** `cause`, for `cannot-keep`: no Web Locks, or a note that could not be
  * kept (a private window). */
@@ -508,7 +514,12 @@ function refusal(
     return new StepError({ kind: 'refused', message: BUSY })
   return new StepError({
     kind: 'refused',
-    message: result === 'cannot-keep' ? noKeyHere(cause) : IN_PROGRESS,
+    message:
+      result === 'cannot-keep'
+        ? noKeyHere(cause)
+        : result === 'confirming'
+          ? CONFIRMING
+          : IN_PROGRESS,
     retry: false,
   })
 }
@@ -552,8 +563,11 @@ async function prepareOnServer(
   if (makesKey && !deps.locks()) throw refusal('cannot-keep')
   // One setup at a time across open pages.
   if (makesKey) {
-    const check = await setupCheck(deps, c.tabContractId, address)
-    if (check !== 'free') throw refusal(check)
+    const check = await setupCheck(deps, c.tabContractId, address, () =>
+      boundKeys(deps, scope)
+    )
+    if (check !== 'free')
+      throw refusal(check, deps.locks() ? 'no-storage' : 'no-lock')
   }
   const clock = await deps.clock(c)
   if (op.kind === 'turn-off') {
@@ -639,6 +653,7 @@ export function createLiveServices(
   const reserve = async (
     tab: string,
     reader: string,
+    source: string,
     publicKey: string,
     hash: string,
     maxTime: number
@@ -646,7 +661,10 @@ export function createLiveServices(
     const result = await reserveKey(deps, {
       tab,
       reader,
+      source,
       request: { publicKey, hash, maxTime },
+      bound: () =>
+        boundKeys(deps, { tabContractId: tab, readerAddress: reader }),
     })
     if (result !== 'reserved')
       throw refusal(result, deps.locks() ? 'no-storage' : 'no-lock')
@@ -807,14 +825,24 @@ export function createLiveServices(
       // The key is reserved for this request before the wallet opens, so a
       // reader never approves a key another page is sending.
       const key = prepared.key
-      if (key)
+      if (key) {
+        // The envelope's own source: the reader the key is registered for.
+        let source: string
+        try {
+          source = deps.parse(payload.xdr, c).source
+        } catch {
+          throw new StepError({ kind: 'envelope-changed' })
+        }
+        if (source !== address) throw new StepError({ kind: 'not-ours' })
         await reserve(
           c.tabContractId,
           address,
+          source,
           key.publicKey,
           payload.hash,
           prepared.maxTime
         )
+      }
       // Not sent after all: the reservation goes with it.
       const unreserve = () => {
         if (!key) return
@@ -851,6 +879,7 @@ export function createLiveServices(
       if (prepared.key && !reserved.has(hash))
         await reserve(
           c.tabContractId,
+          source,
           source,
           prepared.key.publicKey,
           hash,
@@ -908,10 +937,8 @@ export function createLiveServices(
           readerAddress: address,
         })
         for (const [hash, r] of reserved)
-          if (r.reader === address && bound.has(r.key)) {
-            reserved.delete(hash)
-            releaseKeyHold(deps, tab, r.reader, r.key)
-          }
+          if (r.reader === address && bound.has(r.key)) reserved.delete(hash)
+        releaseBound(deps, tab, address, bound)
       } catch {
         // Kept until the page closes.
       }
@@ -946,12 +973,17 @@ export function createLiveServices(
       // Failed on the network: it never registered its key. A time-out only
       // means it was not seen by its time bound, so the note stays and the
       // key reads as confirming; a retry then uses a new key.
+      const r = reserved.get(hash)
       if (result === 'FAILED' && !signal.aborted) {
         clearSentHash(c.tabContractId, hash, deps.storage())
-        const r = reserved.get(hash)
         reserved.delete(hash)
-        if (r) releaseKeyHold(deps, c.tabContractId, r.reader, r.key)
+        if (r) cancelReservation(deps, c.tabContractId, r.reader, r.key)
       }
+      // Confirmed, or no longer confirmable after a time-out: the setup is
+      // over, and other tabs may set up again. The key's hold stays until
+      // it is bound.
+      if (r && !signal.aborted && result !== 'FAILED')
+        requestSettled(deps, r.key, result)
       return result
     },
     now: () => deps.now(),

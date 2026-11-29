@@ -12,12 +12,19 @@
  * and writing the notes is one step for every page. Pages share storage
  * with a delay in some browsers; the locks do not depend on it.
  *
- * A reader has one setup at a time across open pages: the page that
- * reserves a key also holds the reader's setup lock (`setupLock`) until
- * that key is bound, fails or is let go, so another open page is refused a
- * new key, whatever its storage shows yet. A request this page timed out
- * on, or one a closed page left, does not block this page: its note keeps
- * that key from being sent again, and a retry uses a new key.
+ * A reader has one setup at a time:
+ * - While a noted request may still register its key (confirming, its key
+ *   not bound here), no new key is offered, in any tab (`confirming`).
+ * - The page that reserves a key also holds the reader's setup lock
+ *   (`setupLock`) until that request is confirmed, fails, is let go, or can
+ *   no longer be confirmed, so another open tab is refused a new key even
+ *   before its storage shows the note (`in-progress`).
+ * A crashed page leaves only its note, which counts until its request can
+ * no longer be confirmed.
+ *
+ * This page's reservations are kept in one registry here, and every place
+ * that binds keys (Balance's device read, the older screens' key read)
+ * calls `releaseBound`, so a bound key's holds always go.
  */
 import {
   crossTabLockName,
@@ -28,10 +35,12 @@ import {
   type LockManagerLike,
 } from '@/lib/browser/crossTabLock'
 import {
+  CONFIRM_GRACE_MS,
   clearSentKey,
   noteSentKey,
   sentKeyRequests,
   sentPublicKeys,
+  stillConfirming,
   type SentKeyRequest,
 } from './keyRequests'
 
@@ -48,16 +57,18 @@ export type ReservationDeps = {
  * - `reserved`: this request may send the key.
  * - `sent-elsewhere`: another page holds the key, or it is noted under
  *   another request.
- * - `in-progress`: another open page is setting up quick tips for the
+ * - `in-progress`: another open tab is setting up quick tips for the
  *   reader.
- * - `busy`: the reader's lock was not had in time, was lost, or a lock
- *   request failed in a browser that has locks. Trying again may work.
- * - `cannot-keep`: no Web Locks, or no note can be kept here.
+ * - `confirming`: a request of this reader's may still register its key.
+ * - `busy`: a lock was not had in time, was lost, or a lock request failed;
+ *   or the note could not be written this time. Trying again may work.
+ * - `cannot-keep`: no Web Locks, or no storage for the notes.
  */
 export type Reservation =
   | 'reserved'
   | 'sent-elsewhere'
   | 'in-progress'
+  | 'confirming'
   | 'busy'
   | 'cannot-keep'
 
@@ -86,43 +97,84 @@ export function keysNotToReuse(
   return sentPublicKeys(sentKeyRequests(tab, reader, deps.storage()))
 }
 
-/** Keys this page reserved, per setup lock it holds, per lock manager. */
-const setups = new WeakMap<LockManagerLike, Map<string, Set<string>>>()
-
-function reservedHere(locks: LockManagerLike, name: string): Set<string> {
-  let names = setups.get(locks)
-  if (!names) setups.set(locks, (names = new Map()))
-  let keys = names.get(name)
-  if (!keys) names.set(name, (keys = new Set()))
-  return keys
-}
-
-/** One key of this page's setup is over: the setup lock goes with the
- * last one. */
-function setupKeyDone(
-  locks: LockManagerLike,
+/** A request of this reader's that may still register a key other than
+ * `except` (lower case), its key not bound here. */
+function stillSettingUp(
+  deps: Pick<ReservationDeps, 'storage' | 'now'>,
   tab: string,
   reader: string,
-  publicKey: string
-): void {
-  const name = setupLock(tab, reader)
-  const keys = reservedHere(locks, name)
-  keys.delete(publicKey.toLowerCase())
-  if (keys.size === 0) releaseCrossTabLock(name, locks)
+  bound: ReadonlySet<string>,
+  except: string | null
+): boolean {
+  const now = deps.now()
+  return sentKeyRequests(tab, reader, deps.storage()).some(
+    (r) =>
+      r.publicKey !== except &&
+      !bound.has(r.publicKey) &&
+      stillConfirming(r, now)
+  )
+}
+
+// ---------------------------------------------------------------------------
+// This page's reservations.
+
+type Entry = {
+  tab: string
+  reader: string
+  maxTime: number
+  /** This entry keeps the reader's setup lock held. */
+  setup: boolean
+  timer?: ReturnType<typeof setTimeout>
+}
+
+/** Per lock manager (one per page): reserved key (lower case) to entry. */
+const registry = new WeakMap<LockManagerLike, Map<string, Entry>>()
+
+function entries(locks: LockManagerLike): Map<string, Entry> {
+  let map = registry.get(locks)
+  if (!map) registry.set(locks, (map = new Map()))
+  return map
+}
+
+/** The entry's setup is over: the setup lock goes with the last one. */
+function endSetup(locks: LockManagerLike, entry: Entry): void {
+  if (entry.timer) clearTimeout(entry.timer)
+  entry.timer = undefined
+  if (!entry.setup) return
+  entry.setup = false
+  const still = [...entries(locks).values()].some(
+    (e) => e.setup && e.tab === entry.tab && e.reader === entry.reader
+  )
+  if (!still) releaseCrossTabLock(setupLock(entry.tab, entry.reader), locks)
+}
+
+/** Every hold of one reserved key goes. */
+function release(locks: LockManagerLike, key: string): void {
+  const map = entries(locks)
+  const entry = map.get(key)
+  if (!entry) return
+  endSetup(locks, entry)
+  map.delete(key)
+  releaseCrossTabLock(sentKeyLock(entry.tab, key), locks)
 }
 
 /**
- * Before a key is chosen: `in-progress` while another open page is setting
- * up quick tips for this reader, `busy` when the reader's lock was not had,
- * `cannot-keep` without Web Locks, else `free`.
+ * Before a key is chosen:
+ * - `cannot-keep` without Web Locks or storage;
+ * - `in-progress` while another open tab holds the reader's setup lock;
+ * - `confirming` while a noted request may still register its key;
+ * - `busy` when the reader's lock was not had;
+ * - else `free`.
+ * `bound`: the public keys (lower case) this browser holds bound to an id.
  */
 export async function setupCheck(
   deps: ReservationDeps,
   tab: string,
-  reader: string
-): Promise<'free' | 'in-progress' | 'busy' | 'cannot-keep'> {
+  reader: string,
+  bound: () => Promise<ReadonlySet<string>>
+): Promise<'free' | Exclude<Reservation, 'reserved' | 'sent-elsewhere'>> {
   const locks = deps.locks()
-  if (!locks) return 'cannot-keep'
+  if (!locks || !deps.storage()) return 'cannot-keep'
   const outcome = await withCrossTabLock(
     readerKeysLock(tab, reader),
     async () => {
@@ -132,26 +184,41 @@ export async function setupCheck(
       const hold = await holdCrossTabLock(name, locks)
       if (hold === 'taken') releaseCrossTabLock(name, locks)
       if (hold === 'held') return 'in-progress' as const
-      return hold === 'unsupported' ? ('busy' as const) : ('free' as const)
+      if (hold === 'unsupported') return 'busy' as const
+      if (stillSettingUp(deps, tab, reader, await bound(), null))
+        return 'confirming' as const
+      return 'free' as const
     },
     { locks, signal: deps.lockWait() }
   )
-  if (outcome.ran) return outcome.value
-  return outcome.reason === 'unsupported' ? 'cannot-keep' : 'busy'
+  // A lock manager exists: a failed request is this time only.
+  return outcome.ran ? outcome.value : 'busy'
 }
 
 /**
  * Reserves `request.publicKey` for this request, before the wallet is
- * asked. Releases only what this call took. If the reader's lock is lost
- * mid-way, waits for the step to end and undoes what it did.
+ * asked. `source` is the envelope's source account: it must be the reader
+ * whose key this is, or nothing is reserved. Releases only what this call
+ * took. If the reader's lock is lost mid-way, waits for the step to end and
+ * undoes what it did.
  */
 export async function reserveKey(
   deps: ReservationDeps,
-  input: { tab: string; reader: string; request: SentKeyRequest }
+  input: {
+    tab: string
+    reader: string
+    source: string
+    request: SentKeyRequest
+    bound: () => Promise<ReadonlySet<string>>
+  }
 ): Promise<Reservation> {
   const { tab, reader, request } = input
+  // A key is registered for the envelope's source: a scope for another
+  // reader would note it, and lock it, under the wrong name.
+  if (input.source !== reader)
+    throw new Error('The key scope does not match the envelope source')
   const locks = deps.locks()
-  if (!locks) return 'cannot-keep'
+  if (!locks || !deps.storage()) return 'cannot-keep'
   const keyName = sentKeyLock(tab, request.publicKey)
   const setupName = setupLock(tab, reader)
   const key = request.publicKey.toLowerCase()
@@ -181,9 +248,12 @@ export async function reserveKey(
       )
     )
       return 'sent-elsewhere'
+    if (stillSettingUp(deps, tab, reader, await input.bound(), key))
+      return 'confirming'
     // Noted before the wallet is asked: a request that may register this
     // key counts from now, even if this page closes.
-    if (!noteSentKey(tab, reader, request, storage)) return 'cannot-keep'
+    if (!noteSentKey(tab, reader, request, storage))
+      return storage ? 'busy' : 'cannot-keep'
     wrote = true
     return 'reserved'
   }
@@ -193,7 +263,13 @@ export async function reserveKey(
     { locks, signal: deps.lockWait() }
   )
   if (outcome.ran) {
-    if (outcome.value === 'reserved') reservedHere(locks, setupName).add(key)
+    if (outcome.value === 'reserved')
+      entries(locks).set(key, {
+        tab,
+        reader,
+        maxTime: request.maxTime,
+        setup: true,
+      })
     else undo()
     return outcome.value
   }
@@ -202,7 +278,8 @@ export async function reserveKey(
     await (step as Promise<Reservation>).catch(() => 'busy')
     undo()
   }
-  return outcome.reason === 'unsupported' ? 'cannot-keep' : 'busy'
+  // A lock manager exists: a failed request is this time only.
+  return 'busy'
 }
 
 /** The request will not be sent, or failed: its note and holds go. */
@@ -213,21 +290,49 @@ export function cancelReservation(
   publicKey: string
 ): void {
   clearSentKey(tab, reader, publicKey, deps.storage())
-  releaseKeyHold(deps, tab, reader, publicKey)
+  const locks = deps.locks()
+  if (locks) release(locks, publicKey.toLowerCase())
 }
 
-/** The key is bound, or its request failed: its holds go. The note is the
- * bind's (or the failure's) to clear. */
-export function releaseKeyHold(
-  deps: Pick<ReservationDeps, 'locks'>,
-  tab: string,
-  reader: string,
-  publicKey: string
+/**
+ * How the request that registers `publicKey` ended on the network. The
+ * setup is over once it is confirmed; after a time-out, once it can no
+ * longer be confirmed. The key's own hold stays until it is bound.
+ */
+export function requestSettled(
+  deps: Pick<ReservationDeps, 'locks' | 'now'>,
+  publicKey: string,
+  result: 'SUCCESS' | 'TIMEOUT'
 ): void {
   const locks = deps.locks()
   if (!locks) return
-  releaseCrossTabLock(sentKeyLock(tab, publicKey), locks)
-  setupKeyDone(locks, tab, reader, publicKey)
+  const entry = entries(locks).get(publicKey.toLowerCase())
+  if (!entry || !entry.setup) return
+  if (result === 'SUCCESS') return endSetup(locks, entry)
+  const wait = entry.maxTime * 1000 + CONFIRM_GRACE_MS - deps.now()
+  if (wait <= 0) return endSetup(locks, entry)
+  if (entry.timer) clearTimeout(entry.timer)
+  entry.timer = setTimeout(() => endSetup(locks, entry), wait)
+}
+
+/** Keys of this reader that are bound here now: their holds go. Called
+ * wherever keys are bound to their ids. */
+export function releaseBound(
+  deps: Pick<ReservationDeps, 'locks'>,
+  tab: string,
+  reader: string,
+  bound: ReadonlySet<string>
+): void {
+  const locks = deps.locks()
+  if (!locks) return
+  for (const [key, entry] of [...entries(locks)])
+    if (entry.tab === tab && entry.reader === reader && bound.has(key))
+      release(locks, key)
+}
+
+/** This page's reserved keys (lower case), for tests and checks. */
+export function reservedHere(locks: LockManagerLike): string[] {
+  return [...entries(locks).keys()]
 }
 
 /** This browser's locks, storage and clock, with the bounded wait. */

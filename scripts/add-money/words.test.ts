@@ -214,3 +214,20 @@ describe('a browser that keeps no key', () => {
     )
   })
 })
+
+describe('a refusal that cannot be tried again', () => {
+  it('offers no Try again', () => {
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Wait.', retry: false },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Wait. Nothing was sent.', action: 'none' })
+    expect(
+      failureView(
+        { kind: 'refused', message: 'Busy.' },
+        { balance: null, verb: 'add' }
+      )
+    ).toEqual({ body: 'Busy. Nothing was sent.', action: 'try-again' })
+  })
+})

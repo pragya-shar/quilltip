@@ -408,6 +408,12 @@ export const FAILURE_COPY = {
     detail:
       'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.',
   },
+  /** A request of this reader's may still register its key. */
+  quickTipsConfirming: {
+    title: 'Not sent',
+    detail:
+      'Quick tips on this device are still being confirmed. This takes a few minutes. Nothing was sent.',
+  },
   /** The locks across pages were not had this time. */
   quickTipsBusy: {
     title: 'Not sent',

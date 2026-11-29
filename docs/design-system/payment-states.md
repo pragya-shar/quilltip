@@ -235,7 +235,11 @@ setting up quick tips for the reader, the operation stops the same way, with:
 
 > Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.
 
-When the locks across pages were not had this time, it stops with:
+While a request of the reader's may still register its key, it stops with:
+
+> Quick tips on this device are still being confirmed. This takes a few minutes. Nothing was sent.
+
+These three offer no Try again. When the locks across pages were not had this time, it stops with:
 
 > Another Quilltip tab is busy with quick tips. Nothing was sent.
 

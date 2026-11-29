@@ -656,6 +656,22 @@ test.describe('a browser without Web Locks', () => {
     await expect(panel.getByRole('button')).toHaveCount(0)
   })
 
+  test('the quick tips sheet says it once, under "Quick tips", with Close only', async ({
+    page,
+  }) => {
+    await open(page, NO_LOCK, '/balance')
+    await press(page.getByRole('button', { name: 'Open the quick tips sheet' }))
+    const s = sheet(page)
+    await expect(s.getByRole('heading', { name: 'Quick tips' })).toBeVisible()
+    await expect(s).not.toContainText('Set up quick tips')
+    await expect(s).toContainText(
+      'This browser cannot use quick tips. An updated browser can.'
+    )
+    await expect(s.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+    await expect(s.getByRole('button', { name: 'Close' })).toBeVisible()
+    expect((await log(page)).signed).toEqual([])
+  })
+
   test('Add money says it in the review, offers money only, and asks for no key', async ({
     page,
   }) => {

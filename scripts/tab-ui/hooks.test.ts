@@ -341,7 +341,7 @@ describe('useTabOperation', () => {
     world.locks = false
     const store = createSessionKeyStore(db)
     const services = makeServices(world, store)
-    const out: { op?: Op } = {}
+    const out: { op?: Op; device?: DeviceKey } = {}
     render(services, createElement(OperationProbe, { services, world, out }))
     await until(() => out.op !== undefined)
     await act(async () => {
@@ -350,6 +350,9 @@ describe('useTabOperation', () => {
     const scope = { tabContractId: TAB, readerAddress: READER }
     expect(await store.list(scope)).toHaveLength(0)
     expect(world.calls).toEqual([])
+    // The screen reads quick tips as off here: nothing to set up.
+    await until(() => out.device?.protection !== undefined)
+    expect(out.device!.protection).toBe('unsupported')
     expect(out.op!.view).toMatchObject({
       kind: 'progress',
       flow: 'tab-new-key',
@@ -363,7 +366,7 @@ describe('useTabOperation', () => {
     const scope = { tabContractId: TAB, readerAddress: READER }
     async function newKey(world: World, store: SessionKeyStore) {
       const services = makeServices(world, store)
-      const out: { op?: Op } = {}
+      const out: { op?: Op; device?: DeviceKey } = {}
       render(services, createElement(OperationProbe, { services, world, out }))
       await until(() => out.op !== undefined)
       await act(async () => {
@@ -372,25 +375,93 @@ describe('useTabOperation', () => {
       return out
     }
 
-    it('never sends a key Add money noted as sent', async () => {
-      const world = newWorld(openTab())
-      const store = createSessionKeyStore(db)
+    async function noted(
+      world: World,
+      store: SessionKeyStore,
+      maxTime: number
+    ) {
       // Add money sent K1 from a page that has closed: its note stays.
       const k1 = await store.generate(scope)
       noteSentKey(
         TAB,
         READER,
-        {
-          publicKey: k1.info.publicKey,
-          hash: 'aa'.repeat(32),
-          maxTime: Math.floor(Date.now() / 1000) + 300,
-        },
+        { publicKey: k1.info.publicKey, hash: 'aa'.repeat(32), maxTime },
         world.page.storage
+      )
+      return k1.info.publicKey
+    }
+
+    it('reads a key Add money sent as confirming, with nothing to finish, and sends no second key', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      await noted(world, store, Math.floor(Date.now() / 1000) + 300)
+      const out = await newKey(world, store)
+      await until(() => out.device?.view !== undefined)
+      expect(out.device!.view).toEqual({ kind: 'pending', sent: true })
+      expect(world.prepared).toEqual([])
+      expect(world.calls).toEqual([])
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsConfirming,
+        retryAllowed: false,
+      })
+    })
+
+    it('never sends a key Add money noted, once that request can no longer land', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      const k1 = await noted(
+        world,
+        store,
+        Math.floor(Date.now() / 1000) - 3_600
       )
       await newKey(world, store)
       expect(world.prepared).toHaveLength(1)
-      expect(world.prepared[0]).not.toBe(k1.info.publicKey)
+      expect(world.prepared[0]).not.toBe(k1)
       expect(world.calls).toEqual(['register_key'])
+    })
+
+    it('sends nothing when the reservation at the send is refused', async () => {
+      const world = newWorld(openTab())
+      // The note cannot be written: the check passes, the reservation fails.
+      world.page.storage.setItem = () => {
+        throw new Error('quota')
+      }
+      const out = await newKey(world, createSessionKeyStore(db))
+      expect(world.calls).toEqual([])
+      expect(out.op!.view).toMatchObject({
+        kind: 'progress',
+        failure: FAILURE_COPY.quickTipsBusy,
+        retryAllowed: true,
+      })
+    })
+
+    it('ends the setup once the request is confirmed, and lets go of the key once bound', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      await newKey(world, store)
+      expect(world.calls).toEqual(['register_key'])
+      await new Promise((done) => setTimeout(done, 0))
+      // Confirmed: other tabs may set up again; the key keeps its hold.
+      expect(world.page.holding()).not.toContain(setupLock(TAB, READER))
+      const sent = world.prepared[0]!.toLowerCase()
+      expect(world.page.holding()).toContain(sentKeyLock(TAB, sent))
+      await store.bindKeyIds(scope, [
+        { keyId: 9, publicKey: world.prepared[0]! },
+      ])
+      world.tab = {
+        ...openTab(),
+        keys: [
+          {
+            keyId: 9,
+            publicKey: world.prepared[0]!,
+            validUntilLedger: 2_000_000,
+            revoked: false,
+          } as never,
+        ],
+      }
+      emit(world)
+      await until(() => !world.page.holding().includes(sentKeyLock(TAB, sent)))
     })
 
     it('asks nothing while another page sets up quick tips for the reader', async () => {
