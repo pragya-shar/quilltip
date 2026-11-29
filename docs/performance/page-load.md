@@ -982,6 +982,13 @@ PERF_CONVEX_PORT=3301 bun run perf:unpublish-refresh
 
 A check whose `PERF_CONVEX_PORT` is not the backend port of its build stops
 with that reason before it measures.
+A check whose backend port is already taken stops too, and names the
+processes that hold it.
+
+`bun scripts/ci/local.ts --backend-port <port>` (or `PERF_CONVEX_PORT` set
+for the run) builds and checks on that port: each workflow address on CI's
+port 3299 becomes the given port, and every step gets `PERF_CONVEX_PORT`.
+Without it, a local run uses CI's port.
 
 ### Why LCP time is not gated
 
