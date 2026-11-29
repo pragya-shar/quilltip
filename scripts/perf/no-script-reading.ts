@@ -32,7 +32,11 @@ import {
   FIXTURE_WRITER,
 } from './convex-fixture'
 import { startFixtureBackend } from './fixture-backend'
-import { startProductionApp } from './production-app'
+import {
+  fixtureBackendPort,
+  perfPort,
+  startProductionApp,
+} from './production-app'
 import { SIGNED_OUT_LANDING } from './routes'
 
 import type { WayHome } from './routes/types'
@@ -102,8 +106,8 @@ export const READING = {
   },
 }
 
-const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
-const APP_PORT = Number(process.env.PERF_APP_PORT ?? 3199)
+const CONVEX_PORT = fixtureBackendPort()
+const APP_PORT = await perfPort('PERF_APP_PORT')
 const BASE_URL = `http://127.0.0.1:${APP_PORT}`
 const ENGINES = (process.env.PERF_READING_ENGINES ?? 'chromium,webkit').split(
   ','
@@ -259,7 +263,7 @@ async function checkLanding(
 
 async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
-  const app = await startProductionApp(APP_PORT, BASE_URL)
+  const app = await startProductionApp(APP_PORT, BASE_URL, { backend })
   const failures: string[] = []
   try {
     // Guards: no article text on a draft or unknown path, and a 404.

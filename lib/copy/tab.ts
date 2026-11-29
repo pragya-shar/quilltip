@@ -20,8 +20,16 @@ export const TAB_BALANCE = {
   freeNote: 'What quick tips can use now.',
   /** The same figure while the tab is closing: quick tips are off (#547). */
   closingFree: 'Comes back to you',
-  closingFreeNote:
-    'Your tab is closing, so quick tips are off. This returns to your wallet with the withdrawal, after the tips still settling.',
+  /**
+   * Under the closing figure: when it unlocks and what the reader does then
+   * (#671). The date is an estimate from ledger times.
+   */
+  closingFreeNote: (date: string | null, ready: boolean, overdue = false) =>
+    ready
+      ? 'Unlocked. Choose Withdraw to move it to your wallet.'
+      : overdue
+        ? `${TAB_CLOSE.unlocksSoon}. Check back and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`
+        : `${TAB_CLOSE.unlocks(date)}. Come back then and choose Withdraw to move it to your wallet. Quick tips are off while your tab closes.`,
   settling: 'Settling',
   settlingNote: 'Tips sent, not settled on chain yet.',
   confirmed: 'Tab balance',
@@ -129,7 +137,7 @@ export const TAB_HISTORY = {
   to: (name: string) => `To ${name}`,
   readMore: 'Read more',
   /** The settler's rule (convex/lib/chain/settler.ts), not a fixed wait. */
-  accepted: 'Settles at 5 XLM to this writer, or after 6 hours',
+  accepted: 'Settles on Stellar testnet, usually within a minute',
 } as const
 
 export const TAB_CLOSE = {
@@ -146,6 +154,8 @@ export const TAB_CLOSE = {
   started: 'Withdrawal started',
   unlocks: (date: string | null) =>
     date ? `Unlocks around ${date}` : 'Unlocks after about 3 days',
+  /** The estimated day has passed, the unlock ledger has not (#671). */
+  unlocksSoon: 'Unlocks soon',
   ready: 'Ready to withdraw',
   nothingLeft: 'Nothing is left to withdraw.',
 } as const
@@ -168,7 +178,7 @@ export const TAB_SETTLEMENT = {
 export const TAB_TIP = {
   heading: 'Tip from your tab',
   noPrompt:
-    'No wallet prompt. Quilltip settles it on Stellar testnet once your unsettled tips to this writer reach 5 XLM, or when the oldest is 6 hours old.',
+    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
   /** After the amount: "12.5 XLM free in your tab". */
   freeSuffix: 'free in your tab',
   amountLabel: 'Tip amount',
@@ -227,14 +237,22 @@ export const TAB_TIP_DIALOG = {
   sending: 'Sending from your tab…',
   /** The wallet button while the tab can send. */
   sendFromWallet: 'Send from your wallet',
+  /** The same, with the amount as the reader chose it (#645). */
+  sendFromWalletAmount: (amount: string) =>
+    `Send ${amount} tip from your wallet`,
   walletHeading: 'From your wallet',
   noTab: 'Tip without a wallet prompt from a prepaid tab.',
   loading: 'Checking your tab…',
-  /** Under the amount field while a quick tip is on offer. */
-  maxHint: (max: string) => `Tab tips go up to ${max} at today’s XLM price.`,
-  aboveMax: (max: string) => ({
-    title: `Tab tips go up to ${max} right now`,
-    detail: `That is the most a tab tip can be at today’s XLM price. Choose ${max} or less, or send this amount from your wallet.`,
+  /**
+   * Under the amount field while a quick tip is on offer. The limit is set
+   * in XLM (`TAB_TIP_MAX`); the dollar figure is that limit at the cached
+   * price, a hint in the #670 form, never a real market price (#676).
+   */
+  maxHint: (xlm: string, usd: string) =>
+    `Tab tips go up to ${xlm}, worth about ${usd} if this were real XLM.`,
+  aboveMax: (xlm: string, usd: string) => ({
+    title: `Tab tips go up to ${xlm}`,
+    detail: `That is about ${usd} if this were real XLM. Choose ${usd} or less, or send this amount from your wallet.`,
   }),
   dailyLimit: (left: string) => ({
     title: 'This is over today’s tab limit',

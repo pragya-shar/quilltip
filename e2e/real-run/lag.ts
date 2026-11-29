@@ -6,8 +6,8 @@
  *     --profiles <dir> --evidence <dir> --article /<user>/<slug>
  *
  * Before it starts, the operator holds settlement on the deployment
- * (`TAB_SETTLE_AFTER_ACCEPT_MS` unset, `TAB_SETTLE_DUE_AGE_MS` at least one
- * hour); the script checks that and stops otherwise. It then:
+ * (`TAB_SETTLE_AFTER_ACCEPT_MS=off`); the script checks that and stops
+ * otherwise. It then:
  * 1. tips once ($0.10) and checks both sides show it once, on its way;
  * 2. turns the reader's network off and taps again: the bar says the reader
  *    is offline and no receipt appears (the failure case, reader side);
@@ -46,12 +46,11 @@ function envValue(name: string): string | null {
 await preflight(arg('--expect')!)
 run.note('target preflight passed')
 const afterAccept = envValue('TAB_SETTLE_AFTER_ACCEPT_MS')
-const dueAge = Number(envValue('TAB_SETTLE_DUE_AGE_MS') ?? 0)
 run.note(
-  `settlement rule: TAB_SETTLE_AFTER_ACCEPT_MS=${afterAccept ?? 'unset'}, TAB_SETTLE_DUE_AGE_MS=${dueAge}`
+  `settlement rule: TAB_SETTLE_AFTER_ACCEPT_MS=${afterAccept ?? 'unset'}`
 )
 run.assert(
-  afterAccept === null && dueAge >= 3_600_000,
+  afterAccept?.toLowerCase() === 'off',
   'settlement is held for this run'
 )
 

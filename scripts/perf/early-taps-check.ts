@@ -1,6 +1,7 @@
-// Runs e2e/early-taps.spec.ts (presses made before the page scripts run) and
-// e2e/server-forms.spec.ts (forms in the server HTML post) in Chromium and
-// WebKit against a local production build. It needs no
+// Runs e2e/early-taps.spec.ts (presses made before the page scripts run),
+// e2e/server-forms.spec.ts (forms in the server HTML post) and
+// e2e/site-chrome-glyphs.spec.ts in Chromium and WebKit against a local
+// production build. It needs no
 // secrets: the public Convex queries are answered by the fixture stand-in
 // that the page-load budget also uses, and the spec answers the Convex
 // connection itself.
@@ -13,11 +14,17 @@
 
 import { spawn } from 'child_process'
 import { startFixtureBackend } from './fixture-backend'
+import {
+  fixtureBackendPort,
+  perfPort,
+  startProductionApp,
+} from './production-app'
 
-const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
-const APP_PORT = Number(process.env.EARLY_TAPS_APP_PORT ?? 3197)
+const CONVEX_PORT = fixtureBackendPort()
+const external = !!process.env.PLAYWRIGHT_BASE_URL
 const BASE_URL =
-  process.env.PLAYWRIGHT_BASE_URL ?? `http://127.0.0.1:${APP_PORT}`
+  process.env.PLAYWRIGHT_BASE_URL ??
+  `http://127.0.0.1:${await perfPort('EARLY_TAPS_APP_PORT')}`
 
 async function waitForApp(): Promise<void> {
   const deadline = Date.now() + 60_000
@@ -40,15 +47,14 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv) {
 }
 
 async function main(): Promise<number> {
-  const external = !!process.env.PLAYWRIGHT_BASE_URL
   const backend = external ? undefined : startFixtureBackend(CONVEX_PORT)
-  const app = external
-    ? undefined
-    : spawn('bunx', ['next', 'start', '-p', String(APP_PORT)], {
-        stdio: ['ignore', 'inherit', 'inherit'],
-        env: { ...process.env, NODE_ENV: 'production' },
-      })
+  let app: Awaited<ReturnType<typeof startProductionApp>>
   try {
+    if (backend)
+      app = await startProductionApp(Number(new URL(BASE_URL).port), BASE_URL, {
+        backend,
+      })
+    // A server already running may still be starting.
     await waitForApp()
     // Warm the routes, so a cold start cannot race the first assertions.
     for (const path of ['/signin', '/signin/reset', '/waitlist', '/articles'])
@@ -64,6 +70,9 @@ async function main(): Promise<number> {
         QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
         NEXT_PUBLIC_CONVEX_URL: `http://127.0.0.1:${CONVEX_PORT}`,
         NEXT_PUBLIC_STELLAR_NETWORK: 'TESTNET',
+        // The stand-in answers queries only: tests that need an action
+        // (the reset request) skip.
+        QUILLTIP_FIXTURE_BACKEND: external ? '' : '1',
       }
     )
   } finally {

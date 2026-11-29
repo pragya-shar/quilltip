@@ -34,10 +34,10 @@ async function recordConvexMessages(page: Page): Promise<string[]> {
 }
 
 /**
- * A page with the shared header and no streamed loading state. WebKit paints
- * nothing on `/articles` before the scripts run: its first screen is a
- * loading fallback that React swaps in a requestAnimationFrame, and WebKit
- * runs none before its first paint.
+ * A page with the shared header and no streamed loading state. When a page's
+ * first screen is a loading fallback, React swaps the content in on a
+ * requestAnimationFrame, which WebKit does not run before its first paint;
+ * `/support` has no such fallback (and since #597 no reading page does).
  */
 const MENU_PAGE = '/support'
 
@@ -276,6 +276,68 @@ test.describe('mobile menu before the page scripts run', () => {
     expect(await dialog.evaluate((element) => element.matches(':modal'))).toBe(
       true
     )
+  })
+
+  test('a menu React renders again in the same moment as the tap stays open', async ({
+    page,
+  }) => {
+    // The open is recorded as the popover opens, not a task later: here the
+    // sheet leaves the page in the same task as the tap, before the browser
+    // reports the open with a toggle event (#658).
+    await recordConvexMessages(page)
+    const release = await holdPageScripts(page)
+    await page.goto(MENU_PAGE, { waitUntil: 'domcontentloaded' })
+    await page.evaluate(() => {
+      document.querySelector<HTMLButtonElement>('.app-menu-trigger')!.click()
+      document.querySelector('dialog.app-mobile-menu')!.remove()
+    })
+    release()
+    const dialog = page.getByRole('dialog', { name: 'Find your way' })
+    await expect(page.locator('.app-menu-trigger')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+    await expect(dialog).toBeVisible()
+    expect(await dialog.evaluate((element) => element.matches(':modal'))).toBe(
+      true
+    )
+  })
+
+  test('a menu closed in the same moment as React renders again stays closed', async ({
+    page,
+  }) => {
+    // The close is recorded as the popover closes, not a task later: a sheet
+    // closed and removed in one task must not open again (#658).
+    await recordConvexMessages(page)
+    const release = await holdPageScripts(page)
+    await page.goto(MENU_PAGE, { waitUntil: 'domcontentloaded' })
+    const trigger = page.locator('.app-menu-trigger')
+    await page.getByRole('button', { name: 'Open navigation menu' }).tap()
+    await expect(
+      page.getByRole('dialog', { name: 'Find your way' })
+    ).toBeVisible({ timeout: 1000 })
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __earlyMenu?: string }).__earlyMenu
+        )
+      )
+      .toBe('open')
+    await page.evaluate(() => {
+      const menu = document.querySelector<HTMLDialogElement>(
+        'dialog.app-mobile-menu'
+      )!
+      menu.hidePopover()
+      menu.remove()
+    })
+    release()
+    // The takeover has read the record once the record says `done`.
+    await page.waitForFunction(
+      () =>
+        (window as unknown as { __earlyMenu?: string }).__earlyMenu === 'done'
+    )
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('dialog.app-mobile-menu')).toBeHidden()
   })
 
   test('the close button and the backdrop close the menu before the scripts run', async ({
