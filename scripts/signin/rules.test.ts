@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { AUTH_MESSAGES, authFailure } from '@/lib/auth/authErrors'
 import { handOverIntent, keepHandedIntent } from '@/lib/auth/intentStore'
+import { getSafeReturnPath } from '@/lib/auth/safeReturnPath'
 import {
   INTENT_KEY,
   INTENT_TTL_MS,
@@ -64,6 +65,20 @@ const tip = {
   writer: 'Theo Marsh',
 }
 
+const RESOLVES_OFF_SITE = [
+  '/..//evil.example/x',
+  '/%2e%2e//evil.example/x',
+  '/a/..//evil.example',
+  '/.//evil.example',
+  '/%2e//evil.example',
+  '/%2E%2e//evil.example',
+  '/././/evil.example?x=1',
+  '/.//evil.example#frag',
+  '/x/%2e%2e//evil.example',
+  '/.\t.//evil.example',
+  '/..\n//evil.example',
+]
+
 describe('return paths are same-site paths only', () => {
   it.each([
     '/',
@@ -101,6 +116,58 @@ describe('return paths are same-site paths only', () => {
     expect(sameSitePath('/a#b\u007f', '/f')).toBe('/f')
   })
 
+  // A browser removes dot segments first: each of these resolves to a
+  // pathname starting "//", another host once used as a link.
+  it.each(RESOLVES_OFF_SITE)(
+    'refuses %j, which resolves off the site',
+    (path) => {
+      expect(sameSitePath(path, '/fallback')).toBe('/fallback')
+      expect(getSafeReturnPath(path, '/fallback')).toBe('/fallback')
+      expect(returnPathFrom(params({ returnTo: path }))).toBe('/')
+      expect(legacyReturnPathFrom(params({ returnTo: path }))).toBe('/')
+    }
+  )
+
+  it('refuses a doubly encoded one once decoded, as a server may decode again', () => {
+    expect(sameSitePath('/%252e%252e//evil.example', '/f')).toBe('/f')
+    expect(
+      returnPathFrom(params({ returnTo: '/%252e%252e//evil.example' }))
+    ).toBe('/')
+  })
+
+  it('refuses an encoded slash, backslash, percent or control character in the path', () => {
+    for (const path of ['/%2F/x', '/a%5cb', '/%25', '/x%0Ay', '/x%7f'])
+      expect(getSafeReturnPath(path, '/f'), path).toBe('/f')
+    // Other encoded characters, and anything in the query, stay.
+    expect(getSafeReturnPath('/caf%C3%A9')).toBe('/caf%C3%A9')
+    expect(getSafeReturnPath('/search?q=a%2Fb')).toBe('/search?q=a%2Fb')
+  })
+
+  it('decodes only the path part: a query or hash keeps any encoded character', () => {
+    for (const path of [
+      '/search?q=100%25',
+      '/search?q=a%5Cb',
+      '/search?q=line%0Abreak',
+      '/search?q=%E0',
+      '/a#x%25',
+    ])
+      expect(sameSitePath(path, '/f'), path).toBe(path)
+    expect(returnPathFrom(params({ returnTo: '/search?q=100%25' }))).toBe(
+      '/search?q=100%25'
+    )
+    expect(returnPathFrom(params({ returnTo: '/search?q=%E0' }))).toBe(
+      '/search?q=%E0'
+    )
+    // The path part is still decoded and checked.
+    expect(sameSitePath('/%2F%2Fevil.example?q=1', '/f')).toBe('/f')
+  })
+
+  it('keeps a dot segment that stays on the site', () => {
+    expect(sameSitePath('/a/../b')).toBe('/a/../b')
+    expect(getSafeReturnPath('/a/../b')).toBe('/a/../b')
+    expect(sameSitePath('/articles?tag=a//b')).toBe('/articles?tag=a//b')
+  })
+
   it('refuses what is not a string', () => {
     expect(sameSitePath(undefined)).toBe('/')
     expect(sameSitePath({ toString: () => '/x' })).toBe('/')
@@ -125,6 +192,9 @@ describe('return paths are same-site paths only', () => {
     ])
       expect(returnPathFrom(params({ returnTo })), returnTo).toBe('/')
     expect(returnPathFrom(params({ returnTo: '/signing' }))).toBe('/signing')
+    // Judged on the resolved path: these reach the sign-in page too.
+    for (const returnTo of ['/./signin', '/a/../signin?x=1', '/%2e/signin'])
+      expect(returnPathFrom(params({ returnTo })), returnTo).toBe('/')
     // next and redirect were never written to /signin.
     expect(returnPathFrom(params({ next: '/b' }))).toBe('/')
     expect(returnPathFrom(params({ redirect: '/b' }))).toBe('/')

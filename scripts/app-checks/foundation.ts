@@ -55,4 +55,16 @@ export const checks: readonly AppCheck[] = [
       'e2e/fixtures/system/console.config.ts',
     ],
   },
+  {
+    // Today, an article, the Shelf and Back with the real route tree and
+    // router: no new document between pages. Chromium and WebKit.
+    name: 'one document between pages',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/system/page-journey.config.ts',
+    ],
+  },
 ]

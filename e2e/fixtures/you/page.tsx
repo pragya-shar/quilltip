@@ -4,8 +4,10 @@
  * sign-out watch. The backend, Convex hooks, auth actions, the photo upload,
  * next/link and next/navigation are stand-ins (see server.mjs).
  *
- *   ?seed=signed-in (default) | signed-out | new   a fresh backend (new: an
- *   account as sign-up makes it, with no name and a made-up handle)
+ *   ?seed=signed-in (default) | signed-out | new | passkey | older-backend   a fresh
+ *   backend (new: an account as sign-up makes it, with no name and a
+ *   made-up handle; passkey: a passkey account; older-backend: no
+ *   passkeyAccount field)
  *   ?balance=<cents>[&converted=1]            the balance the shell reads
  *   /                                         a stand-in Today, for sign-out
  */
@@ -52,6 +54,8 @@ const held =
 if (seed) {
   backend.reset((s) => {
     if (seed === 'signed-out') s.user = null
+    if (seed === 'passkey' && s.user) s.user.passkeyAccount = true
+    if (seed === 'older-backend' && s.user) s.user.passkeyAccount = null
     if (seed === 'new' && s.user)
       s.user = { ...s.user, name: '', username: 'q1af2e7b996544ff888a' }
   })

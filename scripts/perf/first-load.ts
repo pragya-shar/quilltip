@@ -8,7 +8,8 @@
 //   `next experimental-analyze --output`: which source modules each chunk
 //   holds. Used to refuse modules that must load only on demand.
 import { gzipSync } from 'zlib'
-import { FIRST_LOAD_ENTRIES } from './routes'
+import { FIRST_LOAD_ENTRIES, SURFACE_FIRST_LOAD } from './routes'
+import type { FirstLoadAccount } from './routes/types'
 import { LEGACY_FIRST_LOAD } from './routes/legacy'
 
 /** Legacy routes still measured: they load the legacy layout's payments
@@ -33,6 +34,14 @@ export type FirstLoadRoute = string
 export const FIRST_LOAD_BUDGET_KB: Record<FirstLoadRoute, number> =
   Object.fromEntries(
     FIRST_LOAD_ENTRIES.map((entry) => [entry.route, entry.budgetKb])
+  )
+
+/** The routes whose budget has an account (scripts/perf/routes/types.ts). */
+export const FIRST_LOAD_ACCOUNTS: Record<string, FirstLoadAccount> =
+  Object.fromEntries(
+    SURFACE_FIRST_LOAD.flatMap((entry) =>
+      entry.account ? [[entry.route, entry.account]] : []
+    )
   )
 
 /**

@@ -1,4 +1,5 @@
 import { QUIET_WAIT_MS, REFRESH_START_WAIT_MS } from '@/lib/auth/leaveWhenQuiet'
+import { sameSitePath } from '@/lib/auth/returnPath'
 import { resolvedPath, servedByShellHere } from '@/lib/routing/legacyRoutes'
 
 /** How /signin goes back once signed in. */
@@ -23,7 +24,8 @@ export function goBackPlan(
   destination: string,
   shellServes: (path: string) => boolean = servedByShellHere
 ): GoBackPlan {
-  const target = resolvedPath(destination) ?? '/'
+  // Checked again after resolving: what is reached is the resolved path.
+  const target = sameSitePath(resolvedPath(destination) ?? '/')
   return shellServes(target)
     ? { kind: 'in-app', target }
     : {

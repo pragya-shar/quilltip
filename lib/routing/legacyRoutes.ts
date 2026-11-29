@@ -25,13 +25,22 @@ const EMPTY: LegacyRouteTree = { home: false, segments: [], writer: false }
 export function servedByLegacy(href: string, tree: LegacyRouteTree): boolean {
   if (!href.startsWith('/') || href.startsWith('//')) return false
   const pathname = href.split(/[?#]/)[0] ?? '/'
-  const first = pathname.split('/').filter(Boolean)[0]?.toLowerCase()
+  const parts = pathname.split('/').filter(Boolean)
+  const first = parts[0]?.toLowerCase()
   if (!first) return tree.home
   if (tree.segments.some((segment) => segment.toLowerCase() === first))
     return true
-  // Anything else at the top level is a writer's page, or the shell's: a
-  // segment the registry reserves (lib/routing/segments) is never a writer.
-  return tree.writer && !first.includes('.') && !APP_ROUTE_SEGMENTS.has(first)
+  // Anything else is a writer's page (`/{handle}`, one segment), or the
+  // shell's: a segment the registry reserves (lib/routing/segments) is never
+  // a writer, and a deeper path (`/{handle}/{slug}`, an article) is the
+  // shell's own. Read as a writer's page, an article link would be a plain
+  // link and every Read more a full page load.
+  return (
+    tree.writer &&
+    parts.length === 1 &&
+    !first.includes('.') &&
+    !APP_ROUTE_SEGMENTS.has(first)
+  )
 }
 
 /**
@@ -49,13 +58,23 @@ const RESOLVE_BASE = 'https://shell.invalid'
 /**
  * A same-site path as the browser will resolve it: dot segments, encoded
  * dots and doubled slashes resolved, as pathname, search and hash. Null for
- * anything that is not a path on this site.
+ * anything that is not a path on this site, holds a control character, or
+ * resolves to a pathname starting "//".
  */
 export function resolvedPath(href: string): string | null {
   if (!href.startsWith('/')) return null
+  // The URL parser drops tabs and line breaks before it resolves: refused
+  // here, so "/.\t./" is never read as "/../".
+  for (const char of href) {
+    const code = char.charCodeAt(0)
+    if (code < 32 || code === 127) return null
+  }
   try {
     const url = new URL(href, RESOLVE_BASE)
     if (url.origin !== RESOLVE_BASE) return null
+    // "/..//evil.example" resolves to the pathname "//evil.example": as a
+    // link, another site.
+    if (url.pathname.startsWith('//')) return null
     return `${url.pathname}${url.search}${url.hash}`
   } catch {
     return null
@@ -129,14 +148,15 @@ export function crossesRootLayout(href: string): boolean {
  * How a link from the shell prefetches its target (system/components/AppLink):
  * - `never`: a legacy page. Crossing root layouts is a full page load, and a
  *   prefetch would only pull the legacy layout's fonts and scripts here.
- * - `intent`: a page behind the proxy's route check (a writer's page or an
- *   article). A prefetch runs that check like a full load, so a list of
- *   them in view would cost one backend check each: prefetch only when the
- *   reader points at, touches or focuses the link.
+ * - `never` too: a page behind the proxy's route check (a writer's page or
+ *   an article). A prefetch runs that check and reads the page like a full
+ *   load, so a list of them under the pointer would cost a read each: the
+ *   click is one client navigation, one route check and one read
+ *   (scripts/perf/prefetch-reads.ts).
  * - `default`: the shell's own places (Today, Shelf, Write, the balance),
  *   prefetched as Next.js does.
  */
-export type PrefetchPolicy = 'never' | 'intent' | 'default'
+export type PrefetchPolicy = 'never' | 'default'
 
 export function linkPrefetch(
   href: string,
@@ -145,13 +165,13 @@ export function linkPrefetch(
   if (servedByLegacy(href, tree)) return 'never'
   if (!href.startsWith('/') || href.startsWith('//')) return 'default'
   const pathname = href.split(/[?#]/)[0] ?? '/'
-  return publicContentPath(pathname) ? 'intent' : 'default'
+  return publicContentPath(pathname) ? 'never' : 'default'
 }
 
 /**
  * The `prefetch` value for a link from the shell: false when a legacy page
  * serves `href` or the route check stands in front of it, otherwise
- * undefined (Next.js's default). AppLink adds the prefetch on intent.
+ * undefined (Next.js's default).
  */
 export function prefetchFor(href: string, tree: LegacyRouteTree = TREE) {
   return linkPrefetch(href, tree) === 'default' ? undefined : false
