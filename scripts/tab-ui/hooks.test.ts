@@ -227,6 +227,7 @@ function newWorld(tab: MyTab | null): World {
     tab,
     tips: {
       settlementEnabled: true,
+      settlementExpectedWithinMs: 75_000,
       oldestUnsettledAt: null,
       settleWindowEndsSoon: false,
       tips: [],

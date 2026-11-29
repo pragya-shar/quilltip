@@ -14,6 +14,7 @@ import { query, type QueryCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import {
+  listedKeys,
   maxCentsWithin,
   readerSpendable,
   reservedOf,
@@ -176,10 +177,7 @@ export const session = query({
       limits = null
     }
 
-    const keys = await ctx.db
-      .query('tabSessionKeys')
-      .withIndex('by_account_key', (q) => q.eq('tabAccountId', account._id))
-      .take(200)
+    const keys = await listedKeys(ctx, account._id, ledger?.sequence ?? null)
 
     return {
       ...base,

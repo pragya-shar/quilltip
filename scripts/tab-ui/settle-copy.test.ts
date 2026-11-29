@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { DUE_AGE_MS } from '../../convex/lib/chain/settler'
+import { DUE_AGE_MS, LAG_ALERT_MS } from '../../convex/lib/chain/settler'
 import {
   DEFAULT_SETTLE_AFTER_MS,
   SETTLE_CRON_MINUTES,
 } from '../../convex/lib/chain/settleSchedule'
 import { RESULT_COPY } from '../../lib/copy/payment-states'
 import { TAB_HISTORY, TAB_TIP } from '../../lib/copy/tab'
+import { SETTLEMENT_DELAY_MIN_MS } from '../../lib/payments/settlement-delay'
 
 /**
  * The tab tip copy states when a tip settles from the settler's own rule: a
@@ -27,6 +28,15 @@ describe('tab tip settlement copy', () => {
     // A lost run: the fallback takes the pair within two minutes.
     expect(DUE_AGE_MS + SETTLE_CRON_MINUTES * 60_000).toBeLessThanOrEqual(
       120_000
+    )
+  })
+
+  it('shows the delay notice at the age of the settler’s first lag alert', () => {
+    // The screens say "taking longer than usual" when the settler itself
+    // first counts the tip as late, and not after a lost run or two.
+    expect(SETTLEMENT_DELAY_MIN_MS).toBe(LAG_ALERT_MS[0])
+    expect(SETTLEMENT_DELAY_MIN_MS).toBeGreaterThan(
+      2 * (DUE_AGE_MS + SETTLE_CRON_MINUTES * 60_000)
     )
   })
 

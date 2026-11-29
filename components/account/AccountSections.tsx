@@ -1,19 +1,17 @@
 'use client'
 import { useLayoutEffect, useRef } from 'react'
 import Link from 'next/link'
-import { SETTINGS_PATH } from '@/lib/navigation/siteNavigation'
 
 /**
  * The old dashboard's section row. Balance and earnings moved to the
- * balance sheet (/pocket), which is not a tab of this row: a link out of
- * here into the application shell is a full page load.
+ * balance sheet (/pocket), and the account's settings to You (/you); neither
+ * is a tab of this row: a link out of here into the application shell is a
+ * full page load. The account menu reaches both.
  */
 export const ACCOUNT_SECTIONS = [
   { href: '/dashboard/wallet', label: 'Wallet' },
   { href: '/dashboard/tab', label: 'Tab' },
   { href: '/dashboard/stats', label: 'Stats' },
-  { href: '/dashboard/feedback', label: 'Feedback' },
-  { href: SETTINGS_PATH, label: 'Settings' },
 ] as const
 
 /**
