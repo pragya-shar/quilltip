@@ -34,6 +34,17 @@ describe('keyHoldOf', () => {
     expect(c.wait).toHaveBeenCalledWith(300)
   })
 
+  it('no Web Locks is "no" at once, with no check', async () => {
+    const c = checks([], [])
+    expect(await keyHoldOf('storage-unavailable', c, 'no-lock')).toBe('no')
+    expect(c.store).not.toHaveBeenCalled()
+  })
+
+  it('no storage is checked again, as any storage error', async () => {
+    const c = checks([false, true], [true])
+    expect(await keyHoldOf('storage-unavailable', c, 'no-storage')).toBe('yes')
+  })
+
   it('a store that fails twice is "no"', async () => {
     const c = checks([false, false], [])
     expect(await keyHoldOf('storage-unavailable', c)).toBe('no')

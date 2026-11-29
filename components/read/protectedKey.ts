@@ -53,12 +53,19 @@ async function twice(
   return check(true)
 }
 
+/** Why the money layer could not use this device's key store, when it
+ * says (`BalanceView.deviceCause`): no Web Locks is final, since two tabs
+ * could otherwise run one tip; no storage is checked again here. */
+export type DeviceCause = 'no-lock' | 'no-storage' | null | undefined
+
 export async function keyHoldOf(
   deviceKind: DeviceKind | null | undefined,
-  checks: KeyChecks = liveChecks
+  checks: KeyChecks = liveChecks,
+  cause: DeviceCause = null
 ): Promise<Exclude<KeyHold, 'checking'>> {
   if (deviceKind === null || deviceKind === undefined) return 'unknown'
   if (deviceKind === 'ready' || deviceKind === 'unchecked') return 'unknown'
+  if (deviceKind === 'storage-unavailable' && cause === 'no-lock') return 'no'
   // The money layer reads any error of its key store as
   // `storage-unavailable`: the store is opened again here before "no".
   if (!(await twice(() => checks.store(), checks.wait))) return 'no'
