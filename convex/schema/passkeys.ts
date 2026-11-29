@@ -1,0 +1,109 @@
+import { defineTable } from 'convex/server'
+import { v } from 'convex/values'
+
+/**
+ * Passkeys (`convex/passkeys.ts`): one-use WebAuthn challenges, and the
+ * verified credentials. A credential is both a way to sign in and the only
+ * signer of the person's payment account (a contract address of the
+ * sponsor's key and a random salt chosen at registration). Spread into
+ * `convex/schema.ts`.
+ */
+export const passkeyTables = {
+  passkeyChallenges: defineTable({
+    purpose: v.union(
+      v.literal('register'),
+      v.literal('signIn'),
+      v.literal('add')
+    ),
+    /** 32 random bytes, base64url. */
+    challenge: v.string(),
+    /** The origin the challenge was issued for. */
+    origin: v.string(),
+    rpId: v.string(),
+    /** Registration only: the WebAuthn user id (16 random bytes, base64url). */
+    userHandle: v.optional(v.string()),
+    /**
+     * Registration only: the handle the new account gets, which is also the
+     * name its passkey is saved under (`reader_` and five characters).
+     */
+    username: v.optional(v.string()),
+    /** Adding a passkey: the account and the session that asked. */
+    userId: v.optional(v.id('users')),
+    sessionId: v.optional(v.id('authSessions')),
+    issuedAt: v.number(),
+    expiresAt: v.number(),
+    /** Set on the first use, whatever its outcome. */
+    usedAt: v.optional(v.number()),
+    outcome: v.optional(v.string()),
+  })
+    .index('by_expires', ['expiresAt'])
+    .index('by_challenge', ['challenge']),
+
+  passkeyCredentials: defineTable({
+    userId: v.id('users'),
+    /** base64url, as WebAuthn reports it (`rawId`). */
+    credentialId: v.string(),
+    /** COSE public key, base64url (for assertion checks). */
+    publicKey: v.string(),
+    /** The same key as an uncompressed P-256 point, hex (the account's signer). */
+    publicKeyRaw: v.string(),
+    userHandle: v.string(),
+    rpId: v.string(),
+    counter: v.number(),
+    transports: v.optional(v.array(v.string())),
+    /** WebAuthn backup flags: BE (eligible) and BS (backed up). */
+    backupEligible: v.boolean(),
+    backedUp: v.boolean(),
+    aaguid: v.string(),
+    /**
+     * The payment account this passkey controls, or null when the passkey is
+     * for sign-in only (the person already had a verified wallet).
+     */
+    account: v.union(
+      v.null(),
+      v.object({
+        contractId: v.string(),
+        /** The address's salt: 32 random bytes, hex. */
+        salt: v.string(),
+        /** The deployer the address is derived from: the sponsor's key (G…). */
+        deployer: v.string(),
+        network: v.string(),
+        stage: v.union(
+          v.literal('pending'),
+          v.literal('deploying'),
+          v.literal('deployed'),
+          v.literal('failed'),
+          v.literal('conflict')
+        ),
+        attempts: v.number(),
+        creationTransactionHash: v.optional(v.string()),
+        creationLedger: v.optional(v.number()),
+        /** What the kit checks the creation against when it reconnects. */
+        birthWasmHash: v.optional(v.string()),
+        birthConstructorArgsHash: v.optional(v.string()),
+        error: v.optional(v.string()),
+        /**
+         * Addresses this passkey had before a proven conflict gave it a new
+         * salt (`passkeyAccountStore.replaceAddress`). Never used again.
+         */
+        retired: v.optional(
+          v.array(
+            v.object({
+              contractId: v.string(),
+              salt: v.string(),
+              deployer: v.optional(v.string()),
+              reason: v.string(),
+              at: v.number(),
+            })
+          )
+        ),
+        updatedAt: v.number(),
+      })
+    ),
+    createdAt: v.number(),
+    lastUsedAt: v.number(),
+  })
+    .index('by_credential', ['credentialId'])
+    .index('by_user', ['userId'])
+    .index('by_deploy_stage', ['account.stage', 'account.updatedAt']),
+}
