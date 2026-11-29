@@ -13,6 +13,7 @@ import {
   type TipTarget,
 } from '@/hooks/read/payments'
 import { targetKey } from '@/lib/payments/target'
+import { tipOutcome, type TipOutcome } from './tipOutcome'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -22,6 +23,11 @@ export type LiveTipValue = {
   balance: BalanceView
   /** A button's amount in the layer's short form: "$1", "$0.50". */
   short: (amount: Money) => Money
+  /**
+   * What a failure means (`tipOutcome`), worked out here so the table of
+   * codes loads with this code, not with the page. Null when not failed.
+   */
+  outcome: TipOutcome | null
 }
 
 export type LiveTipProps = {
@@ -73,7 +79,12 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
   // One control id per target, kept across a remount of this code (after a
   // throw and Try again), so a tip on its way keeps its phase.
   const tip = useTip(target, meta, `read:${targetKey(target)}`)
-  useEffect(() => onLive({ tip, balance, short }), [tip, balance, onLive])
+  const outcome =
+    tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null
+  useEffect(
+    () => onLive({ tip, balance, short, outcome }),
+    [tip, balance, outcome, onLive]
+  )
   useEffect(() => () => onLive(null), [onLive])
   return null
 }

@@ -3,7 +3,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { TipPhase } from '@/hooks/read/payments'
 import type { LiveTipValue } from './LiveTip'
-import { tipOutcome } from './tipOutcome'
 
 /**
  * The last tip on its way (sending, or a failure of no known outcome). If
@@ -25,7 +24,7 @@ export function useHeldTip(report: (value: LiveTipValue | null) => void) {
       else if (onTheWay.current) return
       onTheWay.current =
         state.phase === 'sending' ||
-        (state.phase === 'failed' && tipOutcome(state.code) !== 'refused')
+        (state.phase === 'failed' && value.outcome !== 'refused')
           ? state
           : null
     },

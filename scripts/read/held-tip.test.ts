@@ -6,13 +6,20 @@ import { createRoot } from 'react-dom/client'
 import { beforeEach, expect, it } from 'vitest'
 import { useHeldTip } from '@/components/read/useHeldTip'
 import type { LiveTipValue } from '@/components/read/LiveTip'
+import { tipOutcome } from '@/components/read/tipOutcome'
 
 const amount = { cents: 100, display: '$1.00' } as never
-const report = (state: unknown) =>
+const report = (state: {
+  phase: string
+  code?: string
+  [k: string]: unknown
+}) =>
   ({
     tip: { state },
     balance: null,
     short: (m: unknown) => m,
+    // As LiveTip works it out.
+    outcome: state.phase === 'failed' ? tipOutcome(state.code!) : null,
   }) as never as LiveTipValue
 
 let api: ReturnType<typeof useHeldTip>

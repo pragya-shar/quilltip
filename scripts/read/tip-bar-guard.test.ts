@@ -45,6 +45,7 @@ import { TipBar, type SentTip } from '@/components/read/TipBar'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
+import { tipOutcome } from '@/components/read/tipOutcome'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -91,6 +92,8 @@ const live = (tip: TipController): LiveTipValue => ({
   tip,
   balance: { status: 'ready', limits: null } as never,
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
+  // As LiveTip works it out.
+  outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
 })
 
 let root: Root

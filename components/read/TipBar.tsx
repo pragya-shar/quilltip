@@ -38,7 +38,6 @@ import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
-import { tipOutcome } from './tipOutcome'
 import { amountWithin } from './amountWithin'
 import { saveReturnTop } from './returnLine'
 import { TESTNET_SENTENCE, markTipAcceptedHere } from './testnet'
@@ -234,13 +233,13 @@ export function TipBar({
   const short =
     live?.short ?? ((amount: Money) => firstPaint.offer?.short ?? amount)
   const state = tip.state
-  // A failure is drawn by its outcome (`tipOutcome`): only a confirmed
-  // refusal says nothing was charged and offers Try again (a new tip).
+  // A failure is drawn by its outcome (`tipOutcome`, worked out by the
+  // lazy code, `live.outcome`): only a confirmed refusal says nothing was
+  // charged and offers Try again (a new tip).
   // Anything else is not known yet: the control says it is checking and
   // takes no press (no new tip for that press, nothing promised either
   // way), and the reader goes on reading, choosing and keeping lines.
-  const checking =
-    state.phase === 'failed' && tipOutcome(state.code) !== 'refused'
+  const checking = state.phase === 'failed' && live?.outcome !== 'refused'
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
@@ -552,13 +551,9 @@ export function TipBar({
       <p className="qt-read__dock-line qt-read__dock-retry" aria-busy="true">
         {CHECKING_WORDS} {heldPhase.amount.display}.{' '}
         {liveFailed && !live ? (
-          <button
-            type="button"
-            className="qt-read__chip"
-            aria-label="Load tipping again"
-            onClick={onRetryLive}
-          >
-            Try again
+          // Reloads the bar's code only: never a second tip.
+          <button type="button" className="qt-read__chip" onClick={onRetryLive}>
+            Reload tip details
           </button>
         ) : null}
       </p>

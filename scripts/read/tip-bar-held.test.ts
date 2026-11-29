@@ -32,6 +32,7 @@ import type { TipController } from '@/hooks/read/payments'
 import { useTip } from '@/hooks/payments/useTip'
 import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
+import { tipOutcome } from '@/components/read/tipOutcome'
 import { useHeldTip } from '@/components/read/useHeldTip'
 import { targetKey } from '@/lib/payments/target'
 
@@ -92,6 +93,8 @@ const live = (tip: TipController): LiveTipValue => ({
   tip,
   balance: { status: 'ready', limits: null } as never,
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
+  // As LiveTip works it out.
+  outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
 })
 
 let root: Root
@@ -223,11 +226,11 @@ describe('a throw and a reload, wired as the island wires the bar', () => {
     ['sending', { phase: 'sending', requestId: 'r1', amount: money(100) }],
     ['checking', { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) }],
   ] as const)
-    it(`${name} after the throw and Try again, the same target is never sent`, () => {
+    it(`${name} after the throw and a reload of its code, the same target is never sent`, () => {
       const r = held2(state)
       render({ live: null, liveFailed: true, heldPhase: api.phase })
       const afterThrow = held()
-      // Try again: the code is drawn again; the control is ready and idle,
+      // Reload tip details: the code is drawn again; the control is ready and idle,
       // for the same line.
       const again = controller({ state: { phase: 'idle' } })
       act(() => api.onLive(live(again)))

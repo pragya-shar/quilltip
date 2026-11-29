@@ -29,6 +29,7 @@ import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
+import { tipOutcome } from '@/components/read/tipOutcome'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -87,6 +88,8 @@ const live = (tip: TipController): LiveTipValue => ({
   tip,
   balance: { status: 'ready', limits: null } as never,
   short: (m) => ({ ...m, display: formatMoney(m.cents, { short: true }) }),
+  // As LiveTip works it out.
+  outcome: tip.state.phase === 'failed' ? tipOutcome(tip.state.code) : null,
 })
 
 let root: Root
@@ -459,9 +462,12 @@ describe('a throw in the lazy code while a tip is on its way', () => {
     expect(text()).not.toContain('did not load')
     expect(text()).not.toContain('not charged')
     expect(button()).toBeNull()
-    const retry = host.querySelector<HTMLElement>(
-      '[aria-label="Load tipping again"]'
+    // The button reloads the code only, and says so: never "Try again".
+    expect(text()).not.toContain('Try again')
+    const retry = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Reload tip details'
     )!
+    expect(retry).toBeDefined()
     act(() => retry.click())
     expect(retries).toEqual([1])
     // Reloaded, the control is drawn idle: still checking, still no press.
