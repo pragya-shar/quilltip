@@ -39,6 +39,18 @@ export function CopyLinkChoice({
   const [byHand, setByHand] = useState(false)
   const [busy, setBusy] = useState(false)
   const field = useRef<HTMLInputElement>(null)
+  // The sheet can close while the browser copies: after that, nothing here
+  // changes. A copy that worked still says so, since the toast outlives the
+  // sheet. A second press during a copy is ignored before any re-render.
+  const mounted = useRef(false)
+  const copying = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!byHand) return
@@ -50,18 +62,21 @@ export function CopyLinkChoice({
   }, [byHand])
 
   const copy = async () => {
-    if (busy) return
+    if (copying.current) return
+    copying.current = true
     setBusy(true)
     const copied = await copyText(href)
-    setBusy(false)
+    copying.current = false
+    const here = mounted.current
+    if (here) setBusy(false)
     if (copied) {
-      setByHand(false)
+      if (here) setByHand(false)
       showToast({
         tone: 'done',
         title: toast?.title ?? COPY_LINK_TOAST.title,
         description: toast?.description ?? COPY_LINK_TOAST.description,
       })
-    } else {
+    } else if (here) {
       setByHand(true)
     }
     onCopied?.(copied)
