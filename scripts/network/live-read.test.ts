@@ -985,7 +985,16 @@ describe('read-only path: the listed functions in the Convex source', () => {
 
   it('tabReconcile:run passes apply only when it is true, and reconcile writes nothing before its dry-run return', () => {
     const run = convexExport('chain/tabReconcile:run')
-    expect(run.args).toEqual(['reader', 'keyId', 'writer', 'apply', 'note'])
+    // `resume` continues a read that answered `continuing`; the live path
+    // accepts `reader` only, so it never reaches the action from there.
+    expect(run.args).toEqual([
+      'reader',
+      'keyId',
+      'writer',
+      'apply',
+      'note',
+      'resume',
+    ])
     expect(run.body).toContain('apply: args.apply === true')
     expect(run.body.match(/ctx\.runMutation\(/g)).toHaveLength(1)
     expect(run.body).toMatch(
@@ -1000,19 +1009,27 @@ describe('read-only path: the listed functions in the Convex source', () => {
     )
     expect(firstWrite).toBeGreaterThan(dryReturn)
     // Before the dry-run return `ctx` serves reads only: `ctx.db.get`,
-    // `ctx.db.query`, and `accountVouchers`, which only queries. A new
-    // helper that takes `ctx` there fails this check until it is reviewed.
+    // `ctx.db.query`, and `accountVouchers` and `unmarkedKeys`, which only
+    // query. A new helper that takes `ctx` there fails this check until it
+    // is reviewed.
     const before = flat(reconcile.body.slice(0, dryReturn))
-    expect(ctxUses(before)).toEqual(['accountVouchers', 'db.get', 'db.query'])
+    expect(ctxUses(before)).toEqual([
+      'accountVouchers',
+      'db.get',
+      'db.query',
+      'unmarkedKeys',
+    ])
     const source = flat(
       fs.readFileSync(path.join(REPO, 'convex/chain/tabReconcile.ts'), 'utf8')
     )
-    // The helper's body, from the brace after its signature to its end.
-    const helper = /async function accountVouchers\([^{]*\{([\s\S]*?)\n\}/.exec(
-      source
-    )?.[1]
-    expect(helper).toBeDefined()
-    expect(ctxUses(helper ?? '')).toEqual(['db.query'])
+    // Each helper's body, from the brace after its signature to its end.
+    for (const name of ['accountVouchers', 'unmarkedKeys']) {
+      const helper = new RegExp(
+        `async function ${name}\\([^{]*\\{([\\s\\S]*?)\\n\\}`
+      ).exec(source)?.[1]
+      expect(helper, name).toBeDefined()
+      expect(ctxUses(helper ?? ''), name).toEqual(['db.query'])
+    }
     // The chain read is a simulation: the module calls no other RPC method
     // and holds no signing key.
     expect([
@@ -1040,14 +1057,14 @@ describe('read-only path: the listed functions in the Convex source', () => {
         ...calls.map(
           (call) =>
             new RegExp(
-              `\\bctx\\.runQuery\\(${call.replace(/\./g, '\\.')}\\b`,
+              `\\bctx\\.runQuery\\(\\s*${call.replace(/\./g, '\\.')}\\b`,
               'g'
             )
         ),
         ...(dryRun
           ? [
               new RegExp(
-                `\\bctx\\.runMutation\\(${dryRun.replace(/\./g, '\\.')}\\b`,
+                `\\bctx\\.runMutation\\(\\s*${dryRun.replace(/\./g, '\\.')}\\b`,
                 'g'
               ),
             ]
@@ -1066,17 +1083,20 @@ describe('read-only path: the listed functions in the Convex source', () => {
         /\bctx\.db\.get\(/g,
         /\bctx\.db\.query\(/g,
         /\baccountVouchers\(ctx,/g,
+        /\bunmarkedKeys\(ctx,/g,
       ])
     ).toEqual([])
     const source = fs.readFileSync(
       path.join(REPO, 'convex/chain/tabReconcile.ts'),
       'utf8'
     )
-    const helper = /async function accountVouchers\([^{]*\{([\s\S]*?)\n\}/.exec(
-      source
-    )?.[1]
-    expect(helper).toBeDefined()
-    expect(leftover(helper ?? '', [/\bctx\.db\.query\(/g])).toEqual([])
+    for (const name of ['accountVouchers', 'unmarkedKeys']) {
+      const helper = new RegExp(
+        `async function ${name}\\([^{]*\\{([\\s\\S]*?)\\n\\}`
+      ).exec(source)?.[1]
+      expect(helper, name).toBeDefined()
+      expect(leftover(helper ?? '', [/\bctx\.db\.query\(/g]), name).toEqual([])
+    }
   })
 
   it('the window apply shape matches the function arguments', () => {

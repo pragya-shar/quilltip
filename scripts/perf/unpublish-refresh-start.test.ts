@@ -110,7 +110,8 @@ async function runCheckOn(
         resolve()
     })
     void exited.then(() =>
-      stderr.includes(`Fixture backend could not listen on ${backendPort}`)
+      // A taken port prints busyPortMessage (fixture-backend.ts).
+      stderr.includes(`The fixture backend's port ${backendPort} is in use`)
         ? reject(new PortTakenError(backendPort))
         : resolve()
     )
