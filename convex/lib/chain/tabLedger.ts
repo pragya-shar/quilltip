@@ -273,11 +273,14 @@ export async function requireFreshPrice(
   now: number
 ): Promise<void> {
   const price = await ctx.db.query('xlmPriceCache').first()
+  // A time in the future, or not a number, is no usable price either.
   if (
     !price ||
     !(price.priceUsd > 0) ||
     !Number.isFinite(price.priceUsd) ||
-    now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS
+    !Number.isFinite(price.fetchedAt) ||
+    price.fetchedAt > now ||
+    !(now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS)
   )
     tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
 }
