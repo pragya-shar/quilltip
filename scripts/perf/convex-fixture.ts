@@ -215,6 +215,7 @@ function todayOpening(at: number, exclude: unknown) {
       peek: opening.peek,
       shorter: shorterOpeningsOf(first.content, opening).map((cut) => ({
         words: cut.words,
+        ellipsis: cut.ellipsis,
         readMoreHref: `/${FIXTURE_WRITER}/${first.slug}#${readAnchor(cut.nextParagraph)}`,
         minutesLeft: minutesLeft(opening.totalWords - cut.words),
         peek: cut.peek,

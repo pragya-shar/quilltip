@@ -18,8 +18,15 @@ export type ArticleVersion = {
  * - `current`: the live article is the one on the page.
  * - `changed`: the writer edited it since this page was rendered.
  * - `gone`: it was unpublished or deleted. The text stays on the page.
+ * - `unknown`: the live read failed. The text stays; nothing is known of
+ *   the article now, so nothing that moves money is offered.
  */
-export type ArticleViewStatus = 'server' | 'current' | 'changed' | 'gone'
+export type ArticleViewStatus =
+  | 'server'
+  | 'current'
+  | 'changed'
+  | 'gone'
+  | 'unknown'
 
 export function articleViewStatus(
   server: ArticleVersion,
