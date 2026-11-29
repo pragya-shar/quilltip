@@ -160,7 +160,12 @@ export function WaitingTabTipsList({
     retryAsked.current = true
     setRereading(true)
   }
-  // The result is said politely, also when it is the same text as before.
+  // The result is said politely, also when it is the same text as before:
+  // the line clears, then takes the text. Its timer goes with the list.
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined
+  )
+  useEffect(() => () => clearTimeout(statusTimer.current), [])
   useEffect(() => {
     if (!retryAsked.current || !answered) return
     retryAsked.current = false
@@ -170,7 +175,8 @@ export function WaitingTabTipsList({
         ? COLLECT.shown(rows.length)
         : COLLECT.waitingEmpty
     setStatus('')
-    setTimeout(() => setStatus(text), 50)
+    clearTimeout(statusTimer.current)
+    statusTimer.current = setTimeout(() => setStatus(text), 50)
   }, [answered, failed, rows.length])
 
   const showMore = () => {
