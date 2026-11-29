@@ -1,5 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 
+import { keygenRetryLines } from './keygen-report'
+
 type BootStep = { step: string; ms: number }
 
 /**
@@ -12,6 +14,17 @@ type BootStep = { step: string; ms: number }
 export async function expectFixtureReady(page: Page): Promise<void> {
   try {
     await expect(page.getByTestId('fixture-state')).toBeVisible()
+    // A key generation the fixture had to retry is said, not silent.
+    const steps = await page
+      .evaluate(() =>
+        (
+          (window as unknown as { __tabFixtureBoot?: BootStep[] })
+            .__tabFixtureBoot ?? []
+        ).map((b) => b.step)
+      )
+      .catch(() => [] as string[])
+    const engine = page.context().browser()?.browserType().name() ?? 'unknown'
+    for (const line of keygenRetryLines(steps, engine)) console.log(line)
   } catch (error) {
     const read = page.evaluate(() => {
       const nav = performance.getEntriesByType('navigation')[0] as

@@ -66,7 +66,7 @@ export function createFixtureServices(params: {
   snapshot(): Snapshot | null
   keyStepLog: KeyStepLog
   /** Makes the ready keys of a #700 state, during the page's setup. */
-  prepareKeyStep(): Promise<void>
+  prepareKeyStep(note: (step: string) => void): Promise<void>
   /** The key calls after setup in a #700 state (`traceKeyCalls`). */
   keyCalls: { step: string; ms: number }[]
   noteKeyCall(step: string): void
@@ -146,10 +146,10 @@ export function createFixtureServices(params: {
     noteKeyCall: (step) => {
       keyCalls.push({ step, ms: Math.round(performance.now()) })
     },
-    prepareKeyStep: async () => {
+    prepareKeyStep: async (note) => {
       // Two keys: the retry's, and the late key of `late`.
       if (plan && plan.generate !== 'real')
-        readyKeys.push(...(await makeReadyKeys(2)))
+        readyKeys.push(...(await makeReadyKeys(2, note)))
     },
     keyStepLimitMs: plan?.limitMs,
     config: () => ({

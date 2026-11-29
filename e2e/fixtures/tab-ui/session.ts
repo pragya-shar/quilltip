@@ -64,7 +64,7 @@ export async function seedDevice(kind: DeviceSetup) {
   try {
     await setUpDevice(kind)
     // A #700 state's ready keys, made here, before any timed step.
-    await services.prepareKeyStep()
+    await services.prepareKeyStep(noteBoot)
   } finally {
     untrace()
   }
