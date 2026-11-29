@@ -91,6 +91,31 @@ async function pointAt(page: Page, needle: string, { scroll = true } = {}) {
  * Waits until the page has stopped scrolling: WebKit can still be moving a
  * moment after a landing or a chosen line, and a tap must hit where it aims.
  */
+/**
+ * Waits until the page has fired no scroll event for `quietMs`. For the
+ * browser's own smooth scrolls (PageDown): under load WebKit can pause one
+ * for longer than `settled`'s 100 ms polls, which then reads a page still
+ * in mid-scroll as still.
+ */
+async function scrollQuiet(page: Page, quietMs = 600) {
+  await page.evaluate(
+    (quietMs) =>
+      new Promise<void>((done) => {
+        let timer = setTimeout(finish, quietMs)
+        function finish() {
+          removeEventListener('scroll', again)
+          done()
+        }
+        function again() {
+          clearTimeout(timer)
+          timer = setTimeout(finish, quietMs)
+        }
+        addEventListener('scroll', again, { passive: true })
+      }),
+    quietMs
+  )
+}
+
 async function settled(page: Page) {
   let last = -1
   await expect
@@ -2360,7 +2385,8 @@ test('back from sign-in, a reader who scrolled before the lines arrived stays wh
   await expect
     .poll(() => page.evaluate(() => window.scrollY))
     .toBeGreaterThan(before)
-  await settled(page)
+  // The browser's own PageDown scroll has ended (not only paused).
+  await scrollQuiet(page)
   const after = await page.evaluate(() => window.scrollY)
   await page.evaluate(() => window.mountReadFixtureLines!())
   // The line is chosen again once both auth and the controls are ready.
