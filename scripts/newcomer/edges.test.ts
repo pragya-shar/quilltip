@@ -455,3 +455,63 @@ describe('one tip, one account, one passkey: the edges', () => {
     expect(at0).toBe('other-tab')
   })
 })
+
+describe('an expired registration with no sign-in in the services', () => {
+  it('tries nothing on Try again: no replay, and never a second passkey', async () => {
+    const r = rig({
+      openAccount: vi.fn(() => Promise.reject(new NewcomerError('expired'))),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flushN()
+    expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'expired' })
+    expect(r.flow.retrySignsIn()).toBe(false)
+    for (let i = 0; i < 3; i++) {
+      r.flow.retry()
+      await flushN()
+    }
+    expect({
+      view: r.flow.get(),
+      opens: r.services.openAccount.mock.calls.length,
+      passkeys: r.services.createPasskey.mock.calls.length,
+      prepares: r.services.prepare.mock.calls.length,
+    }).toEqual({
+      view: { name: 'account-failed', reason: 'expired' },
+      opens: 1,
+      passkeys: 1,
+      prepares: 1,
+    })
+  })
+})
+
+describe('sign-out while a first tip is opening', () => {
+  it('leaves the store idle for the next person: no "not sent", no sheet for the last tip', async () => {
+    vi.stubGlobal('window', {
+      localStorage: memory(),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+    const opens = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+    vi.spyOn(sheetStack, 'close').mockReturnValue(true as never)
+    const oa = manual<OpenedAccount>()
+    const s = services({ openAccount: oa.fn })
+    installNewcomerServices(s as never)
+    resetPageFlow()
+    const flow = pageFlow(s as never)
+    flow.open(one)
+    await flush()
+    flow.create()
+    await flushN()
+    expect(firstTip.get().phase).toBe('opening')
+    // The page's flow alone, stopped, ends its tip in the store.
+    resetPageFlow()
+    expect(firstTip.get()).toEqual({ phase: 'idle' })
+    const opensAfter = opens.mock.calls.length
+    // Its account answers late, and its limit would have passed.
+    oa.calls[0]!.resolve({ account: 'acct' })
+    await vi.advanceTimersByTimeAsync(FLOW_LIMIT_MS + 30_000)
+    expect(firstTip.get()).toEqual({ phase: 'idle' })
+    expect(opens.mock.calls.length).toBe(opensAfter)
+  })
+})

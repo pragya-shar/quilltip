@@ -650,16 +650,13 @@ export function createFlow(deps: Deps) {
           () => set({ name: 'start', note: 'offline' })
         )
       }
-      // An expired registration cannot be replayed: with no sign-in in the
-      // services, a new passkey is the way.
-      if (
-        !account &&
-        accountExpired &&
-        passkey &&
-        !services.signInWithPasskey
-      ) {
+      // An expired (or used) registration may still have opened the
+      // account: only a sign-in with this passkey can tell. Without a
+      // sign-in in the services nothing is tried, and never a new passkey,
+      // which could make a second account for one person. The services
+      // that reach readers must define signInWithPasskey.
+      if (!account && accountExpired && !services.signInWithPasskey) {
         lock.release()
-        startAgain('timed-out')
         return
       }
       // The last try had no answer: the account may exist. A passkey
@@ -698,6 +695,11 @@ export function createFlow(deps: Deps) {
      * lock end here, and nothing of it reaches the next person.
      */
     stop() {
+      // This flow's tip in the shared store ends with it: the next person's
+      // bar reads idle, with no "not sent" and no sheet for this tip.
+      const shared = firstTip.get()
+      if ('id' in shared && shared.id === tipId())
+        firstTipWriter.set({ phase: 'idle' })
       runId += 1
       stopTimer?.()
       stopLimit?.()

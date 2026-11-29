@@ -294,8 +294,11 @@ export default function FirstTipBody({
               </>
             ) : (
               <>
-                {/* A passkey sign-in may run from this tap: nothing awaited. */}
-                {flow.retrySignsIn() ? (
+                {/* A passkey sign-in may run from this tap: nothing awaited.
+                    An expired registration with no sign-in offers no Try
+                    again: a new passkey could make a second account. */}
+                {view.reason === 'expired' &&
+                !flow.retrySignsIn() ? null : flow.retrySignsIn() ? (
                   <Button
                     variant="primary"
                     size="l"
