@@ -457,6 +457,20 @@ describe('what a passkey may sign', () => {
     }
   })
 
+  it('refuses a bound that is not a positive integer (a missing clock gives NaN)', () => {
+    for (const bound of [Number.NaN, 0, -1, MAX_EXPIRY + 0.5, Infinity]) {
+      const r = checkEntryToSign(
+        entryFor(specs.deposit).toXDR('base64'),
+        expected.deposit,
+        READER,
+        chain,
+        4_294_967_295,
+        bound
+      )
+      expect(r.ok ? 'OK' : r.code).toBe('ENTRY_EXPIRY')
+    }
+  })
+
   it('refuses an expiry of zero or below (never a wrapped ledger)', () => {
     for (const expiration of [0, -1]) {
       const r = checkEntryToSign(
