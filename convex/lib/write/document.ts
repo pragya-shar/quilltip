@@ -203,6 +203,16 @@ export function publishedDocument(
   return { ok: true, content: reading }
 }
 
+/** A file storage address (`<origin>/api/storage/<id>`), of any deployment. */
+export function isStorageAddress(src: unknown): boolean {
+  if (typeof src !== 'string') return false
+  try {
+    return new URL(src).pathname.startsWith('/api/storage/')
+  } catch {
+    return false
+  }
+}
+
 /** A refusal message for the article mutations' string-valued Convex errors. */
 export function publishRefusalMessage(code: PublishRefusal): string {
   switch (code) {

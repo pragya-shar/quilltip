@@ -35,6 +35,7 @@ import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { shownExtras } from '@/lib/drafts/publishExtras'
+import { sheetStack } from '@/shell/sheetStack'
 
 export type PublishProps = {
   session: DraftSession
@@ -81,6 +82,16 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
       open.current = false
     }
   }, [])
+  // On the sheet: mounted, and open in the stack (a closed sheet stays
+  // mounted while it slides away).
+  const onSheet = useCallback(
+    () =>
+      open.current &&
+      sheetStack
+        .get()
+        .some((entry) => entry.id === 'write-publish' && entry.open),
+    []
+  )
   /** The account says the article is already published: its address. */
   const [alreadyLive, setAlreadyLive] = useState<string | null>(null)
   /** The article, once published: the sheet then offers tips and the way
@@ -94,14 +105,6 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
 
   const doc = session.editorDoc
   const title = session.record.title
-  const check = publishCheck({
-    title,
-    doc,
-    sources: deploymentSources(),
-    user: { name: user?.name, username: user?.username },
-    saved: session.status.kind === 'saved',
-    held: session.held,
-  })
   // What the Tips row says, from the account's state of the step and the
   // writer's receiving address (lib/drafts/tipsRegistrar.ts).
   const serverId = session.serverId
@@ -126,6 +129,15 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
   const cover = coverRemoved ? null : shown.cover
   const [tagsRemoved, setTagsRemoved] = useState(false)
   const tags = tagsRemoved ? [] : shown.tags
+  const check = publishCheck({
+    title,
+    doc,
+    sources: deploymentSources(),
+    user: { name: user?.name, username: user?.username },
+    saved: session.status.kind === 'saved',
+    held: session.held,
+    cover,
+  })
   // Publish is offered once the draft's own record is here: nothing it
   // holds is published unseen.
   const loading =
@@ -172,7 +184,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
         // few seconds; and the writer must still be here.
         const outcome = await publishWhenSaved({
           session,
-          stillOpen: () => open.current,
+          stillOpen: onSheet,
           online,
           publish: async (id, base) => {
             const seenExtras = shown
@@ -204,7 +216,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
               if (moved === null) throw error
               // The second ask is held to the first one's rules: the writer
               // is still on the sheet, and online.
-              if (!open.current) throw LEFT
+              if (!onSheet()) throw LEFT
               if (!online()) throw OFFLINE
               return send(moved)
             }
@@ -267,6 +279,7 @@ export function usePublish({ session, shareLineLost }: PublishProps) {
       convex,
       coverRemoved,
       line,
+      onSheet,
       shown,
       tagsRemoved,
       publishDraft,

@@ -102,6 +102,16 @@ async function errorCode(promise: Promise<unknown>) {
   return (error as ConvexError<Record<string, string | number>>).data.code
 }
 
+/** A refusal's data (code and words), as a client reads it. */
+async function refusalOf(promise: Promise<unknown>) {
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e
+  )
+  expect(error).toBeInstanceOf(ConvexError)
+  return (error as ConvexError<{ code?: string; message?: string }>).data
+}
+
 async function row(w: World, id: Id<'articles'>) {
   return w.t.run((ctx) => ctx.db.get(id))
 }
@@ -246,6 +256,33 @@ describe('write.saveDraft refusals', () => {
     expect(await row(w, small.id)).toEqual(before)
   })
 
+  test('under 800 KB but past the reading view’s limits, a save is refused and nothing is written', async () => {
+    const w = await setup()
+    // 21,003 entries in lists of 7,000 (each list within Convex's own
+    // array bound).
+    const manyNodes = {
+      type: 'doc',
+      content: Array.from({ length: 3 }, () => ({
+        type: 'blockquote',
+        content: Array.from({ length: 7_000 }, () => ({ type: 'paragraph' })),
+      })),
+    }
+    const longText = doc('x'.repeat(50_001))
+    for (const content of [manyNodes, longText]) {
+      expect(JSON.stringify(content).length).toBeLessThan(
+        MAX_DOCUMENT_JSON_BYTES
+      )
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.saveDraft, { title: 'Wide', content })
+        )
+      ).toBe('draft-too-large')
+    }
+    expect(await w.t.run((ctx) => ctx.db.query('articles').collect())).toEqual(
+      []
+    )
+  })
+
   test('a published article is refused', async () => {
     const w = await setup()
     const d = await w.writer.mutation(api.write.saveDraft, {
@@ -288,6 +325,15 @@ describe('write.saveDraft refusals', () => {
 })
 
 describe('write.saveDraft saves', () => {
+  test('a title is stored without direction controls, and its letters are kept', async () => {
+    const w = await setup()
+    const d = await w.writer.mutation(api.write.saveDraft, {
+      title: 'Ferry \u202Esevle\u202C \u2067times\u2069',
+      content: doc('The ferry leaves at seven.'),
+    })
+    expect((await row(w, d.id))!.title).toBe('Ferry sevle times')
+  })
+
   test('a link is stored with its address only', async () => {
     const w = await setup()
     const linked = {
@@ -1221,6 +1267,80 @@ describe('what a publish stores', () => {
       expect(published.published).toBe(true)
       expect(pictures(published.content)).toBe(1)
       expect(JSON.stringify(published.content)).toContain(source)
+    })
+
+    test('a kept cover from another site is refused image-host, and nothing is published', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: doc('The ferry leaves at seven.'),
+      })
+      const cover = 'https://elsewhere.example/cover.png'
+      await w.t.run((ctx) => ctx.db.patch(d.id, { coverImage: cover }))
+      const base = (await row(w, d.id))!.updatedAt
+      const refusal = await refusalOf(
+        w.writer.mutation(api.write.publish, {
+          shown: { cover, tags: [] },
+          id: d.id,
+          baseUpdatedAt: base,
+        })
+      )
+      expect(refusal?.code).toBe('image-host')
+      expect(refusal?.message).toMatch(/elsewhere\.example/)
+      const kept = (await row(w, d.id))!
+      expect(kept.published).toBe(false)
+      expect(kept.coverImage).toBe(cover)
+      // Removed on the sheet, the same draft publishes without it.
+      await w.writer.mutation(api.write.publish, {
+        shown: { cover, tags: [] },
+        id: d.id,
+        baseUpdatedAt: base,
+        removeCover: true,
+      })
+      const published = (await row(w, d.id))!
+      expect(published.published).toBe(true)
+      expect(published.coverImage).toBeUndefined()
+    })
+
+    test('a kept cover on a listed host that the article page would not draw is refused image-not-allowed', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', ORIGIN)
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: doc('The ferry leaves at seven.'),
+      })
+      // Allowed host, but past the reading view's address length.
+      const cover = `https://images.unsplash.com/photo-1?q=${'a'.repeat(2_100)}`
+      await w.t.run((ctx) => ctx.db.patch(d.id, { coverImage: cover }))
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown: { cover, tags: [] },
+            id: d.id,
+            baseUpdatedAt: (await row(w, d.id))!.updatedAt,
+          })
+        )
+      ).toBe('image-not-allowed')
+      expect((await row(w, d.id))!.published).toBe(false)
+    })
+
+    test('with no storage origin, a picture from another site is named as such', async () => {
+      vi.stubEnv('CONVEX_CLOUD_URL', '')
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'The Ferry Timetable',
+        content: picture('https://elsewhere.example/ferry.png'),
+      })
+      expect(
+        await errorCode(
+          w.writer.mutation(api.write.publish, {
+            shown: { cover: null, tags: [] },
+            id: d.id,
+            baseUpdatedAt: d.updatedAt,
+          })
+        )
+      ).toBe('image-host')
     })
 
     test('a picture from another deployment’s storage is refused with words, never dropped', async () => {

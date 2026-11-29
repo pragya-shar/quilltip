@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const h = vi.hoisted(() => ({
+  sheetOpen: true,
   /** The draft's own record, as `articles.getArticleById` answers. */
   row: undefined as Record<string, unknown> | undefined,
 }))
@@ -35,6 +36,14 @@ vi.mock('convex/react', async () => {
   }
 })
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+// The Publish sheet is open in the shell's stack (`h.sheetOpen`).
+vi.mock('@/shell/sheetStack', () => ({
+  sheetStack: {
+    get: () => [{ id: 'write-publish', open: h.sheetOpen }],
+    subscribe: () => () => {},
+    open: () => true,
+  },
+}))
 
 import PublishSheet from '@/components/write/sheets/PublishSheet'
 import type { DraftSession } from '@/lib/drafts/session'

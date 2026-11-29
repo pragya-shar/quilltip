@@ -19,6 +19,7 @@ import { isGeneratedHandle } from '@/lib/profile/handleRules'
 import { UNREADABLE_PICTURE_REFUSAL } from '@/lib/security/imageSourceRefusal'
 import {
   DocumentTooLarge,
+  safeImageSrc,
   sanitizeReadingDoc,
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -33,6 +34,7 @@ export type PublishRefusal =
   | 'too-large'
   | 'not-saved'
   | 'held'
+  | 'cover'
 
 export type PublishInput = {
   title: string
@@ -44,6 +46,8 @@ export type PublishInput = {
   saved: boolean
   /** Part of the draft cannot be edited here. */
   held: boolean
+  /** The cover that would be published (none once removed). */
+  cover?: string | null
 }
 
 export type PublishCheck = {
@@ -103,6 +107,14 @@ export function publishCheck(input: PublishInput): PublishCheck {
         'Part of this article cannot be shown to readers as it is. Open Read it to see what they would get.'
       )
   }
+
+  // The cover by the rule the article page draws it with (as
+  // `write.publish` checks it).
+  if (input.cover && !safeImageSrc(input.cover, input.sources))
+    say(
+      'cover',
+      'The cover image cannot be shown on Quilltip. Remove it, then publish.'
+    )
 
   if (!input.saved && !input.held)
     say(

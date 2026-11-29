@@ -1,5 +1,6 @@
 'use client'
 
+import { cleanTitle } from '@/lib/drafts/titleText'
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
 
 /** The account's limit on a title. */
@@ -82,7 +83,9 @@ export function TitleField({
       aria-label="Title"
       spellCheck
       readOnly={!editable}
-      onChange={(event) => onChange(event.target.value.replace(/\n/g, ' '))}
+      onChange={(event) =>
+        onChange(cleanTitle(event.target.value.replace(/\n/g, ' ')))
+      }
       onKeyDown={onKeyDown}
     />
   )

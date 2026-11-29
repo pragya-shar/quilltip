@@ -65,6 +65,26 @@ describe('the checks before Publish mirror the account’s', () => {
     expect(none.words).toBe('Add a title. It is the first thing readers see.')
   })
 
+  it('a kept cover the article page would not draw holds Publish back, with words', () => {
+    expect(reasons({ cover: '/images/shelf.png' })).toEqual([])
+    expect(
+      reasons({ cover: 'https://images.unsplash.com/photo-1?w=800' })
+    ).toEqual([])
+    expect(reasons({ cover: null })).toEqual([])
+    for (const cover of [
+      'https://elsewhere.example/cover.png',
+      `https://images.unsplash.com/photo-1?q=${'a'.repeat(2_100)}`,
+      'javascript:alert(1)',
+    ])
+      expect(reasons({ cover }), cover).toEqual(['cover'])
+    expect(
+      publishCheck({ ...ready, cover: 'https://elsewhere.example/c.png' })
+        .refusals[0]!.words
+    ).toBe(
+      'The cover image cannot be shown on Quilltip. Remove it, then publish.'
+    )
+  })
+
   it('takes the body rule from the account', () => {
     const bodies: JSONContent[] = [
       doc('…'),

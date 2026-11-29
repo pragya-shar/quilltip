@@ -52,6 +52,8 @@ import { tiptapJsonHasNonEmptyText } from './lib/tiptapContent'
 import { syncArticleUploadReferences } from './lib/uploadReferences'
 import {
   publishedDocument,
+  serverReadingSources,
+  isStorageAddress,
   firstLineOf,
   documentShapeProblem,
   isDocumentTooLarge,
@@ -61,6 +63,8 @@ import {
 import { permanentStorageEnabled } from './permanentStorage'
 import { storedArticleContent } from './lib/articleContent'
 import { refusedImageSource } from './lib/articleImages'
+import { safeImageSrc } from '../lib/tiptap/sanitizeReadingDoc'
+import { cleanTitle } from '../lib/drafts/titleText'
 import { imageSourceRefusal } from '../lib/security/imageSourceRefusal'
 import { chainOrNull, registrationOf } from './publishing'
 import { verifiedStellarAddress } from './lib/walletVerification'
@@ -197,8 +201,10 @@ export const saveDraft = mutation({
     updatedAt: v.number(),
     created: v.boolean(),
   }),
-  handler: async (ctx, args) => {
+  handler: async (ctx, input) => {
     const userId = await requireUser(ctx)
+    // Kept without direction controls (lib/drafts/titleText).
+    const args = { ...input, title: cleanTitle(input.title) }
     if (args.title.length > TITLE_MAX_LENGTH) {
       throw new ConvexError({ code: 'title-too-long', max: TITLE_MAX_LENGTH })
     }
@@ -377,28 +383,39 @@ export const publish = mutation({
         updatedAt: article.updatedAt,
       })
     }
-    // What is published is the document's reading form: no reader of the
-    // stored article gets a node, mark, link or image the reading view
-    // would not show. A draft stays as it was sent.
-    const reading = publishedDocument(article.content)
-    if (!reading.ok && reading.code !== 'image-not-allowed') {
-      throw new ConvexError({ code: reading.code })
-    }
     // Images only from this deployment's storage and the listed hosts, as
-    // `articles.publishArticle` requires.
+    // `articles.publishArticle` requires: checked first, so a picture from
+    // another site is named as such whatever else is wrong.
+    const cover = args.removeCover ? undefined : (extras.cover ?? undefined)
     const refused = refusedImageSource({
       content: article.content,
-      coverImage: args.removeCover ? undefined : (extras.cover ?? undefined),
+      coverImage: cover,
     })
     if (refused) {
+      // An upload with no storage origin to show it from: a missing
+      // setting, not a picture from another site.
+      if (
+        !serverReadingSources().storageOrigin &&
+        isStorageAddress(refused.src)
+      ) {
+        throw new ConvexError({ code: 'storage-not-configured' })
+      }
       throw new ConvexError({
         code: 'image-host',
         message: imageSourceRefusal(refused.src),
       })
     }
-
+    // What is published is the document's reading form: no reader of the
+    // stored article gets a node, mark, link or image the reading view
+    // would not show. A draft stays as it was sent.
+    const reading = publishedDocument(article.content)
     if (!reading.ok) throw new ConvexError({ code: reading.code })
     const content = reading.content
+    // The cover by the rule the Publish sheet and the article page draw it
+    // with: a cover the sheet says cannot be shown is never published.
+    if (cover !== undefined && !safeImageSrc(cover, serverReadingSources())) {
+      throw new ConvexError({ code: 'image-not-allowed' })
+    }
 
     const user = await ctx.db.get(userId)
     if (!user) throw new ConvexError({ code: 'not-signed-in' })
@@ -444,7 +461,7 @@ export const publish = mutation({
       content,
       excerpt,
       tags,
-      coverImage: args.removeCover ? undefined : (extras.cover ?? undefined),
+      coverImage: cover,
       readTime: estimateArticleReadingMinutes(content),
       searchContent: buildSearchContent(article.title, excerpt, {
         tags,

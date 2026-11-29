@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const h = vi.hoisted(() => ({
+  sheetOpen: true,
   sent: [] as Record<string, unknown>[],
   /** The draft's own record, as `articles.getArticleById` answers. */
   row: {} as Record<string, unknown> | undefined,
@@ -47,6 +48,14 @@ vi.mock('convex/react', async () => {
   }
 })
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+// The Publish sheet is open in the shell's stack (`h.sheetOpen`).
+vi.mock('@/shell/sheetStack', () => ({
+  sheetStack: {
+    get: () => [{ id: 'write-publish', open: h.sheetOpen }],
+    subscribe: () => () => {},
+    open: () => true,
+  },
+}))
 
 import { usePublish } from '@/hooks/write/usePublish'
 import type { DraftSession } from '@/lib/drafts/session'
@@ -81,6 +90,7 @@ let mounted = false
 
 beforeEach(async () => {
   h.sent = []
+  h.sheetOpen = true
   h.row = { tags: ['Oak', ' ', 'Shelves'] }
   listeners = new Set()
   record = { baseUpdatedAt: 1, baseFingerprint: 'f1' }
@@ -145,6 +155,16 @@ describe('Publish refused as changed', () => {
     )
   })
 
+  it('closed in the stack while it slides away: the second ask is not sent', async () => {
+    const { pressed } = await press()
+    // Still mounted (the sheet is leaving), but no longer open.
+    h.sheetOpen = false
+    heard('f1')
+    await pressed
+    expect(h.sent.length).toBe(1)
+    expect(sheet!.published).toBeNull()
+  })
+
   it('a publish never happens after the writer has left the sheet', async () => {
     const { pressed } = await press()
     await act(async () => root.unmount())
@@ -164,5 +184,21 @@ describe('the draft’s own record', () => {
     await act(async () => root.render(createElement(Sheet)))
     expect(sheet!.loading).toBe(false)
     expect(sheet!.cover).toBe('https://elsewhere.example/c.png')
+  })
+})
+
+describe('Remove on the sheet', () => {
+  it('Remove cover: the press sends it, with the cover the sheet showed', async () => {
+    h.row = { coverImage: '/images/shelf.png', tags: ['Oak'] }
+    await act(async () => root.render(createElement(Sheet)))
+    expect(sheet!.cover).toBe('/images/shelf.png')
+    await act(async () => sheet!.removeCover())
+    expect(sheet!.cover).toBeNull()
+    await press()
+    expect(h.sent[0]).toMatchObject({
+      removeCover: true,
+      shown: { cover: '/images/shelf.png', tags: ['Oak'] },
+    })
+    expect(h.sent[0]).not.toHaveProperty('removeTags')
   })
 })
