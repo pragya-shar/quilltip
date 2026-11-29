@@ -34,6 +34,7 @@ import {
   type EntryRefusal,
   type ExpectedCall,
 } from '@/lib/passkey/entryCheck'
+import type { LedgerReading } from '@/lib/passkey/ledgerClock'
 import type {
   BalanceSigner,
   PreparedBalanceCall,
@@ -55,18 +56,28 @@ export type PasskeySignerOptions = {
   chain: PasskeyChain
   /** What the page showed the person: the one call this approval is for. */
   expected: ExpectedCall
+  /**
+   * The latest ledger the page read itself from the build's network
+   * (`lib/passkey/ledgerClock.ts`), never the server's clock. No fresh
+   * reading, no approval.
+   */
+  ledger: () => LedgerReading | null
   /** WebAuthn; the browser's by default. */
   credentials?: Pick<CredentialsContainer, 'get'>
+  now?: () => number
 }
 
-/** Ledgers past the prepared clock a signature may stay valid (as the sponsor's cap). */
+/** Ledgers past the page's own reading a signature may stay valid (as the sponsor's cap). */
 export const MAX_SIGNATURE_LEDGERS = 120
+/** A ledger reading older than this is not used for a signature's expiry. */
+export const MAX_LEDGER_AGE_MS = 30_000
 /** The default context rule every passkey account has. */
 const DEFAULT_RULE = 0
 
 export type PasskeyApprovalCode =
   | EntryRefusal
   | 'ENTRY_SHAPE'
+  | 'LEDGER_UNKNOWN'
   | 'PASSKEY_CANCELLED'
   | 'PASSKEY_FAILED'
 
@@ -108,7 +119,22 @@ function approve(
     refused('ENTRY_SHAPE')
   }
   const toSign = req.payload.entries[0]!
-  const maxExpiration = req.clock.sequence + MAX_SIGNATURE_LEDGERS
+  // The expiry's bound comes from the page's own ledger reading, never from
+  // the server's clock: a server that could set it could keep one approval
+  // valid for months. The server's suggested expiry is used only when it is
+  // within that bound (lower only shortens the approval); above it, refused.
+  const now = (o.now ?? Date.now)()
+  const reading = o.ledger()
+  if (
+    !reading ||
+    !Number.isInteger(reading.sequence) ||
+    reading.sequence <= 0 ||
+    now - reading.readAt > MAX_LEDGER_AGE_MS ||
+    reading.readAt > now + 5_000
+  ) {
+    refused('LEDGER_UNKNOWN')
+  }
+  const maxExpiration = reading.sequence + MAX_SIGNATURE_LEDGERS
   const checked = checkEntryToSign(
     toSign.b64,
     o.expected,
@@ -314,10 +340,16 @@ function fromBig(v: bigint): Uint8Array {
 // ----- Base64 -----
 
 function base64urlBytes(s: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]+$/.test(s)) refused('ENTRY_SHAPE')
+  // A length of 1 mod 4 is never base64url; atob would throw its own error.
+  if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length % 4 === 1) refused('ENTRY_SHAPE')
   const b64 =
     s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)
-  const bin = atob(b64)
+  let bin: string
+  try {
+    bin = atob(b64)
+  } catch {
+    refused('ENTRY_SHAPE')
+  }
   return Uint8Array.from(bin, (c) => c.charCodeAt(0))
 }
 function toBase64(b: Uint8Array): string {

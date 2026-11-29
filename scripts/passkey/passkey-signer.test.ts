@@ -23,8 +23,10 @@ import {
   MAX_SIGNATURE_LEDGERS,
   PasskeyApprovalRefused,
   compactLowS,
+  MAX_LEDGER_AGE_MS,
   createPasskeyBalanceSigner,
   type PasskeyChain,
+  type PasskeySignerOptions,
 } from '../../lib/balance/passkeySigner'
 import type { PreparedBalanceCall } from '../../lib/balance/signer'
 import { balanceCallArgs, contractFn } from '../../convex/lib/sponsor/policy'
@@ -63,7 +65,10 @@ function inv(
   } as never)
 }
 
-function preparedEntry(amount = AMOUNT): xdr.SorobanAuthorizationEntry {
+function preparedEntry(
+  amount = AMOUNT,
+  v1 = false
+): xdr.SorobanAuthorizationEntry {
   const b = balanceCallArgs({
     call: 'open_session',
     tabContractId: TAB,
@@ -87,7 +92,9 @@ function preparedEntry(amount = AMOUNT): xdr.SorobanAuthorizationEntry {
     (c: unknown) => xdr.SorobanCredentials
   >
   return new xdr.SorobanAuthorizationEntry({
-    credentials: C.sorobanCredentialsAddressV2!(
+    credentials: (v1
+      ? C.sorobanCredentialsAddress!
+      : C.sorobanCredentialsAddressV2!)(
       new xdr.SorobanAddressCredentials({
         address: new Address(READER).toScAddress(),
         nonce: NONCE,
@@ -128,21 +135,28 @@ function request(
 }
 
 /** The kit's preimage-v1 digest, built with the SDK. */
-function kitDigest(entry: xdr.SorobanAuthorizationEntry): Buffer {
+function kitDigest(entry: xdr.SorobanAuthorizationEntry, v1 = false): Buffer {
   const P = xdr.HashIdPreimage as unknown as Record<
     string,
     (x: unknown) => xdr.HashIdPreimage
   >
   const X = xdr as unknown as Record<string, new (x: unknown) => unknown>
-  const pre = P.envelopeTypeSorobanAuthorizationWithAddress!(
-    new X.HashIdPreimageSorobanAuthorizationWithAddress!({
-      networkId: hash(Buffer.from(Networks.TESTNET)),
-      nonce: NONCE,
-      signatureExpirationLedger: EXPIRY,
-      address: new Address(READER).toScAddress(),
-      invocation: entry.rootInvocation,
-    })
-  )
+  const fields = {
+    networkId: hash(Buffer.from(Networks.TESTNET)),
+    nonce: NONCE,
+    signatureExpirationLedger: EXPIRY,
+    invocation: entry.rootInvocation,
+  }
+  const pre = v1
+    ? P.envelopeTypeSorobanAuthorization!(
+        new X.HashIdPreimageSorobanAuthorization!(fields)
+      )
+    : P.envelopeTypeSorobanAuthorizationWithAddress!(
+        new X.HashIdPreimageSorobanAuthorizationWithAddress!({
+          ...fields,
+          address: new Address(READER).toScAddress(),
+        })
+      )
   const payload = hash(Buffer.from(pre.toXDR()))
   const map = xdr.ScVal.scvMap([
     new xdr.ScMapEntry({
@@ -225,14 +239,22 @@ function der(raw: Uint8Array): Uint8Array {
   return new Uint8Array(Buffer.concat([Buffer.from([0x30, body.length]), body]))
 }
 
-function signer(a: Awaited<ReturnType<typeof authenticator>>) {
+/** The page's own ledger reading: the network's latest ledger, read now. */
+const ownLedger = () => ({ sequence: SEQ, readAt: Date.now() })
+
+function signer(
+  a: Awaited<ReturnType<typeof authenticator>>,
+  over: Partial<PasskeySignerOptions> = {}
+) {
   return createPasskeyBalanceSigner({
     account: READER,
     credentialId: CRED.toString('base64url'),
     publicKey: a.publicKey,
     chain,
     expected,
+    ledger: ownLedger,
     credentials: { get: a.get } as unknown as CredentialsContainer,
+    ...over,
   })
 }
 
@@ -407,6 +429,81 @@ describe('the passkey BalanceSigner', () => {
       .approve(request([{ b64, expiration: SEQ + MAX_SIGNATURE_LEDGERS + 1 }]))
       .catch((e) => e)
     expect((late as PasskeyApprovalRefused).code).toBe('ENTRY_EXPIRY')
+    expect(a.get).not.toHaveBeenCalled()
+  })
+
+  it("bounds the expiry by the page's own ledger, never the server's clock", async () => {
+    const a = await authenticator()
+    const b64 = preparedEntry().toXDR('base64')
+    // A backend that sets its clock far ahead to keep an approval for months.
+    const far = 4_294_000_000
+    const ahead = await signer(a)
+      .approve({
+        ...request([{ b64, expiration: far + 100 }]),
+        clock: { sequence: far, closedAt: 0 },
+      })
+      .catch((e) => e)
+    expect(ahead).toBeInstanceOf(PasskeyApprovalRefused)
+    expect((ahead as PasskeyApprovalRefused).code).toBe('ENTRY_EXPIRY')
+    expect(a.get).not.toHaveBeenCalled()
+    // The server's clock is ignored either way: an expiry inside the page's
+    // own bound is signed even when the server's clock says otherwise.
+    const out = await signer(a).approve({
+      ...request([{ b64 }]),
+      clock: { sequence: far, closedAt: 0 },
+    })
+    expect(out.kind).toBe('auth')
+  })
+
+  it('opens no prompt without a fresh ledger reading of its own', async () => {
+    const a = await authenticator()
+    const b64 = preparedEntry().toXDR('base64')
+    for (const ledger of [
+      () => null,
+      () => ({ sequence: SEQ, readAt: Date.now() - MAX_LEDGER_AGE_MS - 1 }),
+      () => ({ sequence: 0, readAt: Date.now() }),
+      () => ({ sequence: SEQ, readAt: Date.now() + 60_000 }),
+    ]) {
+      const r = await signer(a, { ledger })
+        .approve(request([{ b64 }]))
+        .catch((e) => e)
+      expect((r as PasskeyApprovalRefused).code).toBe('LEDGER_UNKNOWN')
+    }
+    expect(a.get).not.toHaveBeenCalled()
+  })
+
+  it('signs an address (V1) entry as public testnet issues it, with the V1 preimage', async () => {
+    const a = await authenticator()
+    const entry = preparedEntry(AMOUNT, true)
+    const pending = signer(a).approve(request([{ b64: entry.toXDR('base64') }]))
+    const options = a.calls[0]!.publicKey!
+    expect(Buffer.from(options.challenge as Uint8Array).toString('hex')).toBe(
+      kitDigest(entry, true).toString('hex')
+    )
+    const out = await pending
+    if (out.kind !== 'auth') throw new Error('not auth')
+    const signed = xdr.SorobanAuthorizationEntry.fromXDR(
+      out.signedEntries[0]!,
+      'base64'
+    )
+    const creds = signed.credentials as unknown as {
+      type: string
+      value: xdr.SorobanAddressCredentials
+    }
+    expect(creds.type).toBe('sorobanCredentialsAddress')
+    expect(Number(creds.value.signatureExpirationLedger)).toBe(EXPIRY)
+  })
+
+  it('refuses a malformed credential id as a shape refusal, with no prompt', async () => {
+    const a = await authenticator()
+    const b64 = preparedEntry().toXDR('base64')
+    for (const credentialId of ['abcde', 'a', 'not base64url!']) {
+      const r = await signer(a, { credentialId })
+        .approve(request([{ b64 }]))
+        .catch((e) => e)
+      expect(r).toBeInstanceOf(PasskeyApprovalRefused)
+      expect((r as PasskeyApprovalRefused).code).toBe('ENTRY_SHAPE')
+    }
     expect(a.get).not.toHaveBeenCalled()
   })
 

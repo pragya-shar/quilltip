@@ -121,8 +121,9 @@ export const ENTRY_REFUSED_MESSAGE = 'Nothing was approved.'
 /**
  * Checks one entry to sign. `account` is the person's own passkey account
  * (C…), as the signed-in page knows it. `expiration` is the ledger up to
- * which the signature will be valid, set by the signer, bounded by
- * `maxExpiration` (the page's clock plus a few minutes).
+ * which the signature will be valid, set by the signer and bounded by
+ * `maxExpiration`: the latest ledger the page read itself from the build's
+ * network, plus a few minutes. Neither ever comes from the server.
  */
 export function checkEntryToSign(
   entryBase64: string,
@@ -237,7 +238,7 @@ function isBytes32(a: Arg | undefined, hex: string): boolean {
 
 function matchCall(
   root: Invocation,
-  expected: ExpectedCall,
+  expected: Exclude<ExpectedCall, { call: 'register_article' }>,
   reader: Uint8Array,
   tab: Uint8Array,
   token: Uint8Array
@@ -277,6 +278,12 @@ function matchCall(
       want(isAddress(a[0], reader))
       want(a[1]?.type === U32_ARG && a[1].u32 === expected.keyId)
       break
+    }
+    default: {
+      // A kind with no rule here is never signed, whatever its arguments.
+      const unknown: never = expected
+      void unknown
+      refuse('ENTRY_FUNCTION')
     }
   }
   // Money moves only as the one transfer from the reader to the balance.
@@ -433,7 +440,7 @@ function readEntry(r: Reader): Entry {
   const address = readContractAddress(r, 'ENTRY_ACCOUNT')
   const addressRaw = r.slice(addrStart)
   const nonceRaw = r.take(8)
-  r.u32() // the expiry in the prepared entry; the signer sets its own
+  r.u32() // the server's expiry in the prepared entry: ignored, the signer sets its own from its own ledger reading
   const sigType = r.u32()
   // An entry to sign carries no signature yet (void).
   const unsigned = sigType === 1

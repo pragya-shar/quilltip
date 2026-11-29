@@ -1,7 +1,8 @@
 /**
  * What a passkey may sign (lib/passkey/entryCheck.ts). The honest entry for
  * each call is built the way the sponsor prepares it (its policy's builder,
- * address V2 credentials as testnet returns them); it passes, and its digest
+ * with address V2 credentials, as a node may return them; public testnet
+ * returns address V1 today, and both are tested); it passes, and its digest
  * equals the SDK's. Each single changed field is refused.
  */
 import { describe, expect, it } from 'vitest'
@@ -57,6 +58,7 @@ type Over = {
   transferAmount?: bigint
   noSub?: boolean
   fn?: string
+  extraArg?: boolean
 }
 
 function inv(
@@ -89,7 +91,11 @@ function entryFor(
   }
   if (o.extraSub) subs.push(inv(contractFn(OTHER, 'transfer', [])))
   const root = inv(
-    contractFn(built.contract, o.fn ?? built.function, built.args),
+    contractFn(
+      built.contract,
+      o.fn ?? built.function,
+      o.extraArg ? [...built.args, xdr.ScVal.scvU32(1)] : built.args
+    ),
     subs
   )
   const creds = new xdr.SorobanAddressCredentials({
@@ -441,4 +447,50 @@ describe('what a passkey may sign', () => {
   it('tells the person one sentence', () => {
     expect(ENTRY_REFUSED_MESSAGE).toBe('Nothing was approved.')
   })
+
+  it('refuses a call kind it has no rule for, whatever its arguments', () => {
+    for (const fn of ['withdraw_start', 'settle_own', 'claim']) {
+      const unknown = { call: fn } as unknown as ExpectedCall
+      expect(codeOf(check(entryFor(specs.revoke_key, { fn }), unknown))).toBe(
+        'ENTRY_FUNCTION'
+      )
+    }
+  })
+
+  it('refuses an expiry of zero or below (never a wrapped ledger)', () => {
+    for (const expiration of [0, -1]) {
+      const r = checkEntryToSign(
+        entryFor(specs.deposit).toXDR('base64'),
+        expected.deposit,
+        READER,
+        chain,
+        expiration,
+        MAX_EXPIRY
+      )
+      expect(r.ok ? 'OK' : r.code).toBe('ENTRY_EXPIRY')
+    }
+  })
+
+  for (const call of [
+    'open_session',
+    'deposit',
+    'register_key',
+    'revoke_key',
+  ] as const) {
+    it(`refuses an extra argument on ${call}`, () => {
+      expect(
+        codeOf(check(entryFor(specs[call], { extraArg: true }), expected[call]))
+      ).toBe('ENTRY_ARGUMENTS')
+    })
+  }
+
+  for (const call of ['open_session', 'deposit'] as const) {
+    it(`refuses another reader argument on ${call}, even with a matching transfer`, () => {
+      const e = entryFor(
+        { ...specs[call], reader: OTHER },
+        { credentialAddress: READER }
+      )
+      expect(codeOf(check(e, expected[call]))).toBe('ENTRY_ARGUMENTS')
+    })
+  }
 })
