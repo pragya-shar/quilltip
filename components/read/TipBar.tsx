@@ -442,7 +442,9 @@ export function TipBar({
       // when that path is on; else sign-in, as before.
       if (FIRST_TIP && kind === 'tip' && intent) {
         void import('@/shell/firstTipBar')
-          .then((m) => m.openFirstTip(intent))
+          .then((m) =>
+            m.openFirstTip(intent, { anchor: passage?.anchor ?? null })
+          )
           .then((opened) => {
             if (opened) setFirstTipOn(true)
             else toSignIn()

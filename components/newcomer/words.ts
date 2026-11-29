@@ -82,8 +82,10 @@ export const words = {
 
   // No passkey in this browser.
   inAppLead: "This app's browser cannot make a passkey.",
-  // The address carries the article, not the line: say only what it opens.
+  // Say only what the link opens: the line when it carries the line's
+  // anchor, else the article.
   inAppRest: ' Your browser opens on this article.',
+  inAppRestLine: ' Your browser opens on this same line.',
   openInBrowser: 'Open in your browser',
   copyLink: 'Copy link',
   linkCopied: 'Link copied. Paste it in your browser.',

@@ -360,3 +360,37 @@ describe('the title, the stylesheet, testnet once', () => {
     expect(first).toBe('@layer base, components, surfaces;')
   })
 })
+
+describe("an app's own browser: the link says only what it opens", () => {
+  const inApp = async (extra: Record<string, unknown>) => {
+    answer.support = () => 'in-app'
+    const el = await show(100, extra)
+    return notice(el)
+  }
+  it('a line with its anchor: the same line', async () => {
+    expect(await inApp({ anchor: 's-3-1' })).toBe(
+      "This app's browser cannot make a passkey. Your browser opens on this same line."
+    )
+  })
+  it('no anchor, or a malformed one: the article', async () => {
+    expect([
+      await inApp({}),
+      await inApp({ anchor: 'javascript:alert(1)' }),
+      await inApp({ anchor: 7 }),
+    ]).toEqual([
+      "This app's browser cannot make a passkey. Your browser opens on this article.",
+      "This app's browser cannot make a passkey. Your browser opens on this article.",
+      "This app's browser cannot make a passkey. Your browser opens on this article.",
+    ])
+  })
+  it('the address is this page with only the hash set', async () => {
+    const { inAppHref } = await import('@/components/newcomer/InAppBrowser')
+    expect([
+      inAppHref('https://quilltip.example/tomas/ledger?ref=x#old', 's-3-1'),
+      inAppHref('https://quilltip.example/tomas/ledger', null),
+    ]).toEqual([
+      'https://quilltip.example/tomas/ledger?ref=x#s-3-1',
+      'https://quilltip.example/tomas/ledger',
+    ])
+  })
+})

@@ -23,6 +23,8 @@ import { words } from '../words'
 export type FirstTipProps =
   | {
       intent?: unknown
+      /** The line's anchor (`s-{p}-{k}`), when the tip is for a line. */
+      anchor?: unknown
       /** Opened for a signed-in press whose practice key was refused. */
       refused?: unknown
       /** A signed-in passkey reader whose practice money never started:
@@ -31,6 +33,9 @@ export type FirstTipProps =
     }
   | null
   | undefined
+
+/** A line's anchor, `s-{paragraph}-{sentence}`. */
+const LINE_ANCHOR = /^s-\d{1,5}-\d{1,4}$/
 
 const HERE_REFUSALS = [
   'run-out',
@@ -75,6 +80,14 @@ export default function FirstTipBody({
       return null
     }
   }, [props])
+  // Only a well-formed anchor (lib/tiptap/readAnchors' shape), and only
+  // for a line tip.
+  const anchor =
+    pressed?.passage &&
+    typeof props?.anchor === 'string' &&
+    LINE_ANCHOR.test(props.anchor)
+      ? props.anchor
+      : null
   const live = use(servicesOnce())
   const flow = pageFlow(live)
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
@@ -251,7 +264,7 @@ export default function FirstTipBody({
           {to}
           {line}
           {view.why === 'in-app' ? (
-            <InAppBrowser />
+            <InAppBrowser anchor={anchor} />
           ) : (
             <>
               <p className="qt-newcomer__notice">

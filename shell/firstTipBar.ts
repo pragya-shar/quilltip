@@ -23,15 +23,18 @@ import { knownSheet, sheetStack } from './sheetStack'
  */
 export function openFirstTip(
   intent: SignInIntent | null | undefined,
-  options: { signedIn?: boolean } = {}
+  options: { signedIn?: boolean; anchor?: string | null } = {}
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   if (!knownSheet(FIRST_TIP_SHEET)) return false
   const title = firstTipTitle(intent)
-  return sheetStack.open(
-    FIRST_TIP_SHEET,
-    options.signedIn ? { intent, title, signedIn: true } : { intent, title }
-  )
+  return sheetStack.open(FIRST_TIP_SHEET, {
+    intent,
+    title,
+    ...(options.signedIn ? { signedIn: true } : {}),
+    // The line's own anchor (`s-{p}-{k}`), so a link opens on this line.
+    ...(options.anchor ? { anchor: options.anchor } : {}),
+  })
 }
 
 export { useFirstTip } from './firstTipState'
