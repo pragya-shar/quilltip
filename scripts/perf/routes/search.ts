@@ -1,15 +1,22 @@
 import type { PerfRoutes } from './types'
 
 /**
- * Search (`/search`), a public pushed screen: first-load JavaScript at its
- * first CI measurement plus 2 KB (at most 195 KB for now; the target stays
- * 150 KB), CLS at most 0.05 and a median phone LCP of at most 2.0 s,
- * measured on a results page of the fixture backend.
+ * Search (`/search`), a public pushed screen: first-load JavaScript within
+ * its account (at most 195 KB for now; the target stays 150 KB), CLS at
+ * most 0.05 and a median phone LCP of at most 2.0 s, measured on a results
+ * page of the fixture backend.
  */
 export const routes: PerfRoutes = {
   firstLoad: [
-    // To be set from the first CI measurement.
-    { route: '/search', access: 'public', budgetKb: 195 },
+    // Its account: the measured base and 1 KB of room (FirstLoadAccount in
+    // ./types). The base is a production build of this commit; the shell
+    // plus the field and the live search client.
+    {
+      route: '/search',
+      access: 'public',
+      budgetKb: 187.6,
+      account: { baseKb: 186.6, measuredAt: '4cfe02ca' },
+    },
   ],
   // Its first response with no script is checked on a production build
   // (scripts/app-checks/search.ts, e2e/search-app.spec.ts).
