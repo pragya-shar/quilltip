@@ -100,7 +100,11 @@ export interface NewcomerServices extends PracticeKeyServices {
   /** Whether a first tip with a passkey is available, as it changes (a
    * live query). Optional: without it, the answer from `prepare` holds. */
   watchAvailable?(onChange: (available: boolean) => void): () => void
-  /** Called inside the tap, at once: the system prompt is its first await. */
+  /** Called inside the tap, at once: the system prompt is its first await.
+   * Resolves once a passkey exists, also when the answer to its
+   * registration was lost: openAccount then rejects 'network', and the
+   * flow signs in with this passkey. Never 'network' once a passkey
+   * exists: a later press would make no new passkey. */
   createPasskey(prepared: Prepared['create']): Promise<CreatedPasskey>
   /** Sends the registration once and signs the new account in (the
    * payments store binds to its session); asks for the deploy without
@@ -109,9 +113,9 @@ export interface NewcomerServices extends PracticeKeyServices {
   openAccount(passkey: CreatedPasskey): Promise<OpenedAccount>
   /** After an unknown outcome: a passkey sign-in with the passkey just
    * made (one system prompt, called inside the tap). Resolves when the
-   * account exists; rejects 'not-recognized' when it never opened. Without
-   * it, the flow calls openAccount again (a replay that answers as the first
-   * did). */
+   * account exists; rejects 'not-recognized' when it never opened. The
+   * challenge offers only this passkey. Without it, Try again tries
+   * nothing: the server refuses a resent registration. */
   signInWithPasskey?(passkey: CreatedPasskey): Promise<OpenedAccount>
   /** The prepared challenge is no longer needed (the sheet closed). */
   dispose?(prepared: Prepared['create']): void

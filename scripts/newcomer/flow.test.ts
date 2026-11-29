@@ -313,12 +313,12 @@ describe('one prompt: the gift', () => {
     expect(s.services.openAccount).toHaveBeenCalledTimes(1)
   })
 
-  it('the account did not open: Try again opens it with the same passkey', async () => {
-    const openAccount = vi
-      .fn()
-      .mockRejectedValueOnce(new NewcomerError('network'))
-      .mockResolvedValueOnce({ account: 'a' })
-    const s = await opened(setup({ openAccount }))
+  it('no answer from the account: Try again signs in with the same passkey', async () => {
+    const openAccount = vi.fn(() =>
+      Promise.reject(new NewcomerError('network'))
+    )
+    const signInWithPasskey = vi.fn(async () => ({ account: 'a' }))
+    const s = await opened(setup({ openAccount, signInWithPasskey }))
     s.flow.create()
     await tick()
     await tick()
@@ -330,6 +330,8 @@ describe('one prompt: the gift', () => {
     await tick()
     expect(firstTip.get().phase).toBe('ready')
     expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    expect(openAccount).toHaveBeenCalledTimes(1)
+    expect(signInWithPasskey).toHaveBeenCalledTimes(1)
   })
 
   it('Not now after a refusal: the bar is back to idle, nothing sent', async () => {

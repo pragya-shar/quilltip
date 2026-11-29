@@ -657,18 +657,22 @@ export function createFlow(deps: Deps) {
           () => set({ name: 'start', note: 'offline' })
         )
       }
-      // An expired (or used) registration may still have opened the
-      // account: only a sign-in with this passkey can tell. Without a
-      // sign-in in the services nothing is tried, and never a new passkey,
-      // which could make a second account for one person. The services
-      // that reach readers must define signInWithPasskey.
-      if (!account && accountExpired && !services.signInWithPasskey) {
+      // An expired, used or unanswered registration may still have opened
+      // the account: only a sign-in with this passkey can tell. The server
+      // refuses a resent registration. Without a sign-in in the services
+      // nothing is tried, and never a new passkey, which could make a
+      // second account for one person. The services that reach readers
+      // must define signInWithPasskey.
+      if (
+        !account &&
+        (accountExpired || accountUnknown) &&
+        !services.signInWithPasskey
+      ) {
         lock.release()
         return
       }
       // The last try had no answer: the account may exist. A passkey
-      // sign-in with that passkey finds out (one prompt); a replay of the
-      // registration does where the services offer no sign-in.
+      // sign-in with that passkey finds out (one prompt).
       if (!account && accountUnknown && passkey && services.signInWithPasskey) {
         const expired = accountExpired
         const signing = services.signInWithPasskey(passkey)

@@ -812,16 +812,26 @@ describe('Try again after an unknown outcome: never a second passkey', () => {
     expect(r.services.prepare).toHaveBeenCalledTimes(1)
   })
 
-  it('without a sign-in in the services, the registration is replayed once', async () => {
+  it('without a sign-in in the services, Try again tries nothing: no replay, no second passkey', async () => {
     const r = await unknownAccount({})
-    r.services.openAccount.mockResolvedValueOnce({ account: 'acct' })
-    r.flow.retry()
-    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.retrySignsIn()).toBe(false)
+    for (let i = 0; i < 3; i++) {
+      r.flow.retry()
+      for (let j = 0; j < 4; j++) await flush()
+    }
     expect({
+      view: r.flow.get(),
       passkeys: r.services.createPasskey.mock.calls.length,
       opens: r.services.openAccount.mock.calls.length,
+      prepares: r.services.prepare.mock.calls.length,
       bar: firstTip.get().phase,
-    }).toEqual({ passkeys: 1, opens: 2, bar: 'ready' })
+    }).toEqual({
+      view: { name: 'account-failed', reason: 'unknown' },
+      passkeys: 1,
+      opens: 1,
+      prepares: 1,
+      bar: 'refused',
+    })
   })
 
   it('new accounts paused: said so, and no Try again', async () => {
