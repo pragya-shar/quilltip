@@ -1023,7 +1023,7 @@ test('the body is a labelled region whose keys are named once they work, and the
   expect(parseFloat(target)).toBeGreaterThanOrEqual(44)
 })
 
-test('the testnet sentence is above the bar before the first tip on this device, and goes on the next load', async ({
+test('the testnet sentence is above the bar before the first tip on this device, and stays on the next load', async ({
   page,
 }) => {
   const SENTENCE = 'Quilltip runs on Stellar testnet. Tips are practice money.'
@@ -1047,7 +1047,8 @@ test('the testnet sentence is above the bar before the first tip on this device,
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
   await expect(page.locator('.qt-read__dock .qt-tip__button')).toBeVisible()
-  await expect(line).toBeHidden()
+  await expect(line).toBeVisible()
+  await expect(line).toHaveText(SENTENCE)
 })
 
 test('the testnet sentence is not in the bar signed out, on the own article or with tips off', async ({

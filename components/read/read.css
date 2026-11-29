@@ -504,17 +504,16 @@
     flex: none;
     font-variant-numeric: tabular-nums;
   }
-  /* The dock's first-tip testnet line: a signed-in reader on a device
-   * with no accepted tip yet. Both marks are on <html> before the first
-   * paint, so the line is never added or removed under the reader. */
+  /* The dock's testnet line: a signed-in reader, on every visit. The
+   * session mark is on <html> before the first paint, so the line is never
+   * added or removed under the reader. */
   .qt-read__testnet-first {
     margin: 0;
   }
   .qt-read__testnet-first[data-unseen] {
     visibility: hidden;
   }
-  :root:not([data-session='held']) .qt-read__testnet-first,
-  :root[data-tip-accepted-here] .qt-read__testnet-first {
+  :root:not([data-session='held']) .qt-read__testnet-first {
     display: none;
   }
   .qt-read__signin-nib {
