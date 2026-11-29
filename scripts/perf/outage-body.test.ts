@@ -1,12 +1,16 @@
 import { readFileSync } from 'fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ReadingUnavailable } from '../../components/articles/ReadingUnavailable'
 import {
   LEGACY_OUTAGE_TOKENS,
   legacyOutageBody,
 } from '../../lib/outage/legacyOutageBody'
+import {
+  SHELL_OUTAGE_TOKENS,
+  shellOutageBody,
+} from '../../lib/outage/shellOutageBody'
 import {
   outageBodyFor,
   outagePathKind,
@@ -206,5 +210,62 @@ describe('the colours equal the design tokens', () => {
         LEGACY_OUTAGE_TOKENS[theme][key as keyof typeof names],
         `--ui-${name}`
       ).toBe(token(body, name))
+  })
+})
+
+describe("the shell's outage document, for an article its page serves", () => {
+  const shell = (href = 'https://quilltip.test/tomas/ledger?x=1') =>
+    shellOutageBody('article', new URL(href), NONCE)
+
+  it('is what the proxy sends once the legacy article page is gone', () => {
+    vi.stubEnv('QUILLTIP_LEGACY_ARTICLE_PAGE', '0')
+    vi.stubEnv('QUILLTIP_LEGACY_WRITER_PAGE', '1')
+    try {
+      expect(outageBodyFor('/tomas/ledger')?.body).toBe(shellOutageBody)
+      expect(outageBodyFor('/tomas')?.body).toBe(legacyOutageBody)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('has one h1 with the in-page words, the way home, Try again, and no script', () => {
+    const html = shell()
+    expect(html.startsWith('<!doctype html><html lang="en">')).toBe(true)
+    expect(all(html, /<h1\b/g)).toHaveLength(1)
+    expect(headingOf(html)).toBe(unavailableHeading('article'))
+    expect(html).toContain('<meta name="robots" content="noindex">')
+    expect(links(html)).toEqual([
+      { href: '/', label: 'Back to Today' },
+      { href: '/tomas/ledger?x=1', label: 'Try again' },
+    ])
+    expect(html).not.toMatch(/<script\b/i)
+    expect(all(html, /<style nonce="[^"]+">/g)).toHaveLength(1)
+  })
+
+  it('keeps Try again on this site and escapes the query', () => {
+    expect(links(shell('https://quilltip.test//evil.example/x'))[1]!.href).toBe(
+      '/evil.example/x'
+    )
+    expect(shell('https://quilltip.test/a/b?q=<script>')).not.toContain(
+      '<script>'
+    )
+  })
+
+  it.each([
+    ['light', /^:root \{/m],
+    ['dark', /^@media \(prefers-color-scheme: dark\) \{\n {2}:root:not/m],
+  ] as const)('its %s colours equal the system tokens', (theme, selector) => {
+    const css = readFileSync('system/tokens.css', 'utf8')
+    const start = css.search(selector)
+    expect(start).toBeGreaterThanOrEqual(0)
+    const body = css.slice(start, css.indexOf('}', css.indexOf('{', start) + 1))
+    const token = (name: string) =>
+      body.match(new RegExp(`--qt-${name}:\\s*([^;]+);`))?.[1]?.trim()
+    const names = { paper: 'paper', ink: 'ink', ink2: 'ink-2', line: 'line' }
+    for (const [key, name] of Object.entries(names))
+      expect(
+        SHELL_OUTAGE_TOKENS[theme][key as keyof typeof names],
+        `--qt-${name}`
+      ).toBe(token(name))
   })
 })

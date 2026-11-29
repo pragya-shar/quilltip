@@ -1,5 +1,6 @@
 import { publicContentPath } from '@/lib/routing/publicContentPath'
 import { legacyOutageBody } from '@/lib/outage/legacyOutageBody'
+import { shellOutageBody } from '@/lib/outage/shellOutageBody'
 import type { OutageBody, OutagePathKind } from '@/lib/outage/outageHtml'
 
 export type { OutageBody, OutagePathKind } from '@/lib/outage/outageHtml'
@@ -40,12 +41,15 @@ function legacyServes(kind: OutagePathKind): boolean {
  * The seam between a path and its root layout's outage body. Null means no
  * outage response: the request goes on to the page, which shows its own
  * readable fallback (200, `noindex`). A path a legacy page serves gets the
- * legacy body; a path the shell serves gets null, so the shell's page shows
- * its own unreachable state.
+ * legacy body; an article the shell's page serves gets the shell's body
+ * (#609: 503, `Retry-After`, no script, as the legacy page had). A writer
+ * page the shell serves still gets null: its page shows its own state.
  */
 export function outageBodyFor(
   pathname: string
 ): { kind: OutagePathKind; body: OutageBody } | null {
   const kind = outagePathKind(pathname)
-  return kind && legacyServes(kind) ? { kind, body: legacyOutageBody } : null
+  if (!kind) return null
+  if (legacyServes(kind)) return { kind, body: legacyOutageBody }
+  return kind === 'article' ? { kind, body: shellOutageBody } : null
 }
