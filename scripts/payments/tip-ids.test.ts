@@ -105,4 +105,20 @@ describe('a tip’s record of ids', () => {
     }
     expect(writeTipIds('u', ['first'], refusing, NOW)).toBe(false)
   })
+
+  it('removes an earlier build’s records, which held ends, on the sweep and at sign-out', () => {
+    const store = memoryStore()
+    store.setItem(
+      'quilltip-tip-end:u:x',
+      '{"ids":["x"],"end":{"status":"failed"},"at":1}'
+    )
+    sweepTipIds(store, NOW)
+    expect(store.data.size).toBe(0)
+    store.setItem('quilltip-tip-end:u:y', '{"ids":["y"],"end":null,"at":1}')
+    forgetTipIds(store)
+    expect(store.data.size).toBe(0)
+    // And they are never read as a record of ids.
+    store.setItem('quilltip-tip-end:u:z', '{"ids":["z"],"end":null,"at":1}')
+    expect(readTipIds('u', 'z', store, NOW)).toBeNull()
+  })
 })

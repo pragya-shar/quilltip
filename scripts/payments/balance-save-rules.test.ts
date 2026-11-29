@@ -419,7 +419,10 @@ describe('the queue tells the other tabs every id a tip has had', () => {
         newRequestId: () => 'fresh-1',
         report: () => {},
         lock: async (_n, fn) => ({ ran: true, value: await fn() }),
-        noteIds: (ids) => void events.push(`ids ${ids.join(',')}`),
+        noteIds: (ids) => {
+          events.push(`ids ${ids.join(',')}`)
+          return true
+        },
       }
     )
     queue.enqueue(entry())
@@ -436,5 +439,58 @@ describe('the queue tells the other tabs every id a tip has had', () => {
       requestId: 'fresh-1',
       originId: 'req-1',
     })
+  })
+})
+
+describe('a rename whose record of ids cannot be written', () => {
+  it('never uses the new id: no prepare under it, and the entry keeps its id', async () => {
+    const outbox = createOutbox(memoryStore())
+    const events: string[] = []
+    const reports: Array<[string, JobStatus]> = []
+    outbox.put(entry(), true)
+    let writes = 0
+    const queue = createSendQueue(
+      { userId: 'u', readerAddress: 'G' },
+      {
+        context: () => ({
+          binding: { userId: 'u', readerAddress: 'G' },
+          signer: {
+            scope: { readerAddress: 'G' },
+            send: (e, keyId, q) =>
+              sendBalanceTip(e, keyId, {
+                ...q,
+                sign: async () =>
+                  ({ kind: 'retry_prepare' }) as SignTabTipResult,
+                commit: async () => {},
+                sleep: async () => {},
+              }),
+          },
+          keyId: 0,
+        }),
+        outbox,
+        convex: {
+          prepareTip: async (a) => {
+            events.push(`prepare ${a.requestId}`)
+            return prepared(a.requestId) as never
+          },
+          submitTip: async () => acceptedOf() as never,
+        },
+        newRequestId: () => 'fresh-1',
+        report: (id, job) => void reports.push([id, job]),
+        lock: async (_n, fn) => ({ ran: true, value: await fn() }),
+        // The first write holds; the rename's write is refused (storage full).
+        noteIds: () => ++writes === 1,
+      }
+    )
+    queue.enqueue(entry())
+    await queue.idle()
+    expect(events).toEqual(['prepare req-1'])
+    // No voucher was ever signed, so nothing could be accepted: the tip
+    // ends here as not sent, and no other id exists for any tab to miss.
+    expect(outbox.list('u')).toEqual([])
+    expect(reports.at(-1)).toEqual([
+      'req-1',
+      { status: 'failed', code: 'NOT_SENT' },
+    ])
   })
 })

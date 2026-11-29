@@ -13,6 +13,9 @@
  */
 const RECORD = 'quilltip-tip-ids:'
 const ALIAS = 'quilltip-tip-alias:'
+/** Records an earlier build wrote (ids with an end): never read, removed by
+ * the sweep and at sign-out. */
+const LEGACY = 'quilltip-tip-end:'
 /** Records older than this are not trusted and are swept. */
 export const TIP_IDS_MAX_AGE_MS = 24 * 60 * 60 * 1000
 /** The most records kept; the oldest go first. */
@@ -104,7 +107,11 @@ function ourKeys(store: Store): string[] {
   const keys: string[] = []
   for (let i = 0; i < (store.length ?? 0); i++) {
     const k = store.key?.(i)
-    if (k && (k.startsWith(RECORD) || k.startsWith(ALIAS))) keys.push(k)
+    if (
+      k &&
+      (k.startsWith(RECORD) || k.startsWith(ALIAS) || k.startsWith(LEGACY))
+    )
+      keys.push(k)
   }
   return keys
 }
@@ -127,6 +134,9 @@ export function sweepTipIds(
       .sort((a, b) => b.r!.at - a.r!.at)
     const keep = new Set(live.slice(0, TIP_IDS_MAX).map((x) => x.k))
     for (const { k } of records) if (!keep.has(k)) store.removeItem(k)
+    // An earlier build's records: never trusted, always removed.
+    for (const k of ourKeys(store).filter((x) => x.startsWith(LEGACY)))
+      store.removeItem(k)
     // An alias whose record is gone goes too.
     for (const k of ourKeys(store).filter((x) => x.startsWith(ALIAS))) {
       const user = k.slice(ALIAS.length).split(':')[0]

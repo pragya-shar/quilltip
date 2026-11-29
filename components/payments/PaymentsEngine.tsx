@@ -525,7 +525,7 @@ export function PaymentsEngine() {
       },
       newRequestId: () => crypto.randomUUID(),
       report,
-      noteIds: (ids) => void writeTipIds(binding.userId, ids),
+      noteIds: (ids) => writeTipIds(binding.userId, ids),
     })
     kept.queue = { key: queueKey, queue: made }
     return made

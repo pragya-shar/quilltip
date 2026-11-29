@@ -107,8 +107,10 @@ export type SendQueueDeps = {
    * Writes every id the tip has had for the other tabs
    * (lib/payments/tipEnds.ts), while this job holds the tip's lock: before
    * the first prepare and on every rename, before the new id is used.
+   * False when storage refused it: a new id is then never used, so a
+   * record never looks complete without it.
    */
-  noteIds?(ids: string[]): void
+  noteIds?(ids: string[]): boolean
 }
 
 /** The lock a tip's job holds: one name for the tip, whatever its request
@@ -263,8 +265,11 @@ export function createSendQueue(
           const before = [...new Set([...past, from])].filter(
             (x) => x !== first
           )
-          // The other tabs learn the new id before it is used.
-          deps.noteIds?.([...ids(), to])
+          // The other tabs learn the new id before it is used; if the record
+          // cannot hold it, the new id is not used (the flow stops, the tip
+          // stays not known), so no tab ever reads a record missing an id.
+          if (deps.noteIds && !deps.noteIds([...ids(), to]))
+            throw new Error('Could not record the new tip request ID')
           if (
             !deps.outbox.update(from, {
               requestId: to,
