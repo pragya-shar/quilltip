@@ -7,6 +7,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { mkdtemp, readFile } from 'node:fs/promises'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 
 const PORT = Number(process.env.SEARCH_FIXTURE_PORT ?? 4250)
 const here = import.meta.dirname
@@ -80,12 +81,19 @@ const page = (search) => {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Search</title><script>${PRE_PAINT_SCRIPT}</script><link rel="stylesheet" href="/${cssName}"></head><body><div id="root">${html}</div><script type="module" src="/${jsName}"></script></body></html>`
 }
 
+const sprite = buildIconSprite()
+
 Bun.serve({
   hostname: '127.0.0.1',
   port: PORT,
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    // The icon sprite, as the app serves it (app/icons.svg/route.ts).
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     if (url.pathname.startsWith('/fonts/'))
       return new Response(
         await readFile(
