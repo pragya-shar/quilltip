@@ -96,6 +96,10 @@ test.describe('first visit, signed out', () => {
   test('opens on the article: title, byline, a sentence, Read more', async ({
     page,
   }) => {
+    // Tall enough for the whole opening with any fonts: at 844 it fits by
+    // about 20 px, and a platform with wider fallback fonts shows a shorter
+    // cut (checked in "a phone too short for the whole opening").
+    await page.setViewportSize({ width: 390, height: 1000 })
     await page.goto('/')
     const opening = page.getByRole('article')
     await expect(
@@ -365,6 +369,8 @@ test.describe('a phone too short for the whole opening', () => {
   }
 
   test('a phone that fits it shows the whole opening', async ({ page }) => {
+    // Tall enough with any fonts (see the first visit's test).
+    await page.setViewportSize({ width: 390, height: 1000 })
     await page.goto('/')
     expect(
       await page.evaluate(() =>
