@@ -17,7 +17,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
-import { internal } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
@@ -26,11 +26,20 @@ import {
   DUE_AGE_MS,
   DUE_AMOUNT,
   EXPIRING_LEDGERS,
+  FALLBACK_STEP_MS,
+  HOLD_DUE_RULE,
+  LAG_ALERT_MS,
+  MAX_PARK_RETURNS,
   MAX_SETTLE_BATCH,
+  PARK_RETRY_MS,
   dueReasons,
   dueRuleFromEnv,
+  logsLag,
   orderDue,
   runSettlementCycle,
+  SETTLER_STALE_ALERT_MS,
+  SETTLER_STALE_WARN_MS,
+  settlerFreshness,
   type LookupOutcome,
   type PreparedSubmission,
   type SettleCandidate,
@@ -56,12 +65,28 @@ import {
   runDueRule,
   settlerConfig,
 } from '../../convex/tabSettler'
+import {
+  DEFAULT_SETTLE_AFTER_MS,
+  MAX_DRAIN_RUNS,
+  MAX_SETTLE_FOLLOW_UPS,
+  SETTLE_CRON_MINUTES,
+  nextRun,
+  settleAfterAcceptMs,
+} from '../../convex/lib/chain/settleSchedule'
+import crons from '../../convex/crons'
+import { createBackendRpcClient } from '../../convex/lib/chain/rpc'
+import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import shared from '../../contracts/shared/test-vectors.json'
 import { rpcEventId } from './coreEvents'
 import { fakeRpcFetch } from './fixtures'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
+
+// The settler action's two outside parts, kept as they are unless a test
+// replaces them: the tests of the action itself run it against the fake Tab.
+vi.mock('../../convex/lib/chain/settlementSubmitter', { spy: true })
+vi.mock('../../convex/lib/chain/rpc', { spy: true })
 
 /** `t.run` with the app's typed database context. */
 function run<R>(
@@ -421,6 +446,12 @@ class FakeTab {
   balance = new Map<string, bigint>()
   expiredKeys = new Set<string>()
   poisoned = new Set<string>()
+  /** Writers whose vouchers are skipped with a reason nothing handles (5). */
+  notAccepted = new Set<string>()
+  /** `reader|writer` pairs skipped with that same reason. */
+  notAcceptedPairs = new Set<string>()
+  /** Writers whose vouchers the transaction answers with no event at all. */
+  silent = new Set<string>()
   txs = new Map<
     string,
     { vouchers: SettleVoucher[]; included: boolean; events: Applied[] }
@@ -460,6 +491,14 @@ class FakeTab {
             ['reason', u32(reason)],
           ]),
         })
+      if (this.silent.has(v.writer)) continue
+      if (
+        this.notAccepted.has(v.writer) ||
+        this.notAcceptedPairs.has(`${v.reader}|${v.writer}`)
+      ) {
+        skip(5)
+        continue
+      }
       if (this.expiredKeys.has(`${v.reader}|${v.keyId}`)) {
         skip(2)
         continue
@@ -674,7 +713,7 @@ describe('due rules and ordering', () => {
     voucher: {} as SettleCandidate['voucher'],
     paidOnChain: '0',
     unsettledAmount: '1000000',
-    oldestUnsettledAt: T0 - 60_000,
+    oldestUnsettledAt: T0 - 10_000,
     accountStatus: 'OPEN',
     settleBy: LEDGER + 20 * DAY_LEDGERS,
     ...o,
@@ -787,7 +826,7 @@ describe('due rules and ordering', () => {
   it('submits due pairs in that order, at most 32 per settlement', async () => {
     const t = convexTest(schema, modules)
     const fake = new FakeTab()
-    const young = await seedPair(t)
+    const young = await seedPair(t, { ageMs: 10_000 })
     const closing = await seedPair(t, { accountStatus: 'CLOSING' })
     const expiring = await seedPair(t, { windowLedgers: DAY_LEDGERS })
     const aged = await Promise.all(
@@ -1272,6 +1311,904 @@ describe('key windows and starvation', () => {
   }, 30_000)
 })
 
+describe('settlement soon after acceptance, by default', () => {
+  const OFF = { TAB_SETTLE_AFTER_ACCEPT_MS: 'off' }
+  /** Old enough for the fallback run's rule, young for nothing else. */
+  const DUE = DUE_AGE_MS + 10_000
+
+  async function scheduledRuns(t: T) {
+    return run(t, async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.name.includes('tabSettler')
+      )
+    )
+  }
+
+  it('waits 15 seconds by default, and only off holds it', () => {
+    expect(DEFAULT_SETTLE_AFTER_MS).toBe(15_000)
+    expect(settleAfterAcceptMs({})).toBe(15_000)
+    expect(settleAfterAcceptMs({ TAB_SETTLE_AFTER_ACCEPT_MS: '20000' })).toBe(
+      20_000
+    )
+    // A value that is not a delay in range never slows settlement.
+    for (const raw of ['50', '700000', 'abc', '15s', '-1', '']) {
+      expect(settleAfterAcceptMs({ TAB_SETTLE_AFTER_ACCEPT_MS: raw })).toBe(
+        15_000
+      )
+    }
+    for (const raw of ['off', ' off ', 'OFF', 'Off']) {
+      expect(settleAfterAcceptMs({ TAB_SETTLE_AFTER_ACCEPT_MS: raw })).toBe(
+        null
+      )
+    }
+  })
+
+  it('makes a pair due for the fallback run at 30 seconds of age', () => {
+    expect(DUE_AGE_MS).toBe(30_000)
+    expect(runDueRule(false, {})).toEqual({ ageMs: 30_000, amount: DUE_AMOUNT })
+    expect(runDueRule(true, {})).toEqual({ ageMs: 0, amount: DUE_AMOUNT })
+  })
+
+  it('runs the fallback every minute', () => {
+    expect(SETTLE_CRON_MINUTES).toBe(1)
+    expect(crons.crons['settle due tab vouchers']!.schedule).toEqual({
+      type: 'interval',
+      minutes: 1,
+    })
+  })
+
+  it('holds the age and amount rules while off, and still settles closing tabs and ending keys', async () => {
+    for (const requested of [true, false]) {
+      expect(runDueRule(requested, OFF)).toEqual(HOLD_DUE_RULE)
+      // The thresholds a deployment set do not undo the hold.
+      expect(
+        runDueRule(requested, {
+          ...OFF,
+          TAB_SETTLE_DUE_AGE_MS: '0',
+          TAB_SETTLE_DUE_AMOUNT: '0',
+        })
+      ).toEqual(HOLD_DUE_RULE)
+    }
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const aged = await seedPair(t, { ageMs: 24 * 60 * 60 * 1000 })
+    const large = await seedPair(t, { amounts: [BigInt(600) * XLM] })
+    const closing = await seedPair(t, { accountStatus: 'CLOSING' })
+    const ending = await seedPair(t, { windowLedgers: DAY_LEDGERS })
+    for (const requested of [true, false]) {
+      await runSettlementCycle(
+        depsFor(t, fake, { due: runDueRule(requested, OFF) })
+      )
+    }
+    const settled = [...fake.txs.values()].flatMap((tx) =>
+      tx.vouchers.map((v) => v.writer)
+    )
+    expect(settled.sort()).toEqual([closing.writer, ending.writer].sort())
+    for (const held of [aged, large]) {
+      expect(await voucher(t, held.voucherId)).toMatchObject({
+        paidOnChain: '0',
+        settleQueue: 'ready',
+        unsettled: true,
+      })
+    }
+    // The hold ends with the setting: the next fallback run settles both.
+    const after = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(after).toMatchObject({ status: 'confirmed', submitted: 2 })
+  })
+
+  it('settles nothing twice when a requested run and the fallback run meet', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { ageMs: DUE })
+    const [x, y] = await Promise.all([
+      runSettlementCycle(depsFor(t, fake, { due: runDueRule(true, {}) })),
+      runSettlementCycle(depsFor(t, fake, { due: runDueRule(false, {}) })),
+    ])
+    expect([x.status, y.status].sort()).toEqual(['busy', 'confirmed'])
+    // The fallback a minute later finds the pair settled.
+    const later = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(later.status).toBe('nothing_due')
+    expect(fake.calls).toMatchObject({ prepare: 1, send: 1 })
+    expect(fake.balance.get(pair.reader)).toBe(
+      BigInt(1_000) * XLM - pair.cumulative
+    )
+    expect(await settlements(t)).toHaveLength(1)
+  })
+
+  it('sends nothing new for a pair whose settlement is still open when the fallback runs', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { ageMs: DUE })
+    // The requested run sends, and its result is not known when it ends.
+    fake.pendingLookups = 2
+    const requested = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(true, {}) })
+    )
+    expect(requested.status).toBe('pending')
+    expect((await voucher(t, pair.voucherId)).settleQueue).not.toBe('ready')
+    const fallback = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(fallback).toMatchObject({ resumed: 1, submitted: 0 })
+    expect(fake.calls).toMatchObject({ prepare: 1, send: 1 })
+    expect(fake.balance.get(pair.reader)).toBe(
+      BigInt(1_000) * XLM - pair.cumulative
+    )
+    expect(await voucher(t, pair.voucherId)).toMatchObject({
+      paidOnChain: pair.cumulative.toString(),
+      settleQueue: 'done',
+    })
+    expect((await settlements(t)).map((s) => s.status)).toEqual(['CONFIRMED'])
+  })
+
+  it('starts the next run at once when a confirmed run left pairs due', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    await seedPairs(t, 40, { ageMs: DUE })
+    const runs: Array<[string, number, number]> = []
+    let requested = false
+    let followUp = 0
+    for (;;) {
+      const r = await runSettlementCycle(
+        depsFor(t, fake, { due: runDueRule(requested, {}) })
+      )
+      runs.push([r.status, r.submitted, r.remainingDue])
+      if (nextRun(r, { requested, followUp }) !== 'drain') break
+      requested = true
+      followUp++
+    }
+    expect(runs).toEqual([
+      ['confirmed', MAX_SETTLE_BATCH, 8],
+      ['confirmed', 8, 0],
+    ])
+    expect(fake.calls.send).toBe(2)
+  })
+
+  it('schedules a drain run with no delay, and none while held or disabled', async () => {
+    const t = convexTest(schema, modules)
+    expect(
+      await t.mutation(internal.tabSettlement.requestDrain, { followUp: 1 })
+    ).toBe(true)
+    const [drain, ...rest] = await scheduledRuns(t)
+    expect(rest).toEqual([])
+    expect(drain!.args[0]).toEqual({ requested: true, followUp: 1 })
+    expect(drain!.scheduledTime).toBeLessThanOrEqual(Date.now())
+    // It takes no request lease: an acceptance still schedules its own run.
+    const lease = await run(t, async (ctx) =>
+      ctx.db.query('chainLeases').collect()
+    )
+    expect(lease).toEqual([])
+
+    expect(
+      await t.mutation(internal.tabSettlement.requestDrain, {
+        followUp: MAX_DRAIN_RUNS + 1,
+      })
+    ).toBe(false)
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', 'off')
+    expect(
+      await t.mutation(internal.tabSettlement.requestDrain, { followUp: 1 })
+    ).toBe(false)
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    vi.stubEnv('SETTLEMENT_ENABLED', '')
+    expect(
+      await t.mutation(internal.tabSettlement.requestDrain, { followUp: 1 })
+    ).toBe(false)
+    expect(await scheduledRuns(t)).toHaveLength(1)
+  })
+
+  it('bounds a chain of runs: a drain stops at its cap and a busy run at its own', () => {
+    const left = {
+      status: 'confirmed' as const,
+      submitted: MAX_SETTLE_BATCH,
+      rejected: 0,
+      resumed: 0,
+      swept: 0,
+      remainingDue: 5,
+      settled: MAX_SETTLE_BATCH,
+    }
+    // A run that always leaves pairs due starts at most MAX_DRAIN_RUNS more.
+    let followUp = 0
+    while (nextRun(left, { requested: true, followUp }) === 'drain') followUp++
+    expect(followUp).toBe(MAX_DRAIN_RUNS)
+    expect(MAX_DRAIN_RUNS).toBe(20)
+    // A confirmed run that paid no pair starts and continues no chain.
+    for (const followUp of [0, 1, MAX_DRAIN_RUNS - 1]) {
+      expect(
+        nextRun({ ...left, settled: 0 }, { requested: true, followUp })
+      ).toBe(null)
+      expect(
+        nextRun({ ...left, settled: 0 }, { requested: false, followUp })
+      ).toBe(null)
+    }
+    expect(
+      nextRun({ ...left, settled: 1 }, { requested: false, followUp: 0 })
+    ).toBe('drain')
+    expect(
+      nextRun({ ...left, remainingDue: 0 }, { requested: true, followUp: 0 })
+    ).toBe(null)
+    // Only a confirmed run drains: a failed or pending one never starts
+    // another at once.
+    for (const status of [
+      'failed',
+      'expired',
+      'nothing_due',
+      'idle',
+    ] as const) {
+      expect(
+        nextRun({ ...left, status }, { requested: true, followUp: 0 })
+      ).toBe(null)
+    }
+    // A requested run that met another run asks again later, a few times.
+    for (const status of ['busy', 'pending'] as const) {
+      const r = { ...left, status }
+      expect(nextRun(r, { requested: true, followUp: 0 })).toBe('follow-up')
+      expect(
+        nextRun(r, { requested: true, followUp: MAX_SETTLE_FOLLOW_UPS })
+      ).toBe(null)
+      expect(nextRun(r, { requested: false, followUp: 0 })).toBe(null)
+    }
+  })
+
+  it('never settles in a drain run while another run is in flight', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    await seedPairs(t, 3, { ageMs: DUE })
+    expect(
+      await t.mutation(internal.tabSettlement.acquireSettlerLease, {
+        holder: 'a run in flight',
+      })
+    ).toBe(true)
+    const drain = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(true, {}) })
+    )
+    expect(drain).toMatchObject({ status: 'busy', submitted: 0 })
+    expect(fake.calls).toMatchObject({ simulate: 0, prepare: 0, send: 0 })
+    // A busy drain run does not drain again; it asks once more, later.
+    expect(nextRun(drain, { requested: true, followUp: 3 })).toBe('follow-up')
+    expect(nextRun(drain, { requested: true, followUp: 6 })).toBe(null)
+  })
+
+  it('leaves the pairs of a failed run due for the next run', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pairs = [
+      await seedPair(t, { ageMs: DUE }),
+      await seedPair(t, { ageMs: DUE }),
+    ]
+    fake.simulateSystemic = 'HostError: Error(Contract, #1)'
+    const failed = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(true, {}) })
+    )
+    expect(failed).toMatchObject({ status: 'failed', submitted: 0 })
+    expect(nextRun(failed, { requested: true, followUp: 0 })).toBe(null)
+    for (const p of pairs) {
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        paidOnChain: '0',
+        settleQueue: 'ready',
+        state: 'ACTIVE',
+      })
+    }
+    // A run that throws (the network, the process) leaves them as well.
+    fake.simulateSystemic = null
+    fake.prepareThrows = true
+    await expect(
+      runSettlementCycle(depsFor(t, fake, { due: runDueRule(true, {}) }))
+    ).rejects.toThrow('process stopped')
+    fake.prepareThrows = false
+    // The fallback run: the unrecorded settlement fails, the pairs are freed.
+    await runSettlementCycle(depsFor(t, fake, { due: runDueRule(false, {}) }))
+    const next = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(next.status).not.toBe('failed')
+    for (const p of pairs) {
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        paidOnChain: p.cumulative.toString(),
+        settleQueue: 'done',
+      })
+      expect(fake.balance.get(p.reader)).toBe(
+        BigInt(1_000) * XLM - p.cumulative
+      )
+    }
+  })
+
+  it('sends and simulates nothing in a fallback run with nothing due', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    await seedPair(t, { ageMs: 10_000 })
+    const r = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(r).toMatchObject({
+      status: 'nothing_due',
+      submitted: 0,
+      remainingDue: 0,
+    })
+    expect(fake.calls).toEqual({ simulate: 0, prepare: 0, send: 0, lookup: 0 })
+  })
+
+  it('alerts when the oldest unsettled tip is 5 minutes old, and again at 1 hour', async () => {
+    expect([...LAG_ALERT_MS]).toEqual([5 * 60_000, 60 * 60_000])
+    for (const [ageMs, thresholdMs] of [
+      [4 * 60_000, null],
+      [6 * 60_000, 5 * 60_000],
+      [61 * 60_000, 60 * 60_000],
+    ] as const) {
+      const t = convexTest(schema, modules)
+      await seedPair(t, { ageMs })
+      const deps = depsFor(t, new FakeTab(), { due: HOLD_DUE_RULE })
+      await runSettlementCycle(deps)
+      const lag = deps.logs.filter((l) => l.code === 'TAB_SETTLER_LAG')
+      expect(lag.map((l) => l.thresholdMs)).toEqual(
+        thresholdMs === null ? [] : [thresholdMs]
+      )
+    }
+  })
+
+  // ---- The action itself, against the fake Tab ----
+
+  /** Runs the real `settleDue` action with the fake Tab behind it. */
+  function wireAction(fake: FakeTab) {
+    vi.stubEnv('TAB_SETTLER_SECRET', SETTLER.secret())
+    vi.mocked(localKeySubmitter).mockImplementation(() => fake.submitter())
+    vi.mocked(createBackendRpcClient).mockImplementation(
+      () =>
+        ({
+          getHealth: async () => ({
+            latestLedger: fake.ledger,
+            latestLedgerCloseTime: fake.closeTime,
+          }),
+        }) as never
+    )
+  }
+  afterEach(() => {
+    vi.mocked(localKeySubmitter).mockReset()
+    vi.mocked(createBackendRpcClient).mockReset()
+  })
+
+  /** Calls the action and moves the fake clock until it has ended. */
+  async function settleDueNow(t: T, args: { requested?: boolean } = {}) {
+    let ended = false
+    const call = t.action(internal.tabSettler.settleDue, args)
+    call.then(
+      () => (ended = true),
+      () => (ended = true)
+    )
+    while (!ended) await vi.advanceTimersByTimeAsync(1_000)
+    return call
+  }
+
+  /** Moves the fake clock until no scheduled settler run is waiting or running. */
+  async function untilChainEnds(t: T) {
+    for (let i = 0; i < 2_000; i++) {
+      const open = (await scheduledRuns(t)).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+      if (open.length === 0) return
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    throw new Error('the chain of settler runs did not end')
+  }
+
+  async function readyCount(t: T) {
+    return run(
+      t,
+      async (ctx) =>
+        (await ctx.db.query('tabVouchers').collect()).filter(
+          (v) => v.settleQueue === 'ready'
+        ).length
+    )
+  }
+
+  it('the action stops a chain after 20 drains: 21 runs, 672 vouchers, then nothing', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    // More than 21 batches are due at once.
+    const PAIRS = 21 * MAX_SETTLE_BATCH + 28
+    await seedPairs(t, PAIRS, { ageMs: DUE })
+    const first = await settleDueNow(t)
+    expect(first).toMatchObject({
+      status: 'confirmed',
+      submitted: MAX_SETTLE_BATCH,
+      settled: MAX_SETTLE_BATCH,
+    })
+    expect((first as { remainingDue: number }).remainingDue).toBeGreaterThan(0)
+    await untilChainEnds(t)
+
+    const jobs = await scheduledRuns(t)
+    // Each run handed the next its own count plus one: 1 to 20, no more.
+    expect(jobs.map((j) => j.args[0])).toEqual(
+      Array.from({ length: MAX_DRAIN_RUNS }, (_, i) => ({
+        requested: true,
+        followUp: i + 1,
+      }))
+    )
+    expect(new Set(jobs.map((j) => j.state.kind))).toEqual(new Set(['success']))
+    expect(fake.calls.send).toBe(MAX_DRAIN_RUNS + 1)
+    expect(await readyCount(t)).toBe(
+      PAIRS - (MAX_DRAIN_RUNS + 1) * MAX_SETTLE_BATCH
+    )
+    // Nothing is waiting: the chain is over until the next fallback run.
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await scheduledRuns(t)).toHaveLength(MAX_DRAIN_RUNS)
+
+    // The next fallback run starts a new chain and settles the rest.
+    const next = await settleDueNow(t)
+    expect(next).toMatchObject({
+      status: 'confirmed',
+      submitted: 28,
+      remainingDue: 0,
+    })
+    await untilChainEnds(t)
+    expect(await scheduledRuns(t)).toHaveLength(MAX_DRAIN_RUNS)
+    expect(await readyCount(t)).toBe(0)
+  }, 180_000)
+
+  it('the action asks again after a busy run with its count plus one, five times at most', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '1000')
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    await seedPairs(t, 2, { ageMs: DUE })
+    // Another run holds the settler lease and never ends.
+    await t.mutation(internal.tabSettlement.acquireSettlerLease, {
+      holder: 'a run that stopped',
+    })
+    expect(await settleDueNow(t, { requested: true })).toMatchObject({
+      status: 'busy',
+    })
+    // Six seconds: every follow-up has run, and the lease (8 minutes) holds.
+    for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(1_000)
+    await untilChainEnds(t)
+    const jobs = await scheduledRuns(t)
+    expect(jobs.map((j) => j.args[0])).toEqual(
+      Array.from({ length: MAX_SETTLE_FOLLOW_UPS }, (_, i) => ({
+        requested: true,
+        followUp: i + 1,
+      }))
+    )
+    expect(fake.calls.send).toBe(0)
+  }, 60_000)
+
+  it('a run that confirms and pays nothing starts no chain, and parks what it cannot pay', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    // 33 pairs the contract skips for a reason nothing handles, oldest
+    // first, and 7 pairs that can settle behind them.
+    const stuck = []
+    for (let i = 0; i < 33; i++) {
+      stuck.push(await seedPair(t, { ageMs: DUE + 60_000 }))
+    }
+    for (const p of stuck) fake.notAccepted.add(p.writer)
+    const good = []
+    for (let i = 0; i < 7; i++) good.push(await seedPair(t, { ageMs: DUE }))
+
+    const first = await settleDueNow(t)
+    expect(first).toMatchObject({
+      status: 'confirmed',
+      submitted: MAX_SETTLE_BATCH,
+      settled: 0,
+      remainingDue: 8,
+    })
+    await untilChainEnds(t)
+    // One transaction, and no run scheduled after it.
+    expect(await scheduledRuns(t)).toEqual([])
+    expect(fake.calls.send).toBe(1)
+    // The 32 it carried are parked: out of the queue, their money untouched.
+    for (const p of stuck.slice(0, MAX_SETTLE_BATCH)) {
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        settleQueue: 'blocked',
+        lastSkipReason: 'NOT_ACCEPTED',
+        state: 'ACTIVE',
+        paidOnChain: '0',
+        unsettled: true,
+      })
+      expect(await receipts(t, p)).toEqual(['ACCEPTED'])
+    }
+    expect((await voucher(t, stuck[32]!.voucherId)).settleQueue).toBe('ready')
+
+    // The next fallback run reaches the pairs that can settle.
+    const second = await settleDueNow(t)
+    expect(second).toMatchObject({
+      status: 'confirmed',
+      submitted: 8,
+      settled: 7,
+    })
+    await untilChainEnds(t)
+    for (const p of good) {
+      expect(await voucher(t, p.voucherId)).toMatchObject({
+        paidOnChain: p.cumulative.toString(),
+        settleQueue: 'done',
+      })
+    }
+    expect((await voucher(t, stuck[32]!.voucherId)).settleQueue).toBe('blocked')
+    // Nothing is sent again for the parked pairs.
+    expect(await settleDueNow(t)).toMatchObject({ status: 'nothing_due' })
+    expect(fake.calls.send).toBe(2)
+    expect(await scheduledRuns(t)).toEqual([])
+  }, 60_000)
+
+  it('parks a pair that a confirmed transaction did not answer for', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const quiet = await seedPair(t, { ageMs: DUE })
+    const paid = await seedPair(t, { ageMs: DUE })
+    fake.silent.add(quiet.writer)
+    const r = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(r).toMatchObject({ status: 'confirmed', submitted: 2, settled: 1 })
+    expect(await voucher(t, quiet.voucherId)).toMatchObject({
+      settleQueue: 'blocked',
+      lastSkipReason: 'UNKNOWN',
+      state: 'ACTIVE',
+      paidOnChain: '0',
+    })
+    expect(await voucher(t, paid.voucherId)).toMatchObject({
+      settleQueue: 'done',
+      paidOnChain: paid.cumulative.toString(),
+    })
+    const again = await runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}) })
+    )
+    expect(again.status).toBe('nothing_due')
+    expect(fake.calls.send).toBe(1)
+  })
+
+  it('while held, logs the lag about once an hour, not in every fallback run', async () => {
+    expect(FALLBACK_STEP_MS).toBe(SETTLE_CRON_MINUTES * 60_000)
+    // Not held: every run that sees the lag says so.
+    expect(logsLag(6 * 60_000, false)).toBe(true)
+    expect(logsLag(7 * 60_000, false)).toBe(true)
+    // Held: the run in which the lag passes 5 minutes, 1 hour, 2 hours...
+    const minutes = (n: number) => n * 60_000 + 1
+    const logged = []
+    for (let m = 1; m <= 6 * 60; m++)
+      if (logsLag(minutes(m), true)) logged.push(m)
+    expect(logged).toEqual([5, 60, 120, 180, 240, 300, 360])
+
+    // The same through the run: three hours held, one fallback run a minute.
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    await seedPair(t, { ageMs: 1 })
+    const deps = depsFor(t, fake, {
+      due: runDueRule(false, { TAB_SETTLE_AFTER_ACCEPT_MS: 'off' }),
+    })
+    for (let m = 1; m <= 180; m++) {
+      vi.advanceTimersByTime(FALLBACK_STEP_MS)
+      await runSettlementCycle(deps)
+    }
+    const lag = deps.logs.filter((l) => l.code === 'TAB_SETTLER_LAG')
+    expect(lag.map((l) => l.thresholdMs)).toEqual([
+      5 * 60_000,
+      60 * 60_000,
+      60 * 60_000,
+      60 * 60_000,
+    ])
+    expect(fake.calls.send).toBe(0)
+  }, 60_000)
+
+  // ---- Parked pairs: a slow, bounded way back ----
+
+  /** One fallback run, built from nothing each time: no state but the rows. */
+  const fallbackRun = (t: T, fake: FakeTab) =>
+    runSettlementCycle(
+      depsFor(t, fake, { due: runDueRule(false, {}), returnParked: true })
+    )
+  const MINUTE = 60_000
+
+  it('pays a parked pair that would now settle an hour later, with no deposit', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const pair = await seedPair(t, { ageMs: DUE })
+    fake.notAccepted.add(pair.writer)
+    expect(await fallbackRun(t, fake)).toMatchObject({
+      status: 'confirmed',
+      settled: 0,
+    })
+    const row = await voucher(t, pair.voucherId)
+    expect(row).toMatchObject({
+      settleQueue: 'blocked',
+      parked: { returns: 0, reason: 'NOT_ACCEPTED' },
+    })
+    // Parked when its settlement ended, a moment after the run began.
+    const since = row.parked!.since
+    expect(since - Date.now()).toBeGreaterThanOrEqual(0)
+    expect(since - Date.now()).toBeLessThan(MINUTE)
+    expect(row.parked!.retryAt).toBe(since + PARK_RETRY_MS)
+    // The cause passes. Until a full hour has gone, every fallback run
+    // leaves it parked.
+    fake.notAccepted.clear()
+    for (let m = 1; m <= 60; m++) {
+      vi.advanceTimersByTime(MINUTE)
+      expect((await fallbackRun(t, fake)).status).toBe('nothing_due')
+    }
+    expect(fake.calls.send).toBe(1)
+    // The first fallback run a full hour after it was parked takes it back,
+    // and it is paid: within an hour and a minute, with no deposit.
+    vi.advanceTimersByTime(MINUTE)
+    expect(await fallbackRun(t, fake)).toMatchObject({
+      status: 'confirmed',
+      submitted: 1,
+      settled: 1,
+    })
+    const paid = await voucher(t, pair.voucherId)
+    expect(paid).toMatchObject({
+      paidOnChain: pair.cumulative.toString(),
+      settleQueue: 'done',
+    })
+    expect(paid.parked).toBeUndefined()
+    expect(await receipts(t, pair)).toEqual(['SETTLED'])
+  }, 60_000)
+
+  it('a pair that keeps being skipped costs six more places an hour apart, then stays parked', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const stuck = await seedPair(t, { ageMs: DUE })
+    fake.notAccepted.add(stuck.writer)
+    await fallbackRun(t, fake)
+    const sentAtMinute: number[] = []
+    for (let m = 1; m <= 10 * 60; m++) {
+      vi.advanceTimersByTime(MINUTE)
+      const before = fake.calls.send
+      await fallbackRun(t, fake)
+      if (fake.calls.send > before) sentAtMinute.push(m)
+      // The count is on the row: each run above was built from nothing.
+      if (m === 190) {
+        expect((await voucher(t, stuck.voucherId)).parked).toMatchObject({
+          returns: 3,
+        })
+      }
+    }
+    // Each return comes with the first fallback run a full hour after the
+    // pair was parked again: an hour and a minute apart, six times.
+    expect(sentAtMinute).toEqual([61, 122, 183, 244, 305, 366])
+    expect(MAX_PARK_RETURNS).toBe(6)
+    expect(await voucher(t, stuck.voucherId)).toMatchObject({
+      settleQueue: 'blocked',
+      state: 'ACTIVE',
+      paidOnChain: '0',
+      parked: { returns: MAX_PARK_RETURNS, retryAt: null },
+    })
+    expect(await receipts(t, stuck)).toEqual(['ACCEPTED'])
+    expect(fake.calls.send).toBe(1 + MAX_PARK_RETURNS)
+  }, 180_000)
+
+  it('a returned pair comes last in its batch and never takes a good pair’s place', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const stuck = await seedPair(t, { ageMs: 24 * 60 * MINUTE })
+    fake.notAccepted.add(stuck.writer)
+    await fallbackRun(t, fake)
+    vi.advanceTimersByTime(PARK_RETRY_MS + MINUTE)
+    // Five good pairs are due with it: they go first, though it is far older.
+    const few = []
+    for (let i = 0; i < 5; i++) few.push(await seedPair(t, { ageMs: DUE }))
+    await fallbackRun(t, fake)
+    const second = [...fake.txs.values()][1]!.vouchers.map((v) => v.writer)
+    expect(second).toHaveLength(6)
+    expect(second[5]).toBe(stuck.writer)
+    expect(second.slice(0, 5).sort()).toEqual(few.map((p) => p.writer).sort())
+
+    // A full batch of good pairs: the returned pair takes no place in it.
+    vi.advanceTimersByTime(PARK_RETRY_MS + MINUTE)
+    await seedPairs(t, MAX_SETTLE_BATCH, { ageMs: DUE })
+    const full = await fallbackRun(t, fake)
+    expect(full).toMatchObject({
+      submitted: MAX_SETTLE_BATCH,
+      settled: MAX_SETTLE_BATCH,
+      remainingDue: 1,
+    })
+    const third = [...fake.txs.values()][2]!.vouchers.map((v) => v.writer)
+    expect(third).not.toContain(stuck.writer)
+    // It goes with the next run, alone.
+    await fallbackRun(t, fake)
+    expect([...fake.txs.values()][3]!.vouchers.map((v) => v.writer)).toEqual([
+      stuck.writer,
+    ])
+  }, 60_000)
+
+  it('leaves a pair parked for a short payment to the reader’s deposit', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const short = await seedPair(t, { ageMs: DUE })
+    fake.balance.set(short.reader, BigInt(0))
+    await fallbackRun(t, fake)
+    const row = await voucher(t, short.voucherId)
+    expect(row).toMatchObject({
+      settleQueue: 'blocked',
+      lastSkipReason: 'SHORTFALL',
+    })
+    expect(row.parked).toBeUndefined()
+    // The balance is there again, but no deposit was indexed: nothing returns it.
+    fake.balance.delete(short.reader)
+    for (let h = 1; h <= 3; h++) {
+      vi.advanceTimersByTime(PARK_RETRY_MS + MINUTE)
+      expect((await fallbackRun(t, fake)).status).toBe('nothing_due')
+    }
+    expect(fake.calls.send).toBe(1)
+    expect((await voucher(t, short.voucherId)).settleQueue).toBe('blocked')
+  })
+
+  it('only the fallback run puts a parked pair back, and not while settlement is held', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    wireAction(fake)
+    const pair = await seedPair(t, { ageMs: DUE })
+    fake.notAccepted.add(pair.writer)
+    await settleDueNow(t)
+    fake.notAccepted.clear()
+    await vi.advanceTimersByTimeAsync(PARK_RETRY_MS + MINUTE)
+    const returnsNow = async () =>
+      (await voucher(t, pair.voucherId)).parked?.returns
+    // A run that an acceptance asked for does not.
+    await settleDueNow(t, { requested: true })
+    expect(await returnsNow()).toBe(0)
+    // The fallback run does not while settlement is held.
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', 'off')
+    await settleDueNow(t)
+    expect(await returnsNow()).toBe(0)
+    expect(fake.calls.send).toBe(1)
+    // The hold ends: the fallback run takes it back and it is paid.
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    expect(await settleDueNow(t)).toMatchObject({
+      status: 'confirmed',
+      settled: 1,
+    })
+    expect((await voucher(t, pair.voucherId)).settleQueue).toBe('done')
+  }, 60_000)
+
+  it('shows parked pairs in the settlement health reads, apart from short ones', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const writer = newAddress()
+    const early = await seedPair(t, { writer, ageMs: DUE })
+    const short = await seedPair(t, { writer, ageMs: DUE })
+    // One pair of this writer is parked, the other is short.
+    fake.balance.set(short.reader, BigInt(0))
+    fake.notAcceptedPairs.add(`${early.reader}|${writer}`)
+    await fallbackRun(t, fake)
+    const firstParkedAt = (await voucher(t, early.voucherId)).parked!.since
+    expect((await voucher(t, short.voucherId)).lastSkipReason).toBe('SHORTFALL')
+
+    expect(await t.query(internal.tabSettlement.parkedPairs, {})).toEqual({
+      count: 1,
+      oldestSince: firstParkedAt,
+      exhausted: 0,
+      more: false,
+    })
+    const writerId = await run(t, async (ctx) =>
+      userIn(ctx, writer, Date.now())
+    )
+    const earnings = await t
+      .withIdentity({ subject: `${writerId}|session` })
+      .query(api.tabActivity.getMyTabEarnings, {})
+    expect(earnings).toMatchObject({
+      parkedPairs: 1,
+      oldestParkedAt: firstParkedAt,
+      shortfallPairs: 1,
+    })
+    // Each figure is the pending part of its own pairs, never the other's.
+    expect(earnings!.parkedNet).toBe(
+      (await voucher(t, early.voucherId)).pendingNet
+    )
+    expect(earnings!.shortfallNet).toBe(
+      (await voucher(t, short.voucherId)).pendingNet
+    )
+    // The writer can still fetch the voucher of the parked pair.
+    const own = await t
+      .withIdentity({ subject: `${writerId}|session` })
+      .query(api.tabs.getLatestVouchersForWriter, {})
+    expect(own!.vouchers.map((v) => v.reader).sort()).toEqual(
+      [early.reader, short.reader].sort()
+    )
+  })
+
+  describe('the fee for a day of 10,000 tips', () => {
+    // Fees of one settlement in stroops at 1, 8 and 32 vouchers, measured on
+    // testnet for pairs that settled before. A pair's first settlement
+    // writes new contract entries and costs more; that is not in this figure.
+    const MEASURED: Array<[number, number]> = [
+      [1, 14_082],
+      [8, 59_733],
+      [32, 188_626],
+    ]
+    const feeOf = (n: number): number => {
+      for (let i = 1; i < MEASURED.length; i++) {
+        const [n0, f0] = MEASURED[i - 1]!
+        const [n1, f1] = MEASURED[i]!
+        if (n <= n1) return f0 + ((n - n0) * (f1 - f0)) / (n1 - n0)
+      }
+      throw new Error('over the batch limit')
+    }
+    const DAY = 24 * 60 * 60 * 1000
+    const TIPS = 10_000
+    const WINDOW = settleAfterAcceptMs({})!
+
+    /**
+     * A day of tips at the given times, every one on a different pair, so no
+     * two share a voucher: the most vouchers these times can give. The first
+     * tip of a window schedules the run; the run and its drains settle what
+     * waits, in batches of at most 32.
+     */
+    function dayOf(arrivals: number[]) {
+      let stroops = 0
+      let transactions = 0
+      let waiting = 0
+      let runAt: number | null = null
+      const settle = () => {
+        while (waiting > 0) {
+          const batch = Math.min(waiting, MAX_SETTLE_BATCH)
+          stroops += feeOf(batch)
+          transactions++
+          waiting -= batch
+        }
+        runAt = null
+      }
+      for (const at of [...arrivals].sort((a, b) => a - b)) {
+        if (runAt !== null && at >= runAt) settle()
+        runAt ??= at + WINDOW
+        waiting++
+      }
+      settle()
+      return { transactions, xlm: stroops / 10_000_000 }
+    }
+
+    it('is about 9.3 XLM when the tips come at random times', () => {
+      // A fixed generator, so the figure does not move between runs.
+      let seed = 0x2f6e2b1
+      const random = () => {
+        seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff
+        return (seed + 1) / 0x80000001
+      }
+      const day = dayOf(Array.from({ length: TIPS }, () => random() * DAY))
+      expect(day.transactions).toBe(3_662)
+      expect(day.xlm).toBeGreaterThan(9.2)
+      expect(day.xlm).toBeLessThan(9.4)
+    })
+
+    it('is at most about 10.9 XLM whatever the timing', () => {
+      // The costliest day: as many windows as a day holds, each opened by
+      // one tip just after the last window closed, and the tips left over
+      // joining a window one each. A tip that joins a window adds less than
+      // 6,522 stroops, and less still from the ninth; a 33rd costs a new
+      // settlement, but only after 24 tips that each added about 5,370. So
+      // no window is worth filling: the day costs most when every
+      // settlement is as small as it can be.
+      const windows = Math.floor(DAY / (WINDOW + 1))
+      const opens = Array.from({ length: windows }, (_, i) => i * (WINDOW + 1))
+      const joins = opens
+        .slice(0, TIPS - windows)
+        .map((at) => at + WINDOW - 1_000)
+      const worst = dayOf([...opens, ...joins])
+      expect(opens.length + joins.length).toBe(TIPS)
+      expect(worst.transactions).toBe(windows)
+      expect(worst.xlm).toBeGreaterThan(10.8)
+      expect(worst.xlm).toBeLessThan(10.9)
+      // Other shapes of the same day cost less: evenly spaced tips, and
+      // the same tips packed 33 to a window (a full batch and one more).
+      const even = dayOf(
+        Array.from({ length: TIPS }, (_, i) => (i * DAY) / TIPS)
+      )
+      expect(even.xlm).toBeGreaterThan(10.2)
+      expect(even.xlm).toBeLessThan(worst.xlm)
+      const packed = dayOf(
+        Array.from(
+          { length: TIPS },
+          (_, i) => Math.floor(i / 33) * (WINDOW + 1) + (i % 33)
+        )
+      )
+      expect(packed.xlm).toBeLessThan(even.xlm)
+    })
+  })
+})
+
 describe('guard and configuration', () => {
   it('does nothing unless SETTLEMENT_ENABLED and TAB_CONTRACT_ID are set, and never reads the key first', async () => {
     const t = convexTest(schema, modules)
@@ -1323,28 +2260,38 @@ describe('guard and configuration', () => {
         (params as { transaction: string }).transaction,
         'base64'
       )
-      const fn = ['config', 'paused', 'fee_bps', 'min_tip', 'threshold'].find(
-        (name) => bytes.includes(Buffer.from(name))
-      )
+      const fn = [
+        'get_role_member_count',
+        'get_role_member',
+        'config',
+        'paused',
+        'fee_bps',
+        'min_tip',
+        'threshold',
+      ].find((name) => bytes.includes(Buffer.from(name)))
       const retval =
-        fn === 'config'
-          ? mapOf([
-              [
-                'acceptor_keys',
-                xdr.ScVal.scvVec(
-                  keys.map((k) => xdr.ScVal.scvBytes(Buffer.from(k, 'hex')))
-                ),
-              ],
-              ['max_balance', i128(BigInt(10_000) * XLM)],
-              ['min_deposit', i128(XLM)],
-              ['token', new Address(TOKEN).toScVal()],
-              ['treasury', new Address(SETTLER.publicKey()).toScVal()],
-            ])
-          : fn === 'paused'
-            ? xdr.ScVal.scvBool(false)
-            : fn === 'fee_bps'
-              ? u32(250)
-              : i128(BigInt(1_000_000))
+        fn === 'get_role_member_count'
+          ? u32(1)
+          : fn === 'get_role_member'
+            ? new Address(SETTLER.publicKey()).toScVal()
+            : fn === 'config'
+              ? mapOf([
+                  [
+                    'acceptor_keys',
+                    xdr.ScVal.scvVec(
+                      keys.map((k) => xdr.ScVal.scvBytes(Buffer.from(k, 'hex')))
+                    ),
+                  ],
+                  ['max_balance', i128(BigInt(10_000) * XLM)],
+                  ['min_deposit', i128(XLM)],
+                  ['token', new Address(TOKEN).toScVal()],
+                  ['treasury', new Address(SETTLER.publicKey()).toScVal()],
+                ])
+              : fn === 'paused'
+                ? xdr.ScVal.scvBool(false)
+                : fn === 'fee_bps'
+                  ? u32(250)
+                  : i128(BigInt(1_000_000))
       return {
         latestLedger: LEDGER,
         results: [{ xdr: retval.toXdr('base64') }],
@@ -1359,6 +2306,7 @@ describe('guard and configuration', () => {
     )
     expect(config!.lastError ?? null).toBe(null)
     expect(config!.tabAcceptorKeys).toEqual(keys)
+    expect(config!.tabSettlers).toEqual([SETTLER.publicKey()])
     expect(errors.mock.calls.flat().join('')).not.toContain(
       'TAB_ACCEPTOR_MISMATCH'
     )
@@ -1366,5 +2314,167 @@ describe('guard and configuration', () => {
     vi.stubEnv('TAB_ACCEPTOR_SECRET', 'ef'.repeat(32))
     await t.action(internal.chain.config.refreshChainConfig, {})
     expect(errors.mock.calls.flat().join('')).toContain('TAB_ACCEPTOR_MISMATCH')
+  })
+})
+
+describe('settler freshness (#647)', () => {
+  const MIN = 60_000
+  const lastOkAt = (t: T) =>
+    run(t, async (ctx) => {
+      const lease = await ctx.db
+        .query('chainLeases')
+        .withIndex('by_name', (q) => q.eq('name', 'settler'))
+        .unique()
+      return lease?.lastOkAt ?? null
+    })
+
+  it('warns at 5 minutes and alerts at 24 hours, both well inside the 3-day withdrawal delay', () => {
+    expect(SETTLER_STALE_WARN_MS).toBe(5 * MIN)
+    // Five missed runs of the fallback, and the first lag alert.
+    expect(SETTLER_STALE_WARN_MS).toBe(5 * SETTLE_CRON_MINUTES * MIN)
+    expect(SETTLER_STALE_WARN_MS).toBe(LAG_ALERT_MS[0])
+    expect(SETTLER_STALE_ALERT_MS).toBe(24 * 60 * MIN)
+    // WITHDRAW_DELAY: 51,840 ledgers of about 5 s.
+    expect(SETTLER_STALE_ALERT_MS).toBeLessThan(51_840 * 5_000 - 24 * 60 * MIN)
+    expect(settlerFreshness(undefined, T0)).toEqual({
+      level: 'unknown',
+      lastOkAt: null,
+      ageMs: null,
+    })
+    const level = (ageMs: number) => settlerFreshness(T0 - ageMs, T0).level
+    expect(level(0)).toBe('ok')
+    expect(level(5 * MIN - 1)).toBe('ok')
+    expect(level(5 * MIN)).toBe('warning')
+    expect(level(24 * 60 * MIN - 1)).toBe('warning')
+    expect(level(24 * 60 * MIN)).toBe('alert')
+    // A clock behind the record reads as fresh, not negative.
+    expect(settlerFreshness(T0 + MIN, T0)).toMatchObject({
+      level: 'ok',
+      ageMs: 0,
+    })
+  })
+
+  it('records each run that does not fail, also with nothing due; not a busy, failed or thrown run', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    expect(await lastOkAt(t)).toBeNull()
+
+    expect((await runSettlementCycle(depsFor(t, fake))).status).toBe(
+      'nothing_due'
+    )
+    expect(await lastOkAt(t)).toBe(T0)
+
+    const p = await seedPair(t, { ageMs: OLD })
+    vi.advanceTimersByTime(10 * MIN)
+    fake.simulateSystemic = 'HostError: Error(Contract, #2000)'
+    expect((await runSettlementCycle(depsFor(t, fake))).status).toBe('failed')
+    fake.simulateSystemic = null
+    fake.simulateTransient = 1
+    await expect(runSettlementCycle(depsFor(t, fake))).rejects.toThrow(
+      'RPC 503'
+    )
+    // Another holder has the lease: this run does nothing.
+    const holder = depsFor(t, fake)
+    expect(await holder.ledger.acquireLease('someone-else')).toBe(true)
+    expect((await runSettlementCycle(holder)).status).toBe('busy')
+    await holder.ledger.releaseLease('someone-else')
+    expect(await lastOkAt(t)).toBe(T0)
+
+    vi.advanceTimersByTime(10 * MIN)
+    expect((await runSettlementCycle(depsFor(t, fake))).status).toBe(
+      'confirmed'
+    )
+    expect(await lastOkAt(t)).toBe(T0 + 20 * MIN)
+    expect((await voucher(t, p.voucherId)).paidOnChain).toBe(
+      p.cumulative.toString()
+    )
+    // An older time does not move it back.
+    await t.mutation(internal.tabSettlement.recordSettlerRun, { at: T0 })
+    expect(await lastOkAt(t)).toBe(T0 + 20 * MIN)
+  })
+
+  it('the operations view reads the age outside the settler, for operators only', async () => {
+    const t = convexTest(schema, modules)
+    const fake = new FakeTab()
+    const opsId = await run(t, (ctx) => userIn(ctx, newAddress(), T0))
+    const otherId = await run(t, (ctx) => userIn(ctx, newAddress(), T0))
+    vi.stubEnv('OPS_USER_IDS', String(opsId))
+    const read = (userId: Id<'users'>) =>
+      t
+        .withIdentity({ subject: `${userId}|session` })
+        .query(api.chain.settlerStatus.getSettlerFreshness, {})
+    expect(await t.query(api.chain.settlerStatus.getSettlerFreshness, {})).toBe(
+      null
+    )
+    expect(await read(otherId)).toBeNull()
+    // Settlement on and no run recorded: a warning, not "unknown".
+    expect(await read(opsId)).toMatchObject({
+      level: 'warning',
+      lastOkAt: null,
+      settlementEnabled: true,
+    })
+    await runSettlementCycle(depsFor(t, fake))
+    vi.advanceTimersByTime(31 * MIN)
+    expect(await read(opsId)).toMatchObject({
+      level: 'warning',
+      ageMs: 31 * MIN,
+      warnMs: SETTLER_STALE_WARN_MS,
+      alertMs: SETTLER_STALE_ALERT_MS,
+    })
+    // Settlement off: the cron does nothing and the age keeps growing.
+    vi.stubEnv('SETTLEMENT_ENABLED', '')
+    expect(await t.action(internal.tabSettler.settleDue, {})).toMatchObject({
+      status: 'disabled',
+    })
+    vi.advanceTimersByTime(24 * 60 * MIN)
+    expect(await read(opsId)).toMatchObject({
+      level: 'alert',
+      settlementEnabled: false,
+    })
+    expect(
+      await t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+    ).toMatchObject({ level: 'alert' })
+  })
+
+  it('review #662: a settler that fails every run from its first (TAB_SETTLER_UNAVAILABLE) shows a warning at once', async () => {
+    const t = convexTest(schema, modules)
+    const fresh = () =>
+      t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+    // Settlement off, nothing recorded: unknown, nothing to warn about.
+    vi.stubEnv('SETTLEMENT_ENABLED', '')
+    expect(await fresh()).toMatchObject({
+      level: 'unknown',
+      settlementEnabled: false,
+    })
+    // The cutover case: settlement on, the saved secret is not a seed.
+    vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+    vi.stubEnv('TAB_SETTLER_SECRET', '"not a seed"')
+    for (let run = 0; run < 4; run++) {
+      await expect(t.action(internal.tabSettler.settleDue, {})).rejects.toThrow(
+        'TAB_SETTLER_UNAVAILABLE'
+      )
+      expect(await lastOkAt(t)).toBeNull()
+      expect(await fresh(), `run ${run}`).toMatchObject({
+        level: 'warning',
+        lastOkAt: null,
+        ageMs: null,
+      })
+      vi.advanceTimersByTime(10 * MIN)
+    }
+    // With a good run before the failures, the warning comes 5 minutes on:
+    // five missed runs of the fallback.
+    await runSettlementCycle(depsFor(t, new FakeTab()))
+    const okAt = await lastOkAt(t)
+    expect(okAt).not.toBeNull()
+    for (let minutes = 1; minutes <= 7; minutes++) {
+      vi.advanceTimersByTime(SETTLE_CRON_MINUTES * MIN)
+      await expect(t.action(internal.tabSettler.settleDue, {})).rejects.toThrow(
+        'TAB_SETTLER_UNAVAILABLE'
+      )
+      expect(await lastOkAt(t)).toBe(okAt)
+      expect((await fresh()).level, `${minutes} min`).toBe(
+        minutes * MIN >= SETTLER_STALE_WARN_MS ? 'warning' : 'ok'
+      )
+    }
   })
 })

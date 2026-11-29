@@ -132,6 +132,55 @@ describe('a reconciliation with 200 keys and 200 pairs', () => {
   })
 })
 
+describe('a read that is refused and read again', () => {
+  it('after STALE_READ the next read waits for the next invocation: one read per invocation, three attempts, the refusal in the logs', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await tip(t, s, { cents: 10, keyId: 0 })
+    // Each attempt is 9 calls: marks of keys 0, 5, 25 and 45, account and
+    // gift at L0, one pair, account and gift at L1. Attempt k reads L0 =
+    // START + 20k and L1 = L0 + 10, and a key registration of the reader
+    // lies inside every window.
+    for (const ledger of [START + 5, START + 25, START + 45]) {
+      await ingest(
+        t,
+        ev.keyRegistered(READER, ledger - START, undefined, undefined, {
+          ledger,
+        })
+      )
+    }
+    await t.run(async (ctx) => {
+      const cursor = (await ctx.db.query('chainCursor').first())!
+      await ctx.db.patch(cursor._id, { lastLedger: START + 1000 })
+    })
+    const balance = BigInt((await account(t)).confirmedBalance)
+    const rpc = chainAt(balance, {
+      ledger: (n) => START + 20 * Math.floor(n / 9) + (n % 9 >= 6 ? 10 : 0),
+      gift: () => BigInt(0),
+      granted: () => false,
+    })
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const first = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
+    // The first read and its check, and no second read in this invocation.
+    expect(rpc.calls()).toBe(9)
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    expect(rpc.calls()).toBe(27)
+    const line = logged.find((l) => l.startsWith('tabReconcile.run result'))!
+    const parsed = JSON.parse(line.slice('tabReconcile.run result '.length))
+    expect(parsed.invocation).toBe(3)
+    expect(parsed.result).toMatchObject({
+      status: 'refused',
+      reason: 'STALE_READ',
+    })
+  })
+})
+
 describe('the read window', () => {
   async function snapshotAndRead(t: T) {
     const snap = (await t.query(internal.chain.tabReconcile.snapshot, {

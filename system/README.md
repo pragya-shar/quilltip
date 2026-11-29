@@ -71,6 +71,7 @@ search, the editor (`/write/<id>`), You (`/you`) and the line pager
 | A control shown but not usable now                                                   | `Button` or `IconButton` with `unavailable` (`true`, or the reason: "Not available yet"): it stays focusable, says `aria-disabled`, and a press does nothing; `IconButton` adds the reason to its name, `Button` gives it as the description. A caller's own `aria-disabled` counts too. Use `disabled` only for a control nobody should reach.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | A toast                                                                              | `showToast({ title, description, tone, action })` from `@/system/toast`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Focus to a title, status or result                                                   | `focusDestination(el)` from `@/system/inputModality`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| A line's band and flood outside a `PassageMark` (text the page wraps itself)         | `lineBand(marks, column, { ms, bleed, startedAt })` from `@/system/lineMotion` (load it with `loadLineMotion()` from `@/system/components/LineOverlay`, or a dynamic import: it is not in a page's first load) while the tip is on its way; `band.flood()` on the frame it is accepted, then show the mark's fill (`data-fresh` waits for the flood) and its check; `band.remove()` on a refusal. The bars sit in their own layer in the column (positioned and isolated, as `.qt-prose` is), never inside a paragraph, so nothing re-wraps.                                                                                                                                                                                                                                                                                                                  |
 
 ### A saved setting
 
@@ -87,7 +88,7 @@ Wire `TipControl` to `useTip(target, meta)` from `hooks/payments`:
 
 | Prop                      | From                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `state`                   | `controller.state`: `idle`, `holding` (the hold before sending, `{ phase: 'holding', amount }`), `sending`, `sent`, `failed`, `offline`, `needs-funds`, and `other` (`{ phase: 'other', words, amount, busy }`) for one more phase the money layer adds                                                                                                                                                                                                                                                                                                                                   |
+| `state`                   | `controller.state`: `idle`, `holding` (the hold before sending, `{ phase: 'holding', amount }`), `sending`, `sent`, `failed`, `offline`, `needs-funds`, and `other` (`{ phase: 'other', words, amount, busy, detail? }`, `detail` a second, smaller line inside the button) for one more phase the money layer adds                                                                                                                                                                                                                                                                       |
 | `amount`, `amounts`       | `controller.amount`, `controller.amounts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `onAmountChange`          | `controller.setAmount`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `onTip`                   | `controller.tip`; it is passed the amount the button states (`buttonAmount`), and the amount control shows only where the reader may choose it (`amountChoosable`: idle, failed, needs-funds)                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -121,16 +122,21 @@ rest on colour, or two that go together (`COMBINABLE`): a chosen line keeps
 other readers' fill (`['others-top', 'chosen']`), and a line can be kept and
 yours at once (`['mine', 'kept']`):
 
-| `state`                     | Look                                                         | Cue beyond colour                                              |
-| --------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------- |
-| `others-top` (with `count`) | soft fill                                                    | the tip count after the line, in marker-ink                    |
-| `others`                    | faint fill                                                   | none; the tip bar's row says "N tips on this line" when chosen |
-| `mine`                      | full marker                                                  | a check raised after the line                                  |
-| `kept`                      | marker-ink underline                                         | the underline                                                  |
-| `chosen`                    | ink underline                                                | the underline and an ink tick in the margin                    |
-| `holding` (with `holdKey`)  | a band filling the bottom of each line in turn over the hold | the band's growth and the "Sending $1" status                  |
-| `place`                     | a marker-ink tick in the margin that fades                   | the tick                                                       |
-| `share-line`                | dashed marker-ink underline                                  | the dash                                                       |
+| `state`                     | Look                                                                             | Cue beyond colour                                              |
+| --------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `others-top` (with `count`) | soft fill                                                                        | the tip count after the line, in marker-ink                    |
+| `others`                    | faint fill                                                                       | none; the tip bar's row says "N tips on this line" when chosen |
+| `mine`                      | full marker                                                                      | a check raised after the line                                  |
+| `kept`                      | marker-ink underline                                                             | the underline                                                  |
+| `chosen`                    | ink underline                                                                    | the underline and an ink tick in the margin                    |
+| `holding` (with `holdKey`)  | a band filling the bottom of each line in turn over the hold                     | the band's growth and the "Sending $1" status                  |
+| `mine` with `fresh`         | the band rises to full marker, line box by line box, then the fill and the check | the check, after the colour                                    |
+| `place`                     | a marker-ink tick in the margin that fades                                       | the tick                                                       |
+| `share-line`                | dashed marker-ink underline                                                      | the dash                                                       |
+
+`bandMs` sets the band's length when the wait is longer than the hold. The band and the flood are
+transforms on their own elements (`system/lineMotion`); with reduced motion the band keeps its growth
+over the hold (a rule) and the flood fades in place.
 
 Fills and underlines render with no script; the margin ticks and the band
 need it. No state moves the text: marks have no padding or margin (the fill
@@ -319,6 +325,16 @@ So a test that needs "a link home" uses
 on places and on desktop, and `getByRole('link', { name: /^Back to/ })` on a
 pushed screen on a phone; never `role=banner`.
 
+## The pushed header on scroll
+
+`PushedHeader` slides away on a scroll down and comes back on the reader's own scroll up (`shell/headerOnScroll.ts`). What counts as the reader's:
+
+1. **A gesture.** It starts with a wheel, a touch move, a scrolling key, or a press on the page's own scrollbar. It lasts until the scroll that input asked for has come and ended. A press on the page, or a key that does not scroll, ends it at once. The header carries `data-scrolling` while it lasts.
+2. **Keys that do not scroll the page.** A key a control uses itself is not a gesture: typing in a field, text area, select or the editor; arrows in a list, menu, slider, radio group or tabs; Space on a button, disclosure or switch. Neither is a key a script already handled (`preventDefault`). Space and arrows on a link or on the page do scroll.
+3. **The scrollbar.** Dragging a classic scrollbar (one that takes room beside the page) is the reader's scroll, so the header comes back when it is dragged up. Overlay scrollbars (macOS by default, phones) send the page no press. There the header comes back at the top, at the end, or on the next wheel or touch.
+4. **Never by script.** A place restored, an anchor landing or a `scrollTo` has no gesture, so it never brings the header back over the line it placed.
+5. **Focus.** Focus moved into the hidden header shows it at once, and the page does not move.
+
 ## Sheets, dialogs and focus
 
 `Sheet` and `Dialog` follow these rules; a surface that moves focus itself
@@ -341,7 +357,30 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    where the page put it. Lazily loaded sheets keep focus on the title after
    their body arrives. `e2e/helpers/modalFocus.ts` checks a modal by its role
    and its own `aria-labelledby`.
-5. **Focus after a payment starts.** Safari does not focus a button on
+5. **Back closes what is on top.** An open sheet or dialog is one history
+   entry at the same address (`useModal`, through `system/modalHistory.ts`).
+   - The browser's Back closes the topmost one through its `onClose`. The
+     page and its scroll position stay, the press hold applies, and focus
+     goes back to the opener.
+   - A close by its own controls (Close, Escape, an action, a drag) marks its
+     entry closed at once, with no asynchronous step that could race a
+     navigation started in the same task. Back steps over a closed entry, so
+     one Back after it leaves the page, and Back from a page reached by the
+     sheet's action returns to the page that was under the sheet.
+   - A sheet opened from inside a sheet adds an entry, and Back closes them
+     in order. A sheet that opens while the page is on a closed entry (one
+     replacing another, or a quick close and open) takes that entry over, so
+     repeats never grow the history.
+   - A sheet opened before the person did anything on the page (a deep link)
+     adds none. Forward after a Back-close reopens nothing. A page restored
+     from the back-forward cache closes its sheets.
+   - A sheet's own steps, changed by its state (Add money's steps), are not
+     entries: Back closes the whole sheet. A surface that wants Back to step
+     through its states asks the shell first.
+   - A surface does nothing for this: every sheet and dialog built on
+     `Sheet`, `Dialog` or `useModal` gets it. Never call `history.back()` to
+     close a sheet.
+6. **Focus after a payment starts.** Safari does not focus a button on
    click, so never rely on the pressed button holding focus. When a tip or
    any money act starts, move focus to its status ("Sending $1"); when it
    finishes, to the result ("Sent $1 to Tomás", or the reason it failed),
@@ -351,7 +390,7 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    "Focus is on the body" is no test: in Safari a press on plain text leaves
    it there too. The change is read once, by focus: no live region repeats
    it. `TipControl` does all of this; a surface's own money sheets must too.
-6. **No pointer press lands for 400 ms after a modal closes.** What the
+7. **No pointer press lands for 400 ms after a modal closes.** What the
    shell guarantees, for every `Sheet`, `Dialog` and modal built on
    `useModal` (`@/system/pressGuard`), with no conditions on why it closed:
    - When any modal closes or unmounts, for any reason (its Close, a
@@ -381,21 +420,21 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
    force. The tests: `scripts/system/sheet-press-guard.test.ts` (the real
    `Sheet` and `Dialog`) and `scripts/system/press-guard.test.ts`.
 
-7. **A new path closes the sheets.** When the path changes, every open
+8. **A new path closes the sheets.** When the path changes, every open
    sheet closes: a link followed from a sheet never leaves it over the new
    page. Open a sheet after navigating, not before.
-8. **Toasts survive a modal.** The toast region is one element that moves
+9. **Toasts survive a modal.** The toast region is one element that moves
    into the top modal and back; a toast keeps its time and is announced
    once. Every tap passes through a toast to what is under it, except on
    its one action; focus on the action pauses it (no hover needed).
 
-9. **A field error is read once.** On submit, move focus to the first
-   invalid `TextField`; its error comes with it (`aria-describedby`,
-   "invalid"). When focus stays elsewhere (a server answer while the reader
-   is on the button), pass `errorAnnouncement="live"`: a polite live region,
-   present from the start, says it. Never both.
+10. **A field error is read once.** On submit, move focus to the first
+    invalid `TextField`; its error comes with it (`aria-describedby`,
+    "invalid"). When focus stays elsewhere (a server answer while the reader
+    is on the button), pass `errorAnnouncement="live"`: a polite live region,
+    present from the start, says it. Never both.
 
-10. **A list of choices opens on the first usable one.** A menu, a
+11. **A list of choices opens on the first usable one.** A menu, a
     radio group or a list in a sheet puts focus on the first choice the
     reader can use, never a disabled or unavailable one (`Menu` items take
     `disabled`; arrow keys skip them too).

@@ -1,4 +1,5 @@
 import { confirmedTipPatch } from './lib/verifiedTips'
+import { nonEditUpdatedAt } from './lib/write/deskRow'
 import { syncReadingRoomEngagement } from './lib/readingRoomIndex'
 import { v } from 'convex/values'
 import {
@@ -11,6 +12,7 @@ import type { Doc } from './_generated/dataModel'
 import { verifyTipTransaction } from './lib/horizon'
 import { creditAuthorEarnings, writerShareCents } from './lib/authorEarnings'
 import { creditV1TipTotals } from './lib/lifetimeEarnings'
+import { syncTipCounts } from './lib/counts/sync'
 import {
   normalizeStellarTransactionHash,
   stellarTransactionHashLookupValues,
@@ -441,7 +443,7 @@ export const confirmVerifiedHighlightTip = internalMutation({
     await ctx.db.patch(intent.articleId, {
       tipCount,
       totalTipsUsd: (article.totalTipsUsd || 0) + intent.amountUsd,
-      updatedAt: now,
+      ...nonEditUpdatedAt(article, now),
     })
     await syncReadingRoomEngagement(ctx, intent.articleId, { tipCount })
     await ctx.db.patch(intent.tipperId, {
@@ -459,6 +461,7 @@ export const confirmVerifiedHighlightTip = internalMutation({
       amountUsdSuspicious: undefined,
       amountUsdSuspicionReason: undefined,
     })
+    await syncTipCounts(ctx, 'highlightTips', args.id, now)
     // The verified row, by the lifetime totals' rule (#552).
     const verified = await ctx.db.get(args.id)
     if (verified) {

@@ -10,7 +10,9 @@
  *   however late the scroll events arrive on a busy page. A gesture ends
  *   only once the scroll its latest input asked for has come: the end of an
  *   earlier scroll (a late `scrollend`) does not end it. A press or a key
- *   that does not scroll ends it at once. A place restore, an anchor
+ *   that does not scroll ends it at once. A key the focused control uses
+ *   itself (typing in a field, arrows in a list or a slider, Space on a
+ *   button) does not scroll; a press on the page's own scrollbar does. A place restore, an anchor
  *   landing or a `scrollTo` has no such input, and never uncovers it over
  *   the line it just placed.
  * - At the top and at the end of the page it shows.
@@ -86,7 +88,12 @@ export function createHeaderOnScroll(y = 0) {
       const dy = y - lastY
       if (y <= 0 || y >= max - 1) shown = true
       else if (dy > DOWN_PX && y > height) shown = false
-      else if (dy < 0 && gesture && !selecting) shown = true
+      // Up, from the last scroll event: the same step that ends the wait
+      // for the gesture's own scroll, so a gesture can never end (a scroll
+      // end in the same frame) before its first step up has been judged.
+      // The place counted for hiding may lag a scroll down that eased out
+      // in small steps.
+      else if (step < 0 && gesture && !selecting) shown = true
       if (Math.abs(dy) > DOWN_PX || dy < 0 || y <= 0) lastY = y
       return shown || focused
     },
@@ -106,6 +113,71 @@ const SCROLL_KEYS = new Map<string, Way>([
   ['End', 1],
   [' ', 1],
 ])
+
+// Controls that use these keys themselves: typing, a list, a slider, a
+// group of radios or tabs. Their keys do not scroll the page.
+const OWN_KEYS = [
+  'input',
+  'textarea',
+  'select',
+  '[contenteditable]:not([contenteditable="false"])',
+  ...[
+    'textbox',
+    'searchbox',
+    'combobox',
+    'slider',
+    'spinbutton',
+    'listbox',
+    'option',
+    'menu',
+    'menubar',
+    'menuitem',
+    'menuitemcheckbox',
+    'menuitemradio',
+    'radiogroup',
+    'radio',
+    'tablist',
+    'tab',
+    'grid',
+    'tree',
+    'treegrid',
+  ].map((role) => `[role="${role}"]`),
+].join(', ')
+// Controls that Space presses, not scrolls. (Space on a link scrolls.)
+const SPACE_PRESSES =
+  'button, summary, [role="button"], [role="checkbox"], [role="switch"]'
+
+/**
+ * Whether a scrolling key (`SCROLL_KEYS`) scrolls the page: not when a
+ * script already handled it, nor when the focused control uses it.
+ */
+export function keyScrollsPage(
+  target: EventTarget | null,
+  key: string,
+  handled: boolean
+): boolean {
+  if (handled) return false
+  const element = target as Element | null
+  if (!element || typeof element.closest !== 'function') return true
+  if (element.closest(OWN_KEYS)) return false
+  if (key === ' ' && element.closest(SPACE_PRESSES)) return false
+  return true
+}
+
+/**
+ * Whether a press is on the page's own scrollbar (a classic scrollbar that
+ * takes room beside the page): the reader's scroll, not a press. Overlay
+ * scrollbars take no room and send no press to the page.
+ */
+export function onPageScrollbar(
+  press: { target: unknown; clientX: number; clientY: number },
+  root: { clientWidth: number; clientHeight: number }
+): boolean {
+  return (
+    press.target === root &&
+    (press.clientX >= root.clientWidth || press.clientY >= root.clientHeight)
+  )
+}
 
 /**
  * Watches the page for `node`, the pushed header: reports when it shows and
@@ -208,7 +280,11 @@ export function watchHeader(
     'keydown',
     (event) => {
       const key = SCROLL_KEYS.get(event.key)
-      if (key === undefined) return interrupt()
+      if (
+        key === undefined ||
+        !keyScrollsPage(event.target, event.key, event.defaultPrevented)
+      )
+        return interrupt()
       const way = event.key === ' ' && event.shiftKey ? -1 : key
       if (canScroll(way)) intent(way)
     },
@@ -228,7 +304,9 @@ export function watchHeader(
   )
   window.addEventListener(
     'pointerdown',
-    () => {
+    (event) => {
+      // A press on the page's scrollbar is the reader's scroll, either way.
+      if (onPageScrollbar(event, root)) return intent(0)
       pointerDown = true
       // A press is not a scroll: a scroll it causes (an anchor) is not
       // the reader's gesture.

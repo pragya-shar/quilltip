@@ -13,24 +13,62 @@
  * with a little room, and nothing else: the page behind never moves. When
  * the field is inside a `[data-sheet-keep]` block (a field with the buttons
  * that act on it, in a sheet whose buttons live in its body), the whole
- * block is brought into view if it fits, else the field.
+ * block is brought into view if it fits, with what room is left around it.
+ * A block taller than the body is shown from the field down, so as much of
+ * what acts on the field shows under it as fits. "The field" is the whole
+ * field (`fieldOf`: its label, the control, its hint and error), so a label
+ * is never cut off above its input. Known limit: a field
+ * taller than the body itself (a long textarea) is scrolled to its bottom,
+ * so its top leaves the view; no sheet has one today.
  */
+type Span = { top: number; bottom: number; height: number }
+
+/**
+ * How far the body scrolls (positive: down) to bring the field, or its keep
+ * block, into view as described above. Pure, on client rectangles.
+ */
+export function keepInViewDelta(
+  box: Span,
+  own: Span,
+  block: Span | null,
+  room = 16
+): number {
+  let top: number
+  let bottom: number
+  if (block && block.height <= box.height) {
+    const around = Math.min(room, (box.height - block.height) / 2)
+    top = block.top - around
+    bottom = block.bottom + around
+  } else {
+    top = own.top - room
+    bottom = Math.min(
+      block ? block.bottom : own.bottom + room,
+      top + box.height
+    )
+    bottom = Math.max(bottom, own.bottom)
+  }
+  if (bottom > box.bottom) return bottom - box.bottom
+  if (top < box.top) return top - box.top
+  return 0
+}
+
+/** The whole field a focused control belongs to (TextField's `.qt-field`:
+ * label, control, hint, error), else the control itself. */
+export function fieldOf(control: HTMLElement): HTMLElement {
+  return control.closest<HTMLElement>('.qt-field') ?? control
+}
+
 function revealFocused(dialog: HTMLDialogElement) {
   const field = document.activeElement
   if (!(field instanceof HTMLElement) || !dialog.contains(field)) return
   const body = field.closest<HTMLElement>('.qt-modal__body')
   if (!body) return
-  const room = 16
-  const box = body.getBoundingClientRect()
   const keep = field.closest<HTMLElement>('[data-sheet-keep]')
-  const block = keep?.getBoundingClientRect()
-  const at =
-    block && block.height + 2 * room <= box.height
-      ? block
-      : field.getBoundingClientRect()
-  if (at.bottom > box.bottom - room)
-    body.scrollTop += at.bottom - box.bottom + room
-  else if (at.top < box.top + room) body.scrollTop -= box.top + room - at.top
+  body.scrollTop += keepInViewDelta(
+    body.getBoundingClientRect(),
+    fieldOf(field).getBoundingClientRect(),
+    keep?.getBoundingClientRect() ?? null
+  )
 }
 
 /** Fits `dialog` to the visual viewport until the returned stop runs. */

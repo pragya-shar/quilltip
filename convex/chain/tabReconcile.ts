@@ -13,7 +13,10 @@
  * 2. `run` reads the contract's `account(reader)` balance and `gift(reader)`
  *    at a ledger L0, `paid(reader, key_id, writer)` for each pair, and the
  *    balance and gift again at a ledger L1 (`advanceRead`), at most
- *    `CALLS_PER_RUN` calls per invocation.
+ *    `CALLS_PER_RUN` calls per invocation. The RPC reads only the newest
+ *    ledger, and the indexer applies the newest ledger once a minute, so L1
+ *    is usually a little ahead of the indexer: `run` waits until the
+ *    indexer has applied L1 (`reconcileWhenIndexed`).
  * 3. `reconcile` checks that nothing changed since the snapshot, that the
  *    indexer has applied every event up to L = L1, that no event changed
  *    the reader after L0 (so every read holds at L), and that the balance gap is
@@ -189,8 +192,11 @@ export type ChainRead = {
    */
   fromLedger?: number
   balance: string
-  /** The unspent gift (`gift(reader)`), part of `balance`. */
-  gift: string
+  /**
+   * The unspent gift (`gift(reader)`), part of `balance`; `advanceRead`
+   * always sets it. Unset leaves the stored gift (`reconcile`).
+   */
+  gift?: string
   /**
    * Of the keys the server holds unmarked, those the contract marks as
    * granted (`is_granted_key`). A mark is written once and never cleared
@@ -794,6 +800,109 @@ export const reconcile = internalMutation({
 })
 
 /**
+ * How long `run` waits for the indexer to apply the ledger it read, over all
+ * its attempts: two and a half indexer runs (the cron runs every minute).
+ */
+export const INDEXER_WAIT_MS = 150_000
+/** How often `run` reads the indexer's covered ledger while it waits. */
+export const INDEXER_POLL_MS = 5_000
+/** Snapshots and chain reads `run` makes at most. */
+export const RECONCILE_ATTEMPTS = 3
+
+/**
+ * Refusals after which a new snapshot and a new chain read can succeed: the
+ * account moved between the snapshot, the read and the check.
+ */
+const RETRY_AFTER: ReadonlySet<string> = new Set(['CHANGED', 'STALE_READ'])
+
+type Snapshot = {
+  tabAccountId: Id<'tabAccounts'>
+  readerAddress: string
+  tabContractId: string
+  digest: string
+  pairs: Pair[]
+  /** Keys the server holds unmarked: the only marks worth reading. */
+  unmarkedKeyIds: number[]
+}
+
+type Continuing = Extract<ReconcileResult, { status: 'continuing' }>
+
+export type ReconcileSteps = {
+  snapshot: () => Promise<Snapshot | null>
+  /**
+   * The chain read for `snap`, or `continuing` when the read goes on in
+   * another invocation (`run`), which `reconcileWhenIndexed` returns as is.
+   */
+  readChain: (snap: Snapshot) => Promise<ChainRead | Continuing>
+  /**
+   * The ledger up to which the indexer has applied every event in this
+   * epoch, or null when waiting cannot help (no cursor, another epoch, or
+   * an indexer that stopped).
+   */
+  coveredLedger: () => Promise<number | null>
+  reconcile: (snap: Snapshot, read: ChainRead) => Promise<ReconcileResult>
+  now: () => number
+  sleep: (ms: number) => Promise<void>
+}
+
+/** The covered ledger of the indexer's cursor, for `ReconcileSteps`. */
+export function coveredLedgerOf(
+  cursor: Pick<
+    Doc<'chainCursor'>,
+    'chainEpoch' | 'status' | 'lastLedger'
+  > | null,
+  chainEpoch: string
+): number | null {
+  if (!cursor || cursor.chainEpoch !== chainEpoch) return null
+  if (
+    cursor.status === 'BEHIND_RETENTION' ||
+    cursor.status === 'RESET_DETECTED'
+  ) {
+    return null
+  }
+  return cursor.lastLedger
+}
+
+/**
+ * Steps 1 to 3 as `run` drives them. The chain can be read only at the
+ * newest ledger, so after each read this waits until the indexer has
+ * applied that ledger (up to `waitMs` in all), then calls `reconcile`,
+ * which checks everything as before and is the only judge: a real lag is
+ * still `INDEXER_BEHIND`. When the account moved meanwhile (`CHANGED`,
+ * `STALE_READ`) it starts again with a new snapshot and a new read. A read
+ * is never used twice.
+ */
+export async function reconcileWhenIndexed(
+  steps: ReconcileSteps,
+  limits: { waitMs: number; pollMs: number; attempts: number } = {
+    waitMs: INDEXER_WAIT_MS,
+    pollMs: INDEXER_POLL_MS,
+    attempts: RECONCILE_ATTEMPTS,
+  }
+): Promise<ReconcileResult> {
+  const deadline = steps.now() + limits.waitMs
+  let result: ReconcileResult = refuse('NOT_FOUND', 'No attempt was made.')
+  for (let attempt = 0; attempt < limits.attempts; attempt++) {
+    const snap = await steps.snapshot()
+    if (!snap) return refuse('NOT_FOUND', 'No tab account for this reader.')
+    const read = await steps.readChain(snap)
+    if ('status' in read) return read
+    for (;;) {
+      const covered = await steps.coveredLedger()
+      if (covered === null || covered >= read.ledger) break
+      const left = deadline - steps.now()
+      if (left <= 0) break
+      await steps.sleep(Math.min(limits.pollMs, left))
+    }
+    result = await steps.reconcile(snap, read)
+    if (result.status !== 'refused' || !RETRY_AFTER.has(result.reason)) {
+      return result
+    }
+  }
+  return result
+}
+
+/**
  * Operator entry point (internal):
  *
  *   bunx convex run chain/tabReconcile:run '{"reader":"G…"}'
@@ -803,7 +912,9 @@ export const reconcile = internalMutation({
  * One invocation makes at most `CALLS_PER_RUN` view calls. A reader with
  * more keys and pairs returns `continuing`, and the read goes on in a
  * scheduled invocation from the same snapshot; the result of the last one
- * is in the function logs (`tabReconcile.run result`).
+ * is in the function logs (`tabReconcile.run result`). The invocation that
+ * finishes the read can take up to `INDEXER_WAIT_MS` while it waits for the
+ * indexer.
  */
 export const run = internalAction({
   args: {
@@ -825,63 +936,107 @@ export const run = internalAction({
         }),
         progress: readProgressValidator,
         invocation: v.number(),
+        /** Snapshots taken before this one (`RECONCILE_ATTEMPTS`). */
+        attempt: v.number(),
       })
     ),
   },
   handler: async (ctx, args): Promise<ReconcileResult> => {
     const chain = readChainEnv()
-    const snap =
-      args.resume?.snapshot ??
-      (await ctx.runQuery(internal.chain.tabReconcile.snapshot, {
-        reader: args.reader,
-        ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
-        ...(args.writer !== undefined ? { writer: args.writer } : {}),
-      }))
-    if (!snap) return refuse('NOT_FOUND', 'No tab account for this reader.')
-    const snapshot = {
-      tabAccountId: snap.tabAccountId,
-      readerAddress: snap.readerAddress,
-      tabContractId: snap.tabContractId,
-      digest: snap.digest,
-      pairs: snap.pairs,
-      unmarkedKeyIds: snap.unmarkedKeyIds,
-    }
-    const invocation = (args.resume?.invocation ?? 0) + 1
-    const step = await advanceRead(
-      createBackendRpcClient(),
-      chain,
-      snapshot.tabContractId,
-      snapshot.readerAddress,
-      snapshot.pairs,
-      snapshot.unmarkedKeyIds,
-      args.resume?.progress ?? NEW_READ
-    )
-    if ('progress' in step) {
+    const rpc = createBackendRpcClient()
+    const resume = args.resume
+    const invocation = (resume?.invocation ?? 0) + 1
+    // A snapshot after the first is a new attempt; reads in one invocation
+    // after the first wait for the next invocation, so it keeps its budget.
+    let attempt = resume?.attempt ?? 0
+    let snapshots = 0
+    let reads = 0
+    const continueWith = async (
+      snap: Snapshot,
+      progress: ReadProgress
+    ): Promise<Continuing> => {
       await ctx.scheduler.runAfter(0, internal.chain.tabReconcile.run, {
         reader: args.reader,
         ...(args.apply !== undefined ? { apply: args.apply } : {}),
         ...(args.note ? { note: args.note } : {}),
-        resume: { snapshot, progress: step.progress, invocation },
+        resume: { snapshot: snap, progress, invocation, attempt },
       })
       return {
         status: 'continuing',
         invocation,
-        marksRead: step.progress.marksRead,
-        pairsRead: step.progress.paid.length,
+        marksRead: progress.marksRead,
+        pairsRead: progress.paid.length,
       }
     }
-    const result = await ctx.runMutation(
-      internal.chain.tabReconcile.reconcile,
+    const result = await reconcileWhenIndexed(
       {
-        tabAccountId: snapshot.tabAccountId,
-        digest: snapshot.digest,
-        pairs: snapshot.pairs,
-        chain: step.read,
-        apply: args.apply === true,
-        ...(args.note ? { note: args.note } : {}),
+        snapshot: async () => {
+          snapshots++
+          if (snapshots === 1 && resume) return resume.snapshot
+          if (snapshots > 1) attempt++
+          const snap = await ctx.runQuery(
+            internal.chain.tabReconcile.snapshot,
+            {
+              reader: args.reader,
+              ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+              ...(args.writer !== undefined ? { writer: args.writer } : {}),
+            }
+          )
+          return snap
+            ? {
+                tabAccountId: snap.tabAccountId,
+                readerAddress: snap.readerAddress,
+                tabContractId: snap.tabContractId,
+                digest: snap.digest,
+                pairs: snap.pairs,
+                unmarkedKeyIds: snap.unmarkedKeyIds,
+              }
+            : null
+        },
+        readChain: async (snap) => {
+          reads++
+          const from =
+            reads === 1 && snapshots === 1 && resume
+              ? resume.progress
+              : NEW_READ
+          if (reads > 1) return continueWith(snap, from)
+          const step = await advanceRead(
+            rpc,
+            chain,
+            snap.tabContractId,
+            snap.readerAddress,
+            snap.pairs,
+            snap.unmarkedKeyIds,
+            from
+          )
+          return 'progress' in step
+            ? continueWith(snap, step.progress)
+            : step.read
+        },
+        coveredLedger: async () =>
+          coveredLedgerOf(
+            await ctx.runQuery(internal.chain.indexer.readCursor, {}),
+            chain.chainEpoch
+          ),
+        reconcile: (snap, read) =>
+          ctx.runMutation(internal.chain.tabReconcile.reconcile, {
+            tabAccountId: snap.tabAccountId,
+            digest: snap.digest,
+            pairs: snap.pairs,
+            chain: read,
+            apply: args.apply === true,
+            ...(args.note ? { note: args.note } : {}),
+          }),
+        now: () => Date.now(),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      },
+      {
+        waitMs: INDEXER_WAIT_MS,
+        pollMs: INDEXER_POLL_MS,
+        attempts: RECONCILE_ATTEMPTS - attempt,
       }
     )
-    if (invocation > 1) {
+    if (invocation > 1 && result.status !== 'continuing') {
       console.log(
         'tabReconcile.run result',
         JSON.stringify({ reader: args.reader, invocation, result })

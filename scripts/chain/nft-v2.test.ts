@@ -900,6 +900,18 @@ describe('NFT event handlers', () => {
     expect(await eventHandled(t, event.id)).toBe('done')
   })
 
+  it('a mint on a draft leaves its updatedAt, which only the writer moves', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(({ db }) => db.patch(s.articleId, { published: false }))
+    const before = (await t.run(({ db }) => db.get(s.articleId)))!.updatedAt
+    vi.advanceTimersByTime(10)
+    await ingest(t, [rawEvent({ kind: 'minted' })])
+    const article = (await t.run(({ db }) => db.get(s.articleId)))!
+    expect(article.hasNft).toBe(true)
+    expect(article.updatedAt).toBe(before)
+  })
+
   it('move ownership on transfer to an address outside Quilltip', async () => {
     const t = convexTest(schema, modules)
     await seed(t)
