@@ -149,6 +149,8 @@ async function api(url, request) {
           tabReady: state.tabReady,
         },
         earnings: state.earnings,
+        waiting: state.waiting,
+        waitingFails: state.waitingFails,
         claimable: state.claimable,
         clock: {
           ...state.clock,

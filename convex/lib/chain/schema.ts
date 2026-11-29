@@ -323,6 +323,13 @@ export const tabTables = {
     .index('by_pair_seq', ['tabAccountId', 'keyId', 'writerAddress', 'seq'])
     /** A reader's receipts by time, for the tab screens' recent tips. */
     .index('by_account_accepted', ['tabAccountId', 'acceptedAt'])
+    /** A writer's receipts in one state by time: the tips waiting to settle (#740). */
+    .index('by_writer_epoch_status_accepted', [
+      'writerAddress',
+      'chainEpoch',
+      'status',
+      'acceptedAt',
+    ])
     .index('by_status_created', ['status', 'createdAt'])
     .index('by_client_ref', ['clientRef']),
 
