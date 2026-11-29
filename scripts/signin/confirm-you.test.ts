@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CONFIRM_YOU_SHEET,
+  PENDING_ANSWER_LIMIT_MS,
   SIGN_IN_AGAIN,
   beginConfirm,
   confirmItsYou,
@@ -142,6 +143,44 @@ describe('confirmItsYou', () => {
     sheetStack.close(CONFIRM_YOU_SHEET)
     await leave()
     expect(outcome).toBe('cancelled')
+  })
+
+  it('a call closed while pending and superseded by a new one still settles by its own answer', async () => {
+    let first: string | null = null
+    void confirmItsYou().then((o) => (first = o))
+    const oldCall = openCall()
+    beginConfirm(oldCall)
+    sheetStack.close(CONFIRM_YOU_SHEET)
+    await leave()
+    let second: string | null = null
+    void confirmItsYou().then((o) => (second = o))
+    const newCall = openCall()
+    expect(newCall).not.toBe(oldCall)
+    // The first call's answer arrives now: it settles the first call only,
+    // and does not close the newer sheet.
+    expect(endConfirm(oldCall, true)).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(first).toBe('confirmed')
+    expect(second).toBeNull()
+    expect(sheetStack.isOpen(CONFIRM_YOU_SHEET)).toBe(true)
+    sheetStack.close(CONFIRM_YOU_SHEET)
+    await leave()
+    expect(second).toBe('cancelled')
+  })
+
+  it('a close while pending gives up after the limit, and a later answer changes nothing', async () => {
+    let outcome: string | null = null
+    void confirmItsYou().then((o) => (outcome = o))
+    const call = openCall()
+    beginConfirm(call)
+    sheetStack.close(CONFIRM_YOU_SHEET)
+    await leave()
+    // The limit counts from when the sheet left (220 ms after the close).
+    await vi.advanceTimersByTimeAsync(PENDING_ANSWER_LIMIT_MS - 400)
+    expect(outcome).toBeNull()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(outcome).toBe('cancelled')
+    expect(endConfirm(call, true)).toBe(false)
   })
 
   it('with no sheet host on the page, resolves cancelled at once and opens nothing', async () => {

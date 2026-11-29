@@ -13,5 +13,8 @@ export const confirmationTables = {
     userId: v.id('users'),
     /** When the password was confirmed (server time, ms). */
     at: v.number(),
-  }).index('by_session', ['sessionId']),
+  })
+    .index('by_session', ['sessionId'])
+    // For removing rows past their ten minutes.
+    .index('by_at', ['at']),
 }

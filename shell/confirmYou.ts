@@ -74,36 +74,58 @@ type Call = {
   pending: boolean
   /** The sheet has left the stack (its exit is over). */
   gone: boolean
+  /** Gives up on a pending answer once the sheet has gone. */
+  giveUp: ReturnType<typeof setTimeout> | null
   stopWatching: () => void
 }
 
-let current: Call | null = null
+/** How long a call whose sheet has closed waits for a pending answer. */
+export const PENDING_ANSWER_LIMIT_MS = 15_000
+
+/** Every call not yet settled, by number: a late answer settles its own. */
+const calls = new Map<number, Call>()
+/** The call whose sheet is open now, which a new call joins. */
+let open: Call | null = null
 let nextCall = 1
 
-function settle(call: Call) {
-  if (!call.gone || call.pending) return
-  call.stopWatching()
-  if (current === call) current = null
-  const outcome: ConfirmOutcome = call.confirmed ? 'confirmed' : 'cancelled'
-  for (const resolve of call.callers.splice(0)) resolve(outcome)
+function settle(state: Call) {
+  if (!state.gone) return
+  if (state.pending) {
+    // Closed while its confirm is on the way: wait for the answer, but not
+    // for ever (a queued action waits for the connection). A later answer
+    // finds the call settled and changes nothing.
+    state.giveUp ??= setTimeout(() => {
+      state.pending = false
+      settle(state)
+    }, PENDING_ANSWER_LIMIT_MS)
+    return
+  }
+  if (state.giveUp) clearTimeout(state.giveUp)
+  state.stopWatching()
+  calls.delete(state.call)
+  if (open === state) open = null
+  const outcome: ConfirmOutcome = state.confirmed ? 'confirmed' : 'cancelled'
+  for (const resolve of state.callers.splice(0)) resolve(outcome)
 }
 
 /** The sheet's confirm for `call` went to the server. */
 export function beginConfirm(call: number) {
-  if (current?.call === call) current.pending = true
+  const state = calls.get(call)
+  if (state) state.pending = true
 }
 
 /** The server answered the sheet's confirm for `call`: `confirmed` when
- * the session is fresh. A late answer for another call changes nothing.
- * Returns whether the answer was this call's, so only then may the sheet
- * close itself (a newer sheet may be the one open now). */
+ * the session is fresh. It settles that call, whichever sheet is open now.
+ * Returns whether that call's sheet is still the open one, so only then
+ * may the sheet close itself. */
 export function endConfirm(call: number, confirmed: boolean): boolean {
-  if (current?.call !== call) return false
-  const state = current
+  const state = calls.get(call)
+  if (!state) return false
   state.pending = false
   if (confirmed) state.confirmed = true
+  const stillOpen = !state.gone && open === state
   settle(state)
-  return true
+  return stillOpen
 }
 
 /**
@@ -111,15 +133,15 @@ export function endConfirm(call: number, confirmed: boolean): boolean {
  * closed and left the screen, so the caller can move focus (while the
  * sheet is open the page behind it takes no focus): 'confirmed' when the
  * server made the session fresh, 'cancelled' otherwise. A close while a
- * confirm is on its way waits for the server's answer. A second call while
- * the sheet is open joins it; one while it is leaving waits for a new one.
- * With no sheet host on the page (legacy pages), it resolves 'cancelled'
- * at once.
+ * confirm is on its way waits for the server's answer, at most
+ * PENDING_ANSWER_LIMIT_MS. A second call while the sheet is open joins it;
+ * one while it is leaving gets a new one. With no sheet host on the page
+ * (legacy pages), it resolves 'cancelled' at once.
  */
 export function confirmItsYou(): Promise<ConfirmOutcome> {
   return new Promise((resolve) => {
-    if (current && !current.gone && sheetStack.isOpen(CONFIRM_YOU_SHEET)) {
-      current.callers.push(resolve)
+    if (open && !open.gone && sheetStack.isOpen(CONFIRM_YOU_SHEET)) {
+      open.callers.push(resolve)
       return
     }
     if (!sheetStack.hasHost()) {
@@ -148,12 +170,16 @@ export function confirmItsYou(): Promise<ConfirmOutcome> {
       confirmed: false,
       pending: false,
       gone: false,
+      giveUp: null,
       stopWatching: () => {},
     }
-    current = state
+    calls.set(call, state)
+    open = state
     state.stopWatching = sheetStack.subscribe(() => {
+      if (state.gone) return
       if (!sheetStack.get().some((e) => e.key === state.entryKey)) {
         state.gone = true
+        if (open === state) open = null
         settle(state)
       }
     })

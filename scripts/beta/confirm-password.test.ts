@@ -7,7 +7,8 @@ import { ConvexError } from 'convex/values'
 import { exportJWK, exportPKCS8, generateKeyPair } from 'jose'
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
-import { api } from '../../convex/_generated/api'
+import { api, internal } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
 import { FRESH_SESSION_MAX_AGE_MS } from '../../convex/lib/freshSession'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -220,4 +221,140 @@ describe('what confirming refuses', () => {
       )
     ).toBe('NO_PASSWORD')
   })
+})
+
+/** Kim's user id and the session id her token names. */
+async function idsOf(t: T, email: string) {
+  return t.run(async (ctx) => {
+    const user = (await ctx.db.query('users').collect()).find(
+      (u) => u.email === email
+    )!
+    const session = (await ctx.db.query('authSessions').collect()).find(
+      (row) => row.userId === user._id
+    )!
+    return { userId: user._id, sessionId: session._id }
+  })
+}
+const rows = (t: T) =>
+  t.run(async (ctx) => ctx.db.query('sessionConfirmations').collect())
+
+describe('a token whose session has ended', () => {
+  test('checks no password: the same answer for a right and a wrong one, and the failed-try count is untouched', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    at(30 * 60_000)
+    await code(kim.action(api.confirm.confirmPassword, { password: 'no' }))
+    const counted = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.query('authRateLimits').collect()).map(
+          (r) => r.attemptsLeft
+        )
+      )
+    const before = await counted()
+    expect(before).toHaveLength(1)
+    const { sessionId } = await idsOf(t, 'kim@example.test')
+    await t.run(async (ctx) => ctx.db.delete(sessionId))
+    for (const password of ['no', PASSWORD])
+      expect(
+        await code(kim.action(api.confirm.confirmPassword, { password }))
+      ).toBe('NOT_SIGNED_IN')
+    expect(await counted()).toEqual(before)
+    expect(await rows(t)).toEqual([])
+  })
+
+  test('the record step refuses a session that is gone or is not the caller’s', async () => {
+    const t = convexTest(schema, modules)
+    await account(t, 'kim@example.test', 'signUp')
+    await account(t, 'noor@example.test', 'signUp')
+    const kim = await idsOf(t, 'kim@example.test')
+    const noor = await idsOf(t, 'noor@example.test')
+    await expect(
+      t.mutation(internal.confirm.recordConfirmation, {
+        userId: kim.userId,
+        sessionId: noor.sessionId,
+      })
+    ).rejects.toThrow()
+    await t.run(async (ctx) => ctx.db.delete(kim.sessionId))
+    await expect(
+      t.mutation(internal.confirm.recordConfirmation, {
+        userId: kim.userId,
+        sessionId: kim.sessionId,
+      })
+    ).rejects.toThrow()
+    expect(await rows(t)).toEqual([])
+  })
+})
+
+describe('the record over time', () => {
+  test('confirmed six times: one row, and the newest decides', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    let last = 0
+    for (let i = 1; i <= 6; i++) {
+      last = 20 * 60_000 + i * 3 * 60_000
+      at(last)
+      await kim.action(api.confirm.confirmPassword, { password: PASSWORD })
+    }
+    expect(await rows(t)).toHaveLength(1)
+    at(last + FRESH_SESSION_MAX_AGE_MS)
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(true)
+    at(last + FRESH_SESSION_MAX_AGE_MS + 1)
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+  })
+
+  test('a row past its ten minutes is removed when another confirm is recorded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    const noor = await account(t, 'noor@example.test', 'signUp')
+    at(20 * 60_000)
+    await kim.action(api.confirm.confirmPassword, { password: PASSWORD })
+    at(20 * 60_000 + FRESH_SESSION_MAX_AGE_MS + 1)
+    await noor.action(api.confirm.confirmPassword, { password: PASSWORD })
+    const left = await rows(t)
+    const noorIds = await idsOf(t, 'noor@example.test')
+    expect(left.map((r) => r.userId)).toEqual([noorIds.userId])
+  })
+
+  test('a record dated after now does not count', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    at(30 * 60_000)
+    const ids = await idsOf(t, 'kim@example.test')
+    await t.run(async (ctx) =>
+      ctx.db.insert('sessionConfirmations', {
+        sessionId: ids.sessionId as Id<'authSessions'>,
+        userId: ids.userId,
+        at: Date.now() + 60_000,
+      })
+    )
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+  })
+})
+
+test('an account with a password and a passkey confirms with the password', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  at(0)
+  const t = convexTest(schema, modules)
+  const kim = await account(t, 'kim@example.test', 'signUp')
+  const { userId } = await idsOf(t, 'kim@example.test')
+  // A second sign-in method on the same user, sorted before "password".
+  await t.run(async (ctx) =>
+    ctx.db.insert('authAccounts', {
+      userId,
+      provider: 'passkey',
+      providerAccountId: 'credential-1',
+    })
+  )
+  at(30 * 60_000)
+  expect(
+    await kim.action(api.confirm.confirmPassword, { password: PASSWORD })
+  ).toEqual({ fresh: true })
 })

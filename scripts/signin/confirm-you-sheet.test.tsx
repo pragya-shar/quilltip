@@ -119,6 +119,14 @@ describe('the confirm sheet', () => {
     expect(text()).toContain('That did not work. Try again in a moment.')
   })
 
+  it('a reply without the freshness answer is no confirm', async () => {
+    backend.confirm.mockImplementation(async () => ({}) as never)
+    draw()
+    await submit('the right passphrase')
+    expect(calls.end).toHaveBeenCalledWith(7, false)
+    expect(close).not.toHaveBeenCalled()
+  })
+
   it('a late answer that is not this call’s does not close the sheet', async () => {
     calls.end.mockImplementation(() => false)
     draw()

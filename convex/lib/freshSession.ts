@@ -39,14 +39,16 @@ export async function hasFreshSession(
   const session = await ctx.db.get(sessionId)
   if (!session || session.userId !== userId) return false
   if (now - session._creationTime <= FRESH_SESSION_MAX_AGE_MS) return true
-  const confirmed = await ctx.db
+  // The newest confirmation of this session decides.
+  const row = await ctx.db
     .query('sessionConfirmations')
     .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
-    .take(5)
-  return confirmed.some(
-    (row) =>
-      row.userId === userId &&
-      row.at <= now &&
-      now - row.at <= FRESH_SESSION_MAX_AGE_MS
+    .order('desc')
+    .first()
+  return (
+    !!row &&
+    row.userId === userId &&
+    row.at <= now &&
+    now - row.at <= FRESH_SESSION_MAX_AGE_MS
   )
 }

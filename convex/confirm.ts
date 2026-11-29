@@ -29,12 +29,18 @@ import {
   query,
 } from './_generated/server'
 import { api, internal } from './_generated/api'
-import { hasFreshSession } from './lib/freshSession'
+import { FRESH_SESSION_MAX_AGE_MS, hasFreshSession } from './lib/freshSession'
 
-/** The caller's password account's stored id, or null. */
+/**
+ * The caller's password account's stored id: 'NO_SESSION' unless the
+ * session exists and is the caller's (a token outlives its session: a
+ * signed-out token must not check passwords), null with no password.
+ */
 export const passwordAccountOf = internalQuery({
-  args: { userId: v.id('users') },
-  handler: async (ctx, { userId }) => {
+  args: { userId: v.id('users'), sessionId: v.id('authSessions') },
+  handler: async (ctx, { userId, sessionId }) => {
+    const session = await ctx.db.get(sessionId)
+    if (!session || session.userId !== userId) return 'NO_SESSION' as const
     const account = await ctx.db
       .query('authAccounts')
       .withIndex('userIdAndProvider', (q) =>
@@ -44,6 +50,9 @@ export const passwordAccountOf = internalQuery({
     return account?.providerAccountId ?? null
   },
 })
+
+/** How many expired confirmations one new confirmation removes. */
+const PRUNE_BATCH = 20
 
 /** Records the confirmation, if the session is still the caller's. */
 export const recordConfirmation = internalMutation({
@@ -58,6 +67,15 @@ export const recordConfirmation = internalMutation({
       .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
       .take(5)
     for (const row of earlier) await ctx.db.delete(row._id)
+    // Rows past their ten minutes make nothing fresh: removed here, a
+    // bounded number each time, so the table stays small.
+    const expired = await ctx.db
+      .query('sessionConfirmations')
+      .withIndex('by_at', (q) =>
+        q.lt('at', Date.now() - FRESH_SESSION_MAX_AGE_MS)
+      )
+      .take(PRUNE_BATCH)
+    for (const row of expired) await ctx.db.delete(row._id)
     await ctx.db.insert('sessionConfirmations', {
       sessionId,
       userId,
@@ -72,10 +90,13 @@ export const confirmPassword = action({
     const userId = await getAuthUserId(ctx)
     const sessionId = await getAuthSessionId(ctx)
     if (!userId || !sessionId) throw new ConvexError('NOT_SIGNED_IN')
-    const accountId: string | null = await ctx.runQuery(
+    // The session first: a signed-out token checks no password, so it can
+    // neither probe one nor reset the failed-attempt count.
+    const accountId: string | null | 'NO_SESSION' = await ctx.runQuery(
       internal.confirm.passwordAccountOf,
-      { userId }
+      { userId, sessionId }
     )
+    if (accountId === 'NO_SESSION') throw new ConvexError('NOT_SIGNED_IN')
     if (!accountId) throw new ConvexError('NO_PASSWORD')
     try {
       await retrieveAccount(ctx, {
