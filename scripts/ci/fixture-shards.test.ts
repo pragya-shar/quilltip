@@ -185,7 +185,11 @@ describe('suites from e2e/suites/', () => {
 
   it('run in a shard of their own when they name one, and only there', () => {
     const own = SURFACE_SUITES.filter((s) => s.shard)
-    expect(own.map((s) => s.name)).toEqual(['add-money'])
+    expect(own.map((s) => [s.name, s.shard])).toEqual([
+      ['add-money', 'add-money'],
+      ['signin', 'account'],
+      ['you', 'account'],
+    ])
     for (const suite of own) {
       const lists = shardSuites()
         .map((names, i) => ({ shard: SHARDS[i]!.shard, names }))
