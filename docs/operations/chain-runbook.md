@@ -390,10 +390,13 @@ and run the correction by hand. When 1,000 fences of the epoch are waiting
 and none is due, the log has `CHAIN_TAB_FENCE_AUTO_SCAN_FULL`. Accounts
 marked `reconcileRequired` alone are not reconciled automatically.
 
-Before a rollback to code from before this cron, leave
-`TAB_FENCE_AUTO_RECONCILE` unset and clear `orderFence.autoTries` and
-`orderFence.autoAt` on every fenced account: older code refuses those
-fields when its schema is pushed. The fences stay.
+Before a rollback to code from before this cron, in this order (older
+code refuses `orderFence.autoTries` and `orderFence.autoAt` when its schema
+is pushed, and the cron writes them again while it is on):
+
+1. Unset `TAB_FENCE_AUTO_RECONCILE` (any value but `on` stops the cron).
+2. Clear the two fields on every fenced account (below). The fences stay.
+3. Roll back.
 
 ```bash
 bunx convex run chain/tabReconcile:clearAutoTries '{}'
