@@ -23,6 +23,10 @@ import {
 } from './helpers/sendButton'
 import { ESTIMATE, quoteCopy } from '../lib/copy/payment-states'
 
+/** The estimate's caption as shown: the line also holds unseen sizer copies
+    of its other captions (#701). */
+const SHOWN_CAPTION = '.pay-amount-caption-line:not([data-sizer])'
+
 /**
  * The tab tip section of the article and passage tip dialogs (issue #546),
  * on the tab UI fixture's dialog page (port 4183, `/dialog`): the real tip
@@ -216,14 +220,16 @@ const STATES: Record<string, StateCase> = {
         })
       ).toBeVisible()
       await expect(
-        dialog.getByText(
-          'Tab tips go up to 5 XLM, worth about $0.50 if this were real XLM.',
-          { exact: false }
-        )
+        dialog
+          .getByText(
+            'Tab tips go up to 5 XLM, worth about $0.50 if this were real XLM.',
+            { exact: false }
+          )
+          .filter({ visible: true })
       ).toBeVisible()
       await expect(dialog.getByText(/today’s XLM price/)).toHaveCount(0)
       // A tab tip has no wallet prompt: the estimate does not promise one.
-      const caption = dialog.locator('.pay-amount-caption')
+      const caption = dialog.locator(SHOWN_CAPTION)
       await expect(caption).toContainText(ESTIMATE.tabCaption)
       await expect(caption).not.toContainText(ESTIMATE.caption)
     },
@@ -243,7 +249,7 @@ const STATES: Record<string, StateCase> = {
         })
       ).toHaveAttribute('aria-disabled', 'true')
       // Only the wallet can send this amount, so the wallet sentence holds.
-      await expect(dialog.locator('.pay-amount-caption')).toContainText(
+      await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
         ESTIMATE.caption
       )
     },
@@ -390,10 +396,12 @@ test.describe('one amount for the dialog', () => {
       .toEqual(['$0.05', '$0.10', '$0.25'])
     // A limit that is not a whole number of XLM, in the app's number form.
     await expect(
-      dialog.getByText(
-        'Tab tips go up to 2.5 XLM, worth about $0.25 if this were real XLM.',
-        { exact: false }
-      )
+      dialog
+        .getByText(
+          'Tab tips go up to 2.5 XLM, worth about $0.25 if this were real XLM.',
+          { exact: false }
+        )
+        .filter({ visible: true })
     ).toBeVisible()
     await chooseAmount(dialog, '0.3')
     await expect(
@@ -418,10 +426,12 @@ test.describe('one amount for the dialog', () => {
     const dialog = await openDialog(page, 'article')
     await expect(tabSection(dialog)).toBeVisible()
     await expect(
-      dialog.getByText(
-        'Tab tips go up to 40 XLM, worth about $4 if this were real XLM.',
-        { exact: false }
-      )
+      dialog
+        .getByText(
+          'Tab tips go up to 40 XLM, worth about $4 if this were real XLM.',
+          { exact: false }
+        )
+        .filter({ visible: true })
     ).toBeVisible()
     await chooseAmount(dialog, '5')
     await expect(
@@ -435,9 +445,7 @@ test.describe('one amount for the dialog', () => {
     await expect(
       tabSection(dialog).getByRole('button', { name: 'Send $5 from your tab' })
     ).toBeVisible()
-    await expect(dialog.locator('.pay-amount-caption')).toContainText(
-      quoteCopy('$5')
-    )
+    await expect(dialog.locator(SHOWN_CAPTION)).toContainText(quoteCopy('$5'))
     await expect(dialog.getByText(/\$5\.00/)).toHaveCount(0)
   })
 
@@ -551,7 +559,9 @@ test.describe('one amount for the dialog', () => {
     ).toBeVisible()
     // No price, no dollar figure for the maximum: the hint says nothing
     // rather than a figure it cannot know (#676).
-    await expect(dialog.getByText(/Tab tips go up to/)).toHaveCount(0)
+    await expect(
+      dialog.getByText(/Tab tips go up to/).filter({ visible: true })
+    ).toHaveCount(0)
     expect((await backend(page)).calls).not.toContain('prepareTip')
   })
 
@@ -1201,7 +1211,9 @@ test.describe('presets, headings and refusals', () => {
     ).toBeVisible()
     await page.waitForTimeout(400)
     expect(await presets(dialog)).toEqual(['$1', '$2', '$5'])
-    await expect(dialog.getByText(/Tab tips go up to/)).toHaveCount(0)
+    await expect(
+      dialog.getByText(/Tab tips go up to/).filter({ visible: true })
+    ).toHaveCount(0)
   })
 
   test('a pressed preset that no longer fits becomes the largest that does', async ({
@@ -1266,4 +1278,239 @@ test.describe('presets, headings and refusals', () => {
       })
     ).toBeVisible()
   })
+})
+
+test.describe('the dialog keeps its shape while the tab loads (#701)', () => {
+  type Geometry = {
+    loading: boolean
+    /** The form waits for the reader's tab (#701), not for its code. */
+    held: boolean
+    dialog: number
+    field: number
+    presets: number
+    estimate: number
+    estimateHeight: number
+    maxLine: number
+    tabArea: number
+    walletSend: number | null
+    /** The wallet tip's heading, which a tab section brings with it. */
+    walletTitle: number
+  } | null
+
+  /**
+   * Before the page loads: the tip dialog's geometry on every animation
+   * frame, kept when it changes. Positions are in the dialog's content (its
+   * scroll aside); the dialog's own top is in the viewport.
+   */
+  function recordFrames() {
+    const frames: { t: number; g: Geometry }[] = []
+    ;(window as unknown as { __frames: typeof frames }).__frames = frames
+    let last = ''
+    const round = (v: number) => Math.round(v * 2) / 2
+    const read = (): Geometry => {
+      const dialog = document.querySelector('.tip-dialog')
+      if (!dialog) return null
+      const box = dialog.getBoundingClientRect()
+      const at = (el: Element | null | undefined) =>
+        el
+          ? round(el.getBoundingClientRect().top - box.top + dialog.scrollTop)
+          : -1
+      const height = (el: Element | null | undefined) =>
+        el ? round(el.getBoundingClientRect().height) : 0
+      const form = dialog.querySelector('.tip-v2-form')
+      const estimate = form?.querySelector('.pay-amount')
+      const tabArea = form?.querySelector(
+        ':scope > .tip-tab, :scope > .tip-tab-line'
+      )
+      const walletSend = [...(form?.querySelectorAll('button') ?? [])].find(
+        (b) =>
+          /^Send .*tip( from your wallet)?$/.test(b.textContent?.trim() ?? '')
+      )
+      return {
+        loading: !!dialog.querySelector('.tip-v2-loading'),
+        held: !!dialog.querySelector('.tip-v2-loading[data-wait="tab"]'),
+        dialog: round(box.top),
+        field: at(form?.querySelector('.tip-input')),
+        presets: at(form?.querySelector('.tip-presets')),
+        estimate: at(estimate),
+        estimateHeight: height(estimate),
+        maxLine: height(form?.querySelector('.tip-v2-tab-max')),
+        tabArea: height(tabArea),
+        walletSend: walletSend ? at(walletSend) : null,
+        walletTitle: at(form?.querySelector('.tip-wallet-title')),
+      }
+    }
+    const tick = () => {
+      const g = read()
+      const key = JSON.stringify(g)
+      if (key !== last) {
+        frames.push({ t: performance.now(), g })
+        last = key
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  }
+  /** The frames since the form first showed. */
+  const formFrames = async (page: Page) =>
+    (
+      await page.evaluate(
+        () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
+      )
+    )
+      .map((f) => f.g)
+      .filter((g): g is NonNullable<Geometry> => !!g && g.field >= 0)
+
+  const DOUBLE = 'html{font-size:32px!important}'
+
+  for (const [width, large] of [
+    [320, true],
+    [375, false],
+    [768, false],
+    [1440, false],
+  ] as const) {
+    test.describe(`at ${width} px${large ? ' with doubled text' : ''}`, () => {
+      test.use({ viewport: { width, height: width < 768 ? 812 : 900 } })
+
+      /** The tab section's code, held back as a slow network would. */
+      const slowTabCode = (page: Page) =>
+        page.route(/\/chunk-[^/]+\.js$/, async (route) => {
+          const response = await route.fetch()
+          const body = await response.text()
+          if (
+            body.includes('TabTipDialogSection') &&
+            !body.includes('TipDialogV2')
+          )
+            await new Promise((resolve) => setTimeout(resolve, 1500))
+          await route.fulfill({ response, body })
+        })
+
+      const start = async (page: Page, state: string, query = '') => {
+        await page.addInitScript(recordFrames)
+        if (large) {
+          await page.addInitScript((css) => {
+            addEventListener('DOMContentLoaded', () => {
+              const style = document.createElement('style')
+              style.textContent = css
+              document.head.append(style)
+            })
+          }, DOUBLE)
+        }
+        const errors = await open(page, state, query)
+        return { errors, dialog: await openDialog(page, 'article') }
+      }
+
+      for (const state of ['tip-ready', 'tip-no-tab']) {
+        test(`${state}: one shape from the first paint (#701)`, async ({
+          page,
+        }) => {
+          const { errors, dialog } = await start(page, state)
+          if (state === 'tip-ready') {
+            await expect(tabSection(dialog)).toBeVisible()
+          } else {
+            await expect(dialog.locator('.tip-tab-line')).not.toHaveClass(
+              /tip-tab-loading/
+            )
+          }
+          await page.waitForTimeout(500)
+          const frames = await formFrames(page)
+          expect(frames.length).toBeGreaterThan(0)
+          expect(frames.filter((g) => g.loading)).toEqual([])
+          // Every frame since the form showed has the same geometry.
+          expect(new Set(frames.map((g) => JSON.stringify(g))).size).toBe(1)
+          if (state === 'tip-ready')
+            expect(frames[0]!.maxLine).toBeGreaterThan(0)
+          expect(errors).toEqual([])
+        })
+      }
+
+      test('tip-ready, the tab code late: one shape from the first paint (#701)', async ({
+        page,
+      }) => {
+        await slowTabCode(page)
+        const { errors, dialog } = await start(page, 'tip-ready')
+        await expect(tabSection(dialog)).toBeVisible({ timeout: 10_000 })
+        await page.waitForTimeout(300)
+        const frames = await formFrames(page)
+        // The form showed before the section's code: its placeholder, and
+        // the wallet's heading, were there first.
+        expect(frames.length).toBeGreaterThan(0)
+        expect(frames[0]!.walletTitle).toBeGreaterThan(0)
+        expect(new Set(frames.map((g) => JSON.stringify(g))).size).toBe(1)
+        expect(errors).toEqual([])
+      })
+
+      for (const [state, query] of [
+        ['tip-ready', 'myTab=late'],
+        ['tip-key-none', ''],
+      ] as const) {
+        test(`${state}${query ? ` (${query})` : ''}: one change, nothing above it moves (#701)`, async ({
+          page,
+        }) => {
+          const { errors, dialog } = await start(page, state, query)
+          await expect(tabSection(dialog)).toBeVisible({ timeout: 10_000 })
+          await page.waitForTimeout(500)
+          const frames = await formFrames(page)
+          const shapes = [...new Set(frames.map((g) => JSON.stringify(g)))].map(
+            (k) => JSON.parse(k) as NonNullable<Geometry>
+          )
+          expect(shapes.length).toBeLessThanOrEqual(2)
+          const above = (g: NonNullable<Geometry>) => ({
+            dialog: g.dialog,
+            field: g.field,
+            presets: g.presets,
+            estimate: g.estimate,
+            estimateHeight: g.estimateHeight,
+            maxLine: g.maxLine,
+          })
+          for (const g of shapes) expect(above(g)).toEqual(above(shapes[0]!))
+          expect(errors).toEqual([])
+        })
+      }
+
+      test('getMyTab never answers: the form shows, the wallet tip works (#701)', async ({
+        page,
+      }) => {
+        const { errors, dialog } = await start(page, 'tip-ready', 'myTab=never')
+        await expect(
+          dialog.getByRole('textbox', { name: 'Other amount' })
+        ).toBeVisible()
+        await expect(dialog.locator('.tip-v2-loading')).toHaveCount(0)
+        // The wallet tip goes on without the tab: a preset, its estimate and
+        // the wallet's first step.
+        await dialog.getByRole('button', { name: '$2', exact: true }).click()
+        await expect(
+          dialog.getByRole('button', { name: '$2', exact: true })
+        ).toHaveAttribute('aria-pressed', 'true')
+        await expect(dialog.locator(SHOWN_CAPTION)).toContainText(
+          'Worth about $2'
+        )
+        await expect(
+          dialog.getByRole('button', { name: 'Connect wallet' })
+        ).toBeEnabled()
+        expect(errors).toEqual([])
+      })
+
+      test('signed out: the form shows with no loading state (#701)', async ({
+        page,
+      }) => {
+        const { errors, dialog } = await start(
+          page,
+          'tip-signed-out',
+          'auth=out'
+        )
+        await expect(
+          dialog.getByRole('button', { name: /Sign in/ })
+        ).toBeVisible()
+        const all = await page.evaluate(
+          () => (window as unknown as { __frames: { g: Geometry }[] }).__frames
+        )
+        // The code's own placeholder may show while it loads; the wait for
+        // a tab never does: a signed-out reader has none.
+        expect(all.filter((f) => f.g?.held)).toEqual([])
+        expect(all.some((f) => f.g && f.g.field >= 0)).toBe(true)
+        expect(errors).toEqual([])
+      })
+    })
+  }
 })

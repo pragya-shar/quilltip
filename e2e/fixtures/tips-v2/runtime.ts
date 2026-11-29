@@ -403,6 +403,16 @@ export function useQuery(ref: unknown, args?: unknown) {
       return eligibility(a.articleId!)
     case 'tipsV2.getTipStatus':
       return tipStatus(a.submissionId!)
+    case 'tabs.getMyTab': {
+      // The tab fixture's backend when the page has one (#701); else no tab.
+      const useMyTab = (
+        window as unknown as { __fixtureUseMyTab?: () => unknown }
+      ).__fixtureUseMyTab
+      // A call site reads one query name, and the page has the backend or
+      // not from the start, so this runs on every render of that call site.
+      // eslint-disable-next-line react-hooks/rules-of-hooks
+      return useMyTab ? useMyTab() : null
+    }
     case 'walletLink.getMyWalletLink':
       return current.link === 'verified'
         ? {
