@@ -722,8 +722,8 @@ describe('two pages race to send one device key', () => {
   /** Two open pages of one browser whose storage lags between them. */
   function racing(o: { pollA?: 'FAILED' } = {}) {
     const store = createSessionKeyStore({
+      // A protected key: an in-page pending key is never reused (#764).
       indexedDB: new IDBFactory(),
-      forceFallback: true,
     })
     const b = browser()
     const [pa, pb] = [b.open(), b.open()]
