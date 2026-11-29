@@ -24,10 +24,12 @@ import {
   evaluateLiveRead,
   parseLiveReadRequest,
   pruneOtherCaches,
+  resumeLabel,
   type LiveReadFacts,
 } from '../lib/live-read'
 import {
   LIVE_WINDOW_FUNCTION_SHAPES,
+  isReconcileResume,
   isStellarAccountAddress,
 } from '../lib/live-window'
 import { assertScriptTestnetOnly } from '../lib/network-guard'
@@ -87,12 +89,16 @@ function readMessage(
 
 const tabRun = (json: string) => ['chain/tabReconcile:run', json]
 
+/** The Tab contract, and a passkey writer's verified (contract) address. */
+const TAB = StrKey.encodeContract(Buffer.alloc(32, 3))
+const PASSKEY_WRITER = StrKey.encodeContract(Buffer.alloc(32, 9))
+
 /** A `resume` value as a `continuing` answer of `run` gives it. */
 const RESUME = {
   snapshot: {
     tabAccountId: 'k57a0z0d7f2b3c4d5e6f7g8h9j0k1m2n',
     readerAddress: READER,
-    tabContractId: `C${'A'.repeat(55)}`,
+    tabContractId: TAB,
     digest: '{"a":["ACTIVE","100","0","0",null,0],"v":[]}',
     pairs: [{ keyId: 1, writer: READER_2 }],
     unmarkedKeyIds: [2],
@@ -129,6 +135,83 @@ describe('read-only path: a dry run that goes on with its resume value', () => {
         withResume({ ...RESUME, scope: { keyId: 1, writer: READER_2 } })
       )
     ).toEqual([])
+  })
+
+  it('allows a passkey writer, whose verified address is a contract address', () => {
+    const passkey = {
+      ...RESUME,
+      snapshot: {
+        ...RESUME.snapshot,
+        pairs: [{ keyId: 1, writer: PASSKEY_WRITER }],
+      },
+      progress: {
+        ...RESUME.progress,
+        paid: [{ keyId: 1, writer: PASSKEY_WRITER, paid: '25' }],
+      },
+      scope: { writer: PASSKEY_WRITER },
+    }
+    expect(readCodes(withResume(passkey))).toEqual([])
+  })
+
+  it('allows a digest as long as 10,000 vouchers make it, and amounts of 39 digits', () => {
+    const row = `["${'k'.repeat(32)}","ACTIVE","${'9'.repeat(39)}","${'9'.repeat(39)}","${'9'.repeat(39)}"]`
+    const digest = `{"a":["ACTIVE","1","0","0",null,0],"v":[${Array(10_000).fill(row).join(',')}]}`
+    expect(
+      isReconcileResume({ ...RESUME, snapshot: { ...RESUME.snapshot, digest } })
+    ).toBeNull()
+    expect(
+      isReconcileResume({
+        ...RESUME,
+        snapshot: {
+          ...RESUME.snapshot,
+          digest: 'x'.repeat(10_000 * 200 + 1_001),
+        },
+      })
+    ).not.toBeNull()
+    const big = '9'.repeat(39)
+    expect(
+      isReconcileResume({
+        ...RESUME,
+        progress: {
+          ...RESUME.progress,
+          start: { ledger: 1, balance: big, gift: big },
+          paid: [{ keyId: 1, writer: READER_2, paid: big }],
+        },
+      })
+    ).toBeNull()
+  })
+
+  it('names a resume in the warning and the run log by its size and hash, and sends it whole', () => {
+    const decision = evaluateLiveRead(withResume(RESUME), READ_ENV, READ_FACTS)
+    const label = resumeLabel(RESUME)
+    expect(label).toMatch(/^<resume, \d+ bytes, sha256 [0-9a-f]{16}>$/)
+    expect(decision.request!.detail).toBe(
+      `read chain/tabReconcile:run ${JSON.stringify({ reader: READER, resume: label })}`
+    )
+    expect(decision.request!.detail).not.toContain(RESUME.snapshot.digest)
+    expect(decision.request!.convexArgs[2]).toBe(
+      JSON.stringify({ reader: READER, resume: RESUME })
+    )
+    expect(resumeLabel({ ...RESUME, attempt: 1 })).not.toBe(label)
+  })
+
+  it('refuses objects that are not plain, at every level', () => {
+    const bare = <T extends object>(o: T) =>
+      Object.assign(Object.create(null), o) as T
+    class Shaped {}
+    const shaped = <T extends object>(o: T) =>
+      Object.assign(new Shaped(), o) as T
+    for (const wrap of [bare, shaped]) {
+      expect(isReconcileResume(wrap({ ...RESUME }))).not.toBeNull()
+      expect(
+        isReconcileResume({ ...RESUME, snapshot: wrap({ ...RESUME.snapshot }) })
+      ).not.toBeNull()
+      expect(
+        isReconcileResume({ ...RESUME, progress: wrap({ ...RESUME.progress }) })
+      ).not.toBeNull()
+      expect(isReconcileResume({ ...RESUME, scope: wrap({}) })).not.toBeNull()
+    }
+    expect(isReconcileResume(RESUME)).toBeNull()
   })
 
   const snap = (o: Record<string, unknown>) => ({
@@ -171,6 +254,90 @@ describe('read-only path: a dry run that goes on with its resume value', () => {
     ],
     ['grantViews as a string', prog({ grantViews: 'true' })],
     ['an unknown scope key', { ...RESUME, scope: { reader: READER } }],
+    // Required keys at every level.
+    ['a snapshot without a digest', snap({ digest: undefined })],
+    ['a snapshot without unmarked keys', snap({ unmarkedKeyIds: undefined })],
+    ['progress without restarts', prog({ restarts: undefined })],
+    ['progress without a start', prog({ start: undefined })],
+    ['a start without a gift', prog({ start: { ledger: 1, balance: '1' } })],
+    ['a pair without a writer', snap({ pairs: [{ keyId: 1 }] })],
+    [
+      'a paid entry without its amount',
+      prog({ paid: [{ keyId: 1, writer: READER_2 }] }),
+    ],
+    // Extra keys at every level.
+    ['an extra key in progress', prog({ apply: true })],
+    [
+      'an extra key in a paid entry',
+      prog({ paid: [{ keyId: 1, writer: READER_2, paid: '1', x: 1 }] }),
+    ],
+    [
+      'an extra key in the start',
+      prog({ start: { ledger: 1, balance: '1', gift: '0', x: 1 } }),
+    ],
+    // Integers: safe, whole and not negative.
+    ['an unsafe count', prog({ marksRead: 2 ** 53 })],
+    ['a negative pair ledger', prog({ pairLedger: -1 })],
+    ['a fractional restart count', prog({ restarts: 0.5 })],
+    ['a negative invocation', { ...RESUME, invocation: -1 }],
+    ['an invocation as a string', { ...RESUME, invocation: '1' }],
+    ['a fractional attempt', { ...RESUME, attempt: 1.5 }],
+    [
+      'a negative start ledger',
+      prog({ start: { ledger: -1, balance: '1', gift: '0' } }),
+    ],
+    ['a granted key as a string', prog({ granted: ['5'] })],
+    ['granted keys that are not a list', prog({ granted: 5 })],
+    ['a negative unmarked key', snap({ unmarkedKeyIds: [-1] })],
+    ['an unmarked key as a string', snap({ unmarkedKeyIds: ['2'] })],
+    ['a fractional scope key', { ...RESUME, scope: { keyId: 1.5 } }],
+    // Amounts: decimal strings of at most 39 digits, no leading zero.
+    [
+      'an amount of 40 digits',
+      prog({ paid: [{ keyId: 1, writer: READER_2, paid: '1'.repeat(40) }] }),
+    ],
+    [
+      'a gift of 40 digits',
+      prog({ start: { ledger: 1, balance: '1', gift: '1'.repeat(40) } }),
+    ],
+    [
+      'a balance with a leading zero',
+      prog({ start: { ledger: 1, balance: '01', gift: '0' } }),
+    ],
+    // Addresses and the digest.
+    [
+      'a pair writer that is not an address',
+      snap({ pairs: [{ keyId: 1, writer: 'GABC' }] }),
+    ],
+    [
+      'a paid writer that is not an address',
+      prog({ paid: [{ keyId: 1, writer: READER.toLowerCase(), paid: '1' }] }),
+    ],
+    [
+      'a paid key that is negative',
+      prog({ paid: [{ keyId: -1, writer: READER_2, paid: '1' }] }),
+    ],
+    [
+      'a scope writer with a bad checksum',
+      { ...RESUME, scope: { writer: `${READER.slice(0, 54)}XF` } },
+    ],
+    [
+      'a contract writer with a bad checksum',
+      { ...RESUME, scope: { writer: `${PASSKEY_WRITER.slice(0, 54)}XF` } },
+    ],
+    [
+      'a muxed writer',
+      {
+        ...RESUME,
+        scope: { writer: StrKey.encodeMed25519PublicKey(Buffer.alloc(40, 1)) },
+      },
+    ],
+    [
+      'a contract id with a bad checksum',
+      snap({ tabContractId: `${TAB.slice(0, 54)}XF` }),
+    ],
+    ['a digest that is not a string', snap({ digest: 5 })],
+    ['a digest in a list', snap({ digest: ['a'] })],
   ])('refuses %s', (_name, resume) => {
     expect(readCodes(withResume(resume))).toEqual(['LIVE_READ_OPERATION'])
   })

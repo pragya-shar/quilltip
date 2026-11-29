@@ -170,6 +170,49 @@ describe('a dry run', () => {
   })
 })
 
+describe('a resume value', () => {
+  it("goes no further unless it names the reader's account and contract as they are now", async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const balance = await t.run(
+      async (ctx) =>
+        (await ctx.db.query('tabAccounts').first())!.confirmedBalance
+    )
+    const rpc = chainAt(BigInt(balance))
+    const first = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(first.status).toBe('continuing')
+    if (first.status !== 'continuing') return
+    const reads = rpc.calls()
+    // Another account's id: a copy of this account for another reader.
+    const other = await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...row } = a
+      void _id
+      void _creationTime
+      return ctx.db.insert('tabAccounts', { ...row, readerAddress: WRITER })
+    })
+    for (const snapshot of [
+      { ...first.resume.snapshot, tabAccountId: other },
+      { ...first.resume.snapshot, tabContractId: `C${'B'.repeat(55)}` },
+    ]) {
+      const r = await t.action(internal.chain.tabReconcile.run, {
+        reader: READER,
+        resume: { ...first.resume, snapshot },
+      })
+      expect(r).toMatchObject({ status: 'refused', reason: 'RESUME_MISMATCH' })
+    }
+    // Refused before any contract read.
+    expect(rpc.calls()).toBe(reads)
+    const next = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+      resume: first.resume,
+    })
+    expect(next.status).not.toBe('refused')
+  })
+})
+
 describe('a read that is refused and read again', () => {
   it('after STALE_READ the next read waits for the next invocation: one read per invocation, three attempts, the refusal in the logs and in the answer', async () => {
     const t = convexTest(schema, modules)

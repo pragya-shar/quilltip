@@ -277,12 +277,12 @@ function crc16Xmodem(bytes: Uint8Array): number {
 }
 
 /**
- * True for a Stellar account address (`G…`): 56 base32 characters that
- * decode to the account version byte, 32 key bytes and a matching CRC16
- * checksum (SEP-23). Decoded here, so the guard loads no package code.
+ * True for a 56-character strkey of one kind (SEP-23): base32 that decodes
+ * to `version`, 32 key bytes and a matching CRC16 checksum. Decoded here,
+ * so the guard loads no package code.
  */
-export function isStellarAccountAddress(value: string): boolean {
-  if (!/^G[A-Z2-7]{55}$/.test(value)) return false
+function isStrkey(value: string, prefix: 'G' | 'C', version: number) {
+  if (!new RegExp(`^${prefix}[A-Z2-7]{55}$`).test(value)) return false
   const bytes: number[] = []
   let buffer = 0
   let bits = 0
@@ -296,10 +296,20 @@ export function isStellarAccountAddress(value: string): boolean {
   }
   // 56 characters are 280 bits: 35 bytes and no bits left over.
   if (bytes.length !== 35 || (buffer & ((1 << bits) - 1)) !== 0) return false
-  if (bytes[0] !== 6 << 3) return false
+  if (bytes[0] !== version) return false
   const body = Uint8Array.from(bytes.slice(0, 33))
   const checksum = (bytes[33] as number) | ((bytes[34] as number) << 8)
   return crc16Xmodem(body) === checksum
+}
+
+/** True for a Stellar account address (`G…`), checksum included. */
+export function isStellarAccountAddress(value: string): boolean {
+  return isStrkey(value, 'G', 6 << 3)
+}
+
+/** True for a Stellar contract address (`C…`), checksum included. */
+export function isStellarContractAddress(value: string): boolean {
+  return isStrkey(value, 'C', 2 << 3)
 }
 
 /**
@@ -335,16 +345,26 @@ function plainObject(
 }
 
 const MAX_RESUME_PAIRS = 10_000
+/**
+ * The digest holds the account's figures and one row per voucher (id, state
+ * and three amounts of up to 39 digits): under 200 characters a row.
+ */
+const MAX_RESUME_DIGEST = MAX_RESUME_PAIRS * 200 + 1_000
 const isCount = (v: unknown) =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const isAmount = (v: unknown) =>
   typeof v === 'string' && /^(0|[1-9][0-9]{0,38})$/.test(v)
 const isContractId = (v: unknown) =>
-  typeof v === 'string' && /^C[A-Z2-7]{55}$/.test(v)
+  typeof v === 'string' && isStellarContractAddress(v)
+/**
+ * A writer's receiving address: an account (`G…`), or the contract address
+ * a passkey account verifies.
+ */
+const isWriter = (v: unknown) =>
+  typeof v === 'string' &&
+  (isStellarAccountAddress(v) || isStellarContractAddress(v))
 const isPair = (v: unknown) =>
-  plainObject(v, ['keyId', 'writer']) &&
-  isCount(v.keyId) &&
-  isAccountAddress(v.writer) === null
+  plainObject(v, ['keyId', 'writer']) && isCount(v.keyId) && isWriter(v.writer)
 const listOf = (v: unknown, item: (x: unknown) => boolean) =>
   Array.isArray(v) && v.length <= MAX_RESUME_PAIRS && v.every(item)
 
@@ -373,7 +393,8 @@ export const isReconcileResume: ArgCheck = (v) => {
     isAccountAddress(snap.readerAddress) === null &&
     isContractId(snap.tabContractId) &&
     typeof snap.digest === 'string' &&
-    /^[\x20-\x7e]{1,200000}$/.test(snap.digest) &&
+    snap.digest.length <= MAX_RESUME_DIGEST &&
+    /^[\x20-\x7e]+$/.test(snap.digest) &&
     listOf(snap.pairs, isPair) &&
     listOf(snap.unmarkedKeyIds, isCount) &&
     plainObject(
@@ -402,7 +423,7 @@ export const isReconcileResume: ArgCheck = (v) => {
     isCount(v.attempt) &&
     plainObject(scope, [], ['keyId', 'writer']) &&
     (scope.keyId === undefined || isCount(scope.keyId)) &&
-    (scope.writer === undefined || isAccountAddress(scope.writer) === null)
+    (scope.writer === undefined || isWriter(scope.writer))
   return ok ? null : 'must be the resume value of a continuing answer'
 }
 

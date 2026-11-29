@@ -1886,5 +1886,14 @@ command line of the run (never exported or in a file). It accepts only
 that answer, so it cannot apply. An apply is a window operation: a new
 window approval (section 5.0.3), then
 `bun scripts/live-window.ts run convex-run chain/tabReconcile:runApply '{"reader":"G…","note":"<ticket or reason>"}'`.
-It goes on by itself until the read is done; the result is in the function
-logs, on the line `tabReconcile.run result`.
+It goes on by itself through the scheduler until the read is done, so a
+`continuing` answer is expected: do not run the step again. Keep the window
+open until the result shows. That is the answer itself when it is not
+`continuing`, else the `tabReconcile.run result` line in the function logs.
+Before closing the window, check the scheduled functions and cancel a
+pending `runApply` you do not mean to leave running. The chain is bounded by
+count, not time, and the write happens in its last invocation, which
+re-checks everything
+([chain runbook](chain-runbook.md#stale-settlement-reserves), step 3). The
+dry run's resume value is one command-line argument, so on Linux it stops
+at about 450 vouchers (128 KB); the tool has no file or standard-input form.

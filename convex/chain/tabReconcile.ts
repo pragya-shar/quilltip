@@ -134,6 +134,24 @@ function stateDigest(
   })
 }
 
+/**
+ * The reader's account and its contract now: what a `resume` must name
+ * before `run` goes on with it.
+ */
+export const resumeAccountOf = internalQuery({
+  args: { reader: v.string() },
+  handler: async (ctx, args) => {
+    const account = await tabAccountForReader(
+      ctx,
+      args.reader,
+      readChainEnv().chainEpoch
+    )
+    return account
+      ? { tabAccountId: account._id, tabContractId: account.tabContractId }
+      : null
+  },
+})
+
 /** Step 1: the account to reconcile, its pairs, and a digest of its state. */
 export const snapshot = internalQuery({
   args: {
@@ -1114,6 +1132,26 @@ export const run = internalAction({
         status: 'refused',
         reason: 'RESUME_MISMATCH',
         detail: 'The resume value belongs to another reader or pair limit.',
+      }
+    }
+    // It must also name the reader's account and contract as they are now:
+    // a value of another account, or from before a restore, goes no further.
+    if (resume) {
+      const now = await ctx.runQuery(
+        internal.chain.tabReconcile.resumeAccountOf,
+        { reader: args.reader }
+      )
+      if (
+        !now ||
+        now.tabAccountId !== resume.snapshot.tabAccountId ||
+        now.tabContractId !== resume.snapshot.tabContractId
+      ) {
+        return {
+          status: 'refused',
+          reason: 'RESUME_MISMATCH',
+          detail:
+            "The resume value does not name the reader's account and contract.",
+        }
       }
     }
     const invocation = (resume?.invocation ?? 0) + 1
