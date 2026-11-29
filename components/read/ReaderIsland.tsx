@@ -248,7 +248,6 @@ export function ReaderIsland({
           heldPhase={heldPhase}
           onRetryLive={loadLive}
           passage={passage}
-          onClear={clear}
           kept={Boolean(keptHere)}
           keepPending={keepPending}
           onKeepChange={(next) => void onKeepChange(next)}

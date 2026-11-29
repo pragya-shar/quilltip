@@ -125,7 +125,6 @@ beforeEach(() => {
     firstPaint: FIRST as never,
     live: null,
     passage: LINE,
-    onClear: () => {},
     kept: false,
     keepPending: false,
     onKeepChange: () => {},

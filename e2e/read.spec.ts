@@ -259,8 +259,8 @@ test('the article reads in full with its title, byline and end', async ({
     page.locator('.qt-read__dock .qt-balance-caption')
   ).toContainText('$18.40')
   await expect(
-    page.locator('.qt-read__dock .qt-balance-caption')
-  ).toContainText('Testnet')
+    page.locator('.qt-read__dock .qt-read__testnet-first')
+  ).toHaveText('Quilltip runs on Stellar testnet. Tips are practice money.')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -317,11 +317,11 @@ test('a tap on a line chooses that sentence, for free, and a second tap lets it 
   await expect(chosenTick(page)).toHaveCount(0)
 })
 
-test('Clear lets the chosen line go', async ({ page }) => {
+test('Escape lets the chosen line go', async ({ page }) => {
   await open(page)
   await tapLine(page, 'boy who carried')
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
-  await press(page, page.getByRole('button', { name: 'Clear the line' }))
+  await page.keyboard.press('Escape')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -669,7 +669,7 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await open(page, '&pay=failed')
   await press(page, tipButton(page))
   const note = page.getByText(
-    'That tip did not go through. You were not charged.'
+    'That tip did not go through. Your $1.00 is back in your balance. You were not charged.'
   )
   await expect(note).toBeVisible()
   await expect(note).toBeFocused()
@@ -2155,7 +2155,7 @@ test('choosing a line moves the page only when the bar would cover it', async ({
   await expect(page.locator('.qt-read__line-actions')).toBeVisible()
   await page.waitForTimeout(500)
   expect(await page.evaluate(() => window.scrollY)).toBe(before)
-  await press(page, page.getByRole('button', { name: 'Clear the line' }))
+  await tapLine(page, 'person next to', { scroll: false })
   await expect(chosenTick(page)).toHaveCount(0)
 
   // A line partly under the bar as it is now: choosing it brings it up, to

@@ -3,7 +3,6 @@
 import './balanceCaption.css'
 import { Icon } from '@/system/components/Icon'
 import { MoneyFigure } from '@/system/components/MoneyFigure'
-import { TestnetNote } from '@/system/components/TestnetNote'
 import { ForwardIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
 import type { MoneyValue } from '@/system/money/figure'
@@ -45,7 +44,6 @@ export function BalanceCaption({
           <Icon icon={ForwardIcon} size={16} />
         </span>
       </button>
-      {compact ? null : <TestnetNote>Testnet</TestnetNote>}
     </div>
   )
 }
