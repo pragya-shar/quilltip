@@ -129,6 +129,19 @@ export function TipControl({
   const trayId = useId()
   const noteId = useId()
   const [trayOpen, setTrayOpen] = useState(false)
+  // A press on the chip before the tray's code is here asks for it and
+  // opens the tray once it arrives, so the tray is never "open" with
+  // nothing drawn. If it does not load, the chip is a chip again and a
+  // second press asks again.
+  const [trayWanted, setTrayWanted] = useState(false)
+  const trayCode = Tray.useStatus()
+  useEffect(() => {
+    if (!trayWanted) return
+    if (trayCode === 'ready') {
+      setTrayWanted(false)
+      setTrayOpen(true)
+    } else if (trayCode === 'failed') setTrayWanted(false)
+  }, [trayWanted, trayCode])
   useEffect(() => {
     const tray = preloadWhenIdle(Tray)
     const projected = preloadWhenIdle(Projected)
@@ -211,7 +224,10 @@ export function TipControl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.phase])
   useEffect(() => {
-    if (busy) setTrayOpen(false)
+    if (busy) {
+      setTrayOpen(false)
+      setTrayWanted(false)
+    }
   }, [busy])
   useEffect(() => () => releaseLatch(), [])
   useEffect(() => {
@@ -391,7 +407,15 @@ export function TipControl({
             onPointerEnter={Tray.preload}
             onTouchStart={Tray.preload}
             onFocus={Tray.preload}
-            onClick={() => setTrayOpen((open) => !open)}
+            aria-busy={trayWanted || undefined}
+            onClick={() => {
+              if (trayOpen) setTrayOpen(false)
+              else if (Tray.status() === 'ready') setTrayOpen(true)
+              else {
+                setTrayWanted(true)
+                Tray.preload()
+              }
+            }}
             onKeyDown={(event) => {
               // A held Enter would open and close the tray at key-repeat
               // rate (Enter on an amount closes it onto this button).

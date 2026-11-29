@@ -1301,3 +1301,44 @@ test('while auth loads with no token, the item is still the way to sign in', asy
   const item = nav(page).locator('[data-balance]:visible')
   await expect(item).toHaveAttribute('href', /\/(login|signin)/)
 })
+
+test('a sheet opened before the sheet layer has loaded opens, takes focus and gives it back', async ({
+  page,
+}) => {
+  // Every lazy file held back, so the press comes before the sheet layer.
+  await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
+    await new Promise((done) => setTimeout(done, 1200))
+    await route.continue()
+  })
+  await page.goto('/sheets')
+  const opener = page.getByRole('button', { name: 'Open the lazy sheet' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const sheet = page.getByRole('dialog', { name: 'Add money to tip $3' })
+  await expect(sheet).toBeVisible({ timeout: 6000 })
+  await expect(
+    sheet.getByRole('heading', { name: 'Add money to tip $3' })
+  ).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+  await expect(opener).toBeFocused()
+})
+
+test('a sheet layer that does not load answers the press with Try again', async ({
+  page,
+}) => {
+  // The sheet layer's file never arrives; every retry fails too.
+  await page.route(/\/chunk-[^/]+\.js$/, (route) => route.abort())
+  await page.goto('/sheets')
+  await page.getByRole('button', { name: 'Open the lazy sheet' }).click()
+  const notice = page
+    .getByRole('alert')
+    .filter({ hasText: 'This did not load.' })
+  await expect(notice).toBeVisible({ timeout: 12000 })
+  await expect(notice.getByRole('button', { name: 'Try again' })).toBeFocused()
+  await page.unroute(/\/chunk-[^/]+\.js$/)
+  await notice.getByRole('button', { name: 'Try again' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Add money to tip $3' })
+  ).toBeVisible({ timeout: 6000 })
+})

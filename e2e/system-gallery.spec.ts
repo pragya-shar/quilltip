@@ -1790,3 +1790,49 @@ test('choices: Keep reading closes the sheet onto its opener', async ({
   )
   expect(copied).toEqual([])
 })
+
+// Parts drawn only after a press load after the page (system/lazyPart.ts).
+// Here every lazy file is held back, so the part is still loading at the
+// press: it must still open, take focus and be announced as before.
+async function holdLazyFiles(page: Page, ms = 1200) {
+  await page.route(/\/chunk-[^/]+\.js$/, async (route) => {
+    await new Promise((done) => setTimeout(done, ms))
+    await route.continue()
+  })
+}
+
+test('the amount tray opens and takes focus when its code comes late', async ({
+  page,
+}) => {
+  await holdLazyFiles(page)
+  await open(page)
+  const group = liveTip(page)
+  const amount = group.getByRole('button', { name: 'Change amount' })
+  await amount.focus()
+  await page.keyboard.press('Enter')
+  // Waiting: never "open" with nothing drawn.
+  await expect(amount).toHaveAttribute('aria-expanded', 'false')
+  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
+  await expect(tray).toBeVisible({ timeout: 5000 })
+  await expect(amount).toHaveAttribute('aria-expanded', 'true')
+  await expect(
+    tray.getByRole('radio', { name: '$1', exact: true })
+  ).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(tray).toBeHidden()
+  await expect(amount).toBeFocused()
+})
+
+test('a toast whose code comes late is shown and announced once', async ({
+  page,
+}) => {
+  await holdLazyFiles(page)
+  await open(page)
+  await page.getByRole('button', { name: 'Sent', exact: true }).first().click()
+  const toast = page.getByText('You tipped Tomás $3')
+  await expect(toast).toBeVisible({ timeout: 5000 })
+  // In the polite region, once.
+  await expect(
+    page.locator('[role="status"]').getByText('You tipped Tomás $3')
+  ).toHaveCount(1)
+})

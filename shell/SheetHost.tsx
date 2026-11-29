@@ -1,5 +1,6 @@
 'use client'
 
+import { Button } from '@/system/components/Button'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { watchInputModality } from '@/system/inputModality'
@@ -108,7 +109,30 @@ export function SheetHost() {
   // page is idle, when an opener is pointed at or focused (warmSheet), or
   // with the first sheet. The history and focus rules above are here from
   // the first paint.
-  return entries.length > 0 ? (
-    <SheetLayerPart.Part entries={entries} wide={wide} />
-  ) : null
+  const layer = SheetLayerPart.useStatus()
+  const retry = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
+  const layerFailed = layer === 'failed' && entries.length > 0
+  useEffect(() => {
+    if (layerFailed) retry.current?.focus({ preventScroll: true })
+  }, [layerFailed])
+  if (entries.length === 0) return null
+  // The layer's code did not load after its retries: the press that asked
+  // for a sheet is answered, never swallowed.
+  if (layerFailed)
+    return (
+      <div className="qt-sheet-unloaded" role="alert">
+        <p>This did not load.</p>
+        <Button
+          ref={retry}
+          variant="primary"
+          onClick={() => SheetLayerPart.preload()}
+        >
+          Try again
+        </Button>
+        <Button variant="quiet" onClick={() => sheetStack.closeAll()}>
+          Close
+        </Button>
+      </div>
+    )
+  return <SheetLayerPart.Part entries={entries} wide={wide} />
 }

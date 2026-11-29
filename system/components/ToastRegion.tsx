@@ -10,7 +10,12 @@ import {
 import { createPortal } from 'react-dom'
 import { modalStack } from '../modalStack'
 import { useOnlyOne } from '../onlyOne'
-import { toastStore, type ToastItem } from '../toast'
+import {
+  dismissToast,
+  toastDuration,
+  toastStore,
+  type ToastItem,
+} from '../toast'
 import { lazyPart, preloadWhenIdle } from '../lazyPart'
 
 const none: readonly ToastItem[] = []
@@ -47,6 +52,26 @@ export function ToastRegion() {
     () => null
   )
   const anchor = useRef<HTMLDivElement>(null)
+  // If a toast's own code does not load after its retries, the words still
+  // show and are announced, as plain text, and leave after the usual time.
+  const toastCode = Toast.useStatus()
+  const plain = toastCode === 'failed'
+  useEffect(() => {
+    if (!plain) return
+    const timers = items.map((item) =>
+      setTimeout(() => dismissToast(item.id), toastDuration(item))
+    )
+    return () => timers.forEach(clearTimeout)
+  }, [plain, items])
+  const draw = (item: ToastItem) =>
+    plain ? (
+      <p key={item.id} className="qt-toast" data-plain="">
+        {item.title}
+        {item.description ? ` ${item.description}` : null}
+      </p>
+    ) : (
+      <Toast.Part key={item.id} item={item} />
+    )
   // Created after hydration: the server draws only the anchor.
   const [region, setRegion] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -74,14 +99,10 @@ export function ToastRegion() {
                 aria-live="assertive"
                 className="qt-toasts__list"
               >
-                {urgent.map((item) => (
-                  <Toast.Part key={item.id} item={item} />
-                ))}
+                {urgent.map(draw)}
               </div>
               <div role="status" aria-live="polite" className="qt-toasts__list">
-                {polite.map((item) => (
-                  <Toast.Part key={item.id} item={item} />
-                ))}
+                {polite.map(draw)}
               </div>
             </>,
             region
