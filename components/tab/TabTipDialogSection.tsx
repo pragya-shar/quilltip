@@ -2,12 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import {
-  PaymentNotice,
-  TestnetLabel,
-  TransactionProgress,
-  XlmAmount,
-} from '@/components/payments'
+import { PaymentNotice, TransactionProgress } from '@/components/payments'
 import { Button } from '@/components/ui/button'
 import { useTabServices } from '@/hooks/tab/TabServicesContext'
 import { useTabTip, type TabTipTarget } from '@/hooks/tab/useTabTip'
@@ -23,6 +18,8 @@ import {
   type TabTipMax,
 } from '@/lib/tab-ui/tip-limits'
 import { TabTipAvailabilityNotice } from './TabTipAvailabilityNotice'
+import { NoTabLineWords } from './NoTabLineWords'
+import { TabFreeWords } from './TabFreeWords'
 import {
   TabTipDialogSkeleton,
   type TabTipPlaceholder,
@@ -245,10 +242,13 @@ export function TabTipDialogSection({
   if (availability.kind === 'tab-none') {
     return (
       <p className="tip-tab-line">
-        {TAB_TIP_DIALOG.noTab}{' '}
-        <Link href={manageHref} className="tip-tab-link">
-          {TAB_ACTIONS.open}
-        </Link>
+        <NoTabLineWords
+          link={(label) => (
+            <Link href={manageHref} className="tip-tab-link">
+              {label}
+            </Link>
+          )}
+        />
       </p>
     )
   }
@@ -295,15 +295,7 @@ export function TabTipDialogSection({
         <h3 id={titleId} className="tip-tab-title">
           {TAB_TIP_DIALOG.heading}
         </h3>
-        {ready ? (
-          <span className="tip-tab-free">
-            <span>
-              <XlmAmount amount={availability.free} /> {TAB_TIP_DIALOG.free}
-            </span>
-            {/* The amount carries the network beside it (#676). */}
-            <TestnetLabel />
-          </span>
-        ) : null}
+        {ready ? <TabFreeWords free={availability.free} /> : null}
       </div>
 
       {ready ? null : (

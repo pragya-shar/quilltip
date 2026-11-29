@@ -424,12 +424,8 @@
 .tip-v2-tab-max > [data-sizer] {
   visibility: hidden;
 }
-.tip-tab-loading {
-  display: flex;
-  align-items: center;
-}
-/* The section's placeholder (#701): its own parts with their words unseen on
-   the pulse colour, so it has the loaded section's size at every width. */
+/* The placeholders (#701): the loaded parts with their words unseen on the
+   pulse colour, so each has the loaded size at every width and font. */
 .tip-tab-unseen {
   border-radius: 2px;
   background: var(--ui-muted);
@@ -442,12 +438,14 @@
   background: var(--ui-muted);
   box-shadow: none;
 }
-.tip-tab-loading > span[aria-hidden] {
-  display: block;
-  width: min(22rem, 70%);
-  height: 12px;
+/* The testnet label beside the placeholder's amount: the same element as
+   the loaded one, its words unseen. */
+.tip-tab-unseen-label {
   border-radius: 2px;
   background: var(--ui-muted);
+}
+.tip-tab-unseen-label > * {
+  visibility: hidden;
 }
 .tip-tab .tip-actions {
   gap: 10px;
