@@ -7,9 +7,11 @@
 //
 // A reader sees one of three states: the page, the in-page readable fallback
 // (200, `noindex`), or the outage response (503, `Retry-After: 30`,
-// `no-store`). The outage response is the legacy pages' (a writer page and
-// an article); Today (`/`, the article list) stays 200 in every state and
-// shows its own readable fallback. With the backend:
+// `no-store`). The outage response is the legacy pages' (a writer page, and
+// an article while the legacy article page serves it); Today (`/`, the
+// article list) and the shell's article page stay 200 in every state and
+// show their own readable fallback (lib/outage/outageBody.ts). With the
+// backend:
 // - silent, slower than the limit, failing (5xx), or paused (HTTP 200 with
 //   the paused error body): a writer page and an article answer 503 within
 //   two read limits plus a margin, and at once while the outage is
@@ -43,6 +45,7 @@ import {
 import { READING, wayHomeOn, type WayHome } from './no-script-reading'
 import { SURFACE_WAY_HOME } from './routes'
 import { OPENED_COOKIE } from '../../components/today/finished'
+import { legacyArticlePageServes } from '../../lib/routing/legacyWriterPage'
 
 /** Rendering and CI noise on top of the read limits. */
 const MARGIN_MS = 1000
@@ -53,13 +56,22 @@ const OUTAGE_MEMORY_MS = 5000
 
 /** Today (`/`, the article list): 200 in every state. */
 const TODAY = { path: READING.list, content: READING.articleTitle }
+/** Whether the article is the legacy page's, read from the route tree as the
+ * build reads it (next.config.ts): then the proxy answers its outage. */
+const LEGACY_ARTICLE = legacyArticlePageServes()
+const ARTICLE = { path: READING.article, content: READING.prose }
 /** The legacy pages, whose outage the proxy answers (503). */
 const OUTAGE_PAGES = [
   { path: READING.writer, content: READING.writerName },
-  { path: READING.article, content: READING.prose },
+  ...(LEGACY_ARTICLE ? [ARTICLE] : []),
 ]
 /** The checked pages and what each shows when it reads. */
-const PAGES = [TODAY, ...OUTAGE_PAGES]
+const PAGES = [TODAY, ...OUTAGE_PAGES, ...(LEGACY_ARTICLE ? [] : [ARTICLE])]
+/** The status a page answers with during an outage. */
+const outageStatus = (path: string) =>
+  path === TODAY.path || (path === READING.article && !LEGACY_ARTICLE)
+    ? 200
+    : 503
 const FALLBACK_TEXT = 'could not be loaded right now'
 
 /** The way home a package declares for a page, else the legacy header's. */
@@ -155,11 +167,45 @@ function expectTodayFallback(
  * margin), this waits for the memory to end and asks again.
  */
 async function declareOutage() {
+  // The shell's article page reads once more itself, within one read limit,
+  // when the outage is remembered; a declared one first takes the proxy's
+  // check and its retry.
+  const declared = LEGACY_ARTICLE ? MARGIN_MS : 1.5 * PUBLIC_READ_TIMEOUT_MS
   for (let tries = 0; tries < 10; tries++) {
-    if ((await timedFetch(READING.article)).whole > MARGIN_MS) return
+    if ((await timedFetch(READING.article)).whole > declared) return
     await sleep(1000)
   }
   fail('the outage could not be declared afresh in 10 tries')
+}
+
+/**
+ * Checks the article's answer during an outage: the proxy's 503 while the
+ * legacy page serves it, else the shell page's own readable 200 fallback
+ * (`noindex`, `no-store`), which reads once itself within one read limit
+ * when the outage is remembered.
+ */
+function expectArticleOutage(
+  label: string,
+  result: Awaited<ReturnType<typeof timedFetch>>,
+  boundMs: number
+) {
+  if (LEGACY_ARTICLE) return expectOutage(label, result, boundMs)
+  const { response, body, whole } = result
+  const bound = Math.max(boundMs, PUBLIC_READ_TIMEOUT_MS + MARGIN_MS)
+  log(
+    label,
+    `${response.status}  whole ${Math.round(whole)} ms  (bound ${bound} ms, the shell's page)`
+  )
+  if (response.status !== 200)
+    fail(`${label}: status ${response.status}, expected 200`)
+  if (!body.includes(FALLBACK_TEXT)) fail(`${label}: no fallback message`)
+  if (!/<meta name="robots" content="noindex"/.test(body))
+    fail(`${label}: the fallback is not marked noindex`)
+  if (!(response.headers.get('cache-control') ?? '').includes('no-store'))
+    fail(
+      `${label}: Cache-Control is "${response.headers.get('cache-control')}"`
+    )
+  if (whole > bound) fail(`${label}: whole page after ${Math.round(whole)} ms`)
 }
 
 /** Checks a 503 outage response: status, headers, body, and its timing. */
@@ -277,7 +323,7 @@ async function main() {
     )
     if (gap.response.status !== 200 || !gap.body.includes(FALLBACK_TEXT))
       fail('writer page inside its found window: expected its 200 fallback')
-    expectOutage(
+    expectArticleOutage(
       'silent backend, an article (declares the outage)',
       await timedFetch(READING.article),
       OUTAGE_BOUND_MS
@@ -288,8 +334,16 @@ async function main() {
         await timedFetch(path),
         MARGIN_MS
       )
-    const head = await timedFetch(READING.article, { method: 'HEAD' })
-    log('silent backend, HEAD article', `${head.response.status}`)
+    if (!LEGACY_ARTICLE)
+      expectArticleOutage(
+        `silent backend, ${READING.article} (remembered)`,
+        await timedFetch(READING.article),
+        MARGIN_MS
+      )
+    // A page whose outage the proxy answers: the writer page, remembered.
+    const headPath = OUTAGE_PAGES.at(-1)!.path
+    const head = await timedFetch(headPath, { method: 'HEAD' })
+    log(`silent backend, HEAD ${headPath}`, `${head.response.status}`)
     if (head.response.status !== 503 || head.body !== '')
       fail(
         `HEAD during an outage: ${head.response.status}, body "${head.body}"`
@@ -303,7 +357,7 @@ async function main() {
         browser,
         engine,
         'silent backend',
-        (path) => (path === TODAY.path ? 200 : 503),
+        outageStatus,
         undefined,
         (path) => (path === TODAY.path ? Promise.resolve() : declareOutage())
       )
@@ -372,13 +426,21 @@ async function main() {
         })
         .catch(() => {})
       const missing = await readable(page, wayHomeFor(READING.article))
-      if (documentStatus !== 503)
-        missing.push(`document status ${documentStatus}, expected 503`)
+      // The shell's article page may open in place (no document load); a
+      // document load answers what the page answers during an outage.
+      const expectedStatus = outageStatus(READING.article)
+      if (
+        (LEGACY_ARTICLE || documentStatus !== null) &&
+        documentStatus !== expectedStatus
+      )
+        missing.push(
+          `document status ${documentStatus}, expected ${expectedStatus}`
+        )
       if (pageErrors.length)
         missing.push(`a page error (${pageErrors.join(' | ')})`)
       // One document load, the router's fall back to the 503: no loop.
       await sleep(1500)
-      if (documentLoads !== 1)
+      if (LEGACY_ARTICLE ? documentLoads !== 1 : documentLoads > 1)
         missing.push(`${documentLoads} document loads, expected 1`)
       if (unloadErrors.length)
         log(
@@ -387,7 +449,9 @@ async function main() {
         )
       log(
         `outage, ${engine}, link pressed on Today`,
-        missing.length ? `FAILS (${missing.join('; ')})` : 'readable 503'
+        missing.length
+          ? `FAILS (${missing.join('; ')})`
+          : `readable ${expectedStatus}`
       )
       for (const what of missing) fail(`${engine}, link pressed: ${what}`)
       await context.close()
@@ -401,7 +465,7 @@ async function main() {
       fixtureBackendBehaviour.delayMs = 2 * PUBLIC_READ_TIMEOUT_MS
       fixtureBackendBehaviour.slowPaths = undefined
       const name = { error: 'failing', slow: 'slow', paused: 'paused' }[mode]
-      expectOutage(
+      expectArticleOutage(
         `${name} backend, an article`,
         await timedFetch(READING.article),
         mode === 'slow' ? OUTAGE_BOUND_MS : MARGIN_MS
