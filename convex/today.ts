@@ -86,11 +86,11 @@ type Candidate = {
 }
 
 /**
- * One candidate per writer (their newest eligible article the reader has
- * not finished, else their newest eligible article) among the articles
- * published in [from, before), newest first, added to `byWriter` (a writer
- * already there keeps their place, unless that article is finished and
- * this one is not). Pages are read until `wanted`
+ * One candidate per writer among the articles published in [from, before),
+ * newest first, added to `byWriter`: their newest article that the reader
+ * has not finished and that may open Today, else their newest unfinished
+ * one, else their newest (a writer already there keeps their place unless
+ * an older article outranks it). Pages are read until `wanted`
  * writers are found and `opener.found` holds (a candidate that may open
  * Today was seen), or `pages` pages were read; returns the pages read.
  * Both passes of a call share CANDIDATE_PAGES, so a call reads at most
@@ -112,6 +112,15 @@ async function candidates(
   opener: { found: boolean; check: (c: Candidate) => Promise<boolean> },
   finished: ReadonlySet<string>
 ): Promise<number> {
+  // An older article of a writer takes their place when the held one is
+  // finished and it is not, or when both are unfinished and only it may
+  // open Today (tips on, enough left to read).
+  const outranks = async (older: Candidate, held: Candidate) => {
+    const heldDone = finished.has(held.article._id)
+    if (finished.has(older.article._id)) return false
+    if (heldDone) return true
+    return !(await opener.check(held)) && (await opener.check(older))
+  }
   const seen = new Set<string>()
   let bound = { time: range.before, inclusive: false }
   let read = 0
@@ -151,13 +160,9 @@ async function candidates(
           fallback.newest = { article, opening: short }
         continue
       }
-      const held = byWriter.get(article.authorId)
-      if (
-        held &&
-        !(finished.has(held.article._id) && !finished.has(article._id))
-      )
-        continue
       const candidate = { article, opening }
+      const held = byWriter.get(article.authorId)
+      if (held && !(await outranks(candidate, held))) continue
       byWriter.set(article.authorId, candidate)
       if (!opener.found) opener.found = await opener.check(candidate)
     }
@@ -349,9 +354,12 @@ export const opening = query({
           shorter: shorterOpeningsOf(article.content, text).map((cut) => ({
             words: cut.words,
             ellipsis: cut.ellipsis,
-            readMoreHref: top
-              ? href
-              : `${href}#${readAnchor(cut.nextParagraph)}`,
+            // The article's top for the fallback opening, and when the
+            // level shows the whole article.
+            readMoreHref:
+              top || cut.words >= text.totalWords
+                ? href
+                : `${href}#${readAnchor(cut.nextParagraph)}`,
             minutesLeft: minutesLeft(text.totalWords - cut.words),
             peek: cut.peek,
           })),

@@ -36,7 +36,7 @@ function Paragraphs({
   /** The levels whose cut ends with an ellipsis after `words` words. */
   const endingAt = (words: number) =>
     cuts.flatMap((cut, k) =>
-      cut.ellipsis && cut.words === words ? [k + 1] : []
+      cut.ellipsis === true && cut.words === words ? [k + 1] : []
     )
   let first = 0
   return paragraphs.map((text, index) => {
@@ -110,14 +110,24 @@ export function TodayOpening({
   nonce?: string
 }) {
   const writerHref = `/${encodeURIComponent(article.author.username)}`
-  // Only well-formed levels whose link stays on this article: an earlier or
-  // malformed backend answer renders the full opening alone.
+  // Only well-formed levels whose link stays on this article (its top, or
+  // a place in it): an earlier or malformed backend answer renders the full
+  // opening alone.
+  const own =
+    article.href.startsWith('/') && !article.href.startsWith('//')
+      ? article.href
+      : null
   const shorter = (
     Array.isArray(article.shorter) ? article.shorter : []
   ).filter(
     (level) =>
-      typeof level?.readMoreHref === 'string' &&
-      level.readMoreHref.startsWith(`${article.href}#`)
+      !!own &&
+      Number.isInteger(level?.words) &&
+      level.words > 0 &&
+      typeof level.peek === 'string' &&
+      typeof level.minutesLeft === 'number' &&
+      typeof level.readMoreHref === 'string' &&
+      (level.readMoreHref === own || level.readMoreHref.startsWith(`${own}#`))
   )
   const levels = [
     {

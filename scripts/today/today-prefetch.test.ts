@@ -166,6 +166,48 @@ test('a malformed list of shorter openings renders the full opening alone', asyn
   expect(html).toContain('href="/ada/morning#s-1-0"')
 })
 
+test('a level that links to the article itself is kept; one from another site or with a broken field is not', async () => {
+  const { TodayOpening } = await import('@/components/today/TodayOpening')
+  const article = {
+    articleId: 'test-article',
+    title: 'Morning at the station',
+    href: '/ada/morning',
+    readMoreHref: '/ada/morning',
+    author: { name: 'Ada', username: 'ada' },
+    publishedAt: Date.UTC(2026, 10, 28),
+    readMinutes: 4,
+    paragraphs: ['The train came early and the platform was empty.'],
+    continues: true,
+    peek: 'At the platform',
+    minutesLeft: 3,
+  }
+  const level = {
+    words: 4,
+    ellipsis: true,
+    readMoreHref: '/ada/morning',
+    minutesLeft: 3,
+    peek: 'early and the',
+  }
+  const render = (over: object) =>
+    renderToStaticMarkup(
+      createElement(TodayOpening, { article: { ...article, ...over } as never })
+    )
+  // The one-paragraph opening: every level goes to the article's top.
+  expect(render({ shorter: [level] })).toContain('data-fits="1"')
+  // A protocol-relative article link keeps no level.
+  const offSite = render({
+    href: '//elsewhere.example',
+    shorter: [{ ...level, readMoreHref: '//elsewhere.example#s-0-0' }],
+  })
+  expect(offSite).not.toContain('data-fits=')
+  expect(offSite).not.toContain('//elsewhere.example#s-0-0')
+  // A field of the wrong kind drops the level and throws nothing.
+  for (const broken of [{ peek: { a: 1 } }, { words: '2' }, { words: 0 }])
+    expect(render({ shorter: [{ ...level, ...broken }] })).not.toContain(
+      'data-fits='
+    )
+})
+
 test('the old layout still serves writers and the desk, so the rule applies', () => {
   expect(tree.writer).toBe(true)
   expect(tree.segments).toContain('write')

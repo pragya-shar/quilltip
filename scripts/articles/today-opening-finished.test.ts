@@ -169,3 +169,81 @@ describe('a writer whose newest article the reader finished offers an older one'
     expect(result.opening!.articleId).toBe(ids.now)
   })
 })
+
+describe('a writer whose newest unfinished article cannot open Today', () => {
+  test('their older unfinished article with tips on opens instead', async () => {
+    const t = convexTest(schema, modules)
+    const ids = await t.run(async (ctx) => {
+      const w = await writer(ctx, 'wa', 'Wa')
+      const x = await writer(ctx, 'xa', 'Xa')
+      return {
+        newOff: await article(
+          ctx,
+          w,
+          'wa',
+          'newoff',
+          NOW - 24 * HOUR,
+          {},
+          false
+        ),
+        oldOn: await article(ctx, w, 'wa', 'oldon', NOW - 48 * HOUR),
+        otherOff: await article(
+          ctx,
+          x,
+          'xa',
+          'xoff',
+          NOW - 36 * HOUR,
+          {},
+          false
+        ),
+      }
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    expect(result.opening!.articleId).toBe(ids.oldOn)
+  })
+})
+
+describe('Read more on the shorter openings', () => {
+  const paragraphOf = (text: string) => ({
+    type: 'paragraph',
+    content: [{ type: 'text', text }],
+  })
+
+  test('a one-paragraph article sends its own link at every level', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const w = await writer(ctx, 'wh', 'Wh')
+      const words = Array.from({ length: 300 }, (_, i) => `w${i}`).join(' ')
+      await article(ctx, w, 'wh', 'one', NOW - 24 * HOUR, {
+        content: { type: 'doc', content: [paragraphOf(`${words}.`)] },
+      })
+    })
+    const { opening } = await t.query(api.today.opening, { at: NOW })
+    expect(opening!.href).toBe('/wh/one')
+    expect(opening!.shorter.map((level) => level.readMoreHref)).toEqual([
+      '/wh/one',
+      '/wh/one',
+      '/wh/one',
+    ])
+  })
+
+  test('a level that shows the whole article links to its top', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const w = await writer(ctx, 'ws', 'Ws')
+      await article(ctx, w, 'ws', 'short', NOW - 24 * HOUR, {
+        content: {
+          type: 'doc',
+          content: [
+            paragraphOf('The kettle sang twice and then went quiet.'),
+            paragraphOf('Nobody came down to see why it had stopped.'),
+          ],
+        },
+      })
+    })
+    const { opening } = await t.query(api.today.opening, { at: NOW })
+    const whole = opening!.shorter.filter((level) => level.words >= 17)
+    expect(whole.length).toBeGreaterThan(0)
+    for (const level of whole) expect(level.readMoreHref).toBe('/ws/short')
+  })
+})

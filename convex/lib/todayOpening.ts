@@ -310,31 +310,48 @@ const OPENERS: Record<string, string> = {
   '‹': '›',
 }
 
-/** At most `max` whole words of `text`, never ending on a word that opens
- * a quote or a bracket it does not close, nor straight after a comma; at
- * least one word. */
-function wordCut(text: string, max: number): number {
+/** Closing quotes and brackets, looked past when a word is tested for a
+ * comma (`yes,”`). */
+const CLOSERS = /["'”’»›)\]}]+$/
+/** Dashes, looked past when a word is tested for an opening quote (`—“so`). */
+const DASHES = /^[—–-]+/
+
+/** The word ends with a comma, before any closing quotes or brackets. */
+function endsAfterComma(word: string): boolean {
+  return /[,،，、]$/.test(word.replace(CLOSERS, ''))
+}
+
+/** The word opens a quote or a bracket, after any dashes, and does not close
+ * it. */
+function opensUnclosed(word: string): boolean {
+  const bare = word.replace(DASHES, '')
+  const close = OPENERS[bare[0] ?? '']
+  return close !== undefined && !bare.slice(1).includes(close)
+}
+
+/**
+ * At most `max` whole words of `text`: it steps back past a word that opens
+ * a quote or a bracket it does not close, or that ends with a comma, but
+ * not below `least` words. When no word from `max` down to `least` ends
+ * well, the cut stays at `max`.
+ */
+function wordCut(text: string, max: number, least = 1): number {
   const words = text.split(' ').filter(Boolean)
-  let shown = Math.min(Math.max(max, 1), words.length)
-  const opensUnclosed = (word: string) => {
-    const close = OPENERS[word[0] ?? '']
-    return close !== undefined && !word.slice(1).includes(close)
+  const most = Math.min(Math.max(max, 1), words.length)
+  for (let shown = most; shown >= Math.max(least, 1); shown--) {
+    const last = words[shown - 1]!
+    if (!opensUnclosed(last) && !endsAfterComma(last)) return shown
   }
-  const afterComma = (word: string) => /[,،，、]$/.test(word)
-  while (
-    shown > 1 &&
-    (opensUnclosed(words[shown - 1]!) || afterComma(words[shown - 1]!))
-  )
-    shown--
-  return shown
+  return most
 }
 
 /**
  * The shorter openings of an article whose opening is `whole`, one per
  * SHORTER_WORDS budget: whole paragraphs up to the budget and, when that
  * shows less than half of it, the next paragraph cut after its last
- * sentence that fits; only when no whole sentence fits the budget, a cut at
- * a word with an ellipsis. None shows more than `whole` or than
+ * sentence that fits; when no sentence fits, or the sentences that fit show
+ * fewer than half the budget or the floor (whichever is less), a cut at a
+ * word with an ellipsis. None shows more than `whole` or than
  * the budget before it, so a page can always shorten to any of them, and
  * none shows 0 words.
  */
@@ -351,14 +368,18 @@ export function shorterOpeningsOf(
     while (index < all.length && words + counts[index]! <= budget)
       words += counts[index++]!
     if (words < budget / 2 && index < all.length) {
-      // The next paragraph, through its last sentence that fits; a word
-      // cut only when no whole sentence fits the budget at all.
+      // The next paragraph, through its last sentence that fits, when that
+      // shows at least half the budget or the floor, whichever is less;
+      // otherwise a cut at a word, so no level opens on a few words.
       const room = budget - words
+      const enough = Math.min(budget / 2, SHORTER_FLOOR_WORDS)
       const sentences = wordsThroughSentences(nodes[index]!).filter(
         (end) => end <= room && end < counts[index]!
       )
-      if (sentences.length) words += sentences[sentences.length - 1]!
-      else if (words === 0) words += wordCut(all[index]!, room)
+      const sentence = sentences[sentences.length - 1] ?? 0
+      if (words + sentence >= enough) words += sentence
+      // Never below that to end on a better word.
+      else words += wordCut(all[index]!, room, Math.ceil(enough) - words)
     }
     return words
   })
