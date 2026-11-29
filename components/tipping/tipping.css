@@ -32,7 +32,6 @@
   z-index: 120;
   width: min(35rem, calc(100vw - 2rem));
   max-width: 35rem;
-  max-height: calc(100dvh - 2rem);
   padding: 32px;
   gap: 16px;
   border: 0;
@@ -232,18 +231,25 @@
   font-family: var(--ui-font);
   margin-block: 8px 0;
 }
-/* From 768 px the tip dialog's top stays put (#701): when a part of it
-   changes height, only what is below that part moves, never the controls
-   above it. Near the top on a screen the loaded dialog fills (900 px tall),
-   up to 5rem down on taller ones. On a short screen the dialog scrolls inside
-   and its top still holds. The entry zoom grows from that top. */
+/* The tip dialog's top stays put at every width (#701 from 768 px, #855 on
+   phones): when a part of it changes height (the loading bars giving way to
+   the form, the form to the result), only what is below that part moves,
+   never the controls above it. On a phone it sits 1rem down, below the
+   safe area where there is one; with the keyboard open the amount field
+   stays near the top. From 768 px: near the top on a screen the loaded
+   dialog fills (900 px tall), up to 5rem down on taller ones. On a short
+   screen the dialog scrolls inside and its top still holds. The entry zoom
+   grows from that top. */
+.tip-dialog {
+  --tip-dialog-top: max(1rem, env(safe-area-inset-top));
+  top: var(--tip-dialog-top);
+  --tw-translate-y: 0;
+  max-height: calc(100dvh - var(--tip-dialog-top) - 1rem);
+  transform-origin: 50% 0;
+}
 @media (min-width: 768px) {
   .tip-dialog {
     --tip-dialog-top: clamp(1rem, calc(100dvh - 56rem), 5rem);
-    top: var(--tip-dialog-top);
-    --tw-translate-y: 0;
-    max-height: calc(100dvh - var(--tip-dialog-top) - 1rem);
-    transform-origin: 50% 0;
   }
 }
 @media (max-width: 480px) {
