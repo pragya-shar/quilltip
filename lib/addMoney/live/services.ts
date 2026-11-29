@@ -1,0 +1,837 @@
+'use client'
+
+/**
+ * The live services of Add money, quick tips and turn off: the server for
+ * the balance and the prepare steps, Stellar testnet RPC for the wallet's
+ * funds, the contract's limits, building, simulating, sending and polling,
+ * the browser's key store for this device's approval, and the wallet.
+ * Loaded with the sheet (`import()`), never in a first load.
+ *
+ * Every request is built and simulated with the linked address as its
+ * source before the wallet is asked, so its fee is shown first and refused
+ * above a ceiling; the wallet signs exactly that envelope, and a signed
+ * envelope whose hash differs is never sent.
+ *
+ * The network, the wallet and the key store come in through `LiveDeps`, so
+ * a test can stand in for each at this seam.
+ */
+import { useEffect, useMemo, useState } from 'react'
+import { useQuery, type ConvexReactClient } from 'convex/react'
+import { TransactionBuilder, rpc, type Transaction } from '@stellar/stellar-sdk'
+import { api } from '@/convex/_generated/api'
+import type { Id } from '@/convex/_generated/dataModel'
+import { bytesToHex } from '@/lib/stellar/bytes'
+import { v2Config, type V2ClientConfig } from '@/lib/stellar/v2/config'
+import { buildCall, pollTransaction } from '@/lib/stellar/v2/tx'
+import { wallet as walletKit } from '@/lib/stellar/v2/wallet-kit'
+import { isWalletError, WalletError } from '@/lib/stellar/v2/wallet-errors'
+import {
+  proveWalletOwnership,
+  ownershipErrorMessage,
+  WalletOwnershipError,
+} from '@/lib/stellar/v2/wallet-ownership'
+import type { SessionKeyStore } from '@/lib/stellar/v2/tab'
+import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
+import { deviceKeyView, keyPlan, localKeyIds } from '@/lib/tab-ui/key-plan'
+import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
+import {
+  readTabLimits,
+  readWalletFunds,
+  tabContractCall,
+} from '@/lib/tab-ui/tab-calls'
+import type { TabCall } from '@/lib/tab-ui/types'
+import { OPERATION_TTL_SECONDS } from '@/lib/tab-ui/operation-flow'
+import {
+  StepError,
+  type AddMoneyServices,
+  type ChainFacts,
+  type LedgerClock,
+  type Operation,
+  type PreparedRequest,
+  type Reading,
+  type WalletRow,
+} from '../services'
+import type { DeviceKind } from '../plan'
+import { stepFailureFromWallet } from '../walletFailure'
+import { FEE_CEILING_STROOPS } from '../fee'
+import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
+import { readingFromSession } from '../operation'
+import { retiredKeyIds } from '../forgetKeys'
+import {
+  clearSentHash,
+  clearSentKey,
+  keysThatCount,
+  noteSentKey,
+  sentKeyRequests,
+  sentPublicKeys,
+} from '../keyRequests'
+import { retireAfterBind } from '../retire'
+import { refusalWords } from '../refusals'
+
+/** Ledgers close about every 5 seconds. */
+const LEDGER_MS = 5_000
+
+type SiteConfig = V2ClientConfig & { tabContractId: string }
+
+/** A built call, ready for `tabContractCall`'s envelope. */
+type ContractCall = ReturnType<typeof tabContractCall>
+
+/** What the live services reach beyond the Quilltip server. */
+export type LiveDeps = {
+  config(): SiteConfig
+  /** The latest ledger and when it closed. */
+  clock(c: SiteConfig): Promise<LedgerClock>
+  /**
+   * Builds, simulates and assembles the call with its source: the unsigned
+   * envelope, its hash and its fee. A simulation the network would refuse
+   * throws a `StepError`.
+   */
+  assemble(
+    call: ContractCall,
+    c: SiteConfig
+  ): Promise<{ xdr: string; hash: string; fee: string }>
+  /** The hash and the source account of a signed envelope. */
+  parse(signedXdr: string, c: SiteConfig): { hash: string; source: string }
+  send(
+    signedXdr: string,
+    c: SiteConfig
+  ): Promise<{ status: string; hash?: string }>
+  poll(
+    hash: string,
+    maxTime: number,
+    signal: AbortSignal,
+    c: SiteConfig
+  ): Promise<'SUCCESS' | 'FAILED' | 'TIMEOUT'>
+  facts(address: string, c: SiteConfig): Promise<ChainFacts>
+  wallet: typeof walletKit
+  keys(): SessionKeyStore
+  /** Where the per-reader notes are kept (sent requests, retired keys). */
+  storage(): Storage | null
+  now(): number
+  /** Waits before a send is tried again. */
+  wait(ms: number): Promise<void>
+}
+
+let server: rpc.Server | null = null
+function rpcServer(config: V2ClientConfig): rpc.Server {
+  server ??= new rpc.Server(config.rpcUrl, { allowHttp: config.allowHttp })
+  return server
+}
+
+function siteConfig(): SiteConfig {
+  const c = v2Config()
+  if (!c.tabContractId)
+    throw new StepError({
+      kind: 'refused',
+      message: 'Adding money is not available on this site yet.',
+    })
+  return c as SiteConfig
+}
+
+function safeLocalStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+/** The real network, wallet and key store. */
+export function liveDeps(): LiveDeps {
+  return {
+    config: siteConfig,
+    async clock(c) {
+      const latest = await rpcServer(c).getLatestLedger()
+      const closedAt = Number(latest.closeTime) * 1000
+      return {
+        sequence: latest.sequence,
+        closedAt:
+          Number.isFinite(closedAt) && closedAt > 0 ? closedAt : Date.now(),
+      }
+    },
+    async assemble(call, c) {
+      const rpcs = rpcServer(c)
+      const built = await buildCall(rpcs, call)
+      const simulation = await rpcs.simulateTransaction(built)
+      if (rpc.Api.isSimulationError(simulation))
+        throw new StepError({
+          kind: 'refused',
+          message: 'Stellar testnet would refuse this request.',
+        })
+      const prepared = rpc.assembleTransaction(built, simulation).build()
+      return {
+        xdr: prepared.toXDR(),
+        hash: bytesToHex(prepared.hash()),
+        fee: prepared.fee,
+      }
+    },
+    parse(signedXdr, c) {
+      const tx = TransactionBuilder.fromXDR(
+        signedXdr,
+        c.passphrase
+      ) as Transaction
+      return { hash: bytesToHex(tx.hash()), source: tx.source }
+    },
+    async send(signedXdr, c) {
+      const tx = TransactionBuilder.fromXDR(signedXdr, c.passphrase)
+      const result = await rpcServer(c).sendTransaction(tx)
+      return { status: result.status, hash: result.hash }
+    },
+    poll(hash, maxTime, signal, c) {
+      return pollTransaction({ server: rpcServer(c) }, hash, maxTime, signal)
+    },
+    async facts(address, c) {
+      const [funds, limits] = await Promise.all([
+        readWalletFunds(rpcServer(c), address).catch(() => undefined),
+        readTabLimits(rpcServer(c), {
+          tabContractId: c.tabContractId,
+          networkPassphrase: c.passphrase,
+        }).catch(() => null),
+      ])
+      return {
+        // An account that does not exist yet can spend nothing.
+        spendable: funds === undefined ? null : (funds?.spendable ?? '0'),
+        limits,
+      }
+    },
+    wallet: walletKit,
+    keys: deviceKeyStore,
+    storage: safeLocalStorage,
+    now: () => Date.now(),
+    wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+  }
+}
+
+function siteOf(url: string | undefined): string {
+  try {
+    return url ? new URL(url).host : ''
+  } catch {
+    return ''
+  }
+}
+
+function howToUse(access: WalletRow['access'], url?: string): string {
+  if (access === 'web') return `Opens ${siteOf(url)} in a new window`
+  if (access === 'mobile') return 'Opens a wallet app on your phone'
+  if (access === 'not-installed') return 'Browser extension'
+  if (access === 'installed') return 'Installed'
+  return 'Cannot be used on this page'
+}
+
+/**
+ * A wallet, server or network error as a step failure. A server refusal is
+ * told in the reader's words, never in the server's own.
+ */
+export function asStep(error: unknown, address?: string): StepError {
+  if (error instanceof StepError) return error
+  if (isWalletError(error))
+    return new StepError(stepFailureFromWallet(error, address))
+  if (error instanceof WalletOwnershipError)
+    return new StepError({
+      kind: 'refused',
+      message: ownershipErrorMessage(error.reason).detail,
+    })
+  const refusal = convexErrorCode(error)
+  if (refusal)
+    return new StepError({
+      kind: 'refused',
+      message: refusalWords(refusal.code),
+    })
+  if (typeof navigator !== 'undefined' && navigator.onLine === false)
+    return new StepError({ kind: 'offline' })
+  return new StepError({
+    kind: 'refused',
+    message: 'Quilltip could not reach Stellar testnet.',
+  })
+}
+
+type ServerKey = {
+  keyId: number
+  publicKey: string | null
+  validUntilLedger: number
+  revoked: boolean
+}
+
+/**
+ * This device's quick-tips state from the server's list and this browser's
+ * keys. A key prepared for a review that was never sent counts as nothing;
+ * a key whose request was sent and may still be confirmed reads `pending`
+ * (confirming). Once a sent key is bound, the older keys are retired here
+ * too, so closing the sheet while the network confirms skips nothing.
+ */
+export async function readDevice(
+  deps: LiveDeps,
+  stop: (keyId: number) => Promise<unknown>,
+  input: {
+    address: string
+    serverKeys: ServerKey[]
+    ledger: LedgerClock | null
+  }
+): Promise<{ kind: DeviceKind; keyId: number | null; here: number[] }> {
+  const tab = deps.config().tabContractId
+  const { address, serverKeys, ledger } = input
+  const scope = { tabContractId: tab, readerAddress: address }
+  const store = deps.keys()
+  await store.bindKeyIds(
+    scope,
+    serverKeys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
+  )
+  const now = deps.now()
+  await retireAfterBind({
+    scope,
+    store,
+    stop,
+    now,
+    storage: deps.storage(),
+  })
+  const held = keysThatCount(
+    (await store.list(scope)).map((k) => k.info),
+    sentKeyRequests(tab, address, deps.storage()),
+    now
+  )
+  noteSeenKeyIds(tab, address, localKeyIds(held))
+  const current = ledger
+    ? ledger.sequence +
+      Math.max(0, Math.floor((now - ledger.closedAt) / LEDGER_MS))
+    : null
+  const view = deviceKeyView({
+    serverKeys,
+    localKeys: held,
+    currentLedger: current,
+    seenKeyIds: seenKeyIds(tab, address),
+  })
+  return {
+    kind: view.kind,
+    keyId: view.kind === 'ready' ? view.keyId : null,
+    // Held here, or held here before and turned off since.
+    here: [
+      ...localKeyIds(held),
+      ...seenKeyIds(tab, address).filter((id) =>
+        serverKeys.some((k) => k.keyId === id && k.revoked)
+      ),
+    ],
+  }
+}
+
+/** The device's quick-tips state, as the money layer's signer reads it. */
+function useDevice(
+  deps: LiveDeps,
+  convex: ConvexReactClient,
+  address: string | null,
+  serverKeys: ServerKey[] | undefined,
+  ledger: LedgerClock | null
+): { kind: DeviceKind | null; keyId: number | null; here: number[] } {
+  const [state, setState] = useState<{
+    key: string
+    kind: DeviceKind
+    keyId: number | null
+    here: number[]
+  } | null>(null)
+  const signature = `${address}|${(serverKeys ?? [])
+    .map((k) => `${k.keyId}:${k.publicKey}:${k.revoked}:${k.validUntilLedger}`)
+    .join(',')}|${ledger?.sequence ?? 'none'}`
+  useEffect(() => {
+    if (!address || !serverKeys) return
+    let alive = true
+    try {
+      deps.config()
+    } catch {
+      return
+    }
+    readDevice(
+      deps,
+      (keyId) => convex.mutation(api.tabs.prepareRevokeKey, { keyId }),
+      { address, serverKeys, ledger }
+    )
+      .then((device) => alive && setState({ key: signature, ...device }))
+      .catch(
+        () =>
+          alive &&
+          setState({
+            key: signature,
+            kind: 'storage-unavailable',
+            keyId: null,
+            here: [],
+          })
+      )
+    return () => {
+      alive = false
+    }
+  }, [signature]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!state || state.key !== signature)
+    return { kind: null, keyId: null, here: state?.here ?? [] }
+  return state
+}
+
+/** The time, again when `at` passes, so a figure past its age goes. */
+function useNowAfter(at: number | null): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (at === null) return
+    const wait = at - Date.now()
+    if (wait <= 0) return
+    const timer = setTimeout(() => setNow(Date.now()), wait + 1)
+    return () => clearTimeout(timer)
+  }, [at])
+  return now
+}
+
+function useLiveReading(
+  deps: LiveDeps,
+  convex: ConvexReactClient
+): Reading | undefined {
+  const session = useQuery(api.balance.session, {})
+  const tab = useQuery(api.tabs.getMyTab, {})
+  const passkey = useQuery(api.sponsorStore.passkeyTipAvailable, {})
+  const address = session?.wallet?.address ?? null
+  const ledger = session?.ledger ?? null
+  const serverKeys = tab === undefined ? undefined : (tab?.keys ?? [])
+  const device = useDevice(deps, convex, address, serverKeys, ledger)
+  const quote = session?.prices.find((p) => p.token === 'xlm') ?? null
+  // The price converts nothing past the age a tip's price may have.
+  const now = useNowAfter(
+    quote && session ? quote.at + session.priceMaxAgeMs : null
+  )
+  return useMemo(() => {
+    if (session === undefined || tab === undefined) return undefined
+    if (session === null)
+      return {
+        userId: null,
+        address: null,
+        status: 'none',
+        confirmed: '0',
+        available: '0',
+        priceUsd: null,
+        priceAt: null,
+        accepting: false,
+        keys: [],
+        device: null,
+        deviceKeyId: null,
+        ledger: null,
+      }
+    let retired: number[] = []
+    try {
+      retired = address
+        ? retiredKeyIds(deps.config().tabContractId, address, deps.storage())
+        : []
+    } catch {
+      retired = []
+    }
+    const reading = readingFromSession(
+      session,
+      {
+        address,
+        keys: (tab?.keys ?? []).map((k) => ({
+          keyId: k.keyId,
+          publicKey: k.publicKey,
+          validUntilLedger: k.validUntilLedger,
+          revoked: k.revoked,
+          spendLimit: k.spendLimit,
+          acceptedTotal: k.acceptedTotal,
+          here: device.here.includes(k.keyId),
+          retired: retired.includes(k.keyId),
+        })),
+        device: device.kind,
+        deviceKeyId: device.keyId,
+      },
+      Math.max(now, Date.now())
+    )
+    return { ...reading, passkeyTipAvailable: passkey === true }
+  }, [session, tab, address, device, passkey, now, deps])
+}
+
+/** The Tab call for an operation, with the server's prepare. */
+async function prepareOnServer(
+  deps: LiveDeps,
+  convex: ConvexReactClient,
+  op: Operation,
+  address: string,
+  c: SiteConfig
+): Promise<{
+  call: TabCall
+  key: PreparedRequest['key']
+  amount: string
+  context: {
+    networkPassphrase: string
+    tabContractId: string
+    readerAddress: string
+  }
+  clock: LedgerClock
+}> {
+  const clock = await deps.clock(c)
+  const scope = { tabContractId: c.tabContractId, readerAddress: address }
+  if (op.kind === 'turn-off') {
+    // Nothing is asked of the server here: turning off starts on the
+    // reader's press (`stopKey`). The envelope names this site's own
+    // contract and network.
+    return {
+      call: { method: 'revoke_key', keyId: op.keyId },
+      key: null,
+      amount: '0',
+      context: {
+        networkPassphrase: c.passphrase,
+        tabContractId: c.tabContractId,
+        readerAddress: address,
+      },
+      clock,
+    }
+  }
+  if (op.kind === 'add' && !op.withQuickTips) {
+    const context = await convex.mutation(api.tabs.prepareDeposit, {
+      amount: op.amount,
+    })
+    return {
+      call: { method: 'deposit', amount: op.amount },
+      key: null,
+      amount: op.amount,
+      context,
+      clock,
+    }
+  }
+  // Never a key a request was already sent for.
+  const device = await deviceKeyFor(
+    scope,
+    deps.keys(),
+    sentPublicKeys(sentKeyRequests(c.tabContractId, address, deps.storage()))
+  )
+  const plan = keyPlan({
+    latestLedger: clock.sequence,
+    tabBalanceAfter: op.kind === 'add' ? op.balanceAfter : op.balance,
+    priceUsd: op.priceUsd,
+  })
+  const key = { publicKey: device.publicKey, ...plan }
+  if (op.kind === 'add') {
+    const context = await convex.mutation(api.tabs.prepareOpen, {
+      amount: op.amount,
+      ...key,
+      extractable: device.extractable,
+    })
+    return {
+      call: { method: 'open_session', amount: op.amount, key },
+      key,
+      amount: op.amount,
+      context,
+      clock,
+    }
+  }
+  const context = await convex.mutation(api.tabs.prepareRegisterKey, {
+    ...key,
+    extractable: device.extractable,
+  })
+  return {
+    call: { method: 'register_key', key },
+    key,
+    amount: '0',
+    context,
+    clock,
+  }
+}
+
+export function createLiveServices(
+  convex: ConvexReactClient,
+  deps: LiveDeps = liveDeps()
+): AddMoneyServices {
+  const { wallet } = deps
+  const stopOnServer = (keyId: number) =>
+    convex.mutation(api.tabs.prepareRevokeKey, { keyId })
+  return {
+    signer: 'wallet',
+    useReading: () => useLiveReading(deps, convex),
+    facts: (address) => deps.facts(address, deps.config()),
+    async wallets() {
+      const options = await wallet.listWallets()
+      return options.map((o) => ({
+        id: o.id,
+        name: o.name,
+        access: o.access,
+        howToUse:
+          o.access === 'unavailable'
+            ? (o.unavailableReason ?? howToUse(o.access))
+            : howToUse(o.access, o.webUrl ?? o.url),
+        icon: o.icon,
+        installUrl: o.url,
+        unavailableReason: o.unavailableReason,
+      }))
+    },
+    connection() {
+      const c = wallet.getConnection()
+      return c
+        ? { address: c.address, walletId: c.walletId, walletName: c.walletName }
+        : null
+    },
+    async connect(walletId) {
+      try {
+        const c = await wallet.connect({ walletId })
+        return {
+          address: c.address,
+          walletId: c.walletId,
+          walletName: c.walletName,
+        }
+      } catch (error) {
+        throw asStep(error)
+      }
+    },
+    async disconnect() {
+      await wallet.disconnect().catch(() => {})
+    },
+    async link() {
+      try {
+        const result = await proveWalletOwnership({
+          wallet,
+          origin: window.location.origin,
+          createChallenge: (args) =>
+            convex.mutation(api.walletLink.createWalletChallenge, args),
+          verifyChallenge: (args) =>
+            convex.mutation(api.walletLink.verifyWalletChallenge, {
+              ...args,
+              challengeId: args.challengeId as Id<'walletChallenges'>,
+            }),
+        })
+        return result.address
+      } catch (error) {
+        throw asStep(error)
+      }
+    },
+    async prepare(op, address) {
+      try {
+        const c = deps.config()
+        const server = await prepareOnServer(deps, convex, op, address, c)
+        // The server's answer must name this site's network, contract and
+        // the linked address; anything else is never built.
+        if (
+          server.context.networkPassphrase !== c.passphrase ||
+          server.context.tabContractId !== c.tabContractId ||
+          server.context.readerAddress !== address
+        )
+          throw new StepError({
+            kind: 'refused',
+            message: 'Quilltip’s answer did not match this site’s network.',
+          })
+        const maxTime = Math.floor(deps.now() / 1000) + OPERATION_TTL_SECONDS
+        const built = await deps.assemble(
+          tabContractCall({
+            call: server.call,
+            source: address,
+            tabContractId: c.tabContractId,
+            networkPassphrase: c.passphrase,
+            maxTime,
+          }),
+          c
+        )
+        if (BigInt(built.fee) > FEE_CEILING_STROOPS)
+          throw new StepError({
+            kind: 'fee-too-high',
+            feeStroops: built.fee,
+            ceilingStroops: FEE_CEILING_STROOPS.toString(),
+          })
+        return {
+          requestId: crypto.randomUUID(),
+          call: server.call.method as PreparedRequest['call'],
+          contractId: c.tabContractId,
+          amount: server.amount,
+          key: server.key,
+          clock: server.clock,
+          fee: { stroops: built.fee, paidBy: 'wallet' },
+          maxTime,
+          payload: { kind: 'tx', xdr: built.xdr, hash: built.hash },
+        }
+      } catch (error) {
+        throw asStep(error, address)
+      }
+    },
+    async warm() {
+      // The kit and the envelope checks, so the press that approves waits
+      // on nothing from the network before the wallet opens its window.
+      await Promise.all([
+        wallet.init(),
+        import('@/lib/stellar/v2/wallet-signature'),
+      ]).catch(() => {})
+    },
+    async approve(prepared, address) {
+      const c = deps.config()
+      if (prepared.payload.kind !== 'tx')
+        throw new StepError({ kind: 'not-ours' })
+      const payload = prepared.payload
+      // The device key in the call must be one this browser holds, and one
+      // no request was sent for yet: the contract gives a second
+      // registration of the same public key a new key id with its own cap,
+      // and until the indexer lists the first, the server cannot tell
+      // (another tab, say, prepared with the same unsent key).
+      if (
+        prepared.key &&
+        sentPublicKeys(
+          sentKeyRequests(c.tabContractId, address, deps.storage())
+        ).has(prepared.key.publicKey.toLowerCase())
+      )
+        throw new StepError({
+          kind: 'refused',
+          message:
+            'This device’s approval was already sent from another page. Try again for a new request.',
+        })
+      if (prepared.key) {
+        const held = await deps
+          .keys()
+          .getByPublicKey(
+            { tabContractId: c.tabContractId, readerAddress: address },
+            prepared.key.publicKey
+          )
+          .catch(() => null)
+        if (!held) throw new StepError({ kind: 'not-ours' })
+      }
+      const current = wallet.getConnection()
+      if (!current)
+        throw new StepError(
+          stepFailureFromWallet(new WalletError('locked', 'Not connected'))
+        )
+      if (current.address !== address)
+        throw new StepError({
+          kind: 'wrong-account',
+          expected: address,
+          actual: current.address,
+        })
+      let signedXdr: string
+      try {
+        signedXdr = (await wallet.signTransaction(payload.xdr, { address }))
+          .signedTxXdr
+      } catch (error) {
+        throw asStep(error, address)
+      }
+      // Exactly what was shown, its fee included, or nothing is sent.
+      let hash: string
+      try {
+        hash = deps.parse(signedXdr, c).hash
+      } catch {
+        throw new StepError({ kind: 'envelope-changed' })
+      }
+      if (hash !== payload.hash)
+        throw new StepError({ kind: 'envelope-changed' })
+      return { requestId: prepared.requestId, kind: 'tx', signedXdr }
+    },
+    async submit(signedCall, prepared) {
+      const c = deps.config()
+      if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
+      const { hash, source } = deps.parse(signedCall.signedXdr, c)
+      // Another page may have sent this key since this one was approved
+      // (both wallets were open at once): the earlier request stands, and
+      // this one is never sent.
+      if (
+        prepared.key &&
+        sentKeyRequests(c.tabContractId, source, deps.storage()).some(
+          (r) =>
+            r.publicKey === prepared.key!.publicKey.toLowerCase() &&
+            r.hash !== hash
+        )
+      )
+        throw new StepError({
+          kind: 'refused',
+          message:
+            'This device’s approval was already sent from another page. Try again for a new request.',
+        })
+      // Noted before it is sent: a request that may register this device's
+      // key is confirming from now, even if this page closes. A browser
+      // that cannot keep the note cannot keep quick tips: nothing would
+      // stop it registering one key twice.
+      if (
+        prepared.key &&
+        !noteSentKey(
+          c.tabContractId,
+          source,
+          {
+            publicKey: prepared.key.publicKey,
+            hash,
+            maxTime: prepared.maxTime,
+          },
+          deps.storage()
+        )
+      )
+        throw new StepError({
+          kind: 'refused',
+          message:
+            'This browser cannot keep quick tips. Add money only, or use another browser.',
+        })
+      const refused = () => {
+        if (prepared.key)
+          clearSentKey(
+            c.tabContractId,
+            source,
+            prepared.key.publicKey,
+            deps.storage()
+          )
+      }
+      for (let attempt = 0; attempt < 6; attempt++) {
+        let result: { status: string; hash?: string }
+        try {
+          result = await deps.send(signedCall.signedXdr, c)
+        } catch {
+          // It may have reached the network: the poll decides.
+          return hash
+        }
+        if (result.status === 'PENDING' || result.status === 'DUPLICATE')
+          return result.hash || hash
+        if (result.status === 'ERROR') {
+          refused()
+          throw new StepError({ kind: 'failed' })
+        }
+        if (deps.now() + 2_000 > prepared.maxTime * 1000) break
+        await deps.wait(2_000)
+      }
+      refused()
+      throw new StepError({ kind: 'expired' })
+    },
+    async stopKey(keyId, address) {
+      try {
+        await stopOnServer(keyId)
+      } catch (error) {
+        throw asStep(error)
+      }
+      // This browser's copy goes at once: a key with no key material
+      // cannot sign a tip, whatever the network says until the wallet
+      // records the change.
+      try {
+        const c = deps.config()
+        const scope = { tabContractId: c.tabContractId, readerAddress: address }
+        const held = await deps.keys().get(scope, keyId)
+        if (held) await deps.keys().forget(scope, held.info.publicKey)
+      } catch {
+        // Stopped in Quilltip either way.
+      }
+    },
+    async retireAfterBind(address) {
+      try {
+        await retireAfterBind({
+          scope: {
+            tabContractId: deps.config().tabContractId,
+            readerAddress: address,
+          },
+          store: deps.keys(),
+          stop: stopOnServer,
+          now: deps.now(),
+          storage: deps.storage(),
+        })
+      } catch {
+        // Best effort: the payments engine retires on its next read too.
+      }
+    },
+    async forgetKey(keyId, address) {
+      try {
+        const c = deps.config()
+        const scope = { tabContractId: c.tabContractId, readerAddress: address }
+        const held = await deps.keys().get(scope, keyId)
+        if (held) await deps.keys().forget(scope, held.info.publicKey)
+      } catch {
+        // Nothing held here.
+      }
+    },
+    async poll(hash, maxTime, signal) {
+      const c = deps.config()
+      const result = await deps.poll(hash, maxTime, signal, c)
+      // Failed on the network: it never registered its key. A time-out only
+      // means it was not seen by its time bound, so the note stays and the
+      // key reads as confirming; a retry then uses a new key.
+      if (result === 'FAILED' && !signal.aborted)
+        clearSentHash(c.tabContractId, hash, deps.storage())
+      return result
+    },
+    now: () => deps.now(),
+  }
+}

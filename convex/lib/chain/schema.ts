@@ -345,7 +345,11 @@ export const tabTables = {
     registeredEventId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_account_key', ['tabAccountId', 'keyId']),
+  })
+    .index('by_account_key', ['tabAccountId', 'keyId'])
+    // The keys not turned off, by their end: live keys without reading the
+    // turned-off or ended ones.
+    .index('by_account_live', ['tabAccountId', 'revoked', 'validUntilLedger']),
 
   tabReceipts: defineTable({
     network: chainNetworkValidator,

@@ -1,0 +1,128 @@
+// convex/react for the read suite: no backend. The live article answers as
+// `?doc=` says (current by default, changed, tipped or gone); mutations are
+// recorded by the fixture server, so the spec can see what was saved.
+import { useSyncExternalStore } from 'react'
+import { getFunctionName, type FunctionReference } from 'convex/server'
+import { ARTICLE } from './article'
+
+const params = new URLSearchParams(location.search)
+const run = params.get('run') ?? 'default'
+const live = params.get('doc') ?? 'current'
+
+// `kept=1`: the reader kept the quote's last sentence. `kept=stale`: the
+// row's offsets fall on that sentence, but its text is from an older version.
+const kept = params.get('kept')
+const STALE_TEXT = 'It seldom remembers anyone.'
+
+/** The reader's kept line in the fixture: the quote's last sentence. */
+export const KEPT_LINE = {
+  _id: 'hk1',
+  userId: 'u1',
+  text: 'It rarely remembers anyone.',
+}
+
+// Answers are stable objects, as the live client's are between updates.
+const LIVE_ARTICLE =
+  live === 'gone'
+    ? null
+    : live === 'changed'
+      ? { ...ARTICLE, contentVersion: 2 }
+      : // A tip by another reader moves updatedAt, not the text.
+        live === 'tipped'
+        ? { ...ARTICLE, updatedAt: ARTICLE.updatedAt + 1 }
+        : ARTICLE
+const ME = { _id: 'u1' }
+const NO_ROWS: unknown[] = []
+let keptRows: unknown[] | undefined
+
+export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
+  if (args === 'skip') return undefined
+  switch (getFunctionName(ref)) {
+    // The live check reads the article's id and text version only.
+    case 'articles:getArticleVersion':
+      return LIVE_ARTICLE
+        ? {
+            _id: LIVE_ARTICLE._id,
+            contentVersion: LIVE_ARTICLE.contentVersion ?? 0,
+          }
+        : null
+    case 'users:getCurrentUser':
+      return ME
+    // The reader's own kept lines: the id, offsets and text only.
+    case 'highlights:getMyKeptLines':
+      if (!kept) return NO_ROWS
+      // Found in the rendered text once it is on the page.
+      if (!keptRows && document.getElementById('read-body'))
+        keptRows = [
+          kept === 'stale' ? { ...keptRow(), text: STALE_TEXT } : keptRow(),
+        ]
+      return keptRows
+    default:
+      return undefined
+  }
+}
+
+/** The kept line's offsets, found in the rendered body's text. */
+function keptRow() {
+  const body = document.getElementById('read-body')
+  const walker = body && document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  let seen = 0
+  for (let node = walker?.nextNode(); node; node = walker!.nextNode()) {
+    if (node.parentElement?.closest('figcaption, [data-read-skip]')) continue
+    const at = node.textContent!.indexOf(KEPT_LINE.text)
+    if (at >= 0)
+      return {
+        _id: KEPT_LINE._id,
+        text: KEPT_LINE.text,
+        startOffset: seen + at,
+        endOffset: seen + at + KEPT_LINE.text.length,
+      }
+    seen += node.textContent!.length
+  }
+  return { ...KEPT_LINE, startOffset: 0, endOffset: 0, removedAt: 1 }
+}
+
+export function useMutation(ref: FunctionReference<'mutation'>) {
+  const name = getFunctionName(ref)
+  return async (args: unknown) => {
+    const response = await fetch(`/api/mutations?run=${run}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name, args }),
+    })
+    if (!response.ok) throw new Error('Fixture mutation failed')
+    return ((await response.json()) as { id: string }).id
+  }
+}
+
+// Signed in, unless the payments scenario is a signed-out visitor; loading
+// until `?auth=delay-<ms>` has passed, as the payments fixture's reading.
+const signedIn = params.get('pay') !== 'signed-out'
+const AUTH = { isLoading: false, isAuthenticated: signedIn }
+const LOADING = { isLoading: true, isAuthenticated: false }
+const authDelay = Number(
+  /^delay-(\d+)$/.exec(params.get('auth') ?? '')?.[1] ?? 0
+)
+let authAnswered = authDelay === 0
+const authListeners = new Set<() => void>()
+if (!authAnswered)
+  setTimeout(() => {
+    authAnswered = true
+    authListeners.forEach((listener) => listener())
+  }, authDelay)
+const subscribeAuth = (listener: () => void) => {
+  authListeners.add(listener)
+  return () => {
+    authListeners.delete(listener)
+  }
+}
+export const useConvexAuth = () =>
+  useSyncExternalStore(
+    subscribeAuth,
+    () => (authAnswered ? AUTH : LOADING),
+    () => LOADING
+  )
+
+// No live Convex client in the read suite: the balance's live source reads
+// this to tell whether one is wired (lib/pocket/liveSource.ts).
+export const useConvex = () => null

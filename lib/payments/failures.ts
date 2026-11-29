@@ -342,6 +342,11 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
     copy: TAB_REFUSAL_COPY.badVoucher,
   },
   TAB_RECEIPT_MISMATCH: { kind: 'refused', copy: TAB_REFUSAL_COPY.badVoucher },
+  // Add money registers device keys; a tip never meets it.
+  TAB_KEY_ALREADY_REGISTERED: {
+    kind: 'refused',
+    copy: TAB_REFUSAL_COPY.generic,
+  },
 }
 
 /** The Convex `TAB_*` codes the kit maps; a unit test compares it with convex/. */

@@ -25,6 +25,13 @@ export function rowWords(item: ActivityItem): RowWords {
   const reader = item.role === 'reader'
   switch (item.status) {
     case 'sending':
+      // Kept unsent through an account switch: it goes only on a press.
+      if (item.waiting)
+        return {
+          status: 'pending',
+          short: 'Waiting for you',
+          long: 'Not sent. You switched accounts before it went. Send it now, or leave it and it ends in a few minutes.',
+        }
       return {
         status: 'sending',
         short: 'Sending',

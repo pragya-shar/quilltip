@@ -1219,6 +1219,8 @@ describe('chain config', () => {
       await t.action(internal.chain.config.refreshChainConfig, {})
     ).toEqual({
       refreshed: true,
+      stored: true,
+      tabStateMerged: false,
       errors: [],
     })
     expect(await t.query(api.chain.config.getChainConfig, {})).toMatchObject({

@@ -8,6 +8,11 @@ import type { TipController, TipMeta, TipTarget } from '@/lib/payments/types'
  * quick amounts, and `tip()`, which sends from the balance at once with no
  * wallet prompt. "Sent" only after the server accepts; no Undo.
  */
-export function useTip(target: TipTarget, meta: TipMeta): TipController {
-  return usePaymentsRuntime().useTip(target, meta)
+export function useTip(
+  target: TipTarget,
+  meta: TipMeta,
+  /** A control id kept across remounts, one per target (see the runtime). */
+  id?: string
+): TipController {
+  return usePaymentsRuntime().useTip(target, meta, id)
 }
