@@ -305,7 +305,17 @@ test('a new reader: confirm the wallet (step 1 of 2), then add (step 2 of 2)', a
   await press(s.getByRole('button', { name: 'Review $10' }))
   await expect(s).toContainText('Step 2 of 2')
   await press(s.getByRole('button', { name: 'Add $10 and set up quick tips' }))
-  await expect(s).toContainText(/Added \$10\.00\./)
+  // From a tip: once the money and the key are in, the sheet closes over
+  // the same line and a toast says what happened.
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const toast = page.getByRole('status')
+  await expect(toast).toContainText('$10.00 added')
+  await expect(toast).toContainText(
+    /Quick tips are on until .*Nothing was sent\./
+  )
+  await expect(tipButton(page)).toHaveText('Tip this line $1')
+  await expect(tipButton(page)).toBeFocused()
+  await expect(page.locator('[data-chosen]')).toHaveCount(1)
   expect((await log(page)).signed).toEqual(['link', 'open_session'])
 })
 
