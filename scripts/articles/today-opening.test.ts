@@ -1202,3 +1202,27 @@ describe('the opening is an article a reader can tip', () => {
     expect(result.opening!.articleId).toBe(ok)
   })
 })
+
+describe('today.opening on the reading form', () => {
+  test('shows the words the page shows: no control the reading view drops', async () => {
+    const RLE = String.fromCharCode(0x202b)
+    const PDF = String.fromCharCode(0x202c)
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const id = await writer(ctx, 'pasted')
+      const content = body(12, 3, 'pasted ')
+      // Pasted right-to-left text in a link in the first paragraph.
+      const first = content.content[0] as { content: unknown[] }
+      first.content.unshift({
+        type: 'text',
+        text: `Go ${RLE}here${PDF} `,
+        marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+      })
+      await article(ctx, id, 'pasted', 'pasted', NOW - 24 * HOUR, { content })
+    })
+    const result = await t.query(api.today.opening, { at: NOW })
+    const shown = result.opening!.paragraphs.join(' ')
+    expect(shown).toContain('Go here')
+    expect(shown).not.toMatch(/[‪-‮]/)
+  })
+})

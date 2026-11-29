@@ -1,0 +1,166 @@
+/// <reference types="vite/client" />
+/**
+ * Every server count of a reader's line is taken on the stored document's
+ * reading form (`convex/lib/readingForm.ts`), the document the page cuts
+ * lines from: a share snaps to the line the reader chose, a line tip
+ * resolves to it, and Today's Read more names the page's own sentence. The
+ * cases are the reading-form vectors, where the stored document's own text
+ * differs from what a reader sees; the page side is proven equal to
+ * `readingCanonicalText` in scripts/read/page-server-lines.test.ts.
+ */
+import { convexTest } from 'convex-test'
+import { describe, expect, it } from 'vitest'
+import schema from '../../convex/schema'
+import { api } from '../../convex/_generated/api'
+import { canonicalPassage } from '../../convex/lib/chain/tipPrepare'
+import { readingForm } from '../../convex/lib/readingForm'
+import { readAnchor, openingOf } from '../../convex/lib/todayOpening'
+import { resolveCanonicalHighlightPassage } from '../../convex/lib/tiptapContent'
+import { readingCanonicalText } from '../../lib/passages/readingText'
+import { sentencesOf } from '../../lib/passages/sentences'
+import { readingCases } from '../../lib/passages/vectors/reading-cases'
+import { renderReadingHtml } from '../../lib/tiptap/renderReadingHtml'
+import { sanitizeReadingDoc } from '../../lib/tiptap/sanitizeReadingDoc'
+
+const modules = import.meta.glob('../../convex/**/*.ts')
+// No CONVEX_CLOUD_URL here: the server's sources are the page's in the
+// page-side test (`storageOrigin: null`).
+const SOURCES = { storageOrigin: null }
+
+/** The reader's sentences on the reading form, with their offsets. */
+const readerSentences = (content: unknown) =>
+  sentencesOf(readingCanonicalText(content, SOURCES))
+
+async function world(content: unknown) {
+  const t = convexTest(schema, modules)
+  const ids = await t.run(async (ctx) => {
+    const writer = await ctx.db.insert('users', {
+      email: 'writer@example.test',
+      username: 'writer',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const sharer = await ctx.db.insert('users', {
+      email: 'sharer@example.test',
+      username: 'sharer',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const articleId = await ctx.db.insert('articles', {
+      title: 'Lines',
+      slug: 'lines',
+      content,
+      authorId: writer,
+      authorUsername: 'writer',
+      published: true,
+      publishedAt: 1,
+      contentVersion: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+    return { writer, sharer, articleId }
+  })
+  return { t, ...ids }
+}
+
+describe('a share snaps to the line the reader chose', () => {
+  for (const reading of readingCases) {
+    it(reading.name, async () => {
+      const sentences = readerSentences(reading.content)
+      expect(sentences.map((s) => s.text)).toEqual(reading.sentences)
+      const w = await world(reading.content)
+      const as = w.t.withIdentity({ subject: `${w.sharer}|session` })
+      for (const s of sentences) {
+        const { code } = await as.mutation(api.shares.create, {
+          articleId: w.articleId,
+          passage: { startOffset: s.start, endOffset: s.end },
+        })
+        const resolved = await w.t.query(api.shares.resolve, { code })
+        expect(resolved?.status, s.text).toBe('exact')
+        expect(resolved?.passage?.text, reading.name).toBe(s.text)
+      }
+    })
+  }
+})
+
+describe('a line tip resolves to the line the reader chose', () => {
+  for (const reading of readingCases) {
+    it(reading.name, () => {
+      const article = { content: reading.content } as never
+      for (const s of readerSentences(reading.content)) {
+        const passage = canonicalPassage(article, {
+          text: s.text,
+          startOffset: s.start,
+          endOffset: s.end,
+        } as never)
+        expect(passage.highlightText, reading.name).toBe(s.text)
+        expect([passage.startOffset, passage.endOffset]).toEqual([
+          s.start,
+          s.end,
+        ])
+      }
+    })
+  }
+
+  it('on the stored document itself, the reader cases do not resolve (the defect)', () => {
+    let refused = 0
+    for (const reading of readingCases) {
+      const s = readerSentences(reading.content).at(-1)!
+      try {
+        const raw = resolveCanonicalHighlightPassage(reading.content, {
+          highlightText: s.text,
+          startOffset: s.start,
+          endOffset: s.end,
+        })
+        if (raw.highlightText !== s.text) refused++
+      } catch {
+        refused++
+      }
+    }
+    expect(refused).toBeGreaterThanOrEqual(3)
+  })
+})
+
+describe("Today's opening is the page's text, and its Read more the page's sentence", () => {
+  it('shows no control the page drops, and anchors a paragraph the page has', () => {
+    const words = (n: number, w: string) =>
+      Array.from({ length: n }, () => w).join(' ')
+    const RLE = String.fromCharCode(0x202b)
+    const PDF = String.fromCharCode(0x202c)
+    const para = (i: number) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text: `${words(70, `p${i}`)}.` }],
+    })
+    // Pasted right-to-left text in a link: the reading view drops the
+    // embedding controls, so the page never shows them.
+    const content = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: `Go ${RLE}here${PDF}`,
+              marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+            },
+            { type: 'text', text: ` ${words(70, 'first')}.` },
+          ],
+        },
+        para(1),
+        para(2),
+        para(3),
+      ],
+    }
+    const opening = openingOf(readingForm(content))
+    expect(opening).not.toBeNull()
+    expect(opening!.paragraphs.join(' ')).not.toMatch(/[\u202a-\u202e]/)
+    expect(opening!.paragraphs[0]).toContain('Go here first')
+    const anchor = readAnchor(opening!.nextParagraph)
+    const { html } = renderReadingHtml(
+      sanitizeReadingDoc(content as never, SOURCES),
+      SOURCES
+    )
+    expect(html, `${anchor} is on the page`).toContain(`id="${anchor}"`)
+  })
+})

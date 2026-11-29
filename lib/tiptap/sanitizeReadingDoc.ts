@@ -85,6 +85,10 @@ const BIDI_CONTROLS = /[‪-‮⁦-⁩]/g
  */
 const TEXT_CONTROLS = /[\u0000-\u0008\u000B-\u001F]/g
 
+/** `Object.hasOwn`, which the Convex functions' ES2021 library lacks. */
+const hasOwn = (object: object, key: string) =>
+  Object.prototype.hasOwnProperty.call(object, key)
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -378,9 +382,9 @@ export const READING_MARKS: Readonly<
 export const READING_HEADING_LEVELS = [2, 3, 4] as const
 
 const isNodeName = (type: string): type is ReadingNodeName =>
-  Object.hasOwn(READING_NODES, type)
+  hasOwn(READING_NODES, type)
 const isMarkName = (type: string): type is ReadingMarkName =>
-  Object.hasOwn(READING_MARKS, type)
+  hasOwn(READING_MARKS, type)
 
 type Check = (value: unknown, walk: Walk) => unknown
 
@@ -484,7 +488,7 @@ function cleanChildren(
     if (++walk.nodes > READING_LIMITS.nodes) throw new DocumentTooLarge('nodes')
     const child: unknown = content[i]
     if (!isRecord(child) || typeof child.type !== 'string') continue
-    const type = Object.hasOwn(READING_NODE_ALIASES, child.type)
+    const type = hasOwn(READING_NODE_ALIASES, child.type)
       ? READING_NODE_ALIASES[child.type]!
       : child.type
     if (!isNodeName(type) || !allowed.includes(type)) continue

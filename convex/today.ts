@@ -23,6 +23,7 @@ import {
   shorterOpeningsOf,
   windowOf,
 } from './lib/todayOpening'
+import { readingForm } from './lib/readingForm'
 
 const authorValidator = v.object({ name: v.string(), username: v.string() })
 
@@ -133,11 +134,15 @@ async function candidates(
       fresh++
       if (article.publishedAt === undefined || !article.published) continue
       if (!article.slug.trim() || !isArticleListingReady(article)) continue
-      const opening = openingOf(article.content)
+      // The reading form: Read more's anchor names the page's own block and
+      // sentence. Past the reading limits the page cannot show it.
+      const form = readingForm(article.content)
+      if (!form) continue
+      const opening = openingOf(form)
       if (!opening) {
         // Not one the rule opens (one paragraph): the newest such article
         // opens Today only when nothing else can.
-        const short = fallbackOpeningOf(article.content)
+        const short = fallbackOpeningOf(form)
         if (
           short &&
           (!fallback.newest ||
@@ -329,14 +334,16 @@ export const opening = query({
             ? minutesLeft(text.totalWords - text.shownWords)
             : 0,
           peek: text.peek,
-          shorter: shorterOpeningsOf(article.content, text).map((cut) => ({
-            words: cut.words,
-            readMoreHref: top
-              ? href
-              : `${href}#${readAnchor(cut.nextParagraph)}`,
-            minutesLeft: minutesLeft(text.totalWords - cut.words),
-            peek: cut.peek,
-          })),
+          shorter: shorterOpeningsOf(readingForm(article.content), text).map(
+            (cut) => ({
+              words: cut.words,
+              readMoreHref: top
+                ? href
+                : `${href}#${readAnchor(cut.nextParagraph)}`,
+              minutesLeft: minutesLeft(text.totalWords - cut.words),
+              peek: cut.peek,
+            })
+          ),
         }
       } else {
         more.push({

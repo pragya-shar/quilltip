@@ -63,6 +63,7 @@ import {
   type PassageIndex,
   type Sentence,
 } from '../lib/passages/sentences'
+import { readingForm } from './lib/readingForm'
 
 /** Longest quote a share stores; a longer passage cannot be shared. */
 export const MAX_SHARE_QUOTE = 500
@@ -217,7 +218,10 @@ type Shareable = {
  * a size limit (checked before the sentences are split).
  */
 export function readShareable(content: unknown): Shareable | null {
-  const canonical = canonicalText(content)
+  // Counted on the reading form, the text the page cuts lines from.
+  const form = readingForm(content)
+  if (!form) return null
+  const canonical = canonicalText(form)
   if (canonical.text.length > MAX_SHAREABLE_CHARACTERS) return null
   // Before any NFC: normalising a long run of combining marks is quadratic.
   if (hasLongCombiningRun(canonical.text)) return null
