@@ -29,7 +29,7 @@ export default function YouRoute() {
         </Heading>
         <noscript>
           <style>{NO_SCRIPT_STYLE}</style>
-          <p className="qt-you__plain">
+          <p className="qt-you__plain qt-you__noscript">
             Your profile and account settings need JavaScript. Reading does not.{' '}
             <TextLink href="/">Go to Today</TextLink>
           </p>

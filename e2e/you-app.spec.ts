@@ -12,11 +12,12 @@ test.skip(
 
 test('with no script, /you says it needs JavaScript', async ({ page }) => {
   await page.goto('/you')
-  // Playwright's text engine skips <noscript>; read the page's text.
-  await expect(page.locator('main')).toContainText(
+  // Playwright's text engine skips <noscript>; read it by CSS.
+  const note = page.locator('.qt-you__noscript')
+  await expect(note).toContainText(
     'Your profile and account settings need JavaScript.'
   )
-  await expect(page.locator('main a[href="/"]')).toBeVisible()
+  await expect(note.locator('a[href="/"]')).toBeVisible()
   await expect(page.locator('.qt-you')).toBeHidden()
   await expect(page.locator('[aria-busy="true"]:visible')).toHaveCount(0)
 })
