@@ -5,6 +5,8 @@ import {
   keyPlan,
   localKeyIds,
   pendingLocalKey,
+  withKeyProtection,
+  type DeviceKeyView,
 } from '../../lib/tab-ui/key-plan'
 import { DAY_LEDGERS, type LocalSessionKeyInfo } from '../../lib/stellar/v2/tab'
 import { xlm } from '../../lib/tab-ui/amounts'
@@ -166,5 +168,45 @@ describe('pendingLocalKey', () => {
       ])?.publicKey
     ).toBe('bb')
     expect(pendingLocalKey([])).toBeNull()
+  })
+})
+
+describe('withKeyProtection (#764)', () => {
+  const views: DeviceKeyView[] = [
+    { kind: 'ready', keyId: 1, renewSoon: false },
+    { kind: 'unchecked', keyId: 1 },
+    { kind: 'pending' },
+    { kind: 'storage-unavailable' },
+    { kind: 'none' },
+    { kind: 'other-device', keyId: 1 },
+    { kind: 'gone', keyId: 1 },
+    { kind: 'expired', keyId: 1 },
+    { kind: 'revoked', keyId: 1 },
+    { kind: 'stopped', keyId: 1 },
+  ]
+
+  it('without an answer, or with support, every view stays as it is', () => {
+    for (const view of views) {
+      expect(withKeyProtection(view, undefined)).toBe(view)
+      expect(withKeyProtection(view, 'supported')).toBe(view)
+    }
+  })
+
+  it('in a browser that cannot hold a protected key, a view without a usable key here is unprotected', () => {
+    expect(
+      views.map((view) => withKeyProtection(view, 'unsupported').kind)
+    ).toEqual([
+      // A key this browser holds and can use keeps working until it stops.
+      'ready',
+      'unchecked',
+      'pending',
+      'storage-unavailable',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+      'unprotected',
+    ])
   })
 })

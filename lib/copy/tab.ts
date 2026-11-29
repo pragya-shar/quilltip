@@ -96,6 +96,16 @@ export const TAB_FUND_FORM = {
   cancelledWithdrawal: 'Your withdrawal was cancelled because you added funds.',
 } as const
 
+/**
+ * A browser that cannot make or keep a protected quick-tip key (#764): no
+ * quick tips here, and the wallet is the way to tip.
+ */
+export const TAB_KEY_PROTECTION = {
+  offTitle: 'Quick tips are off in this browser',
+  offDetail:
+    'This browser can’t keep a quick-tip key safe, so quick tips are off here. You can still tip from your wallet.',
+} as const
+
 export const TAB_KEYS = {
   heading: 'Quick tips on this device',
   intro:

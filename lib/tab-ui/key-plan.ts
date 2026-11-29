@@ -71,6 +71,42 @@ export type DeviceKeyView =
    * read from Stellar RPC, so its expiry cannot be checked.
    */
   | { kind: 'unchecked'; keyId: number }
+  /**
+   * This browser cannot make or keep a protected key, and holds no usable
+   * key: no quick tips here; tip from the wallet (#764).
+   */
+  | { kind: 'unprotected' }
+
+/**
+ * Whether this browser can hold a protected key: an answer, or undefined
+ * while it is not known (the check runs, or it failed and gave no answer).
+ */
+export type KeyProtection = 'supported' | 'unsupported' | undefined
+
+/**
+ * The device view once the protected-key answer is in (#764). In a browser
+ * that cannot hold a protected key, every view without a usable key here
+ * becomes `unprotected`. A key this browser still holds and can use (ready,
+ * unchecked, pending) keeps its view until it stops, and so does
+ * `storage-unavailable`. Without an answer nothing changes.
+ */
+export function withKeyProtection(
+  view: DeviceKeyView,
+  protection: KeyProtection
+): DeviceKeyView {
+  if (protection !== 'unsupported') return view
+  switch (view.kind) {
+    case 'none':
+    case 'other-device':
+    case 'gone':
+    case 'expired':
+    case 'revoked':
+    case 'stopped':
+      return { kind: 'unprotected' }
+    default:
+      return view
+  }
+}
 
 /**
  * The device key view from `getMyTab().keys`, this browser's keys and the
