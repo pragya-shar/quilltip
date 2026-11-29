@@ -412,7 +412,7 @@ export const FAILURE_COPY = {
   quickTipsConfirming: {
     title: 'Not sent',
     detail:
-      'Quick tips on this device are still being confirmed. This takes a few minutes. Nothing was sent.',
+      'Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.',
   },
   /** The locks across pages were not had this time. */
   quickTipsBusy: {

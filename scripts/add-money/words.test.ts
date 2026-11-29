@@ -207,7 +207,7 @@ describe('a browser that keeps no key', () => {
     expect(
       balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-storage' })
     ).toBe(
-      'Quick tips do not work in a private window. Open Quilltip in a normal window to use them.'
+      'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'
     )
     expect(noKeyReviewLine('no-lock')).toBe(
       'This browser cannot use quick tips. An updated browser can. Adding money works as usual.'

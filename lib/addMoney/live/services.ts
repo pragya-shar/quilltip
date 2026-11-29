@@ -502,10 +502,10 @@ const IN_PROGRESS =
 const BUSY = 'Another Quilltip tab is busy with quick tips.'
 /** A request of this reader's may still register its key. */
 const CONFIRMING =
-  'Quick tips on this device are still being confirmed. This takes a few minutes.'
+  'Quick tips on this device are still being confirmed. This usually takes a few minutes.'
 
 /** `cause`, for `cannot-keep`: no Web Locks, or a note that could not be
- * kept (a private window). */
+ * kept (no storage here). */
 function refusal(
   result: Exclude<Reservation, 'reserved'>,
   cause: 'no-lock' | 'no-storage' = 'no-lock'

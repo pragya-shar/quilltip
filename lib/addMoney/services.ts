@@ -64,7 +64,7 @@ export type Reading = {
   /** This device's quick tips, or null while it is read. */
   device: DeviceKind | null
   /** Why this browser keeps no key, with `device` `storage-unavailable`:
-   * no locks across pages, or no storage (a private window). */
+   * no locks across pages, or no storage. */
   deviceCause?: DeviceCause
   /** The key this device tips with, when it can. */
   deviceKeyId: number | null

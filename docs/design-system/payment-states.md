@@ -237,7 +237,7 @@ setting up quick tips for the reader, the operation stops the same way, with:
 
 While a request of the reader's may still register its key, it stops with:
 
-> Quick tips on this device are still being confirmed. This takes a few minutes. Nothing was sent.
+> Quick tips on this device are still being confirmed. This usually takes a few minutes. Nothing was sent.
 
 These three offer no Try again. When the locks across pages were not had this time, it stops with:
 

@@ -131,7 +131,7 @@ export const TAB_KEYS = {
   pendingAction: 'Finish setting up',
   /** Its registration was sent from this browser and may still land. */
   sentDetail:
-    'Stellar testnet is confirming this device’s key. This page updates by itself when it is done.',
+    'Stellar testnet is confirming quick tips for this device. This page updates by itself when it is done.',
   stoppedTitle: 'Quick tips are stopped on this device',
   stoppedDetail:
     'This device’s tab history did not match Quilltip’s, so it stopped using its key. Your balance is safe and tips you already sent still settle. Set up quick tips again to keep tipping.',

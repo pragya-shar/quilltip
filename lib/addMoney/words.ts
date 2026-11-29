@@ -240,9 +240,9 @@ export const TURN_OFF_UNCONFIRMED =
 export const QUICK_TIPS_NOT_HERE =
   'This browser cannot use quick tips. An updated browser can.'
 
-/** In its place, where the cause is a private window (no storage kept). */
+/** In its place, where this browser keeps no storage for quick tips. */
 export const QUICK_TIPS_PRIVATE =
-  'Quick tips do not work in a private window. Open Quilltip in a normal window to use them.'
+  'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'
 
 /** The sentence for why this browser keeps no key. */
 export function noKeyHere(cause: 'no-lock' | 'no-storage'): string {

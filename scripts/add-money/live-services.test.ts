@@ -77,7 +77,7 @@ function harness(
     refuse?: Record<string, { code: string; message: string }>
     /** Two tabs of one browser share these. */
     store?: ReturnType<typeof createSessionKeyStore>
-    /** null: this browser keeps no storage (a private window). */
+    /** null: this browser keeps no storage. */
     storage?: Storage | null
     /** This page's locks; null for a browser without them. */
     locks?: LockManagerLike | null
@@ -616,7 +616,7 @@ describe('one device key is registered once', () => {
       throw new Error('quota')
     }
     const error = await h.services.approve(p, READER).catch((e) => e)
-    // Storage exists: not a private window, and not for ever.
+    // Storage exists: not a missing store, and not for ever.
     expect((error as StepError).failure).toEqual({
       kind: 'refused',
       message: 'Another Quilltip tab is busy with quick tips.',
@@ -1151,13 +1151,13 @@ describe('approving and sending one request', () => {
     expect(page.holding()).toContain(sentKeyLock(TAB, p.key!.publicKey))
   })
 
-  it('says a private window, not an old browser, where locks exist but storage does not', async () => {
+  it('names missing storage, not an old browser, where locks exist but storage does not', async () => {
     const h = harness({ storage: null })
     await expect(h.services.prepare(addWithKey, READER)).rejects.toMatchObject({
       failure: {
         kind: 'refused',
         message:
-          'Quick tips do not work in a private window. Open Quilltip in a normal window to use them.',
+          'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.',
         retry: false,
       },
     })
