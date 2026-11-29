@@ -55,8 +55,8 @@ describe('lineAddress', () => {
   })
   it('never another origin, whatever the path says', () => {
     for (const href of ['//evil.test/x', '/\\evil.test', 'https://evil.test'])
-      expect(new URL(lineAddress('https://quilltip.me', href, null)).origin).toBe(
-        'https://quilltip.me'
-      )
+      expect(
+        new URL(lineAddress('https://quilltip.me', href, null)).origin
+      ).toBe('https://quilltip.me')
   })
 })

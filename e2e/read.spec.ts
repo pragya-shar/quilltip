@@ -2387,12 +2387,17 @@ test('a funded reader on a browser without key storage gets choices, not a set-u
     'This browser cannot tip from your balance. Your balance stays as it is, and you can tip from it in a normal window of an updated browser.'
   )
   // Never a wallet prompt, quick tips, a lost balance or the testnet line.
-  await expect(sheet).not.toContainText(/wallet|quick tips|lost|locked|testnet/i)
+  await expect(sheet).not.toContainText(
+    /wallet|quick tips|lost|locked|testnet/i
+  )
 
-  await press(page, sheet.getByRole('button', { name: 'Copy link to this line' }))
+  await press(
+    page,
+    sheet.getByRole('button', { name: 'Copy link to this line' })
+  )
   const toast = page.getByRole('status').filter({ hasText: 'Link copied' })
   await expect(toast).toContainText('It opens on this line.')
-  const [href] = await copies(page)
+  const [href = ''] = await copies(page)
   const url = new URL(href)
   expect(url.origin).toBe(new URL(page.url()).origin)
   expect(url.pathname).toBe(ARTICLE_PATH)
@@ -2417,8 +2422,7 @@ test('an engine that fails the key check twice gets the same choices', async ({
     const subtle = crypto.subtle
     const generateKey = subtle.generateKey.bind(subtle)
     subtle.generateKey = ((algorithm: AlgorithmIdentifier, ...rest: never[]) =>
-      (typeof algorithm === 'string' ? algorithm : algorithm.name) ===
-      'Ed25519'
+      (typeof algorithm === 'string' ? algorithm : algorithm.name) === 'Ed25519'
         ? Promise.reject(new DOMException('No Ed25519', 'NotSupportedError'))
         : (generateKey as (...a: unknown[]) => Promise<unknown>)(
             algorithm,
@@ -2478,7 +2482,7 @@ test('a funded reader with no line chosen copies the article address', async ({
   await expect(
     page.getByRole('status').filter({ hasText: 'Link copied' })
   ).toContainText('It opens on this article.')
-  const [href] = await copies(page)
+  const [href = ''] = await copies(page)
   expect(new URL(href).hash).toBe('')
   expect(new URL(href).pathname).toBe(ARTICLE_PATH)
 })

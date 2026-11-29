@@ -36,11 +36,7 @@ import { BalanceCaption } from './BalanceCaption'
 import { RECEIPT_SHEET, type ReceiptProps } from './receipt'
 import type { ChosenLine } from './LineEngine'
 import type { LiveTipValue } from './LiveTip'
-import {
-  lineAddress,
-  NO_KEY_TIP_SHEET,
-  type NoKeyTipProps,
-} from './noKeyTip'
+import { lineAddress, NO_KEY_TIP_SHEET, type NoKeyTipProps } from './noKeyTip'
 import type { IslandArticle } from './readModel'
 import type { TipFirstPaint } from './tipFirstPaint'
 import { amountWithin } from './amountWithin'
@@ -610,8 +606,8 @@ export function TipBar({
     // help on this browser, so the bar says so and offers nothing.
     held = (
       <p className="qt-read__dock-line" role="status">
-        This browser cannot tip from your balance. A normal window in an
-        updated browser can.
+        This browser cannot tip from your balance. A normal window in an updated
+        browser can.
       </p>
     )
   } else if (tip.unavailable === 'device') {
