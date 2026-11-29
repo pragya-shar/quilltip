@@ -128,8 +128,8 @@ afterEach(() => {
 })
 
 // A press at the first frame, before the money layer has loaded and before
-// anything on the page has read the session token (the lab's first-press
-// probe, round 8). The press must be sent once the layer is ready.
+// anything on the page has read the session token. The press must be sent
+// once the layer is ready.
 const KEY = '__convexAuthJWT_httpsxconvexcloud'
 const token = (sub: string) =>
   `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`

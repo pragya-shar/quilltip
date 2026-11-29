@@ -269,6 +269,13 @@ export function TipBar({
   // A press on the set-up while the key check runs: acted on once the
   // check answers (the set-up, or the choices if this browser cannot).
   const [waitingKey, setWaitingKey] = useState(false)
+  // The session that press was made in (read when it began to wait).
+  const waitSession = useRef<string | null | undefined>(undefined)
+  const waitForKey = () => {
+    paymentsStore.readSession()
+    waitSession.current = paymentsStore.get().session
+    setWaitingKey(true)
+  }
   // A check that never answers does not hold the press: past the limit
   // the press goes on as not known (the set-up).
   const [keyWaitOver, setKeyWaitOver] = useState(false)
@@ -592,8 +599,14 @@ export function TipBar({
   useEffect(() => {
     if (!waitingKey || (keyHold === 'checking' && !keyWaitOver)) return
     setWaitingKey(false)
-    // Only while the bar still offers it: the reader may have moved on.
-    if (tip.unavailable !== 'device') return
+    // Only for the reader who pressed: another one signed in since opens
+    // nothing.
+    paymentsStore.readSession()
+    if (paymentsStore.get().session !== waitSession.current) return
+    // Only while the bar still offers it: the reader may have moved on (a
+    // key made in another tab, say). Nothing is sent for that press, and
+    // the bar says so.
+    if (tip.unavailable !== 'device') return early.miss()
     if (keyHold === 'no') openNoKeyChoices()
     else setUpToTip(deviceAmount)
     // Once, when the answer comes (or the wait ends).
@@ -657,7 +670,7 @@ export function TipBar({
         block
         loading={waitingKey}
         onClick={() => {
-          if (live?.keyHold === 'checking') setWaitingKey(true)
+          if (live?.keyHold === 'checking') waitForKey()
           else if (cannot) openNoKeyChoices()
           else setUpToTip(amount)
         }}
@@ -751,7 +764,7 @@ export function TipBar({
     if (tip.unavailable === 'device' && !signedOut && !closed) {
       paymentsStore.readSession()
       if (!early.take(paymentsStore.get().session)) return
-      if (live.keyHold === 'checking') setWaitingKey(true)
+      if (live.keyHold === 'checking') waitForKey()
       else if (live.keyHold === 'no') openNoKeyChoices()
       else setUpToTip(deviceAmount)
       return
@@ -789,6 +802,10 @@ export function TipBar({
   useEffect(() => {
     if (sessionAtPress.current !== session && early.pending) early.drop(true)
     sessionAtPress.current = session
+    // A press waiting on the key check was another reader's: it opens
+    // nothing for this one.
+    if (waitSession.current !== undefined && waitSession.current !== session)
+      setWaitingKey(false)
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session])
