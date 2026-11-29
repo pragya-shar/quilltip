@@ -742,6 +742,54 @@ describe('the ranking reads no stored earnings (#818)', () => {
       )
     }
   })
+
+  const tipReads = import.meta.glob('../../convex/lib/tipReads.ts', {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  }) as Record<string, string>
+  const articles = import.meta.glob('../../convex/articles.ts', {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  }) as Record<string, string>
+
+  it('tipReads takes only the pure roundCents helper from the earnings code', () => {
+    const source = Object.values(tipReads)[0]!
+    const earningsImports = [
+      ...source.matchAll(/import\s+([^;]*?)\s+from\s+'([^']+)'/g),
+    ].filter(([, , from]) => /[Ee]arnings/.test(from!))
+    expect(earningsImports.map(([, names, from]) => [names, from])).toEqual([
+      ['{ roundCents }', './authorEarnings'],
+    ])
+    // No re-export or other path into the earnings code.
+    expect(source.match(/from '\.\/authorEarnings'/g)).toHaveLength(1)
+    expect(source).not.toMatch(
+      /'authorEarnings'|totalEarned|earned(Cents|BaseUnits)|[Ee]arningsRow/
+    )
+  })
+
+  it('the ranking handlers in articles.ts read no stored earnings', () => {
+    const source = Object.values(articles)[0]!
+    const body = (start: string) => {
+      const from = source.indexOf(start)
+      expect(from, start).toBeGreaterThan(-1)
+      const next = source
+        .slice(from + start.length)
+        .search(/\n(export |async function |function )/)
+      return source.slice(from, from + start.length + next)
+    }
+    for (const start of [
+      'export const getRankingOrder = query(',
+      'async function rankArticles(',
+    ]) {
+      const handler = body(start)
+      expect(handler, start).toContain('readRankingTallies(')
+      expect(handler, start).not.toMatch(
+        /[Ee]arnings|totalEarned|earned(Cents|BaseUnits)|totalTipsUsd|\.tipCount\b/
+      )
+    }
+  })
 })
 
 /** A full row: every field present, strings at 64 characters. */
