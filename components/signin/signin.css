@@ -59,12 +59,22 @@
     font-size: var(--qt-text-ui-s);
   }
 
-  /* The passkey way in, above the email form (PasskeyChoice). */
+  /* The passkey way in (PasskeyChoice): above the email form when it
+     leads, else under it, quiet, after a short line. */
   .qt-signin__passkey {
     display: flex;
     flex-direction: column;
     gap: var(--qt-space-3);
     min-width: 0;
+  }
+  .qt-signin__passkey:not([data-lead]) {
+    gap: var(--qt-space-1);
+  }
+  .qt-signin__passkey-lead-in {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
   }
   .qt-signin__passkey[hidden] {
     display: none;
