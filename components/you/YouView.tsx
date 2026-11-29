@@ -179,9 +179,10 @@ export function YouView() {
         )}
       </section>
 
+      {/* No subtitle: the sheet it opens asks the question, and a hint
+          here was cut at 375 px. */}
       <ListRow
         title="Send feedback"
-        subtitle="What broke, what confused you, or what you’d like next."
         onPress={() => sheetStack.open(FEEDBACK_SHEET)}
       />
     </div>
