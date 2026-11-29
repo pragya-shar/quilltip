@@ -399,19 +399,19 @@ export const FAILURE_COPY = {
   /** This browser has no Web Locks, so it cannot keep a quick-tips key. */
   noQuickTipsHere: {
     title: 'Not sent',
-    detail: 'Quick tips are not available in this browser. Nothing was sent.',
+    detail:
+      'This browser cannot use quick tips. An updated browser can. Nothing was sent.',
   },
   /** Another page of this browser is setting up quick tips for the reader. */
   quickTipsInProgress: {
     title: 'Not sent',
     detail:
-      'Quick tips are being set up in another Quilltip page. Finish there, or close that page. Nothing was sent.',
+      'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.',
   },
   /** The locks across pages were not had this time. */
   quickTipsBusy: {
     title: 'Not sent',
-    detail:
-      'Another page of Quilltip is busy with quick tips. Nothing was sent.',
+    detail: 'Another Quilltip tab is busy with quick tips. Nothing was sent.',
   },
   notSentBusy: {
     title: 'Stellar testnet is busy',

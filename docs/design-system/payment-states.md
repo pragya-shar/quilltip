@@ -227,17 +227,17 @@ A browser without Web Locks cannot reserve a quick-tips key for one page, so
 no key is made there. A new-key operation stops before the wallet, as
 `failed`, titled "Not sent", with:
 
-> Quick tips are not available in this browser. Nothing was sent.
+> This browser cannot use quick tips. An updated browser can. Nothing was sent.
 
 A new key is reserved before the wallet opens, with the same note and locks
-as Add money (`lib/addMoney/keyReservation.ts`). While another open page is
+as Add money (`lib/addMoney/keyReservation.ts`). While another open tab is
 setting up quick tips for the reader, the operation stops the same way, with:
 
-> Quick tips are being set up in another Quilltip page. Finish there, or close that page. Nothing was sent.
+> Quick tips are being set up in another Quilltip tab. Finish there, or close that tab. Nothing was sent.
 
 When the locks across pages were not had this time, it stops with:
 
-> Another page of Quilltip is busy with quick tips. Nothing was sent.
+> Another Quilltip tab is busy with quick tips. Nothing was sent.
 
 ### Transaction outcomes (`viewFromTxOutcome`)
 

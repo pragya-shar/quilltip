@@ -44,7 +44,7 @@ import {
   formatUntil,
   fromRow,
   networkName,
-  NO_LOCK_REVIEW_LINE,
+  noKeyReviewLine,
   signingLine,
   smallestUnitLine,
 } from '@/lib/addMoney/words'
@@ -729,9 +729,8 @@ export function AddMoneyFlow({
         replaces={replaces}
         unavailableLine={
           reading.status !== 'closing' &&
-          reading.device === 'storage-unavailable' &&
-          reading.deviceCause === 'no-lock'
-            ? NO_LOCK_REVIEW_LINE
+          reading.device === 'storage-unavailable'
+            ? noKeyReviewLine(reading.deviceCause ?? 'no-storage')
             : null
         }
         timeNote={services.signer === 'wallet'}

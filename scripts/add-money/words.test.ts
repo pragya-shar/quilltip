@@ -3,6 +3,7 @@ import { consentFigures, keyUntil } from '@/lib/addMoney/consent'
 import { failureView } from '@/lib/addMoney/failures'
 import {
   balanceQuickTipsLine,
+  noKeyReviewLine,
   capWords,
   consentLine,
   feeRow,
@@ -202,11 +203,14 @@ describe('a browser that keeps no key', () => {
   it('names the cure for its cause: an updated browser, or a normal window', () => {
     expect(
       balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-lock' })
-    ).toBe(
-      'Quick tips are not available in this browser. An updated browser can.'
-    )
+    ).toBe('This browser cannot use quick tips. An updated browser can.')
     expect(
       balanceQuickTipsLine({ kind: 'unavailable', cause: 'no-storage' })
-    ).toMatch(/normal window/)
+    ).toBe(
+      'Quick tips do not work in a private window. Open Quilltip in a normal window to use them.'
+    )
+    expect(noKeyReviewLine('no-lock')).toBe(
+      'This browser cannot use quick tips. An updated browser can. Adding money works as usual.'
+    )
   })
 })

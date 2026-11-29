@@ -355,7 +355,7 @@ describe('useTabOperation', () => {
       flow: 'tab-new-key',
     })
     expect(JSON.stringify(out.op!.view)).toContain(
-      'Quick tips are not available in this browser. Nothing was sent.'
+      FAILURE_COPY.noQuickTipsHere.detail
     )
   })
 

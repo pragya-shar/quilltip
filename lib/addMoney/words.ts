@@ -238,10 +238,21 @@ export const TURN_OFF_UNCONFIRMED =
 /** The one sentence for a browser that cannot keep quick tips (no Web
  * Locks): Balance, the review, the quick tips sheet and the older screen. */
 export const QUICK_TIPS_NOT_HERE =
-  'Quick tips are not available in this browser.'
+  'This browser cannot use quick tips. An updated browser can.'
 
-/** The review, in place of the consent, where no page can reserve a key. */
-export const NO_LOCK_REVIEW_LINE = `${QUICK_TIPS_NOT_HERE} Adding money works as usual.`
+/** In its place, where the cause is a private window (no storage kept). */
+export const QUICK_TIPS_PRIVATE =
+  'Quick tips do not work in a private window. Open Quilltip in a normal window to use them.'
+
+/** The sentence for why this browser keeps no key. */
+export function noKeyHere(cause: 'no-lock' | 'no-storage'): string {
+  return cause === 'no-lock' ? QUICK_TIPS_NOT_HERE : QUICK_TIPS_PRIVATE
+}
+
+/** The review, in place of the consent, where this browser keeps no key. */
+export function noKeyReviewLine(cause: 'no-lock' | 'no-storage'): string {
+  return `${noKeyHere(cause)} Adding money works as usual.`
+}
 
 /** The balance sheet's quick tips line. */
 export function balanceQuickTipsLine(
@@ -261,8 +272,6 @@ export function balanceQuickTipsLine(
     case 'checking':
       return 'Checking this device with Stellar testnet.'
     case 'unavailable':
-      return state.cause === 'no-lock'
-        ? `${QUICK_TIPS_NOT_HERE} An updated browser can.`
-        : 'This browser cannot keep quick tips set up. Open Quilltip in a normal window to tip.'
+      return noKeyHere(state.cause)
   }
 }

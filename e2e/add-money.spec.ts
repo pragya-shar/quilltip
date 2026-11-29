@@ -651,7 +651,7 @@ test.describe('a browser without Web Locks', () => {
     await open(page, NO_LOCK, '/balance')
     const panel = page.getByRole('region', { name: 'Quick tips' })
     await expect(panel).toContainText(
-      'Quick tips are not available in this browser. An updated browser can.'
+      'This browser cannot use quick tips. An updated browser can.'
     )
     await expect(panel.getByRole('button')).toHaveCount(0)
   })
@@ -664,7 +664,7 @@ test.describe('a browser without Web Locks', () => {
     const s = sheet(page)
     await press(s.getByRole('button', { name: 'Review $10' }))
     await expect(s).toContainText(
-      'Quick tips are not available in this browser. Adding money works as usual.'
+      'This browser cannot use quick tips. An updated browser can. Adding money works as usual.'
     )
     await expect(s.getByRole('switch')).toHaveCount(0)
     await expect(s.getByText(/Set up quick tips|Renew quick tips/)).toHaveCount(

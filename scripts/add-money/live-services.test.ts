@@ -710,7 +710,7 @@ describe('two pages of one browser, both at the wallet at once', () => {
     const error = await b.services.approve(pb, READER).catch((e) => e)
     expect((error as StepError).failure).toMatchObject({
       kind: 'refused',
-      message: expect.stringMatching(/being set up in another Quilltip page/),
+      message: expect.stringMatching(/being set up in another Quilltip tab/),
       retry: false,
     })
     expect(b.deps.wallet.signTransaction).not.toHaveBeenCalled()
@@ -822,7 +822,7 @@ describe('two pages race to send one device key', () => {
       ((refused[0] as PromiseRejectedResult).reason as StepError).failure
     ).toMatchObject({
       kind: 'refused',
-      message: expect.stringMatching(/being set up in another Quilltip page/),
+      message: expect.stringMatching(/being set up in another Quilltip tab/),
       retry: false,
     })
     const signs =
@@ -891,7 +891,7 @@ describe('two pages race to send one device key', () => {
     ).rejects.toMatchObject({
       failure: {
         kind: 'refused',
-        message: expect.stringMatching(/being set up in another Quilltip page/),
+        message: expect.stringMatching(/being set up in another Quilltip tab/),
         retry: false,
       },
     })
@@ -965,7 +965,7 @@ describe('a browser without locks adds money only', () => {
     await expect(h.services.prepare(addWithKey, READER)).rejects.toMatchObject({
       failure: {
         kind: 'refused',
-        message: 'Quick tips are not available in this browser.',
+        message: 'This browser cannot use quick tips. An updated browser can.',
         retry: false,
       },
     })

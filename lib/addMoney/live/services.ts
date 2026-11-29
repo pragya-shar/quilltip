@@ -72,7 +72,7 @@ import {
 import { retireAfterBind } from '../retire'
 import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { refusalWords } from '../refusals'
-import { QUICK_TIPS_NOT_HERE } from '../words'
+import { noKeyHere } from '../words'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
@@ -494,18 +494,21 @@ export { readerKeysLock, sentKeyLock } from '../keyReservation'
 /** Another page of this browser sent, or is sending, a device key. No Try
  * again: a new key now would be a second approval. */
 const IN_PROGRESS =
-  'Quick tips are being set up in another Quilltip page. Finish there, or close that page.'
+  'Quick tips are being set up in another Quilltip tab. Finish there, or close that tab.'
 /** The locks were not had this time; trying again may work. */
-const BUSY = 'Another page of Quilltip is busy with quick tips.'
-/** No Web Locks, or no note can be kept: no key here, ever. */
-const CANNOT_KEEP = QUICK_TIPS_NOT_HERE
+const BUSY = 'Another Quilltip tab is busy with quick tips.'
 
-function refusal(result: Exclude<Reservation, 'reserved'>): StepError {
+/** `cause`, for `cannot-keep`: no Web Locks, or a note that could not be
+ * kept (a private window). */
+function refusal(
+  result: Exclude<Reservation, 'reserved'>,
+  cause: 'no-lock' | 'no-storage' = 'no-lock'
+): StepError {
   if (result === 'busy')
     return new StepError({ kind: 'refused', message: BUSY })
   return new StepError({
     kind: 'refused',
-    message: result === 'cannot-keep' ? CANNOT_KEEP : IN_PROGRESS,
+    message: result === 'cannot-keep' ? noKeyHere(cause) : IN_PROGRESS,
     retry: false,
   })
 }
@@ -645,7 +648,8 @@ export function createLiveServices(
       reader,
       request: { publicKey, hash, maxTime },
     })
-    if (result !== 'reserved') throw refusal(result)
+    if (result !== 'reserved')
+      throw refusal(result, deps.locks() ? 'no-storage' : 'no-lock')
     reserved.set(hash, { key: publicKey.toLowerCase(), reader })
   }
   return {
