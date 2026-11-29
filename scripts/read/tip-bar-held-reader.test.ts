@@ -258,3 +258,18 @@ describe('the Keep row and the held line', () => {
     expect(held()).not.toContain('$3.00')
   })
 })
+
+describe('Sent is said', () => {
+  it('once, in the status region, with the amount and the writer', () => {
+    render({
+      live: live(
+        controller({
+          state: { phase: 'sent', requestId: 'r9', amount: money(100) },
+        })
+      ),
+    })
+    const said = host.querySelector('.qt-read__said')!
+    expect(said.getAttribute('role')).toBe('status')
+    expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
+  })
+})

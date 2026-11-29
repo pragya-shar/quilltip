@@ -706,6 +706,17 @@ export function TipBar({
   useEffect(() => {
     setSaid(early.missed ? 'Nothing was sent. Tap to tip again.' : '')
   }, [early.missed])
+  // An accepted tip is said once in the same region: "Sent $1. You tipped
+  // Tomás." (the button's own status may be out of view or not focused).
+  const sentId = state.phase === 'sent' ? state.requestId : null
+  useEffect(() => {
+    if (!sentId || state.phase !== 'sent') return
+    setSaid(
+      `Sent ${formatMoney(state.amount.cents, { short: true })}. You tipped ${article.writer.firstName}.`
+    )
+    // Once per accepted tip.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sentId])
 
   const showsMoney =
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
