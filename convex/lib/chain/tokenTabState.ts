@@ -70,25 +70,43 @@ export function refreshTargets(env: EnvLike = process.env): RefreshTarget[] {
   }))
 }
 
+/** The longest error text kept on a state, as the existing refresh keeps. */
+export const MAX_LAST_ERROR_LENGTH = 500
+
 /** What one refresh read from one balance contract; undefined: that read failed. */
 export type ContractRead = {
+  /** The contract these reads were made against. */
+  tabContractId: string
   tokenContractId?: string
   acceptorKeys?: string[]
   settlers?: string[]
   paused?: boolean
-  /** The errors of the reads that failed, joined; never a secret. */
+  /**
+   * The errors of the reads that failed, joined; never a secret. The caller
+   * must pass it whenever a read failed: a refresh that gives none clears
+   * the earlier text. Kept up to `MAX_LAST_ERROR_LENGTH` characters.
+   */
   lastError?: string
 }
 
 /**
  * The state to store after a refresh of one contract.
  *
+ * `now` is when the refresh began its reads, never when it is stored. Two
+ * refreshes can overlap (the hourly one and one started by hand), and the
+ * one that began first can be stored last.
+ *
+ * - A refresh that began before the stored one is dropped whole: an older
+ *   read never replaces a newer one, and `refreshedAt` never moves back.
  * - A part that was read replaces the previous one. A part whose read
  *   failed keeps its previous value.
  * - `stateReadAt` moves only when every part was read in this refresh, so
  *   a mix of fresh and kept values never counts as freshly read.
  * - A previous state of another epoch or network is dropped whole: values
  *   read for another contract set never count.
+ * - A read names the contract it came from. A read of any other contract
+ *   than the target is refused, so one contract's values are never stored
+ *   as another's.
  */
 export function mergeContractRead(
   previous: TabContractState | null,
@@ -97,6 +115,9 @@ export function mergeContractRead(
   read: ContractRead,
   now: number
 ): TabContractState {
+  if (read.tabContractId !== target.tabContractId) {
+    throw new Error('A contract read is stored only for its own contract.')
+  }
   const kept =
     previous &&
     previous.network === chain.network &&
@@ -104,6 +125,9 @@ export function mergeContractRead(
     previous.tabContractId === target.tabContractId
       ? previous
       : null
+  // This refresh began before the one already stored: the stored one is
+  // newer in every part, so it stands.
+  if (kept && now < kept.refreshedAt) return kept
   const complete =
     read.tokenContractId !== undefined &&
     read.acceptorKeys !== undefined &&
@@ -130,7 +154,9 @@ export function mergeContractRead(
     ...part('paused'),
     ...(stateReadAt === undefined ? {} : { stateReadAt }),
     refreshedAt: now,
-    ...(read.lastError === undefined ? {} : { lastError: read.lastError }),
+    ...(read.lastError === undefined
+      ? {}
+      : { lastError: read.lastError.slice(0, MAX_LAST_ERROR_LENGTH) }),
   }
 }
 
@@ -140,6 +166,14 @@ export function mergeContractRead(
  * default token): before tokens the refresh did not read `config().token`,
  * and a deployment with one contract keeps that meaning. Null when the row
  * has no balance contract.
+ *
+ * Only for a deployment with one balance contract. The token here is the
+ * settings' word, not a read of what the contract holds, so the token
+ * check always passes for this state. Before any caller uses it where
+ * `BALANCE_CONTRACTS` lists contracts, the refresh must keep the Tab
+ * config's own `token` field on the row and this function must compare
+ * that; or it must leave `tokenContractId` unset when the list is set, so
+ * the token reads as not checked and is not ready.
  */
 export function stateFromChainConfig(
   config: Doc<'chainConfig'> | null,
@@ -196,7 +230,8 @@ export type TokenReadiness = {
  * Whether tips in one token can be offered now: `evaluateTabReadiness` on
  * the token's own contract and its cached state, then the token check.
  *
- * - No state, or a state of another contract: `config_missing`.
+ * - No state, or a state of another contract or another network:
+ *   `config_missing`.
  * - A state whose token was never read counts as incomplete:
  *   `config_missing`. One whose token is another token's contract:
  *   `token_mismatch`.
@@ -207,7 +242,11 @@ export function tokenReadiness(
   state: TabContractState | null
 ): TokenReadiness {
   const own =
-    state && state.tabContractId === token.balanceContract ? state : null
+    state &&
+    state.tabContractId === token.balanceContract &&
+    state.network === readChainEnv(env).network
+      ? state
+      : null
   // The existing rule reads the contract from the settings and the state
   // from a `chainConfig` row: give it this token's contract and state.
   const base = evaluateTabReadiness(

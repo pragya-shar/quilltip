@@ -15,6 +15,7 @@ import {
   evaluateTabReadiness,
 } from '../../convex/lib/chain/tabReadiness'
 import {
+  MAX_LAST_ERROR_LENGTH,
   TOKEN_READINESS_CAUSES,
   contractTokenCheck,
   indexedTabContracts,
@@ -115,6 +116,7 @@ describe('which balance contracts a refresh reads', () => {
 describe('what a refresh stores for one contract', () => {
   const target = { tabContractId: TAB_USDC }
   const full = {
+    tabContractId: TAB_USDC,
     tokenContractId: USDC,
     acceptorKeys: [ACCEPTOR_KEY],
     settlers: [SETTLER.publicKey()],
@@ -198,6 +200,195 @@ describe('what a refresh stores for one contract', () => {
       NOW
     )
     expect(next).not.toHaveProperty('lastError')
+  })
+
+  it('a read whose token part failed does not move the read time', () => {
+    const earlier = usdcState({
+      stateReadAt: NOW - 60_000,
+      refreshedAt: NOW - 60_000,
+    })
+    const next = mergeContractRead(
+      earlier,
+      target,
+      chain,
+      { ...full, tokenContractId: undefined },
+      NOW
+    )
+    expect(next.stateReadAt).toBe(NOW - 60_000)
+    expect(next.tokenContractId).toBe(USDC)
+    // From nothing, the token is unread and no read time is set.
+    const first = mergeContractRead(
+      null,
+      target,
+      chain,
+      { ...full, tokenContractId: undefined },
+      NOW
+    )
+    expect(first).not.toHaveProperty('stateReadAt')
+    expect(first).not.toHaveProperty('tokenContractId')
+  })
+
+  it('keeps an error text to a fixed length', () => {
+    const next = mergeContractRead(
+      null,
+      target,
+      chain,
+      { ...full, paused: undefined, lastError: 'x'.repeat(2_000_000) },
+      NOW
+    )
+    expect(MAX_LAST_ERROR_LENGTH).toBe(500)
+    expect(next.lastError).toHaveLength(500)
+    const short = mergeContractRead(
+      null,
+      target,
+      chain,
+      { ...full, paused: undefined, lastError: 'paused: timed out' },
+      NOW
+    )
+    expect(short.lastError).toBe('paused: timed out')
+  })
+
+  it('refuses a read that was made against another contract', () => {
+    // Another contract that holds the same token: every part would pass.
+    for (const previous of [null, usdcState()]) {
+      expect(() =>
+        mergeContractRead(
+          previous,
+          target,
+          chain,
+          { ...full, tabContractId: OTHER_TAB },
+          NOW
+        )
+      ).toThrow('A contract read is stored only for its own contract.')
+    }
+    expect(() =>
+      mergeContractRead(
+        null,
+        target,
+        chain,
+        { ...full, tabContractId: TAB_XLM },
+        NOW
+      )
+    ).toThrow()
+    // The refusal text holds no value from the read.
+    try {
+      mergeContractRead(
+        null,
+        target,
+        chain,
+        { ...full, tabContractId: OTHER_TAB },
+        NOW
+      )
+    } catch (error) {
+      expect(String(error)).not.toContain(OTHER_TAB)
+      expect(String(error)).not.toContain(ACCEPTOR_KEY)
+    }
+  })
+})
+
+describe('two refreshes that overlap', () => {
+  // The time given to the merge is when a refresh began its reads. The one
+  // that began first can be stored last.
+  const target = { tabContractId: TAB_USDC }
+  const MIN = 60_000
+  const read = (
+    over: Partial<Parameters<typeof mergeContractRead>[3]> = {}
+  ) => ({
+    tabContractId: TAB_USDC,
+    tokenContractId: USDC,
+    acceptorKeys: [ACCEPTOR_KEY],
+    settlers: [SETTLER.publicKey()],
+    paused: false,
+    ...over,
+  })
+  const usdc = () => heldDeploymentTokens(two)[0]!
+
+  it('an older complete read stored after a newer one does not undo it', () => {
+    // The newer refresh read the contract after it was paused.
+    const newer = mergeContractRead(
+      null,
+      target,
+      chain,
+      read({ paused: true }),
+      NOW
+    )
+    const afterOlder = mergeContractRead(
+      newer,
+      target,
+      chain,
+      read({ paused: false }),
+      NOW - 10 * MIN
+    )
+    expect(afterOlder).toEqual(newer)
+    expect(afterOlder.paused).toBe(true)
+    expect(tokenReadiness(two, usdc(), afterOlder).causes).toEqual(['paused'])
+  })
+
+  it('the refresh time never moves backwards', () => {
+    const newer = usdcState({ stateReadAt: NOW, refreshedAt: NOW })
+    for (const earlier of [NOW - 1, NOW - 30 * MIN, 0]) {
+      const next = mergeContractRead(
+        newer,
+        target,
+        chain,
+        { tabContractId: TAB_USDC, lastError: 'paused: timed out' },
+        earlier
+      )
+      expect(next.refreshedAt).toBe(NOW)
+      expect(next).toEqual(newer)
+    }
+  })
+
+  it('an older partial read does not carry a newer read time', () => {
+    // The newer refresh read everything: our settler's role was removed.
+    const newer = mergeContractRead(
+      null,
+      target,
+      chain,
+      read({ settlers: [OTHER_SETTLER.publicKey()] }),
+      NOW
+    )
+    // The older one read only the settlers, while ours still held the role.
+    const afterOlder = mergeContractRead(
+      newer,
+      target,
+      chain,
+      {
+        tabContractId: TAB_USDC,
+        settlers: [SETTLER.publicKey()],
+      },
+      NOW - 10 * MIN
+    )
+    expect(afterOlder.settlers).toEqual([OTHER_SETTLER.publicKey()])
+    expect(afterOlder.stateReadAt).toBe(NOW)
+    expect(tokenReadiness(two, usdc(), afterOlder).causes).toEqual([
+      'settler_not_listed',
+    ])
+  })
+
+  it('a refresh that began at the same moment or later is stored', () => {
+    const first = mergeContractRead(null, target, chain, read(), NOW)
+    for (const later of [NOW, NOW + 1, NOW + 10 * MIN]) {
+      const next = mergeContractRead(
+        first,
+        target,
+        chain,
+        read({ paused: true }),
+        later
+      )
+      expect(next.paused).toBe(true)
+      expect(next.refreshedAt).toBe(later)
+      expect(next.stateReadAt).toBe(later)
+    }
+  })
+
+  it('an older refresh of another epoch does not hold back the present one', () => {
+    // The stored state is of an earlier epoch and newer by the clock: it is
+    // dropped, not kept, because it is not this contract set's state.
+    const stale = usdcState({ chainEpoch: 'testnet-earlier', refreshedAt: NOW })
+    const next = mergeContractRead(stale, target, chain, read(), NOW - MIN)
+    expect(next.chainEpoch).toBe(EPOCH)
+    expect(next.refreshedAt).toBe(NOW - MIN)
   })
 })
 
@@ -292,6 +483,17 @@ describe('one balance contract reads as before tokens', () => {
       expect(notReady).toBeGreaterThan(8)
     }
   )
+
+  it('a row of another network is not ready, where the rule before did not look', () => {
+    // The cached row is read by network, so such a row does not reach the
+    // rule. If one did, it is no state of this deployment.
+    const token = defaultToken(one)!
+    const row = config({ network: 'MAINNET' })
+    expect(evaluateTabReadiness(one, row).ready).toBe(true)
+    expect(
+      tokenReadiness(one, token, stateFromChainConfig(row, token)).causes
+    ).toEqual(['config_missing'])
+  })
 
   it('the comparison covers every cause of the existing rule', () => {
     const seen = new Set<string>()
@@ -406,6 +608,40 @@ describe('with two balance contracts, each token is ready on its own', () => {
       'acceptor_unset',
       'token_mismatch',
     ])
+  })
+
+  it('a state of another network never counts, alone or in a list', () => {
+    const other = usdcState({ network: 'MAINNET' })
+    const [usdc] = heldDeploymentTokens(two)
+    expect(tokenReadiness(two, usdc!, other).causes).toEqual(['config_missing'])
+    expect(byToken(two, [other, xlmState()])).toEqual({
+      usdc: ['config_missing'],
+      xlm: [],
+    })
+  })
+
+  it('takes the row of this network and epoch when a contract has more than one row', () => {
+    // The table can hold a row of an earlier epoch, or of another network,
+    // for the same contract. Whatever the order, the present one decides.
+    const present = usdcState()
+    const strays = [
+      usdcState({ chainEpoch: 'testnet-earlier', paused: true }),
+      usdcState({ network: 'MAINNET', paused: true }),
+    ]
+    for (const stray of strays) {
+      for (const states of [
+        [stray, present, xlmState()],
+        [present, stray, xlmState()],
+        [xlmState(), stray, present],
+      ]) {
+        expect(byToken(two, states)).toEqual({ usdc: [], xlm: [] })
+      }
+      // Alone, the stray row is no state for this deployment.
+      expect(byToken(two, [stray, xlmState()])).toEqual({
+        usdc: ['config_missing'],
+        xlm: [],
+      })
+    }
   })
 
   it('never returns secret material', () => {
