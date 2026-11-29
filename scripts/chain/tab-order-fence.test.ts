@@ -1342,6 +1342,18 @@ describe('a Tab upgraded during a read', () => {
 })
 
 describe('an undecodable Tab event', () => {
+  it('of a grant names its reader by the third topic', async () => {
+    const t = convexTest(schema, modules)
+    await opened(t, Z)
+    const [bad] = tx(sessionGranted(1, Z, GIFT))
+    await t.run((ctx) =>
+      ingestEvents(ctx, { ...env(), events: [{ ...bad!, value: '!!!!' }] })
+    )
+    expect((await account(t)).orderFence).toMatchObject({
+      reason: 'undecodable',
+    })
+  })
+
   it('fences the reader its topics name, and the reconciliation refuses while it stands', async () => {
     const t = convexTest(schema, modules)
     await opened(t, Z)
