@@ -5,23 +5,26 @@
  * It returns counts, stages, statuses, booleans, readiness causes, function
  * names and stroop totals only: no address, key, id, amount of one row, or
  * argument of a scheduled job. Each count reads at most `LIMIT + 1` rows and
- * says when it stopped there.
+ * says when it stopped there. The whole read stays under `MAX_READS`
+ * documents, well below a function's document-read limit (16,384), so it
+ * answers on a busy day too.
  */
 import { internalQuery, type QueryCtx } from './_generated/server'
-import { dayCommitted, daySpent, utcDay } from './sponsorStore'
+import { daySpent, utcDay } from './sponsorStore'
 
-const LIMIT = 1000
+/** Rows read per index range, plus one to tell a capped count. */
+export const LIMIT = 400
 /** The newest scheduled jobs read; older ones are not counted. */
-const SCHEDULED_READ = 5000
+export const SCHEDULED_READ = 2000
 
-const STAGES = [
+export const STAGES = [
   'pending',
   'deploying',
   'deployed',
   'failed',
   'conflict',
 ] as const
-const CALL_STATUSES = [
+export const CALL_STATUSES = [
   'reserved',
   'prepared',
   'submitting',
@@ -29,7 +32,15 @@ const CALL_STATUSES = [
   'sent',
   'failed',
 ] as const
-const GRANT_STATUSES = ['pending', 'sent', 'failed'] as const
+export const GRANT_STATUSES = ['pending', 'sent', 'failed'] as const
+
+/** The single rows read: two readiness rows and the two day rows. */
+const SINGLE_ROWS = 4
+/** The most documents one read touches. */
+export const MAX_READS =
+  (STAGES.length + CALL_STATUSES.length + GRANT_STATUSES.length) * (LIMIT + 1) +
+  SCHEDULED_READ +
+  SINGLE_ROWS
 
 type Count = { count: number; capped: boolean }
 const counted = (rows: unknown[]): Count => ({
@@ -73,6 +84,11 @@ export const read = internalQuery({
     // expires; only one still in time can be sent, so the two are apart.
     const calls = {} as Record<(typeof CALL_STATUSES)[number], Count>
     let preparedExpired = 0
+    // What open requests may still cost, by the rule of the budget check
+    // (`dayCommitted`): live prepared, submitting and pending rows. Taken
+    // from the rows read here, so nothing is read twice; null when a range
+    // was capped and the total would be short.
+    let committed: bigint | null = BigInt(0)
     for (const status of CALL_STATUSES) {
       const rows = await ctx.db
         .query('sponsoredCalls')
@@ -80,16 +96,21 @@ export const read = internalQuery({
           q.eq('day', day).eq('status', status)
         )
         .take(LIMIT + 1)
-      if (status === 'prepared') {
-        const live = rows.filter((r) => r.expiresAt > now)
-        preparedExpired = rows.length - live.length
-        calls[status] = counted(live)
-      } else {
-        calls[status] = counted(rows)
+      const kept =
+        status === 'prepared' ? rows.filter((r) => r.expiresAt > now) : rows
+      if (status === 'prepared') preparedExpired = rows.length - kept.length
+      calls[status] = counted(kept)
+      if (
+        status === 'prepared' ||
+        status === 'submitting' ||
+        status === 'pending'
+      ) {
+        if (rows.length > LIMIT) committed = null
+        else if (committed !== null)
+          for (const r of kept) committed += BigInt(r.feeStroops)
       }
     }
     const { spent } = await daySpent(ctx, day)
-    const committed = await dayCommitted(ctx, day)
 
     const grants = {} as Record<(typeof GRANT_STATUSES)[number], Count>
     for (const status of GRANT_STATUSES) {
@@ -128,7 +149,7 @@ export const read = internalQuery({
         calls,
         preparedExpired,
         spentStroops: spent.toString(),
-        committedStroops: committed.toString(),
+        committedStroops: committed === null ? null : committed.toString(),
         readiness: await readiness(ctx, 'sponsor'),
       },
       practice: {

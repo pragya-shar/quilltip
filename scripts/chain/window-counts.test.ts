@@ -11,6 +11,15 @@ import { Buffer } from 'buffer'
 import { StrKey } from '@stellar/stellar-sdk'
 import schema from '../../convex/schema'
 import { internal } from '../../convex/_generated/api'
+import { dayCommitted } from '../../convex/sponsorStore'
+import {
+  CALL_STATUSES,
+  GRANT_STATUSES,
+  LIMIT,
+  MAX_READS,
+  SCHEDULED_READ,
+  STAGES,
+} from '../../convex/windowCounts'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const NOW = Date.UTC(2026, 10, 30, 12)
@@ -78,6 +87,20 @@ async function deploy(t: T, fee: string | null) {
   return requestId
 }
 
+/** A Convex function may read at most this many documents. */
+const FUNCTION_READ_LIMIT = 16_384
+
+describe('the worst case of one read', () => {
+  it('stays well under the document-read limit', () => {
+    // 14 index ranges of LIMIT + 1 rows, the newest jobs, and four single
+    // rows; the committed total reuses rows already read.
+    const ranges = STAGES.length + CALL_STATUSES.length + GRANT_STATUSES.length
+    expect(ranges).toBe(14)
+    expect(MAX_READS).toBe(ranges * (LIMIT + 1) + SCHEDULED_READ + 4)
+    expect(MAX_READS).toBeLessThanOrEqual(FUNCTION_READ_LIMIT / 2)
+  })
+})
+
 describe('windowCounts:read', () => {
   it('is empty on a backend with no window rows', async () => {
     const t = convexTest(schema, modules)
@@ -116,6 +139,9 @@ describe('windowCounts:read', () => {
     expect(r.sponsor.preparedExpired).toBe(1)
     expect(r.sponsor.spentStroops).toBe('198000')
     expect(r.sponsor.committedStroops).toBe('400100')
+    // The budget check's own total, from its own reads.
+    const own = await t.run((ctx) => dayCommitted(ctx, '2026-11-30'))
+    expect(r.sponsor.committedStroops).toBe(own.toString())
 
     // The same arithmetic the budget uses: one more deploy does not fit
     // under 500,000 (198,000 + 400,100 + 400,100), and reserveDeploy says so
@@ -134,6 +160,22 @@ describe('windowCounts:read', () => {
     expect(
       await t.run((ctx) => ctx.db.query('sponsoredCalls').collect())
     ).toEqual(before)
+  })
+
+  it('marks a capped range, and gives no committed total that would be short', async () => {
+    const t = convexTest(schema, modules)
+    await deploy(t, null)
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('sponsoredCalls').first())!
+      const { _id, _creationTime, ...copy } = row
+      void _id
+      void _creationTime
+      for (let i = 0; i < LIMIT; i++)
+        await ctx.db.insert('sponsoredCalls', { ...copy, requestId: `r${i}` })
+    })
+    const r = await t.query(internal.windowCounts.read, {})
+    expect(r.sponsor.calls.submitting).toEqual({ count: LIMIT, capped: true })
+    expect(r.sponsor.committedStroops).toBeNull()
   })
 
   it('names waiting jobs by function only, and returns no address or id', async () => {
