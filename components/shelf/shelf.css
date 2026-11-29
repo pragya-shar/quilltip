@@ -96,6 +96,7 @@
     position: relative;
     display: flex;
     align-items: flex-start;
+    text-align: start;
     gap: var(--qt-space-2);
     border-block-end: 1px solid var(--qt-line);
     border-radius: var(--qt-radius-tag);
