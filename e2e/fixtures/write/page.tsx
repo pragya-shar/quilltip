@@ -10,6 +10,7 @@ import { SheetHost } from '../../../shell/SheetHost'
 import { PushedScreen } from '../../../shell/PushedScreen'
 import { BalanceSourceContext } from '../../../shell/balance'
 import { SignOutWatch } from '../../../shell/SignOutWatch'
+import { DeskBoundary } from '../../../components/write/DeskBoundary'
 import { WriteDesk } from '../../../components/write/WriteDesk'
 import { EditorScreen } from '../../../components/write/EditorScreen'
 import { NeedsScript } from '../../../components/write/NeedsScript'
@@ -54,7 +55,11 @@ function route(pathname: string) {
   // The sentence the server sends with the page (lib/drafts/deskWorth.ts)
   // for today's terms: a tip opens at $1.
   if (parts[0] === 'write' && parts.length === 1)
-    return <WriteDesk worth="Write something worth a dollar." />
+    return (
+      <DeskBoundary>
+        <WriteDesk worth="Write something worth a dollar." />
+      </DeskBoundary>
+    )
   if (parts[0] === 'write' && parts.length === 2) {
     const address = addressOf(decodeURIComponent(parts[1]!))
     if (!address) return <p>This page is not here.</p>

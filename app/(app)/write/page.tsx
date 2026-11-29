@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { DeskBoundary } from '@/components/write/DeskBoundary'
 import { WriteDesk } from '@/components/write/WriteDesk'
 import { NeedsScript } from '@/components/write/NeedsScript'
 import { deskWorthLine } from '@/lib/drafts/deskWorth'
@@ -23,7 +24,9 @@ export default async function WritePage() {
   return (
     <>
       <NeedsScript />
-      <WriteDesk worth={worth} />
+      <DeskBoundary>
+        <WriteDesk worth={worth} />
+      </DeskBoundary>
     </>
   )
 }

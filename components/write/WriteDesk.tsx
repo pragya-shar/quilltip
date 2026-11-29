@@ -34,7 +34,8 @@ const DeskDeviceCode = dynamic(() => import('@/hooks/write/deskDevice'), {
 /**
  * The Write place: the draft last edited, large, to continue; the other
  * drafts, those only on this device first; New article; and the articles
- * already published. Signed out, the drafts this browser keeps.
+ * already published. Signed out, the drafts this browser keeps. Rendered
+ * inside `DeskBoundary`.
  */
 export function WriteDesk({
   worth = 'Write something worth reading.',
@@ -80,7 +81,9 @@ export function WriteDesk({
           <p className="qt-write-desk__empty-line">{worth}</p>
           <p className="qt-write-desk__empty-body">
             Readers tip the exact line that got them. You keep {WRITER_SHARE} of
-            every tip. No setup: you sign in when you publish.
+            every tip.
+            {/* Signed in, there is nothing left to set up. */}
+            {auth.userId ? null : ' No setup: you sign in when you publish.'}
           </p>
           {/* Fixed text, and always true where it shows: the client runs
               only on Stellar testnet or a local network (lib/stellar/config.ts,
