@@ -78,11 +78,13 @@ export function PasskeyChoice({
   hidden?: boolean
 }) {
   const supported = usePasskeySupported()
-  const { run, pending } = usePasskeyAuth('signIn')
+  const { run, pending, state } = usePasskeyAuth('signIn')
   if (!supported) return null
 
   const press = () => {
-    // The system sheet opens inside this press: nothing is awaited first.
+    // Ready: the system sheet opens inside this press, nothing awaited
+    // first. After a failed load the press loads it again (and returns
+    // null); the person taps once more when it is ready.
     const started = run()
     if (!started) return
     onFailure(null)
@@ -92,6 +94,9 @@ export function PasskeyChoice({
     })
   }
 
+  // Busy until the passkey code has loaded: the label stays and a press is
+  // ignored, never lost silently. The email form below works meanwhile.
+  const busy = pending || state === 'idle' || state === 'loading'
   return (
     <div className="qt-signin__passkey" hidden={hidden}>
       <Button
@@ -99,11 +104,23 @@ export function PasskeyChoice({
         variant="primary"
         size="l"
         block
-        loading={pending}
+        loading={busy}
         onClick={press}
+        aria-describedby={
+          state === 'failed' ? 'signin-passkey-failed' : undefined
+        }
       >
         Sign in with a passkey
       </Button>
+      {state === 'failed' ? (
+        <p
+          id="signin-passkey-failed"
+          className="qt-signin__passkey-note"
+          role="status"
+        >
+          Passkeys did not load. Tap to try again, or use your email.
+        </p>
+      ) : null}
       <p className="qt-signin__divider">
         <span>Or with your email</span>
       </p>

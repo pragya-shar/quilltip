@@ -145,9 +145,14 @@ async function openSignIn(page: Page, mode: 'create' | 'sign-in') {
     )
   )
   await expect(page.getByLabel('Email')).toBeVisible()
-  // The challenge is fetched as the form mounts; the press must not wait.
+  // The passkey code and its challenge load once the page is signed out;
+  // the button is busy until then. A ready press opens the sheet at once.
   await page.waitForLoadState('networkidle')
-  return page.getByRole('button', { name: 'Sign in with a passkey' })
+  const button = page.getByRole('button', { name: 'Sign in with a passkey' })
+  if (mode === 'sign-in') {
+    await expect(button).not.toHaveAttribute('data-loading')
+  }
+  return button
 }
 
 /**
