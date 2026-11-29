@@ -1,7 +1,7 @@
 'use client'
 
 import { useSyncExternalStore } from 'react'
-import { passkeysSupported } from '@/lib/passkey/ceremony'
+import { passkeysSupported } from '@/lib/passkey/support'
 
 const never = () => () => {}
 

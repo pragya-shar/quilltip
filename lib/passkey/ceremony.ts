@@ -20,6 +20,7 @@ import type {
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser'
+import { passkeysSupported } from './support'
 
 export type PasskeyKind = 'register' | 'signIn'
 
@@ -59,13 +60,7 @@ export const RENEW_BEFORE_MS = 60_000
 
 /** True when the browser has WebAuthn at all. Never asks about the platform
  * authenticator: that answer was false in iOS Safari, where passkeys work. */
-export function passkeysSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.PublicKeyCredential === 'function' &&
-    typeof navigator.credentials?.create === 'function'
-  )
-}
+export { passkeysSupported }
 
 function serverCode(error: unknown): string | null {
   const data = (error as { data?: unknown } | null)?.data
