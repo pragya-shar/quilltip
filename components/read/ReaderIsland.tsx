@@ -99,25 +99,26 @@ export function ReaderIsland({
   const keptUnread = useCallback(() => setKeptOnServer(undefined), [])
   const said = useRef(false)
   useEffect(() => {
-    if (said.current || status !== 'changed') return
+    // Away from the article (the writer page), its edits are not news.
+    if (said.current || status !== 'changed' || !lines) return
     said.current = true
     showToast({
       title: 'This article was updated.',
       tone: 'info',
       action: { label: 'Reload', onAction: () => window.location.reload() },
     })
-  }, [status])
+  }, [status, lines])
   // Unpublished or deleted since the page was rendered: its text leaves the
   // page at once (a cached server copy can be up to a minute old).
   const gone = status === 'gone'
   useEffect(() => {
-    if (!gone) return
+    if (!gone || !lines) return
     body()?.replaceChildren()
     for (const node of document.querySelectorAll<HTMLElement>(
       '.qt-read__article, .qt-read__next'
     ))
       node.hidden = true
-  }, [gone])
+  }, [gone, lines])
 
   // The tip bar's money layer loads after the page (never in its first
   // load); until it reports, the bar draws the server's first paint and
@@ -221,6 +222,9 @@ export function ReaderIsland({
     [keepLine]
   )
 
+  // Gone from the writer page's dock: no bar, and no message about an
+  // article the reader is not on.
+  if (gone && !lines) return null
   if (gone)
     return (
       <EmptyState
@@ -296,6 +300,7 @@ export function ReaderIsland({
           onArrivalDone={arrivalDone}
           resumeCeiling={resumeCeiling}
           note={note}
+          away={!lines}
           closed={status === 'unknown'}
         />
       ) : null}

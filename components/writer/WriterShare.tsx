@@ -11,27 +11,39 @@ import { showToast } from '@/system/toast'
  * header's own Back (a plain icon button), which keeps the page's first
  * load small.
  */
+async function shareOnce(url: string) {
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ url })
+      return
+    } catch (error) {
+      // Closed by the reader: their choice, nothing to say.
+      if ((error as Error | null)?.name === 'AbortError') return
+    }
+  }
+  // The clipboard alone: when the browser refuses it, the toast shows the
+  // link itself, so nothing fails silently.
+  const copied = await navigator.clipboard?.writeText(url).then(
+    () => true,
+    () => false
+  )
+  if (copied) showToast({ title: 'Link copied', tone: 'done' })
+  // Refused too: the link itself, to copy by hand.
+  else showToast({ title: url })
+}
+
+/** A share under way: a second press does nothing until it ends. */
+let pending = false
+
 export function WriterShare({ href }: { href: string }) {
   const share = async () => {
-    const url = new URL(href, window.location.origin).href
-    if (typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ url })
-        return
-      } catch (error) {
-        // Closed by the reader: their choice, nothing to say.
-        if ((error as Error | null)?.name === 'AbortError') return
-      }
+    if (pending) return
+    pending = true
+    try {
+      await shareOnce(new URL(href, window.location.origin).href)
+    } finally {
+      pending = false
     }
-    // The clipboard alone: when the browser refuses it, the toast shows the
-    // link itself, so nothing fails silently.
-    const copied = await navigator.clipboard?.writeText(url).then(
-      () => true,
-      () => false
-    )
-    if (copied) showToast({ title: 'Link copied', tone: 'done' })
-    // Refused too: the link itself, to copy by hand.
-    else showToast({ title: url })
   }
   return (
     <button

@@ -116,6 +116,22 @@ describe('the writer page read', () => {
     expect(one!.articles).toHaveLength(1)
   })
 
+  it('lists an old draft published last first, however many came after it', async () => {
+    const t = convexTest(schema, modules)
+    // Created first (inserted first), published last.
+    await writer(t, [
+      { slug: 'old-draft', publishedAt: 9_000 },
+      ...Array.from({ length: 11 }, (_, i) => ({
+        slug: `a${i}`,
+        publishedAt: 1_000 + i,
+      })),
+    ])
+    const page = await t.query(api.writerPage.page, { username: 'noor' })
+    expect(page!.articles).toHaveLength(10)
+    expect(page!.articles[0]!.slug).toBe('old-draft')
+    expect(page!.more).toBe(true)
+  })
+
   it('is null for an unknown handle', async () => {
     const t = convexTest(schema, modules)
     await writer(t, [])

@@ -1,5 +1,9 @@
 import type { Metadata } from 'next'
 import { notFound, redirect } from 'next/navigation'
+import {
+  PAGE_NOT_FOUND_TITLE,
+  WRITER_NOT_FOUND_TITLE,
+} from '@/lib/seo/notFoundTitles'
 import { api } from '@/convex/_generated/api'
 import { loadWriter } from '@/components/writer/loadWriter'
 import { WriterView } from '@/components/writer/WriterView'
@@ -66,12 +70,19 @@ export async function generateMetadata({
     isReservedFirstSegment(handle) ||
     (await proxyAnsweredMissing())
   )
-    return { title: 'Page not found', robots: { index: false } }
+    return {
+      title: { absolute: PAGE_NOT_FOUND_TITLE },
+      robots: { index: false },
+    }
   const read = await getWriterPage(handle, ARTICLES_STEP)
   if (read === undefined)
     return { title: 'Writer unavailable', robots: { index: false } }
+  // An unknown handle: the writer's not-found title, never indexed.
   if (read === null)
-    return { title: 'Page not found', robots: { index: false } }
+    return {
+      title: { absolute: WRITER_NOT_FOUND_TITLE },
+      robots: { index: false },
+    }
   const writer = toWriterPage(read.writer)
   const description = toMetaDescription(
     writer.bio ?? `Articles by ${writer.name} on ${SITE_NAME}.`
@@ -105,7 +116,8 @@ export async function generateMetadata({
 /**
  * The newest of the first few articles whose tips are on. `none` only when
  * every one of them is known to be off; a late or failed read is `unknown`
- * (no dock, and no sentence that says there is nothing to tip).
+ * (no dock, and no sentence that says there is nothing to tip). The page
+ * says "nothing to tip" only when these were all the published articles.
  */
 async function newestTippable(
   articles: WriterArticle[],
@@ -177,7 +189,14 @@ export default async function WriterPage({
       shown={shown}
       lines={lines.map(toWriterLine)}
       tipArticle={typeof tipArticle === 'string' ? null : tipArticle}
-      nothingToTip={tipArticle === 'none'}
+      // Said only when it is known for every published article: tips are
+      // set up (the terms are read), and each article was read as off.
+      nothingToTip={
+        tipArticle === 'none' &&
+        Boolean(tipTerms) &&
+        !load.page.more &&
+        articles.length <= DOCK_CANDIDATES
+      }
       tipTerms={tipTerms}
     />
   )

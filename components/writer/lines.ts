@@ -24,7 +24,7 @@ export type LineRead = {
 
 /** Articles shown first, and how many "Show more articles" adds. */
 export const ARTICLES_STEP = 10
-const ARTICLES_MAX = 100
+export const ARTICLES_MAX = 100
 
 /** `?shown=20`: the list's length after "Show more articles", in steps of
  * 10, at most 100; anything else is the first 10. */

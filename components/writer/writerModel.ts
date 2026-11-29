@@ -9,6 +9,7 @@ import { publishedLabel, type IslandArticle } from '@/components/read/readModel'
 import { plainText } from './lines'
 
 export {
+  ARTICLES_MAX,
   ARTICLES_STEP,
   plainText,
   shownFrom,

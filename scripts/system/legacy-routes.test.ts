@@ -262,13 +262,13 @@ describe('going back after a sign-in: inside the app only to the shell', () => {
 describe('the real route tree', () => {
   const tree = legacyRouteTree()
 
-  it("serves a writer's page from the old layout, and an article from the new one", () => {
-    // app/(legacy)/[username] serves /{handle} only; app/(app) serves
-    // /{handle}/{slug}. Read as legacy, every article link would be a plain
-    // link and each Read more a full page load.
-    expect(tree.writer).toBe(true)
-    expect(servedByLegacy('/tomas', tree)).toBe(true)
-    expect(servedByLegacy('/tomas/', tree)).toBe(true)
+  it("serves a writer's page and an article from the new app", () => {
+    // app/(app)/(public)/[username] serves /{handle} and /{handle}/{slug}.
+    // Read as legacy, every such link would be a plain link and each one a
+    // full page load.
+    expect(tree.writer).toBe(false)
+    expect(servedByLegacy('/tomas', tree)).toBe(false)
+    expect(servedByLegacy('/tomas/', tree)).toBe(false)
     for (const href of [
       '/tomas/the-ledger',
       '/tomas/the-ledger#s-3-1',

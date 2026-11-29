@@ -61,12 +61,12 @@ export const page = query({
         Math.floor(args.limit ?? WRITER_PAGE_ARTICLES)
       )
     )
-    // Newest first by publication: published rows are read in creation
-    // order (the index has no publication time), sorted, and cut. One more
-    // than asked tells whether there are more.
+    // Newest publication first, read in that order, so an old draft
+    // published last is never cut off. One more than asked tells whether
+    // there are more.
     const docs = await ctx.db
       .query('articles')
-      .withIndex('by_author_published', (q) =>
+      .withIndex('by_author_published_date', (q) =>
         q.eq('authorId', user._id).eq('published', true)
       )
       .order('desc')

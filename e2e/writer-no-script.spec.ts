@@ -71,8 +71,13 @@ test('the page reads with no script, with plain links', async ({ page }) => {
   ).toBeLessThanOrEqual(0)
 })
 
-test('an unknown handle is a real 404', async ({ request }) => {
+test('an unknown handle is a real 404, titled for a writer, never indexed', async ({
+  request,
+}) => {
   const response = await request.get('/nobody-writes-here')
   expect(response.status()).toBe(404)
-  expect(await response.text()).not.toContain(BIO)
+  const html = await response.text()
+  expect(html).not.toContain(BIO)
+  expect(html).toContain('<title>Writer not found · Quilltip</title>')
+  expect(html).toMatch(/<meta name="robots" content="noindex/)
 })

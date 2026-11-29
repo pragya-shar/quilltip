@@ -8,6 +8,7 @@ import { PushedScreen } from '@/shell/PushedScreen'
 import type { PublicTerms } from '@/lib/payments/views'
 import { tipFirstPaint } from '@/components/read/tipFirstPaint'
 import {
+  ARTICLES_MAX,
   ARTICLES_STEP,
   dockArticle,
   type WriterArticle,
@@ -20,6 +21,7 @@ import { EditProfile } from './EditProfile'
 import { OwnLines } from './OwnLines'
 import { OwnNothingPublished } from './OwnNothingPublished'
 import { WriterDock } from './WriterDock'
+import { OthersOnly } from './OthersOnly'
 
 const TITLE_ID = 'writer-name'
 
@@ -97,7 +99,9 @@ export function WriterView({
           ) : (
             <>
               {!nothingToTip ? null : (
-                <p className="qt-writer__fine">{`${writer.firstName} has no article to tip yet.`}</p>
+                <OthersOnly userId={writer.userId}>
+                  <p className="qt-writer__fine">{`${writer.firstName} has no article to tip yet.`}</p>
+                </OthersOnly>
               )}
               <ul className="qt-writer__articles">
                 {articles.map((article) => (
@@ -134,7 +138,7 @@ export function WriterView({
                   </li>
                 ))}
               </ul>
-              {more ? (
+              {more && shown < ARTICLES_MAX ? (
                 <AppLink
                   href={`${writer.href}?shown=${shown + ARTICLES_STEP}`}
                   className="qt-writer__more"
@@ -152,6 +156,7 @@ export function WriterView({
             article={dockArticle(writer, tipArticle)}
             tip={tipFirstPaint(tipArticle.id, tipTerms)}
             firstName={writer.firstName}
+            newest={articles[0]?.id === tipArticle.id}
           />
         ) : null}
       </div>
