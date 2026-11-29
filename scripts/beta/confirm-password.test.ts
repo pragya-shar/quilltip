@@ -100,6 +100,38 @@ describe('confirming makes the held session fresh', () => {
   })
 })
 
+describe('a record counts only for its own session and user', () => {
+  test('a record on this session that names another user does not make it fresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    at(0)
+    const t = convexTest(schema, modules)
+    const kim = await account(t, 'kim@example.test', 'signUp')
+    await t.action(api.auth.signIn, {
+      provider: 'password',
+      params: {
+        email: 'noor@example.test',
+        password: PASSWORD,
+        flow: 'signUp',
+      },
+    })
+    at(30 * 60_000)
+    await t.run(async (ctx) => {
+      const users = await ctx.db.query('users').collect()
+      const kimRow = users.find((u) => u.email === 'kim@example.test')!
+      const noorRow = users.find((u) => u.email === 'noor@example.test')!
+      const session = (await ctx.db.query('authSessions').collect()).find(
+        (row) => row.userId === kimRow._id
+      )!
+      await ctx.db.insert('sessionConfirmations', {
+        sessionId: session._id,
+        userId: noorRow._id,
+        at: Date.now(),
+      })
+    })
+    expect(await kim.query(api.confirm.sessionIsFresh, {})).toBe(false)
+  })
+})
+
 describe('what confirming refuses', () => {
   test('a wrong password: one code, and nothing is recorded', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
