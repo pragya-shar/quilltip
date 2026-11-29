@@ -17,6 +17,7 @@ import {
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TabOperationProgress } from '../../components/tab/TabOperationProgress'
 import { TabServicesContext } from '../../hooks/tab/TabServicesContext'
 import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
@@ -38,6 +39,11 @@ import {
   TAB,
   WRITER_G,
 } from '../tab/helpers'
+
+// The operation screen renders the payment kit; its styles are not needed.
+vi.mock('@/components/payments/payments.css', () => ({}))
+vi.mock('@/components/tab/tab.css', () => ({}))
+vi.mock('@/components/payments/testnet-label.css', () => ({}))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -356,7 +362,83 @@ describe('useTabOperation', () => {
     emit(world)
     expect(out.op!.applied).toBe(true)
   })
+
+  it('when the device key cannot be made: no key, nothing sent, the key state with Try again (#764)', async () => {
+    const world = newWorld(openTab())
+    // Every WebCrypto check fails: the bounded attempts end in
+    // CRYPTO_UNAVAILABLE, with no fallback key.
+    const failing = new Proxy(crypto.subtle, {
+      get(target, prop) {
+        if (prop === 'sign')
+          return () =>
+            Promise.reject(new DOMException('stand-in', 'OperationError'))
+        const value = Reflect.get(target, prop)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const store = createSessionKeyStore({
+      ...db,
+      crypto: {
+        subtle: failing,
+        getRandomValues: crypto.getRandomValues.bind(crypto),
+      } as unknown as Crypto,
+      sleep: async () => {},
+    })
+    const services = makeServices(world, store)
+    const out: { op?: Op } = {}
+    render(services, createElement(OperationScreen, { services, world, out }))
+    await until(() => out.op !== undefined)
+    await act(async () => {
+      await out.op!.start({ flow: 'tab-new-key' })
+    })
+    expect(out.op!.view).toMatchObject({
+      kind: 'progress',
+      failure: FAILURE_COPY.keyTimedOut,
+    })
+    expect(world.calls).toEqual([])
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    expect(await store.list(scope)).toEqual([])
+    // What the reader sees: the heading, the sentence and one action.
+    const screen = container.querySelector('.pay-progress')
+    expect(screen?.getAttribute('data-phase')).toBe('failed')
+    expect(screen?.querySelector('h3')?.textContent).toBe(
+      'Quick tips could not be set up on this device'
+    )
+    expect(screen?.textContent).toContain(
+      'Nothing was sent and no payment was made. Try again. If it fails again, reload the page.'
+    )
+    expect(
+      [...(screen?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
+    ).toEqual(['Try again'])
+  })
 })
+
+/** OperationProbe that also renders the operation's screen. */
+function OperationScreen(props: {
+  services: TabServices
+  world: World
+  out: { op?: Op }
+}) {
+  const { services, out } = props
+  const tab = services.useMyTab()
+  const device = useDeviceKey(services, tab, null, READER)
+  const op = useTabOperation({
+    surface: 'reader',
+    services,
+    address: READER,
+    gate: { kind: 'ready' },
+    tab,
+    device,
+  })
+  out.op = op
+  return op.view.kind === 'idle'
+    ? null
+    : createElement(TabOperationProgress, {
+        view: op.view,
+        onRetry: op.retry,
+        onDone: () => {},
+      })
+}
 
 const SCOPE = { tabContractId: TAB, readerAddress: READER }
 const LIMIT_MS = 150

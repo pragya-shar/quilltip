@@ -63,39 +63,8 @@ describe('generate', () => {
     expect(verifies(await key.sign(message), key.publicKey())).toBe(true)
   })
 
-  it('falls back when the engine cannot store a CryptoKey in IndexedDB', async () => {
-    let calls = 0
-    const subtle = new Proxy(crypto.subtle, {
-      get(target, prop) {
-        if (prop === 'generateKey')
-          return async (...args: Parameters<SubtleCrypto['generateKey']>) => {
-            calls += 1
-            const pair = (await target.generateKey(...args)) as CryptoKeyPair
-            // The support probe (call 1) gets a real key. Later keys carry a
-            // function, which IndexedDB refuses with DataCloneError, like an
-            // engine that cannot clone a CryptoKey.
-            if (calls === 1) return pair
-            return {
-              privateKey: { sign: () => undefined },
-              publicKey: pair.publicKey,
-            }
-          }
-        const value = Reflect.get(target, prop)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
-    })
-    const fake = {
-      subtle,
-      getRandomValues: crypto.getRandomValues.bind(crypto),
-    } as unknown as Crypto
-    const store = createSessionKeyStore({ ...freshDb(), crypto: fake })
-    const key = await store.generate(SCOPE)
-    expect(calls).toBe(2)
-    expect(key.info.backend).toBe('noble')
-    expect(key.info.extractable).toBe(true)
-    expect((await store.list(SCOPE)).length).toBe(1)
-    expect(verifies(await key.sign(message), key.publicKey())).toBe(true)
-  })
+  // IndexedDB refusing the CryptoKey, and failed WebCrypto attempts:
+  // session-key-attempts.test.ts (#764).
 
   it('forceFallback skips WebCrypto', async () => {
     const store = createSessionKeyStore({ ...freshDb(), forceFallback: true })
