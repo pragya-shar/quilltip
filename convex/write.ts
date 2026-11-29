@@ -362,10 +362,9 @@ export const publish = mutation({
         updatedAt: article.updatedAt,
       })
     }
-    const reading = checkReadingDocument(article.content)
-    if (!reading.ok) throw new ConvexError({ code: reading.code })
     // Images only from this deployment's storage and the listed hosts, as
-    // `articles.publishArticle` requires.
+    // `articles.publishArticle` requires. First, so a picture from another
+    // site gets its own refusal text rather than the readability refusal.
     const refused = refusedImageSource(article)
     if (refused) {
       throw new ConvexError({
@@ -373,6 +372,8 @@ export const publish = mutation({
         message: imageSourceRefusal(refused.src),
       })
     }
+    const reading = checkReadingDocument(article.content)
+    if (!reading.ok) throw new ConvexError({ code: reading.code })
 
     const user = await ctx.db.get(userId)
     if (!user) throw new ConvexError({ code: 'not-signed-in' })
