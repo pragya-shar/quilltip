@@ -9,6 +9,7 @@
  */
 
 import type * as activity from "../activity.js";
+import type * as articleImageHosts from "../articleImageHosts.js";
 import type * as articleTipVerify from "../articleTipVerify.js";
 import type * as articles from "../articles.js";
 import type * as arweave from "../arweave.js";
@@ -23,9 +24,13 @@ import type * as chain_backfill from "../chain/backfill.js";
 import type * as chain_config from "../chain/config.js";
 import type * as chain_indexer from "../chain/indexer.js";
 import type * as chain_review from "../chain/review.js";
+import type * as chain_settlerStatus from "../chain/settlerStatus.js";
 import type * as chain_submissions from "../chain/submissions.js";
 import type * as chain_tabClaims from "../chain/tabClaims.js";
+import type * as chain_tabOutside from "../chain/tabOutside.js";
+import type * as chain_tabReadiness from "../chain/tabReadiness.js";
 import type * as chain_tabReconcile from "../chain/tabReconcile.js";
+import type * as counts from "../counts.js";
 import type * as crons from "../crons.js";
 import type * as earnings from "../earnings.js";
 import type * as earningsTotalsBackfill from "../earningsTotalsBackfill.js";
@@ -36,6 +41,8 @@ import type * as highlights from "../highlights.js";
 import type * as http from "../http.js";
 import type * as legacyTipCleanup from "../legacyTipCleanup.js";
 import type * as lib_articleBrowseSort from "../lib/articleBrowseSort.js";
+import type * as lib_articleContent from "../lib/articleContent.js";
+import type * as lib_articleImages from "../lib/articleImages.js";
 import type * as lib_articleListing from "../lib/articleListing.js";
 import type * as lib_articleListingReady from "../lib/articleListingReady.js";
 import type * as lib_articlePreview from "../lib/articlePreview.js";
@@ -69,9 +76,17 @@ import type * as lib_chain_splits from "../lib/chain/splits.js";
 import type * as lib_chain_submissionStore from "../lib/chain/submissionStore.js";
 import type * as lib_chain_tabEventHandlers from "../lib/chain/tabEventHandlers.js";
 import type * as lib_chain_tabLedger from "../lib/chain/tabLedger.js";
+import type * as lib_chain_tabOutside from "../lib/chain/tabOutside.js";
+import type * as lib_chain_tabReadiness from "../lib/chain/tabReadiness.js";
+import type * as lib_chain_tipPlan from "../lib/chain/tipPlan.js";
 import type * as lib_chain_tipPrepare from "../lib/chain/tipPrepare.js";
+import type * as lib_chain_tokenShares from "../lib/chain/tokenShares.js";
+import type * as lib_chain_tokens from "../lib/chain/tokens.js";
 import type * as lib_chain_verify from "../lib/chain/verify.js";
 import type * as lib_chain_voucher from "../lib/chain/voucher.js";
+import type * as lib_counts_public from "../lib/counts/public.js";
+import type * as lib_counts_shareSource from "../lib/counts/shareSource.js";
+import type * as lib_counts_sync from "../lib/counts/sync.js";
 import type * as lib_constants from "../lib/constants.js";
 import type * as lib_email from "../lib/email.js";
 import type * as lib_enrich from "../lib/enrich.js";
@@ -112,7 +127,6 @@ import type * as lib_v2Earnings from "../lib/v2Earnings.js";
 import type * as lib_verifiedTips from "../lib/verifiedTips.js";
 import type * as lib_walletChallenge from "../lib/walletChallenge.js";
 import type * as lib_walletVerification from "../lib/walletVerification.js";
-import type * as lib_wikimediaFileUrl from "../lib/wikimediaFileUrl.js";
 import type * as lib_write_clientIds from "../lib/write/clientIds.js";
 import type * as lib_write_clock from "../lib/write/clock.js";
 import type * as lib_write_deskRow from "../lib/write/deskRow.js";
@@ -121,6 +135,7 @@ import type * as lib_xlmPrice from "../lib/xlmPrice.js";
 import type * as nftMetadataUpload from "../nftMetadataUpload.js";
 import type * as nfts from "../nfts.js";
 import type * as nftsV2 from "../nftsV2.js";
+import type * as passages from "../passages.js";
 import type * as passkeyAccountStore from "../passkeyAccountStore.js";
 import type * as passkeyDeploy from "../passkeyDeploy.js";
 import type * as passkeys from "../passkeys.js";
@@ -130,6 +145,7 @@ import type * as publicRoutes from "../publicRoutes.js";
 import type * as publishing from "../publishing.js";
 import type * as readingRoomIndex from "../readingRoomIndex.js";
 import type * as reconcileTips from "../reconcileTips.js";
+import type * as schema_counts from "../schema/counts.js";
 import type * as schema_passages from "../schema/passages.js";
 import type * as schema_passkeys from "../schema/passkeys.js";
 import type * as schema_sponsor from "../schema/sponsor.js";
@@ -154,8 +170,8 @@ import type * as uploads from "../uploads.js";
 import type * as users from "../users.js";
 import type * as waitlist from "../waitlist.js";
 import type * as walletLink from "../walletLink.js";
-import type * as wikimedia from "../wikimedia.js";
 import type * as write from "../write.js";
+import type * as writerLines from "../writerLines.js";
 import type * as xlmPrice from "../xlmPrice.js";
 
 import type {
@@ -166,6 +182,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   activity: typeof activity;
+  articleImageHosts: typeof articleImageHosts;
   articleTipVerify: typeof articleTipVerify;
   articles: typeof articles;
   arweave: typeof arweave;
@@ -180,9 +197,13 @@ declare const fullApi: ApiFromModules<{
   "chain/config": typeof chain_config;
   "chain/indexer": typeof chain_indexer;
   "chain/review": typeof chain_review;
+  "chain/settlerStatus": typeof chain_settlerStatus;
   "chain/submissions": typeof chain_submissions;
   "chain/tabClaims": typeof chain_tabClaims;
+  "chain/tabOutside": typeof chain_tabOutside;
+  "chain/tabReadiness": typeof chain_tabReadiness;
   "chain/tabReconcile": typeof chain_tabReconcile;
+  counts: typeof counts;
   crons: typeof crons;
   earnings: typeof earnings;
   earningsTotalsBackfill: typeof earningsTotalsBackfill;
@@ -193,6 +214,8 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   legacyTipCleanup: typeof legacyTipCleanup;
   "lib/articleBrowseSort": typeof lib_articleBrowseSort;
+  "lib/articleContent": typeof lib_articleContent;
+  "lib/articleImages": typeof lib_articleImages;
   "lib/articleListing": typeof lib_articleListing;
   "lib/articleListingReady": typeof lib_articleListingReady;
   "lib/articlePreview": typeof lib_articlePreview;
@@ -226,9 +249,17 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/submissionStore": typeof lib_chain_submissionStore;
   "lib/chain/tabEventHandlers": typeof lib_chain_tabEventHandlers;
   "lib/chain/tabLedger": typeof lib_chain_tabLedger;
+  "lib/chain/tabOutside": typeof lib_chain_tabOutside;
+  "lib/chain/tabReadiness": typeof lib_chain_tabReadiness;
+  "lib/chain/tipPlan": typeof lib_chain_tipPlan;
   "lib/chain/tipPrepare": typeof lib_chain_tipPrepare;
+  "lib/chain/tokenShares": typeof lib_chain_tokenShares;
+  "lib/chain/tokens": typeof lib_chain_tokens;
   "lib/chain/verify": typeof lib_chain_verify;
   "lib/chain/voucher": typeof lib_chain_voucher;
+  "lib/counts/public": typeof lib_counts_public;
+  "lib/counts/shareSource": typeof lib_counts_shareSource;
+  "lib/counts/sync": typeof lib_counts_sync;
   "lib/constants": typeof lib_constants;
   "lib/email": typeof lib_email;
   "lib/enrich": typeof lib_enrich;
@@ -269,7 +300,6 @@ declare const fullApi: ApiFromModules<{
   "lib/verifiedTips": typeof lib_verifiedTips;
   "lib/walletChallenge": typeof lib_walletChallenge;
   "lib/walletVerification": typeof lib_walletVerification;
-  "lib/wikimediaFileUrl": typeof lib_wikimediaFileUrl;
   "lib/write/clientIds": typeof lib_write_clientIds;
   "lib/write/clock": typeof lib_write_clock;
   "lib/write/deskRow": typeof lib_write_deskRow;
@@ -278,6 +308,7 @@ declare const fullApi: ApiFromModules<{
   nftMetadataUpload: typeof nftMetadataUpload;
   nfts: typeof nfts;
   nftsV2: typeof nftsV2;
+  passages: typeof passages;
   passkeyAccountStore: typeof passkeyAccountStore;
   passkeyDeploy: typeof passkeyDeploy;
   passkeys: typeof passkeys;
@@ -287,6 +318,7 @@ declare const fullApi: ApiFromModules<{
   publishing: typeof publishing;
   readingRoomIndex: typeof readingRoomIndex;
   reconcileTips: typeof reconcileTips;
+  "schema/counts": typeof schema_counts;
   "schema/passages": typeof schema_passages;
   "schema/passkeys": typeof schema_passkeys;
   "schema/sponsor": typeof schema_sponsor;
@@ -311,8 +343,8 @@ declare const fullApi: ApiFromModules<{
   users: typeof users;
   waitlist: typeof waitlist;
   walletLink: typeof walletLink;
-  wikimedia: typeof wikimedia;
   write: typeof write;
+  writerLines: typeof writerLines;
   xlmPrice: typeof xlmPrice;
 }>;
 

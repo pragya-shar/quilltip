@@ -140,7 +140,9 @@
   gap: 14px;
   padding-top: 20px;
 }
-.reader-support > button {
+/* By class: the tip code boundary (#669) wraps the button in
+   `display: contents` elements, which a child combinator still sees. */
+.reader-support .tip-trigger {
   min-height: 54px;
   min-width: 224px;
   padding: 7px 21px;
@@ -153,7 +155,7 @@
     'Syne 600 Fallback',
     sans-serif;
 }
-.reader-support > button:hover {
+.reader-support .tip-trigger:hover {
   background: var(--ui-accent);
   color: var(--ui-accent-foreground);
 }
@@ -412,7 +414,7 @@
   .reader-selection-hint {
     align-items: flex-start;
   }
-  .reader-support > button {
+  .reader-support .tip-trigger {
     width: 100%;
   }
   .published-prose.prose {

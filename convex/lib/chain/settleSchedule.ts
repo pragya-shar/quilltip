@@ -1,15 +1,24 @@
 /**
- * Settlement soon after acceptance. The settler cron runs every 10 minutes;
- * when `TAB_SETTLE_AFTER_ACCEPT_MS` is set, an acceptance also schedules one
- * settler run that many milliseconds later, so a tip reaches the chain
- * within about a minute instead of waiting for the cron and the due rules.
+ * Settlement soon after acceptance. An acceptance schedules one settler run
+ * `DEFAULT_SETTLE_AFTER_MS` later, so a tip reaches the chain within about a
+ * minute. A deployment needs no setting for this.
  *
  * - One scheduled run per window: the `settle-request` lease is held for
  *   the delay, and acceptances inside it schedule nothing more. The run
  *   settles every pair that is ready when it starts (`requested`), whatever
- *   its age, so a tip accepted inside the window is not left behind.
- * - Unset (the default) leaves today's behaviour: only the cron settles, by
- *   the due rules. A test holds settlement back by leaving it unset.
+ *   its age, so a tip accepted inside the window is not left behind. The
+ *   first acceptance starts the window and later ones never extend it, so
+ *   the delay is also the longest a tip waits for its run.
+ * - A run that paid at least one pair and left pairs due starts the next
+ *   run at once (`requestDrain`), up to `MAX_DRAIN_RUNS` more: a chain is
+ *   at most 21 runs and 672 vouchers.
+ * - The cron (`SETTLE_CRON_MINUTES`) is the fallback: it settles what a
+ *   lost run left, by the due rules (`settler.ts`).
+ * - `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The
+ *   value `off` holds settlement: no run follows an acceptance, and the
+ *   cron settles only closing tabs and keys near the end of their window
+ *   (`HOLD_DUE_RULE`). Any other value that is not a delay in range is
+ *   ignored, so a typo never slows settlement.
  * - Nothing here touches the network or a secret; the scheduled action runs
  *   the settler's own guards (`settlerConfig`).
  */
@@ -17,28 +26,79 @@ import { internal } from '../../_generated/api'
 import type { MutationCtx } from '../../_generated/server'
 import { readChainEnv } from './env'
 import { acquireLease } from './lease'
+import type { CycleResult } from './settler'
 
 type EnvLike = Record<string, string | undefined>
 
 export const SETTLE_REQUEST_LEASE = 'settle-request'
+/** The delay between the first acceptance of a window and its settler run. */
+export const DEFAULT_SETTLE_AFTER_MS = 15_000
 /** Shortest and longest delay a deployment may configure. */
 export const MIN_SETTLE_AFTER_MS = 1_000
 export const MAX_SETTLE_AFTER_MS = 10 * 60 * 1000
+/** The value of `TAB_SETTLE_AFTER_ACCEPT_MS` that holds settlement. */
+export const SETTLE_HOLD = 'off'
+/** Minutes between fallback runs of the settler cron. */
+export const SETTLE_CRON_MINUTES = 1
 /** Follow-up runs when a requested run finds a settlement still open. */
 export const MAX_SETTLE_FOLLOW_UPS = 5
+/**
+ * Runs a first run may be followed by, each started because pairs were left
+ * due: with the first run, a chain is at most 21 runs and 672 vouchers.
+ */
+export const MAX_DRAIN_RUNS = 20
 
-/** The configured delay, or null when settlement after acceptance is off. */
+/** The delay before the run an acceptance schedules, or null while held. */
 export function settleAfterAcceptMs(env: EnvLike = process.env): number | null {
   const raw = env.TAB_SETTLE_AFTER_ACCEPT_MS?.trim()
-  if (!raw || !/^[0-9]{1,9}$/.test(raw)) return null
+  if (raw?.toLowerCase() === SETTLE_HOLD) return null
+  if (!raw || !/^[0-9]{1,9}$/.test(raw)) return DEFAULT_SETTLE_AFTER_MS
   const ms = Number(raw)
-  if (ms < MIN_SETTLE_AFTER_MS || ms > MAX_SETTLE_AFTER_MS) return null
+  if (ms < MIN_SETTLE_AFTER_MS || ms > MAX_SETTLE_AFTER_MS) {
+    return DEFAULT_SETTLE_AFTER_MS
+  }
   return ms
 }
 
 /**
- * Schedules one settler run `TAB_SETTLE_AFTER_ACCEPT_MS` from now unless one
- * is already scheduled inside that window. Returns whether it scheduled.
+ * What follows a settler run, if anything.
+ *
+ * - `drain`: the run confirmed a settlement that paid at least one pair,
+ *   and left pairs due, so the next run starts at once. A transaction
+ *   confirms even when every voucher in it was skipped; such a run starts
+ *   and continues no chain, so every run of a chain but the last paid a
+ *   pair. The chain ends at `MAX_DRAIN_RUNS` drains.
+ * - `follow-up`: a requested run met another run or an open settlement, so
+ *   it asks again after the delay, so the tips that scheduled it do not wait
+ *   for the cron. At most `MAX_SETTLE_FOLLOW_UPS` times.
+ *
+ * `followUp` counts both kinds, so a chain of runs is bounded whatever the
+ * order of its results.
+ */
+export function nextRun(
+  result: CycleResult,
+  run: { requested: boolean; followUp: number }
+): 'drain' | 'follow-up' | null {
+  if (
+    result.status === 'confirmed' &&
+    result.remainingDue > 0 &&
+    result.settled > 0
+  ) {
+    return run.followUp < MAX_DRAIN_RUNS ? 'drain' : null
+  }
+  if (
+    run.requested &&
+    (result.status === 'busy' || result.status === 'pending') &&
+    run.followUp < MAX_SETTLE_FOLLOW_UPS
+  ) {
+    return 'follow-up'
+  }
+  return null
+}
+
+/**
+ * Schedules one settler run after the delay unless one is already scheduled
+ * inside that window. Returns whether it scheduled.
  */
 export async function requestSettlement(
   ctx: MutationCtx,
@@ -62,6 +122,27 @@ export async function requestSettlement(
   await ctx.scheduler.runAfter(delay, internal.tabSettler.settleDue, {
     requested: true,
     followUp: options.followUp ?? 0,
+  })
+  return true
+}
+
+/**
+ * Schedules the next settler run with no delay, after a run that left pairs
+ * due. It takes no request lease: the settler's own lease keeps runs single
+ * flight, and an acceptance in the meantime still schedules its own run.
+ * Returns whether it scheduled.
+ */
+export async function requestDrain(
+  ctx: MutationCtx,
+  options: { env?: EnvLike; followUp: number }
+): Promise<boolean> {
+  const env = options.env ?? process.env
+  if (env.SETTLEMENT_ENABLED?.trim() !== 'true') return false
+  if (settleAfterAcceptMs(env) === null) return false
+  if (options.followUp > MAX_DRAIN_RUNS) return false
+  await ctx.scheduler.runAfter(0, internal.tabSettler.settleDue, {
+    requested: true,
+    followUp: options.followUp,
   })
   return true
 }

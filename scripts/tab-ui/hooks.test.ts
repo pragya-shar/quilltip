@@ -104,7 +104,7 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
             paused: {},
           }) as never
       ),
-    useTabSettlement: () => ({ settlementEnabled: true }),
+    useTabSettlement: () => ({ settlementEnabled: true, tabReady: true }),
     useWalletAccess: () => ({ gate: { kind: 'ready' }, address: READER }),
     prepareOpen: async () => (refusal(), context),
     prepareDeposit: async () => (refusal(), context),
@@ -227,6 +227,7 @@ function newWorld(tab: MyTab | null): World {
     tab,
     tips: {
       settlementEnabled: true,
+      settlementExpectedWithinMs: 75_000,
       oldestUnsettledAt: null,
       settleWindowEndsSoon: false,
       tips: [],
