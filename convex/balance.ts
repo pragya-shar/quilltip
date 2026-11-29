@@ -177,7 +177,7 @@ export const session = query({
       limits = null
     }
 
-    const keys = await listedKeys(ctx, account._id)
+    const keys = await listedKeys(ctx, account._id, ledger?.sequence ?? null)
 
     return {
       ...base,

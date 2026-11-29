@@ -215,33 +215,51 @@ export function tabLimits(
 
 /**
  * The keys a reader's lists show, in key id order: the newest 200 (each
- * renewal adds one), and the newest 200 keys not turned off beyond them, so
- * a live key is never hidden behind its turned-off successors. Each read is
- * at most 200 rows. Only a balance with more than 200 live keys at once
- * (about 200 devices, since a renewal retires a device's older key) would
- * leave its oldest live ones out of the list.
+ * renewal adds one, for the list's history), and the live keys beyond
+ * them: not turned off and not ended at the indexer's latest ledger, read
+ * through their own index so turned-off or ended keys never fill the
+ * slots. Each read is at most 200 rows. Past 200 live keys at once (about
+ * 200 devices, since a renewal retires a device's older key) the live keys
+ * that end soonest are left out, and show once a newer one is turned off.
+ * `ledger` is null when the indexer has no ledger: then no key counts as
+ * ended.
  */
 export async function listedKeys(
   ctx: QueryCtx,
-  accountId: Id<'tabAccounts'>
+  accountId: Id<'tabAccounts'>,
+  ledger: number | null
 ): Promise<Doc<'tabSessionKeys'>[]> {
   const newest = await ctx.db
     .query('tabSessionKeys')
     .withIndex('by_account_key', (q) => q.eq('tabAccountId', accountId))
     .order('desc')
     .take(200)
-  // Read through the index of keys not turned off: at most 200 rows, however
-  // many turned-off keys the account has.
   const live = await ctx.db
     .query('tabSessionKeys')
     .withIndex('by_account_live', (q) =>
-      q.eq('tabAccountId', accountId).eq('revoked', false)
+      q
+        .eq('tabAccountId', accountId)
+        .eq('revoked', false)
+        .gt('validUntilLedger', ledger ?? 0)
     )
     .order('desc')
     .take(200)
   const byId = new Map<number, Doc<'tabSessionKeys'>>()
   for (const key of [...newest, ...live]) byId.set(key.keyId, key)
   return [...byId.values()].sort((a, b) => a.keyId - b.keyId)
+}
+
+/** The indexer's latest ledger for this chain, or null (no time read). */
+export async function indexedLedger(
+  ctx: QueryCtx,
+  chain: Pick<ChainEnv, 'network' | 'chainEpoch'>
+): Promise<number | null> {
+  const cursor = await ctx.db
+    .query('chainCursor')
+    .withIndex('by_network', (q) => q.eq('network', chain.network))
+    .first()
+  if (!cursor || cursor.chainEpoch !== chain.chainEpoch) return null
+  return cursor.latestLedger > 0 ? cursor.latestLedger : null
 }
 
 /**

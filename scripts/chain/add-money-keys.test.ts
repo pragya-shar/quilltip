@@ -160,6 +160,49 @@ describe('a live key past the newest 200', () => {
   })
 })
 
+describe('a valid key behind 200 ended ones', () => {
+  it('is listed, and a stop reaches it, though the newer keys ended without being turned off', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    // Key 0 (the seed's) is still valid; keys 1 to 201 ended before the
+    // indexer's latest ledger and were never turned off.
+    for (let batch = 0; batch < 41; batch++) {
+      const events = []
+      for (let i = 1; i <= 5; i++) {
+        const keyId = batch * 5 + i
+        if (keyId > 201) break
+        events.push(
+          ev.keyRegistered(READER, keyId, LEDGER - 10, undefined, {
+            ledger: LEDGER - 1_000 + keyId,
+          })
+        )
+      }
+      if (events.length) await ingest(t, ...events)
+    }
+    const reader = as(t, s.readerId)
+    const keys = (await reader.query(api.tabs.getMyTab, {}))!.keys
+    const devices = (
+      (await reader.query(api.balance.session, {})) as {
+        devices: { keyId: number }[]
+      }
+    ).devices.map((d) => d.keyId)
+    expect(keys.map((k) => k.keyId)).toContain(0)
+    expect(keys.find((k) => k.keyId === 0)?.revoked).toBe(false)
+    expect(devices).toContain(0)
+    // The newest 200 are listed for their history; key 1 is ended and older.
+    expect(keys.map((k) => k.keyId)).not.toContain(1)
+    // Turn off reaches it; turned off and older than the newest 200, it
+    // then leaves the list.
+    await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
+    const row = await t.run(async (ctx) =>
+      (await ctx.db.query('tabSessionKeys').collect()).find(
+        (k) => k.keyId === 0
+      )
+    )
+    expect(row).toMatchObject({ revoked: true, revokedInApp: true })
+  })
+})
+
 describe('a request priced in dollars', () => {
   const key = {
     publicKey: OTHER_PUBLIC,

@@ -24,6 +24,7 @@ import { isHexOfLength } from './lib/chain/ids'
 import {
   MAX_KEY_LIFETIME_LEDGERS,
   currentLedgerEstimate,
+  indexedLedger,
   insertTabAccount,
   listedKeys,
   pairOutstanding,
@@ -389,7 +390,11 @@ export const getMyTab = query({
       me.chain.chainEpoch
     )
     if (!account || account.userId !== userId) return null
-    const keys = await listedKeys(ctx, account._id)
+    const keys = await listedKeys(
+      ctx,
+      account._id,
+      await indexedLedger(ctx, me.chain)
+    )
     const pairs = await ctx.db
       .query('tabVouchers')
       .withIndex('by_pair', (q) => q.eq('tabAccountId', account._id))
