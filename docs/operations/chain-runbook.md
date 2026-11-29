@@ -187,13 +187,13 @@ lag alert.
 functions on the live deployment, outside a maintenance window. It replaces
 the dashboard for the daily reconciliation dry run.
 
-| Function                            | Arguments                 | Used in                                                                       |
-| ----------------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
-| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}` | [Stale settlement reserves](#stale-settlement-reserves), step 2               |
-| `chain/config:getChainConfig`       | none                      | Cutover stages 1 and 3                                                        |
-| `earningsTotalsBackfill:progress`   | none                      | Cutover stage 5A and section 9                                                |
-| `articleImageHosts:countImageHosts` | none                      | Cutover stage 1, step 4                                                       |
-| `auth:planEmailNormalization`       | none                      | [Email normalization step](#email-normalization-step) (its output is private) |
+| Function                            | Arguments                                                  | Used in                                                                 |
+| ----------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `chain/tabReconcile:run`            | exactly `{"reader":"G…"}`                                  | [Stale settlement reserves](#stale-settlement-reserves), step 2         |
+| `chain/config:getChainConfig`       | none                                                       | Cutover stages 1 and 3                                                  |
+| `earningsTotalsBackfill:progress`   | none                                                       | Cutover stage 5A and section 9                                          |
+| `articleImageHosts:countImageHosts` | none                                                       | Cutover stage 1, step 4                                                 |
+| `auth:planEmailKeys`                | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
 
 Every other function, argument or value is refused. The tool never sends
 `apply` or `note`: an apply is a [window operation](payments-v2-cutover.md#503-live-window-approval).
@@ -247,50 +247,49 @@ directly, not with `bun run`. Node 20 or later and git must be in `/usr/bin`,
 There is no read-only function for the settler's last run yet. Check it in the
 dashboard's cron jobs list (`settle due tab vouchers`).
 
-## Email normalization step
+## Email lookup key step
 
-Every sign-in flow names an account by its email in account form: spaces at
-either end dropped and letters in lower case, nothing else. Accounts stored
-before that keep their old form until this step rewrites them. Until then,
-sign-in does not find such an account, and sign-up for the same address
-makes a separate one.
+Every sign-in flow finds a password account by its exact stored address, or
+else by its lookup key: the address with spaces at either end dropped and
+the letters A to Z in lower case, nothing else. The stored address and the
+user's email stay as entered, and mail goes only there. A new account gets
+its key at sign-up. Accounts stored before keys are found by a capped scan
+of the accounts without a key (1,000), so sign-in, sign-up and reset are
+correct before, during and after this step; the step only makes those reads
+fewer. It writes the key and nothing else, so the release that carries the
+key can be deployed ahead of it, and a code rollback leaves every address as
+it was.
 
-Order on the live deployment:
-
-1. Take the deployment snapshot (the way back: the rewrite is not reversed by
-   code).
-2. Deploy the release that carries the account form. New sign-ups are stored
-   in it from then on.
-3. In the same window, run the plan (a dry run that writes nothing) with the
-   [read-only tool](#read-only-operations-on-the-live-deployment):
+1. Deploy the release that carries the key.
+2. Run the dry run, page by page, with the
+   [read-only tool](#read-only-operations-on-the-live-deployment). Pass
+   `continueCursor` back as `cursor` until `isDone`:
 
    ```bash
    CONVEX_DEPLOY_KEY="$LIVE_READ_KEY" QUILLTIP_LIVE_BACKEND_OPERATIONAL_APPROVAL=upbeat-mockingbird-579 \
-     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailNormalization > <private folder>/email-plan.json
+     npx bun@1.4.4 scripts/live-read.ts run auth:planEmailKeys '{"paginationOpts":{"numItems":200,"cursor":null}}' > <private folder>/email-keys-1.json
    ```
 
    **The output holds email addresses.** It goes into the private folder
    only, never into an issue, a pull request, a commit or a shared chat.
-   It lists `accounts` (the count), `rewrite` (each account to bring to the
-   account form, with `accountId`, `userId`, `from`, `to`) and `decide`
-   (each address with more than one account).
+   Each row has `accountId`, `storedId`, `key`, `keyed` and `sharesKey`.
 
-4. For each `rewrite` entry, a window operation with exactly its account id
+3. For each row with `keyed: false`, a window operation with exactly its
+   account id
    ([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
 
    ```bash
-   bun scripts/live-window.ts run convex-run auth:applyEmailNormalization '{"accountId":"<accountId>"}'
+   bun scripts/live-window.ts run convex-run auth:applyEmailKey '{"accountId":"<accountId>"}'
    ```
 
-   It judges the plan again in its own transaction, rewrites the stored id and
-   the user's email together, drops that account's open reset codes, and
-   answers `rewritten`. Anything else answers `left` and changes nothing, so a
-   repeated call is safe. Signed-in people stay signed in: sessions are keyed
-   by user, not by email.
+   It answers `keyed`, or `shared` when another account already has the same
+   key (two addresses that differ only by case: each still opens with its
+   exact address, and the owner decides about them), or `already-keyed`,
+   `not-password` or `missing` without writing. Running it again answers
+   `already-keyed`. Signed-in people stay signed in.
 
-5. Run the plan again: `rewrite` is empty. Entries under `decide` are not
-   rewritten by the step; each may hold money, articles and a handle, so the
-   owner decides them by hand.
+4. Run the dry run again: every row is `keyed: true`. Rows with
+   `sharesKey: true` are for the owner to decide by hand.
 
 ## Stale settlement reserves
 
