@@ -399,6 +399,21 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(sent[0]).toMatchObject({ requestId: 'r9', passage: LINE })
   })
 
+  it('with no outcome from the tip code, a refusal code still reads as checking, never "not charged"', () => {
+    const failed = controller({
+      target: lineTarget(LINE),
+      state: { phase: 'failed', code: 'TAB_DAILY_LIMIT', amount: money(100) },
+    })
+    // The lazy code did not say what the failure means.
+    render({ live: { ...live(failed), outcome: null }, passage: LINE })
+    expect(text()).toContain('Checking your tip')
+    expect(text()).not.toContain('not charged')
+    expect(text()).not.toContain('Try again')
+    // With the outcome given, the same code is a refusal.
+    render({ live: live(failed), passage: LINE })
+    expect(text()).toContain('You were not charged.')
+  })
+
   it('signed out, a phase left from another account locks no line and offers no Balance', () => {
     reading.value = { auth: 'signed-out', available: null, status: 'ready' }
     const locks: boolean[] = []
