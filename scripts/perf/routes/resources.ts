@@ -9,32 +9,32 @@ import type { PerfRoutes } from './types'
 export const routes: PerfRoutes = {
   // Each page's account: the measured base and 1 KB of room
   // (FirstLoadAccount in ./types). The bases are a production build of this
-  // commit: the shell and the reading typography; Privacy adds its
-  // analytics choice.
+  // commit, with the shell's chunk rule: the shell and the reading
+  // typography; Privacy adds its analytics choice.
   firstLoad: [
     {
       route: '/support',
       access: 'public',
-      budgetKb: 182.7,
-      account: { baseKb: 181.7, measuredAt: 'b754dd9a' },
+      budgetKb: 180.9,
+      account: { baseKb: 179.9, measuredAt: 'a12d2220' },
     },
     {
       route: '/contact',
       access: 'public',
-      budgetKb: 182.7,
-      account: { baseKb: 181.7, measuredAt: 'b754dd9a' },
+      budgetKb: 180.9,
+      account: { baseKb: 179.9, measuredAt: 'a12d2220' },
     },
     {
       route: '/privacy',
       access: 'public',
-      budgetKb: 183.6,
-      account: { baseKb: 182.6, measuredAt: 'b754dd9a' },
+      budgetKb: 181.8,
+      account: { baseKb: 180.8, measuredAt: 'a12d2220' },
     },
     {
       route: '/terms',
       access: 'public',
-      budgetKb: 182.7,
-      account: { baseKb: 181.7, measuredAt: 'b754dd9a' },
+      budgetKb: 180.9,
+      account: { baseKb: 179.9, measuredAt: 'a12d2220' },
     },
   ],
   // Their first response with no script: e2e/reading-no-script.spec.ts, in
