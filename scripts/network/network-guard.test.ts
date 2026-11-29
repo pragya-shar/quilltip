@@ -49,6 +49,7 @@ import {
   LIVE_WINDOW_ENV_SET,
   liveWindowLogPath,
   liveWindowWarning,
+  oneOf,
   parseLiveWindowApproval,
   parseLiveWindowRequest,
   readLiveWindowFacts,
@@ -1557,6 +1558,14 @@ describe('window approval: every runbook command', () => {
     expect(decision.request?.convexArgs).toEqual(['run', fn, expected])
     expect(decision.request?.detail.startsWith(`convex-run ${fn} {`)).toBe(true)
     expect(decision.guard.liveWindowApproved).toBe(true)
+  })
+
+  it('logs a choice list only when it is small (#859)', () => {
+    const choices = (n: number) =>
+      Array.from({ length: n }, (_, i) => `choice${i}`)
+    expect(oneOf(...choices(16)).logForm).toEqual({ kind: 'value' })
+    expect(() => oneOf(...choices(17))).toThrow('1 to 16 values')
+    expect(() => oneOf()).toThrow('1 to 16 values')
   })
 
   it('gives every argument of both tools a log form, and logs closed values only (#859)', () => {

@@ -263,7 +263,7 @@ const isCursor: ArgCheck = open(
 )
 
 /** A fixed choice list: closed, so the chosen value is logged. */
-function oneOf(...values: readonly string[]): ArgCheck {
+export function oneOf(...values: readonly string[]): ArgCheck {
   if (values.length < 1 || values.length > MAX_LOGGED_CHOICES) {
     throw new Error(`oneOf takes 1 to ${MAX_LOGGED_CHOICES} values.`)
   }
