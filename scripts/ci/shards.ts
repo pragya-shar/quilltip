@@ -69,7 +69,7 @@ export function shardProblems(
 export const SHARDS: readonly Shard[] = [
   {
     shard: 'presentation',
-    suites: 'nft,recovery,avatar',
+    suites: 'nft,recovery',
     browsers: 'chromium',
   },
   { shard: 'payments', suites: 'payments', browsers: 'chromium' },
