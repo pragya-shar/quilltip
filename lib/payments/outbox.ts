@@ -43,6 +43,9 @@ export type OutboxEntry = {
   createdAt: number
   meta: TipMeta
   submit?: SignedSubmit
+  /** The tip's first request id, kept when a fresh prepare renames it: the
+   * name of its lock across tabs (`tipLockName`). */
+  originId?: string
   /** The user and session in which the reader last pressed Send. */
   pressedFor?: string
   /** Kept unsigned through an account switch away: never sent by itself

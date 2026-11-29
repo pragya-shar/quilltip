@@ -23,9 +23,12 @@ import { paymentsStore } from '../../lib/payments/store'
 import type { TipPhase, TipTarget } from '../../lib/payments/types'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { tokenNames } from './sessionToken'
+import { installWebLocks } from './webLocks'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
+// happy-dom has no Web Locks; the send queue needs one.
+installWebLocks()
 
 type Server = {
   /** Request ids the server accepted, with the receipt it stores. */
