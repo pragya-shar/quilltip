@@ -486,10 +486,13 @@ follows them too (use `focusDestination` from `@/system/inputModality`).
   other readers' tips are soft or faint; a chosen line is an ink underline,
   never a fill. Danger means failure
   only, never a negative amount. Money in uses `tone="in"`.
-- One testnet line, one phrase: "Quilltip runs on Stellar testnet. Tips are
-  practice money." `TestnetNote` carries it and nothing else. Every screen
-  that shows money says it once, and so does the foot of Today, which names
-  tipping. No screen says it twice.
+- One testnet line, in two forms. Long: "Quilltip runs on Stellar testnet.
+  Tips have no cash value." Short (`<TestnetNote short />`, where room is
+  tight, such as a dock or a receipt's foot): "Stellar testnet. No cash
+  value." `TestnetNote` carries them and nothing else. A screen that shows a
+  tip or balance amount in dollars says it once; a screen with no money
+  figure says nothing. No screen says it twice. "Practice money" names only
+  the gift, inside the first-tip sheet's notices.
 - Counts say what they count: "132 tips", never "readers" unless the figure
   is a count of distinct readers.
 - A failed tip says "You were not charged." only when the server refused

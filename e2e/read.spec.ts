@@ -285,7 +285,7 @@ test('the article reads in full with its title, byline and end', async ({
   ).toContainText('$18.40')
   await expect(
     page.locator('.qt-read__dock .qt-read__testnet-first')
-  ).toHaveText('Quilltip runs on Stellar testnet. Tips are practice money.')
+  ).toHaveText('Quilltip runs on Stellar testnet. Tips have no cash value.')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
@@ -424,7 +424,7 @@ test('a tip on a line is sent once, keeps the line in view, and has a receipt', 
   await expect(sheet).toContainText('To Tomás$0.975 (97.5%)')
   await expect(sheet).toContainText('To Quilltip$0.025 (2.5%)')
   await expect(sheet).toContainText(
-    'Quilltip runs on Stellar testnet. Tips are practice money.'
+    'Quilltip runs on Stellar testnet. Tips have no cash value.'
   )
   await expect(sheet.locator('[data-modal-title]')).toBeFocused()
   await press(page, sheet.getByRole('button', { name: 'Keep reading' }))
@@ -1026,7 +1026,7 @@ test('the body is a labelled region whose keys are named once they work, and the
 test('the testnet sentence is above the bar before the first tip on this device, and goes on the next load', async ({
   page,
 }) => {
-  const SENTENCE = 'Quilltip runs on Stellar testnet. Tips are practice money.'
+  const SENTENCE = 'Quilltip runs on Stellar testnet. Tips have no cash value.'
   const line = page.locator('.qt-read__dock .qt-read__testnet-first')
   await open(page)
   // Before any press that moves value, for a reader with a balance.
