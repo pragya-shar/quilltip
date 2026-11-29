@@ -35,15 +35,20 @@ const writerValidator = v.object({
   href: v.string(),
 })
 
+/** The first `max` characters of `text`, counted as the page counts them
+ * (code points), never half of one. */
+function firstChars(text: string, max: number): string {
+  return Array.from(text.slice(0, max * 2))
+    .slice(0, max)
+    .join('')
+}
+
 /** The query as it is searched: at most RAW_MAX characters looked at,
- * whitespace collapsed, at most SEARCH_QUERY_MAX characters and
- * SEARCH_TERMS_MAX words. */
+ * whitespace collapsed, at most SEARCH_QUERY_MAX characters (as the page
+ * counts them) and SEARCH_TERMS_MAX words. */
 export function searchQueryOf(raw: string): string {
-  return raw
-    .slice(0, RAW_MAX)
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, SEARCH_QUERY_MAX)
+  const text = firstChars(raw, RAW_MAX).replace(/\s+/g, ' ').trim()
+  return firstChars(text, SEARCH_QUERY_MAX)
     .trim()
     .split(' ')
     .slice(0, SEARCH_TERMS_MAX)
@@ -112,17 +117,15 @@ function writerRank(user: Doc<'users'>, terms: string[]) {
   return 3
 }
 
-/** Rows read for each piece of a word in the writer index. */
-export const WRITER_PIECE_SCAN = 12
-
-/** The 3-character pieces of a word as the writer index stores them (the
- * word itself when shorter): its first, middle and last, so a piece many
- * names share does not hide the rarer ones. */
+/** Every 3-character piece of a word as the writer index stores it (the
+ * word itself when shorter), at most SEARCH_TERMS_MAX. */
 function piecesOf(word: string): string[] {
   const chars = word.split('')
   if (chars.length <= 3) return [token(chars)]
-  const at = [0, Math.floor((chars.length - 3) / 2), chars.length - 3]
-  return [...new Set(at.map((i) => token(chars.slice(i, i + 3))))]
+  const pieces = new Set<string>()
+  for (let at = 0; at + 3 <= chars.length; at++)
+    pieces.add(token(chars.slice(at, at + 3)))
+  return [...pieces].slice(0, SEARCH_TERMS_MAX)
 }
 
 /** A writer has an article the lists may show. */
@@ -145,12 +148,12 @@ async function publishes(ctx: QueryCtx, id: Id<'users'>, indexed: boolean) {
 /**
  * Writers with at least one article the lists may show, whose name or
  * handle has every word of the query (accents and case aside), best match
- * first, at most WRITER_LIMIT. Once the reading index is complete: the
- * writer index (`readingRoomWriters.by_grams`, name and handle) by the
- * first, middle and last 3-character piece of the longest word, as typed
- * and without accents, WRITER_PIECE_SCAN rows each. Before that: handles that start
- * with the longest word (`users.by_username_lower`), at most WRITER_SCAN,
- * each checked for a listable article. A leading "@" is ignored.
+ * first, at most WRITER_LIMIT. Once the reading index is complete: one
+ * read of the writer index (`readingRoomWriters.by_grams`, name and handle)
+ * by every 3-character piece of the longest word, as typed and without
+ * accents, at most WRITER_SCAN rows. Always: handles that start with the
+ * longest word (`users.by_username_lower`), at most WRITER_SCAN, each
+ * checked for a listable article. A leading "@" is ignored.
  */
 async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
   const terms = folded(q)
@@ -164,34 +167,38 @@ async function writersFor(ctx: QueryCtx, q: string, indexed: boolean) {
     .filter(Boolean)
   const longest = [...raw].sort((a, b) => b.length - a.length)[0]
   if (!longest || terms.length === 0) return []
-  const candidates = new Set<Id<'users'>>()
+  // A candidate from the writer index publishes by construction; one
+  // found by handle is checked.
+  const candidates = new Map<Id<'users'>, boolean>()
   if (indexed) {
-    // The pieces as typed, and without accents: the writer index holds
-    // both once it is rebuilt.
-    const pieces = new Set([...piecesOf(longest), ...piecesOf(folded(longest))])
-    for (const piece of pieces) {
-      const rows = await ctx.db
-        .query('readingRoomWriters')
-        .withSearchIndex('by_grams', (s) => s.search('grams', piece))
-        .take(WRITER_PIECE_SCAN)
-      for (const row of rows) candidates.add(row.authorId)
-    }
-  } else {
+    // One search with every piece of the word, as typed and without
+    // accents (the index holds both): rows matching more pieces rank first.
+    const pieces = [
+      ...new Set([...piecesOf(longest), ...piecesOf(folded(longest))]),
+    ].slice(0, SEARCH_TERMS_MAX)
     const rows = await ctx.db
-      .query('users')
-      .withIndex('by_username_lower', (r) =>
-        r.gte('usernameLower', longest).lt('usernameLower', `${longest}￿`)
-      )
+      .query('readingRoomWriters')
+      .withSearchIndex('by_grams', (s) => s.search('grams', pieces.join(' ')))
       .take(WRITER_SCAN)
-    for (const user of rows) candidates.add(user._id)
+    for (const row of rows) candidates.set(row.authorId, true)
   }
+  // Handles that start with the word, so an exact handle is always found,
+  // also for a writer whose name is too long for the index.
+  const byHandle = await ctx.db
+    .query('users')
+    .withIndex('by_username_lower', (r) =>
+      r.gte('usernameLower', longest).lt('usernameLower', `${longest}\uffff`)
+    )
+    .take(WRITER_SCAN)
+  for (const user of byHandle)
+    if (!candidates.has(user._id)) candidates.set(user._id, false)
   const ranked: { rank: number; user: Doc<'users'> }[] = []
-  for (const id of candidates) {
+  for (const [id, listed] of candidates) {
     const user = await ctx.db.get(id)
     if (!user?.username.trim()) continue
     const rank = writerRank(user, terms)
     if (rank === undefined) continue
-    if (!(await publishes(ctx, id, indexed))) continue
+    if (!listed && !(await publishes(ctx, id, indexed))) continue
     ranked.push({ rank, user })
   }
   ranked.sort(

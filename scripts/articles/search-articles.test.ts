@@ -249,8 +249,11 @@ test('accents and case do not count in a name', async () => {
 test('a name is found among many writers who share a piece of it', async () => {
   const t = convexTest(schema, modules)
   await t.run(async (ctx) => {
-    // Thirty writers share "ann" with the one wanted.
-    for (let i = 0; i < 30; i++) await writer(ctx, `ann${i}`, `Ann ${i}`)
+    // Twenty writers, written first, share "ann" with the one wanted. The
+    // production index ranks rows by how many of the word's pieces they
+    // hold; the test backend returns rows in the order written, so the
+    // case stays within one read (WRITER_SCAN rows).
+    for (let i = 0; i < 20; i++) await writer(ctx, `ann${i}`, `Ann ${i}`)
     await writer(ctx, 'jo', 'Joanna Price')
     await complete(ctx)
   })
@@ -313,4 +316,95 @@ test('restarting the index rebuilds it, and a name is then found without its acc
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('a name is found even when every piece of it is shared, and ranks first', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    // Thirteen "Hannah"s, written first, contain every piece of "anna".
+    for (let i = 0; i < 13; i++) await writer(ctx, `h${i}`, `Hannah ${i}`)
+    await writer(ctx, 'alind', 'Anna Lind')
+    await complete(ctx)
+  })
+  const { writers } = await t.query(api.search.find, { q: 'anna' })
+  // A name that starts with the word ranks before one that only holds it.
+  expect(writers[0]).toMatchObject({ username: 'alind' })
+})
+
+test('a writer whose name is too long for the index is found by handle', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    await writer(ctx, 'bigname', 'B'.repeat(1100))
+    await complete(ctx)
+  })
+  expect(
+    (await t.query(api.search.find, { q: 'bigname' })).writers
+  ).toMatchObject([{ username: 'bigname' }])
+})
+
+test('an exact short handle is found by handle, with or without "@"', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    await writer(ctx, 'jo', 'Josephine March')
+    await complete(ctx)
+  })
+  for (const q of ['jo', '@jo'])
+    expect((await t.query(api.search.find, { q })).writers, q).toMatchObject([
+      { username: 'jo' },
+    ])
+})
+
+test('a word typed with an accent finds the name written without one', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    await writer(ctx, 'rc2', 'Renee Cote')
+    await complete(ctx)
+  })
+  expect(
+    (await t.query(api.search.find, { q: 'Rénée' })).writers
+  ).toMatchObject([{ username: 'rc2' }])
+})
+
+test('writers of equal rank come in handle order', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    await writer(ctx, 'zed', 'Marta Zed')
+    await writer(ctx, 'amy', 'Marta Amy')
+    await complete(ctx)
+  })
+  expect(
+    (await t.query(api.search.find, { q: 'marta' })).writers.map(
+      (w) => w.username
+    )
+  ).toEqual(['amy', 'zed'])
+})
+
+test('restarting the index mid-run starts it again from the first article', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    await ctx.db.insert('readingRoomIndexState', {
+      version: 1,
+      cursor: 'somewhere-in-the-middle',
+      complete: false,
+    })
+  })
+  vi.useFakeTimers()
+  try {
+    await t.mutation(internal.readingRoomIndex.restartBackfill, {})
+    const state = await t.run((ctx) =>
+      ctx.db.query('readingRoomIndexState').first()
+    )
+    expect(state).toMatchObject({ cursor: null, complete: false })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('the query counts characters as the page does, never cutting one in half', () => {
+  const emoji = '👩‍👩‍👧'.repeat(40)
+  const q = searchQueryOf(emoji)
+  expect(Array.from(q).length).toBeLessThanOrEqual(SEARCH_QUERY_MAX)
+  // No lone surrogate at the cut.
+  expect(/[\uD800-\uDBFF]$/.test(q)).toBe(false)
+  expect(searchQueryOf('é'.repeat(150))).toBe('é'.repeat(SEARCH_QUERY_MAX))
 })
