@@ -341,4 +341,41 @@ describe('pruneLimits', () => {
       'passkey-register:new',
     ])
   })
+
+  it('runs again when a page is full, so current rows never hide old ones for ever', async () => {
+    const t = newTest()
+    const day = 24 * 60 * 60_000
+    const old = Date.now() - day - CALLER_WINDOW_MS
+    await t.run(async (ctx) => {
+      // Current rows first in key order, then old ones behind them.
+      for (let i = 0; i < 250; i++) {
+        await ctx.db.insert('rateLimits', {
+          key: `passkey-register:a${String(i).padStart(3, '0')}`,
+          windowStart: Date.now(),
+          count: 1,
+        })
+      }
+      for (let i = 0; i < 250; i++) {
+        await ctx.db.insert('rateLimits', {
+          key: `passkey-register:b${String(i).padStart(3, '0')}`,
+          windowStart: old,
+          count: 1,
+        })
+      }
+    })
+    expect(await t.mutation(internal.passkeys.pruneLimits, {})).toBe(200)
+    const next = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.name.includes('pruneLimits') && f.state.kind === 'pending'
+      )
+    )
+    expect(next).toHaveLength(1)
+    expect(await t.mutation(internal.passkeys.pruneLimits, {})).toBe(50)
+    const left = await t.run(async (ctx) =>
+      (await ctx.db.query('rateLimits').collect()).filter(
+        (r) => r.windowStart === old
+      )
+    )
+    expect(left).toHaveLength(0)
+  })
 })

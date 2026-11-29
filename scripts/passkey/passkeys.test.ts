@@ -260,50 +260,62 @@ describe('create a passkey account', () => {
     expect(mine?.username).toMatch(/^reader_[a-z2-9]{5}$/)
   })
 
-  it('answers a resend of the same answer with the same account, and creates nothing more', async () => {
+  it('accepts a registration answer once: a resend is refused and makes nothing', async () => {
     const t = newTest()
     const r = await registration(t)
-    const first = subject(
-      (
-        (await register(t, r.begun.challengeId, r.response)) as {
-          tokens: { token: string }
-        }
-      ).tokens.token
-    )
+    await register(t, r.begun.challengeId, r.response)
     const before = await counts(t)
-    // The first answer was lost: the client sends the same one again.
-    const again = subject(
-      (
-        (await register(t, r.begun.challengeId, r.response)) as {
-          tokens: { token: string }
-        }
-      ).tokens.token
-    )
-    expect(again.userId).toBe(first.userId)
-    expect(again.sessionId).not.toBe(first.sessionId)
-    expect(await counts(t)).toEqual(before)
     expect(before).toMatchObject({ users: 1, credentials: 1, deploys: 1 })
-    // The resend is not counted against the account caps.
-    const caps = await t.run((ctx) =>
-      ctx.db
-        .query('rateLimits')
-        .withIndex('by_key', (q) => q.eq('key', 'passkey-accounts:hour'))
-        .unique()
+    expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
+      'CHALLENGE_USED'
     )
-    expect(caps?.count).toBe(1)
+    expect(await counts(t)).toEqual(before)
+    const sessions = await t.run((ctx) =>
+      ctx.db.query('authSessions').collect()
+    )
+    expect(sessions).toHaveLength(1)
   })
 
-  it('two answers sent at once make one account', async () => {
+  it('after a lost answer, the made passkey signs in to its account with a challenge bound to it', async () => {
     const t = newTest()
     const r = await registration(t)
-    const outs = await Promise.all([
-      register(t, r.begun.challengeId, r.response),
-      register(t, r.begun.challengeId, r.response),
-    ])
-    const ids = outs.map(
-      (o) => subject((o as { tokens: { token: string } }).tokens.token).userId
+    const made = subject(
+      (
+        (await register(t, r.begun.challengeId, r.response)) as {
+          tokens: { token: string }
+        }
+      ).tokens.token
     )
-    expect(ids[0]).toBe(ids[1])
+    // The reply was lost: the browser signs in with that one passkey.
+    const begun = await t.mutation(api.passkeys.beginSignIn, {
+      origin: ORIGIN,
+      credentialId: r.credential.id,
+    })
+    const response = await getAssertion(r.credential, {
+      challenge: begun.options.challenge,
+      origin: ORIGIN,
+      rpId: RP,
+    })
+    const out = (await t.action(api.auth.signIn, {
+      provider: 'passkey',
+      params: {
+        flow: 'signIn',
+        challengeId: begun.challengeId,
+        response: JSON.stringify(response),
+      },
+    })) as { tokens: { token: string } }
+    expect(subject(out.tokens.token).userId).toBe(made.userId)
+    expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
+  })
+
+  it('two answers sent at once make one account; the other is refused', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const codes = await Promise.all([
+      errorCode(register(t, r.begun.challengeId, r.response)),
+      errorCode(register(t, r.begun.challengeId, r.response)),
+    ])
+    expect(codes.sort()).toEqual(['CHALLENGE_USED', null].sort())
     expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
   })
 
@@ -323,31 +335,33 @@ describe('create a passkey account', () => {
     expect((await counts(t)).users).toBe(1)
   })
 
-  it('refuses another key under the same credential id on a resend', async () => {
+  it('never registers a known credential id and key again, on a new challenge', async () => {
     const t = newTest()
-    const r = await registration(t)
-    await register(t, r.begun.challengeId, r.response)
-    const forged = await createCredential({
-      challenge: r.begun.options.challenge,
-      origin: ORIGIN,
-      rpId: RP,
-      userHandle: r.begun.options.user.id,
-      credentialId: Buffer.from(r.credential.id, 'base64url'),
+    const victim = await registration(t)
+    await register(t, victim.begun.challengeId, victim.response)
+    // Both are public on chain after the deploy; attestation none signs
+    // nothing, so the public key alone builds a registration answer.
+    const publicOnly = {
+      publicKey: victim.credential.keys.publicKey,
+    } as CryptoKeyPair
+    const forged = await registration(t, {
+      credentialId: Buffer.from(victim.credential.id, 'base64url'),
+      keys: publicOnly,
     })
     expect(
-      await errorCode(register(t, r.begun.challengeId, forged.response))
+      await errorCode(register(t, forged.begun.challengeId, forged.response))
     ).toBe('CREDENTIAL_IN_USE')
-    expect((await counts(t)).users).toBe(1)
+    expect(await counts(t)).toMatchObject({ users: 1, credentials: 1 })
   })
 
-  it('refuses a resend once the challenge has ended', async () => {
+  it('refuses any answer on a used challenge, even after it has ended', async () => {
     const t = newTest()
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout'] })
     const r = await registration(t)
     await register(t, r.begun.challengeId, r.response)
     vi.setSystemTime(r.begun.expiresAt + 1)
     expect(await errorCode(register(t, r.begun.challengeId, r.response))).toBe(
-      'CHALLENGE_EXPIRED'
+      'CHALLENGE_USED'
     )
   })
 
@@ -659,7 +673,6 @@ describe('limits', () => {
             username: null,
             rpId: RP,
             salt,
-            challengeId: r.begun.challengeId,
           })
         )
       ).toBe('PASSKEY_INVALID')

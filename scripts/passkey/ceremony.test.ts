@@ -18,7 +18,6 @@ const {
   failureOf,
   RENEW_BEFORE_MS,
   BEGIN_TIMEOUT_MS,
-  RESEND_MARGIN_MS,
   USE_MARGIN_MS,
 } = await import('../../lib/passkey/ceremony')
 
@@ -62,49 +61,32 @@ describe('passkey ceremony', () => {
     const lost = () =>
       Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
 
-    it('sends the same answer again on the next tap, with no second passkey', async () => {
+    it('ends unknown with the passkey made, and never makes a second one', async () => {
       const c = ceremony()
       await c.prepare()
       signIn.mockRejectedValueOnce(lost())
-      const first = await c.run()
-      expect(first).toMatchObject({ ok: false })
-      expect(c.hasUnsent()).toBe(true)
-      const again = await c.run()
-      expect(again).toEqual({ ok: true, credentialId: 'x' })
-      expect(startRegistration).toHaveBeenCalledTimes(1)
-      expect(signIn.mock.calls.map((call) => call[1])).toEqual([
-        {
-          flow: 'register',
-          challengeId: 'c1',
-          response: '{"id":"x","rawId":"x"}',
-        },
-        {
-          flow: 'register',
-          challengeId: 'c1',
-          response: '{"id":"x","rawId":"x"}',
-        },
-      ])
-      expect(c.hasUnsent()).toBe(false)
-      c.dispose()
-    })
-
-    it('makes a new passkey once the challenge is about to end', async () => {
-      const c = ceremony()
-      await c.prepare()
-      signIn.mockRejectedValueOnce(lost())
-      await c.run()
-      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
-      now += 5 * 60_000 - RESEND_MARGIN_MS
-      expect(c.hasUnsent()).toBe(false)
-      // The challenge fetched after the run has ended too: a tap fetches.
-      expect(c.run()).toBeNull()
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'unknown' },
+        credentialId: 'x',
+      })
+      expect(c.lostCredential()).toBe('x')
       await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
+      // Every later tap answers the same: sign in with that passkey.
+      expect(await c.run()).toEqual({
+        ok: false,
+        failure: { kind: 'unknown' },
+        credentialId: 'x',
+      })
+      // Late in the challenge or not, no second passkey, no second answer.
+      now += 4 * 60_000
       await c.run()
-      expect(startRegistration).toHaveBeenCalledTimes(2)
+      expect(startRegistration).toHaveBeenCalledTimes(1)
+      expect(signIn).toHaveBeenCalledTimes(1)
       c.dispose()
     })
 
-    it('keeps nothing after a server refusal or a cancel', async () => {
+    it('a server refusal or a cancel is not unknown, and keeps nothing', async () => {
       const c = ceremony()
       await c.prepare()
       signIn.mockRejectedValueOnce(
@@ -117,8 +99,8 @@ describe('passkey ceremony', () => {
         failure: { kind: 'refused', code: 'ACCOUNTS_PAUSED' },
         credentialId: 'x',
       })
-      expect(c.hasUnsent()).toBe(false)
-      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
+      expect(c.lostCredential()).toBeNull()
+      await vi.waitFor(() => expect(c.hasFresh()).toBe(true))
       startRegistration.mockRejectedValueOnce(
         Object.assign(new Error('closed'), { name: 'NotAllowedError' })
       )
@@ -126,19 +108,20 @@ describe('passkey ceremony', () => {
         ok: false,
         failure: { kind: 'cancelled' },
       })
-      expect(c.hasUnsent()).toBe(false)
+      expect(c.lostCredential()).toBeNull()
       c.dispose()
     })
 
-    it('never resends a sign-in answer', async () => {
+    it('a lost sign-in answer is never unknown: sign-in makes nothing', async () => {
       const c = ceremony('signIn')
       await c.prepare()
       signIn.mockRejectedValueOnce(lost())
-      await c.run()
-      expect(c.hasUnsent()).toBe(false)
-      await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(2))
-      await c.run()
-      expect(startAuthentication).toHaveBeenCalledTimes(2)
+      const r = await c.run()
+      expect(r).toMatchObject({ ok: false })
+      expect((r as { failure: { kind: string } }).failure.kind).not.toBe(
+        'unknown'
+      )
+      expect(c.lostCredential()).toBeNull()
       c.dispose()
     })
   })
