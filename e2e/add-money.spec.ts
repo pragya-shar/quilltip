@@ -643,3 +643,35 @@ test('the wallet choice says what a wallet is for, and names the passkey path on
     'Practice money with a passkey needs no wallet.'
   )
 })
+
+test.describe('a browser without Web Locks', () => {
+  const NO_LOCK = 'connected&device=storage-unavailable&cause=no-lock'
+
+  test('Balance says it once, with no set-up', async ({ page }) => {
+    await open(page, NO_LOCK, '/balance')
+    const panel = page.getByRole('region', { name: 'Quick tips' })
+    await expect(panel).toContainText(
+      'Quick tips are not available in this browser. An updated browser can.'
+    )
+    await expect(panel.getByRole('button')).toHaveCount(0)
+  })
+
+  test('Add money says it in the review, offers money only, and asks for no key', async ({
+    page,
+  }) => {
+    await open(page, NO_LOCK, '/balance')
+    await press(page.getByRole('button', { name: 'Add money' }))
+    const s = sheet(page)
+    await press(s.getByRole('button', { name: 'Review $10' }))
+    await expect(s).toContainText(
+      'Quick tips are not available in this browser. Adding money works as usual.'
+    )
+    await expect(s.getByRole('switch')).toHaveCount(0)
+    await expect(s.getByText(/Set up quick tips|Renew quick tips/)).toHaveCount(
+      0
+    )
+    await press(s.getByRole('button', { name: /^Add \$10/ }))
+    await expect(s).toContainText(/Added \$10\.00\./)
+    expect((await log(page)).signed).toEqual(['deposit'])
+  })
+})

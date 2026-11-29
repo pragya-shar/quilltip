@@ -229,6 +229,16 @@ no key is made there. A new-key operation stops before the wallet, as
 
 > Quick tips are not available in this browser. Nothing was sent.
 
+A new key is reserved before the wallet opens, with the same note and locks
+as Add money (`lib/addMoney/keyReservation.ts`). While another open page is
+setting up quick tips for the reader, the operation stops the same way, with:
+
+> Quick tips are being set up in another Quilltip page. Finish there, or close that page. Nothing was sent.
+
+When the locks across pages were not had this time, it stops with:
+
+> Another page of Quilltip is busy with quick tips. Nothing was sent.
+
 ### Transaction outcomes (`viewFromTxOutcome`)
 
 One mapping for every `sendContractCall` outcome: what to show, and what to

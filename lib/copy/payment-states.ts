@@ -401,6 +401,18 @@ export const FAILURE_COPY = {
     title: 'Not sent',
     detail: 'Quick tips are not available in this browser. Nothing was sent.',
   },
+  /** Another page of this browser is setting up quick tips for the reader. */
+  quickTipsInProgress: {
+    title: 'Not sent',
+    detail:
+      'Quick tips are being set up in another Quilltip page. Finish there, or close that page. Nothing was sent.',
+  },
+  /** The locks across pages were not had this time. */
+  quickTipsBusy: {
+    title: 'Not sent',
+    detail:
+      'Another page of Quilltip is busy with quick tips. Nothing was sent.',
+  },
   notSentBusy: {
     title: 'Stellar testnet is busy',
     detail: 'Stellar testnet did not accept it. Try again in a minute.',

@@ -157,16 +157,19 @@ function heldBy(locks: LockManagerLike): Map<string, () => void> {
 /**
  * Takes `name` if no other tab holds it, and keeps it until this page
  * closes or `releaseCrossTabLock(name)`: a claim between open pages.
- * `taken` also when this page holds it already. A closed page's claim must
- * be kept elsewhere (storage). Never waits.
+ * - `taken`: this call took it. Only such a caller may release it.
+ * - `mine`: this page held it already, from an earlier call.
+ * - `held`: another page holds it.
+ * - `unsupported`: no Web Locks, or the request failed.
+ * A closed page's claim must be kept elsewhere (storage). Never waits.
  */
 export async function holdCrossTabLock(
   name: string,
   locks: LockManagerLike | null = lockManager()
-): Promise<'taken' | 'held' | 'unsupported'> {
+): Promise<'taken' | 'mine' | 'held' | 'unsupported'> {
   if (!locks || typeof locks.request !== 'function') return 'unsupported'
   const holding = heldBy(locks)
-  if (holding.has(name)) return 'taken'
+  if (holding.has(name)) return 'mine'
   return new Promise((resolve) => {
     try {
       locks

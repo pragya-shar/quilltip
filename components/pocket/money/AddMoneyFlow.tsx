@@ -825,12 +825,23 @@ export function AddMoneyFlow({
         </Button>
       </div>
     )
+  } else if (step.at === 'problem' && step.view.action === 'none') {
+    // Nothing to try again: one way out.
+    body = (
+      <>
+        <p className="qt-add__body">{step.view.body}</p>
+        <Button variant="primary" size="l" block onClick={close}>
+          Close
+        </Button>
+      </>
+    )
   } else if (step.at === 'problem') {
     const label = {
       'try-again': 'Try again',
       'connect-again': 'Connect again',
       'check-again': 'Check again',
       'choose-another': 'Choose another wallet',
+      none: 'Close',
     }[step.view.action]
     body = (
       <>

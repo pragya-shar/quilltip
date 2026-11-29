@@ -126,7 +126,12 @@ export type StepFailure =
   | { kind: 'envelope-changed' }
   | { kind: 'offline' }
   /** The server or the network refused before anything was signed. */
-  | { kind: 'refused'; message: string }
+  | {
+      kind: 'refused'
+      message: string
+      /** false: trying again cannot help; the sheet offers no Try again. */
+      retry?: false
+    }
   /** Sent, and the network reported a failure. */
   | { kind: 'failed' }
   /** Sent, and not confirmed within the request's time bound. */

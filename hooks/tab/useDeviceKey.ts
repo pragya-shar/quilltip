@@ -67,6 +67,12 @@ export function useDeviceKey(
 
   const checkProtection = useCallback(async () => {
     if (unprotected.current) return
+    // Without Web Locks no key can be reserved for one page: quick tips are
+    // off here as for a browser that cannot protect a key.
+    if (!services.locksSupported()) {
+      setProtection('unsupported')
+      return
+    }
     const check = services.protectedKeySupport ?? supportsWebCryptoEd25519
     let answer: KeyProtection
     try {

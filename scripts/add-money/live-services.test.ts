@@ -534,28 +534,92 @@ describe('one device key is registered once', () => {
     expect(sentKeyRequests(TAB, READER, h.storage)).toHaveLength(1)
   })
 
-  it('refuses to sign a key another page already sent', async () => {
-    const h = harness()
-    // Two pages prepared before either sent: both name the unsent key.
-    const first = await h.services.prepare(addWithKey, READER)
-    const second = await h.services.prepare(addWithKey, READER)
+  it('refuses a second request for a key this page already sent, and keeps the first one’s hold', async () => {
+    // Two flows in one page (M1): both prepared before either sent.
+    const page = browser().open()
+    const store = createSessionKeyStore({ indexedDB: new IDBFactory() })
+    const storage = memoryStorage()
+    const one = harness({
+      store,
+      storage,
+      locks: page.locks,
+      hash: 'aa'.repeat(32),
+    })
+    const two = harness({
+      store,
+      storage,
+      locks: page.locks,
+      hash: 'bb'.repeat(32),
+    })
+    const first = await one.services.prepare(addWithKey, READER)
+    const second = await two.services.prepare(addWithKey, READER)
     expect(second.key!.publicKey).toBe(first.key!.publicKey)
-    await h.services.submit(await h.services.approve(first, READER), first)
-    const error = await h.services.approve(second, READER).catch((e) => e)
-    expect((error as StepError).failure).toMatchObject({ kind: 'refused' })
-    expect(h.sent).toHaveLength(1)
+    await one.services.submit(await one.services.approve(first, READER), first)
+    const error = await two.services.approve(second, READER).catch((e) => e)
+    expect((error as StepError).failure).toMatchObject({
+      kind: 'refused',
+      retry: false,
+    })
+    expect(two.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    // The refusal let go of nothing the first request holds.
+    await new Promise((done) => setTimeout(done, 0))
+    expect(page.holding()).toContain(sentKeyLock(TAB, first.key!.publicKey))
+    expect(one.sent.length + two.sent.length).toBe(1)
   })
 
-  it('sends nothing from a browser that cannot keep the note', async () => {
+  it('asks the wallet nothing from a browser that cannot keep the note', async () => {
     const h = harness()
     const p = await h.services.prepare(addWithKey, READER)
-    const signed = await h.services.approve(p, READER)
     h.storage.setItem = () => {
       throw new Error('quota')
     }
-    const error = await h.services.submit(signed, p).catch((e) => e)
-    expect((error as StepError).failure).toMatchObject({ kind: 'refused' })
+    const error = await h.services.approve(p, READER).catch((e) => e)
+    expect((error as StepError).failure).toMatchObject({
+      kind: 'refused',
+      retry: false,
+    })
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
     expect(h.sent).toEqual([])
+  })
+
+  it('frees the key when the wallet declines, so it can be asked again', async () => {
+    const page = browser().open()
+    const h = harness({ locks: page.locks })
+    const p = await h.services.prepare(addWithKey, READER)
+    vi.mocked(h.deps.wallet.signTransaction).mockRejectedValueOnce(
+      new Error('declined')
+    )
+    await h.services.approve(p, READER).catch(() => {})
+    await new Promise((done) => setTimeout(done, 0))
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+    expect(page.holding()).toEqual([])
+    await h.services.submit(await h.services.approve(p, READER), p)
+    expect(h.sent).toHaveLength(1)
+  })
+
+  it('lets go of the key’s hold and note when the network refuses it', async () => {
+    const page = browser().open()
+    const h = harness({ locks: page.locks, send: { status: 'ERROR' } })
+    const p = await h.services.prepare(addWithKey, READER)
+    const signed = await h.services.approve(p, READER)
+    expect(page.holding()).toContain(sentKeyLock(TAB, p.key!.publicKey))
+    await h.services.submit(signed, p).catch(() => {})
+    await new Promise((done) => setTimeout(done, 0))
+    expect(page.holding()).toEqual([])
+    expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
+  })
+
+  it('lets go of the key’s hold once the key is bound', async () => {
+    const page = browser().open()
+    const h = harness({ locks: page.locks })
+    const p = await h.services.prepare(addWithKey, READER)
+    await h.services.submit(await h.services.approve(p, READER), p)
+    await h.store.bindKeyIds(h.scope, [
+      { keyId: 3, publicKey: p.key!.publicKey },
+    ])
+    await h.services.retireAfterBind(READER)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(page.holding()).toEqual([])
   })
 })
 
@@ -637,35 +701,29 @@ describe('two pages of one browser, both at the wallet at once', () => {
     }
   }
 
-  it('sends the key once: the second page is refused at the send', async () => {
+  it('sends the key once: the second page is refused before its wallet opens', async () => {
     const { a, b } = tabs()
     const pa = await a.services.prepare(addWithKey, READER)
     const pb = await b.services.prepare(addWithKey, READER)
     expect(pb.key!.publicKey).toBe(pa.key!.publicKey)
-    // Approve pressed in both before either wallet answers.
-    const [sa, sb] = await Promise.all([
-      a.services.approve(pa, READER),
-      b.services.approve(pb, READER),
-    ])
-    await a.services.submit(sa, pa)
-    const error = await b.services.submit(sb, pb).catch((e) => e)
+    const sa = await a.services.approve(pa, READER)
+    const error = await b.services.approve(pb, READER).catch((e) => e)
     expect((error as StepError).failure).toMatchObject({
       kind: 'refused',
-      message: expect.stringMatching(/already sent from another page/),
+      message: expect.stringMatching(/being set up in another Quilltip page/),
+      retry: false,
     })
+    expect(b.deps.wallet.signTransaction).not.toHaveBeenCalled()
+    await a.services.submit(sa, pa)
     expect(a.sent.length + b.sent.length).toBe(1)
   })
 
-  it('keeps the first page’s note, so a failure of the second clears nothing', async () => {
+  it('keeps the first page’s note, so the second page clears nothing', async () => {
     const { a, b, storage } = tabs({ pollB: 'FAILED' })
     const pa = await a.services.prepare(addWithKey, READER)
     const pb = await b.services.prepare(addWithKey, READER)
-    const [sa, sb] = await Promise.all([
-      a.services.approve(pa, READER),
-      b.services.approve(pb, READER),
-    ])
-    await a.services.submit(sa, pa)
-    await b.services.submit(sb, pb).catch(() => {})
+    await a.services.submit(await a.services.approve(pa, READER), pa)
+    await b.services.approve(pb, READER).catch(() => {})
     // Even a poll of the second page's hash finds nothing of its own.
     await b.services.poll(
       'bb'.repeat(32),
@@ -679,8 +737,6 @@ describe('two pages of one browser, both at the wallet at once', () => {
         maxTime: pa.maxTime,
       },
     ])
-    const next = await a.services.prepare(addWithKey, READER)
-    expect(next.key!.publicKey).not.toBe(pa.key!.publicKey)
   })
 })
 
@@ -746,58 +802,60 @@ describe('two pages race to send one device key', () => {
     }
   }
 
-  async function bothApproved(r: ReturnType<typeof racing>) {
+  async function bothPrepared(r: ReturnType<typeof racing>) {
     const pa = await r.a.services.prepare(addWithKey, READER)
     const pb = await r.b2.services.prepare(addWithKey, READER)
     expect(pb.key!.publicKey).toBe(pa.key!.publicKey)
-    const [sa, sb] = await Promise.all([
+    return { pa, pb }
+  }
+
+  it('asks one wallet when both approve at once, though neither page sees the other’s note', async () => {
+    const r = racing()
+    const { pa, pb } = await bothPrepared(r)
+    const results = await Promise.allSettled([
       r.a.services.approve(pa, READER),
       r.b2.services.approve(pb, READER),
     ])
-    return { pa, pb, sa, sb }
-  }
-
-  it('sends the key once when both submit at once, though neither page sees the other’s note', async () => {
-    const r = racing()
-    const { pa, pb, sa, sb } = await bothApproved(r)
-    const results = await Promise.allSettled([
-      r.a.services.submit(sa, pa),
-      r.b2.services.submit(sb, pb),
-    ])
-    expect(r.a.sent.length + r.b2.sent.length).toBe(1)
     const refused = results.filter((x) => x.status === 'rejected')
     expect(refused).toHaveLength(1)
     expect(
       ((refused[0] as PromiseRejectedResult).reason as StepError).failure
     ).toMatchObject({
       kind: 'refused',
-      message: expect.stringMatching(/already sent from another page/),
+      message: expect.stringMatching(/being set up in another Quilltip page/),
+      retry: false,
     })
+    const signs =
+      vi.mocked(r.a.deps.wallet.signTransaction).mock.calls.length +
+      vi.mocked(r.b2.deps.wallet.signTransaction).mock.calls.length
+    expect(signs).toBe(1)
     // The losing page's own copy of storage never learned of the note.
-    const [, loser] = r.a.sent.length ? r.pages : [...r.pages].reverse()
+    const won = results[0].status === 'fulfilled'
+    const loser = won ? r.pages[1] : r.pages[0]
     expect(sentKeyRequests(TAB, READER, loser.storage)).toEqual([])
   })
 
-  it('sends the key once in either order of arrival', async () => {
+  it('sends the key once in either order', async () => {
     for (const first of ['a', 'b'] as const) {
       const r = racing()
-      const { pa, pb, sa, sb } = await bothApproved(r)
-      const one = () => r.a.services.submit(sa, pa)
-      const two = () => r.b2.services.submit(sb, pb)
-      const [x, y] = first === 'a' ? [one, two] : [two, one]
-      await x()
-      await expect(y()).rejects.toBeInstanceOf(StepError)
+      const { pa, pb } = await bothPrepared(r)
+      const [x, px, y, py] =
+        first === 'a' ? [r.a, pa, r.b2, pb] : [r.b2, pb, r.a, pa]
+      await x.services.submit(await x.services.approve(px, READER), px)
+      await expect(y.services.approve(py, READER)).rejects.toBeInstanceOf(
+        StepError
+      )
       expect(r.a.sent.length + r.b2.sent.length).toBe(1)
     }
   })
 
   it('refuses the key after the sending page closed, from the note it left', async () => {
     const r = racing()
-    const { pa, pb, sa, sb } = await bothApproved(r)
-    await r.a.services.submit(sa, pa)
+    const { pa, pb } = await bothPrepared(r)
+    await r.a.services.submit(await r.a.services.approve(pa, READER), pa)
     r.pages[0].close()
     r.pages[1].sync()
-    await expect(r.b2.services.submit(sb, pb)).rejects.toMatchObject({
+    await expect(r.b2.services.approve(pb, READER)).rejects.toMatchObject({
       failure: { kind: 'refused' },
     })
     expect(r.b2.sent).toEqual([])
@@ -805,12 +863,52 @@ describe('two pages race to send one device key', () => {
 
   it('frees the key for another page once the network reports the request failed', async () => {
     const r = racing({ pollA: 'FAILED' })
-    const { pa, sa } = await bothApproved(r)
-    const hash = await r.a.services.submit(sa, pa)
+    const { pa, pb } = await bothPrepared(r)
+    const hash = await r.a.services.submit(
+      await r.a.services.approve(pa, READER),
+      pa
+    )
     expect(r.pages[0].holding()).toContain(sentKeyLock(TAB, pa.key!.publicKey))
     await r.a.services.poll(hash, pa.maxTime, new AbortController().signal)
     await new Promise((done) => setTimeout(done, 0))
     expect(r.pages[0].holding()).toEqual([])
+    r.pages[1].sync()
+    await r.b2.services.submit(await r.b2.services.approve(pb, READER), pb)
+    expect(r.b2.sent).toHaveLength(1)
+  })
+
+  it('two pages that prepare at the same moment send one key, not two (M2)', async () => {
+    const r = racing()
+    // Both make a key before either is noted: two different keys.
+    const [pa, pb] = await Promise.all([
+      r.a.services.prepare(addWithKey, READER),
+      r.b2.services.prepare(addWithKey, READER),
+    ])
+    await r.a.services.submit(await r.a.services.approve(pa, READER), pa)
+    // Page b is refused while page a's key may still be registered.
+    await expect(
+      r.b2.services.prepare(addWithKey, READER)
+    ).rejects.toMatchObject({
+      failure: {
+        kind: 'refused',
+        message: expect.stringMatching(/being set up in another Quilltip page/),
+        retry: false,
+      },
+    })
+    await expect(r.b2.services.approve(pb, READER)).rejects.toMatchObject({
+      failure: { kind: 'refused', retry: false },
+    })
+    expect(r.a.sent.length + r.b2.sent.length).toBe(1)
+  })
+
+  it('a request this page timed out on does not block a retry with a new key', async () => {
+    const page = browser().open()
+    const h = harness({ locks: page.locks, poll: 'TIMEOUT' })
+    const p = await h.services.prepare(addWithKey, READER)
+    const hash = await h.services.submit(await h.services.approve(p, READER), p)
+    await h.services.poll(hash, p.maxTime, new AbortController().signal)
+    const retry = await h.services.prepare(addWithKey, READER)
+    expect(retry.key!.publicKey).not.toBe(p.key!.publicKey)
   })
 })
 
@@ -825,13 +923,20 @@ describe('a page that froze inside the reader’s lock', () => {
       lockWait: ended.signal,
     })
     const p = await h.services.prepare(addWithKey, READER)
-    const signed = await h.services.approve(p, READER)
     freeze(frozen, readerKeysLock(TAB, READER))
-    const submit = h.services.submit(signed, p)
+    const approve = h.services.approve(p, READER)
     ended.abort()
-    await expect(submit).rejects.toMatchObject({
-      failure: { kind: 'refused', message: expect.stringMatching(/Try again/) },
+    await expect(approve).rejects.toMatchObject({
+      failure: {
+        kind: 'refused',
+        message: expect.stringMatching(/busy with quick tips/),
+      },
     })
+    // Trying again may work: the refusal keeps its Try again.
+    expect(
+      ((await approve.catch((e) => e)) as StepError).failure
+    ).not.toHaveProperty('retry')
+    expect(h.deps.wallet.signTransaction).not.toHaveBeenCalled()
     expect(h.sent).toEqual([])
     expect(sentKeyRequests(TAB, READER, h.storage)).toEqual([])
     expect(here.holding()).toEqual([])
@@ -860,15 +965,15 @@ describe('a browser without locks adds money only', () => {
     await expect(h.services.prepare(addWithKey, READER)).rejects.toMatchObject({
       failure: {
         kind: 'refused',
-        message: expect.stringMatching(/cannot keep quick tips/),
+        message: 'Quick tips are not available in this browser.',
+        retry: false,
       },
     })
     expect(await h.store.list(h.scope)).toEqual([])
     // A key prepared before the locks went is still never sent.
     const before = harness({ store: h.store, storage: h.storage })
     const p = await before.services.prepare(addWithKey, READER)
-    const signed = await before.services.approve(p, READER)
-    await expect(h.services.submit(signed, p)).rejects.toMatchObject({
+    await expect(h.services.approve(p, READER)).rejects.toMatchObject({
       failure: { kind: 'refused' },
     })
     expect(h.sent).toEqual([])

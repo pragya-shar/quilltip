@@ -59,25 +59,20 @@ import { FEE_CEILING_STROOPS } from '../fee'
 import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
 import { readingFromSession } from '../operation'
 import { retiredKeyIds } from '../forgetKeys'
+import { clearSentHash, keysThatCount, sentKeyRequests } from '../keyRequests'
 import {
-  clearSentHash,
-  clearSentKey,
-  keysThatCount,
-  noteSentKey,
-  sentKeyRequests,
-  sentPublicKeys,
-  type SentKeyRequest,
-} from '../keyRequests'
+  browserReservationDeps,
+  cancelReservation,
+  keysNotToReuse,
+  releaseKeyHold,
+  reserveKey,
+  setupCheck,
+  type Reservation,
+} from '../keyReservation'
 import { retireAfterBind } from '../retire'
-import {
-  crossTabLockName,
-  crossTabLocks,
-  holdCrossTabLock,
-  releaseCrossTabLock,
-  withCrossTabLock,
-  type LockManagerLike,
-} from '@/lib/browser/crossTabLock'
+import type { LockManagerLike } from '@/lib/browser/crossTabLock'
 import { refusalWords } from '../refusals'
+import { QUICK_TIPS_NOT_HERE } from '../words'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
@@ -215,8 +210,9 @@ export function liveDeps(): LiveDeps {
     wallet: walletKit,
     keys: deviceKeyStore,
     storage: safeLocalStorage,
-    locks: crossTabLocks,
-    lockWait: () => AbortSignal.timeout(READER_LOCK_WAIT_MS),
+    // The same locks and bounded wait as every path that sends a key.
+    locks: browserReservationDeps().locks,
+    lockWait: () => browserReservationDeps().lockWait(),
     now: () => Date.now(),
     wait: (ms) => new Promise((r) => setTimeout(r, ms)),
   }
@@ -287,6 +283,17 @@ type DeviceRead = {
  * (confirming). Once a sent key is bound, the older keys are retired here
  * too, so closing the sheet while the network confirms skips nothing.
  */
+/** Why this browser keeps no key, for the reading: the device read's own
+ * cause (no locks, or no storage). */
+export function deviceCauseOf(
+  device: Reading['device'],
+  read: Pick<DeviceRead, 'cause'>
+): Pick<Reading, 'deviceCause'> {
+  return device === 'storage-unavailable'
+    ? { deviceCause: read.cause ?? 'no-storage' }
+    : {}
+}
+
 export async function readDevice(
   deps: LiveDeps,
   stop: (keyId: number) => Promise<unknown>,
@@ -476,85 +483,44 @@ function useLiveReading(
     )
     return {
       ...reading,
-      ...(reading.device === 'storage-unavailable'
-        ? { deviceCause: device.cause ?? 'no-storage' }
-        : {}),
+      ...deviceCauseOf(reading.device, device),
       passkeyTipAvailable: passkey === true,
     }
   }, [session, tab, address, device, passkey, now, deps])
 }
 
-const ALREADY_SENT =
-  'This device’s approval was already sent from another page. Try again for a new request.'
-const TRY_AGAIN =
-  'Another page of Quilltip is busy with quick tips. Nothing was sent. Try again.'
-const CANNOT_KEEP =
-  'This browser cannot keep quick tips. Add money only, or use another browser.'
+export { readerKeysLock, sentKeyLock } from '../keyReservation'
 
-/** Held by the page that sent a key's request, while that page is open. */
-export const sentKeyLock = (tab: string, publicKey: string) =>
-  crossTabLockName('tab-key-sent', tab, publicKey.toLowerCase())
+/** Another page of this browser sent, or is sending, a device key. No Try
+ * again: a new key now would be a second approval. */
+const IN_PROGRESS =
+  'Quick tips are being set up in another Quilltip page. Finish there, or close that page.'
+/** The locks were not had this time; trying again may work. */
+const BUSY = 'Another page of Quilltip is busy with quick tips.'
+/** No Web Locks, or no note can be kept: no key here, ever. */
+const CANNOT_KEEP = QUICK_TIPS_NOT_HERE
 
-/** Serializes the reader's notes of sent keys across pages. */
-export const readerKeysLock = (tab: string, reader: string) =>
-  crossTabLockName('tab-key', tab, reader)
+function refusal(result: Exclude<Reservation, 'reserved'>): StepError {
+  if (result === 'busy')
+    return new StepError({ kind: 'refused', message: BUSY })
+  return new StepError({
+    kind: 'refused',
+    message: result === 'cannot-keep' ? CANNOT_KEEP : IN_PROGRESS,
+    retry: false,
+  })
+}
 
-/** The reader's lock is held for a few reads and writes: a longer wait is a
- * frozen page, and this request is refused rather than kept waiting. */
-const READER_LOCK_WAIT_MS = 5_000
-
-/**
- * Reserves the device key for this request, or refuses it. Two records
- * agree on one sender: the key's lock, which the browser grants to one open
- * page only and keeps while that page lives, and the note in storage,
- * which outlives the page (a page that sent the key and closed). Both are
- * taken under the reader's lock, so the read and the write of the notes are
- * one step for every page. Pages share storage with a delay in some
- * browsers; the key's lock does not depend on it.
- */
-async function reserveKey(
+/** This browser's keys for the reader that are bound to an id. */
+async function boundKeys(
   deps: LiveDeps,
-  tab: string,
-  reader: string,
-  request: SentKeyRequest
-): Promise<void> {
-  const locks = deps.locks()
-  const outcome = await withCrossTabLock(
-    readerKeysLock(tab, reader),
-    async () => {
-      const name = sentKeyLock(tab, request.publicKey)
-      const hold = await holdCrossTabLock(name, locks)
-      if (hold === 'unsupported') return 'cannot-keep'
-      if (hold === 'held') return 'sent-elsewhere'
-      const storage = deps.storage()
-      const key = request.publicKey.toLowerCase()
-      const earlier = sentKeyRequests(tab, reader, storage).some(
-        (r) => r.publicKey === key && r.hash !== request.hash
-      )
-      // Noted before it is sent: a request that may register this key is
-      // confirming from now, even if this page closes. A browser that
-      // cannot keep the note cannot keep quick tips.
-      const result = earlier
-        ? 'sent-elsewhere'
-        : noteSentKey(tab, reader, request, storage)
-          ? 'reserved'
-          : 'cannot-keep'
-      if (result !== 'reserved') releaseCrossTabLock(name, locks)
-      return result
-    },
-    { locks, signal: deps.lockWait() }
+  scope: { tabContractId: string; readerAddress: string }
+): Promise<Set<string>> {
+  const held = await deps.keys().list(scope)
+  return new Set(
+    held
+      .filter((k) => k.info.keyIds.length > 0)
+      .map((k) => k.info.publicKey.toLowerCase())
   )
-  // `lost`: the notes may be half written; nothing is sent, which never
-  // sends a key twice.
-  if (
-    !outcome.ran &&
-    (outcome.reason === 'aborted' || outcome.reason === 'lost')
-  )
-    throw new StepError({ kind: 'refused', message: TRY_AGAIN })
-  if (!outcome.ran || outcome.value === 'cannot-keep')
-    throw new StepError({ kind: 'refused', message: CANNOT_KEEP })
-  if (outcome.value === 'sent-elsewhere')
-    throw new StepError({ kind: 'refused', message: ALREADY_SENT })
 }
 
 /** The Tab call for an operation, with the server's prepare. */
@@ -575,8 +541,18 @@ async function prepareOnServer(
   }
   clock: LedgerClock
 }> {
-  const clock = await deps.clock(c)
   const scope = { tabContractId: c.tabContractId, readerAddress: address }
+  const makesKey =
+    op.kind !== 'turn-off' && !(op.kind === 'add' && !op.withQuickTips)
+  // No key is made where none can be reserved across pages, and nothing is
+  // read for it.
+  if (makesKey && !deps.locks()) throw refusal('cannot-keep')
+  // One setup at a time across open pages.
+  if (makesKey) {
+    const check = await setupCheck(deps, c.tabContractId, address)
+    if (check !== 'free') throw refusal(check)
+  }
+  const clock = await deps.clock(c)
   if (op.kind === 'turn-off') {
     // Nothing is asked of the server here: turning off starts on the
     // reader's press (`stopKey`). The envelope names this site's own
@@ -605,14 +581,11 @@ async function prepareOnServer(
       clock,
     }
   }
-  // No key is made where none can be reserved across pages.
-  if (!deps.locks())
-    throw new StepError({ kind: 'refused', message: CANNOT_KEEP })
-  // Never a key a request was already sent for.
+  // Never a key a request was already sent for, from any path.
   const device = await deviceKeyFor(
     scope,
     deps.keys(),
-    sentPublicKeys(sentKeyRequests(c.tabContractId, address, deps.storage())),
+    keysNotToReuse(deps, c.tabContractId, address),
     deps.locks()
   )
   const plan = keyPlan({
@@ -655,8 +628,26 @@ export function createLiveServices(
   const { wallet } = deps
   const stopOnServer = (keyId: number) =>
     convex.mutation(api.tabs.prepareRevokeKey, { keyId })
-  /** Requests this page reserved a key for: hash to public key. */
-  const reserved = new Map<string, string>()
+  /** Requests this page reserved a key for, by hash. A page whose sheet
+   * closed keeps the key's lock until the key is bound or the page closes:
+   * other pages are refused that key. */
+  const reserved = new Map<string, { key: string; reader: string }>()
+  /** Reserves a key for one request, or throws the refusal. */
+  const reserve = async (
+    tab: string,
+    reader: string,
+    publicKey: string,
+    hash: string,
+    maxTime: number
+  ) => {
+    const result = await reserveKey(deps, {
+      tab,
+      reader,
+      request: { publicKey, hash, maxTime },
+    })
+    if (result !== 'reserved') throw refusal(result)
+    reserved.set(hash, { key: publicKey.toLowerCase(), reader })
+  }
   return {
     signer: 'wallet',
     useReading: () => useLiveReading(deps, convex),
@@ -782,11 +773,12 @@ export function createLiveServices(
       // (another tab, say, prepared with the same unsent key).
       if (
         prepared.key &&
-        sentPublicKeys(
-          sentKeyRequests(c.tabContractId, address, deps.storage())
-        ).has(prepared.key.publicKey.toLowerCase())
+        keysNotToReuse(deps, c.tabContractId, address).has(
+          prepared.key.publicKey.toLowerCase()
+        ) &&
+        !reserved.has(payload.hash)
       )
-        throw new StepError({ kind: 'refused', message: ALREADY_SENT })
+        throw refusal('sent-elsewhere')
       if (prepared.key) {
         const held = await deps
           .keys()
@@ -808,11 +800,29 @@ export function createLiveServices(
           expected: address,
           actual: current.address,
         })
+      // The key is reserved for this request before the wallet opens, so a
+      // reader never approves a key another page is sending.
+      const key = prepared.key
+      if (key)
+        await reserve(
+          c.tabContractId,
+          address,
+          key.publicKey,
+          payload.hash,
+          prepared.maxTime
+        )
+      // Not sent after all: the reservation goes with it.
+      const unreserve = () => {
+        if (!key) return
+        reserved.delete(payload.hash)
+        cancelReservation(deps, c.tabContractId, address, key.publicKey)
+      }
       let signedXdr: string
       try {
         signedXdr = (await wallet.signTransaction(payload.xdr, { address }))
           .signedTxXdr
       } catch (error) {
+        unreserve()
         throw asStep(error, address)
       }
       // Exactly what was shown, its fee included, or nothing is sent.
@@ -820,40 +830,32 @@ export function createLiveServices(
       try {
         hash = deps.parse(signedXdr, c).hash
       } catch {
+        unreserve()
         throw new StepError({ kind: 'envelope-changed' })
       }
-      if (hash !== payload.hash)
+      if (hash !== payload.hash) {
+        unreserve()
         throw new StepError({ kind: 'envelope-changed' })
+      }
       return { requestId: prepared.requestId, kind: 'tx', signedXdr }
     },
     async submit(signedCall, prepared) {
       const c = deps.config()
       if (signedCall.kind !== 'tx') throw new StepError({ kind: 'not-ours' })
       const { hash, source } = deps.parse(signedCall.signedXdr, c)
-      // The key is reserved for this request before it is sent, in one
-      // step no other page of this browser can interleave with.
-      if (prepared.key) {
-        await reserveKey(deps, c.tabContractId, source, {
-          publicKey: prepared.key.publicKey,
-          hash,
-          maxTime: prepared.maxTime,
-        })
-        // A page whose sheet closed keeps the key's lock until it closes:
-        // other pages are refused that key, which never sends it twice.
-        reserved.set(hash, prepared.key.publicKey)
-      }
-      const refused = () => {
-        if (!prepared.key) return
-        clearSentKey(
+      // Reserved at the approval; a call that skipped it reserves now.
+      if (prepared.key && !reserved.has(hash))
+        await reserve(
           c.tabContractId,
           source,
           prepared.key.publicKey,
-          deps.storage()
+          hash,
+          prepared.maxTime
         )
-        releaseCrossTabLock(
-          sentKeyLock(c.tabContractId, prepared.key.publicKey),
-          deps.locks()
-        )
+      const refused = () => {
+        if (!prepared.key) return
+        reserved.delete(hash)
+        cancelReservation(deps, c.tabContractId, source, prepared.key.publicKey)
       }
       for (let attempt = 0; attempt < 6; attempt++) {
         let result: { status: string; hash?: string }
@@ -894,6 +896,21 @@ export function createLiveServices(
       }
     },
     async retireAfterBind(address) {
+      // A bound key needs no hold: its note guards it until it is cleared.
+      try {
+        const tab = deps.config().tabContractId
+        const bound = await boundKeys(deps, {
+          tabContractId: tab,
+          readerAddress: address,
+        })
+        for (const [hash, r] of reserved)
+          if (r.reader === address && bound.has(r.key)) {
+            reserved.delete(hash)
+            releaseKeyHold(deps, tab, r.reader, r.key)
+          }
+      } catch {
+        // Kept until the page closes.
+      }
       try {
         await retireAfterBind({
           scope: {
@@ -927,10 +944,9 @@ export function createLiveServices(
       // key reads as confirming; a retry then uses a new key.
       if (result === 'FAILED' && !signal.aborted) {
         clearSentHash(c.tabContractId, hash, deps.storage())
-        const key = reserved.get(hash)
+        const r = reserved.get(hash)
         reserved.delete(hash)
-        if (key)
-          releaseCrossTabLock(sentKeyLock(c.tabContractId, key), deps.locks())
+        if (r) releaseKeyHold(deps, c.tabContractId, r.reader, r.key)
       }
       return result
     },

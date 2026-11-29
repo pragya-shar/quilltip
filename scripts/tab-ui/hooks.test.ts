@@ -18,6 +18,15 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TabOperationProgress } from '../../components/tab/TabOperationProgress'
+import { browser } from '../add-money/stand-ins'
+import { deviceKeyFor } from '../../lib/addMoney/deviceKey'
+import { noteSentKey, sentKeyRequests } from '../../lib/addMoney/keyRequests'
+import {
+  keysNotToReuse,
+  sentKeyLock,
+  setupLock,
+} from '../../lib/addMoney/keyReservation'
+import { holdCrossTabLock } from '../../lib/browser/crossTabLock'
 import { TabServicesContext } from '../../hooks/tab/TabServicesContext'
 import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
@@ -77,6 +86,9 @@ type World = {
   calls: string[]
   /** false: a browser without Web Locks. */
   locks?: boolean
+  /** The browser, and this page of it: its locks and its storage. */
+  browser: ReturnType<typeof browser>
+  page: ReturnType<ReturnType<typeof browser>['open']>
   /** The public key of each open or new-key prepare, in order. */
   prepared: string[]
 }
@@ -170,6 +182,12 @@ function makeServices(world: World, store: SessionKeyStore): TabServices {
     poll: async () => 'SUCCESS',
     keyStore: () => store,
     locksSupported: () => world.locks !== false,
+    reservations: () => ({
+      locks: () => (world.locks === false ? null : world.page.locks),
+      storage: () => world.page.storage,
+      lockWait: () => new AbortController().signal,
+      now: () => Date.now(),
+    }),
     signingDeps: (readerAddress) => ({
       keys: store,
       ledger: createLocalLedger(db),
@@ -261,6 +279,10 @@ function newWorld(tab: MyTab | null): World {
     listeners: new Set(),
     calls: [],
     prepared: [],
+    ...(() => {
+      const b = browser()
+      return { browser: b, page: b.open() }
+    })(),
   }
 }
 
@@ -335,6 +357,82 @@ describe('useTabOperation', () => {
     expect(JSON.stringify(out.op!.view)).toContain(
       'Quick tips are not available in this browser. Nothing was sent.'
     )
+  })
+
+  describe('one device key, one request, on every path', () => {
+    const scope = { tabContractId: TAB, readerAddress: READER }
+    async function newKey(world: World, store: SessionKeyStore) {
+      const services = makeServices(world, store)
+      const out: { op?: Op } = {}
+      render(services, createElement(OperationProbe, { services, world, out }))
+      await until(() => out.op !== undefined)
+      await act(async () => {
+        await out.op!.start({ flow: 'tab-new-key' })
+      })
+      return out
+    }
+
+    it('never sends a key Add money noted as sent', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      // Add money sent K1 from a page that has closed: its note stays.
+      const k1 = await store.generate(scope)
+      noteSentKey(
+        TAB,
+        READER,
+        {
+          publicKey: k1.info.publicKey,
+          hash: 'aa'.repeat(32),
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+        },
+        world.page.storage
+      )
+      await newKey(world, store)
+      expect(world.prepared).toHaveLength(1)
+      expect(world.prepared[0]).not.toBe(k1.info.publicKey)
+      expect(world.calls).toEqual(['register_key'])
+    })
+
+    it('asks nothing while another page sets up quick tips for the reader', async () => {
+      const world = newWorld(openTab())
+      const other = world.browser.open()
+      expect(await holdCrossTabLock(setupLock(TAB, READER), other.locks)).toBe(
+        'taken'
+      )
+      const out = await newKey(world, createSessionKeyStore(db))
+      expect(world.prepared).toEqual([])
+      expect(world.calls).toEqual([])
+      expect(JSON.stringify(out.op!.view)).toContain(
+        FAILURE_COPY.quickTipsInProgress.detail
+      )
+    })
+
+    it('notes the key it sends, so Add money never chooses it again', async () => {
+      const world = newWorld(openTab())
+      const store = createSessionKeyStore(db)
+      await newKey(world, store)
+      expect(world.calls).toEqual(['register_key'])
+      const sent = world.prepared[0]!.toLowerCase()
+      const avoid = keysNotToReuse(
+        { storage: () => world.page.storage },
+        TAB,
+        READER
+      )
+      expect([...avoid]).toEqual([sent])
+      const next = await deviceKeyFor(scope, store, avoid, world.page.locks)
+      expect(next.publicKey.toLowerCase()).not.toBe(sent)
+      // Its page holds the key until it is bound.
+      expect(world.page.holding()).toContain(sentKeyLock(TAB, sent))
+    })
+
+    it('frees the key when the wallet declines', async () => {
+      const world = newWorld(openTab())
+      world.send = 'rejected'
+      await newKey(world, createSessionKeyStore(db))
+      await new Promise((done) => setTimeout(done, 0))
+      expect(sentKeyRequests(TAB, READER, world.page.storage)).toEqual([])
+      expect(world.page.holding()).toEqual([])
+    })
   })
 
   it('a Convex refusal and a token balance error stop before anything is signed', async () => {

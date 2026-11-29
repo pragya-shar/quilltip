@@ -17,6 +17,13 @@
  *   the same public key). That key step has a time limit
  *   (`lib/tab-ui/key-step.ts`, #700).
  */
+import {
+  KeyReservationRefused,
+  cancelReservation,
+  keysNotToReuse,
+  reserveKey,
+  setupCheck,
+} from '@/lib/addMoney/keyReservation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   refusalFromTabError,
@@ -298,6 +305,8 @@ export function useTabOperation(ctx: TabOperationContext) {
       let call: TabCall
       let prepare: (() => ReturnType<TabServices['prepareDeposit']>) | null
       const note: Partial<PendingOperation> = {}
+      /** The device key this operation sends, reserved before the wallet. */
+      let sendsKey: string | null = null
       switch (request.flow) {
         case 'tab-open':
         case 'tab-new-key': {
@@ -313,12 +322,29 @@ export function useTabOperation(ctx: TabOperationContext) {
             })
             return
           }
+          // One setup at a time across open pages, shared with Add money.
+          const reservations = services.reservations()
+          const localKeys = device.localKeys ?? []
+          const check = await setupCheck(
+            reservations,
+            config.tabContractId,
+            address
+          )
+          if (check !== 'free') throw new KeyReservationRefused(check)
+          // Never a key a request was sent for, from any path.
+          const avoid = keysNotToReuse(
+            reservations,
+            config.tabContractId,
+            address
+          )
           // At the limit this attempt stops here, before anything is
           // prepared or signed (#700).
           const key = await deviceKeyWithinLimit({
             store: services.keyStore(),
             scope,
-            localKeys: device.localKeys ?? [],
+            localKeys: localKeys.filter(
+              (k) => !avoid.has(k.publicKey.toLowerCase())
+            ),
             refresh: device.refresh,
             limitMs: services.keyStepLimitMs,
           })
@@ -339,6 +365,7 @@ export function useTabOperation(ctx: TabOperationContext) {
           }
           note.publicKey = key.info.publicKey
           base.publicKey = key.info.publicKey
+          sendsKey = key.info.publicKey
           const { extractable: _extractable, ...onChainKey } = params
           if (request.flow === 'tab-open') {
             note.amount = request.amount
@@ -392,7 +419,28 @@ export function useTabOperation(ctx: TabOperationContext) {
           tabContractId: config.tabContractId,
           address,
         },
-        send: (req, onStep) => services.send(req, onStep),
+        send: async (req, onStep) => {
+          if (!sendsKey) return services.send(req, onStep)
+          // Reserved before the wallet opens, with the same note and lock
+          // as Add money: a key noted as sent is never sent again.
+          const deps = services.reservations()
+          const reserved = await reserveKey(deps, {
+            tab: config.tabContractId,
+            reader: address,
+            request: {
+              publicKey: sendsKey,
+              hash: `request:${services.newRequestId()}`,
+              maxTime: req.maxTime,
+            },
+          })
+          if (reserved !== 'reserved') throw new KeyReservationRefused(reserved)
+          const outcome = await services.send(req, onStep)
+          // Not sent: the key is free again. Sent: the note stays until
+          // the key is bound or its request can no longer be confirmed.
+          if (outcome.status !== 'sent')
+            cancelReservation(deps, config.tabContractId, address, sendsKey)
+          return outcome
+        },
         poll: (hash, maxTime) => {
           const controller = new AbortController()
           abort.current = controller
@@ -482,6 +530,21 @@ export function useTabOperation(ctx: TabOperationContext) {
         }
       }
     } catch (error) {
+      // The key was not reserved: nothing was asked of the wallet or sent.
+      if (error instanceof KeyReservationRefused) {
+        setRunning({
+          ...base,
+          step: null,
+          poll: 'FAILED',
+          failure:
+            error.result === 'cannot-keep'
+              ? FAILURE_COPY.noQuickTipsHere
+              : error.result === 'busy'
+                ? FAILURE_COPY.quickTipsBusy
+                : FAILURE_COPY.quickTipsInProgress,
+        })
+        return
+      }
       // This browser cannot hold a protected key: no key, and no retry
       // here (#764). Nothing was prepared or signed.
       if (

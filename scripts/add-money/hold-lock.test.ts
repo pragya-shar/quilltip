@@ -13,7 +13,8 @@ describe('holdCrossTabLock', () => {
     const b = browser()
     const [one, two] = [b.open(), b.open()]
     expect(await holdCrossTabLock(NAME, one.locks)).toBe('taken')
-    expect(await holdCrossTabLock(NAME, one.locks)).toBe('taken')
+    // Held already by this page: not this call's to release.
+    expect(await holdCrossTabLock(NAME, one.locks)).toBe('mine')
     expect(await holdCrossTabLock(NAME, two.locks)).toBe('held')
     one.close()
     expect(await holdCrossTabLock(NAME, two.locks)).toBe('taken')
@@ -28,6 +29,8 @@ describe('holdCrossTabLock', () => {
     // The browser frees it after the callback's promise settles.
     await new Promise((r) => setTimeout(r, 0))
     expect(await holdCrossTabLock(NAME, two.locks)).toBe('taken')
+    // This page's record of it went with the release (M19).
+    expect(await holdCrossTabLock(NAME, one.locks)).toBe('held')
   })
 
   it('is unsupported without locks, or when the request fails', async () => {

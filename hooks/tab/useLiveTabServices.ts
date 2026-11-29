@@ -14,7 +14,7 @@ import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useAuth } from '@/components/providers/AuthContext'
 import { useWallet } from '@/components/providers/WalletProvider'
-import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
+import { liveKeyGuards } from '@/lib/tab-ui/liveKeyGuards'
 import { tabWalletGate } from '@/lib/tab-ui/wallet-gate'
 import { v2Config } from '@/lib/stellar/v2/config'
 import {
@@ -190,7 +190,7 @@ export function useLiveTabServices(): TabServices {
         pollTransaction({ server: rpcServer() }, hash, maxTime, signal),
 
       keyStore: sharedKeyStore,
-      locksSupported: crossTabLocksSupported,
+      ...liveKeyGuards,
       signingDeps: (readerAddress) => ({
         ...defaultTabSigningDeps({ readerAddress }),
         keys: sharedKeyStore(),
