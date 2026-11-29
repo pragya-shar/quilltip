@@ -30,7 +30,7 @@ import type {
 } from '@simplewebauthn/browser'
 import { passkeysSupported } from './support'
 
-import type { LostStore } from './lostPasskey'
+import type { KeptPasskey, LostStore } from './lostPasskey'
 
 export type PasskeyKind = 'register' | 'signIn'
 
@@ -74,6 +74,13 @@ export type PasskeyResult =
        * it, unused; the person can remove it from their passwords.
        */
       noAccount?: true
+      /**
+       * A sign-in bound to one passkey that the server does not know yet,
+       * while that passkey's lost answer may still arrive and make the
+       * account: try again at `retryAt` (ms since the epoch).
+       */
+      notYet?: true
+      retryAt?: number
     }
 
 export type CeremonyDeps = {
@@ -205,16 +212,20 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
    * Creating: the passkey whose answer was lost, once one was, and that
    * answer while it may still be sent once more (null once sent again).
    */
-  let lost: { credentialId: string; answer: Answer | null } | null = null
+  let lost: (KeptPasskey & { answer: Answer | null }) | null = null
   const kept = kind === 'register' ? (deps.lost?.read() ?? null) : null
-  if (kept) lost = { credentialId: kept, answer: null }
+  if (kept) lost = { ...kept, answer: null }
 
   /** Sets the lost passkey, here and in the store. */
   function keepLost(next: typeof lost) {
     lost = next
     if (kind !== 'register') return
-    if (next) deps.lost?.write(next.credentialId)
-    else deps.lost?.clear()
+    if (next) {
+      deps.lost?.write({
+        credentialId: next.credentialId,
+        answerExpiresAt: next.answerExpiresAt,
+      })
+    } else deps.lost?.clear()
   }
 
   // After dispose nothing more is fetched or scheduled: a fetch or a run
@@ -300,12 +311,17 @@ export function createCeremony(kind: PasskeyKind, deps: CeremonyDeps) {
           if (kind === 'register' && a.credentialId) {
             // The first send reached the server: the account may exist.
             if (again && code === 'CHALLENGE_USED') {
-              keepLost({ credentialId: a.credentialId, answer: null })
+              keepLost({
+                credentialId: a.credentialId,
+                answerExpiresAt: a.p.expiresAt,
+                answer: null,
+              })
               return lostResult(a.credentialId)
             }
             if (outcomeUnknown(error)) {
               keepLost({
                 credentialId: a.credentialId,
+                answerExpiresAt: a.p.expiresAt,
                 // Sent once more at most, while its challenge lasts.
                 answer: again ? null : a,
               })

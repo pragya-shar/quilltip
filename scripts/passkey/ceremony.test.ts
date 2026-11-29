@@ -612,18 +612,25 @@ describe('the passkey flow without React (lib/passkey/flow.ts)', () => {
   })
 })
 
-/** A store in memory, as a tab's session store would keep it. */
-function memoryStore(start: string | null = null) {
-  let id = start
+/**
+ * A store in memory, as a tab's session store would keep it. A kept passkey
+ * given here has an answer whose challenge ended long ago, unless `until`.
+ */
+function memoryStore(start: string | null = null, until = 1) {
+  type Kept = { credentialId: string; answerExpiresAt: number }
+  let kept: Kept | null = start
+    ? { credentialId: start, answerExpiresAt: until }
+    : null
   return {
-    read: vi.fn(() => id),
-    write: vi.fn((next: string) => {
-      id = next
+    read: vi.fn(() => kept),
+    write: vi.fn((next: Kept) => {
+      kept = next
     }),
     clear: vi.fn(() => {
-      id = null
+      kept = null
     }),
-    held: () => id,
+    held: () => kept?.credentialId ?? null,
+    until: () => kept?.answerExpiresAt ?? null,
   }
 }
 
@@ -645,6 +652,9 @@ describe('the lost passkey across a reload', () => {
     signIn.mockRejectedValueOnce(lostError())
     await first.run()
     expect(store.held()).toBe(ID)
+    // With the end of the lost answer's challenge, never the answer.
+    expect(store.until()).toBe(now + 5 * 60_000)
+    expect(JSON.stringify(store.write.mock.calls)).not.toContain('response')
     first.dispose()
 
     // The reload: a new ceremony on the same store.
@@ -707,6 +717,32 @@ describe('the lost passkey across a reload', () => {
     d.dispose()
   })
 
+  it("keeps the answer's expiry when the resend finds the challenge used", async () => {
+    startRegistration.mockResolvedValue({ id: ID, rawId: ID })
+    const store = memoryStore()
+    const c = createCeremony('register', {
+      begin,
+      signIn,
+      now: () => now,
+      lost: store,
+    })
+    await c.prepare()
+    signIn.mockRejectedValueOnce(lostError())
+    signIn.mockRejectedValueOnce(
+      Object.assign(new Error('x'), {
+        data: { code: 'CHALLENGE_USED', message: 'x' },
+      })
+    )
+    await c.run()
+    store.write.mockClear()
+    await c.run()
+    expect(store.write).toHaveBeenCalledWith({
+      credentialId: ID,
+      answerExpiresAt: now + 5 * 60_000,
+    })
+    c.dispose()
+  })
+
   it('a sign-in ceremony never reads or writes it', async () => {
     const store = memoryStore(ID)
     const c = createCeremony('signIn', {
@@ -751,7 +787,11 @@ describe('the lost passkey across a reload', () => {
       Object.assign(new Error('x'), {
         data: { code: 'PASSKEY_NOT_RECOGNIZED', message: 'x' },
       })
-    async function bound(store: ReturnType<typeof memoryStore>, answerId = ID) {
+    async function bound(
+      store: ReturnType<typeof memoryStore>,
+      answerId = ID,
+      at?: number
+    ) {
       const { createPasskeyFlow } = await import('../../lib/passkey/flow')
       startAuthentication.mockResolvedValue({ id: answerId, rawId: answerId })
       const flow = createPasskeyFlow('signIn', {
@@ -765,10 +805,61 @@ describe('the lost passkey across a reload', () => {
         signIn,
         credentialId: ID,
         lost: store,
+        ...(at === undefined ? {} : { now: () => at }),
       })
       await flow.prepare()
       return flow
     }
+
+    it('not recognized while the lost answer may still arrive: not yet, and it is kept', async () => {
+      const { LATE_ANSWER_MARGIN_MS } =
+        await import('../../lib/passkey/lostPasskey')
+      expect(LATE_ANSWER_MARGIN_MS).toBe(60_000)
+      const ends = 1_800_000_000_000
+      const retryAt = ends + LATE_ANSWER_MARGIN_MS
+      const store = memoryStore(ID, ends)
+      const early = await bound(store, ID, retryAt - 1)
+      signIn.mockRejectedValueOnce(notRecognized())
+      expect(await early.run()).toEqual({
+        ok: false,
+        failure: { kind: 'refused', code: 'PASSKEY_NOT_RECOGNIZED' },
+        credentialId: ID,
+        notYet: true,
+        retryAt,
+      })
+      expect(store.held()).toBe(ID)
+      early.dispose()
+      // From then on, it made no account here.
+      const late = await bound(store, ID, retryAt)
+      signIn.mockRejectedValueOnce(notRecognized())
+      const r = await late.run()
+      expect(r && !r.ok && r.noAccount).toBe(true)
+      expect(r && !r.ok && r.notYet).toBeFalsy()
+      expect(store.held()).toBeNull()
+      late.dispose()
+    })
+
+    it("another passkey's kept answer does not hold this one back, and is left as it is", async () => {
+      const other = 'BBBBBBBBBBBBBBBBBBBBBB'
+      const at = 1_800_000_000_000
+      const store = memoryStore(other, at + 5 * 60_000)
+      const flow = await bound(store, ID, at)
+      signIn.mockRejectedValueOnce(notRecognized())
+      const r = await flow.run()
+      expect(r && !r.ok && r.noAccount).toBe(true)
+      expect(r && !r.ok && r.notYet).toBeFalsy()
+      expect(store.held()).toBe(other)
+      flow.dispose()
+    })
+
+    it('with nothing kept (storage blocked), not recognized means no account', async () => {
+      const store = memoryStore()
+      const flow = await bound(store, ID, 1_800_000_000_000)
+      signIn.mockRejectedValueOnce(notRecognized())
+      const r = await flow.run()
+      expect(r && !r.ok && r.noAccount).toBe(true)
+      flow.dispose()
+    })
 
     it('not recognized: that passkey made no account here, and is forgotten', async () => {
       const store = memoryStore(ID)
@@ -834,19 +925,23 @@ describe('the session store for the lost passkey', () => {
     let at = 1_800_000_000_000
     const storage = fakeStorage()
     const store = sessionLostStore(storage, () => at)
-    store.write(ID)
-    expect(store.read()).toBe(ID)
+    const kept = { credentialId: ID, answerExpiresAt: at + 5 * 60_000 }
+    store.write(kept)
+    expect(store.read()).toEqual(kept)
     expect([...storage.map.values()].join()).not.toMatch(/response|challenge/)
     at += LOST_MAX_AGE_MS - 1
-    expect(store.read()).toBe(ID)
+    expect(store.read()).toEqual(kept)
     at += 1
     expect(store.read()).toBeNull()
     expect(storage.map.size).toBe(0)
-    // Not a credential id: never kept.
-    store.write('short')
-    store.write('has spaces in it, not base64url')
+    // Not a credential id, or no time: never kept.
+    store.write({ credentialId: 'short', answerExpiresAt: at })
+    store.write({ ...kept, credentialId: 'has spaces in it, not base64url' })
+    for (const answerExpiresAt of [0, -1, 1.5, Number.NaN]) {
+      store.write({ ...kept, answerExpiresAt })
+    }
     expect(storage.map.size).toBe(0)
-    store.write(ID)
+    store.write(kept)
     store.clear()
     expect(store.read()).toBeNull()
   })
@@ -859,8 +954,10 @@ describe('the session store for the lost passkey', () => {
     for (const raw of [
       'not json',
       JSON.stringify({ id: ID }),
-      JSON.stringify({ id: ID, at: at + 1 }),
-      JSON.stringify({ id: 'short', at }),
+      JSON.stringify({ id: ID, until: at, at: at + 1 }),
+      JSON.stringify({ id: 'short', until: at, at }),
+      JSON.stringify({ id: ID, at }),
+      JSON.stringify({ id: ID, until: 'soon', at }),
     ]) {
       storage.map.set('quilltip:passkey:lost', raw)
       expect(store.read()).toBeNull()
@@ -877,7 +974,9 @@ describe('the session store for the lost passkey', () => {
         throw new Error('blocked')
       },
     })
-    expect(() => blocked.write(ID)).not.toThrow()
+    expect(() =>
+      blocked.write({ credentialId: ID, answerExpiresAt: at })
+    ).not.toThrow()
     expect(blocked.read()).toBeNull()
     expect(() => blocked.clear()).not.toThrow()
     expect(sessionLostStore(null).read()).toBeNull()

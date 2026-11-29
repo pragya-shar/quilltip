@@ -25,7 +25,11 @@ import {
   type PasskeyResult,
   type Prepared,
 } from './ceremony'
-import { sessionLostStore, type LostStore } from './lostPasskey'
+import {
+  LATE_ANSWER_MARGIN_MS,
+  sessionLostStore,
+  type LostStore,
+} from './lostPasskey'
 
 /**
  * The parts of a Convex client this needs. Pass a `ConvexHttpClient`, not
@@ -81,6 +85,7 @@ export function createPasskeyFlow(
     credentialId?: string
     /** Where the lost passkey's id is kept; this tab's session by default. */
     lost?: LostStore
+    now?: () => number
   }
 ): PasskeyFlow {
   const lost = deps.lost ?? sessionLostStore()
@@ -111,7 +116,7 @@ export function createPasskeyFlow(
       return started.then((result) => {
         if (result.ok) signInSession.markSignedIn()
         return deps.credentialId
-          ? bound(result, deps.credentialId, lost)
+          ? bound(result, deps.credentialId, lost, (deps.now ?? Date.now)())
           : result
       })
     },
@@ -120,17 +125,21 @@ export function createPasskeyFlow(
 }
 
 /**
- * A sign-in bound to the lost passkey: signed in, it is no longer lost; not
- * recognized (with that passkey's own answer), it made no account here.
- * Either way the kept id is cleared.
+ * A sign-in bound to the lost passkey: signed in, it is no longer lost. Not
+ * recognized (with that passkey's own answer) while its lost answer may still
+ * arrive late and make the account: not yet, try again then. Not recognized
+ * after that: it made no account here, and the kept id is cleared.
  */
 function bound(
   result: PasskeyResult,
   credentialId: string,
-  lost: LostStore
+  lost: LostStore,
+  now: number
 ): PasskeyResult {
+  const kept = lost.read()
+  const mine = kept?.credentialId === credentialId
   if (result.ok) {
-    if (lost.read() === credentialId) lost.clear()
+    if (mine) lost.clear()
     return result
   }
   if (
@@ -138,7 +147,10 @@ function bound(
     result.failure.code === 'PASSKEY_NOT_RECOGNIZED' &&
     result.credentialId === credentialId
   ) {
-    if (lost.read() === credentialId) lost.clear()
+    const retryAt =
+      kept && mine ? kept.answerExpiresAt + LATE_ANSWER_MARGIN_MS : 0
+    if (now < retryAt) return { ...result, notYet: true, retryAt }
+    if (mine) lost.clear()
     return { ...result, noAccount: true }
   }
   return result
