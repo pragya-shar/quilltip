@@ -1,52 +1,71 @@
 'use client'
 
-import { lazy, Suspense } from 'react'
-import { useQuery } from 'convex/react'
-import { api } from '@/convex/_generated/api'
-import type { HighlightTipButtonProps } from './HighlightTipButtonV1'
+import { Suspense } from 'react'
+import type { Id } from '@/convex/_generated/dataModel'
+import {
+  TipCodeBoundary,
+  retryableLazy,
+} from '@/components/tipping/v2/TipCodeBoundary'
 
-// Payments v1 until cutover (#451). Both flows load with import().
-const HighlightTipButtonV1 = lazy(() =>
-  import('./HighlightTipButtonV1').then((mod) => ({
-    default: mod.HighlightTipButtonV1,
-  }))
-)
-const HighlightTipV2 = lazy(() =>
+// The flow loads with import(), so the article page's first load holds none
+// of it.
+const highlightTip = retryableLazy(() =>
   import('@/components/tipping/v2/HighlightTipV2').then((mod) => ({
     default: mod.HighlightTipV2,
   }))
 )
 
+export interface HighlightTipButtonProps {
+  articleId: Id<'articles'>
+  articleSlug: string
+  authorName: string
+  highlightText: string
+  startOffset: number
+  endOffset: number
+  startContainerPath?: string
+  endContainerPath?: string
+  className?: string
+  onSuccess?: () => void
+  label?: string
+  onBeforeOpen?: () => Promise<boolean>
+  disabled?: boolean
+  /** The article's title, for the tip basket. */
+  articleTitle?: string
+  /** "Done" after a result closed the tip dialog. */
+  onDone?: () => void
+}
+
 /**
- * The passage tip button. Renders the v2 flow when the deployment has
- * payments v2 on (`getChainConfig().v2Enabled`), the v1 flow otherwise.
+ * The passage tip button (payments v2). `HighlightTipGate` shows the paused
+ * note in its place while no flow can take a tip.
  */
 export function HighlightTipButton(props: HighlightTipButtonProps) {
-  const config = useQuery(api.chain.config.getChainConfig, {})
-  if (config === undefined) return null
   return (
-    <Suspense fallback={null}>
-      {config.v2Enabled ? (
-        <HighlightTipV2
-          articleId={props.articleId}
-          articleSlug={props.articleSlug}
-          articleTitle={props.articleTitle}
-          authorName={props.authorName}
-          highlightText={props.highlightText}
-          startOffset={props.startOffset}
-          endOffset={props.endOffset}
-          startContainerPath={props.startContainerPath}
-          endContainerPath={props.endContainerPath}
-          className={props.className}
-          label={props.label}
-          onBeforeOpen={props.onBeforeOpen}
-          disabled={props.disabled}
-          onSuccess={props.onSuccess}
-          onDone={props.onDone}
-        />
-      ) : (
-        <HighlightTipButtonV1 {...props} />
-      )}
-    </Suspense>
+    <TipCodeBoundary variant="inline" onRetry={highlightTip.retry}>
+      {() => {
+        const HighlightTipV2 = highlightTip.Component
+        return (
+          <Suspense fallback={null}>
+            <HighlightTipV2
+              articleId={props.articleId}
+              articleSlug={props.articleSlug}
+              articleTitle={props.articleTitle}
+              authorName={props.authorName}
+              highlightText={props.highlightText}
+              startOffset={props.startOffset}
+              endOffset={props.endOffset}
+              startContainerPath={props.startContainerPath}
+              endContainerPath={props.endContainerPath}
+              className={props.className}
+              label={props.label}
+              onBeforeOpen={props.onBeforeOpen}
+              disabled={props.disabled}
+              onSuccess={props.onSuccess}
+              onDone={props.onDone}
+            />
+          </Suspense>
+        )
+      }}
+    </TipCodeBoundary>
   )
 }

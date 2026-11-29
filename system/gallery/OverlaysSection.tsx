@@ -7,6 +7,7 @@ import { Menu } from '../components/Menu'
 import { Notice } from '../components/Notice'
 import { Sheet } from '../components/Sheet'
 import { TestnetNote } from '../components/TestnetNote'
+import { TextLink } from '../components/TextLink'
 import { LinkIcon, SaveImageIcon, ShareIcon } from '../icons'
 import { showToast } from '../toast'
 import { GallerySection } from './GallerySection'
@@ -22,6 +23,12 @@ export function OverlaysSection() {
         <Button variant="secondary" onClick={() => setSheet(true)}>
           Open the sheet
         </Button>
+        {/* A page of the app to go to after the sheet: its back control
+            comes back here (e2e/sheet-back.spec.ts). */}
+        <p>
+          Then open{' '}
+          <TextLink href="/system/reading">the sample reading page</TextLink>.
+        </p>
         <Sheet
           open={sheet}
           onClose={() => setSheet(false)}

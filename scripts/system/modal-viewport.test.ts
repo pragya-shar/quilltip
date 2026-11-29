@@ -1,5 +1,6 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { keepInViewDelta } from '@/system/components/modalViewport'
+import { fieldOf, keepInViewDelta } from '@/system/components/modalViewport'
 
 // The sheet's body above a keyboard, and a field with its keep block (the
 // password and both buttons), as client rectangles.
@@ -35,5 +36,29 @@ describe('a field and its keep block above a keyboard', () => {
     expect(keepInViewDelta(body, span(320, 40), null)).toBe(320 + 40 + 16 - 300)
     expect(keepInViewDelta(body, span(150, 40), null)).toBe(0)
     expect(keepInViewDelta(body, span(90, 40), null)).toBe(90 - 16 - 100)
+  })
+})
+
+describe('the field a focused control belongs to', () => {
+  it('is the whole field, label to error, so the label stays in view', () => {
+    document.body.innerHTML =
+      '<div class="qt-field"><label for="e">Email</label><div class="qt-field__control"><input id="e"></div><p>We never share it.</p></div>'
+    const input = document.querySelector('input')!
+    expect(fieldOf(input)).toBe(document.querySelector('.qt-field'))
+  })
+
+  it('is the control itself outside a field', () => {
+    document.body.innerHTML = '<button>Go</button>'
+    const button = document.querySelector('button')!
+    expect(fieldOf(button)).toBe(button)
+  })
+
+  it('a taller field is shown from its label, not its input', () => {
+    // The body 100..328; the label at 87 above the input at 117.
+    const box = { top: 100, bottom: 328, height: 228 }
+    const field = { top: 87, bottom: 163, height: 76 }
+    const block = { top: 87, bottom: 335, height: 248 }
+    // From 16 px above the label: up by 29.
+    expect(keepInViewDelta(box, field, block)).toBe(-29)
   })
 })
