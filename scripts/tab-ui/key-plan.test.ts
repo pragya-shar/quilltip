@@ -169,6 +169,17 @@ describe('pendingLocalKey', () => {
     ).toBe('bb')
     expect(pendingLocalKey([])).toBeNull()
   })
+
+  it('never returns an in-page (extractable) key: a new key is protected (#764)', () => {
+    const inPage = { extractable: true, backend: 'noble' as const }
+    expect(
+      pendingLocalKey([
+        local('aa', [], { createdAt: 1 }),
+        local('bb', [], { createdAt: 2, ...inPage }),
+      ])?.publicKey
+    ).toBe('aa')
+    expect(pendingLocalKey([local('bb', [], inPage)])).toBeNull()
+  })
 })
 
 describe('withKeyProtection (#764)', () => {
@@ -196,10 +207,11 @@ describe('withKeyProtection (#764)', () => {
     expect(
       views.map((view) => withKeyProtection(view, 'unsupported').kind)
     ).toEqual([
-      // A key this browser holds and can use keeps working until it stops.
+      // A registered key this browser holds and can use keeps working.
       'ready',
       'unchecked',
-      'pending',
+      // A pending key here is in-page, and is never registered now.
+      'unprotected',
       'storage-unavailable',
       'unprotected',
       'unprotected',
