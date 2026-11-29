@@ -3,7 +3,7 @@
  * The text a writer sees for a refusal from Convex, on the error the Convex
  * client really throws (#633).
  *
- * 1. convex-test runs the real function (`publishArticle`, `updateProfile`),
+ * 1. convex-test runs the real function (`write.publish`, `updateProfile`),
  *    which refuses with a `ConvexError`.
  * 2. Its data is encoded as the function runtime encodes it for the wire
  *    (`convexToJson`), and a stand-in deployment answers the app's own
@@ -12,7 +12,8 @@
  *    `ConvexHttpClient` through a fake fetch. The clients decode it with
  *    their own code (`jsonToConvex`, `forwardData`, and the
  *    `[CONVEX M(<function>)] … Called by client` wrapper).
- * 3. The test asserts the exact text the page shows.
+ * 3. The test asserts the exact text Write shows (`refusalCode`, then
+ *    `publishRefusalWords`, as hooks/write/usePublish reads a refusal).
  *
  * The deployment's message is sent in both forms: a development deployment
  * sends the request id, the error and its stack; a production deployment
@@ -29,11 +30,9 @@ import { ConvexError, convexToJson, type Value } from 'convex/values'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
-import {
-  PUBLISH_FAILED_DETAIL,
-  publishErrorFeedback,
-  publishFeedbackPlace,
-} from '../../lib/editor/publish-feedback'
+import type { Id } from '../../convex/_generated/dataModel'
+import { refusalCode } from '../../hooks/write/accountPort'
+import { publishRefusalWords } from '../../lib/drafts/publishChecks'
 import { convexErrorMessage } from '../../lib/feedback/convexErrorMessage'
 import {
   AVATAR_SOURCE_REFUSAL,
@@ -89,33 +88,45 @@ async function setup() {
   return { t, writer, authorId }
 }
 
-/** `publishArticle` refusing a draft with an image from another host. */
+/** The Publish sheet's arguments for a draft with no cover or tags. */
+const publishArgs = (id: Id<'articles'>, baseUpdatedAt: number) => ({
+  id,
+  baseUpdatedAt,
+  shown: { cover: null, tags: [] },
+})
+
+/** A draft saved through Write. */
+async function saveDraft(
+  writer: Awaited<ReturnType<typeof setup>>['writer'],
+  content: unknown,
+  title = 'Pictures of words'
+) {
+  return writer.mutation(api.write.saveDraft, { title, content })
+}
+
+/** `write.publish` refusing a draft with an image from another host. */
 async function publishRefusal() {
-  const { t, writer } = await setup()
-  const id = await writer.mutation(api.articles.saveDraft, {
-    title: 'Pictures of words',
-    content: {
-      type: 'doc',
-      content: [
-        {
-          type: 'paragraph',
-          content: [{ type: 'text', text: 'Words to read.' }],
-        },
-        { type: 'resizableImage', attrs: { src: own } },
-        { type: 'resizableImage', attrs: { src: outside } },
-      ],
-    },
+  const { writer } = await setup()
+  const { id, updatedAt } = await saveDraft(writer, {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'Words to read.' }],
+      },
+      { type: 'resizableImage', attrs: { src: own } },
+      { type: 'resizableImage', attrs: { src: outside } },
+    ],
   })
-  await t.run((ctx) =>
-    ctx.db.patch(id, { excerpt: 'A short piece about pictures of words.' })
-  )
+  const args = publishArgs(id, updatedAt)
   return {
-    id,
-    refusal: await refusedBy(
-      writer.mutation(api.articles.publishArticle, { id })
-    ),
+    args,
+    refusal: await refusedBy(writer.mutation(api.write.publish, args)),
   }
 }
+
+/** What Write shows for a publish error (hooks/write/usePublish). */
+const writeWords = (error: unknown) => publishRefusalWords(refusalCode(error))
 
 type Deployment = 'development' | 'production'
 
@@ -203,33 +214,28 @@ const DEPLOYMENTS: Deployment[] = ['development', 'production']
 test.each(DEPLOYMENTS)(
   'publish: the writer sees the refusal alone, from the WebSocket client, on a %s deployment',
   async (deployment) => {
-    const { id, refusal } = await publishRefusal()
+    const { args, refusal } = await publishRefusal()
     const client = reactClient({
       errorMessage: serverMessage(deployment, refusal.error),
       errorData: refusal.errorData,
     })
     try {
-      const error = await thrownBy(
-        client.mutation(api.articles.publishArticle, { id })
-      )
+      const error = await thrownBy(client.mutation(api.write.publish, args))
       // The client's own error: wrapped, with the request id.
       expect(error).toBeInstanceOf(ConvexError)
       const message = (error as Error).message
       expect(message).toMatch(
-        /^\[CONVEX M\(articles:publishArticle\)\] \[Request ID: 6a1f0c9e2b7d4e3a\] Server Error/
+        /^\[CONVEX M\(write:publish\)\] \[Request ID: 6a1f0c9e2b7d4e3a\] Server Error/
       )
       expect(message).toMatch(/\n {2}Called by client$/)
       if (deployment === 'production')
         expect(message).not.toContain('outside-host.example')
-      // What the page shows: the refusal, word for word, and nothing else.
-      expect(publishErrorFeedback(error)).toEqual({
-        variant: 'destructive',
-        title: 'Could not publish',
-        detail:
-          'An image from outside-host.example cannot be used. Images must be uploaded, or come from img.youtube.com, images.unsplash.com, plus.unsplash.com or arweave.net.',
-      })
-      expect(publishErrorFeedback(error).detail).toBe(
-        imageSourceRefusal(outside)
+      // What the Publish sheet shows: the refusal, word for word.
+      expect(writeWords(error)).toBe(
+        'An image from outside-host.example cannot be used. Images must be uploaded, or come from img.youtube.com, images.unsplash.com, plus.unsplash.com or arweave.net. Nothing was published.'
+      )
+      expect(writeWords(error)).toBe(
+        `${imageSourceRefusal(outside)} Nothing was published.`
       )
     } finally {
       await client.close()
@@ -241,7 +247,7 @@ test.each(DEPLOYMENTS)(
 test.each(DEPLOYMENTS)(
   'publish: the writer sees the refusal alone, from the HTTP client, on a %s deployment',
   async (deployment) => {
-    const { id, refusal } = await publishRefusal()
+    const { args, refusal } = await publishRefusal()
     const client = new ConvexHttpClient(OWN, {
       fetch: failingFetch({
         errorMessage: serverMessage(deployment, refusal.error),
@@ -249,21 +255,21 @@ test.each(DEPLOYMENTS)(
       }),
       logger: false,
     })
-    const error = await thrownBy(
-      client.mutation(api.articles.publishArticle, { id })
-    )
+    const error = await thrownBy(client.mutation(api.write.publish, args))
     expect(error).toBeInstanceOf(ConvexError)
     expect((error as Error).message).toMatch(
       /^\[Request ID: 6a1f0c9e2b7d4e3a\] Server Error/
     )
-    expect(publishErrorFeedback(error).detail).toBe(imageSourceRefusal(outside))
+    expect(writeWords(error)).toBe(
+      `${imageSourceRefusal(outside)} Nothing was published.`
+    )
   }
 )
 
 test.each(DEPLOYMENTS)(
-  'publish: a failure that is not a refusal shows the plain line, not the client error, on a %s deployment',
+  'publish: a failure that is not a refusal gets no refusal words and no client error text, on a %s deployment',
   async (deployment) => {
-    const { id } = await publishRefusal()
+    const { args } = await publishRefusal()
     const client = reactClient({
       errorMessage: serverMessage(
         deployment,
@@ -271,19 +277,13 @@ test.each(DEPLOYMENTS)(
       ),
     })
     try {
-      const error = await thrownBy(
-        client.mutation(api.articles.publishArticle, { id })
-      )
+      const error = await thrownBy(client.mutation(api.write.publish, args))
       expect(error).not.toBeInstanceOf(ConvexError)
       expect((error as Error).message).toContain('[Request ID:')
-      expect(publishErrorFeedback(error)).toEqual({
-        variant: 'destructive',
-        title: 'Could not publish',
-        detail: PUBLISH_FAILED_DETAIL,
-      })
-      expect(PUBLISH_FAILED_DETAIL).toBe(
-        'Something went wrong. Check your connection and try again.'
-      )
+      // No refusal: the sheet shows its own plain line (usePublish
+      // `plainError`), never the client's error text.
+      expect(refusalCode(error)).toBeNull()
+      expect(writeWords(error)).toBeNull()
     } finally {
       await client.close()
     }
@@ -291,87 +291,61 @@ test.each(DEPLOYMENTS)(
 )
 
 /**
- * Refusals `publishArticle` makes on what is stored, which the page checks
- * on what it has: they differ after an edit on another device, or for a
- * wallet unlinked since the page loaded.
+ * Refusals `write.publish` makes on what is stored, which the Publish sheet
+ * checks on what it has: they differ after an edit on another device.
  */
 const SERVER_REFUSALS = [
   {
-    name: 'no verified receiving wallet',
-    text: 'Verify your receiving wallet before publishing so readers can tip this article',
-    change: { user: true },
-  },
-  {
-    name: 'an article stored with no content',
-    text: 'Cannot publish: content is required',
-    change: { article: { content: null } },
-  },
-  {
     name: 'a stored body with no text',
-    text: 'Cannot publish: article body is empty',
+    code: 'body-empty',
+    words: 'Write something first. Nothing was published.',
     change: {
       article: { content: { type: 'doc', content: [{ type: 'paragraph' }] } },
     },
   },
   {
     name: 'a stored title that is too short',
-    text: 'Cannot publish: add a title before publishing',
+    code: 'title-required',
+    words: 'Add a title of at least 3 characters. Nothing was published.',
     change: { article: { title: 'Hi' } },
   },
   {
     name: 'no author username',
-    text: 'Cannot publish: author username is required',
+    code: 'username-required',
+    words: 'Choose your link, then publish. Nothing was published.',
     change: { article: { authorUsername: ' ' } },
   },
 ] as const
 
 test.each(SERVER_REFUSALS)(
-  'publish: $name, refused on the server only, shows its own text on a production deployment',
-  async ({ text, change }) => {
-    const { t, writer, authorId } = await setup()
-    const id = await writer.mutation(api.articles.saveDraft, {
-      title: 'Pictures of words',
-      content: {
-        type: 'doc',
-        content: [
-          {
-            type: 'paragraph',
-            content: [{ type: 'text', text: 'Words to read.' }],
-          },
-        ],
-      },
+  'publish: $name, refused on the server only, shows its own words on a production deployment',
+  async ({ code, words, change }) => {
+    const { t, writer } = await setup()
+    const { id } = await saveDraft(writer, {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Words to read.' }],
+        },
+      ],
     })
-    await t.run(async (ctx) => {
-      await ctx.db.patch(id, {
-        excerpt: 'A short piece about pictures of words.',
-        ...('article' in change ? change.article : {}),
-      })
-      if ('user' in change)
-        await ctx.db.patch(authorId, {
-          stellarAddress: undefined,
-          stellarAddressVerifiedAt: undefined,
-          stellarAddressVerifiedNetwork: undefined,
-        })
+    const updatedAt = await t.run(async (ctx) => {
+      await ctx.db.patch(id, change.article)
+      return (await ctx.db.get(id))!.updatedAt
     })
+    const args = publishArgs(id, updatedAt)
     // A ConvexError, so the refusal travels as data.
-    const refusal = await refusedBy(
-      writer.mutation(api.articles.publishArticle, { id })
-    )
-    expect(refusal.error.data).toBe(text)
+    const refusal = await refusedBy(writer.mutation(api.write.publish, args))
+    expect(refusal.error.data).toMatchObject({ code })
     const client = reactClient({
       errorMessage: serverMessage('production', refusal.error),
       errorData: refusal.errorData,
     })
     try {
-      const error = await thrownBy(
-        client.mutation(api.articles.publishArticle, { id })
-      )
-      expect((error as Error).message).not.toContain(text)
-      expect(publishErrorFeedback(error).detail).toBe(text)
-      // The workspace sends the title refusal to the title field.
-      expect(
-        (convexErrorMessage(error) ?? '').toLowerCase().includes('add a title')
-      ).toBe(text.includes('add a title'))
+      const error = await thrownBy(client.mutation(api.write.publish, args))
+      expect((error as Error).message).not.toContain(code)
+      expect(writeWords(error)).toBe(words)
     } finally {
       await client.close()
     }
@@ -432,69 +406,44 @@ test.each(DEPLOYMENTS)(
   }
 )
 
-test('a publish message shows in one place: the open dialog, else the open drawer, else the notice', () => {
-  expect(publishFeedbackPlace({ confirmOpen: true, drawerOpen: true })).toBe(
-    'confirm'
-  )
-  expect(publishFeedbackPlace({ confirmOpen: true, drawerOpen: false })).toBe(
-    'confirm'
-  )
-  expect(publishFeedbackPlace({ confirmOpen: false, drawerOpen: true })).toBe(
-    'drawer'
-  )
-  expect(publishFeedbackPlace({ confirmOpen: false, drawerOpen: false })).toBe(
-    'notice'
-  )
-})
-
-test('the workspace renders the publish message in its one place, and the publish catch adds no toast', () => {
+test('a publish message shows in one place, the Publish sheet, and the publish path adds no toast', () => {
   const root = join(__dirname, '../..')
-  const view = readFileSync(
-    join(root, 'components/editor/WritingWorkspaceView.tsx'),
+  const sheet = readFileSync(
+    join(root, 'components/write/sheets/PublishSheet.tsx'),
     'utf8'
   )
-  const gates = [...view.matchAll(/\{w\.publishFeedback &&([^(]*)\(/g)].map(
-    (match) => (match[1] ?? '').trim()
+  expect(sheet.match(/\{publish\.failure\}/g)).toHaveLength(1)
+  const hook = readFileSync(join(root, 'hooks/write/usePublish.ts'), 'utf8')
+  for (const [file, source] of [
+    ['PublishSheet', sheet],
+    ['usePublish', hook],
+  ]) {
+    expect(source, file).not.toMatch(/\btoast\b|from 'sonner'/)
+  }
+  // A failure that is not a refusal: the plain line, never the error's text.
+  const plain = hook.slice(
+    hook.indexOf('function plainError('),
+    hook.indexOf('const OFFLINE_WORDS')
   )
-  expect(gates).toEqual([
-    "feedbackPlace === 'notice' &&",
-    "feedbackPlace === 'drawer' &&",
-    "feedbackPlace === 'confirm' &&",
-  ])
-  const workspace = readFileSync(
-    join(root, 'components/editor/useWritingWorkspace.ts'),
-    'utf8'
+  expect(plain).toContain('publishRefusalWords(refusalCode(error))')
+  expect(plain).toContain(
+    "'Publishing did not work. Nothing was published. Try again.'"
   )
-  const publishCatch = workspace.slice(
-    workspace.indexOf("console.error('Publish error:'"),
-    workspace.indexOf('publishingRef.current = false')
-  )
-  expect(publishCatch).toContain(
-    'setPublishFeedback(publishErrorFeedback(error))'
-  )
-  expect(publishCatch).not.toContain('toast')
 })
 
-test('the upload and photo paths never show an error message of their own', () => {
+test('the upload, picture and publish paths never show an error message of their own', () => {
   const root = join(__dirname, '../..')
   for (const file of [
-    'components/editor/WritingMedia.tsx',
-    'components/editor/WritingImage.tsx',
+    'hooks/write/useBodyImageUpload.ts',
+    'hooks/write/usePublish.ts',
+    'components/write/editor/EditorNotices.tsx',
+    'components/write/sheets/PublishSheet.tsx',
     'components/profile/ProfileAvatarEditor.tsx',
     'lib/upload.ts',
   ]) {
     const source = readFileSync(join(root, file), 'utf8')
     expect(source, file).not.toMatch(/\b(e|err|error|caught)\.message\b/)
   }
-  // The title refusal is found in the refusal's data, not the raw message.
-  const workspace = readFileSync(
-    join(root, 'components/editor/useWritingWorkspace.ts'),
-    'utf8'
-  )
-  expect(workspace).not.toMatch(/\b(e|err|error|caught)\.message\b/)
-  expect(workspace).toContain(
-    "if (refusal.toLowerCase().includes('add a title'))"
-  )
 })
 
 test('convexErrorMessage reads string data and a data message, and nothing else', () => {

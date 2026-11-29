@@ -1,0 +1,27 @@
+'use client'
+
+import { useEffect } from 'react'
+import { useConvexAuth, useQuery } from 'convex/react'
+import { api } from '@/convex/_generated/api'
+import { setCurrentWriter } from '@/lib/drafts/currentWriter'
+
+/**
+ * Who is writing: settled once the session token is checked and, when
+ * signed in, the account has answered. `userId` is null signed out.
+ */
+export function useWriterAuth() {
+  const { isLoading, isAuthenticated } = useConvexAuth()
+  const user = useQuery(api.users.getCurrentUser, isAuthenticated ? {} : 'skip')
+  const loading = isLoading || (isAuthenticated && user === undefined)
+  const userId =
+    !loading && isAuthenticated && user ? (user._id as string) : null
+  // For the sign-out warning, which runs outside React.
+  useEffect(() => {
+    if (!loading) setCurrentWriter(userId)
+  }, [loading, userId])
+  return {
+    loading,
+    userId,
+    user: isAuthenticated ? (user ?? null) : null,
+  }
+}

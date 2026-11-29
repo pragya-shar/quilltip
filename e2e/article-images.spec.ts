@@ -4,7 +4,6 @@ import { expect, test, type Page } from '@playwright/test'
 import {
   AVATARS,
   OTHER_CONVEX_IMAGE,
-  PLAYLIST,
   REBUILT_EMBED,
   STORED_EMBED,
   OWN_IMAGE,
@@ -12,14 +11,14 @@ import {
   UNSPLASH_IMAGE,
 } from './fixtures/article-images/article'
 import { isAllowedImageSource } from '../lib/security/imageSources'
-import { imageSourceRefusal } from '../lib/security/imageSourceRefusal'
 
 /**
  * Article images load only from this deployment's file storage and the
  * listed hosts (#615). One article holds an own-storage image, an Unsplash
  * image and an image from another Convex deployment: the first two render
- * and the third does not, in the server HTML before scripts and in every
- * reader after scripts load. The page carries the app's own policy header.
+ * and the third does not, in the reading page HTML before scripts, and in
+ * Write's Read it and Write's editor after scripts load. The page carries
+ * the app's own policy header.
  *
  * The renderer check is the control and the policy header the second layer,
  * so each is shown alone: with no header (a response that did not pass the
@@ -99,6 +98,29 @@ async function shownImages(page: Page, reader: string) {
   return sources
 }
 
+/** Where the article shows: the reading page HTML, then Write's Read it
+ * and Write's editor, which render once scripts load. */
+const READERS = ['server', 'readit', 'writer'] as const
+const SCRIPTED = ['readit', 'writer'] as const
+
+/** Pastes HTML at the end of Write's editor, as the clipboard would. */
+async function pasteHtml(page: Page, html: string) {
+  const editor = page.locator('[data-reader="writer"] .ProseMirror')
+  await editor.evaluate((el: HTMLElement) => el.focus())
+  await page.keyboard.press('ControlOrMeta+End')
+  await editor.evaluate((el: HTMLElement, value: string) => {
+    const data = new DataTransfer()
+    data.setData('text/html', value)
+    el.dispatchEvent(
+      new ClipboardEvent('paste', {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+  }, html)
+}
+
 async function noSideScroll(page: Page) {
   expect(
     await page.evaluate(
@@ -111,7 +133,7 @@ for (const width of [375, 1440]) {
   test.describe(`at ${width} px`, () => {
     test.use({ viewport: { width, height: 900 } })
 
-    test('the server HTML shows the own-storage and Unsplash images and not the other', async ({
+    test('the reading page HTML shows the own-storage and Unsplash images and not the other', async ({
       page,
     }) => {
       const seen = await watch(page)
@@ -120,12 +142,10 @@ for (const width of [375, 1440]) {
         OWN_IMAGE,
         UNSPLASH_IMAGE,
       ])
-      // The refused image leaves an empty hidden block: nothing to see.
-      const hidden = page.locator(
-        '[data-reader="server"] [data-article-image-hidden]'
-      )
-      await expect(hidden).toHaveCount(1)
-      await expect(hidden).toBeHidden()
+      // The refused image leaves nothing behind: no element, no address.
+      await expect(
+        page.locator('[data-reader="server"] [src*="someone-else-456"]')
+      ).toHaveCount(0)
       await expect(page.locator('[data-reader="server"]')).toContainText(
         'After the images.'
       )
@@ -134,30 +154,28 @@ for (const width of [375, 1440]) {
       expect(seen.policyErrors).toEqual([])
     })
 
-    test('after scripts load, every reader shows the same two images and not the other', async ({
+    test('after scripts load, Read it and the editor show the same two images and not the other', async ({
       page,
     }) => {
       const seen = await watch(page)
       await page.goto('/')
-      for (const reader of ['client', 'highlight', 'writer']) {
+      for (const reader of SCRIPTED) {
         await expect(
           page.locator(`[data-reader="${reader}"] img`),
           reader
         ).toHaveCount(2)
       }
-      for (const reader of ['server', 'client', 'highlight', 'writer']) {
+      for (const reader of READERS) {
         expect(await shownImages(page, reader), reader).toEqual([
           OWN_IMAGE,
           UNSPLASH_IMAGE,
         ])
       }
-      await expect(
-        page.locator('[data-reader="highlight"] [data-article-image-hidden]')
-      ).toBeHidden()
-      // The writer sees why an image is missing, in its place.
-      await expect(page.locator('[data-reader="writer"]')).toContainText(
-        'This image is not shown. Images must be uploaded or come from an allowed host.'
-      )
+      // The writer sees that a picture is missing, in its place, with no
+      // address.
+      const refused = page.locator('[data-reader="writer"] [data-refused]')
+      await expect(refused).toHaveCount(1)
+      await expect(refused).toHaveText('Picture not shown')
       await noSideScroll(page)
       expect(seen.otherRequests).toEqual([])
       expect(seen.policyErrors).toEqual([])
@@ -180,13 +198,13 @@ for (const width of [375, 1440]) {
       // Every reader after scripts load, still without the header.
       const response = await page.goto('/?csp=0')
       expect(response?.headers()['content-security-policy']).toBeUndefined()
-      for (const reader of ['client', 'highlight', 'writer']) {
+      for (const reader of SCRIPTED) {
         await expect(
           page.locator(`[data-reader="${reader}"] img`),
           reader
         ).toHaveCount(2)
       }
-      for (const reader of ['server', 'client', 'highlight', 'writer']) {
+      for (const reader of READERS) {
         await expect(
           page.locator(`[data-reader="${reader}"] [src*="someone-else-456"]`),
           reader
@@ -199,7 +217,7 @@ for (const width of [375, 1440]) {
       expect(seen.otherRequests).toEqual([])
     })
 
-    test('with the renderer check off, the policy header alone blocks the outside image', async ({
+    test("with the reader's checks off, the policy header alone blocks the outside image", async ({
       page,
     }) => {
       const seen = await watch(page)
@@ -207,7 +225,12 @@ for (const width of [375, 1440]) {
       expect(response?.headers()['content-security-policy']).toContain(
         'img-src'
       )
-      for (const reader of ['server', 'client', 'highlight', 'writer']) {
+      // The editor checks a picture in its own node, which the fixture does
+      // not switch off: it still shows none.
+      await expect(
+        page.locator(`[data-reader="writer"] img[src="${OTHER_CONVEX_IMAGE}"]`)
+      ).toHaveCount(0)
+      for (const reader of ['server', 'readit']) {
         // The renderer emits the outside image: only the header stands.
         const outside = page.locator(
           `[data-reader="${reader}"] img[src="${OTHER_CONVEX_IMAGE}"]`
@@ -317,32 +340,43 @@ for (const width of [375, 1440]) {
     })
 
     // Video embeds (#633): the frame is built from the id, never stored.
-    test('every reader builds the video frame from its id on the no-cookie host', async ({
+    test('the reader builds the video frame from its id on the no-cookie host, and the editor shows a labelled block', async ({
       page,
     }) => {
       const seen = await watch(page)
       const raw = await (await page.request.get('/?js=0')).text()
       expect(raw).not.toContain(STORED_EMBED.replaceAll('&', '&amp;'))
+      expect(raw).not.toContain('list=')
       expect(raw).not.toContain('videoseries')
       await page.goto('/')
-      for (const reader of ['client', 'highlight', 'writer']) {
+      for (const reader of SCRIPTED) {
         await expect(
           page.locator(`[data-reader="${reader}"] img`),
           reader
         ).toHaveCount(2)
       }
-      for (const reader of ['server', 'client', 'highlight', 'writer']) {
+      for (const reader of ['server', 'readit']) {
+        // One frame: the playlist gets none.
         const frames = page.locator(`[data-reader="${reader}"] iframe`)
         await expect(frames, reader).toHaveCount(1)
         await expect(frames, reader).toHaveAttribute('src', REBUILT_EMBED)
-        // The playlist gets no frame: an empty hidden block.
-        await expect(
-          page.locator(
-            `[data-reader="${reader}"] [data-youtube-video][hidden]`
-          ),
-          reader
-        ).toHaveCount(1)
       }
+      // Read it sizes the player as the reading page does: the column's
+      // width, whatever the screen.
+      const body = await page
+        .locator('[data-reader="readit"] .qt-write__read-body')
+        .boundingBox()
+      const player = await page
+        .locator('[data-reader="readit"] iframe')
+        .boundingBox()
+      expect(player!.width).toBeLessThanOrEqual(body!.width + 0.5)
+      // No player while writing: a block naming the address a reader gets.
+      const writer = page.locator('[data-reader="writer"]')
+      await expect(writer.locator('iframe')).toHaveCount(0)
+      await expect(
+        writer.locator(`[data-video][data-src="${REBUILT_EMBED}"]`)
+      ).toHaveCount(1)
+      await expect(writer.locator('[data-video][data-src=""]')).toHaveCount(1)
       await expect.poll(() => seen.frameRequests.length).toBeGreaterThan(0)
       expect(
         seen.frameRequests.filter((url) => !url.startsWith(REBUILT_EMBED))
@@ -350,50 +384,45 @@ for (const width of [375, 1440]) {
       expect(seen.policyErrors).toEqual([])
     })
 
-    test('the video dialog refuses a playlist and keeps a video by its id', async ({
+    test('a pasted picture from another host is neither shown nor requested in the editor', async ({
       page,
     }) => {
-      await watch(page)
+      const seen = await watch(page)
       await page.goto('/')
-      const frames = page.locator('[data-reader="writer"] iframe')
-      await expect(frames).toHaveCount(1)
-      await page.getByRole('button', { name: 'Add a video' }).click()
-      const address = page.getByLabel('YouTube address')
-      await address.fill(PLAYLIST)
-      await page.getByRole('button', { name: 'Add video' }).click()
-      await expect(page.getByRole('alert')).toHaveText(
-        'Use the address of a YouTube video: a watch, youtu.be, shorts or live link. Playlists and channels cannot be added.'
+      const writer = page.locator('[data-reader="writer"]')
+      await expect(writer.locator('img')).toHaveCount(2)
+      await pasteHtml(
+        page,
+        `<p>Pasted words.</p><img src="${OTHER_CONVEX_IMAGE}" alt="Pasted">`
       )
-      await address.fill('https://youtu.be/dQw4w9WgXcQ?si=shared&t=5')
-      await page.getByRole('button', { name: 'Add video' }).click()
-      await expect(frames).toHaveCount(2)
-      await expect(frames.nth(1)).toHaveAttribute('src', REBUILT_EMBED)
+      await expect(writer).toContainText('Pasted words.')
+      await expect(writer.locator('[src*="someone-else-456"]')).toHaveCount(0)
+      await expect(writer.locator('img')).toHaveCount(2)
+      expect(seen.otherRequests).toEqual([])
+      expect(seen.policyErrors).toEqual([])
     })
 
-    test('the image dialog refuses an outside address and names what is allowed', async ({
+    test('a pasted player keeps only the address rebuilt from its id', async ({
       page,
     }) => {
-      await watch(page)
+      const seen = await watch(page)
       await page.goto('/')
-      await page.getByRole('button', { name: 'Add an image' }).click()
-      const address = page.getByLabel('Or use an image address')
-      await address.fill(OTHER_CONVEX_IMAGE)
-      await page.getByRole('button', { name: 'Add image from address' }).click()
-      await expect(page.getByRole('alert')).toHaveText(
-        imageSourceRefusal(OTHER_CONVEX_IMAGE)
+      const writer = page.locator('[data-reader="writer"]')
+      const rebuilt = writer.locator(
+        `[data-video][data-src="${REBUILT_EMBED}"]`
       )
-      // The host only, never the address.
-      await expect(page.getByRole('alert')).toContainText(
-        'An image from someone-else-456.convex.cloud cannot be used.'
+      await expect(rebuilt).toHaveCount(1)
+      await pasteHtml(
+        page,
+        `<div data-youtube-video=""><iframe src="${STORED_EMBED}"></iframe></div>`
       )
-      await expect(page.getByRole('alert')).not.toContainText('/api/storage/')
-      await expect(page.getByRole('alert')).toContainText(
-        'Images must be uploaded, or come from img.youtube.com, images.unsplash.com, plus.unsplash.com or arweave.net.'
-      )
-      // A listed host is accepted.
-      await address.fill(UNSPLASH_IMAGE)
-      await page.getByRole('button', { name: 'Add image from address' }).click()
-      await expect(page.locator('[data-reader="writer"] img')).toHaveCount(3)
+      await expect(rebuilt).toHaveCount(2)
+      await expect(writer.locator('iframe')).toHaveCount(0)
+      expect(await writer.innerHTML()).not.toContain('autoplay')
+      // The editor loads no player: the only frames are the reader's.
+      expect(
+        seen.frameRequests.filter((url) => !url.startsWith(REBUILT_EMBED))
+      ).toEqual([])
     })
   })
 }

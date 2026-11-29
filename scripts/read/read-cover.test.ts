@@ -14,17 +14,17 @@ it("keeps a cover in this deployment's storage", () => {
   expect(readCover(cover, sources)).toBe(cover)
 })
 
-it('a cover from another host counts as none', () => {
+it('a cover from an unlisted host counts as none', () => {
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', STORAGE)
   expect(readCover('https://tracker.example/pixel.png', sources)).toBeNull()
   expect(readCover(null, sources)).toBeNull()
   expect(readCover(undefined, sources)).toBeNull()
 })
 
-it("a host the site's rule lists is still held to the reading rule", () => {
+it('preserves the sizing query on a cover from a listed image host', () => {
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', STORAGE)
-  // Listed for older articles, but not this deployment's storage.
-  expect(readCover('https://images.unsplash.com/photo-1', sources)).toBeNull()
+  const cover = 'https://images.unsplash.com/photo-1?w=800&fit=crop'
+  expect(readCover(cover, sources)).toBe(cover)
 })
 
 it("a same-site path is no cover under the site's rule, as publishing refuses it", () => {
