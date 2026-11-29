@@ -164,7 +164,7 @@ test.describe('the main path: one prompt', () => {
     // The start sheet: the line as the hero, one decision.
     await expect(sheet(page)).toBeVisible()
     await expect(
-      sheet(page).getByRole('heading', { name: 'Tip this line $1' })
+      sheet(page).getByRole('heading', { name: 'Tip this line' })
     ).toBeVisible()
     await expect(sheet(page)).toContainText('to Tomás Reyes')
     await expect(sheet(page)).toContainText(LINE)
@@ -335,7 +335,7 @@ test.describe('when it stops', () => {
     expect(await prompts(page)).toEqual([])
   })
 
-  test('a browser with no passkeys: the email route, no prompt', async ({
+  test('a browser with no passkeys: a wallet or Keep reading, no email route, no prompt', async ({
     page,
     context,
     browserName,
@@ -346,8 +346,12 @@ test.describe('when it stops', () => {
     await expect(sheet(page)).toContainText(
       'This browser cannot make a passkey.'
     )
+    await expect(sheet(page)).not.toContainText(/email/i)
+    await expect(
+      sheet(page).getByRole('button', { name: 'Keep reading' })
+    ).toBeVisible()
     await sheet(page)
-      .getByRole('button', { name: 'Create an account with email' })
+      .getByRole('button', { name: 'Use a Stellar wallet' })
       .tap()
     await expect(page.locator('[data-fixture="sign-in"]')).toHaveAttribute(
       'data-mode',
@@ -380,17 +384,17 @@ test.describe('when it stops', () => {
     [
       'run-out',
       "Today's practice money has run out, so the tip was not sent.",
-      'Add money',
+      'Keep reading',
     ],
     [
       'had-today',
       "This account already had today's practice money, so the tip was not sent.",
-      'Add money',
+      'Keep reading',
     ],
     [
       'paused',
       'Practice money is paused right now, so the tip was not sent.',
-      'Add money',
+      'Keep reading',
     ],
   ] as const) {
     test(`the gift refused (${gift}): the account is ready, never "Sent", and a way on`, async ({
@@ -412,10 +416,13 @@ test.describe('when it stops', () => {
         page.getByRole('alert').filter({ hasText: '$1 was not sent.' })
       ).toHaveCount(1)
       await expect(caption(page)).toContainText('132 tips')
+      // One way on: keep reading. Add money would be practice money too.
+      await expect(
+        sheet(page).locator('.qt-newcomer__actions').getByRole('button')
+      ).toHaveText([primary])
       await sheet(page).getByRole('button', { name: primary }).tap()
-      await expect(page.locator('[data-fixture="add-money"]')).toContainText(
-        'need $1.00'
-      )
+      await expect(sheet(page)).toHaveCount(0)
+      await expect(page.locator('[data-fixture="add-money"]')).toHaveCount(0)
     })
   }
 
@@ -772,12 +779,12 @@ test.describe('@layout', () => {
       'a writer tip with the longest name',
       '?data=worst',
       false,
-      'Tip Aleksandra $1',
+      'Tip Aleksandra',
     ],
-    ['the longest line and name', '?data=worst', true, 'Tip this line $1'],
-    ['a right-to-left name', '?writer=rtl', true, 'Tip this line $1'],
-    ['an address for a name', '?writer=unbroken', false, 'Tip the writer $1'],
-    ['an emoji before the name', '?writer=emoji', false, 'Tip Mara $1'],
+    ['the longest line and name', '?data=worst', true, 'Tip this line'],
+    ['a right-to-left name', '?writer=rtl', true, 'Tip this line'],
+    ['an address for a name', '?writer=unbroken', false, 'Tip the writer'],
+    ['an emoji before the name', '?writer=emoji', false, 'Tip Mara'],
   ] as const)
     test(`worst case at 320 by 640, ${what}: nothing cut, every action on screen`, async ({
       page,
@@ -846,7 +853,7 @@ test.describe('@layout', () => {
     })
     expect(rows).toBeLessThanOrEqual(3)
     for (const part of [
-      sheet(page).getByRole('heading', { name: 'Tip this line $1' }),
+      sheet(page).getByRole('heading', { name: 'Tip this line' }),
       sheet(page).locator('.qt-newcomer__notice'),
       sheet(page).getByRole('button', { name: /Create a passkey and tip \$1/ }),
       sheet(page).getByRole('button', { name: 'I have an account' }),
@@ -1080,11 +1087,8 @@ test.describe('a reader on another phone', () => {
       'Practice money works on two new phones a day, and this is the third today, so the tip was not sent. It works on this phone tomorrow.'
     )
     await expect(
-      sheet(page).getByRole('button', { name: 'Add money' })
-    ).toBeVisible()
-    await expect(
-      sheet(page).getByRole('button', { name: 'Come back tomorrow' })
-    ).toBeVisible()
+      sheet(page).locator('.qt-newcomer__actions').getByRole('button')
+    ).toHaveText(['Keep reading'])
     expect(await prompts(page)).toEqual([])
   })
 
@@ -1100,8 +1104,8 @@ test.describe('a reader on another phone', () => {
       "Today's practice money has run out, so the tip was not sent."
     )
     await expect(
-      sheet(page).getByRole('button', { name: 'Add money' })
-    ).toBeVisible()
+      sheet(page).locator('.qt-newcomer__actions').getByRole('button')
+    ).toHaveText(['Keep reading'])
     await expect(
       page.getByRole('alert').filter({ hasText: '$1 was not sent.' })
     ).toHaveCount(1)

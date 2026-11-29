@@ -77,7 +77,6 @@ export const words = {
   stillOpeningLead: 'Your account is still opening.',
   stillOpeningRest: ' Nothing is sent from this press.',
   keepReading: 'Keep reading',
-  useEmail: 'Use email instead',
   tryAgain: 'Try again',
 
   // No passkey in this browser.
@@ -88,9 +87,6 @@ export const words = {
   copyLink: 'Copy link',
   linkCopied: 'Link copied. Paste it in your browser.',
   oldLead: 'This browser cannot make a passkey.',
-  oldRest:
-    ' You can create an account with email, and add money from a Stellar wallet.',
-  createWithEmail: 'Create an account with email',
 
   // No practice money before the press.
   noGiftLead: 'Practice money is not available right now,',
@@ -135,9 +131,6 @@ export const words = {
   } satisfies Record<Refusal, string>,
   comesTomorrow: 'Practice money comes again tomorrow.',
   worksTomorrow: 'It works on this phone tomorrow.',
-  addMoney: 'Add money',
-  comeBackTomorrow: 'Come back tomorrow',
-  comeBackLater: 'Come back later',
   tryTip: (tip: string) => `Try again: tip ${tip}`,
 
   // A phone that never had the practice money's key gets it with no prompt,

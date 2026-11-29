@@ -328,12 +328,12 @@ describe('the title, the stylesheet, testnet once', () => {
       fullwidthAt: title('mara＠example.com'),
       line: title('Tomás Reyes', true),
     }).toEqual({
-      plain: 'Tip Tomás $1',
-      emoji: 'Tip Mara $1',
-      email: 'Tip the writer $1',
-      long: 'Tip the writer $1',
-      fullwidthAt: 'Tip the writer $1',
-      line: 'Tip this line $1',
+      plain: 'Tip Tomás',
+      emoji: 'Tip Mara',
+      email: 'Tip the writer',
+      long: 'Tip the writer',
+      fullwidthAt: 'Tip the writer',
+      line: 'Tip this line',
     })
   })
 

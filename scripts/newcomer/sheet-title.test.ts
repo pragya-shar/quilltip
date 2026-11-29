@@ -15,8 +15,8 @@ const intent = (writer: string, passage = false) => ({
 })
 
 describe('the first tip sheet title, drawn before its code loads', () => {
-  it('names the line when a line is chosen', () => {
-    expect(title(intent('Tomás Reyes', true))).toBe('Tip this line $1')
+  it('names the line when a line is chosen, without the amount', () => {
+    expect(title(intent('Tomás Reyes', true))).toBe('Tip this line')
   })
 
   it('names the writer as the tip bar does (system/money/tip firstName)', () => {
@@ -26,9 +26,9 @@ describe('the first tip sheet title, drawn before its code loads', () => {
       'bartholomew.fitzgerald@northwind-industries-holdings.example.com',
       'Wolfeschlegelsteinhausen Smith',
     ])
-      expect(title(intent(writer))).toBe(`Tip ${firstName(writer)} $1`)
-    expect(title(intent('🌿 Mara Ito'))).toBe('Tip Mara $1')
-    expect(title(intent('mara@example.com'))).toBe('Tip the writer $1')
+      expect(title(intent(writer))).toBe(`Tip ${firstName(writer)}`)
+    expect(title(intent('🌿 Mara Ito'))).toBe('Tip Mara')
+    expect(title(intent('mara@example.com'))).toBe('Tip the writer')
   })
 
   it('falls back when the intent cannot be read', () => {

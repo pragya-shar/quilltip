@@ -12,18 +12,17 @@ function text(value: unknown, max: number): string | null {
 
 /**
  * The title, drawn before the sheet's code loads: the act the reader
- * pressed, in the button's words. The body checks the whole intent.
+ * pressed, without the amount (the notice and the button that sends state
+ * it). The body checks the whole intent.
  */
 function title(props: Props): string {
   try {
     const intent = props?.intent as Record<string, unknown> | null | undefined
-    const amount = intent?.amount as Record<string, unknown> | null | undefined
-    const shown = text(amount?.short, 16) ?? text(amount?.display, 16)
-    if (intent?.kind === 'tip' && shown) {
-      if (intent.passage) return `Tip this line ${shown}`
+    if (intent?.kind === 'tip') {
+      if (intent.passage) return 'Tip this line'
       // The writer as the tip bar's button names them.
       const writer = text(intent.writer, 120)
-      if (writer) return `Tip ${firstName(writer)} ${shown}`
+      if (writer) return `Tip ${firstName(writer)}`
     }
   } catch {
     // A value whose reading throws is no intent.

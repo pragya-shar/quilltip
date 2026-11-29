@@ -205,7 +205,7 @@ describe('the system sheet', () => {
     expect(s.services.prepare).toHaveBeenCalledTimes(2)
   })
 
-  it('unsupported after all: the email route', async () => {
+  it('unsupported after all: the no-passkey view', async () => {
     const s = await opened(
       setup({
         createPasskey: vi.fn(() =>

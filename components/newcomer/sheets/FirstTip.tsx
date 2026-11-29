@@ -249,19 +249,22 @@ export default function FirstTipBody({
             <>
               <p className="qt-newcomer__notice">
                 <strong>{words.oldLead}</strong>
-                {words.oldRest}
               </p>
+              {/* No email route: an account by email has no way to tip
+                  without a wallet. */}
               <div className="qt-newcomer__actions">
                 <Button
                   variant="primary"
                   size="l"
                   block
                   data-autofocus
-                  onClick={() => toSignIn('create')}
+                  onClick={toWallet}
                 >
-                  {words.createWithEmail}
+                  {words.useWallet}
                 </Button>
-                {haveAccount}
+                <Button variant="quiet" size="l" block onClick={close}>
+                  {words.keepReading}
+                </Button>
               </div>
             </>
           )}
@@ -361,30 +364,22 @@ export default function FirstTipBody({
             ) : null}
           </p>
           <div className="qt-newcomer__actions">
+            {/* A passkey reader adds no money of their own, and practice
+                money is what was refused: no Add money here. */}
             {network ? (
-              <Button variant="primary" size="l" block onClick={flow.retry}>
-                {words.tryTip(tip)}
-              </Button>
+              <>
+                <Button variant="primary" size="l" block onClick={flow.retry}>
+                  {words.tryTip(tip)}
+                </Button>
+                <Button variant="quiet" size="l" block onClick={close}>
+                  {words.notNow}
+                </Button>
+              </>
             ) : (
-              <Button
-                variant="primary"
-                size="l"
-                block
-                onClick={() => {
-                  close()
-                  sheetStack.open('add-money', { need: intent.amount })
-                }}
-              >
-                {words.addMoney}
+              <Button variant="primary" size="l" block onClick={close}>
+                {words.keepReading}
               </Button>
             )}
-            <Button variant="quiet" size="l" block onClick={close}>
-              {network
-                ? words.notNow
-                : tomorrow
-                  ? words.comeBackTomorrow
-                  : words.comeBackLater}
-            </Button>
           </div>
         </div>
       )
@@ -514,18 +509,7 @@ export default function FirstTipBody({
               </Button>
             ) : null}
             {/* Signed in already: no sign-in, no other account to make. */}
-            {asGift ? null : note === 'failed' ? (
-              <Button
-                variant="quiet"
-                size="l"
-                block
-                onClick={() => toSignIn('create')}
-              >
-                {words.useEmail}
-              </Button>
-            ) : (
-              haveAccount
-            )}
+            {asGift ? null : haveAccount}
           </div>
           {fine}
           {asGift ? null : wallet}
