@@ -1087,6 +1087,17 @@ describe('a Tab state that is no longer refreshed', () => {
     expect(evaluateTabReadiness(process.env, never, T0).ready).toBe(false)
   })
 
+  async function topUpWithFreshPrice(t: T, readerId: Id<'users'>) {
+    // Only the Tab refresh is delayed in these tests. The price feed is healthy.
+    await t.mutation(internal.xlmPrice.upsertXlmPriceCache, {
+      priceUsd: 1,
+      source: 'test',
+    })
+    return errorCode(
+      as(t, readerId).mutation(api.tabs.prepareDeposit, { amount: '10000000' })
+    )
+  }
+
   it('a top-up is refused once refreshes have stopped, while the reads still say ready; a refresh brings it back', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
@@ -1100,22 +1111,16 @@ describe('a Tab state that is no longer refreshed', () => {
         now: T0,
       })
     })
-    const topUp = () =>
-      errorCode(
-        as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
-          amount: '10000000',
-        })
-      )
     const reads = async () =>
       (await t.query(api.chain.config.getChainConfig, {})).tabReady
     // The state was read at T0 and no refresh has been stored since.
     vi.setSystemTime(T0 + 135 * MIN)
-    expect(await topUp()).toBe('no error')
+    expect(await topUpWithFreshPrice(t, s.readerId)).toBe('no error')
     vi.setSystemTime(T0 + 135 * MIN + 1)
-    expect(await topUp()).toBe('TAB_NOT_READY')
+    expect(await topUpWithFreshPrice(t, s.readerId)).toBe('TAB_NOT_READY')
     expect(await reads()).toBe(true)
     vi.setSystemTime(T0 + 7 * 24 * 60 * MIN)
-    expect(await topUp()).toBe('TAB_NOT_READY')
+    expect(await topUpWithFreshPrice(t, s.readerId)).toBe('TAB_NOT_READY')
     // A refresh that reads the Tab whole makes it ready again.
     await t.mutation(internal.chain.config.storeChainConfig, {
       network: 'TESTNET',
@@ -1128,7 +1133,7 @@ describe('a Tab state that is no longer refreshed', () => {
       paused: { core: false, tab: false },
       startedAt: Date.now(),
     })
-    expect(await topUp()).toBe('no error')
+    expect(await topUpWithFreshPrice(t, s.readerId)).toBe('no error')
   })
 
   it('one missed hourly refresh still reads ready, for reads and for a top-up', async () => {
@@ -1144,12 +1149,6 @@ describe('a Tab state that is no longer refreshed', () => {
         now: T0,
       })
     })
-    const topUp = () =>
-      errorCode(
-        as(t, s.readerId).mutation(api.tabs.prepareDeposit, {
-          amount: '10000000',
-        })
-      )
     const reads = async () =>
       (await t.query(api.chain.config.getChainConfig, {})).tabReady
     // The refresh an hour after the last whole read fails on the Tab.
@@ -1167,7 +1166,9 @@ describe('a Tab state that is no longer refreshed', () => {
     for (const minutes of [61, 119, 120, 134]) {
       vi.setSystemTime(T0 + minutes * MIN)
       expect(await reads(), `${minutes} min`).toBe(true)
-      expect(await topUp(), `${minutes} min`).toBe('no error')
+      expect(await topUpWithFreshPrice(t, s.readerId), `${minutes} min`).toBe(
+        'no error'
+      )
     }
   })
 
