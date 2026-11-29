@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
 import {
-  TIP_OUTCOMES,
-  phaseAfterFailure,
   phaseAfterReceipt,
   type AcceptedReceipt,
   tipButtonLabel,
   tipNote,
-  tipOutcome,
 } from '@/system/money/tip'
+import {
+  TIP_OUTCOMES,
+  phaseAfterFailure,
+  tipOutcome,
+} from '@/system/money/tipOutcome'
 
 // Three outcomes, never two: money back is promised only on a confirmed
 // refusal, and a tip whose answer was lost says so.
@@ -66,7 +68,6 @@ describe('the outcome of each failure code', () => {
       'TAB_RETRY_EXHAUSTED',
       'two fresh prepares asked for; any earlier submit was refused',
     ],
-    ['UNAUTHENTICATED', 'the session refused the submit'],
     ['NOT_SENT', 'the send threw before the submit was called'],
     [
       'EXPIRED_CONFIRMED',
@@ -79,6 +80,10 @@ describe('the outcome of each failure code', () => {
   it.each([
     ['ERROR', 'a throw in the send can come after the submit left'],
     ['EXPIRED', 'missing from the newest receipts is no proof it was refused'],
+    [
+      'UNAUTHENTICATED',
+      'the server checks the session before it looks for an earlier submit',
+    ],
   ])('%s stays not known: %s', (code) => {
     expect(tipOutcome(code)).toBe('unknown')
     const state = phaseAfterFailure(code, one)

@@ -3,11 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
-import {
-  phaseAfterFailure,
-  phaseAfterReceipt,
-  type TipControlPhase,
-} from '@/system/money/tip'
+import { phaseAfterReceipt, type TipControlPhase } from '@/system/money/tip'
+import { phaseAfterFailure } from '@/system/money/tipOutcome'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true

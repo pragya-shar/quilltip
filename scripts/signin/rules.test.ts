@@ -111,6 +111,11 @@ describe('return paths are same-site paths only', () => {
     expect(sameSitePath(path, '/fallback')).toBe('/fallback')
   })
 
+  it('refuses a control character anywhere, the query included', () => {
+    expect(sameSitePath('/a?b\u0000', '/f')).toBe('/f')
+    expect(sameSitePath('/a#b\u007f', '/f')).toBe('/f')
+  })
+
   // A browser removes dot segments first: each of these resolves to a
   // pathname starting "//", another host once used as a link.
   it.each(RESOLVES_OFF_SITE)(
@@ -464,6 +469,10 @@ describe('errors are plain and specific', () => {
     expect(authFailure({ data: 'INVALID_PASSWORD' }, 'create')).toEqual({
       field: 'password',
       message: AUTH_MESSAGES.weakPassword,
+    })
+    expect(authFailure({ data: 'INVALID_EMAIL' }, 'create')).toEqual({
+      field: 'email',
+      message: AUTH_MESSAGES.invalidEmail,
     })
   })
 

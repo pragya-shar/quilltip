@@ -202,6 +202,29 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('practice money while the old Tab setting is set', () => {
+  it.each(['x', '0', 'on'])(
+    'any value that is not blank (%s) refuses grants',
+    async (value) => {
+      const { as } = await setup({ TAB_PRE_GRANT_WASM: value })
+      expect((await first(as)).code).toBe('PRACTICE_NOT_READY')
+    }
+  )
+
+  it('readiness fails with its cause, and a grant is refused before anything is reserved', async () => {
+    const { t, as } = await setup({
+      TAB_PRE_GRANT_WASM:
+        '2773ff1ef9c979a69f3977056da0a7339b600c620c9e1b44cdfd1ecc96cc207f',
+    })
+    const r = await t.action(internal.practice.checkReadiness, {})
+    expect(r?.failed).toContain('pre_grant_wasm_set')
+    const g = await first(as)
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+    expect(await grants(t)).toEqual([])
+    expect(node.sent).toEqual([])
+  })
+})
+
 describe('the treasury readiness fails closed', () => {
   const cases: [
     string,

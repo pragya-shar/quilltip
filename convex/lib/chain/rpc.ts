@@ -106,6 +106,11 @@ export type SimulateTransactionResult = {
   minResourceFee: string | null
   /** The simulation's diagnostic events, base64 XDR (empty when none). */
   events: string[]
+  /**
+   * Base64 `SorobanTransactionData` of a successful simulation (its
+   * footprint names the contract code it ran), or null.
+   */
+  transactionData: string | null
 }
 
 export type RpcClient = {
@@ -333,6 +338,8 @@ export function createRpcClient(options: {
         events: Array.isArray(r.events)
           ? r.events.filter((e): e is string => typeof e === 'string')
           : [],
+        transactionData:
+          typeof r.transactionData === 'string' ? r.transactionData : null,
       }
     },
   }
