@@ -11,7 +11,8 @@
  *   the request itself failed before `fn` started: `fn` did not run.
  *   Callers then do nothing that needs the lock.
  * - `ran: false, reason: 'aborted'`: `signal` ended the wait; `fn` did not
- *   run.
+ *   run. With `ifAvailable` the signal is not passed on: Web Locks refuse
+ *   the two together, and such a request never waits.
  * - `ran: false, reason: 'lost'`: the lock was taken away after `fn`
  *   started (another context stole it, or the page is being torn down).
  *   `fn` may still be running: its outcome is not known here.
@@ -96,7 +97,11 @@ export async function withCrossTabLock<T>(
       {
         mode: 'exclusive',
         ifAvailable: options.ifAvailable === true,
-        ...(options.signal ? { signal: options.signal } : {}),
+        // Web Locks refuse a signal beside `ifAvailable` (NotSupportedError);
+        // such a request never waits, so there is nothing to abort.
+        ...(options.signal && !options.ifAvailable
+          ? { signal: options.signal }
+          : {}),
       },
       async (lock) => {
         if (lock === null) return
