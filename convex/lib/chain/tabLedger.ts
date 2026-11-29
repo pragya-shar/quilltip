@@ -67,6 +67,11 @@ export const TAB_PREPARE_TTL_MS = 300_000
 /** A cached XLM price older than this is not used to price a tab tip. */
 export const TAB_PRICE_MAX_AGE_MS = 30 * 60 * 1000
 /**
+ * How far ahead of the server's clock a price's time may be: the price is
+ * stamped by the action that read it, whose clock can run a little ahead.
+ */
+export const TAB_PRICE_CLOCK_SKEW_MS = 5_000
+/**
  * A reader's limits are set in dollars: the most one tip may be, and the
  * most a day's tips may add up to, converted to XLM at the price the tip is
  * quoted at. `TAB_TIP_MAX_CENTS` and `TAB_DAILY_LIMIT_CENTS` change them.
@@ -268,20 +273,30 @@ export async function indexedLedger(
  * server's clock: the client converts with that price, so a wrong browser
  * clock cannot make an old price convert.
  */
+/**
+ * A price a tab request may use: a positive finite figure, read at most
+ * `TAB_PRICE_MAX_AGE_MS` ago. A time further ahead than the clock skew, or
+ * not a number, is no usable price either.
+ */
+export function tabPriceIsFresh(
+  price: { priceUsd: number; fetchedAt: number },
+  now: number
+): boolean {
+  return (
+    price.priceUsd > 0 &&
+    Number.isFinite(price.priceUsd) &&
+    Number.isFinite(price.fetchedAt) &&
+    price.fetchedAt - now <= TAB_PRICE_CLOCK_SKEW_MS &&
+    now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS
+  )
+}
+
 export async function requireFreshPrice(
   ctx: QueryCtx,
   now: number
 ): Promise<void> {
   const price = await ctx.db.query('xlmPriceCache').first()
-  // A time in the future, or not a number, is no usable price either.
-  if (
-    !price ||
-    !(price.priceUsd > 0) ||
-    !Number.isFinite(price.priceUsd) ||
-    !Number.isFinite(price.fetchedAt) ||
-    price.fetchedAt > now ||
-    !(now - price.fetchedAt <= TAB_PRICE_MAX_AGE_MS)
-  )
+  if (!price || !tabPriceIsFresh(price, now))
     tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
 }
 
