@@ -216,6 +216,11 @@ const CASES: Array<{
     cause: 'acceptor_not_listed',
     setUp: async () => void vi.stubEnv('TAB_ACCEPTOR_SECRET', 'ef'.repeat(32)),
   },
+  {
+    // The Tab's own config says it holds another token than the settings.
+    cause: 'token_mismatch',
+    setUp: (t) => patchConfig(t, { tabTokenContractId: CORE }),
+  },
 ]
 
 describe('tab tip readiness (#692)', () => {
@@ -536,6 +541,9 @@ describe('tab tip readiness (#692)', () => {
     const u32 = (n: number) => nativeToScVal(n, { type: 'u32' })
     const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' })
     let rolesDown = false
+    /** The Tab's `config().token`: an address, or null for a malformed value. */
+    let tabToken: string | null = TOKEN
+    let configDown = false
     const fetch = fakeRpcFetch((method, params) => {
       if (method !== 'simulateTransaction') throw new Error(method)
       const bytes = Buffer.from(
@@ -553,6 +561,9 @@ describe('tab tip readiness (#692)', () => {
       if (rolesDown && fn === 'get_role_member_count') {
         throw new Error('role read failed')
       }
+      if (configDown && fn === 'config') {
+        throw new Error('config read failed')
+      }
       const retval =
         fn === 'get_role_member_count'
           ? u32(1)
@@ -565,6 +576,13 @@ describe('tab tip readiness (#692)', () => {
                     val: xdr.ScVal.scvVec([
                       xdr.ScVal.scvBytes(Buffer.from(ACCEPTOR_PUBLIC, 'hex')),
                     ]),
+                  }),
+                  new xdr.ScMapEntry({
+                    key: xdr.ScVal.scvSymbol('token'),
+                    val:
+                      tabToken === null
+                        ? xdr.ScVal.scvSymbol('not_an_address')
+                        : new Address(tabToken).toScVal(),
                   }),
                 ])
               : fn === 'paused'
@@ -584,6 +602,9 @@ describe('tab tip readiness (#692)', () => {
       async (ctx) => (await ctx.db.query('chainConfig').first())!
     )
     expect(row.tabSettlers).toEqual([SETTLER.publicKey()])
+    // What the Tab itself holds, beside the settings' word.
+    expect(row.tabTokenContractId).toBe(TOKEN)
+    expect(row.tokenContractId).toBe(TOKEN)
     expect(row.tabStateReadAt).toBe(T0)
     expect(row.lastError ?? null).toBeNull()
     expect((await t.query(api.chain.config.getChainConfig, {})).tabReady).toBe(
@@ -629,6 +650,114 @@ describe('tab tip readiness (#692)', () => {
       'TAB_NOT_READY_ACCEPTOR_NOT_LISTED',
     ])
     expectNoSecret(errors.mock.calls.flat().map(String).join('\n'))
+
+    // A Tab that holds another token than the settings name: not ready, and
+    // the refresh logs the cause; the row keeps what the Tab holds.
+    vi.stubEnv('TAB_SETTLER_SECRET', SETTLER.secret())
+    vi.stubEnv('TAB_ACCEPTOR_SECRET', ACCEPTOR_SEED)
+    tabToken = CORE
+    errors.mockClear()
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    const mismatch = () =>
+      codes().filter((l) => l.includes('TAB_NOT_READY_TOKEN_MISMATCH'))
+    expect(mismatch().map((l) => JSON.parse(l))).toEqual([
+      { code: 'TAB_NOT_READY_TOKEN_MISMATCH', source: 'refresh' },
+    ])
+    expect((await t.query(api.chain.config.getChainConfig, {})).tabReady).toBe(
+      false
+    )
+    expect(
+      (await t.query(internal.chain.tabReadiness.read, {})).causes
+    ).toEqual(['token_mismatch'])
+    const other = await t.run(
+      async (ctx) => (await ctx.db.query('chainConfig').first())!
+    )
+    expect(other.tabTokenContractId).toBe(CORE)
+    // A token that is not an address: the stored token stays and the Tab
+    // does not count as read whole, so a kept mismatch keeps refusing (it
+    // never turns back to ready on a bad read) and a kept good token ages
+    // out with the rest of the Tab state. The refresh says why.
+    const before = other.tabStateReadAt
+    for (const bad of [null, SETTLER.publicKey()]) {
+      // null: not an address at all; a G address: not a contract.
+      tabToken = bad
+      vi.advanceTimersByTime(60_000)
+      errors.mockClear()
+      await t.action(internal.chain.config.refreshChainConfig, {})
+      const kept2 = await t.run(
+        async (ctx) => (await ctx.db.query('chainConfig').first())!
+      )
+      expect(kept2.tabTokenContractId, String(bad)).toBe(CORE)
+      expect(kept2.tabStateReadAt, String(bad)).toBe(before)
+      expect(kept2.tabAcceptorKeys).toEqual([ACCEPTOR_PUBLIC])
+      expect(kept2.lastError).toContain(
+        'config: token is not a contract address'
+      )
+      expect(mismatch(), String(bad)).toHaveLength(1)
+      expect(
+        (await t.query(api.chain.config.getChainConfig, {})).tabReady
+      ).toBe(false)
+    }
+    // A whole-view failure keeps the last token too.
+    configDown = true
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    const viewDown = await t.run(
+      async (ctx) => (await ctx.db.query('chainConfig').first())!
+    )
+    expect(viewDown.tabTokenContractId).toBe(CORE)
+    expect(viewDown.tabStateReadAt).toBe(before)
+    configDown = false
+    tabToken = TOKEN
+    errors.mockClear()
+    await t.action(internal.chain.config.refreshChainConfig, {})
+    expect(mismatch()).toEqual([])
+    expect((await t.query(api.chain.config.getChainConfig, {})).tabReady).toBe(
+      true
+    )
+  })
+})
+
+describe('the token the Tab holds', () => {
+  const store = (
+    t: T,
+    o: {
+      tab: string
+      token?: string
+      startedAt: number
+    }
+  ) =>
+    t.mutation(internal.chain.config.storeChainConfig, {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      coreContractId: CORE,
+      tabContractId: o.tab,
+      tokenContractId: TOKEN,
+      tabAcceptorKeys: [ACCEPTOR_PUBLIC],
+      tabSettlers: [SETTLER.publicKey()],
+      ...(o.token === undefined ? {} : { tabTokenContractId: o.token }),
+      tabStateReadAt: o.startedAt,
+      paused: { core: false, tab: false },
+      startedAt: o.startedAt,
+    })
+  const row = (t: T) =>
+    t.run(async (ctx) => (await ctx.db.query('chainConfig').first())!)
+
+  it('a new Tab whose token read failed has no token, never the previous Tab’s', async () => {
+    const t = convexTest(schema, modules)
+    await store(t, { tab: TAB, token: CORE, startedAt: T0 })
+    expect((await row(t)).tabTokenContractId).toBe(CORE)
+    vi.setSystemTime(T0 + 1_000)
+    await store(t, { tab: TOKEN, startedAt: T0 + 1_000 })
+    expect((await row(t)).tabContractId).toBe(TOKEN)
+    expect((await row(t)).tabTokenContractId).toBeUndefined()
+  })
+
+  it('the same Tab keeps its token when no token was read', async () => {
+    const t = convexTest(schema, modules)
+    await store(t, { tab: TAB, token: CORE, startedAt: T0 })
+    vi.setSystemTime(T0 + 1_000)
+    await store(t, { tab: TAB, startedAt: T0 + 1_000 })
+    expect((await row(t)).tabTokenContractId).toBe(CORE)
   })
 })
 
@@ -700,6 +829,10 @@ describe('two refreshes that overlap', () => {
                     val: xdr.ScVal.scvVec([
                       xdr.ScVal.scvBytes(Buffer.from(ACCEPTOR_PUBLIC, 'hex')),
                     ]),
+                  }),
+                  new xdr.ScMapEntry({
+                    key: xdr.ScVal.scvSymbol('token'),
+                    val: new Address(TOKEN).toScVal(),
                   }),
                 ])
               : fn === 'paused'
@@ -1332,6 +1465,67 @@ describe('a Tab state that is no longer refreshed', () => {
         String(c[0]).includes(TAB_STATE_STALE_LOG_CODE)
       )
     ).toEqual([])
+  })
+
+  it('with a Tab that holds another token, refuses a top-up and never what a reader needs to leave', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await t.run(async (ctx) => {
+      await insertTabAccount(ctx, {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        userId: s.readerId,
+        readerAddress: READER.publicKey(),
+        tabContractId: TAB,
+        now: T0,
+      })
+      const account = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.insert('tabSessionKeys', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        tabAccountId: account._id,
+        keyId: 7,
+        publicKey: 'ab'.repeat(32),
+        validUntilLedger: LEDGER + 1000,
+        spendLimit: '10000000',
+        spentOnChain: '0',
+        acceptedTotal: '0',
+        revoked: false,
+        extractable: false,
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const reader = as(t, s.readerId)
+    // The Tab's own config says it holds another token than the settings.
+    await patchConfig(t, { tabTokenContractId: CORE })
+    expect(
+      await errorCode(
+        reader.mutation(api.tabs.prepareDeposit, { amount: '10000000' })
+      )
+    ).toBe('TAB_NOT_READY')
+    errors.mockClear()
+    expect(
+      await errorCode(reader.mutation(api.tabs.prepareWithdrawStart, {}))
+    ).toBe('no error')
+    expect(
+      await errorCode(reader.mutation(api.tabs.prepareRevokeKey, { keyId: 7 }))
+    ).toBe('no error')
+    // No withdrawal is pending yet, so this one answers that, not readiness.
+    expect(await errorCode(reader.mutation(api.tabs.prepareWithdraw, {}))).toBe(
+      'TAB_NO_WITHDRAWAL'
+    )
+    await t.run(async (ctx) => {
+      const account = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(account._id, {
+        status: 'CLOSING',
+        withdrawUnlockLedger: LEDGER + 10,
+      })
+    })
+    expect(await errorCode(reader.mutation(api.tabs.prepareWithdraw, {}))).toBe(
+      'no error'
+    )
   })
 
   it('no read moves with the clock: the public ones, the operator one and the command line one', async () => {
