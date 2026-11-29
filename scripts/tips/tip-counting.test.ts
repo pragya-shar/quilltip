@@ -7,6 +7,7 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
 import { AGGREGATE_LIMIT, countsAsPaid } from '../../convex/lib/tipReads'
 import { AUTHOR, CORE, TIPPER, TOKEN } from '../chain/fixtures'
 
@@ -216,11 +217,17 @@ const COUNTED = [
   'tab settled',
 ]
 
-async function insertTip(t: T, s: Seeded, table: Table, kind: Kind) {
+async function insertTip(
+  t: T,
+  s: Seeded,
+  table: Table,
+  kind: Kind,
+  tipperId: Id<'users'> = s.readerId
+) {
   return t.run(async ({ db }) => {
     const row = {
       articleId: s.articleId,
-      tipperId: s.readerId,
+      tipperId,
       authorId: s.authorId,
       articleTitle: 'Words',
       articleSlug: 'words',
@@ -522,4 +529,83 @@ describe('one rule for which tips count (#712)', () => {
       await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
     ).toMatchObject({ totalTips: AGGREGATE_LIMIT, complete: false })
   }, 60_000)
+
+  it('above AGGREGATE_LIMIT rows on one passage the library stats are a lower bound', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    const v1 = KINDS[0]!
+    const insertPassages = (count: number) =>
+      t.run(async ({ db }) => {
+        for (let i = 0; i < count; i += 1) {
+          await db.insert('highlightTips', {
+            highlightId: PASSAGE,
+            articleId: s.articleId,
+            tipperId: s.readerId,
+            authorId: s.authorId,
+            highlightText: 'words',
+            articleTitle: 'Words',
+            articleSlug: 'words',
+            amountUsd: v1.cents / 100,
+            amountCents: v1.cents,
+            startOffset: 0,
+            endOffset: 5,
+            status: 'CONFIRMED',
+            verifiedAt: T0,
+            createdAt: T0,
+            updatedAt: T0,
+          })
+        }
+      })
+    await insertPassages(AGGREGATE_LIMIT)
+    expect(await passageLibraryStats(t, s)).toEqual({
+      count: AGGREGATE_LIMIT,
+      totalUsd: (AGGREGATE_LIMIT * v1.cents) / 100,
+      hasTips: true,
+      complete: true,
+    })
+    await insertPassages(1)
+    expect(await passageLibraryStats(t, s)).toEqual({
+      count: AGGREGATE_LIMIT,
+      totalUsd: (AGGREGATE_LIMIT * v1.cents) / 100,
+      hasTips: true,
+      complete: false,
+    })
+  }, 60_000)
+
+  it('a tipper whose only rows do not count is not a unique tipper', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    const other = await t.run(({ db }) =>
+      db.insert('users', {
+        username: 'other-reader',
+        email: 'other-reader@example.test',
+        createdAt: T0,
+        updatedAt: T0,
+      })
+    )
+    const byName = (name: string) => KINDS.find((k) => k.name === name)!
+    for (const table of ['tips', 'highlightTips'] as const) {
+      // The reader: counted rows.
+      await insertTip(t, s, table, byName('v2 confirmed'))
+      await insertTip(t, s, table, byName('tab settled'))
+      // Another reader: only rows that do not count.
+      await insertTip(t, s, table, byName('tab prepared'), other)
+      await insertTip(t, s, table, byName('v2 mismatch, needs review'), other)
+      await insertTip(t, s, table, byName('tab accepted'), other)
+    }
+    expect(
+      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+    ).toMatchObject({ totalTips: 2, uniqueTippers: 1 })
+    expect(
+      await t.query(api.highlightTips.getArticleStats, {
+        articleId: s.articleId,
+      })
+    ).toMatchObject({ totalTips: 2, uniqueTippers: 1 })
+
+    // A counted row by the other reader makes two.
+    await insertTip(t, s, 'tips', byName('v2 confirmed'), other)
+    expect(
+      await t.query(api.tips.getArticleTipStats, { articleId: s.articleId })
+    ).toMatchObject({ totalTips: 3, uniqueTippers: 2 })
+  })
 })
