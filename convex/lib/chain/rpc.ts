@@ -104,6 +104,8 @@ export type SimulateTransactionResult = {
   /** Base64 `ScVal` XDR of the return value, when simulation succeeded. */
   retvalXdr: string | null
   minResourceFee: string | null
+  /** The simulation's diagnostic events, base64 XDR (empty when none). */
+  events: string[]
 }
 
 export type RpcClient = {
@@ -328,6 +330,9 @@ export function createRpcClient(options: {
         retvalXdr: first && typeof first.xdr === 'string' ? first.xdr : null,
         minResourceFee:
           typeof r.minResourceFee === 'string' ? r.minResourceFee : null,
+        events: Array.isArray(r.events)
+          ? r.events.filter((e): e is string => typeof e === 'string')
+          : [],
       }
     },
   }

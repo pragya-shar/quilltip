@@ -131,6 +131,32 @@ describe('a writer whose newest article the reader finished offers an older one'
     expect(result.opening!.articleId).toBe(older)
   })
 
+  test('after a one-paragraph article is held as the fallback, the older article still opens', async () => {
+    // Newest first: solo's finished newest, then a one-paragraph article
+    // (the fallback), then solo's older one. The older one is read past the
+    // fallback because it outranks the finished one it replaces.
+    const t = convexTest(schema, modules)
+    const [newest, short, older] = await t.run(async (ctx) => {
+      const w = await writer(ctx, 'solo', 'Solo')
+      const other = await writer(ctx, 'brief', 'Brief')
+      return [
+        await article(ctx, w, 'solo', 'newest', NOW - 24 * HOUR),
+        await article(ctx, other, 'brief', 'short', NOW - 36 * HOUR, {
+          content: body(1, 3, 'short '),
+        }),
+        await article(ctx, w, 'solo', 'older', NOW - 48 * HOUR),
+      ]
+    })
+    const plain = await t.query(api.today.opening, { at: NOW })
+    expect(plain.opening!.articleId).toBe(newest)
+    const result = await t.query(api.today.opening, {
+      at: NOW,
+      exclude: [newest!],
+    })
+    expect(result.opening!.articleId).toBe(older)
+    expect(result.opening!.articleId).not.toBe(short)
+  })
+
   test('two writers: the unfinished tippable article opens before one with tips off', async () => {
     const t = convexTest(schema, modules)
     const ids = await t.run(async (ctx) => {

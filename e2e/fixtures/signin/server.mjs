@@ -7,6 +7,7 @@
 // no secrets.
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { buildIconSprite } from '../../../system/iconSprite.ts'
 import { tmpdir } from 'node:os'
 
 const PORT = Number(process.env.SIGNIN_FIXTURE_PORT ?? 4250)
@@ -98,6 +99,8 @@ const ssr = await Bun.build({
 })
 if (!ssr.success) throw new AggregateError(ssr.logs)
 const { renderSignIn } = await import(ssr.outputs[0].path)
+// The icon sprite, as the app serves it (app/icons.svg/route.ts).
+const sprite = buildIconSprite()
 
 const html = (title, body = '<div id="root"></div>', script = true) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title><link rel="stylesheet" href="/${cssName}"></head><body>${body}${script ? `<script type="module" src="/${jsName}"></script>` : ''}</body></html>`
@@ -108,6 +111,10 @@ Bun.serve({
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    if (url.pathname === '/icons.svg')
+      return new Response(sprite, {
+        headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+      })
     if (url.pathname.startsWith('/fonts/'))
       return new Response(
         await readFile(
@@ -130,7 +137,11 @@ Bun.serve({
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       })
     }
-    if (['/', '/article', '/signin', '/signin/reset'].includes(url.pathname))
+    if (
+      ['/', '/article', '/confirm', '/signin', '/signin/reset'].includes(
+        url.pathname
+      )
+    )
       return new Response(html('Quilltip sign-in fixture'), {
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       })

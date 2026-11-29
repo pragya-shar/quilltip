@@ -1,0 +1,85 @@
+import { Extension } from '@tiptap/core'
+import type { EditorState, Transaction } from '@tiptap/pm/state'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
+
+/**
+ * Where a picture being added will go. The place is marked where the caret
+ * was when the picture was chosen and moves with the text as the writer
+ * keeps typing; it is a decoration, never part of the document, so a save
+ * during the upload stores nothing of it. When the text around it is
+ * deleted, the place goes too.
+ */
+export const picturePlaceKey = new PluginKey<DecorationSet>('picturePlace')
+
+type Meta = { add: { id: string; pos: number } } | { remove: { id: string } }
+
+function marker(): HTMLElement {
+  const el = document.createElement('span')
+  el.className = 'qt-write__picture-place'
+  el.setAttribute('aria-hidden', 'true')
+  return el
+}
+
+export const PicturePlace = Extension.create({
+  name: 'picturePlace',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<DecorationSet>({
+        key: picturePlaceKey,
+        state: {
+          init: () => DecorationSet.empty,
+          apply(tr, set) {
+            let next = set.map(tr.mapping, tr.doc)
+            const meta = tr.getMeta(picturePlaceKey) as Meta | undefined
+            if (meta && 'add' in meta) {
+              const pos = Math.min(
+                Math.max(meta.add.pos, 0),
+                tr.doc.content.size
+              )
+              next = next.add(tr.doc, [
+                Decoration.widget(pos, marker, {
+                  id: meta.add.id,
+                  side: -1,
+                }),
+              ])
+            } else if (meta && 'remove' in meta) {
+              next = next.remove(
+                next.find(
+                  undefined,
+                  undefined,
+                  (spec) => spec.id === meta.remove.id
+                )
+              )
+            }
+            return next
+          },
+        },
+        props: {
+          decorations: (state) => picturePlaceKey.getState(state),
+        },
+      }),
+    ]
+  },
+})
+
+/** Marks the place for a picture; returns the transaction to dispatch. */
+export function markPicturePlace(
+  state: EditorState,
+  id: string,
+  pos: number
+): Transaction {
+  return state.tr.setMeta(picturePlaceKey, { add: { id, pos } } satisfies Meta)
+}
+
+/** Removes the mark; returns the transaction to dispatch. */
+export function clearPicturePlace(state: EditorState, id: string): Transaction {
+  return state.tr.setMeta(picturePlaceKey, { remove: { id } } satisfies Meta)
+}
+
+/** Where the picture goes now, or null when its place was deleted. */
+export function picturePlace(state: EditorState, id: string): number | null {
+  const set = picturePlaceKey.getState(state)
+  const found = set?.find(undefined, undefined, (spec) => spec.id === id)[0]
+  return found ? found.from : null
+}
