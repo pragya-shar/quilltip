@@ -11,10 +11,7 @@ import {
 // in the page title.
 vi.mock('@/components/layout/AppNavigation', () => ({ default: () => null }))
 vi.mock('@/components/layout/SiteFooter', () => ({ SiteFooter: () => null }))
-vi.mock('next/link', () => ({
-  default: ({ href, children, ...rest }: Record<string, unknown>) =>
-    createElement('a', { href, ...rest }, children as never),
-}))
+vi.mock('next/link', () => import('../../e2e/fixtures/nft/link'))
 
 const { AuthorNotFoundPage } =
   await import('../../components/profile/AuthorNotFoundPage')
