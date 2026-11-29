@@ -968,6 +968,10 @@ describe('two refreshes that overlap', () => {
     expect([at(136), at(195), at(196)]).toEqual([true, true, false])
   })
 
+  // One test per value, not one loop. In a loop, each pass needs a fresh
+  // test database with the clock set back, and the test library then gives
+  // the next mutation the later time it saw before, so the stored time is
+  // not the one this test sets.
   it.each([
     ['a day in the future', T0 + 24 * 60 * 60_000],
     ['Infinity', Number.POSITIVE_INFINITY],
