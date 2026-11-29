@@ -71,8 +71,8 @@ export const words = {
   createFailed: 'That did not work. Nothing was sent.',
   exists: 'This phone has a passkey. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
-  // The passkey made before never reached Quilltip.
-  lost: 'Quilltip did not receive your passkey. Make a new one to try again.',
+  // The sign-in found no account for the passkey made before.
+  lost: 'This passkey is not linked to a Quilltip account. Make a new one to tip.',
   otherTabLead: 'Your account is opening in another tab.',
   otherTabRest: ' Nothing is sent from this one.',
   stillOpeningLead: 'Your account is still opening.',
@@ -110,8 +110,7 @@ export const words = {
   // A second unknown outcome, or an expired one: Try again signs in.
   accountUnconfirmed:
     'Your account could not be confirmed. Your passkey is saved, and you can sign in with it. Nothing was sent.',
-  accountsPaused:
-    'New accounts are paused right now, so no account was made. Nothing was sent.',
+  accountsPaused: 'New accounts are paused right now. Nothing was sent.',
   // The passkey's registration ran out of time before the account opened.
   accountExpired: 'The time to open your account ran out. Nothing was sent.',
   timedOut:
