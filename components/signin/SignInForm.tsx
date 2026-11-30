@@ -203,8 +203,10 @@ export function SignInForm({
     const result = await submit(mode, values)
     if (!result) return
     if (result.ok) {
-      // The intent kept in this tab is this sign-in's.
-      markIntentSignedIn()
+      // The intent kept in this tab is this sign-in's; a create's success
+      // says this call made the account. The fallback below and a passkey
+      // sign-in never do: the account was already there.
+      markIntentSignedIn(undefined, { created: mode === 'create' })
       setWaiting(true)
       return
     }

@@ -2,7 +2,11 @@
 
 import { useEffect, useState } from 'react'
 import { usePathname } from 'next/navigation'
-import { takeIntent, type SignInIntent } from '@/lib/auth/intent'
+import {
+  takeIntent,
+  takeIntentWithOrigin,
+  type SignInIntent,
+} from '@/lib/auth/intent'
 import { useAuthPhase } from './useAuthPhase'
 
 /**
@@ -28,4 +32,29 @@ export function useResumedIntent<K extends SignInIntent['kind']>(
     if (taken) setIntent(taken)
   }, [phase, kind, pathname])
   return intent
+}
+
+/**
+ * `useResumedIntent`, with whether the sign-in made the account in this
+ * call (`created`). For a surface that applies what a newcomer typed
+ * before having an account: only when `created` is true.
+ */
+export function useResumedIntentWithOrigin<K extends SignInIntent['kind']>(
+  kind: K
+): { intent: Extract<SignInIntent, { kind: K }>; created: boolean } | null {
+  const phase = useAuthPhase()
+  const pathname = usePathname()
+  const [taken, setTaken] = useState<{
+    intent: Extract<SignInIntent, { kind: K }>
+    created: boolean
+  } | null>(null)
+  useEffect(() => {
+    if (phase !== 'signed-in') return
+    const found = takeIntentWithOrigin(
+      kind,
+      pathname ?? window.location.pathname
+    )
+    if (found) setTaken(found)
+  }, [phase, kind, pathname])
+  return taken
 }

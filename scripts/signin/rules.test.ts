@@ -17,6 +17,7 @@ import {
   tipIntent,
   saveIntent,
   takeIntent,
+  takeIntentWithOrigin,
 } from '@/lib/auth/intent'
 import {
   RETURN_PATH_MAX,
@@ -252,6 +253,40 @@ describe('an intent is validated, bounded and expires', () => {
     saveIntent(tip, 0)
     markIntentSignedIn(INTENT_TTL_MS + 1)
     expect(store.getItem(INTENT_KEY)).toBeNull()
+  })
+
+  it('says whether the sign-in made the account, only for the mark it was given', () => {
+    // A create's mark: taken with created.
+    saveIntent(tip, 1_000)
+    markIntentSignedIn(1_500, { created: true })
+    expect(takeIntentWithOrigin('tip', tip.path, 2_000)).toEqual({
+      intent: tip,
+      created: true,
+    })
+    // A plain mark: not created.
+    saveIntent(tip, 3_000)
+    markIntentSignedIn(3_500)
+    expect(takeIntentWithOrigin('tip', tip.path, 4_000)).toEqual({
+      intent: tip,
+      created: false,
+    })
+    // A later plain mark removes an earlier create's.
+    saveIntent(tip, 5_000)
+    markIntentSignedIn(5_500, { created: true })
+    markIntentSignedIn(5_600)
+    expect(takeIntentWithOrigin('tip', tip.path, 6_000)?.created).toBe(false)
+    // A created flag with no sign-in's mark gives nothing back, and a
+    // created flag written by hand on an unmarked record is not taken.
+    saveIntent(tip, 7_000)
+    const raw = JSON.parse(store.getItem(INTENT_KEY)!) as Record<
+      string,
+      unknown
+    >
+    store.setItem(INTENT_KEY, JSON.stringify({ ...raw, created: true }))
+    expect(takeIntentWithOrigin('tip', tip.path, 7_500)).toBeNull()
+    // takeIntent gives the intent alone, as before.
+    markIntentSignedIn(7_600, { created: true })
+    expect(takeIntent('tip', tip.path, 8_000)).toEqual(tip)
   })
 
   it('a sign-in page keeps only an intent the sheet handed to it, once', () => {

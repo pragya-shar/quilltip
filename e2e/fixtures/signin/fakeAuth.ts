@@ -136,6 +136,9 @@ async function signOut() {
   write({ ...state, authenticated: false })
 }
 
+/** The stand-in sign-in, for the passkey stand-in (passkeyFlow.ts). */
+export const fixtureSignIn = signIn
+
 export function useAuthActions() {
   return { signIn, signOut }
 }
