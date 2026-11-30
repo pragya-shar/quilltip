@@ -932,14 +932,14 @@ test('a sign-out whose navigation is slow still lands on sign in without a retur
   await page.goto(loginUrl('/dashboard/stats'))
   await signIn(page)
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // A full load of the dashboard, so the client router has no /login route
-  // cached and its navigation must wait for the server.
+  // A full load of the dashboard, so nothing of /login is cached and the
+  // guard's navigation there must wait for the server. No route of the
+  // older tree matches /login, so that navigation is a full page load.
   await page.goto('/dashboard/stats')
   await expect(PROTECTED[0]!.signedIn(page)).toBeVisible({ timeout: 15_000 })
-  // Hold that navigation to plain /login, so the sign-out completes and the
-  // dashboard's guard runs while the navigation is pending. The router
-  // fetches it, or, when no route of its tree matches /login, loads it as a
-  // document: either is held.
+  // Hold that navigation to plain /login, a document load (or a router
+  // fetch, were a route of the tree to match it), so the sign-out completes
+  // and the dashboard's guard runs while the navigation is pending.
   let held = 0
   await page.route(
     (url) => url.pathname === '/login' && !url.searchParams.has('returnTo'),
