@@ -411,6 +411,49 @@ describe('a grant before the passkey account is deployed', () => {
   })
 
   it.each([
+    ['still being deployed', false],
+    ['deployed there, and verified', true],
+  ])(
+    'the account row moves to a new address while the send waits (%s): closed, nothing sent to either address',
+    async (_name, deployedThere) => {
+      const { t, as } = await setup()
+      await notDeployed(t)
+      await first(as)
+      const grantId = (await grants(t))[0]!._id
+      const moved = StrKey.encodeContract(Buffer.alloc(32, 8))
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('passkeyCredentials').first())!
+        await ctx.db.patch(row._id, {
+          account: {
+            ...row.account!,
+            contractId: moved,
+            stage: deployedThere ? 'deployed' : 'pending',
+          },
+        })
+        if (deployedThere) {
+          const user = (await ctx.db.query('users').first())!
+          await ctx.db.patch(user._id, {
+            stellarAddress: moved,
+            stellarAddressVerifiedAt: Date.now(),
+            stellarAddressVerifiedNetwork: PASSPHRASE,
+          })
+        }
+      })
+      await t.action(internal.practice.sendWhenDeployed, {
+        grantId,
+        attempt: 2,
+      })
+      expect(await t.run((ctx) => ctx.db.get(grantId))).toMatchObject({
+        status: 'failed',
+        error: 'PRACTICE_NOT_PASSKEY',
+      })
+      expect(node.sent).toEqual([])
+      expect(node.calls.filter((c) => c.name === 'grant_session')).toEqual([])
+      expect(await given(t)).toEqual(['0'])
+    }
+  )
+
+  it.each([
     ['the old Tab setting', 'TAB_PRE_GRANT_WASM', () => 'a'.repeat(64)],
     [
       'a treasury key shared with the settler',
