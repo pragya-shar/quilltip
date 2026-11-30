@@ -393,5 +393,6 @@ A refusal is written or logged nowhere. It is one of:
 - `PRACTICE_INVALID`: the note is empty after trimming;
 - `PRACTICE_BAD_STATE`: no grant with that hash, a grant that is not
   pending, one the index has already seen (`indexedAt` set), a `maxTime` of
-  0 or none, no cursor for the current epoch, or a cursor not far enough
-  past the bound.
+  0 or none, a first grant ("A first grant cannot be closed yet.", checked
+  before the cursor), no cursor for the current epoch, or a cursor not far
+  enough past the bound.
