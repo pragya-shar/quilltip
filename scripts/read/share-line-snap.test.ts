@@ -22,10 +22,8 @@ import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 // white space; the page keeps the text as the reader sees it).
 //
 // Not covered: `identifyRange`, the 500-character cap and the signed-out
-// one-sentence rule. Known gap, below as expected failures: the page counts
-// the text of the reading HTML, which is sanitised, and the server counts
-// the stored document, which is not; where the two differ, the lines after
-// the difference snap to other sentences.
+// one-sentence rule. The cases below also cover documents whose reading
+// form omits or rewrites part of the stored content.
 
 type Doc = { type: 'doc'; content?: unknown[] }
 
@@ -178,7 +176,7 @@ const p = (...content: unknown[]) => ({ type: 'paragraph', content })
 const t = (text: string, marks?: unknown[]) =>
   marks ? { type: 'text', text, marks } : { type: 'text', text }
 
-// The known gap: documents whose reading HTML and stored text differ.
+// The reader and server must count the same text after sanitisation.
 const DIFFERING: [string, Doc][] = [
   [
     'link text holding directional controls',
@@ -242,11 +240,13 @@ const DIFFERING: [string, Doc][] = [
   ],
 ]
 
-describe('known gap: the reading HTML and the stored text differ', () => {
+describe('shared lines in sanitised articles', () => {
   for (const [name, content] of DIFFERING) {
-    it.fails(`a line snaps to another sentence after ${name}`, () => {
+    it(`each visible line snaps to itself with ${name}`, () => {
       const root = mount(content)!
-      for (const line of lineSentences(root))
+      const lines = lineSentences(root)
+      expect(lines.length).toBeGreaterThan(0)
+      for (const line of lines)
         expect(created(content, line), line.text).toEqual(same(line, 1))
     })
   }
