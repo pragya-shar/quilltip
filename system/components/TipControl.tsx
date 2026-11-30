@@ -54,6 +54,12 @@ export type TipControlProps = {
   /** Sends the chosen amount, or retries after a failure: the amount is
    * the one the button states (`buttonAmount`). */
   onTip: (amount: MoneyValue) => void
+  /** After a tip that could not be confirmed here: the reader chose to
+   * tip again (a new tip). Without it, no "Tip again" is offered. */
+  onTipAgain?: () => void
+  /** After a tip that could not be confirmed here: the main button opens
+   * Balance with this. */
+  onShowBalance?: () => void
   /** Opens the add-money sheet when the balance is short. */
   onAddMoney?: () => void
   /** After a failure: leaves it, back to idle ("Not now"). */
@@ -118,6 +124,8 @@ export function TipControl({
   amounts,
   onAmountChange,
   onTip,
+  onTipAgain,
+  onShowBalance,
   onAddMoney,
   onNotNow,
   recipient,
@@ -233,7 +241,11 @@ export function TipControl({
       // it follows only while it is still the control's.
       if (started) owned.current = true
       if (owned.current) focusDestination(status.current)
-    } else if (state.phase === 'failed' || state.phase === 'found') {
+    } else if (
+      state.phase === 'failed' ||
+      state.phase === 'found' ||
+      state.phase === 'unconfirmed'
+    ) {
       owned.current = true
       focusDestination(note.current)
     } else if (
@@ -307,6 +319,11 @@ export function TipControl({
     setCancelled(false)
     if (state.phase === 'needs-funds') {
       onAddMoney?.()
+      return
+    }
+    // Could not be confirmed: the main button opens Balance, never a tip.
+    if (state.phase === 'unconfirmed') {
+      ;(onShowBalance ?? onOpenBalance)?.()
       return
     }
     // The amount the button states is the one a press sends.
@@ -489,6 +506,20 @@ export function TipControl({
             {face}
           </button>
         )}
+        {state.phase === 'unconfirmed' && onTipAgain ? (
+          <button
+            type="button"
+            className="qt-tip__again"
+            onKeyDown={refuseRepeat}
+            onClick={() => {
+              if (latch.current !== null) return
+              latch.current = window.setTimeout(releaseLatch, PRESS_LATCH_MS)
+              onTipAgain()
+            }}
+          >
+            {`Tip ${labelAmount(buttonAmount(state, amount) ?? state.amount)} again`}
+          </button>
+        ) : null}
         {holding && hold ? (
           <button
             type="button"

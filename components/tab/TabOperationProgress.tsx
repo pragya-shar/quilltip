@@ -110,6 +110,7 @@ export function TabOperationProgress({
           startedByUser={view.startedByUser}
           failure={view.failure}
           onRetry={onRetry}
+          retryAllowed={view.retryAllowed}
           resultPlace={resultPlace}
           unlocksAround={unlocksAround}
           summary={view.amount ? { amount: view.amount } : undefined}
