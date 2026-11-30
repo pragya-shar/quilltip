@@ -1032,6 +1032,52 @@ describe('a top-up waits for the index, and every grant that landed counts its c
       ).toBe('PRACTICE_CAP_REACHED')
     })
 
+    // Gifts of AMOUNT at margin 0, the next top-up at a 20% margin. With the
+    // closed grant counted by user, the sizing also counts its tokens: the
+    // top-up is 0.4 gifts, and 1 + 1 + 0.4 passes a total of 2.2. With it
+    // only under another user, the top-up is 1.4 gifts: 1 + 1 + 1.4 passes
+    // 2.5, while 1 + 1.4 without it would fit.
+    it.each([
+      ['as it is', 'none' as const, 22],
+      ['counted only by user (its address is another)', 'address' as const, 22],
+      ['counted only by address (its user is another)', 'user' as const, 25],
+    ])(
+      "stays in one reader's caps, %s: the next top-up with a 20%% margin is refused",
+      async (_name, move, tenths) => {
+        const t = convexTest(schema, modules)
+        const id = await started(t)
+        const readerTotal = (AMOUNT * BigInt(tenths)) / BigInt(10)
+        const g = await reserve(t, args(id, { now: lateToday, readerTotal }))
+        await t.mutation(internal.practiceStore.markSigned, {
+          grantId: g.grantId,
+          txHash: 'capped',
+          maxTime: BOUND,
+          now: lateToday,
+        })
+        await indexAt(t, BOUND + MARGIN + 1)
+        expect(await close(t, 'capped')).toEqual({ closed: true })
+        if (move === 'address') {
+          await t.run((ctx) =>
+            ctx.db.patch(g.grantId, {
+              reader: StrKey.encodeContract(Buffer.alloc(32, 99)),
+            })
+          )
+        }
+        if (move === 'user') {
+          const other = await user(t)
+          await t.run((ctx) => ctx.db.patch(g.grantId, { userId: other }))
+        }
+        expect(
+          await code(
+            reserve(
+              t,
+              args(id, { now: earlyTomorrow, readerTotal, marginPct: 20 })
+            )
+          )
+        ).toBe('PRACTICE_CAP_REACHED')
+      }
+    )
+
     it('if its event comes later, only its cents are added: the budget does not count it twice', async () => {
       const t = convexTest(schema, modules)
       const id = await started(t)
