@@ -1361,10 +1361,10 @@ test('a refusal no retry can change offers only Keep reading, and says why once'
   )
   await expect(specimen.getByRole('button')).toHaveText(['Keep reading'])
   await expect(specimen.locator('.qt-tip__note')).toHaveText(
-    'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
   )
   await expect(specimen.getByRole('status')).toHaveText(
-    'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+    'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
   )
 })
 

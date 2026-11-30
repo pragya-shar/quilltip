@@ -114,7 +114,7 @@ describe('a refusal no retry can change (final)', () => {
 
   it('says so, offers only Keep reading, and sends nothing', () => {
     expect(tipNote(final)).toBe(
-      'Tips on this article are not working right now. Nothing was sent. You were not charged.'
+      'Tips on this article are not working right now. This tip did not go through, and you were not charged.'
     )
     expect(tipButtonParts(final, three, 'article', 'Ama')).toEqual({
       words: 'Keep reading',

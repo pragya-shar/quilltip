@@ -113,8 +113,9 @@ server confirmed, and one a retry can change), "Offline. You can tip
 when you reconnect.", "Add money to tip $1". A refusal no retry can change
 (the failed phase's `final: 'mismatch'`) has one button, "Keep reading" (it
 calls `onNotNow`), and the reason "Tips on this article are not working
-right now. Nothing was sent. You were not charged.", said once in the polite
-status. For the rest of the page view the page draws the idle button with
+right now. This tip did not go through, and you were not charged.", said
+once in the polite status: true whether the browser stopped the tip before
+signing it or the server refused it after. For the rest of the page view the page draws the idle button with
 `disabled` (its label, no press, no amount control) and says
 `TIP_FINAL_REFUSAL_SHORT` in its own place. Nothing here says the balance
 moved. A failure code's outcome comes
