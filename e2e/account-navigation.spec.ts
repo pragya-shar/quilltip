@@ -109,7 +109,8 @@ async function expectGuestHeader(page: Page) {
   await page.goto('/support')
   const nav = page.getByRole('navigation', { name: 'Main', exact: true })
   await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible()
-  await expect(accountButton(page)).toHaveCount(0)
+  // Signed in, the shell's balance item links to Balance in its place.
+  await expect(nav.locator('a[href="/pocket"]')).toHaveCount(0)
 }
 
 // Every test signs in separately, so sign-out never invalidates another test.

@@ -35,7 +35,7 @@ export default function SupportPage() {
             <p key={`${section.id}-${index}`}>{paragraph}</p>
           ))}
           {section.link ? (
-            <p>
+            <p className="qt-resource__action">
               <ResourceAnchor link={section.link} />
             </p>
           ) : null}

@@ -55,7 +55,9 @@ const KNOWN: Record<string, string> = {
 /**
  * Pages a legacy layout serves that the new app links to: each is a full
  * page load until its page moves into the new app. `path` is one address of
- * it. The list only shrinks.
+ * it. The list only shrinks, with one exception: a page that moves into the
+ * new app may keep its link to a legacy page, pinned below to its source
+ * file (Help & Support's link to wallet practice).
  */
 const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',
