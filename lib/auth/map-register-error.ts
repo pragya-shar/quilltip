@@ -16,9 +16,12 @@ const TOO_MANY_TRIES =
 
 const USERNAME_UNAVAILABLE = 'This username is not available. Try another one.'
 
+const NAME_TOO_LONG = 'Use at most 80 characters.'
+const EMAIL_TOO_LONG = 'Use an email address of up to 254 characters.'
+
 const GENERIC = 'Registration failed. Please try again.'
 
-export type RegisterSignInErrorField = 'email' | 'username'
+export type RegisterSignInErrorField = 'email' | 'username' | 'name'
 
 export type RegisterSignInErrorResult = {
   message: string
@@ -42,6 +45,13 @@ export function parseRegisterSignInError(
     }
     if (error.data === 'SIGN_UP_RATE_LIMITED') {
       return { message: TOO_MANY_TRIES, field: 'email' }
+    }
+    // The form holds both limits; these answer a request that skipped it.
+    if (error.data === 'SIGN_UP_NAME_TOO_LONG') {
+      return { message: NAME_TOO_LONG, field: 'name' }
+    }
+    if (error.data === 'SIGN_UP_EMAIL_TOO_LONG') {
+      return { message: EMAIL_TOO_LONG, field: 'email' }
     }
   }
   const raw = extractMessage(error)
