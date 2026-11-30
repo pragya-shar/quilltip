@@ -61,6 +61,9 @@ const nextConfig: NextConfig = {
   // the proxy answers an outage there and leaves the shell's pages their own
   // (lib/routing/legacyWriterPage.ts).
   env: {
+    // Always a build constant, '' when unset: a build with the first tip off
+    // folds its branches away instead of reading the value at run time.
+    NEXT_PUBLIC_FIRST_TIP: process.env.NEXT_PUBLIC_FIRST_TIP ?? '',
     NEXT_PUBLIC_LEGACY_ROUTES: JSON.stringify(legacyRouteTree()),
     NEXT_PUBLIC_SIGN_IN_PATH: signInPathFromRoutes(),
     QUILLTIP_LEGACY_WRITER_PAGE: legacyWriterPageServes() ? '1' : '0',

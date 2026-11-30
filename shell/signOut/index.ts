@@ -11,6 +11,7 @@ import type {
   SignOutWho,
 } from './types'
 import { TIP_ACCEPTED_ATTR, forgetTipAcceptedHere } from '../prePaint'
+import * as newcomer from './newcomer'
 import * as ops from './ops'
 import * as pocket from './pocket'
 import * as read from './read'
@@ -32,6 +33,7 @@ export type {
 } from './types'
 
 const PACKAGES = {
+  newcomer,
   ops,
   pocket,
   read,

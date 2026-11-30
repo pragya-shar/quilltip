@@ -24,6 +24,7 @@ import { openSignIn, signInHref } from '@/shell/signIn'
 import { preloadSheet } from '@/shell/sheets/loadSheet'
 import { warmSheet } from '@/shell/sheets/preload'
 import { useBalanceReading } from '@/shell/balance'
+import type { FirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 // The store only (a first load may hold it): the session a press is made in.
@@ -55,6 +56,13 @@ import { TESTNET_SENTENCE } from './testnet'
 const LiveArrivalSlot = lazyPart(() =>
   import('./LiveArrivalSlot').then((module) => module.LiveArrivalSlot)
 ).Part
+
+/** No first tip on this bar: what every page but the article gets. */
+/** A build with the first-tip path on (NEXT_PUBLIC_FIRST_TIP=passkey): a
+ * build constant, so a build with it off drops every use of the kit below. */
+const FIRST_TIP = process.env.NEXT_PUBLIC_FIRST_TIP === 'passkey'
+/** No first tip on this bar: every page but the article. */
+const useNoFirstTip = (_signedOut: boolean): FirstTipBar | null => null
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
@@ -117,6 +125,9 @@ type TipBarProps = {
    * own.
    */
   away?: boolean
+  /** A newcomer's first tip (components/read/firstTipKit.tsx): passed by the
+   * article view only, so no other page loads any of it. */
+  newcomerKit?: { useBar: (signedOut: boolean) => FirstTipBar }
   /**
    * The article's state is not known now (its live read failed): no new
    * tip is offered. A tip already on its way keeps its own phase.
@@ -267,6 +278,7 @@ export function TipBar({
   holdBand = () => null,
   note = null,
   away = false,
+  newcomerKit,
   closed = false,
 }: TipBarProps) {
   // A press before the controller is ready is recorded and shown as taken,
@@ -337,6 +349,13 @@ export function TipBar({
   // loads, so the balance row does not wait for it.
   const reading = useBalanceReading()
   const auth = reading.auth
+  // A newcomer's first tip on this article: taken at a signed-out press,
+  // its account and practice money opening, then handed to this bar.
+  // The store's state arrives through the hand-off, mounted from the press,
+  // so none of the first tip is in this page's first load.
+  // What the bar says once, in a region mounted empty (its own tips, and a
+  // first tip's end).
+  const [said, setSaid] = useState('')
 
   // Set while a handed-over press waits for the controller's first phase,
   // so the bar does not flash idle between the two.
@@ -377,6 +396,13 @@ export function TipBar({
     tip.unavailable === 'signed-out' ||
     balance?.status === 'signed-out' ||
     auth === 'signed-out'
+  // The same hook on every draw: the kit is a page's own, never swapped
+  // (it is a module constant, components/read/firstTipKit.tsx: never build
+  // one per render). Signed out, it loads the first tip's code before any
+  // press.
+  const useNewcomer = (FIRST_TIP && newcomerKit?.useBar) || useNoFirstTip
+  const newcomer = useNewcomer(signedOut)
+  const newcomerHeld = FIRST_TIP && !!newcomer?.held
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
@@ -386,6 +412,7 @@ export function TipBar({
   // free; the bar still keeps its line as the target (below) until the
   // reader chooses another.
   const busy =
+    newcomerHeld ||
     taken ||
     state.phase === 'holding' ||
     state.phase === 'sending' ||
@@ -394,7 +421,8 @@ export function TipBar({
     tip.queued
   // Signed out, no tip of this reader is on its way: a phase left from an
   // account that signed out in another tab locks nothing.
-  const locks = busy && !signedOut
+  // A first tip opening for a signed-out reader keeps its line too.
+  const locks = busy && (!signedOut || newcomerHeld)
   useEffect(() => onLockChange(locks), [locks, onLockChange])
 
   // The amount the first paint's button carries for the shell's hold of a
@@ -423,11 +451,16 @@ export function TipBar({
   // The line its tip is in flight for, through Sent and through a check;
   // an end that is not known here ('unconfirmed') releases it, with its
   // words.
-  const holdsTarget = !signedOut && (busy || checking)
+  // A signed-out reader's first tip holds its line too, while the account
+  // opens: a redraw that unchooses the line never turns it into a tip for
+  // the article.
+  const holdsTarget = (busy || checking) && (!signedOut || newcomerHeld)
+  // A first tip's own line, from its press, while it is under way.
+  const firstTipShown = FIRST_TIP && newcomer ? newcomer.line(passage) : passage
   const heldLine = holdsTarget
     ? pressed.current
       ? pressed.current.passage
-      : passage
+      : firstTipShown
     : null
   useEffect(() => onHoldLine(heldLine), [heldLine, onHoldLine])
   // The bar's own tip, by its request id. A failed or unconfirmed phase
@@ -614,47 +647,76 @@ export function TipBar({
    * contract's builders: over the page when a sheet is registered, else on
    * the sign-in page, with the intent kept for this tab.
    */
-  const signInWith = (kind: 'tip' | 'keep', href: string) => {
-    void intents().then(({ tipIntent, keepIntent, saveIntent }) => {
-      const ceiling = offer?.amount ?? firstPaint.offer?.amount ?? null
-      const intentCeiling = ceiling
-        ? {
-            cents: ceiling.cents,
-            display: ceiling.display,
-            short: short(ceiling).display,
+  const signInWith = (
+    kind: 'tip' | 'keep',
+    href: string,
+    opener: Element | null = null
+  ) => {
+    // A first tip's press: drawn as pressed from the tap until its sheet
+    // (or, if its code does not load, sign-in) answers.
+    const release =
+      (FIRST_TIP && kind === 'tip' && newcomer?.hold(opener)) || (() => {})
+    void intents().then(
+      ({ tipIntent, keepIntent, saveIntent }) => {
+        const ceiling = offer?.amount ?? firstPaint.offer?.amount ?? null
+        const intentCeiling = ceiling
+          ? {
+              cents: ceiling.cents,
+              display: ceiling.display,
+              short: short(ceiling).display,
+            }
+          : null
+        const intent =
+          // Away from the article nothing resumes it: sign in, and tip again.
+          away
+            ? null
+            : kind === 'tip'
+              ? intentCeiling
+                ? tipIntent({
+                    path: article.href,
+                    articleId: article.id,
+                    passage: linePassage,
+                    // A ceiling, never an order: the public offer, or before
+                    // the money layer has loaded, the one the server stated.
+                    amount: intentCeiling,
+                    writer: article.writer.name,
+                  })
+                : null
+              : linePassage
+                ? keepIntent({
+                    path: article.href,
+                    articleId: article.id,
+                    passage: linePassage,
+                  })
+                : null
+        const toSignIn = () => {
+          if (openSignIn(intent ?? undefined)) return
+          if (intent) {
+            saveIntent(intent)
+            saveReturnTop(article.href)
           }
-        : null
-      const intent =
-        // Away from the article nothing resumes it: sign in, and tip again.
-        away
-          ? null
-          : kind === 'tip'
-            ? intentCeiling
-              ? tipIntent({
-                  path: article.href,
-                  articleId: article.id,
-                  passage: linePassage,
-                  // A ceiling, never an order: the public offer, or before
-                  // the money layer has loaded, the one the server stated.
-                  amount: intentCeiling,
-                  writer: article.writer.name,
-                })
-              : null
-            : linePassage
-              ? keepIntent({
-                  path: article.href,
-                  articleId: article.id,
-                  passage: linePassage,
-                })
-              : null
-      if (openSignIn(intent ?? undefined)) return
-      if (intent) {
-        saveIntent(intent)
-        saveReturnTop(article.href)
+          // The sign-in page is in the app: no page load.
+          router.push(href)
+        }
+        // A newcomer's tip: the first-tip sheet (a passkey, then this
+        // tip), on the article with that path on; else sign-in, as before.
+        if (
+          FIRST_TIP &&
+          kind === 'tip' &&
+          intent &&
+          newcomer?.open(intent, passage, article.title, toSignIn, release)
+        )
+          return
+        release()
+        toSignIn()
+      },
+      () => {
+        // The sign-in code did not load: the press is not left pressed, and
+        // the sign-in page answers it.
+        release()
+        router.push(href)
       }
-      // The sign-in page is in the app: no page load.
-      router.push(href)
-    })
+    )
   }
 
   /**
@@ -720,7 +782,7 @@ export function TipBar({
         // With a script: the sheet, or the sign-in page with the intent
         // kept. Without one, the link itself goes to the sign-in page.
         event.preventDefault()
-        signInWith('tip', event.currentTarget.href)
+        signInWith('tip', event.currentTarget.href, event.currentTarget)
       }}
     >
       <span className="qt-read__signin-nib" aria-hidden="true">
@@ -745,7 +807,13 @@ export function TipBar({
     : (firstPaint.offer?.short ?? NO_AMOUNT)
   const shownState:
     | TipController['state']
-    | { phase: 'other'; words: string; amount: Money; busy: boolean } =
+    | {
+        phase: 'other'
+        words: string
+        amount: Money
+        busy: boolean
+        detail?: string
+      } =
     // Taken: the control as it was, amount button included, so nothing
     // moves under the finger; the pressed look and aria-busy say it.
     taken && (live || firstPaint.known)
@@ -773,7 +841,12 @@ export function TipBar({
               : pausedAtPress
                 ? // The pause, said in the first row; nothing to try again.
                   { phase: 'idle' }
-                : state
+                : // A first tip keeps its pending words until it is sent.
+                  (FIRST_TIP && newcomer?.sending(state)) || state
+  // While a first tip opens, the bar shows it as taken, not sent: its
+  // amount, "Sending", and the wait's words, in both of the bar's places.
+  // The view loads with the first tip (the sheet opens long before).
+  const newcomerOpening = FIRST_TIP ? newcomer?.opening(article) : null
   // The device state's amount: the tip's, else the default, else the
   // server's offer.
   const deviceAmount =
@@ -817,7 +890,9 @@ export function TipBar({
   }, [waitingKey, keyHold, keyWaitOver])
 
   let held: React.ReactNode
-  if (tip.unavailable === 'own-article') {
+  if (newcomerOpening) {
+    held = newcomerOpening
+  } else if (tip.unavailable === 'own-article') {
     // In the bar's place, so the bar keeps its size.
     held = <p className="qt-read__dock-line">This is your article.</p>
   } else if (notTippable) {
@@ -962,7 +1037,7 @@ export function TipBar({
   const control = (
     <div className="qt-read__switch" data-session-switch="">
       <div className="qt-read__when" data-when="signed-out">
-        {notTippable ? notTippableLine : signInLink}
+        {notTippable ? notTippableLine : (newcomerOpening ?? signInLink)}
       </div>
       <div className="qt-read__when" data-when="held">
         {held}
@@ -1102,7 +1177,6 @@ export function TipBar({
     else button.removeAttribute('aria-busy')
   }, [taken])
   // A press that was not sent is said once, in a region mounted empty.
-  const [said, setSaid] = useState('')
   useEffect(() => {
     setSaid(early.missed ? MISSED_SAID : '')
   }, [early.missed])
@@ -1151,8 +1225,13 @@ export function TipBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sentId])
 
+  // A first tip under way: no balance figure until its tip is accepted
+  // (the practice money arrives before the tip does).
   const showsMoney =
-    !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
+    !signedOut &&
+    reading.auth === 'signed-in' &&
+    reading.status === 'ready' &&
+    !newcomerHeld
   // While a tip is not known (being checked, or sending past a few
   // seconds), Balance is one tap away.
   // Why tipping is off here for now, in the first row: a refusal no retry
@@ -1260,6 +1339,23 @@ export function TipBar({
           onDone={onArrivalDone}
         />
       ) : null}
+      {/* The hand-off draws nothing; the unsent note shows here. */}
+      {FIRST_TIP
+        ? newcomer?.handoff(
+            article,
+            passage,
+            state.phase,
+            checking,
+            !signedOut && !!live && tip.ready,
+            tip,
+            sendable,
+            send,
+            () => setHandedOver(true),
+            setSaid,
+            peek !== null,
+            newTipsOff
+          )
+        : null}
       {offSaid ? (
         // Why tipping is off here for now (a stop, or the price pause): its
         // own row above the first row, with a line chosen or not, so the

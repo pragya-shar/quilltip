@@ -1,0 +1,72 @@
+import { FIRST_TIP_SHEET } from '@/shell/firstTip'
+import { paymentsStore } from '@/lib/payments/store'
+import { sheetStack } from '@/shell/sheetStack'
+import { firstTipTitle } from './title'
+import { createFlow, type Flow } from './flow'
+import type { NewcomerServices } from './services'
+import { tabLock } from './tabLock'
+
+let flow: Flow | null = null
+let flowServices: NewcomerServices | null = null
+let unhide: (() => void) | null = null
+
+function storage(): Storage | null {
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
+
+/** The page's one first-tip flow, on these services. */
+export function pageFlow(services: NewcomerServices): Flow {
+  if (flow && flowServices === services) return flow
+  flowServices = services
+  const lock = tabLock(storage())
+  // A page that goes away (a reload, a closed tab) frees the lock at once,
+  // so the next page is never told "another tab".
+  unhide?.()
+  unhide = null
+  try {
+    const release = () => lock.release()
+    window.addEventListener('pagehide', release)
+    unhide = () => window.removeEventListener('pagehide', release)
+  } catch {
+    // No window: nothing to release on.
+  }
+  flow = createFlow({
+    services,
+    lock,
+    ui: {
+      open: (intent) => {
+        sheetStack.open(FIRST_TIP_SHEET, {
+          intent,
+          title: firstTipTitle(intent),
+        })
+      },
+      close: () => sheetStack.close(FIRST_TIP_SHEET),
+    },
+    sessionUser: () => {
+      paymentsStore.readSession()
+      return paymentsStore.get().session?.split('|')[0] ?? null
+    },
+    mark: (name) => {
+      try {
+        performance.mark(name)
+      } catch {
+        // Timing marks are a nicety.
+      }
+    },
+  })
+  return flow
+}
+
+/** Forget the page's flow (sign-out, and tests). */
+export function resetPageFlow() {
+  unhide?.()
+  unhide = null
+  // Stopped, not only forgotten: its run, timers and lock end now.
+  flow?.stop()
+  flow = null
+  flowServices = null
+}

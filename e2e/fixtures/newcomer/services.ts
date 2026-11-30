@@ -1,0 +1,191 @@
+import {
+  NewcomerError,
+  detectSupport,
+  type GiftRefusal,
+  type NewcomerServices,
+  type PasskeySupport,
+  type Prepared,
+} from '../../../components/newcomer/services'
+import { ACCOUNT, session } from './session'
+
+// The services under the first-tip sheet, answering as the passkey
+// account, the gift and the money layer will (the interface is
+// components/newcomer/services.ts), with times and refusals set by the
+// address. The passkey is the browser's own WebAuthn call, so a virtual
+// authenticator (or a test's stand-in for the system sheet) answers it and
+// a test can count the prompts.
+//
+//   ?mode=       grant (default), none
+//   ?support=    yes, in-app, no (default: what the browser says)
+//   ?prepare=    offline: the sheet opens with no answer (then answers)
+//   ?account=    fail, fail-once
+//   ?gift=       run-out, had-today, paused, network, network-once,
+//                pending-once (sent, confirmed on the second ask)
+//   ?key=        fail-once, pending-once, run-out, had-today, phones-today,
+//                paused (the
+//                practice money's key, no prompt); ?keyMs= its wait
+//   ?openMs= ?giftMs=   waits, in ms
+
+const params = new URLSearchParams(location.search)
+const ms = (name: string, fallback: number) => {
+  const value = Number(params.get(name))
+  return Number.isFinite(value) && params.has(name) ? value : fallback
+}
+const wait = (time: number) => new Promise((r) => setTimeout(r, time))
+
+let accountFailures = params.get('account') === 'fail-once' ? 1 : 0
+let pendingOnce = 1
+let giftFailures = params.get('gift') === 'network-once' ? 1 : 0
+let prepareFailures = params.get('prepare') === 'offline' ? 1 : 0
+let keyFailures = params.get('key') === 'fail-once' ? 1 : 0
+let keyPending = params.get('key') === 'pending-once' ? 1 : 0
+/** ?key=run-out|had-today|phones-today|paused: every ask for the key is
+ * refused so. */
+const keyRefusal = (
+  ['run-out', 'had-today', 'phones-today', 'paused'] as const
+).find((r) => r === params.get('key'))
+
+const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
+
+/** What a DOMException from WebAuthn means for the sheet. */
+function fromWebAuthn(error: unknown): NewcomerError {
+  const name = (error as { name?: string })?.name
+  if (name === 'NotAllowedError' || name === 'AbortError')
+    return new NewcomerError('cancelled', error)
+  if (name === 'InvalidStateError') return new NewcomerError('exists', error)
+  if (name === 'NotSupportedError' || name === 'SecurityError')
+    return new NewcomerError('unsupported', error)
+  return new NewcomerError('failed', error)
+}
+
+export const fixtureServices: NewcomerServices = {
+  support: () =>
+    (params.get('support') as PasskeySupport | null) ?? detectSupport(),
+
+  async prepare(): Promise<Prepared> {
+    await wait(ms('prepareMs', 120))
+    if (prepareFailures > 0) {
+      prepareFailures -= 1
+      throw new NewcomerError('network')
+    }
+    const mode = (params.get('mode') ?? 'grant') as Prepared['mode']
+    return {
+      create: { challenge: random(32), handle: 'reader-7f3k' },
+      mode,
+      // ?keys=no: this browser cannot hold a key script cannot read.
+      keys: params.get('keys') === 'no' ? ('no' as const) : ('yes' as const),
+      gift: { cents: 500, display: '$5.00', short: '$5' },
+      perTip: { cents: 500, display: '$5.00', short: '$5' },
+    }
+  },
+
+  createPasskey(prepared) {
+    const { challenge, handle } = prepared as {
+      challenge: Uint8Array
+      handle: string
+    }
+    // The system prompt, first: nothing awaited before it.
+    return navigator.credentials
+      .create({
+        publicKey: {
+          challenge: challenge as BufferSource,
+          rp: { name: 'Quilltip', id: location.hostname },
+          user: {
+            id: random(16) as BufferSource,
+            name: handle,
+            displayName: handle,
+          },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+          authenticatorSelection: {
+            residentKey: 'required',
+            userVerification: 'required',
+          },
+          timeout: 60_000,
+        },
+      })
+      .then(
+        (credential) => {
+          if (!credential) throw new NewcomerError('failed')
+          return { passkey: credential.id }
+        },
+        (error) => {
+          throw fromWebAuthn(error)
+        }
+      )
+  },
+
+  async openAccount() {
+    await wait(ms('openMs', 1200))
+    if (params.get('account') === 'fail' || accountFailures > 0) {
+      accountFailures -= 1
+      throw new NewcomerError('network')
+    }
+    session.signIn()
+    return { account: 'fixture-reader' }
+  },
+
+  async deviceKey() {
+    return { publicKey: 'fixture-device-key', extractable: false }
+  },
+
+  async grantGift() {
+    await wait(ms('giftMs', 1500))
+    const gift = params.get('gift') as
+      | GiftRefusal
+      | 'network-once'
+      | 'pending-once'
+      | null
+    if (giftFailures > 0) {
+      giftFailures -= 1
+      throw new NewcomerError('network')
+    }
+    if (gift === 'network') throw new NewcomerError('network')
+    if (gift === 'pending-once' && pendingOnce > 0) {
+      pendingOnce -= 1
+      return { ok: 'pending' as const }
+    }
+    if (gift && gift !== 'network-once' && gift !== 'pending-once')
+      return { ok: false, reason: gift }
+    session.fund(500)
+    return { ok: true }
+  },
+
+  // Practice money on a new phone: the grantor's key, with no prompt.
+  async registerGiftKey() {
+    // Counted, for the tests: each ask is one call to the server.
+    const w = window as unknown as { __keyAsks?: number; __keyAnswers?: number }
+    w.__keyAsks = (w.__keyAsks ?? 0) + 1
+    await wait(ms('keyMs', 600))
+    w.__keyAnswers = (w.__keyAnswers ?? 0) + 1
+    if (keyFailures > 0) {
+      keyFailures -= 1
+      return { ok: false as const, reason: 'network' as const }
+    }
+    if (keyRefusal) return { ok: false as const, reason: keyRefusal }
+    if (keyPending > 0) {
+      keyPending -= 1
+      return { ok: 'pending' as const }
+    }
+    if (session.get().balanceCents === 0) return { ok: 'none' as const }
+    session.keyGift()
+    return { ok: true as const }
+  },
+
+  // This browser's practice key: none held, or held with its end.
+  async giftKey() {
+    await wait(ms('keyEndsMs', 50))
+    const now = session.get()
+    if (now.giftKey === 'none') return { held: false as const }
+    return {
+      held: true as const,
+      endsAt:
+        now.giftKey === 'ready' ? Date.now() + now.keyLeftMs : Date.now() - 1,
+    }
+  },
+
+  account: () => (session.get().auth === 'signed-in' ? ACCOUNT : null),
+
+  async forgetGiftKey() {
+    session.forgetKey()
+  },
+}
