@@ -65,8 +65,15 @@ async function cursorClock(
  *   holds: testnet, `PRACTICE_GRANTS_ENABLED`, valid settings). False
  *   exactly when a grant is refused for that reason; readiness, the price
  *   and the budgets are checked by the grant itself.
- * - `grantWaiting`: a daily grant would answer `PRACTICE_INDEX_WAITING`
- *   now (`practiceStore.waitsForIndex`, the same rule).
+ * - `grantWaiting`: one of the reader's money grants is not seen by the
+ *   index yet (`practiceStore.waitsForIndex`, the rule the reservation
+ *   uses): a daily grant answers `PRACTICE_INDEX_WAITING` exactly then,
+ *   unless a refusal checked before it answers first (practice money
+ *   paused, an open alert, today's grant already given).
+ *
+ * Only the signed-in reader's own grants are read; `grantsOn` tells the
+ * reader only what their own grant would answer (`PRACTICE_PAUSED` or
+ * `PRACTICE_CONFIG_INVALID` exactly when it is false).
  */
 async function practiceStatus(
   ctx: QueryCtx,

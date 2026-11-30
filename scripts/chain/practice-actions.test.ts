@@ -2505,3 +2505,134 @@ describe('the first minute: grantFirst resolves with its cents recorded', () => 
     expect((await cents(s.t)).grantedCents).toBe(500)
   })
 })
+
+describe("the balance session's practice fields", () => {
+  const yesterday = () =>
+    new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
+  type Row = {
+    kind: 'session' | 'gift' | 'key'
+    status: 'pending' | 'sent' | 'failed'
+    amount?: string
+    indexed?: boolean
+    acknowledged?: boolean
+    /** How long ago it was last updated; recent unless set. */
+    ageMs?: number
+  }
+  async function row(
+    t: T,
+    userId: Awaited<ReturnType<typeof setup>>['id'],
+    r: Row
+  ) {
+    // Yesterday's grant, last updated a minute ago unless set: inside the
+    // index wait, so no never-indexed alert stops every grant.
+    const at = Date.now() - (r.ageMs ?? 60_000)
+    await t.run((ctx) =>
+      ctx.db.insert('practiceGrants', {
+        userId,
+        reader: READER,
+        kind: r.kind,
+        amount: r.amount ?? (r.kind === 'key' ? '0' : '471327572'),
+        ...(r.kind !== 'key' ? { cents: 500 } : {}),
+        day: yesterday(),
+        status: r.status,
+        ...(r.status === 'sent' ? { txHash: `h-${Math.random()}` } : {}),
+        ...(r.indexed ? { indexedAt: at } : {}),
+        ...(r.acknowledged ? { alertAcknowledgedAt: at } : {}),
+        createdAt: at,
+        updatedAt: at,
+      })
+    )
+  }
+  const practiceOf = (as: ReturnType<T['withIdentity']>) =>
+    as.query(api.balance.session, {}).then((v) => v?.practice ?? null)
+
+  it("is only the signed-in reader's own: another reader's grants never show, and signed out there is none", async () => {
+    const { t, as } = await setup()
+    const other = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'reader2',
+        email: 'reader2@example.test',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    await row(t, other, { kind: 'session', status: 'sent' })
+    expect(await practiceOf(as)).toMatchObject({
+      started: false,
+      grantWaiting: false,
+    })
+    expect(
+      await practiceOf(t.withIdentity({ subject: `${other}|s9` }))
+    ).toMatchObject({
+      started: true,
+      grantWaiting: true,
+    })
+    expect(await t.query(api.balance.session, {})).toBeNull()
+  })
+
+  it.each([
+    ['everything on', {}],
+    ['grants off', { PRACTICE_GRANTS_ENABLED: 'false' }],
+    ['grants unset', { PRACTICE_GRANTS_ENABLED: undefined }],
+    ['settings that cannot hold', { PRACTICE_GIFT_CENTS: '5e2' }],
+    ['a margin out of range', { PRACTICE_PRICE_MARGIN_PCT: '101' }],
+  ])(
+    "grantsOn says only what the reader's own grant answers: %s",
+    async (_name, over) => {
+      const { as } = await setup(over)
+      const { grantsOn } = (await practiceOf(as))!
+      const code = (await first(as)).code
+      const refusedForSettings =
+        code === 'PRACTICE_PAUSED' || code === 'PRACTICE_CONFIG_INVALID'
+      expect(grantsOn).toBe(!refusedForSettings)
+    }
+  )
+
+  // The same predicate decides both: with no refusal checked before it,
+  // grantWaiting is true exactly when a daily grant answers
+  // PRACTICE_INDEX_WAITING.
+  it.each<[string, Row[]]>([
+    ['nothing waiting', []],
+    ['a gift still pending', [{ kind: 'gift', status: 'pending' }]],
+    ['a gift sent and not seen', [{ kind: 'gift', status: 'sent' }]],
+    ['a gift sent and seen', [{ kind: 'gift', status: 'sent', indexed: true }]],
+    [
+      'a gift sent, never seen, acknowledged',
+      [{ kind: 'gift', status: 'sent', acknowledged: true }],
+    ],
+    ['a gift that failed', [{ kind: 'gift', status: 'failed' }]],
+    ['a key grant sent and not seen', [{ kind: 'key', status: 'sent' }]],
+  ])('grantWaiting and the refusal agree: %s', async (_name, extra) => {
+    const { t, as, id } = await setup()
+    // The first grant, yesterday, seen.
+    await row(t, id, { kind: 'session', status: 'sent', indexed: true })
+    for (const r of extra) await row(t, id, r)
+    const { grantWaiting } = (await practiceOf(as))!
+    const g = await outcome(
+      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(grantWaiting).toBe(g.code === 'PRACTICE_INDEX_WAITING')
+  })
+
+  it('a refusal checked before the wait answers first: a grant past the index wait opens an alert, and grantWaiting still says it is not seen', async () => {
+    const { t, as, id } = await setup()
+    await row(t, id, { kind: 'session', status: 'sent', indexed: true })
+    await row(t, id, { kind: 'gift', status: 'sent', ageMs: 31 * 60_000 })
+    expect((await practiceOf(as))!.grantWaiting).toBe(true)
+    const g = await outcome(
+      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(g.code).toBe('PRACTICE_NOT_READY')
+  })
+
+  it('grantWaiting and the refusal agree for a first grant sent and not seen', async () => {
+    const { t, as, id } = await setup()
+    await row(t, id, { kind: 'session', status: 'sent' })
+    const { grantWaiting } = (await practiceOf(as))!
+    const g = await outcome(
+      as.action(api.practice.grantDaily, { devicePublicKey: 'cd'.repeat(32) })
+    )
+    expect(grantWaiting).toBe(true)
+    expect(g.code).toBe('PRACTICE_INDEX_WAITING')
+  })
+})
