@@ -82,21 +82,16 @@ test('an unknown handle is a real 404, titled for a writer, never indexed', asyn
   expect(html).toMatch(/<meta name="robots" content="noindex/)
 })
 
-// Reserved words with no page of their own reach the writer route: two
-// reserved before they ship, one legacy.
-for (const word of ['today', 'lines', 'demo']) {
-  test(`/${word}, a reserved word with no page, is the site's 404 with one title`, async ({
+// Reserved words with no page of their own never read as a missing writer:
+// Today is the home page, and the old introduction is gone.
+for (const word of ['today', 'demo']) {
+  test(`/${word} goes to the home page, never "Writer not found"`, async ({
     request,
   }) => {
-    const response = await request.get(`/${word}`)
-    expect(response.status()).toBe(404)
-    const html = await response.text()
-    const titles = [...html.matchAll(/<title>([^<]*)<\/title>/g)].map(
-      (m) => m[1]
-    )
-    expect(titles).toEqual(['Page not found · Quilltip'])
-    expect(html).toMatch(/<meta name="robots" content="noindex/)
-    expect(html).not.toContain('Writer not found')
+    const response = await request.get(`/${word}`, { maxRedirects: 0 })
+    expect(response.status()).toBe(308)
+    expect(new URL(response.headers().location!, 'http://x').pathname).toBe('/')
+    expect(await response.text()).not.toContain('Writer not found')
   })
 }
 
