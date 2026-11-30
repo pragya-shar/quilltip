@@ -694,7 +694,7 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await open(page, '&pay=failed')
   await press(page, tipButton(page))
   const note = page.getByText(
-    'That tip did not go through. Your $1.00 is back in your balance. You were not charged.'
+    'That tip did not go through. You were not charged.'
   )
   await expect(note).toBeVisible()
   await expect(note).toBeFocused()

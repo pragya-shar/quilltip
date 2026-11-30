@@ -737,10 +737,11 @@ describe('one key setup at a time per reader', () => {
     heldWallet(t.a)
     void t.a.services.approve(pa, READER)
     await asked(t.a)
-    expect(await refusedWith(t.c.services.approve(pc, READER))).toMatchObject({
-      kind: 'refused',
-      message: expect.stringMatching(/another Quilltip tab/),
-      retry: false,
+    t.two.sync()
+    // Held until the other tab's time bound: Try again opens then.
+    expect(await refusedWith(t.c.services.approve(pc, READER))).toEqual({
+      kind: 'held-elsewhere',
+      until: pa.maxTime * 1000,
     })
     expect(t.c.deps.wallet.signTransaction).not.toHaveBeenCalled()
   })
@@ -875,7 +876,7 @@ describe('one key setup at a time per reader', () => {
     )
     await t.a.services.poll(hash, pa.maxTime, new AbortController().signal)
     // Confirmed, not yet bound: the second tab is refused.
-    expect(await code(t.c.services.approve(pc, READER))).toBe('refused')
+    expect(await code(t.c.services.approve(pc, READER))).toBe('held-elsewhere')
     // Bound: the setup ends, and the bound key is never sent again.
     await t.a.store.bindKeyIds(t.a.scope, [
       { keyId: 5, publicKey: pa.key!.publicKey },
@@ -900,7 +901,11 @@ describe('one key setup at a time per reader', () => {
     t.two.sync()
     // First seen held past its deadline: not taken over yet.
     const early = await t.c.services.prepare(addWithKey, READER)
-    expect(await code(t.c.services.approve(early, READER))).toBe('refused')
+    // Held until the sighting has passed.
+    expect(await refusedWith(t.c.services.approve(early, READER))).toEqual({
+      kind: 'held-elsewhere',
+      until: now + SETUP_LONGEST_MS,
+    })
     now += SETUP_LONGEST_MS
     const pc = await t.c.services.prepare(addWithKey, READER)
     await t.c.services.submit(await t.c.services.approve(pc, READER), pc)
@@ -979,6 +984,33 @@ describe('one key setup at a time per reader', () => {
     expect(openScopes(page.locks)).toEqual([
       { tab: TAB, reader: READER, sent: true },
     ])
+  })
+
+  it('on a device clock 10 minutes ahead, the rule uses the ledger and the time shown moves by the offset', async () => {
+    const b = browser()
+    const [holder, page] = [b.open(), b.open()]
+    // A tab this page cannot see holds the setup.
+    expect(await holdCrossTabLock(setupLock(TAB, READER), holder.locks)).toBe(
+      'taken'
+    )
+    const ahead = 10 * 60_000
+    const h = harness({
+      locks: page.locks,
+      storage: page.storage,
+      now: () => NOW + ahead,
+      ledgerBehind: ahead,
+    })
+    const p = await h.services.prepare(addWithKey, READER)
+    expect(await refusedWith(h.services.approve(p, READER))).toEqual({
+      kind: 'held-elsewhere',
+      until: NOW + SETUP_LONGEST_MS + ahead,
+    })
+    // The sighting is kept in ledger time.
+    expect(
+      JSON.parse(
+        page.storage.getItem(`quilltip-tab-key-setup:${TAB}|${READER}`)!
+      ).seenHeldUntil
+    ).toBe(NOW + SETUP_LONGEST_MS)
   })
 
   it('a key noted by another request after prepare is refused before the wallet opens', async () => {
@@ -1113,7 +1145,7 @@ describe('one key setup at a time per reader', () => {
       'taken'
     )
     const pc = await t.c.services.prepare(addWithKey, READER)
-    expect(await code(t.c.services.approve(pc, READER))).toBe('refused')
+    expect(await code(t.c.services.approve(pc, READER))).toBe('held-elsewhere')
     // That tab closes, leaving a note it wrote while a wallet was open.
     noteSentKey(
       TAB,

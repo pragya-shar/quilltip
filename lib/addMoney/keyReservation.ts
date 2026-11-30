@@ -445,8 +445,10 @@ export async function openKeySetup(
     )
       return 'in-progress'
     // No live record: a holder this page cannot see. The first page to see
-    // it held notes when it may be taken over; a note from an earlier,
-    // ended sighting starts again.
+    // it held notes when it may be taken over. A take-over is allowed only
+    // from that time until `SETUP_LONGEST_MS` after it: a sighting older
+    // than that may be about a holder that has gone, and another may hold
+    // the lock now, so a new sighting starts (the refusal says when).
     const until = record?.seenHeldUntil
     if (until === undefined || ledgerNow >= until + SETUP_LONGEST_MS) {
       writeRecord(storage, tab, reader, {
@@ -492,6 +494,27 @@ export async function openKeySetup(
     return 'busy'
   }
   return handle(scope, false)
+}
+
+/**
+ * When this browser lets the reader set up again, on the device clock, after
+ * an `in-progress` refusal: the other setup's recorded deadline, or the end
+ * of a sighting of a holder this page cannot see. Null when the record says
+ * neither.
+ */
+export function setupHeldUntil(
+  deps: Pick<ReservationDeps, 'storage'>,
+  tab: string,
+  reader: string,
+  ledgerOffset: number
+): number | null {
+  const storage = deps.storage()
+  if (!storage) return null
+  const record = readRecord(storage, tab, reader)
+  const ledger =
+    record?.seenHeldUntil ??
+    (record?.holder && record.deadline !== null ? record.deadline : null)
+  return ledger === null ? null : ledger - ledgerOffset
 }
 
 /** Keys of the reader bound here now: a scope whose sent key is among them
@@ -589,7 +612,12 @@ export function browserReservationDeps(): ReservationDeps {
 
 /** A setup refused: nothing was asked of the wallet or sent. */
 export class KeyReservationRefused extends Error {
-  constructor(readonly result: ScopeRefusal | Exclude<SendAnswer, 'sent'>) {
+  constructor(
+    readonly result: ScopeRefusal | Exclude<SendAnswer, 'sent'>,
+    /** For `in-progress`: when this browser lets the reader set up again
+     * (device ms), when the record says. */
+    readonly until: number | null = null
+  ) {
     super(`The key setup was refused: ${result}`)
     this.name = 'KeyReservationRefused'
   }

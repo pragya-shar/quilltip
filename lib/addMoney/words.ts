@@ -73,6 +73,20 @@ export function formatTime(at: number, timeZone?: string): string {
   return formatUntil(new Date(at), timeZone).split(', ')[1] ?? ''
 }
 
+/**
+ * Another tab holds the reader's quick tips setup until `until` (device
+ * clock): after it, this browser lets the reader set up here. No countdown:
+ * the time of day, then "now" once it has passed.
+ */
+export function heldElsewhereWords(
+  until: number,
+  now: number,
+  timeZone?: string
+): string {
+  const when = now >= until ? 'now' : `after ${formatTime(until, timeZone)}`
+  return `Quick tips are being set up in another Quilltip tab. Finish there, or try again here ${when}.`
+}
+
 /** "Fri 21 Nov": a day without the time. */
 export function formatDayShort(date: Date, timeZone?: string): string {
   return formatUntil(date, timeZone).split(',')[0]!

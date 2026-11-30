@@ -110,7 +110,14 @@ export type TipPhase =
   | { phase: 'sent'; requestId: string; amount: Money }
   /** Nothing was charged: the server refused it, or nothing left the
    * device (`tipOutcome(code)` is 'refused'). */
-  | { phase: 'failed'; code: string; amount: Money }
+  | {
+      phase: 'failed'
+      code: string
+      amount: Money
+      /** The request the press sent, so a surface knows its own tip after a
+       * remount restores this phase. */
+      requestId?: string
+    }
   /** Sent, and its answer lost: it may have been accepted. Nothing new is
    * sent for it; the same request ends it, as sent, found or refused. */
   | { phase: 'checking'; requestId: string; amount: Money }
@@ -119,7 +126,12 @@ export type TipPhase =
   | { phase: 'found'; receipt: FoundTip }
   /** It could not be confirmed here whether the tip went through: no
    * promise either way; Balance lists every tip that went through. */
-  | { phase: 'unconfirmed'; amount: Money }
+  | {
+      phase: 'unconfirmed'
+      amount: Money
+      /** The request the press sent, as on `failed`. */
+      requestId?: string
+    }
   /** Checked before sending: nothing was sent. */
   | { phase: 'offline'; amount: Money }
   | { phase: 'needs-funds'; amount: Money; available: Money | null }
