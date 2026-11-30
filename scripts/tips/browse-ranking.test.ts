@@ -260,7 +260,40 @@ describe('browse ranking through the listing (#818)', () => {
     const id = await article(t, writer, 'a', 1)
     await tips(t, id, gone, PAID)
     await t.run((ctx) => ctx.db.delete(gone))
-    expect(slugs(await list(t, { view: 'featured' }))).toEqual(['a'])
+    // Counted, not the fallback list (which would list 'a' too).
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['a'])
+    expect(featured.browseMeta).toEqual({})
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [id],
+        view: 'featured',
+        sort: 'newest',
+      })
+    ).toEqual({ order: [id], featured: [id] })
+  })
+
+  it('a flagged account with passage tips only does not count (#923)', async () => {
+    const t = newTest()
+    const writer = await user(t, 'writer')
+    const reader = await user(t, 'reader')
+    const qa = await user(t, 'qa', true)
+    // The newer article has three passage tips from a test account; the
+    // older one has one from a reader.
+    const flagged = await article(t, writer, 'flagged', 2)
+    await tips(t, flagged, qa, PAID, 3, 'highlightTips')
+    const plain = await article(t, writer, 'plain', 1)
+    await tips(t, plain, reader, PAID, 1, 'highlightTips')
+    const featured = await list(t, { view: 'featured' })
+    expect(slugs(featured)).toEqual(['plain'])
+    expect(featured.browseMeta).toEqual({})
+    expect(
+      await t.query(api.articles.getRankingOrder, {
+        articleIds: [flagged, plain],
+        view: 'latest',
+        sort: 'most_tipped',
+      })
+    ).toEqual({ order: [plain, flagged], featured: [plain] })
   })
 
   it('an article outside the newest 20 is never Featured and sorts after the window', async () => {
@@ -845,59 +878,67 @@ describe('every listing path ranks and shows alike (#818)', () => {
     }
   }
 
-  it('one tie key on every path: equal publishedAt sorts by creation time (#923)', async () => {
-    const t = newTest()
-    const writer = await user(t, 'stonewriter')
-    const reader = await user(t, 'reader')
-    // Same publishedAt; the stored createdAt runs against the insert order.
-    const first = await article(t, writer, 'first', 5)
-    const second = await article(t, writer, 'second', 5)
-    await t.run(async (ctx) => {
-      await ctx.db.patch(first, { createdAt: 9 })
-      await ctx.db.patch(second, { createdAt: 1 })
-    })
-    await tips(t, first, reader, PAID)
-    await tips(t, second, reader, PAID)
-    await t.mutation(internal.readingRoomIndex.backfill, {})
-    const slugOf = new Map([
-      [first as string, 'first'],
-      [second as string, 'second'],
-    ])
-    const rows = await scan(t)
-    const window = rankingWindow(rows, readingRoomRankKey).map(
-      (r) => r.articleId
-    )
-    for (const [view, sort] of [
-      ['featured', 'newest'],
-      ['latest', 'most_tipped'],
-      ['trending', 'newest'],
-      ['latest', 'newest'],
-    ] as const) {
-      const server = slugs(await list(t, { view, sort }))
-      const indexed = (
-        await t.query(api.articles.listArticles, {
-          ...search,
+  // The scan reads the reading-room index when it is complete, and the
+  // articles themselves (its article branch) before.
+  it.each([
+    ['the index', true],
+    ['the article branch', false],
+  ] as const)(
+    'one tie key on every path: equal publishedAt sorts by creation time (#923), scan from %s',
+    async (_source, indexed) => {
+      const t = newTest()
+      const writer = await user(t, 'stonewriter')
+      const reader = await user(t, 'reader')
+      // Same publishedAt; the stored createdAt runs against the insert order.
+      const first = await article(t, writer, 'first', 5)
+      const second = await article(t, writer, 'second', 5)
+      await t.run(async (ctx) => {
+        await ctx.db.patch(first, { createdAt: 9 })
+        await ctx.db.patch(second, { createdAt: 1 })
+      })
+      await tips(t, first, reader, PAID)
+      await tips(t, second, reader, PAID)
+      if (indexed) await t.mutation(internal.readingRoomIndex.backfill, {})
+      const slugOf = new Map([
+        [first as string, 'first'],
+        [second as string, 'second'],
+      ])
+      const rows = await scan(t)
+      const window = rankingWindow(rows, readingRoomRankKey).map(
+        (r) => r.articleId
+      )
+      for (const [view, sort] of [
+        ['featured', 'newest'],
+        ['latest', 'most_tipped'],
+        ['trending', 'newest'],
+        ['latest', 'newest'],
+      ] as const) {
+        const server = slugs(await list(t, { view, sort }))
+        const indexed = (
+          await t.query(api.articles.listArticles, {
+            ...search,
+            view,
+            sort,
+            limit: 50,
+          })
+        ).articles.map((a) => a.slug)
+        const { order, featured, ...meta } = await t.query(
+          api.articles.getRankingOrder,
+          { articleIds: window, view, sort }
+        )
+        const client = paginateReadingRoomMatches(rows, {
           view,
           sort,
           limit: 50,
-        })
-      ).articles.map((a) => a.slug)
-      const { order, featured, ...meta } = await t.query(
-        api.articles.getRankingOrder,
-        { articleIds: window, view, sort }
-      )
-      const client = paginateReadingRoomMatches(rows, {
-        view,
-        sort,
-        limit: 50,
-        ...(order.length ? { browseOrder: { order, featured, meta } } : {}),
-      }).slice.map((r) => slugOf.get(r.articleId))
-      // The later-created article first, on all three paths.
-      expect(server, `${view} ${sort} server`).toEqual(['second', 'first'])
-      expect(indexed, `${view} ${sort} indexed`).toEqual(server)
-      expect(client, `${view} ${sort} client`).toEqual(server)
+          ...(order.length ? { browseOrder: { order, featured, meta } } : {}),
+        }).slice.map((r) => slugOf.get(r.articleId))
+        // The later-created article first, on all three paths.
+        expect(server, `${view} ${sort} server`).toEqual(['second', 'first'])
+        expect(indexed, `${view} ${sort} indexed`).toEqual(server)
+        expect(client, `${view} ${sort} client`).toEqual(server)
+      }
     }
-  })
+  )
 
   it('no listing output carries the stored tip figures', async () => {
     const { t } = await setup()
