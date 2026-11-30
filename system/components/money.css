@@ -304,6 +304,17 @@
     font-size: var(--qt-text-ui-s);
     line-height: var(--qt-lh-ui-s);
   }
+  /* The smaller second step beside a main action ("Tip $1 again"). */
+  .qt-tip__again {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+    cursor: pointer;
+  }
 
   /* Amount tray */
   .qt-tray {

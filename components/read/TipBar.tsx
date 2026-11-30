@@ -178,6 +178,7 @@ function firstPaintTip(
     amounts: offer ? [offer] : [],
     setAmount: () => {},
     tip: async () => {},
+    tipAgain: async () => {},
     reset: () => {},
     ready: false,
     warming: false,
@@ -377,7 +378,11 @@ export function TipBar({
   // when it is not. Before the report below, so the flood starts on the
   // marks the reader saw, before the line is redrawn as tipped.
   const band = useRef<BandHold | null>(null)
-  const bandLine = locks ? (pressed.current?.passage ?? passage) : null
+  const bandLine = locks
+    ? pressed.current
+      ? pressed.current.passage
+      : passage
+    : null
   useEffect(() => {
     if (state.phase === 'sent') {
       band.current?.flood()
@@ -389,6 +394,9 @@ export function TipBar({
       band.current = null
       return
     }
+    // Null when the line has no mark drawn. A press is made on a chosen
+    // line, which is drawn before it can be pressed, so it is not tried
+    // again: the tip goes on, with the bar's own words, without a band.
     band.current ??= holdBand(bandLine)
   }, [state.phase, bandLine, holdBand])
   useEffect(() => () => band.current?.release(), [])
@@ -758,6 +766,15 @@ export function TipBar({
         amounts={tip.amounts.map(short)}
         onAmountChange={tip.setAmount}
         onTip={press}
+        // After a tip that could not be confirmed here: the main button
+        // opens Balance, and tipping again is the reader's separate choice.
+        onShowBalance={() => sheetStack.open('pocket')}
+        // Tipping again is an ordinary press: the bar's guard, target
+        // check and line capture all apply.
+        onTipAgain={() => {
+          void tip.tipAgain?.()
+          if (tip.amount) press(tip.amount)
+        }}
         onAddMoney={() => openAddMoney(need, keepFromSheet)}
         recipient={article.writer.name}
         recipientFirstName={article.writer.firstName}

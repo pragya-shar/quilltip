@@ -5,7 +5,7 @@ import { Avatar } from '@/system/components/Avatar'
 import { Icon } from '@/system/components/Icon'
 import { TipIcon } from '@/system/icons'
 import { sheetStack } from '@/shell/sheetStack'
-import { rowWords, whenShort } from './copy'
+import { KEPT_TITLE, rowWords, whenShort } from './copy'
 import { rowAmount, rowSpoken } from './rowAmount'
 import { RECEIPT_SHEET } from './sheetIds'
 import type { ActivityItem } from '@/lib/pocket/types'
@@ -26,7 +26,12 @@ export function PocketActivityRow({
 }) {
   const words = rowWords(item)
   const reader = item.role === 'reader'
-  const name = reader ? item.counterparty.name : 'A reader'
+  // A tip kept through a sign-out has no writer or line: its title alone.
+  const name = item.kept
+    ? KEPT_TITLE
+    : reader
+      ? item.counterparty.name
+      : 'A reader'
   const amount = rowAmount(item)
   // The row's control is named by the person, the amount as a screen reader
   // says it, and what it opens: "A reader, plus 9.75 cents, open receipt".
@@ -41,7 +46,7 @@ export function PocketActivityRow({
   return (
     <ActivityRow
       lead={
-        reader ? (
+        reader && !item.kept ? (
           <Avatar name={item.counterparty.name} size={42} decorative />
         ) : (
           <span className="qt-pocket__glyph">
@@ -51,7 +56,7 @@ export function PocketActivityRow({
       }
       name={name}
       label={label}
-      about={item.passage ?? item.article.title}
+      about={item.kept ? undefined : (item.passage ?? item.article.title)}
       amount={waiting ? undefined : amount}
       direction={reader ? 'out' : 'in'}
       status={words.status}

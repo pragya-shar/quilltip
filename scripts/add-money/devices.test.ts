@@ -119,8 +119,14 @@ describe('quick tips in Balance', () => {
       kind: 'checking',
     })
     expect(thisDevice(reading({ device: 'storage-unavailable' }), NOW)).toEqual(
-      { kind: 'unavailable' }
+      { kind: 'unavailable', cause: 'no-storage' }
     )
+    expect(
+      thisDevice(
+        reading({ device: 'storage-unavailable', deviceCause: 'no-lock' }),
+        NOW
+      )
+    ).toEqual({ kind: 'unavailable', cause: 'no-lock' })
   })
 })
 
