@@ -721,6 +721,69 @@ describe('what became of a lost passkey (lostPasskeyOutcome)', () => {
     })
   })
 
+  it('account when the challenge recorded one, even asked with another passkey', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    await t.run((ctx) =>
+      ctx.db.patch(r.begun.challengeId, {
+        usedAt: Date.now(),
+        outcome: 'account',
+      })
+    )
+    expect(
+      await outcome(t, r.begun.challengeId, 'BBBBBBBBBBBBBBBBBBBBBB')
+    ).toEqual({ outcome: 'account' })
+  })
+
+  it('unknown for a challenge of another purpose, even one with a user handle', async () => {
+    const t = newTest()
+    const r = await registration(t)
+    const add = await t.run((ctx) =>
+      ctx.db.insert('passkeyChallenges', {
+        purpose: 'add',
+        challenge: 'x',
+        origin: ORIGIN,
+        rpId: RP,
+        userHandle: 'h',
+        issuedAt: Date.now() - 10 * 60_000,
+        expiresAt: Date.now() - 5 * 60_000,
+      })
+    )
+    expect(await outcome(t, add, r.credential.id)).toEqual({
+      outcome: 'unknown',
+    })
+  })
+
+  it('records a refusal only on a used registration challenge, never over an account', async () => {
+    const t = newTest()
+    const record = (challengeId: string) =>
+      t.mutation(internal.passkeys.recordRegistrationRefusal, { challengeId })
+    const unused = await registration(t)
+    await record(unused.begun.challengeId)
+    expect(
+      (await t.run((ctx) => ctx.db.get(unused.begun.challengeId)))?.outcome
+    ).toBeUndefined()
+    const made = await registration(t)
+    await register(t, made.begun.challengeId, made.response)
+    await record(made.begun.challengeId)
+    expect(
+      (await t.run((ctx) => ctx.db.get(made.begun.challengeId)))?.outcome
+    ).toBe('account')
+    const add = await t.run((ctx) =>
+      ctx.db.insert('passkeyChallenges', {
+        purpose: 'add',
+        challenge: 'x',
+        origin: ORIGIN,
+        rpId: RP,
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        usedAt: Date.now(),
+      })
+    )
+    await record(add)
+    expect((await t.run((ctx) => ctx.db.get(add)))?.outcome).toBeUndefined()
+  })
+
   it('refuses a credential id that is not one, and writes nothing', async () => {
     const t = newTest()
     const r = await registration(t)

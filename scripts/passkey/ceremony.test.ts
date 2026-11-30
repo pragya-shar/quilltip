@@ -1232,11 +1232,18 @@ describe('asking the server what became of a lost passkey', () => {
       answerExpiresAt: at,
       challengeId: 'Not An Id!',
     })
+    // Not written, and not read back from a record a script wrote.
+    expect(map.get('quilltip:passkey:lost')).not.toContain('Not An Id!')
     expect(store.read()).toEqual({
       credentialId: ID,
       answerExpiresAt: at,
       challengeId: null,
     })
+    map.set(
+      'quilltip:passkey:lost',
+      JSON.stringify({ id: ID, until: at, at, c: 'Not An Id!' })
+    )
+    expect(store.read()?.challengeId).toBeNull()
   })
 })
 
