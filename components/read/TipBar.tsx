@@ -1,6 +1,6 @@
 'use client'
 
-import dynamic from 'next/dynamic'
+import { lazyPart } from '@/system/lazyPart'
 import { useRouter } from 'next/navigation'
 import {
   useEffect,
@@ -50,10 +50,9 @@ import { saveReturnTop } from './returnLine'
 import { TESTNET_SENTENCE } from './testnet'
 
 /** The arrival after a first publish: loaded only when it is armed. */
-const LiveArrivalSlot = dynamic(
-  () => import('./LiveArrivalSlot').then((module) => module.LiveArrivalSlot),
-  { ssr: false }
-)
+const LiveArrivalSlot = lazyPart(() =>
+  import('./LiveArrivalSlot').then((module) => module.LiveArrivalSlot)
+).Part
 
 /** The sign-in intent builders and store: loaded on a signed-out press. */
 const intents = () => import('./signInIntent')
