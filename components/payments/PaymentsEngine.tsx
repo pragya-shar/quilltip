@@ -853,12 +853,23 @@ export function PaymentsEngine() {
       pausedPrice,
     ]
   )
+  // Practice money (convex/balance.ts `practice`), with whether this
+  // browser holds a live practice key (the signer's device reading).
+  const practiceStarted = session?.practice?.started
+  const practiceKeyHere = reading?.practiceKeyHere === true
   const balance = useMemo(
     () =>
       balanceBase.status === 'ready'
-        ? { ...balanceBase, pricePausedUntil: pausedUntil }
+        ? {
+            ...balanceBase,
+            pricePausedUntil: pausedUntil,
+            practice:
+              practiceStarted === undefined
+                ? null
+                : { started: practiceStarted, keyHere: practiceKeyHere },
+          }
         : balanceBase,
-    [balanceBase, pausedUntil]
+    [balanceBase, pausedUntil, practiceStarted, practiceKeyHere]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
   const readerActivity = useMemo(

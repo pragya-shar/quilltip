@@ -48,12 +48,18 @@ export type ServerDevice = {
   publicKey: string | null
   validUntilLedger: number
   revoked: boolean
+  /** Registered by a grantor: it spends the practice gift only. */
+  granted?: boolean
 }
 
 export type DeviceReading = {
   state: 'ready' | 'checking' | 'needs-setup' | 'unavailable'
   keyId: number | null
   view: DeviceKeyView['kind']
+  /** This browser holds a live practice key: a granted, unrevoked key the
+   * server lists, not past its last ledger, whose public key is in this
+   * browser's key store. False when not known. */
+  practiceKeyHere?: boolean
 }
 
 /**
@@ -157,7 +163,16 @@ export function createSigner(readerAddress: string): Signer {
           currentLedger,
           seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
         })
-        return deviceReading(view)
+        const heldPublic = new Set(held.map((k) => k.info.publicKey))
+        const practiceKeyHere = devices.some(
+          (d) =>
+            d.granted === true &&
+            !d.revoked &&
+            d.publicKey !== null &&
+            heldPublic.has(d.publicKey) &&
+            (currentLedger === null || d.validUntilLedger > currentLedger)
+        )
+        return { ...deviceReading(view), practiceKeyHere }
       } catch (error) {
         // Storage this browser cannot give (no IndexedDB, or one it refuses
         // with a SecurityError) is unavailable. Any other failed read,

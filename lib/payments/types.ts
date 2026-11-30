@@ -175,6 +175,12 @@ export type BalanceView = {
    * device, while the price moved too far from the remembered one
    * (lib/payments/signBounds.ts). Null otherwise. */
   pricePausedUntil?: number | null
+  /**
+   * Practice money for this reader: whether it started (the first grant was
+   * sent, or a granted key is indexed; never undone), and whether this
+   * browser holds a live practice key. Null with no balance session.
+   */
+  practice?: { started: boolean; keyHere: boolean } | null
   limits: {
     perTip: Money
     dailyLeft: Money
