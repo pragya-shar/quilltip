@@ -24,6 +24,8 @@ export async function clearNewcomer(): Promise<void> {
   mark.giftMark.clear()
   // The quiet renewal's throttle needs nothing here: it is keyed by the
   // session pair, which a new sign-in always changes.
-  const live = await services.newcomerServices()
-  await live.forgetGiftKey()
+  // A build with the first tip off has no live services, so no key of
+  // theirs to forget: the rest of the sign-out goes on.
+  const live = await services.newcomerServices().catch(() => null)
+  await live?.forgetGiftKey()
 }
