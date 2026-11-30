@@ -25,7 +25,7 @@ export function clearIntent() {
   }
 }
 
-type Flags = { signedIn?: true; handedOver?: true }
+type Flags = { signedIn?: true; handedOver?: true; created?: true }
 
 /** The kept record, when it is fresh; anything else is dropped. */
 function freshRecord(now: number): (Record<string, unknown> & Flags) | null {
@@ -66,10 +66,20 @@ function write(record: Record<string, unknown>) {
  * Marks the kept intent as followed by a sign-in that has just succeeded in
  * this tab: the only intent `takeIntent` gives back. An expired or
  * unreadable record is dropped instead.
+ *
+ * `created` says this call made the account (the create form's own
+ * success, nothing else): only then may a surface apply what a newcomer
+ * typed before having one. Any other mark removes it, so an earlier
+ * create's mark never passes to a later sign-in.
  */
-export function markIntentSignedIn(now = Date.now()) {
+export function markIntentSignedIn(
+  now = Date.now(),
+  { created = false }: { created?: boolean } = {}
+) {
   const record = freshRecord(now)
-  if (record) write({ ...record, signedIn: true })
+  if (!record) return
+  const { created: _earlier, ...rest } = record
+  write({ ...rest, signedIn: true, ...(created ? { created: true } : {}) })
 }
 
 /**

@@ -529,6 +529,78 @@ test.describe('a newcomer from a tip creates an account first', () => {
   })
 })
 
+// The kept intent says whether this call made the account: only the create
+// form's own success marks it. Signing in, the create form falling back to
+// signing in (the email already has an account), and a passkey sign-in
+// never do, so what a newcomer typed is never applied to an account that
+// was already there.
+test.describe('the kept intent marks only an account this call made', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(browserWithWebAuthn)
+    // Every write of the kept intent, in order.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __intentWrites: string[] }
+      w.__intentWrites = []
+      const set = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === 'quilltip:sign-in-intent') w.__intentWrites.push(value)
+        return set.call(this, key, value)
+      }
+    })
+  })
+  /** The mark the sign-in left: created or not, from its own write. */
+  const mark = (page: Page) =>
+    page.evaluate(() => {
+      const writes = (window as unknown as { __intentWrites: string[] })
+        .__intentWrites
+      const marked = writes
+        .map((text) => JSON.parse(text) as Record<string, unknown>)
+        .filter((record) => record.signedIn === true)
+      return marked.length === 0
+        ? 'unmarked'
+        : marked.at(-1)!.created === true
+          ? 'created'
+          : 'signed in'
+    })
+
+  test('creating an account marks it created', async ({ page }) => {
+    const dialog = await openFromTip(page, '/article', false)
+    await fill(dialog, 'new.reader@example.com', 'Fresh1password')
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('created')
+  })
+
+  test('signing in does not', async ({ page }) => {
+    const dialog = await openFromTip(page)
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Sign in', exact: true }))
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+
+  test('the create form signing in to an account the email already has does not', async ({
+    page,
+  }) => {
+    const dialog = await openFromTip(page, '/article', false)
+    await fill(dialog, EMAIL, PASSWORD)
+    await press(dialog.getByRole('button', { name: 'Create account' }))
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+
+  test('a passkey sign-in does not', async ({ page }) => {
+    const dialog = await openFromTip(page, '/article?passkey-run=ok')
+    const passkey = dialog.getByRole('button', {
+      name: 'Sign in with a passkey',
+    })
+    await expect(passkey).not.toHaveAttribute('data-loading')
+    await press(passkey)
+    await expect(dialog).toBeHidden()
+    expect(await mark(page)).toBe('signed in')
+  })
+})
+
 test('an intent built by hand still signs in, on the same page', async ({
   page,
 }) => {
@@ -1224,6 +1296,19 @@ test.describe('the order of the ways in follows the passkey switch', () => {
     const before = (await email.boundingBox())!.y
     await page.waitForTimeout(500)
     expect((await email.boundingBox())!.y).toBe(before)
+  })
+
+  test('open at the first paint of a create form: "I have an account" gives the open order', async ({
+    page,
+  }) => {
+    await page.goto(
+      '/signin?mode=create&first-paint=open&passkey-registration=open'
+    )
+    await press(page.getByRole('button', { name: 'I have an account' }))
+    await expect(passkey(page)).toHaveAttribute('data-variant', 'primary')
+    expect(await above(page, passkey(page), page.getByLabel('Email'))).toBe(
+      true
+    )
   })
 
   test('an open answer that arrives after the first paint moves nothing, and a press meanwhile runs one ceremony', async ({

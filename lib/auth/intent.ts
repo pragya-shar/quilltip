@@ -121,6 +121,8 @@ type Stored = {
   intent: SignInIntent
   /** Set by the sign-in that followed this intent in this tab. */
   signedIn?: true
+  /** That sign-in made the account (the create form's own success). */
+  created?: true
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -334,6 +336,9 @@ function readStored(now: number): Stored | null {
     savedAt: stored.savedAt as number,
     intent,
     ...(stored.signedIn === true ? { signedIn: true as const } : {}),
+    ...(stored.signedIn === true && stored.created === true
+      ? { created: true as const }
+      : {}),
   }
 }
 
@@ -351,6 +356,20 @@ export function takeIntent<K extends SignInIntent['kind']>(
   at: string,
   now = Date.now()
 ): Extract<SignInIntent, { kind: K }> | null {
+  return takeIntentWithOrigin(kind, at, now)?.intent ?? null
+}
+
+/**
+ * `takeIntent`, and whether the sign-in that marked it made the account in
+ * this call (`created`). Only then may a surface apply what a newcomer
+ * typed before having an account; otherwise the account already existed,
+ * and its own choices stand.
+ */
+export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
+  kind: K,
+  at: string,
+  now = Date.now()
+): { intent: Extract<SignInIntent, { kind: K }>; created: boolean } | null {
   const stored = readStored(now)
   const intent = stored?.intent
   if (
@@ -361,7 +380,10 @@ export function takeIntent<K extends SignInIntent['kind']>(
   )
     return null
   clearIntent()
-  return intent as Extract<SignInIntent, { kind: K }>
+  return {
+    intent: intent as Extract<SignInIntent, { kind: K }>,
+    created: stored.created === true,
+  }
 }
 
 /**
