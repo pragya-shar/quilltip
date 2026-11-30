@@ -13,6 +13,7 @@ import {
 } from '@/lib/addMoney/keyReservation'
 import { clearSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { renewalMessage } from '@/lib/balance/renewal'
+import { paymentsStore } from '@/lib/payments/store'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import { keySupport } from '../keySupport'
@@ -211,7 +212,8 @@ export function liveServices(): NewcomerServices {
 
   /** The created passkey's outcome as the account step reads it. */
   const accountOf = (result: PasskeyResult): OpenedAccount => {
-    if (result.ok) return { account: result.credentialId ?? 'passkey' }
+    if (result.ok)
+      return { account: result.credentialId ?? 'passkey', ...signedInUser() }
     const failure = result.failure
     if (failure.kind === 'unknown') {
       // The account may exist: the bound sign-in is made ready now, so
@@ -318,7 +320,7 @@ export function liveServices(): NewcomerServices {
         return Promise.reject(new NewcomerError('cancelled'))
       }
       return started.then(async (result): Promise<OpenedAccount> => {
-        if (result.ok) return { account: credentialId }
+        if (result.ok) return { account: credentialId, ...signedInUser() }
         if (result.notYet)
           throw new NewcomerError('not-yet', result, {
             retryAt: result.retryAt,
@@ -591,6 +593,18 @@ export function liveServices(): NewcomerServices {
         await store.forget(scope, key.info.publicKey)
     },
   }
+}
+
+/**
+ * The user this page is signed in as now: read right after the passkey's
+ * sign-in, which stores its session before it answers. The bar sends the
+ * first tip only from this user's session (FirstTipHandoff); an account
+ * with no user is never sent from a bar.
+ */
+function signedInUser(): { user?: string } {
+  paymentsStore.readSession()
+  const user = paymentsStore.get().session?.split('|')[0]
+  return user ? { user } : {}
 }
 
 /** One answer per made passkey: the press's own, then the one resend. */

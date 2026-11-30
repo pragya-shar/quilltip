@@ -399,6 +399,28 @@ describe('the passkey, when its answer is late', () => {
     }).toEqual({ creates: 2, bound: ['cred-1'], boundPrepared: 1 })
   })
 
+  it('an opened account names the user its sign-in made, so the bar can send the tip', async () => {
+    const m = await load()
+    const { paymentsStore } = await import('@/lib/payments/store')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const prepared = await live.prepare()
+    const register = flows.find((f) => f.kind === 'register')!
+    register.run.mockImplementationOnce(async () => {
+      // The passkey's sign-in stores the new session before it answers.
+      paymentsStore.setSession('user-new|session-1')
+      return { ok: true, credentialId: 'cred-1' }
+    })
+    const made = await live.createPasskey(prepared.create)
+    expect(await live.openAccount(made)).toEqual({
+      account: 'cred-1',
+      user: 'user-new',
+    })
+    paymentsStore.setSession(null)
+  })
+
   it('the bound sign-in: not yet, no account, and a passkey on another device', async () => {
     const m = await load()
     const c = convexWith({ grantFirst: async () => ({}) })
