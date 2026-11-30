@@ -1444,6 +1444,27 @@ describe('window env-set and env-remove: the name position (#931)', () => {
     }
   )
 
+  // A listed name with other spacing or case is not that name: shown as
+  // <variable> in the refusal and the log label (#931 review).
+  it.each([
+    ['env-set', ' NETWORK_PASSPHRASE', TESTNET_PASSPHRASE],
+    ['env-set', 'NETWORK_PASSPHRASE\n', TESTNET_PASSPHRASE],
+    ['env-set', 'network_passphrase', TESTNET_PASSPHRASE],
+    ['env-set', 'Chain_V2_Enabled', 'true'],
+    ['env-remove', ' CORE_CONTRACT_ID '],
+    ['env-remove', 'core_contract_id'],
+  ])('shows <variable> for %s %j', (operation, name, ...value) => {
+    const args = [operation, name, ...value]
+    let message = ''
+    try {
+      evaluateLiveWindow(args, WINDOW_ENV, WINDOW_FACTS, WINDOW_FILES)
+    } catch (caught) {
+      message = (caught as Error).message
+    }
+    expect(message).toContain(`${operation} is not allowed for "<variable>"`)
+    expect(describeLiveWindowArgs(args)).toBe(`${operation} <variable>`)
+  })
+
   it('shows a listed name, for the operation that lists it only', () => {
     expect(
       describeLiveWindowArgs(['env-set', 'CHAIN_V2_ENABLED', 'true'])
