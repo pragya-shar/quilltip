@@ -3,6 +3,7 @@
 // without a backend or secrets. All text here is written for the fixture.
 
 import {
+  fallbackOpeningOf,
   firstSentence,
   minutesLeft,
   openingOf,
@@ -382,19 +383,25 @@ function writerPageFixture(args: QueryArgs) {
       bio: 'Writes short stories about streets and the people on them.',
       avatar: null,
     },
-    articles: rows.slice(0, limit).map((article) => ({
-      articleId: article._id,
-      slug: article.slug,
-      title: article.title,
-      href: `/${FIXTURE_WRITER}/${article.slug}`,
-      first: firstSentence(openingOf(article.content)!.paragraphs[0]!),
-      readMinutes: article.readTime,
-      publishedAt: article.publishedAt ?? 0,
-      updatedAt: article.updatedAt,
-      ...(article.contentVersion !== undefined
-        ? { contentVersion: article.contentVersion }
-        : {}),
-    })),
+    articles: rows.slice(0, limit).map((article) => {
+      // As the query: the opening, else the fallback, else no sentence.
+      const lead = (
+        openingOf(article.content) ?? fallbackOpeningOf(article.content)
+      )?.paragraphs[0]
+      return {
+        articleId: article._id,
+        slug: article.slug,
+        title: article.title,
+        href: `/${FIXTURE_WRITER}/${article.slug}`,
+        first: lead ? firstSentence(lead) : '',
+        readMinutes: article.readTime,
+        publishedAt: article.publishedAt ?? 0,
+        updatedAt: article.updatedAt,
+        ...(article.contentVersion !== undefined
+          ? { contentVersion: article.contentVersion }
+          : {}),
+      }
+    }),
     more: rows.length > limit,
   }
 }
