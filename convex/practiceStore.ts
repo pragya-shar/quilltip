@@ -793,6 +793,15 @@ export const markSigned = internalMutation({
     if (!row || row.status !== 'pending' || row.txHash) {
       practiceError('PRACTICE_BAD_STATE', 'The grant is not awaiting signing.')
     }
+    // A send with no upper time bound is a fault: it could land at any
+    // time, so its outcome could never be proved. Refused here, before the
+    // send (`onSigned` runs first), so nothing is sent.
+    if (!Number.isSafeInteger(args.maxTime) || !(args.maxTime > 0)) {
+      practiceError(
+        'PRACTICE_NO_TIME_BOUND',
+        'The signed grant has no upper time bound.'
+      )
+    }
     await ctx.db.patch(args.grantId, {
       txHash: args.txHash,
       maxTime: args.maxTime,
