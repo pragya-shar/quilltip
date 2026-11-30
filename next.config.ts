@@ -20,6 +20,10 @@ const withBundleAnalyzer = bundleAnalyzer({
 })
 
 const nextConfig: NextConfig = {
+  // `next dev` would otherwise write a managed block of agent instructions
+  // into AGENTS.md whenever it detects a coding agent. AGENTS.md is kept by
+  // hand, so the generated block stays off (Next.js `agentRules`).
+  agentRules: false,
   // Vercel builds with immutable asset paths (`/_next/static/immutable/`).
   // QUILLTIP_IMMUTABLE_ASSETS=1 makes a local build match, for measurements
   // such as scripts/perf/tap-to-visible.ts. Off for every other build.
