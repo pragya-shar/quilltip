@@ -132,38 +132,41 @@ const marked =
     ? markSharedLine(window.__READ_BODY__, shared.passage)
     : null
 
-flushSync(() =>
-  createRoot(document.getElementById('root')!).render(
-    <BalanceSourceContext.Provider value={useFakeBalanceReading}>
-      <PaymentsRuntimeContext.Provider value={fakeRuntime}>
-        <TippedLinesSourceContext.Provider value={useFixtureTippedLines}>
-          <AppShell
-            beside={
-              <>
-                <SheetHost />
-                <ToastRegion />
-              </>
-            }
-          >
-            <ArticleView
-              article={{
-                ...toReadArticle(ARTICLE, Date.UTC(2026, 10, 28)),
-                // As the server render reads it: `?tippable=no` is an article
-                // not registered for tips.
-                tippable: query.get('tippable') === 'no' ? false : true,
-              }}
-              bodyHtml={marked ?? window.__READ_BODY__}
-              readNext={readNext}
-              tipTerms={tipTerms}
-              shared={shared}
-              placeShared={marked ? {} : undefined}
-            />
-          </AppShell>
-        </TippedLinesSourceContext.Provider>
-      </PaymentsRuntimeContext.Provider>
-    </BalanceSourceContext.Provider>
-  )
+const root = createRoot(document.getElementById('root')!)
+const page = (
+  <BalanceSourceContext.Provider value={useFakeBalanceReading}>
+    <PaymentsRuntimeContext.Provider value={fakeRuntime}>
+      <TippedLinesSourceContext.Provider value={useFixtureTippedLines}>
+        <AppShell
+          beside={
+            <>
+              <SheetHost />
+              <ToastRegion />
+            </>
+          }
+        >
+          <ArticleView
+            article={{
+              ...toReadArticle(ARTICLE, Date.UTC(2026, 10, 28)),
+              // As the server render reads it: `?tippable=no` is an article
+              // not registered for tips.
+              tippable: query.get('tippable') === 'no' ? false : true,
+            }}
+            bodyHtml={marked ?? window.__READ_BODY__}
+            readNext={readNext}
+            tipTerms={tipTerms}
+            shared={shared}
+            placeShared={marked ? {} : undefined}
+          />
+        </AppShell>
+      </TippedLinesSourceContext.Provider>
+    </PaymentsRuntimeContext.Provider>
+  </BalanceSourceContext.Provider>
 )
-// A script React renders does not run here: the place script runs now, in
-// the same task as the first render, before the first paint.
-if (marked) new Function(SHARED_LINE_PLACE_SCRIPT)()
+// A script React renders does not run here. With the shared line drawn, the
+// page renders in this task and the place script runs right after it,
+// before the first paint; every other page renders as it always has.
+if (marked) {
+  flushSync(() => root.render(page))
+  new Function(SHARED_LINE_PLACE_SCRIPT)()
+} else root.render(page)
