@@ -55,6 +55,7 @@ import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
 import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
+import { dismissToast, toastStore } from '@/system/toast'
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
@@ -431,7 +432,12 @@ describe('the unsent note says only what is known', () => {
   })
 
   it('on another article: the first tip named, with what is known', async () => {
-    const about = { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' }
+    const about = {
+      amount: '$1',
+      writer: 'Mara Ito',
+      title: 'Field Notes',
+      href: '/mara/notes',
+    }
     const ready = await drawNote({ articleId: 'a2', about })
     act(() => root.unmount())
     root = createRoot(host)
@@ -447,6 +453,22 @@ describe('the unsent note says only what is known', () => {
       opening:
         'Your first tip of $1 to Mara Ito for “Field Notes” was not sent. You were not charged.',
     })
+  })
+})
+
+describe('the other-article sentence', () => {
+  it('names a title of up to 32 characters; a longer one is left out', async () => {
+    const { firstTipNotSentElsewhere } =
+      await import('@/components/read/FirstTipView')
+    const at = (title: string) =>
+      firstTipNotSentElsewhere(
+        { amount: '$1', writer: 'Mara Ito', title, href: '/mara/notes' },
+        true
+      )
+    expect([at('x'.repeat(32)), at('x'.repeat(120))]).toEqual([
+      `Your first tip of $1 to Mara Ito for “${'x'.repeat(32)}” was not sent. You were not charged.`,
+      'Your first tip of $1 to Mara Ito was not sent. You were not charged.',
+    ])
   })
 })
 
@@ -517,7 +539,12 @@ describe('a bar drawn while a first tip is under way', () => {
     const elsewhere = {
       ...opening,
       articleId: 'a2',
-      about: { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' },
+      about: {
+        amount: '$1',
+        writer: 'Mara Ito',
+        title: 'Field Notes',
+        href: '/mara/notes',
+      },
     }
     await act(async () => firstTipWriter.set(elsewhere))
     render()
@@ -536,5 +563,69 @@ describe('a bar drawn while a first tip is under way', () => {
         'Your account is ready. Your first tip of $1 to Mara Ito for “Field Notes” was not sent.'
       ),
     })
+  })
+})
+
+describe('an end with no article bar to say it', () => {
+  const elsewhere = {
+    ...opening,
+    articleId: 'a2',
+    about: {
+      amount: '$1',
+      writer: 'Mara Ito',
+      title: 'Field Notes',
+      href: '/mara/notes#s-3-1',
+    },
+  }
+  const sentence =
+    'Your account is ready. Your first tip of $1 to Mara Ito for “Field Notes” was not sent.'
+  const toasts = () => toastStore.get().map((t) => t.title)
+  const endReady = async () => {
+    await act(async () =>
+      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+    )
+    await act(async () => vi.advanceTimersByTime(30_000))
+    await flush()
+  }
+  beforeEach(() => {
+    for (const t of toastStore.get()) dismissToast(t.id)
+    document.documentElement.removeAttribute('data-first-tip-end')
+  })
+
+  it('no bar at the end: one notice with the way to the article, then the next article bar says it once', async () => {
+    await act(async () => firstTipWriter.set(elsewhere))
+    // The reader is on a page with no article bar.
+    await endReady()
+    const notice = toastStore.get()
+    render()
+    await flush()
+    const first = dockText().includes(sentence)
+    act(() => root.unmount())
+    root = createRoot(host)
+    render()
+    await flush()
+    expect({
+      notices: notice.map((t) => [t.title, t.action?.label]),
+      first,
+      again: dockText().includes(sentence),
+      marker: document.documentElement.hasAttribute('data-first-tip-end'),
+    }).toEqual({
+      notices: [[sentence, 'Go to “Field Notes”']],
+      first: true,
+      again: false,
+      marker: false,
+    })
+  })
+
+  it('a bar listening at the end: it says the end, and no notice is raised', async () => {
+    await act(async () => firstTipWriter.set(elsewhere))
+    render()
+    await flush()
+    await endReady()
+    expect({
+      notices: toasts(),
+      said: dockText().includes(sentence),
+      marker: document.documentElement.hasAttribute('data-first-tip-end'),
+    }).toEqual({ notices: [], said: true, marker: false })
   })
 })

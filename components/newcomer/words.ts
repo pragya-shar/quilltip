@@ -1,3 +1,5 @@
+import { goToFirstTipArticle } from '@/shell/firstTipWords'
+
 /**
  * Every sentence of a newcomer's first tip, in one place. Amounts come in
  * as the money layer wrote them ("$1", "$5"); nothing here formats money.
@@ -98,9 +100,7 @@ export const words = {
     title
       ? `Your first tip: ${tip} to ${writer} for “${title}”`
       : `Your first tip: ${tip} to ${writer}`,
-  // A title longer than this would take the button to two lines at 390.
-  backTo: (title: string | null) =>
-    title && title.length <= 32 ? `Go to “${title}”` : 'Go to that article',
+  backTo: goToFirstTipArticle,
   // The line above has named the tip: a reused sentence says which.
   yourFirstTip: (sentence: string) =>
     sentence.replace(/\b[Tt]he tip\b|\b[Tt]his tip\b/g, (m) =>

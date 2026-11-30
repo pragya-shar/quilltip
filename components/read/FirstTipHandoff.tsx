@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react'
 import { paymentsStore } from '@/lib/payments/store'
 import type { TipController } from '@/hooks/read/payments'
 import { useFirstTip, type FirstTipState } from '@/shell/firstTipState'
+import { firstTip } from '@/shell/firstTip'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 import { targetsShown } from './targetsShown'
@@ -61,6 +62,9 @@ export default function FirstTipHandoff({
   onSaid,
 }: Props) {
   const newcomer = useFirstTip(article.id)
+  // This bar says a first tip's end (FirstTipView's note): the store raises
+  // no notice of its own while it is here.
+  useEffect(() => firstTip.listen(), [])
   // The tip's own line, from this hand-off's own state: the bar learns the
   // state from this hand-off, one draw later, and meanwhile may show no
   // line at all (back on the article, nothing chosen yet).
@@ -88,8 +92,7 @@ export default function FirstTipHandoff({
       ? passage?.startOffset === line.startOffset &&
         passage?.endOffset === line.endOffset
       : passage === null
-    // The first tip's rules are loaded already: they wrote this state.
-    const store = import('@/shell/firstTip').then((m) => m.firstTip)
+    const store = Promise.resolve(firstTip)
     // Another line, or this bar signed in as another user (a sign-in in
     // another tab): this tip is not sent from here, and the bar says so.
     // No user known for the account: not sent from here either.
@@ -122,7 +125,7 @@ export default function FirstTipHandoff({
     // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
     const refused = phase === 'failed' && !checking
     if (phase !== 'sent' && !refused) return
-    void import('@/shell/firstTip').then((m) => m.firstTip.settled(handed.id))
+    firstTip.settled(handed.id)
     if (phase === 'sent' && handed.note) onSaid(handed.note)
     sent.current = null
     // `onSaid` sets the bar's sentence.

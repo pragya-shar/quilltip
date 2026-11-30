@@ -378,6 +378,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A first tip's unsent note is a whole sentence: it wraps, never cut. */
+  .qt-read__peek-words[data-wraps] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
   .qt-read__line-actions {
     display: flex;
     align-items: center;

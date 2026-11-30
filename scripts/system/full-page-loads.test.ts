@@ -33,6 +33,8 @@ const ALLOWED: Record<string, string> = {
   'components/pocket/money/WalletChoice.tsx: <a href=':
     "a wallet's install page, another site, in a new tab",
   'shell/AppShell.tsx: <a href=': 'the skip link, to #content on this page',
+  'shell/firstTip.ts: location.assign(':
+    "a first tip's end said on a page with no article bar: the shell's notice has no router there, and its one action opens the tip's article",
   'components/newcomer/InAppBrowser.tsx: location.assign(':
     "out of an app's own browser into the system browser (an intent or x-safari link), the only way to make a passkey there",
   'components/read/TipBar.tsx: <a href=':

@@ -5,6 +5,8 @@ import {
   type FirstTipState,
 } from './firstTipState'
 import { figureHold } from './figureHold'
+import { showToast } from '@/system/toast'
+import { firstTipNotSentElsewhere, goToFirstTipArticle } from './firstTipWords'
 import { declareSheets } from './declareLater'
 import { sheets as newcomerSheets } from './sheets/newcomer'
 
@@ -12,6 +14,34 @@ export { firstTipUnderWay, type FirstTipState }
 
 /** From the press that makes a passkey until the tip is under way. */
 let pressing = false
+/** Article bars that can say a first tip's end now (their hand-off is
+ * mounted). */
+let listening = 0
+
+/** Set on the root when an end was said on no bar: the next article bar
+ * takes its part and says it once (then clears it). */
+export const FIRST_TIP_END_ATTR = 'data-first-tip-end'
+
+/**
+ * A first tip the store let go unsent, with no bar to say it (the reader is
+ * on Today, Search or Balance): the shell's notice says it now, with the way
+ * to its article, and the next article bar says it once. One notice per
+ * end: a bar listening at that moment says it instead.
+ */
+function endedUnsaid(state: FirstTipState) {
+  if (listening > 0 || state.phase !== 'refused' || !state.about) return
+  const { about } = state
+  showToast({
+    title: firstTipNotSentElsewhere(about, !!state.unconfirmed),
+    tone: 'info',
+    action: {
+      label: goToFirstTipArticle(about.title),
+      onAction: () => window.location.assign(about.href),
+    },
+  })
+  if (typeof document !== 'undefined')
+    document.documentElement.setAttribute(FIRST_TIP_END_ATTR, '')
+}
 let pressChanged: () => void = () => {}
 
 // The first-tip sheet is declared with the first tip's code, so no page's
@@ -127,6 +157,17 @@ export const firstTip = {
       ...(state.about ? { about: state.about } : {}),
     })
   },
+  /** An article bar that can say an end is mounted; the returned function
+   * says it is gone. */
+  listen(): () => void {
+    listening += 1
+    let gone = false
+    return () => {
+      if (gone) return
+      gone = true
+      listening -= 1
+    }
+  },
   /** For pages and fixtures: switch the path on or off. */
   setEnabled: firstTipState.setEnabled,
   enabled: firstTipState.enabled,
@@ -187,6 +228,7 @@ function armUntaken(
         ...(phase === 'opening' ? { unconfirmed: true as const } : {}),
         ...(about ? { about } : {}),
       })
+      endedUnsaid(firstTipState.get())
     },
     phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS
   )

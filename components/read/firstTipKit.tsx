@@ -103,7 +103,12 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
   // takes its part, whatever press started it, so the tip is sent here or
   // its end is said here, on this article or another.
   useEffect(() => {
-    if (document.documentElement.hasAttribute('data-figure-held'))
+    // Or an end said on no bar (shell/firstTip.ts): said here, once.
+    const root = document.documentElement
+    if (
+      root.hasAttribute('data-figure-held') ||
+      root.hasAttribute('data-first-tip-end')
+    )
       load().then(
         ([, p]) => setParts(() => p),
         () => {}

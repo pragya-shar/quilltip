@@ -2,11 +2,8 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
-import {
-  firstTipState,
-  type FirstTipAbout,
-  type FirstTipState,
-} from '@/shell/firstTipState'
+import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
+import { firstTipNotSentElsewhere } from '@/shell/firstTipWords'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -16,17 +13,7 @@ export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
 export const FIRST_TIP_NOT_CHARGED =
   'The tip was not sent. You were not charged.'
 /** The same ends, said on another article's bar: the tip named. */
-export const firstTipNotSentElsewhere = (
-  { amount, writer, title }: FirstTipAbout,
-  unconfirmed: boolean
-) => {
-  const tip = title
-    ? `Your first tip of ${amount} to ${writer} for “${title}” was not sent.`
-    : `Your first tip of ${amount} to ${writer} was not sent.`
-  return unconfirmed
-    ? `${tip} You were not charged.`
-    : `Your account is ready. ${tip}`
-}
+export { firstTipNotSentElsewhere }
 
 type Props = {
   /** Where the bar draws it: in the control's place while the account opens,
@@ -103,6 +90,8 @@ export default function FirstTipView({
     if (!current) {
       setSeen({ id: endId, line: lineAt, over: false })
       onSaid(words)
+      // Said: the next article bar does not say it again.
+      document.documentElement.removeAttribute('data-first-tip-end')
       return
     }
     if (!current.over && (phase !== 'idle' || lineAt !== current.line))
@@ -114,7 +103,9 @@ export default function FirstTipView({
   if (part === 'note')
     return current && !current.over ? (
       <div className="qt-read__peek">
-        <span className="qt-read__peek-words">{words}</span>
+        <span className="qt-read__peek-words" data-wraps="">
+          {words}
+        </span>
       </div>
     ) : null
 
