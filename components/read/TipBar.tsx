@@ -354,9 +354,6 @@ export function TipBar({
       // is ready for this target, and only if it would send the same.
       paymentsStore.readSession()
       const pair = paymentsStore.get().session
-      // The press may be the first to read the token: that is this
-      // session, not another one (the guard below compares with it).
-      sessionAtPress.current = pair
       if (early.record(passage, stated.cents, pair))
         pressed.current = { passage, at: now }
       return
@@ -854,13 +851,17 @@ export function TipBar({
     () => paymentsStore.get().session,
     () => null
   )
-  const sessionAtPress = useRef(session)
   useEffect(() => {
-    if (sessionAtPress.current !== session && early.pending) early.drop(true)
-    sessionAtPress.current = session
+    // The store's session now, not this render's (a render can carry a
+    // value from before the press: the server's snapshot while hydrating,
+    // or a draw made before the press first read the token), against the
+    // session the waiting press itself was made in.
+    const now = paymentsStore.get().session
+    const waiting = early.waitingPair()
+    if (waiting !== undefined && waiting !== now) early.drop(true)
     // A press waiting on the key check was another reader's: it opens
     // nothing for this one.
-    if (waitSession.current !== undefined && waitSession.current !== session)
+    if (waitSession.current !== undefined && waitSession.current !== now)
       setWaitingKey(false)
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
