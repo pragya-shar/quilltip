@@ -627,7 +627,10 @@ export function functionArgsRefusal(
   fn: string,
   args: Readonly<Record<string, unknown>>
 ): string | null {
-  const shape = LIVE_WINDOW_FUNCTION_SHAPES[fn]
+  // Own keys only, as for env-set (#928).
+  const shape = Object.hasOwn(LIVE_WINDOW_FUNCTION_SHAPES, fn)
+    ? LIVE_WINDOW_FUNCTION_SHAPES[fn]
+    : undefined
   if (!shape) return 'that function is not allowed'
   for (const name of Object.keys(args)) {
     const check = Object.hasOwn(shape.args, name) ? shape.args[name] : undefined
@@ -904,7 +907,11 @@ export function parseLiveWindowRequest(
       const bad = arity(2)
       if (bad) return bad
       const [variable, value] = rest as [string, string]
-      const check = LIVE_WINDOW_ENV_SET[variable]
+      // Own keys only: a name inherited from Object.prototype is not a
+      // listed variable (#928).
+      const check = Object.hasOwn(LIVE_WINDOW_ENV_SET, variable)
+        ? LIVE_WINDOW_ENV_SET[variable]
+        : undefined
       if (!check) {
         return refuse(
           `env-set is not allowed for "${safeVariableName(variable)}". Allowed: ${Object.keys(LIVE_WINDOW_ENV_SET).join(', ')}. Set secrets in the Convex dashboard.`

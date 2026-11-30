@@ -50,6 +50,7 @@ import {
   LIVE_WINDOW_ENV_SET,
   liveWindowLogPath,
   envSetDetail,
+  functionArgsRefusal,
   integer,
   liveWindowWarning,
   logSafeArgs,
@@ -1396,6 +1397,57 @@ describe('window env-set: contract ids (#877)', () => {
       }
     )
   }
+})
+
+describe('window env-set: own keys only (#928)', () => {
+  // Every name Object.prototype holds, __proto__ included.
+  const INHERITED = [
+    ...new Set([...Object.getOwnPropertyNames(Object.prototype), '__proto__']),
+  ]
+  // No piece of it can occur in a hex hash, a time or a listed name.
+  const VALUE = 'qz7vxk9wj3'
+
+  it('lists the inherited names it tries', () => {
+    for (const name of [
+      'constructor',
+      'isPrototypeOf',
+      'toString',
+      'valueOf',
+      'hasOwnProperty',
+      '__proto__',
+    ])
+      expect(INHERITED).toContain(name)
+  })
+
+  it.each(INHERITED)(
+    'refuses env-set %s in the parser, naming no part of the value',
+    (name) => {
+      let error: unknown = null
+      try {
+        evaluateLiveWindow(
+          ['env-set', name, VALUE],
+          WINDOW_ENV,
+          WINDOW_FACTS,
+          WINDOW_FILES
+        )
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(NetworkGuardError)
+      const guard = error as NetworkGuardError
+      expect(guard.codes).toEqual(['LIVE_WINDOW_OPERATION'])
+      expect(guard.message).toContain('env-set is not allowed for')
+      for (const piece of pieces(VALUE))
+        expect(guard.message).not.toContain(piece)
+    }
+  )
+
+  it('still refuses a function name inherited from Object.prototype', () => {
+    for (const name of INHERITED)
+      expect(functionArgsRefusal(name, {}), name).toBe(
+        'that function is not allowed'
+      )
+  })
 })
 
 describe('window approval: value format', () => {
@@ -2861,6 +2913,34 @@ describe('window CLI', () => {
       ['env', 'set', 'TAB_CONTRACT_ID', VALID_CONTRACT],
     ])
   })
+
+  it.each([
+    ...new Set([...Object.getOwnPropertyNames(Object.prototype), '__proto__']),
+  ])(
+    'refuses env-set %s before the lock, the build and any command (#928)',
+    (name) => {
+      const value = 'qz7vxk9wj3'
+      for (const command of ['run', 'check']) {
+        const result = cli([command, 'env-set', name, value])
+        expect(result.code, command).toBe(1)
+        // The standard refusal, not another check's reason.
+        expect(result.out, command).toContain('env-set is not allowed for')
+        expect(result.locked, command).toEqual([])
+        expect(result.built, command).toEqual([])
+        expect(result.spawned, command).toEqual([])
+        expect(
+          result.logged.map((e) => [e.event, e.operation, e.codes]),
+          command
+        ).toEqual([
+          ['refused', 'env-set <variable>', ['LIVE_WINDOW_OPERATION']],
+        ])
+        const texts = [result.out, JSON.stringify(result.logged)]
+        for (const text of texts)
+          for (const piece of pieces(value))
+            expect(text, command).not.toContain(piece)
+      }
+    }
+  )
 
   it('runs nothing while another live run holds the lock', () => {
     const result = cli(['run', 'deploy'], { lock: 'busy' })
