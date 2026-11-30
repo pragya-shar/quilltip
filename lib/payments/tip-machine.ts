@@ -26,7 +26,13 @@ export type JobStatus =
   | { status: 'found'; receipt: FoundTip }
   /** Not known, and it can no longer be found out here: not a refusal. */
   | { status: 'unconfirmed' }
-  | { status: 'failed'; code: string }
+  | {
+      status: 'failed'
+      code: string
+      /** A signed submit of this tip was saved, so one may have left the
+       * device: a refusal then never says that nothing was sent. */
+      submitSaved?: true
+    }
 
 export type TapCheck = {
   online: boolean
@@ -131,7 +137,7 @@ export function onJob(phase: TipPhase, job: JobStatus | undefined): TipPhase {
               code: job.code,
               amount,
               requestId,
-              final: 'mismatch',
+              final: job.submitSaved ? 'server' : 'mismatch',
             }
           : { phase: 'failed', code: job.code, amount, requestId }
         : phase.phase === 'checking'

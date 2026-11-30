@@ -115,9 +115,11 @@ export type TipPhase =
       code: string
       amount: Money
       /** A retry cannot succeed (`refusalIsFinal`): the server and the page
-       * disagree, or the server's Tab configuration refuses. The control
-       * offers no retry. */
-      final?: 'mismatch'
+       * disagree, the key is full for this writer, or the server's Tab
+       * configuration refuses. The control offers no retry. 'mismatch':
+       * nothing was signed, so nothing was sent. 'server': a signed submit
+       * was saved and may have left, and the server refused it. */
+      final?: 'mismatch' | 'server'
       /** The request the press sent, so a surface knows its own tip after a
        * remount restores this phase. */
       requestId?: string
