@@ -44,15 +44,16 @@ import { passkeyAccountOf } from './lib/passkey/accountOf'
 /**
  * A grant is reserved before the deploy only for an account written this
  * recently (ten minutes, the time the newcomer's first tip waits for it).
- * An older account that is still not deployed has stalled: the reader is
- * told to wait, and nothing is held.
+ * An older account that is still not deployed has stalled: the reader gets
+ * `PRACTICE_ACCOUNT_WAITING` (nothing held; ask again once the account is
+ * deployed), never `PRACTICE_PENDING` (held, and the server sends it).
  */
 export const UNDEPLOYED_ACCOUNT_MS = 10 * 60_000
 /**
  * At most this many grants are held at once for accounts not deployed
  * yet, so accounts whose deploy fails or stalls cannot hold the day's
  * budget: with the default budget (about 12 gifts) at least 9 stay for
- * deployed readers. Past it the reader is told to wait, and nothing is held.
+ * deployed readers. Past it, `PRACTICE_ACCOUNT_WAITING`, and nothing is held.
  */
 export const UNDEPLOYED_RESERVATIONS = 3
 const ACCOUNT_WAIT = 'Your account is still being set up.'
@@ -319,7 +320,7 @@ export const reserve = internalMutation({
         )
       }
       if (args.now - passkey!.createdAt > UNDEPLOYED_ACCOUNT_MS) {
-        practiceError('PRACTICE_PENDING', ACCOUNT_WAIT)
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
       }
       const held = await ctx.db
         .query('practiceGrants')
@@ -327,7 +328,7 @@ export const reserve = internalMutation({
         .filter((q) => q.eq(q.field('beforeDeploy'), true))
         .take(UNDEPLOYED_RESERVATIONS)
       if (held.length >= UNDEPLOYED_RESERVATIONS) {
-        practiceError('PRACTICE_PENDING', ACCOUNT_WAIT)
+        practiceError('PRACTICE_ACCOUNT_WAITING', ACCOUNT_WAIT)
       }
     }
     // An unexplained grant on chain, or a sent grant never seen there,

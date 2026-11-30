@@ -45,12 +45,19 @@ being deployed; `practice.sendWhenDeployed` sends it once the deploy is
 recorded, checking every 15 seconds, 36 times (9 minutes, inside the
 reconciler's 10 minutes for a grant never signed).
 
+Two answers, two meanings:
+
+- `PRACTICE_PENDING`: the grant is reserved and the server sends it once
+  the deploy is recorded. The same device asking again gets the same answer
+  until it is sent or closed.
+- `PRACTICE_ACCOUNT_WAITING` ("Your account is still being set up."):
+  nothing is held. Ask again once the account is deployed.
+
 - Only for an account whose deploy is `pending` or `deploying` and that was
   written at most 10 minutes ago (`UNDEPLOYED_ACCOUNT_MS`). An older one has
-  stalled: the reader gets `PRACTICE_PENDING` ("Your account is still being
-  set up.") and nothing is held.
+  stalled: `PRACTICE_ACCOUNT_WAITING`.
 - At most 3 such grants are pending at once (`UNDEPLOYED_RESERVATIONS`).
-  Past that, the same answer, and nothing is held. With the default daily
+  Past that, `PRACTICE_ACCOUNT_WAITING`. With the default daily
   budget (about 12 gifts), at least 9 stay for readers whose account is
   deployed.
 - A deploy that failed gets `PRACTICE_ACCOUNT_FAILED` ("Your account did not

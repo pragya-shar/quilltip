@@ -88,6 +88,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_WAITING',
 ] as const
 
 /** Ledgers per day at about 5 s each. */
@@ -199,6 +200,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_RENEWAL_INVALID',
   'PRACTICE_CAP_REACHED',
   'PRACTICE_ACCOUNT_FAILED',
+  'PRACTICE_ACCOUNT_WAITING',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
 ])

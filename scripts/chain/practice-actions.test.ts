@@ -714,7 +714,7 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     await account(t, 'pending', Date.now() - 10 * MIN - 5_000)
     const g = await first(as)
     expect(g).toMatchObject({
-      code: 'PRACTICE_PENDING',
+      code: 'PRACTICE_ACCOUNT_WAITING',
       message: 'Your account is still being set up.',
     })
     expect(await grants(t)).toEqual([])
@@ -729,7 +729,7 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     const { t, as } = await setup()
     await account(t, 'pending')
     await heldBeforeDeploy(t, 3)
-    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect((await first(as)).code).toBe('PRACTICE_ACCOUNT_WAITING')
     expect(await mine(t)).toEqual([])
     const s2 = await setup()
     await account(s2.t, 'pending')
