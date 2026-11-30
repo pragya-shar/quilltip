@@ -1303,9 +1303,9 @@ function strkeyWithVersion(versionByte: number, key: Buffer): string {
   return out
 }
 
-/** Every 6-character piece of a value, to show none reaches a text. */
+/** Every 4-character piece of a value, to show none reaches a text. */
 const pieces = (value: string) =>
-  Array.from({ length: value.length - 5 }, (_, i) => value.slice(i, i + 6))
+  Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4))
 
 function windowCodes(
   args: string[] | null,
