@@ -624,6 +624,70 @@ describe("the bar's own tip and its words", () => {
       )
     })
 
+  for (const [name, end] of [
+    [
+      'checking (a failure that proves nothing)',
+      { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) },
+    ],
+    ['unconfirmed', { phase: 'unconfirmed', amount: money(100) }],
+  ] as const)
+    it(`a bar that mounts on an article tip ${name} knows it by the id in its phase`, () => {
+      // A fresh bar has seen no earlier phase of this tip, so only the
+      // phase's own id tells it the pending tip is its own.
+      act(() => root.unmount())
+      root = createRoot(host)
+      act(() =>
+        paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['a1']] } })
+      )
+      render({
+        chosen: null,
+        live: articleState({ ...end, requestId: 'a1' } as never),
+      })
+      expect(row()).toBeNull()
+    })
+
+  it('a new press clears the remembered id: a refused next tip does not take an earlier one for its own', () => {
+    // The bar's earlier tip is still being checked by the money layer.
+    render({ chosen: null, live: articleState({ phase: 'idle' }) })
+    act(() => vi.advanceTimersByTime(2000))
+    press()
+    render({
+      live: articleState({
+        phase: 'checking',
+        requestId: 'b1',
+        amount: money(100),
+      } as never),
+    })
+    act(() =>
+      paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['b1']] } })
+    )
+    // The bar moves on; a new tip is refused before it gets an id.
+    render({ live: articleState({ phase: 'idle' }) })
+    act(() => vi.advanceTimersByTime(2000))
+    press()
+    render({
+      live: articleState({
+        phase: 'failed',
+        code: 'TAB_DAILY_LIMIT',
+        amount: money(100),
+      }),
+    })
+    expect(row()?.textContent).toContain(
+      'Your earlier tip is still being checked'
+    )
+  })
+
+  it("Sent's 3 s timer is cleared when the bar leaves", () => {
+    const tip = controller({
+      state: { phase: 'sent', requestId: 'r6', amount: money(100) },
+    })
+    render({ chosen: null, live: live(tip) })
+    act(() => root.unmount())
+    act(() => vi.advanceTimersByTime(4000))
+    expect(tip.reset).not.toHaveBeenCalled()
+    root = createRoot(host)
+  })
+
   it('one In Balance at a time, while the money layer checks and another tip is pending', () => {
     render({
       chosen: null,
