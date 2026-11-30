@@ -2075,7 +2075,7 @@ describe('a publish loses nothing a reader would see', () => {
       ok: false,
       code: 'document-not-readable',
       problem:
-        "Readers would see the words “flipped” in a different order. Type the link's words again, then publish.",
+        "Readers may see the words “flipped” in a different order. Type the link's words again, then publish.",
     })
   })
 

@@ -217,6 +217,33 @@ describe('a refusal from the account, through the editor', () => {
     ).toEqual({ code: 'document-not-readable' })
   })
 
+  it('the sheet says link words may show in a different order, with the way to look', () => {
+    const reordered: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: '\u202Eflipped\u202C',
+              marks: [
+                { type: 'link', attrs: { href: 'https://example.org/' } },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    expect(publishCheck({ ...ready, doc: reordered }).refusals).toEqual([
+      {
+        reason: 'not-readable',
+        words:
+          "Readers may see the words “flipped” in a different order. Type the link's words again, then publish. Open Read it to see what they would get.",
+      },
+    ])
+  })
+
   it('the sheet says what the reader would change before the tap', () => {
     const twoLinks: JSONContent = {
       type: 'doc',

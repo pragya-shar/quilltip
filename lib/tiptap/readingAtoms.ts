@@ -22,11 +22,14 @@ const DIRECTION_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g
 export const CAPTION_TOO_LONG =
   'A caption is longer than 500 characters. Shorten it, then publish.'
 export const DESCRIPTION_TOO_LONG =
-  "A picture's description is longer than 500 characters, and it cannot be edited here. Remove the picture, then publish."
+  "A picture's description is longer than 500 characters. Shorten it, then publish."
 /** Link words whose direction controls the reader strips: the same words,
- * in another order. */
+ * perhaps in another order (whether the order changes cannot be told
+ * here); words of controls only have nothing to show. */
 export const reorderedSentence = (words: string) =>
-  `Readers would see the words “${words}” in a different order. Type the link's words again, then publish.`
+  words
+    ? `Readers may see the words “${words}” in a different order. Type the link's words again, then publish.`
+    : 'A link has no visible words. Type its words, then publish.'
 
 const isJson = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -290,9 +293,9 @@ export function firstUnseen(
   if (!other || other.type !== 'text' || other.text !== atom.text) {
     // The same letters without their direction controls: readers see the
     // words, in another order.
+    const visible = (atom.text ?? '').replace(DIRECTION_CONTROLS, '')
     const reordered =
-      other?.type === 'text' &&
-      (atom.text ?? '').replace(DIRECTION_CONTROLS, '') === other.text
+      visible === '' || (other?.type === 'text' && visible === other.text)
     return reordered
       ? {
           words: `the words “${snippet(atom.text ?? '')}”`,
