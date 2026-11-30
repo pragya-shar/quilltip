@@ -345,6 +345,8 @@ export const tabTables = {
   })
     .index('by_user', ['userId'])
     .index('by_reader', ['readerAddress'])
+    // A reader has one account per balance contract, so one per token.
+    .index('by_reader_contract', ['readerAddress', 'tabContractId'])
     .index('by_status', ['status'])
     .index('by_unindexed_since', ['settledUnindexedSince'])
     .index('by_reconcile_required', ['reconcileRequired.since'])
