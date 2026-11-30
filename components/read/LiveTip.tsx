@@ -20,6 +20,10 @@ import {
   type KeyHold,
 } from './protectedKey'
 import { tipOutcome, type TipOutcome } from './tipOutcome'
+import {
+  PRICE_PAUSE_AT_PRESS,
+  PRICE_PAUSE_WORDS,
+} from '@/lib/payments/pricePause'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -42,7 +46,14 @@ export type LiveTipValue = {
   keyHold: KeyHold
   /** Why it cannot, when `keyHold` is 'no' and the evidence says. */
   keyCause: KeyCause
+  /**
+   * The price pause's words for the bar, loaded with this code, not with
+   * the page: before a press, and when the pause is met only at a press.
+   */
+  pause?: { before: string; atPress: string }
 }
+
+const PAUSE = { before: PRICE_PAUSE_WORDS, atPress: PRICE_PAUSE_AT_PRESS }
 
 export type LiveTipProps = {
   article: IslandArticle
@@ -151,7 +162,15 @@ export function LiveTip({ article, passage, onLive }: LiveTipProps) {
       : null
   useEffect(
     () =>
-      onLive({ tip, balance, short, outcome, keyHold: shownHold, keyCause }),
+      onLive({
+        tip,
+        balance,
+        short,
+        outcome,
+        keyHold: shownHold,
+        keyCause,
+        pause: PAUSE,
+      }),
     [tip, balance, outcome, shownHold, keyCause, onLive]
   )
   useEffect(() => () => onLive(null), [onLive])
