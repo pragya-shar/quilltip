@@ -483,6 +483,66 @@ test.describe('fault journeys', () => {
     ).toBe(1)
   })
 
+  test('9c. the same, on a connection slower than the desk waits: the draft is still on the desk once', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await control('/__fail?name=write:saveDraft&on=1')
+    await startDraft(page)
+    await title(page).fill('Private words')
+    const typed = 'Not yet in the account.'
+    await typeInBody(page, typed)
+    await expect(status(page)).toHaveText('On this device')
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    await page.evaluate(() =>
+      (
+        window as unknown as { __fixtureSignIn: (u: string | null) => void }
+      ).__fixtureSignIn(null)
+    )
+    await page.waitForTimeout(500)
+    await signIn(context, 'u2')
+    await page.goto('/write')
+    await expect(
+      page.getByText('Write something worth a dollar.')
+    ).toBeVisible()
+    await expect(page.getByText('Private words')).toHaveCount(0)
+    await control('/__fail?name=write:saveDraft&on=0')
+    // The desk's send takes longer than it holds the account's list, so
+    // the account's row arrives first: it is joined to this device's
+    // copy by the id this device gave the draft.
+    await control('/__delay?name=write:saveDraft&ms=3000')
+    await signIn(context, 'u1')
+    // While the desk sends it, the draft is on the desk once, at every
+    // moment: never as the account's row and this device's row at once.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __most: number }
+      w.__most = 0
+      new MutationObserver(() => {
+        const shown = [
+          ...document.querySelectorAll(
+            '.qt-write-desk__current-title, .qt-write-desk__row-title'
+          ),
+        ].filter((el) => el.textContent === 'Private words').length
+        w.__most = Math.max(w.__most, shown)
+      }).observe(document, { childList: true, subtree: true })
+    })
+    await page.goto('/write')
+    await expect(page.getByText('Private words')).toBeVisible()
+    // The desk sends what the closed editor could not.
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([typed])
+    await page.waitForTimeout(500)
+    await control('/__delay?name=write:saveDraft&ms=0')
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __most: number }).__most
+      )
+    ).toBe(1)
+  })
+
   test('9b. signing out from another surface after a fresh load: told about the words kept here, never about another account', async ({
     context,
     page,

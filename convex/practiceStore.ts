@@ -1071,6 +1071,8 @@ export const STUCK_CLOSE_MARGIN_S = 10 * 60
  * grant's time bound: a ledger that starts before the bound can still
  * include the transaction, so the server's clock is never enough. Never a
  * grant whose event was already seen: the normal path closes that one.
+ * Never a first grant (`session`) yet: closing it would lock its reader
+ * out, so it stays pending until that can be done safely.
  *
  * It closes as failed with an unknown outcome (`PRACTICE_CLOSED_UNKNOWN`)
  * and counts as landed everywhere: its amount stays in the caps, the day's
@@ -1100,6 +1102,12 @@ export const closeStuckGrant = internalMutation({
         'PRACTICE_BAD_STATE',
         'Only a pending grant, not seen by the index, with a time bound can be closed.'
       )
+    }
+    // Not a first grant yet: closed as unknown it would lock its reader out
+    // (no first grant again, no daily one), until a retry can prove the
+    // start. Left pending, the reader stays in the index wait.
+    if (row.kind === 'session') {
+      practiceError('PRACTICE_BAD_STATE', 'A first grant cannot be closed yet.')
     }
     // The ledger clock of the current epoch's index, never the server's.
     const chain = readChainEnv()

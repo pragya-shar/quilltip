@@ -322,9 +322,13 @@ If the node's history moves past the signing before the reconciler can tell,
 the grant stays `pending` and its reader waits (`PRACTICE_INDEX_WAITING`)
 with no end.
 
-Do not close it while its transaction could still land, or when an explorer
-shows that it landed: then the index will see its event and the normal path
-closes it. Close it only when the index's ledger clock is past its signed
+Do not close it while its transaction could still land. When an explorer
+shows that it landed and its event is still in the node's history, the index
+will see the event and the normal path closes it: wait for that. When it
+landed but the node's history has already moved past its event, the index
+can never see it, and this close is the only way out: close it, and say in
+the note that it landed. Its tokens then count as landed, as they did, but
+its cents stay uncredited: that reader's figure is short by that grant. Close it only when the index's ledger clock is past its signed
 time bound (`maxTime`) by more than 10 minutes
 (`STUCK_CLOSE_MARGIN_S`). The call checks this itself, with the current
 epoch's index cursor (`lastLedgerCloseTime`), never the server's clock: a
@@ -336,6 +340,13 @@ bunx convex run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what 
 
 The note says what was found ("no transaction in the explorer by ledger N"),
 with no account address, email or other personal data.
+
+A stuck first grant cannot be closed yet: the call refuses it
+(`PRACTICE_BAD_STATE`, "A first grant cannot be closed yet."). Closed as
+unknown, it would lock its reader out, with no first grant again and no
+daily one. Leave it pending: the balance's `grantWaiting` stays true, and
+asking again from the same device answers `PRACTICE_PENDING`. Both tell the
+reader the truth: the outcome is not known yet.
 
 It is internal: no reader can call it. It refuses a grant whose event was
 already seen (the normal path closes that one), a grant with no time bound,

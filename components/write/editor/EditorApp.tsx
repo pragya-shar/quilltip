@@ -159,9 +159,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       ? draftIntent({ path, draftId: session.localId })
       : null
     if (!openSignIn(intent)) {
-      // No sheet here: the sign-in page, which comes back to this draft.
+      // No sheet here: the sign-in page, in this app (no full load), which
+      // comes back to this draft.
       if (intent) saveIntent(intent)
-      window.location.assign(signInHref(path))
+      router.push(signInHref(path))
       return
     }
     const off = sheetStack.subscribe(() => {
@@ -169,7 +170,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       off()
       session?.retryNow()
     })
-  }, [session])
+  }, [router, session])
 
   useEffect(() => {
     editor?.commands.setFocusMode(focus)
@@ -297,7 +298,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             // an account" on signing in.
             if (!openSignIn(intent, { mode: signInModeFor(fields) })) {
               if (intent) saveIntent(intent)
-              window.location.assign(signInHref(path))
+              router.push(signInHref(path))
             }
           },
         })
@@ -311,7 +312,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         ...(kept ? { kept } : {}),
       })
     },
-    [auth.userId, session, shareLineLost, shareLine, checkShareLine]
+    [auth.userId, router, session, shareLineLost, shareLine, checkShareLine]
   )
 
   // Back from signing in after pressing Publish: the sheet opens again,
