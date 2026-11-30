@@ -99,6 +99,16 @@ function useFirstTipBar(signedOut: boolean): FirstTipBar {
   useEffect(() => {
     if (signedOut) void load().catch(() => {})
   }, [signedOut])
+  // A first tip under way (the root says so: shell/figureHold.ts): this bar
+  // takes its part, whatever press started it, so the tip is sent here or
+  // its end is said here, on this article or another.
+  useEffect(() => {
+    if (document.documentElement.hasAttribute('data-figure-held'))
+      load().then(
+        ([, p]) => setParts(() => p),
+        () => {}
+      )
+  }, [])
   return {
     held,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held) : NONE),

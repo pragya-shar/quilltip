@@ -1078,6 +1078,25 @@ describe('the Web Lock goes when no first tip is under way or offered', () => {
   })
 })
 
+describe("the store names the first tip for another article's bar", () => {
+  it('its writer and title, while it opens and when it is ready', async () => {
+    const gift = manual<GiftResult>()
+    const r = rig({ grantGift: gift.fn })
+    r.flow.open(one, { articleTitle: 'The Ledger' })
+    await flush()
+    r.flow.create()
+    await flush()
+    const opening = firstTip.get()
+    gift.calls[0]!.resolve({ ok: true })
+    await flush()
+    const about = { writer: one.writer, title: 'The Ledger' }
+    expect({ opening, ready: firstTip.get() }).toMatchObject({
+      opening: { phase: 'opening', about },
+      ready: { phase: 'ready', about },
+    })
+  })
+})
+
 describe('the prepared challenge at the press', () => {
   it('an answer older than PREPARED_MAX_MS (its refresh fired late) makes no prompt and is asked for again', async () => {
     const r = rig()

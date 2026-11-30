@@ -119,7 +119,13 @@ export const firstTip = {
     if (state.phase !== 'ready' || state.id !== id) return
     if (untakenTimer) clearTimeout(untakenTimer)
     untakenTimer = null
-    set({ phase: 'refused', id, articleId: state.articleId, notSent: true })
+    set({
+      phase: 'refused',
+      id,
+      articleId: state.articleId,
+      notSent: true,
+      ...(state.about ? { about: state.about } : {}),
+    })
   },
   /** For pages and fixtures: switch the path on or off. */
   setEnabled: firstTipState.setEnabled,
@@ -166,7 +172,7 @@ function armUntaken(
   next: Extract<FirstTipState, { phase: 'ready' | 'opening' }>
 ) {
   if (untakenTimer) clearTimeout(untakenTimer)
-  const { id, phase, articleId } = next
+  const { id, phase, articleId, about } = next
   untakenTimer = setTimeout(
     () => {
       untakenTimer = null
@@ -179,6 +185,7 @@ function armUntaken(
         articleId,
         notSent: true,
         ...(phase === 'opening' ? { unconfirmed: true as const } : {}),
+        ...(about ? { about } : {}),
       })
     },
     phase === 'ready' ? READY_WAIT_MS : OPENING_LIMIT_MS

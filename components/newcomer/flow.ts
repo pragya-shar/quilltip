@@ -151,6 +151,8 @@ export function createFlow(deps: Deps) {
   let account: OpenedAccount | null = null
   /** The title of the article the tip under way is for. */
   let intentTitle: string | null = null
+  /** The pressed line's anchor, so a way to the article opens on it. */
+  let intentAnchor: string | null = null
   /** The user the opened account signed in as (the bar's check). */
   let accountUser: string | null = null
   /** The one openAccount call in flight. */
@@ -198,6 +200,7 @@ export function createFlow(deps: Deps) {
       passage: intent.passage,
       amount: intent.amount,
       detail,
+      about: { writer: intent.writer, title: intentTitle },
     })
   }
   /** While the bar waits, the store hears that this attempt goes on, so
@@ -250,6 +253,7 @@ export function createFlow(deps: Deps) {
       // The user the account opened as, or the signed-in reader who
       // pressed: never whoever this page's session is by then.
       account: accountUser,
+      about: { writer: intent.writer, title: intentTitle },
     })
   }
 
@@ -458,6 +462,7 @@ export function createFlow(deps: Deps) {
     intent: () => intent,
     /** The article title of the tip under way, as its press stated it. */
     intentTitle: () => intentTitle,
+    intentAnchor: () => intentAnchor,
     /** What the sheet shows for this press: the tip under way, if one
      * is, else this press. The same intent is the one sent. */
     shown: (next: TipIntent): TipIntent =>
@@ -513,7 +518,11 @@ export function createFlow(deps: Deps) {
      */
     open(
       next: TipIntent,
-      options: { signedIn?: boolean; articleTitle?: string } = {}
+      options: {
+        signedIn?: boolean
+        articleTitle?: string
+        anchor?: string
+      } = {}
     ) {
       stopDispose?.()
       stopLetGo?.()
@@ -547,6 +556,7 @@ export function createFlow(deps: Deps) {
       if (!inFlight() && !passkey && !run) {
         intent = next
         intentTitle = options.articleTitle ?? null
+        intentAnchor = options.anchor ?? null
       }
       if (options.signedIn && !passkey && !signedInStart) {
         signedInStart = true

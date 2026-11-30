@@ -486,7 +486,8 @@ const links = (el: Element) =>
 describe('a view about the first tip, opened from another article', () => {
   it('the account not confirmed: the first tip named, and the way to its article instead of Try again', async () => {
     answer.openAccount = () => Promise.reject(new NewcomerError('network'))
-    const el = await show(100, { articleTitle: 'The Ledger' })
+    // Pressed on a line: the way back opens on it.
+    const el = await show(100, { articleTitle: 'The Ledger', anchor: 's-3-1' })
     await act(async () => pageFlow(services).create())
     await settle()
     await pressAgain(elsewhere)
@@ -499,7 +500,7 @@ describe('a view about the first tip, opened from another article', () => {
       view: 'account-failed',
       named: 'Your first tip: $1 to Tomás Reyes for “The Ledger”',
       buttons: ['Keep reading'],
-      links: [{ text: 'Go to “The Ledger”', href: '/tomas/ledger' }],
+      links: [{ text: 'Go to “The Ledger”', href: '/tomas/ledger#s-3-1' }],
     })
   })
 

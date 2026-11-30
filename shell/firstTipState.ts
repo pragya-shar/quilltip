@@ -7,6 +7,10 @@ import type { IntentAmount, IntentPassage } from '@/lib/auth/intent'
  * change it (timers, hand-off, refusals) live in ./firstTip, which loads
  * only once a first tip starts.
  */
+/** What a bar on another article says of this tip: its writer, and its
+ * article's title when known. */
+export type FirstTipAbout = { writer: string; title: string | null }
+
 export type FirstTipState =
   | { phase: 'idle' }
   | {
@@ -17,6 +21,7 @@ export type FirstTipState =
       amount: IntentAmount
       /** The words under "Sending $1". */
       detail: string
+      about?: FirstTipAbout
     }
   | {
       phase: 'ready'
@@ -31,6 +36,7 @@ export type FirstTipState =
       /** The user the new account signed in as: the bar sends only from
        * that user's session. */
       account?: string | null
+      about?: FirstTipAbout
     }
   /** The bar took it and its controller is sending: still not accepted,
    * so no figure moves yet. Settled by the bar on acceptance or refusal
@@ -47,6 +53,7 @@ export type FirstTipState =
       /** Ended while the account was still opening: whether it opened is
        * not known (only that the tip was not sent). */
       unconfirmed?: true
+      about?: FirstTipAbout
     }
 
 type Listener = () => void

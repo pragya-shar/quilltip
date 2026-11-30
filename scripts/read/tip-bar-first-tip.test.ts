@@ -395,20 +395,20 @@ describe('the tip bar with the first tip on', () => {
 })
 
 describe('the unsent note says only what is known', () => {
-  it('at the opening limit: the tip was not sent, and nothing about the account', async () => {
+  const drawNote = async (end: Record<string, unknown>) => {
     const View = (await import('@/components/read/FirstTipView')).default
     const said: string[] = []
+    firstTipWriter.set({
+      phase: 'refused',
+      id: 'x',
+      notSent: true,
+      ...end,
+    } as never)
     act(() =>
       root.render(
         createElement(View, {
           part: 'note',
-          newcomer: {
-            phase: 'refused',
-            id: 'x',
-            articleId: 'a1',
-            notSent: true,
-            unconfirmed: true,
-          },
+          newcomer: { phase: 'idle' },
           article: {
             id: 'a1',
             writer: { name: 'Tomás Reyes', firstName: 'Tomás' },
@@ -420,9 +420,91 @@ describe('the unsent note says only what is known', () => {
       )
     )
     await flush()
-    expect({ text: host.textContent, said }).toEqual({
+    return { text: host.textContent, said }
+  }
+
+  it('at the opening limit: the tip was not sent, and nothing about the account', async () => {
+    expect(await drawNote({ articleId: 'a1', unconfirmed: true })).toEqual({
       text: 'The tip was not sent. You were not charged.',
       said: ['The tip was not sent. You were not charged.'],
+    })
+  })
+
+  it('on another article: the first tip named, with what is known', async () => {
+    const about = { writer: 'Mara Ito', title: 'Field Notes' }
+    const ready = await drawNote({ articleId: 'a2', about })
+    act(() => root.unmount())
+    root = createRoot(host)
+    const opening = await drawNote({
+      id: 'y',
+      articleId: 'a2',
+      about,
+      unconfirmed: true,
+    })
+    expect({ ready: ready.text, opening: opening.text }).toEqual({
+      ready:
+        'Your account is ready. Your first tip to Mara Ito for “Field Notes” was not sent.',
+      opening:
+        'Your first tip to Mara Ito for “Field Notes” was not sent. You were not charged.',
+    })
+  })
+})
+
+describe('a bar drawn while a first tip is under way', () => {
+  it('takes its part with no press: the account opening is shown, and the ready tip is sent from it', async () => {
+    await act(async () => firstTipWriter.set(opening))
+    expect(document.documentElement.hasAttribute('data-figure-held')).toBe(true)
+    render()
+    await flush()
+    const shown = dockText().includes('Opening your account')
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const signedIn = controller({
+      signedOut: null,
+      target: {
+        kind: 'passage',
+        articleId: ARTICLE_ID,
+        passage: LINE,
+      } as never,
+    })
+    render({ live: live(signedIn) })
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', account: 'user-new' })
+    )
+    await flush()
+    render({ live: live(signedIn) })
+    await flush()
+    expect({
+      shown,
+      opened: opened.calls,
+      sent: (signedIn.tip as ReturnType<typeof vi.fn>).mock.calls.length,
+    }).toEqual({ shown: true, opened: 0, sent: 1 })
+    paymentsStore.setSession(null)
+  })
+
+  it('the first tip is for another article: when no bar takes it, this bar says so and names it', async () => {
+    const elsewhere = {
+      ...opening,
+      articleId: 'a2',
+      about: { writer: 'Mara Ito', title: 'Field Notes' },
+    }
+    await act(async () => firstTipWriter.set(elsewhere))
+    render()
+    await flush()
+    // Not this article's tip: the bar is not held for it.
+    const held = locks.at(-1) ?? false
+    await act(async () =>
+      firstTipWriter.set({ ...elsewhere, phase: 'ready', account: 'user-new' })
+    )
+    await flush()
+    await act(async () => vi.advanceTimersByTime(30_000))
+    await flush()
+    expect({ held, text: dockText() }).toMatchObject({
+      held: false,
+      text: expect.stringContaining(
+        'Your account is ready. Your first tip to Mara Ito for “Field Notes” was not sent.'
+      ),
     })
   })
 })

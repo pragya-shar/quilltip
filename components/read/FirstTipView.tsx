@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
-import type { FirstTipState } from '@/shell/firstTipState'
+import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import type { ChosenLine } from './LineEngine'
 import type { IslandArticle } from './readModel'
 
@@ -11,6 +11,19 @@ export const FIRST_TIP_NOT_SENT = 'Your account is ready. The tip was not sent.'
 /** Ended while the account was still opening: only the tip is known. */
 export const FIRST_TIP_NOT_CHARGED =
   'The tip was not sent. You were not charged.'
+/** The same ends, said on another article's bar: the tip named. */
+export const firstTipNotSentElsewhere = (
+  writer: string,
+  title: string | null,
+  unconfirmed: boolean
+) => {
+  const tip = title
+    ? `Your first tip to ${writer} for “${title}” was not sent.`
+    : `Your first tip to ${writer} was not sent.`
+  return unconfirmed
+    ? `${tip} You were not charged.`
+    : `Your account is ready. ${tip}`
+}
 
 type Props = {
   /** Where the bar draws it: in the control's place while the account opens,
@@ -56,16 +69,27 @@ export default function FirstTipView({
   }, [part])
 
   // The note: from the store's end, until the bar's next tip or another
-  // line, then not again for the same end.
-  const missed =
-    newcomer.phase === 'refused' &&
-    newcomer.notSent === true &&
-    newcomer.articleId === articleId
-  const endId = missed && 'id' in newcomer ? newcomer.id : null
-  const words =
-    newcomer.phase === 'refused' && newcomer.unconfirmed
-      ? FIRST_TIP_NOT_CHARGED
-      : FIRST_TIP_NOT_SENT
+  // line, then not again for the same end. Any article's bar says it: on
+  // another article, the tip is named.
+  const store = useSyncExternalStore(
+    firstTipState.subscribe,
+    firstTipState.get,
+    () => firstTipState.get()
+  )
+  const ended = store.phase === 'refused' && store.notSent ? store : null
+  const here = ended?.articleId === articleId
+  const endId = ended && (here || ended.about) ? ended.id : null
+  const words = !ended
+    ? FIRST_TIP_NOT_SENT
+    : here
+      ? ended.unconfirmed
+        ? FIRST_TIP_NOT_CHARGED
+        : FIRST_TIP_NOT_SENT
+      : firstTipNotSentElsewhere(
+          ended.about?.writer ?? '',
+          ended.about?.title ?? null,
+          !!ended.unconfirmed
+        )
   const [seen, setSeen] = useState<{
     id: string
     line: number | null

@@ -110,8 +110,9 @@ export default function FirstTipBody({
       flow.open(pressed, {
         signedIn,
         ...(articleTitle ? { articleTitle } : {}),
+        ...(anchor ? { anchor } : {}),
       })
-  }, [flow, pressed, refusedHere, signedIn, articleTitle])
+  }, [flow, pressed, refusedHere, signedIn, articleTitle, anchor])
   // What the sheet shows and what is sent are one thing: a tip under way
   // keeps its own line and amount; otherwise this press.
   const intent = pressed ? flow.shown(pressed) : null
@@ -210,8 +211,16 @@ export default function FirstTipBody({
       {words.tipFor(tip, intent.writer, flow.intentTitle())}
     </p>
   ) : null
+  // On the first tip's own line, when it was a line.
+  const firstAnchor = flow.intentAnchor()
   const back = (
-    <Button variant="primary" size="l" block href={intent.path} onClick={close}>
+    <Button
+      variant="primary"
+      size="l"
+      block
+      href={firstAnchor ? `${intent.path}#${firstAnchor}` : intent.path}
+      onClick={close}
+    >
       {words.backTo(flow.intentTitle())}
     </Button>
   )
