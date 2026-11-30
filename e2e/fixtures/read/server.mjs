@@ -49,6 +49,12 @@ const result = await Bun.build({
             ? { path: path.join(system, 'demoSignIn.ts') }
             : undefined
         )
+        // The Pocket's sheets, with a stand-in for quick tips.
+        build.onResolve({ filter: /^\.\/pocket$/ }, (args) =>
+          args.importer.endsWith(path.join('shell', 'sheets', 'index.ts'))
+            ? { path: path.join(here, 'pocketSheets.ts') }
+            : undefined
+        )
         build.onResolve({ filter: /^convex\/react$/ }, () => ({
           path: path.join(here, 'convex-react.ts'),
         }))

@@ -45,10 +45,6 @@ const ALLOWED: Record<string, string> = {
 
 /** Known full loads to an in-app route, to be removed. */
 const KNOWN: Record<string, string> = {
-  'components/read/TipBar.tsx: location.assign(':
-    'known: a full load to an in-app route',
-  'components/read/ArticleView.tsx: <a href=':
-    'known: a full load to an in-app route',
   'shell/BalanceItem.tsx: <a href=': 'known: a full load to an in-app route',
   'components/write/editor/EditorApp.tsx: location.assign(':
     'known: a full load to the sign-in page when the sign-in sheet does not open',
@@ -61,8 +57,6 @@ const KNOWN: Record<string, string> = {
  */
 const LEGACY_LINKS: Record<string, string> = {
   '/dashboard/stats': 'earnings',
-  '/dashboard/wallet':
-    "confirming the receiving address (Write's tips, lib/drafts/tipsRegistrar): only the wallet page does it yet",
   '/dashboard/tab': 'the tab page',
   '/terms': 'terms of use',
   '/{handle}': "a writer's page",
