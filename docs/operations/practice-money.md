@@ -185,6 +185,18 @@ The tokens behind it carry a margin for price moves:
 - The budgets and caps above count the stroops actually sent, and the
   readiness checks and the signed-out offer size a first grant as the gift
   plus the margin.
+- A money grant waits while one of the reader's money grants is not yet
+  seen by the index (pending, or sent and not indexed, unless an operator
+  acknowledged its alert): the gift's mirror does not show those tokens yet,
+  so a top-up would send them again. The answer is `PRACTICE_PENDING`
+  ("Waiting for Stellar testnet to confirm your last practice money."), and
+  nothing is held; asking again after the index catches up goes through.
+  Only a daily grant can meet this: a first grant has no grant before it.
+- A grant that was closed as failed and then found to have landed (its
+  event seen) closes as sent and counts its cents, on both paths: the
+  reconciler's `fail` and the indexer's match.
+- Precision. Spent cents sit on a 1/10,000-cent grid computed in floating
+  point (`roundCents`). `tokensFor` rounds the price to millionths of a dollar: at most half a millionth, so about 4 parts per million of the tokens at a price near 0.13 USD (more at a lower price), well inside the margin.
 
 ## The gift and the Tab's minimum deposit
 
