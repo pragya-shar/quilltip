@@ -914,7 +914,7 @@ export function parseLiveWindowRequest(
         : undefined
       if (!check) {
         return refuse(
-          `env-set is not allowed for "${safeVariableName(variable)}". Allowed: ${Object.keys(LIVE_WINDOW_ENV_SET).join(', ')}. Set secrets in the Convex dashboard.`
+          `env-set is not allowed for "${listedVariableName('env-set', variable)}". Allowed: ${Object.keys(LIVE_WINDOW_ENV_SET).join(', ')}. Set secrets in the Convex dashboard.`
         )
       }
       const problem = check(value)
@@ -934,7 +934,7 @@ export function parseLiveWindowRequest(
       const variable = rest[0] as string
       if (!LIVE_WINDOW_ENV_REMOVE.includes(variable)) {
         return refuse(
-          `env-remove is not allowed for "${safeVariableName(variable)}". Allowed: ${LIVE_WINDOW_ENV_REMOVE.join(', ')}.`
+          `env-remove is not allowed for "${listedVariableName('env-remove', variable)}". Allowed: ${LIVE_WINDOW_ENV_REMOVE.join(', ')}.`
         )
       }
       return {
@@ -989,11 +989,21 @@ export function parseLiveWindowRequest(
   }
 }
 
-/** The variable name when it looks like one; never echo a value. */
-function safeVariableName(name: string | undefined): string {
-  return /^[A-Z][A-Z0-9_]{0,63}$/.test(name ?? '')
-    ? (name as string)
-    : '<variable>'
+/**
+ * The variable name when it is one the operation lists, else `<variable>`:
+ * text typed in the name position by mistake can be a value (#931), so it is
+ * never shown, in a refusal or in the run log.
+ */
+function listedVariableName(
+  operation: 'env-set' | 'env-remove',
+  name: string | undefined
+): string {
+  if (name === undefined) return '<variable>'
+  const listed =
+    operation === 'env-set'
+      ? Object.hasOwn(LIVE_WINDOW_ENV_SET, name)
+      : LIVE_WINDOW_ENV_REMOVE.includes(name)
+  return listed ? name : '<variable>'
 }
 
 /**
@@ -1007,7 +1017,7 @@ export function describeLiveWindowArgs(args: readonly string[] | null): string {
     return '<unknown operation>'
   }
   if (name === 'env-set' || name === 'env-remove') {
-    return `${name} ${safeVariableName(target)}`
+    return `${name} ${listedVariableName(name, target)}`
   }
   if (name === 'convex-run') {
     return `${name} ${LIVE_WINDOW_FUNCTIONS.includes(target ?? '') ? target : '<function>'}`
