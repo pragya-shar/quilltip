@@ -412,8 +412,12 @@ const keyRegistered: ChainEventHandler = async (ctx, event) => {
       pendingKeys: account.pendingKeys.filter((k) => k.publicKey !== publicKey),
       updatedAt: event.now,
     })
-  } else {
-    // The app declares every key before the reader registers it.
+  } else if (
+    !(await practiceGrantKey(ctx, reader, publicKey, event.doc.txHash))
+  ) {
+    // The app declares every key before the reader registers it. A practice
+    // grant registers its device key in the grant's own transaction, so its
+    // grant row declares it.
     await recordOutsideEvent(ctx, event, {
       kind: 'key_undeclared',
       tabAccountId: account._id,
@@ -421,6 +425,31 @@ const keyRegistered: ChainEventHandler = async (ctx, event) => {
     })
   }
   return 'done'
+}
+
+/**
+ * Whether a registered key is the device key of this deployment's practice
+ * grant: a `practiceGrants` row with the event's transaction hash, for the
+ * same reader and the same device public key. The treasury's
+ * `grant_session` or `grant_gift` registers that key itself, so the client
+ * never declares it in `pendingKeys`.
+ */
+async function practiceGrantKey(
+  ctx: Parameters<ChainEventHandler>[0],
+  reader: string,
+  publicKey: string,
+  txHash: string
+): Promise<boolean> {
+  const key = publicKey.toLowerCase()
+  const rows = ctx.db
+    .query('practiceGrants')
+    .withIndex('by_tx_hash', (q) => q.eq('txHash', txHash))
+  for await (const row of rows) {
+    if (row.reader === reader && row.devicePublicKey?.toLowerCase() === key) {
+      return true
+    }
+  }
+  return false
 }
 
 const keyRevoked: ChainEventHandler = async (ctx, event) => {

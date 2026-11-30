@@ -41,6 +41,8 @@ const node = vi.hoisted(() => ({
   simulated: [] as string[],
   calls: [] as { name: string; args: unknown[] }[],
   ledgerReads: 0,
+  /** The resource fee a grant's simulation answers (`grant_session`, `grant_gift`). */
+  grantSimFee: 1_300_000,
   reset() {
     this.send = 'pending'
     this.get = 'success'
@@ -61,6 +63,7 @@ const node = vi.hoisted(() => ({
     this.simulated = []
     this.calls = []
     this.ledgerReads = 0
+    this.grantSimFee = 1_300_000
   },
 }))
 
@@ -264,15 +267,17 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
                     }),
                   ])
                 : m.xdr.ScVal.scvVoid()
+      const fee =
+        name === 'grant_session' || name === 'grant_gift'
+          ? node.grantSimFee
+          : 1_300_000
       return {
         _parsed: true,
         id: '1',
         latestLedger: 1000,
         events: [],
-        minResourceFee: '1300000',
-        transactionData: new m.SorobanDataBuilder().setResourceFee(
-          BigInt(1_300_000)
-        ),
+        minResourceFee: String(fee),
+        transactionData: new m.SorobanDataBuilder().setResourceFee(BigInt(fee)),
         result: { auth: [], retval },
       }
     }
@@ -306,6 +311,7 @@ import { Buffer } from 'buffer'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { readChainEnv } from '../../convex/lib/chain/env'
+import { GRANT_FEE_CAP } from '../../convex/practice'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -742,6 +748,39 @@ describe('a grant before the passkey account is deployed', () => {
       })
     }
   )
+})
+
+describe('the grant fee cap', () => {
+  it('is the highest fee measured on testnet plus a margin', () => {
+    // 3,505,274: the highest simulated `grant_session` fee on 30 November 2026.
+    expect(GRANT_FEE_CAP).toBe(BigInt(5_000_000))
+    expect(Number(GRANT_FEE_CAP) / 3_505_274).toBeGreaterThan(1.4)
+  })
+
+  it('a first grant at the highest measured fee is sent', async () => {
+    const { t, as } = await setup()
+    node.grantSimFee = 3_505_274
+    expect((await first(as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+    expect((await grants(t))[0]).toMatchObject({ status: 'sent' })
+  })
+
+  it('a first grant at the cap is sent; one stroop over is refused, nothing sent, its amount given back', async () => {
+    const at = await setup()
+    node.grantSimFee = Number(GRANT_FEE_CAP)
+    expect((await first(at.as)).code).toBe('ALLOWED')
+    expect(node.sent).toHaveLength(1)
+
+    const { t, as } = await setup()
+    node.grantSimFee = Number(GRANT_FEE_CAP) + 1
+    expect((await first(as)).code).not.toBe('ALLOWED')
+    expect(node.sent).toEqual([])
+    expect((await grants(t))[0]).toMatchObject({
+      status: 'failed',
+      error: 'SPONSOR_FEE_OVER_CAP',
+    })
+    expect(await given(t)).toEqual(['0'])
+  })
 })
 
 describe('the send checks again, and closes the reservation when it refuses', () => {
