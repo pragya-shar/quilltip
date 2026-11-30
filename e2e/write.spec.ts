@@ -753,7 +753,7 @@ test.describe('the desk', () => {
     // Tips are testnet here, and the desk says so beside them.
     await expect(
       page.getByText(
-        'Quilltip runs on Stellar testnet. Tips are practice money.'
+        'Quilltip runs on Stellar testnet. Tips have no cash value.'
       )
     ).toBeVisible()
     await startDraft(page)
