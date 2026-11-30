@@ -1349,6 +1349,21 @@ describe('window env-set: contract ids (#877)', () => {
     ['the old pattern without a checksum', `C${'A'.repeat(55)}`],
   ]
 
+  it.each(CONTRACT_VARIABLES)(
+    'logs %s by name only for a well-shaped value with a bad checksum',
+    (name) => {
+      const value = changed
+      expect(value).toMatch(/^C[A-Z2-7]{55}$/)
+      const detail = envSetDetail(
+        name,
+        value,
+        LIVE_WINDOW_ENV_SET[name]!.logForm
+      )
+      expect(detail).toBe(`env-set ${name}`)
+      for (const piece of pieces(value)) expect(detail).not.toContain(piece)
+    }
+  )
+
   it('builds a wrong-version value that only the version byte check refuses', () => {
     const value = strkeyWithVersion((2 << 3) | 1, Buffer.alloc(32, 7))
     expect(value).toMatch(/^C[A-Z2-7]{55}$/)
