@@ -68,11 +68,17 @@ export function statusWords(status: DraftStatus): string {
  * words are the whole of it. A status that has a notice of its own (too
  * large, held, signed out, the one slot) says it there.
  */
-export function statusSentence(status: DraftStatus): string | null {
+export function statusSentence(
+  status: DraftStatus,
+  { signedIn = false }: { signedIn?: boolean } = {}
+): string | null {
   switch (status.kind) {
     case 'device':
-      // Signed out: where the words are, and what Publish does with them.
-      return 'Saved on this device. Publishing signs you in and keeps it in your account.'
+      // A draft written signed out: where the words are, and what Publish
+      // does with them. Signed in since, Publish adds it to the account.
+      return signedIn
+        ? 'Saved on this device. Publishing keeps it in your account.'
+        : 'Saved on this device. Publishing signs you in and keeps it in your account.'
     case 'device-only':
       switch (status.reason) {
         case 'offline':

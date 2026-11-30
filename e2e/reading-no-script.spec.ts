@@ -39,6 +39,31 @@ const READING: {
     within: 'article[aria-labelledby="today-title"]',
     links: [{ name: 'Fixture Writer', href: '/fixture-writer' }],
   },
+  // The resource pages: their first paragraph in the first response.
+  {
+    path: '/support',
+    heading: 'Help & Support',
+    text: 'Help for using Quilltip on Stellar testnet.',
+    links: [{ name: 'Contact the team', href: '/contact' }],
+  },
+  {
+    path: '/contact',
+    heading: 'Contact',
+    text: 'Reach the Quilltip team for legal, privacy, security',
+    links: [{ name: 'legal@quilltip.me', href: 'mailto:legal@quilltip.me' }],
+  },
+  {
+    path: '/privacy',
+    heading: 'Privacy Policy',
+    text: 'This Privacy Policy explains how Quilltip',
+    links: [{ name: 'Terms of Service', href: '/terms' }],
+  },
+  {
+    path: '/terms',
+    heading: 'Terms of Service',
+    text: 'By creating an account, signing in, publishing content',
+    links: [{ name: 'Privacy Policy', href: '/privacy' }],
+  },
 ]
 
 for (const page of READING) {

@@ -15,7 +15,13 @@ import {
 // back the intent the person signed in with, once, on its own page.
 
 const auth = vi.hoisted(() => ({ isLoading: false, isAuthenticated: false }))
+// What the router says the path is; the address itself is the window's.
 const at = vi.hoisted(() => ({ pathname: '/theo/leave-it-overnight' }))
+/** The person is on `path`, and the router says so too. */
+const go = (path: string) => {
+  at.pathname = path
+  window.history.replaceState(null, '', path)
+}
 vi.mock('convex/react', () => ({ useConvexAuth: () => auth }))
 vi.mock('next/navigation', () => ({ usePathname: () => at.pathname }))
 ;(
@@ -48,7 +54,7 @@ async function mount() {
 beforeEach(() => {
   clearIntent()
   auth.isAuthenticated = false
-  at.pathname = '/theo/leave-it-overnight'
+  go('/theo/leave-it-overnight')
 })
 afterEach(() => vi.useRealTimers())
 
@@ -74,11 +80,11 @@ describe('a resumed intent', () => {
     saveIntent(intent)
     markIntentSignedIn()
     auth.isAuthenticated = true
-    at.pathname = '/shelf'
+    go('/shelf')
     const other = await mount()
     expect(other.seen.at(-1)).toBeNull()
     await act(async () => other.root.unmount())
-    at.pathname = '/theo/leave-it-overnight'
+    go('/theo/leave-it-overnight')
     const own = await mount()
     expect(own.seen.at(-1)).toEqual(intent)
     await act(async () => own.root.unmount())
@@ -101,5 +107,40 @@ describe('a resumed intent', () => {
     const late = await mount()
     expect(late.seen.at(-1)).toBeNull()
     await act(async () => late.root.unmount())
+  })
+})
+
+describe('a page that renames its own address in place', () => {
+  // Write opens at /write/new and gives the draft its address without the
+  // router (shell/address.ts): the router's path stays /write/new.
+  const draft = '/write/l-0b8a2c4e-5f61-4a7b-9c3d-2e1f0a9b8c7d'
+
+  it('the intent saved at the address is taken there, whatever the router says', async () => {
+    vi.resetModules()
+    const store = await import('@/lib/auth/intent')
+    const { publishIntent } = await import('@/lib/drafts/signInIntent')
+    const { useResumedIntentWithOrigin } =
+      await import('@/hooks/auth/useResumedIntent')
+    at.pathname = '/write/new'
+    window.history.replaceState(null, '', draft)
+    const kept = publishIntent({
+      path: draft,
+      draftId: draft.slice('/write/'.length),
+      name: 'Noor Haddad',
+      handle: 'noor_haddad',
+    })!
+    expect(store.saveIntent(kept)).toBe(true)
+    // The create form's own success, in this page.
+    store.markIntentSignedIn(undefined, { created: true })
+    auth.isAuthenticated = true
+    const seen: unknown[] = []
+    function Page() {
+      seen.push(useResumedIntentWithOrigin('publish'))
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(h(Page)))
+    expect(seen.at(-1)).toEqual({ intent: kept, created: true })
+    await act(async () => root.unmount())
   })
 })

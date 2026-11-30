@@ -98,6 +98,41 @@ const view = (s: SessionRead | undefined, outbox: OutboxEntry[] = []) =>
     now: NOW,
   })
 
+describe('practice grant information', () => {
+  const practice = { started: true, grantsOn: true, grantWaiting: true }
+  const input = {
+    signedIn: true,
+    authLoading: false,
+    outbox: [],
+    device: 'ready' as const,
+    practiceKeyHere: true,
+    online: true,
+    now: NOW,
+  }
+  it.each(['none', 'closing', 'open'] as const)(
+    'keeps the grant state for a %s balance',
+    (status) => {
+      const result = balanceViewOf({
+        ...input,
+        session: session({ status, practice }),
+      })
+      expect(result.practice).toEqual({
+        ...practice,
+        keyHere: status === 'open',
+      })
+    }
+  )
+  it('drops an earlier grant state during authentication and after sign-out', () => {
+    const prior = session({ practice })
+    expect(
+      balanceViewOf({ ...input, authLoading: true, session: prior }).practice
+    ).toBeUndefined()
+    expect(
+      balanceViewOf({ ...input, signedIn: false, session: prior }).practice
+    ).toBeUndefined()
+  })
+})
+
 describe('money arithmetic matches the server', () => {
   it('converts cents and base units exactly as prepare and the session do', () => {
     for (const cents of [1, 4, 99, 100, 101, 333, 500])

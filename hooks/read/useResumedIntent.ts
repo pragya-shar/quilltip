@@ -28,7 +28,11 @@ export function useResumedIntent<K extends SignInIntent['kind']>(
   > | null>(null)
   useEffect(() => {
     if (isLoading || !isAuthenticated) return
-    const taken = takeIntent(kind, pathname ?? window.location.pathname)
+    // The address the person is on, which the intent was saved with: a
+    // rename in place (shell/address.ts) keeps Next's internal history
+    // state, so the router's path does not follow it. The router's path
+    // only says when to look again.
+    const taken = takeIntent(kind, window.location.pathname)
     if (taken) setIntent(taken)
   }, [isAuthenticated, isLoading, kind, pathname])
   // Signed out in another tab: this tab learns it here. What it kept for a
