@@ -30,6 +30,7 @@ import type * as chain_tabOutside from "../chain/tabOutside.js";
 import type * as chain_tabReadiness from "../chain/tabReadiness.js";
 import type * as chain_tabReconcile from "../chain/tabReconcile.js";
 import type * as chain_tabStateWatch from "../chain/tabStateWatch.js";
+import type * as chain_tokenReadiness from "../chain/tokenReadiness.js";
 import type * as confirm from "../confirm.js";
 import type * as counts from "../counts.js";
 import type * as crons from "../crons.js";
@@ -67,6 +68,7 @@ import type * as lib_chain_nftEventHandlers from "../lib/chain/nftEventHandlers.
 import type * as lib_chain_nftEvents from "../lib/chain/nftEvents.js";
 import type * as lib_chain_nftSchema from "../lib/chain/nftSchema.js";
 import type * as lib_chain_nftStore from "../lib/chain/nftStore.js";
+import type * as lib_chain_practiceMatch from "../lib/chain/practiceMatch.js";
 import type * as lib_chain_rpc from "../lib/chain/rpc.js";
 import type * as lib_chain_settleSchedule from "../lib/chain/settleSchedule.js";
 import type * as lib_chain_settlementStore from "../lib/chain/settlementStore.js";
@@ -110,6 +112,7 @@ import type * as lib_passkey_messages from "../lib/passkey/messages.js";
 import type * as lib_passkey_signInChallenge from "../lib/passkey/signInChallenge.js";
 import type * as lib_passkey_webauthn from "../lib/passkey/webauthn.js";
 import type * as lib_passwordResetEmail from "../lib/passwordResetEmail.js";
+import type * as lib_practiceTotals from "../lib/practiceTotals.js";
 import type * as lib_readingRoomIndex from "../lib/readingRoomIndex.js";
 import type * as lib_signInAgain from "../lib/signInAgain.js";
 import type * as lib_sponsor_clientError from "../lib/sponsor/clientError.js";
@@ -207,6 +210,7 @@ declare const fullApi: ApiFromModules<{
   "chain/tabReadiness": typeof chain_tabReadiness;
   "chain/tabReconcile": typeof chain_tabReconcile;
   "chain/tabStateWatch": typeof chain_tabStateWatch;
+  "chain/tokenReadiness": typeof chain_tokenReadiness;
   confirm: typeof confirm;
   counts: typeof counts;
   crons: typeof crons;
@@ -244,6 +248,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/nftEvents": typeof lib_chain_nftEvents;
   "lib/chain/nftSchema": typeof lib_chain_nftSchema;
   "lib/chain/nftStore": typeof lib_chain_nftStore;
+  "lib/chain/practiceMatch": typeof lib_chain_practiceMatch;
   "lib/chain/rpc": typeof lib_chain_rpc;
   "lib/chain/settleSchedule": typeof lib_chain_settleSchedule;
   "lib/chain/settlementStore": typeof lib_chain_settlementStore;
@@ -287,6 +292,7 @@ declare const fullApi: ApiFromModules<{
   "lib/passkey/signInChallenge": typeof lib_passkey_signInChallenge;
   "lib/passkey/webauthn": typeof lib_passkey_webauthn;
   "lib/passwordResetEmail": typeof lib_passwordResetEmail;
+  "lib/practiceTotals": typeof lib_practiceTotals;
   "lib/readingRoomIndex": typeof lib_readingRoomIndex;
   "lib/signInAgain": typeof lib_signInAgain;
   "lib/sponsor/clientError": typeof lib_sponsor_clientError;

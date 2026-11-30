@@ -8,8 +8,13 @@ import {
   handleFormatError,
   handleKey,
   isGeneratedHandle,
+  isReservedHandle,
+  normalizeHandle,
 } from '../lib/profile/handleRules'
-import { findHandleOwner } from './lib/handleOwner'
+import { findHandleOwner, findHandleOwnerEveryIndex } from './lib/handleOwner'
+import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { openGate } from './lib/passkey/callerGate'
+import { isLocalDeployment, passkeyConfig } from './lib/passkey/config'
 import {
   syncReadingRoomArticle,
   syncReadingRoomWriter,
@@ -32,7 +37,7 @@ export const checkHandle = query({
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
 
-    const trimmed = handle.trim()
+    const trimmed = normalizeHandle(handle)
     if (trimmed === user.username) return { status: 'current' as const }
     const message = handleFormatError(trimmed)
     if (message) return { status: 'invalid' as const, message }
@@ -42,6 +47,101 @@ export const checkHandle = query({
       : { status: 'available' as const }
   },
 })
+
+/** Checks one caller may make per window, before sign-up (typing pauses). */
+export const SIGNED_OUT_CHECKS_PER_CALLER = 120
+export const SIGNED_OUT_CHECK_WINDOW_MS = 10 * 60_000
+/** Its rows are removed a day later by passkeys.pruneLimits. */
+export const SIGNED_OUT_CHECK_PREFIX = 'handle-check:'
+/**
+ * Checks all callers together may make per window. Past it the check has
+ * no answer (`CHECK_UNAVAILABLE`), and the Publish sheet checks the link at
+ * publish instead: many callers cannot use it to read every link.
+ */
+export const SIGNED_OUT_CHECKS_ALL = 3_000
+const SIGNED_OUT_CHECK_ALL_KEY = 'handle-check-all'
+/** Longer than any handle; past it nothing is looked up. */
+const CHECKED_INPUT_MAX = 64
+
+/**
+ * Whether a link is free, for a person who has not signed up yet (the
+ * newcomer's Publish sheet). It answers only `available`, `taken` or
+ * `invalid`: no suggestion and nothing about the holder. A reserved name
+ * answers `taken`, after the same lookup a taken one has, so neither the
+ * answer nor its timing tells them apart. A retired handle (still a
+ * redirect) is taken, as for a change.
+ *
+ * Called through the site's route (`app/api/handles/check/route.ts`), which
+ * signs a caller key for this purpose (convex/lib/passkey/callerGate; a
+ * passkey route's key does not open it). The caller's checks are counted
+ * before anything is read; past the caller's limit it throws `RATE_LIMITED`,
+ * past the limit for all callers `CHECK_UNAVAILABLE`. Without a valid key it
+ * throws `CHECK_UNAVAILABLE`; only a local deployment with no gate secret
+ * needs none (`isLocalDeployment`). It ignores who is signed in: signed in,
+ * `checkHandle` answers.
+ *
+ * The rules are sign-up's own, imported: `normalizeHandle`,
+ * `handleFormatError`, `isReservedHandle` and the owner lookup
+ * (`findHandleOwnerEveryIndex`, the same answer as `findHandleOwner`).
+ */
+export const checkHandleSignedOut = mutation({
+  args: {
+    handle: v.string(),
+    gate: v.optional(
+      v.object({ caller: v.string(), at: v.number(), mac: v.string() })
+    ),
+  },
+  returns: v.object({
+    status: v.union(
+      v.literal('available'),
+      v.literal('taken'),
+      v.literal('invalid')
+    ),
+  }),
+  handler: async (ctx, args) => {
+    const opened = await openGate(
+      process.env,
+      args.gate,
+      localDeployment(),
+      Date.now(),
+      'handle-check'
+    )
+    if (!opened.ok) throw new ConvexError({ code: 'CHECK_UNAVAILABLE' })
+    if (opened.caller) {
+      const limit = await consumeFixedWindow(
+        ctx,
+        `${SIGNED_OUT_CHECK_PREFIX}${opened.caller}`,
+        SIGNED_OUT_CHECKS_PER_CALLER,
+        SIGNED_OUT_CHECK_WINDOW_MS
+      )
+      if (!limit.ok) throw new ConvexError({ code: 'RATE_LIMITED' })
+    }
+    const all = await consumeFixedWindow(
+      ctx,
+      SIGNED_OUT_CHECK_ALL_KEY,
+      SIGNED_OUT_CHECKS_ALL,
+      SIGNED_OUT_CHECK_WINDOW_MS
+    )
+    if (!all.ok) throw new ConvexError({ code: 'CHECK_UNAVAILABLE' })
+    const handle = normalizeHandle(args.handle)
+    if (handle.length > CHECKED_INPUT_MAX) return { status: 'invalid' as const }
+    // Looked up before the rules decide, so a reserved name costs what a
+    // taken one does.
+    const owner = await findHandleOwnerEveryIndex(ctx, handle)
+    if (isReservedHandle(handle)) return { status: 'taken' as const }
+    if (handleFormatError(handle)) return { status: 'invalid' as const }
+    return { status: owner ? ('taken' as const) : ('available' as const) }
+  },
+})
+
+/** passkey's rule for a deployment on this machine; unusable config is not. */
+function localDeployment() {
+  try {
+    return isLocalDeployment(passkeyConfig(process.env), process.env)
+  } catch {
+    return false
+  }
+}
 
 // How many numbered variants of a name to try before giving up on a suggestion.
 const SUGGESTION_ATTEMPTS = 20
@@ -85,7 +185,7 @@ export const changeHandle = mutation({
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
 
-    const handle = args.handle.trim()
+    const handle = normalizeHandle(args.handle)
     if (handle === user.username) return { username: handle }
     const message = handleFormatError(handle)
     if (message) throw new ConvexError(message)

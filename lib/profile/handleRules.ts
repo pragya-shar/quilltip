@@ -70,9 +70,23 @@ export function handleBaseFromName(name: string | null | undefined) {
   return base.length >= HANDLE_MIN_LENGTH ? base : null
 }
 
+/**
+ * A typed handle as every check and change reads it: the ends trimmed,
+ * letter case kept.
+ */
+export function normalizeHandle(typed: string) {
+  return typed.trim()
+}
+
 /** Uniqueness and redirects ignore letter case. */
 export function handleKey(handle: string) {
   return handle.toLowerCase()
+}
+
+/** A name kept for Quilltip itself: an app route or a reserved word. */
+export function isReservedHandle(handle: string) {
+  const key = handleKey(handle)
+  return APP_ROUTE_SEGMENTS.has(key) || RESERVED_HANDLES.has(key)
 }
 
 /** Returns a message to show the writer, or null when the handle is allowed. */
@@ -83,10 +97,8 @@ export function handleFormatError(handle: string): string | null {
   if (!HANDLE_PATTERN.test(handle)) {
     return 'Use letters, numbers and underscores only, starting with a letter or number.'
   }
+  if (isReservedHandle(handle)) return 'That handle is reserved.'
   const key = handleKey(handle)
-  if (APP_ROUTE_SEGMENTS.has(key) || RESERVED_HANDLES.has(key)) {
-    return 'That handle is reserved.'
-  }
   // The shape Quilltip gives a new account until its person chooses one:
   // a chosen handle never takes it, so a made-up handle is always the
   // person's own unchosen one.

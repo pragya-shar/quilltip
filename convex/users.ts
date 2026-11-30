@@ -173,18 +173,6 @@ export const completeOnboarding = mutation({
   },
 })
 
-// Check if username is available
-export const isUsernameAvailable = query({
-  args: { username: v.string() },
-  handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query('users')
-      .withIndex('by_username', (q) => q.eq('username', args.username))
-      .first()
-    return !existing
-  },
-})
-
 // Get user stats
 export const getUserStats = query({
   args: { userId: v.optional(v.id('users')) },

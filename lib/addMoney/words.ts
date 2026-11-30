@@ -31,7 +31,7 @@ export function noWalletLine(passkeyTipAvailable: boolean): string {
 
 /** The one testnet line, at the foot of the sheet where money comes in. */
 export const TESTNET_FOOT =
-  'Quilltip runs on Stellar testnet. Tips are practice money.'
+  'Quilltip runs on Stellar testnet. Tips have no cash value.'
 
 /** The one definition, in these words wherever the choice appears. */
 export const QUICK_TIPS_DEFINITION =

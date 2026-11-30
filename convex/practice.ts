@@ -56,6 +56,7 @@ import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv } from './lib/chain/env'
 import { centsToStroops } from './lib/chain/tabLedger'
+import { acceptorPublicKeyHex } from './lib/chain/voucher'
 import { assertBackendTestnet } from './lib/networkGuard'
 import { codeOf, errorDetail, toClientError } from './lib/sponsor/clientError'
 import { READINESS_TTL_MS, refuse } from './lib/sponsor/policy'
@@ -85,6 +86,7 @@ export const PRACTICE_REFUSALS = [
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
+  'PRACTICE_CAP_REACHED',
 ] as const
 
 /** Ledgers per day at about 5 s each. */
@@ -102,7 +104,7 @@ const UNAVAILABLE = 'Practice money is not available right now.'
 function intSetting(env: EnvLike, name: string, fallback: number): number {
   const raw = env[name]?.trim()
   if (!raw) return fallback
-  const n = Number(raw)
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN
   if (!Number.isSafeInteger(n) || n <= 0)
     refuse('PRACTICE_CONFIG_INVALID', `${name} must be a positive integer.`)
   return n
@@ -128,19 +130,49 @@ export function practiceConfig(env: EnvLike = process.env) {
       'PRACTICE_CONFIG_INVALID',
       `PRACTICE_KEY_DAYS must be at most ${MAX_KEY_DAYS}.`
     )
-  return {
+  const stroops = (name: string, fallback: number) =>
+    BigInt(intSetting(env, name, fallback))
+  const cfg = {
     tabContractId: tab,
     treasuryPublicKey,
     giftCents: intSetting(env, 'PRACTICE_GIFT_CENTS', 500),
     keyDays,
-    /** Default 5,000 XLM a day for everyone. */
-    dailyBudgetStroops: BigInt(
-      intSetting(env, 'PRACTICE_DAILY_BUDGET_STROOPS', 50_000_000_000)
+    /** Practice money given per UTC day, for everyone. Default 500 XLM. */
+    dailyBudgetStroops: stroops('PRACTICE_DAILY_BUDGET_STROOPS', 5_000_000_000),
+    /** Practice money given in all, ever. Default 2,000 XLM. */
+    totalBudgetStroops: stroops(
+      'PRACTICE_TOTAL_BUDGET_STROOPS',
+      20_000_000_000
     ),
-    minTreasury: BigInt(
-      intSetting(env, 'PRACTICE_MIN_TREASURY_STROOPS', 10_000_000_000)
-    ),
+    /** One reader's practice money per UTC day. Default 100 XLM. */
+    readerDailyStroops: stroops('PRACTICE_READER_DAILY_STROOPS', 1_000_000_000),
+    /** One reader's practice money in all, ever. Default 300 XLM. */
+    readerTotalStroops: stroops('PRACTICE_READER_TOTAL_STROOPS', 3_000_000_000),
+    /** The treasury's floor. Default 10 XLM. */
+    minTreasury: stroops('PRACTICE_MIN_TREASURY_STROOPS', 100_000_000),
+    /**
+     * The treasury's ceiling: above it readiness warns (`above_ceiling`) and
+     * the operator sends the excess back, since the balance is what a stolen
+     * treasury key can take. Default 500 XLM.
+     */
+    maxTreasury: stroops('PRACTICE_MAX_TREASURY_STROOPS', 5_000_000_000),
   }
+  if (cfg.maxTreasury <= cfg.minTreasury)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_MAX_TREASURY_STROOPS must be above PRACTICE_MIN_TREASURY_STROOPS.'
+    )
+  if (cfg.readerDailyStroops > cfg.readerTotalStroops)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_READER_DAILY_STROOPS must be at most PRACTICE_READER_TOTAL_STROOPS.'
+    )
+  if (cfg.dailyBudgetStroops > cfg.totalBudgetStroops)
+    refuse(
+      'PRACTICE_CONFIG_INVALID',
+      'PRACTICE_DAILY_BUDGET_STROOPS must be at most PRACTICE_TOTAL_BUDGET_STROOPS.'
+    )
+  return cfg
 }
 
 type Config = ReturnType<typeof practiceConfig>
@@ -164,6 +196,7 @@ const CLIENT_CODES = new Set([
   'PRACTICE_NO_GIFT',
   'PRACTICE_RATE_LIMITED',
   'PRACTICE_RENEWAL_INVALID',
+  'PRACTICE_CAP_REACHED',
   // PRACTICE_EMPTY is not here: its refusal carries figures for operators,
   // so the caller gets the fixed "not available right now".
 ])
@@ -249,12 +282,62 @@ type Readiness = {
   fingerprint: string
 }
 
+/**
+ * Whether `TAB_PRE_GRANT_WASM` is set to anything: the server then reads a
+ * Tab without grant views as the code from before grants. No grant may be
+ * made while it is set.
+ */
+function preGrantWasmSet(): boolean {
+  return (process.env.TAB_PRE_GRANT_WASM?.trim() ?? '') !== ''
+}
+
 /** The public address the treasury secret derives, or null when it does not parse. */
 function derivedPublicKey(): string | null {
   const raw = process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
   return StrKey.isValidEd25519SecretSeed(raw)
     ? Keypair.fromSecret(raw).publicKey()
     : null
+}
+
+/** The raw ed25519 public key (hex) of a Stellar address or secret, or null. */
+function rawKeyHex(value: string | undefined): string | null {
+  const v = value?.trim() ?? ''
+  try {
+    if (StrKey.isValidEd25519PublicKey(v)) {
+      return Buffer.from(StrKey.decodeEd25519PublicKey(v)).toString('hex')
+    }
+    if (StrKey.isValidEd25519SecretSeed(v)) {
+      return Buffer.from(Keypair.fromSecret(v).rawPublicKey()).toString('hex')
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/**
+ * Whether the treasury's key is also the settler's, the acceptor's or the
+ * sponsor's. Each must be its own key, so that one leaked value never both
+ * registers keys and cashes out. Compares public keys only.
+ */
+function sharedKey(treasuryPublicKey: string): boolean {
+  const treasury = rawKeyHex(treasuryPublicKey)
+  if (!treasury) return false
+  let acceptor: string | null = null
+  const acceptorSecret = process.env.TAB_ACCEPTOR_SECRET?.trim()
+  if (acceptorSecret) {
+    try {
+      acceptor = acceptorPublicKeyHex(acceptorSecret)
+    } catch {
+      acceptor = null
+    }
+  }
+  return [
+    rawKeyHex(process.env.TAB_SETTLER_SECRET),
+    acceptor,
+    rawKeyHex(process.env.SPONSOR_SECRET),
+    rawKeyHex(process.env.SPONSOR_PUBLIC_KEY),
+  ].includes(treasury)
 }
 
 /**
@@ -272,6 +355,7 @@ function fingerprint(
         tab: cfg.tabContractId,
         publicKey: cfg.treasuryPublicKey,
         floor: cfg.minTreasury.toString(),
+        ceiling: cfg.maxTreasury.toString(),
         gift: cfg.giftCents,
         rpc: rpcUrl,
         key: derived ?? 'invalid',
@@ -311,6 +395,15 @@ async function checkTreasury(
       fingerprint: fp,
     }
   }
+  // Practice money needs the Tab with the grant views; the setting for the
+  // code from before them must be unset (`chain/tabReconcile`).
+  if (preGrantWasmSet()) failed.push('pre_grant_wasm_set')
+  if (sharedKey(cfg.treasuryPublicKey)) failed.push('key_shared')
+  const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+    now: Date.now(),
+  })
+  if (alerts.unexplained > 0) failed.push('unexplained_grant')
+  if (alerts.unindexed > 0) failed.push('grant_not_indexed')
   const net = rpcServer(chain.rpcUrl)
   const price = await ctx.runQuery(api.xlmPrice.getCachedXlmPrice, {})
   if (!price) failed.push('price_unavailable')
@@ -323,6 +416,9 @@ async function checkTreasury(
       ? centsToStroops(cfg.giftCents, price.priceUsd)
       : BigInt(0)
     if (balance < cfg.minTreasury + gift) failed.push('below_floor_plus_gift')
+    // Anyone can pay XLM into the treasury, so a balance above the ceiling
+    // is an operator alert (send the excess back), not a stop.
+    if (balance > cfg.maxTreasury) warnings.push('above_ceiling')
   } catch {
     failed.push('account_unreadable')
   }
@@ -358,6 +454,90 @@ async function checkTreasury(
   } catch {
     failed.push('simulation_failed')
   }
+  try {
+    // The Tab refuses a gift below its `min_deposit` (`BelowMinimumDeposit`):
+    // the gift at the current price must reach it, with a margin of 25%
+    // for the price to move before a warning.
+    const account = await net.getAccount(cfg.treasuryPublicKey)
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: chain.passphrase,
+    })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: cfg.tabContractId,
+          function: 'config',
+          args: [],
+        })
+      )
+      .setTimeout(60)
+      .build()
+    const sim = await net.simulateTransaction(tx)
+    const retval = rpc.Api.isSimulationError(sim)
+      ? undefined
+      : (sim as rpc.Api.SimulateTransactionSuccessResponse).result?.retval
+    const config = retval
+      ? (scValToNative(retval) as { min_deposit?: unknown } | null)
+      : null
+    const minDeposit =
+      config && config.min_deposit !== undefined
+        ? BigInt(String(config.min_deposit))
+        : BigInt(0)
+    if (minDeposit <= BigInt(0)) failed.push('config_unreadable')
+    else if (price) {
+      const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+      // Not a failure: it refuses gifts only (in the grant), never a key
+      // renewal, which moves no money.
+      if (gift < minDeposit) warnings.push('gift_below_min_deposit')
+      else if (gift * BigInt(4) < minDeposit * BigInt(5)) {
+        warnings.push('gift_near_min_deposit')
+      }
+    }
+  } catch {
+    failed.push('config_unreadable')
+  }
+  try {
+    // The Tab's grant limits, set by its admin: with none set every grant
+    // is refused, and a limit below the gift refuses every gift.
+    const account = await net.getAccount(cfg.treasuryPublicKey)
+    const tx = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: chain.passphrase,
+    })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: cfg.tabContractId,
+          function: 'grant_limits',
+          args: [],
+        })
+      )
+      .setTimeout(60)
+      .build()
+    const sim = await net.simulateTransaction(tx)
+    if (rpc.Api.isSimulationError(sim)) failed.push('grant_limits_unreadable')
+    else {
+      const retval = (sim as rpc.Api.SimulateTransactionSuccessResponse).result
+        ?.retval
+      const limits = retval
+        ? (scValToNative(retval) as {
+            daily_cap?: unknown
+            reader_cap?: unknown
+            key_cap?: unknown
+          } | null)
+        : null
+      if (!limits || limits.daily_cap === undefined) {
+        failed.push('grant_limits_unset')
+      } else if (price) {
+        const gift = centsToStroops(cfg.giftCents, price.priceUsd)
+        const least = [limits.daily_cap, limits.reader_cap, limits.key_cap]
+          .map((x) => BigInt(String(x ?? 0)))
+          .reduce((a, b) => (b < a ? b : a))
+        if (least < gift) failed.push('grant_limits_below_gift')
+      }
+    }
+  } catch {
+    failed.push('grant_limits_unreadable')
+  }
   const last = await ctx.runQuery(internal.practiceStore.lastGoodGrant, {})
   if (last === null) warnings.push('no_confirmed_grant_yet')
   return { ready: failed.length === 0, failed, warnings, fingerprint: fp }
@@ -380,6 +560,10 @@ async function runCheck(
       detail: [...r.failed, ...r.warnings].join(', '),
     })
   }
+  if (r.warnings.includes('above_ceiling')) {
+    // The operator sends the treasury's excess back to the funding account.
+    console.error(JSON.stringify({ code: 'PRACTICE_TREASURY_ABOVE_CEILING' }))
+  }
   return r
 }
 
@@ -391,7 +575,7 @@ const WAIT_LIMIT_MS = 10_000
  * recently; one caller runs a missing or stale check under the lease, the
  * others wait for its result.
  */
-async function requireReady(ctx: ActionCtx, cfg: Config): Promise<void> {
+async function requireReady(ctx: ActionCtx, cfg: Config): Promise<string[]> {
   const derived = derivedPublicKey()
   const fp = fingerprint(cfg, readChainEnv().rpcUrl, derived)
   const current = async () => {
@@ -414,7 +598,7 @@ async function requireReady(ctx: ActionCtx, cfg: Config): Promise<void> {
       const r = await runCheck(ctx, cfg, derived)
       if (!r.ready)
         refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
-      return
+      return r.warnings
     }
     for (
       let waited = 0;
@@ -427,6 +611,7 @@ async function requireReady(ctx: ActionCtx, cfg: Config): Promise<void> {
   }
   if (!row?.ready)
     refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+  return row.warnings ?? []
 }
 
 /** Runs the treasury's readiness check (cron, and on demand). */
@@ -477,7 +662,21 @@ async function grant(
 ): Promise<GrantResult> {
   const state: { signed: boolean } = { signed: false }
   try {
-    return await grantSteps(ctx, userId, g, state)
+    try {
+      return await grantSteps(ctx, userId, g, state)
+    } catch (error) {
+      // A raise refused at the Tab's key cap, with a device key at hand:
+      // once more, now with a new key (the reservation sees why it failed).
+      if (
+        g.kind === 'gift' &&
+        g.devicePublicKey &&
+        !state.signed &&
+        codeOf(error) === 'PRACTICE_KEY_NEEDED'
+      ) {
+        return await grantSteps(ctx, userId, g, state)
+      }
+      throw error
+    }
   } catch (error) {
     throw await report(ctx, error, state.signed)
   }
@@ -513,6 +712,14 @@ async function grantSteps(
   state: { signed: boolean }
 ): Promise<GrantResult> {
   const cfg = practiceConfig()
+  // Never while the server reads the Tab as the code from before grants.
+  if (preGrantWasmSet()) {
+    refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+  }
+  // The treasury's key is its own, checked before anything else (no network).
+  if (sharedKey(cfg.treasuryPublicKey)) {
+    refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+  }
   const device = g.devicePublicKey
   if (
     (g.kind !== 'gift' || device !== undefined) &&
@@ -567,6 +774,9 @@ async function grantSteps(
     passphrase: chain.passphrase,
     chainEpoch: chain.chainEpoch,
     dailyBudgetStroops: cfg.dailyBudgetStroops.toString(),
+    totalBudgetStroops: cfg.totalBudgetStroops.toString(),
+    readerDailyStroops: cfg.readerDailyStroops.toString(),
+    readerTotalStroops: cfg.readerTotalStroops.toString(),
     now: Date.now(),
   })
   if ('refused' in reserved) {
@@ -599,7 +809,12 @@ async function grantSteps(
         now: Date.now(),
       })
     }
-    await requireReady(ctx, cfg)
+    const warnings = await requireReady(ctx, cfg)
+    // A gift below the Tab's minimum deposit is refused; a new key for an
+    // unspent gift moves no money, so it goes on.
+    if (g.kind !== 'key' && warnings.includes('gift_below_min_deposit')) {
+      refuse('PRACTICE_NOT_READY', 'The practice treasury is not ready.')
+    }
     const treasury = Keypair.fromSecret(
       process.env.PRACTICE_TREASURY_SECRET?.trim() ?? ''
     )
@@ -675,6 +890,10 @@ async function grantSteps(
     }
   } catch (error) {
     const code = codeOf(error)
+    const tab = tabRefusal(error)
+    // A raise the Tab refused at its key cap: the reservation closes with a
+    // code that makes the next gift today come with a new key.
+    const keyCap = tab === 56 && raiseKeyId !== null
     // Closed here only when the outcome is known: the node refused the
     // envelope, the network answered FAILED, or nothing was signed yet.
     // Anything else after signing waits for the reconciler.
@@ -685,13 +904,82 @@ async function grantSteps(
     ) {
       await ctx.runMutation(internal.practiceStore.fail, {
         grantId,
-        error: code ?? 'PRACTICE_FAILED',
+        error: keyCap ? 'PRACTICE_KEY_CAP' : (code ?? 'PRACTICE_FAILED'),
         force: true,
         now: Date.now(),
       })
     }
+    if (tab !== null) {
+      // A refusal by the Tab after the server's own caps passed: the
+      // server's settings are above the contract's (operator log only).
+      console.error(
+        JSON.stringify({
+          code: 'PRACTICE_TAB_REFUSED',
+          tabCode: tab,
+          name: TAB_ERROR_NAMES[tab] ?? 'other',
+        })
+      )
+    }
+    if (keyCap) {
+      throw new ConvexError({
+        code: 'PRACTICE_KEY_NEEDED',
+        message: 'Practice money needs a new device key on this phone.',
+      })
+    }
+    // 56 on anything but a raise can only be a first grant above `key_cap`
+    // (a new key is capped, never refused): a settings mismatch.
+    const mapped =
+      tab === 56
+        ? TAB_REFUSALS[53]
+        : tab !== null
+          ? TAB_REFUSALS[tab]
+          : undefined
+    if (mapped) throw new ConvexError(mapped)
     throw error
   }
+}
+
+/**
+ * The Tab's grant refusals (`TabError` 53 to 57) as the server's own: what
+ * the reservation would have refused had it known the Tab's limits.
+ */
+const TAB_REFUSALS: Record<number, PracticeErrorData> = {
+  53: {
+    code: 'PRACTICE_NOT_READY',
+    message: 'The practice treasury is not ready.',
+  },
+  54: {
+    code: 'PRACTICE_BUSY',
+    message: "Today's practice money is given out. Come back tomorrow.",
+  },
+  55: {
+    code: 'PRACTICE_CAP_REACHED',
+    message: 'You have had all the practice money there is for now.',
+  },
+  57: {
+    code: 'PRACTICE_NOT_READY',
+    message: 'The practice treasury is not ready.',
+  },
+}
+
+/** The names of the Tab's grant refusals (`TabError`). */
+const TAB_ERROR_NAMES: Record<number, string> = {
+  53: 'GrantLimitsUnset',
+  54: 'GrantDailyCapReached',
+  55: 'GrantReaderCapReached',
+  56: 'GrantKeyCapExceeded',
+  57: 'InvalidGrantLimits',
+}
+
+/** The Tab's contract error code in a refused simulation or transaction, or null. */
+function tabRefusal(error: unknown): number | null {
+  const code = codeOf(error)
+  if (code !== 'SPONSOR_SIMULATION_FAILED' && code !== 'SPONSOR_TX_FAILED') {
+    return null
+  }
+  const text = error instanceof Error ? error.message : String(error)
+  const m = /Error\(Contract, #(\d+)\)/.exec(text)
+  return m ? Number(m[1]) : null
 }
 
 /** The first practice money, with this device's key capped at the gift. */
@@ -760,7 +1048,9 @@ const NO_HASH_AFTER_MS = 10 * 60_000
  * fails it; not found fails it only once the node's latest ledger closed
  * after the grant's upper time bound. A grant with no hash was never signed
  * (the hash is stored before the send) and fails after `NO_HASH_AFTER_MS`.
- * It runs while grants are off too, so no grant stays open.
+ * It runs while grants are off too, so no grant stays open. Each run also
+ * logs `PRACTICE_GRANT_NOT_INDEXED` while a sent grant's event has not been
+ * indexed after `practiceStore.INDEX_WAIT_MS`.
  */
 export const reconcile = internalAction({
   args: {},
@@ -772,6 +1062,18 @@ export const reconcile = internalAction({
       return { checked: 0 }
     }
     const now = Date.now()
+    // A sent grant the indexer never saw, after `INDEX_WAIT_MS`.
+    const alerts = await ctx.runQuery(internal.practiceStore.alertState, {
+      now,
+    })
+    if (alerts.unindexed > 0) {
+      console.error(
+        JSON.stringify({
+          code: 'PRACTICE_GRANT_NOT_INDEXED',
+          txHashes: alerts.unindexedHashes,
+        })
+      )
+    }
     const open = await ctx.runQuery(internal.practiceStore.openGrants, {
       now,
       olderThanMs: 30_000,
