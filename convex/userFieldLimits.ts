@@ -2,6 +2,7 @@ import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc } from './_generated/dataModel'
 import { internalAction, internalQuery } from './_generated/server'
+import { requireCompletePage } from './lib/completePage'
 import { EMAIL_MAX_LENGTH } from './lib/email'
 import {
   PROFILE_AVATAR_MAX_LENGTH,
@@ -86,9 +87,12 @@ export const userFieldLimitPage = internalQuery({
     isDone: v.boolean(),
   }),
   handler: async (ctx, { cursor }) => {
-    const page = await ctx.db
-      .query('users')
-      .paginate({ cursor, numItems: USER_LIMIT_PAGE_SIZE })
+    // A page Convex did not read in full stops the count.
+    const page = requireCompletePage(
+      await ctx.db
+        .query('users')
+        .paginate({ cursor, numItems: USER_LIMIT_PAGE_SIZE })
+    )
     const counts = zero()
     for (const user of page.page) {
       counts.rows += 1
@@ -228,9 +232,12 @@ export const userCopyLimitPage = internalQuery({
   }),
   handler: async (ctx, { table, cursor }) => {
     const fields = USER_COPY_FIELDS[table] as Record<string, CopyKind>
-    const page = await ctx.db
-      .query(table)
-      .paginate({ cursor, numItems: USER_LIMIT_PAGE_SIZE })
+    // A page Convex did not read in full stops the count.
+    const page = requireCompletePage(
+      await ctx.db
+        .query(table)
+        .paginate({ cursor, numItems: USER_LIMIT_PAGE_SIZE })
+    )
     const counts: CopyCounts = {
       rows: 0,
       over: Object.fromEntries(Object.keys(fields).map((f) => [f, 0])),

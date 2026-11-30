@@ -71,6 +71,7 @@ import type * as lib_chain_tabReadiness from "../lib/chain/tabReadiness.js";
 import type * as lib_chain_tipPrepare from "../lib/chain/tipPrepare.js";
 import type * as lib_chain_verify from "../lib/chain/verify.js";
 import type * as lib_chain_voucher from "../lib/chain/voucher.js";
+import type * as lib_completePage from "../lib/completePage.js";
 import type * as lib_constants from "../lib/constants.js";
 import type * as lib_email from "../lib/email.js";
 import type * as lib_enrich from "../lib/enrich.js";
@@ -190,6 +191,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/tipPrepare": typeof lib_chain_tipPrepare;
   "lib/chain/verify": typeof lib_chain_verify;
   "lib/chain/voucher": typeof lib_chain_voucher;
+  "lib/completePage": typeof lib_completePage;
   "lib/constants": typeof lib_constants;
   "lib/email": typeof lib_email;
   "lib/enrich": typeof lib_enrich;
