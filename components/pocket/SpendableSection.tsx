@@ -12,7 +12,7 @@ import { usePocketSource } from '@/lib/pocket/source'
 import { AddMoneyLink } from './money/AddMoneyLink'
 import { QuickTipsSection } from './money/QuickTipsSection'
 import type { BalanceView } from '@/lib/pocket/types'
-import { pricePauseWords } from '@/lib/payments/pricePause'
+import { PRICE_PAUSE_BALANCE_WORDS } from '@/lib/payments/pricePause'
 
 /**
  * What the person can tip with now: one figure, exactly as the money layer
@@ -104,9 +104,7 @@ export function SpendableSection({
         </p>
       ) : null}
       {status === 'ready' && balance.pricePausedUntil ? (
-        <p className="qt-pocket__fine">
-          {pricePauseWords(balance.pricePausedUntil, Date.now())}
-        </p>
+        <p className="qt-pocket__fine">{PRICE_PAUSE_BALANCE_WORDS}</p>
       ) : null}
       {outgoing ? (
         <p className="qt-pocket__line">

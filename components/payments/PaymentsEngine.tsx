@@ -804,6 +804,13 @@ export function PaymentsEngine() {
         )
       : null
 
+  // While paused, the balance is shown at the remembered price: a figure
+  // at a price this device refuses to sign at is not one it believes.
+  const pausedPrice =
+    pausedUntil && memoryReader
+      ? (readPriceMemory(memoryReader)?.usd ?? null)
+      : null
+
   const asOf = useAsOf(online && session !== undefined, now)
   const balanceBase = useMemo(
     () =>
@@ -818,6 +825,7 @@ export function PaymentsEngine() {
         online,
         now,
         asOf,
+        pausedPriceUsd: pausedPrice,
       }),
     [
       isLoading,
@@ -829,6 +837,7 @@ export function PaymentsEngine() {
       online,
       now,
       asOf,
+      pausedPrice,
     ]
   )
   const balance = useMemo(
