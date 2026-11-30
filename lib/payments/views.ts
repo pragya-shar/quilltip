@@ -199,6 +199,13 @@ export function balanceViewOf(input: {
   now: number
   /** When the figures were last known current (`useAsOf`). */
   asOf?: number | null
+  /**
+   * While tips are paused because the session's price is too far from the
+   * one this device remembers (lib/payments/signBounds.ts): that remembered
+   * price. The figures are converted at it, never at a price this device
+   * refuses to sign at.
+   */
+  pausedPriceUsd?: number | null
 }): BalanceView {
   const { session } = input
   const base: BalanceView = {
@@ -240,12 +247,17 @@ export function balanceViewOf(input: {
   if (session === undefined) return base
   // The price the conversion uses, the same one the server's figure used.
   // Floored to four decimals of a dollar, as every conversion is.
-  const read =
+  const server =
     session.prices[0] &&
     session.prices[0].usd > 0 &&
     Number.isFinite(session.prices[0].usd)
       ? session.prices[0]
       : null
+  // Paused: the last price this device accepts, not the session's.
+  const read =
+    server && input.pausedPriceUsd
+      ? { ...server, usd: input.pausedPriceUsd }
+      : server
   const priceView = read
     ? {
         perToken: money(Math.floor(read.usd * 10_000 + 1e-6) / 100),

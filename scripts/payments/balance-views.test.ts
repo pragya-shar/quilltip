@@ -505,3 +505,26 @@ describe('the tip ladder', () => {
     expect(effectiveChoice(25, [100, 200])).toBeNull()
   })
 })
+
+describe('the figure while tips are paused by the price', () => {
+  it('is drawn at the remembered price, never at one this device refuses to sign at', () => {
+    const tripled = session({
+      prices: [{ token: 'xlm', usd: PRICE * 3, at: NOW }],
+    })
+    const at = (usd: number) => baseUnitsToCents(BigInt(200_000_000), usd)
+    // Not paused: the session's price, as before.
+    expect(view(tripled).available?.cents).toBe(at(PRICE * 3))
+    // Paused: the remembered price.
+    const paused = balanceViewOf({
+      authLoading: false,
+      signedIn: true,
+      session: tripled,
+      outbox: [],
+      device: 'ready',
+      online: true,
+      now: NOW,
+      pausedPriceUsd: PRICE,
+    })
+    expect(paused.available?.cents).toBe(at(PRICE))
+  })
+})
