@@ -122,7 +122,7 @@ describe('which tips rank an article', () => {
     expect(tally([row(PAID, 'deleted-user')]).count).toBe(1)
   })
 
-  it('drops rule T when the flagged set could not be read in full', () => {
+  it('a null flagged set leaves no one out: rule T is off', () => {
     expect(
       tally([row(PAID, 'qa-tipper')], [], {
         authorId: 'qa-writer',
