@@ -443,7 +443,10 @@ export default function FirstTipBody({
     case 'away':
     default: {
       const note = view.name === 'start' ? view.note : null
-      const offlineFirst = note === 'offline' && !flow.prepared()
+      // No challenge yet (offline, or another failure): the primary asks
+      // again.
+      const offlineFirst =
+        (note === 'offline' || note === 'failed') && !flow.prepared()
       const waiting = view.name === 'preparing' || view.name === 'prompting'
       // Above what a first tip can be (an old link, a stale tab): the
       // amount stays as asked, the primary is off, and one sentence says

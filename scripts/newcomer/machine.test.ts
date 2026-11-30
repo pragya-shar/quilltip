@@ -15,6 +15,7 @@ import {
   FLOW_LIMIT_MS,
   PENDING_RETRY_MS,
   PENDING_SLOW_RETRY_MS,
+  GRANT_ASK_LIMIT_MS,
   PREPARED_MAX_MS,
   type TipIntent,
 } from '@/components/newcomer/flow'
@@ -99,7 +100,11 @@ type Fakes = {
 
 function rig(
   over: Partial<NewcomerServices> = {},
-  opts: { tab?: string; storage?: ReturnType<typeof memory> } = {}
+  opts: {
+    tab?: string
+    storage?: ReturnType<typeof memory>
+    sessionUser?: () => string | null
+  } = {}
 ) {
   const services = {
     support: () => 'yes' as const,
@@ -135,6 +140,7 @@ function rig(
     services: services as unknown as NewcomerServices,
     ui,
     lock: tabLock(storage, opts.tab ?? 'tab-a'),
+    ...(opts.sessionUser ? { sessionUser: opts.sessionUser } : {}),
   })
   return { flow, services, ui, storage }
 }
@@ -978,5 +984,145 @@ describe('a browser that cannot hold a key script cannot read', () => {
         bar: firstTip.get().phase,
       }).toEqual({ passkeys: 0, grants: 0, bar: 'idle' })
     }
+  })
+})
+
+describe('bounded: every wait ends, and nothing is replayed without end', () => {
+  it('a failed answer after the registration was sent: one resend, then the sign-in, never a replay', async () => {
+    const r = rig({
+      openAccount: vi.fn(() => Promise.reject(new NewcomerError('failed'))),
+      signInWithPasskey: vi.fn(async () => ({ account: 'acct' })),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'account-failed', reason: 'unknown' })
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      sends: r.services.openAccount.mock.calls.length,
+      signIns: r.services.signInWithPasskey.mock.calls.length,
+      passkeys: r.services.createPasskey.mock.calls.length,
+      bar: firstTip.get().phase,
+    }).toEqual({ sends: 2, signIns: 1, passkeys: 1, bar: 'ready' })
+  })
+
+  it('a prepare that fails says offline only when the network did not answer', async () => {
+    const seen: unknown[] = []
+    for (const kind of ['network', 'failed'] as const) {
+      const r = rig({
+        prepare: vi.fn(() => Promise.reject(new NewcomerError(kind))),
+      })
+      r.flow.open(one)
+      for (let i = 0; i < 3; i++) await flush()
+      seen.push(r.flow.get())
+    }
+    expect(seen).toEqual([
+      { name: 'start', note: 'offline' },
+      { name: 'start', note: 'failed' },
+    ])
+  })
+
+  it('once a passkey exists, Try again sends the press that made it, not a later one', async () => {
+    const r = rig({
+      grantGift: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, reason: 'network' })
+        .mockResolvedValue({ ok: true }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(r.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+    // Another line, another amount, pressed on the page meanwhile.
+    r.flow.open(two)
+    r.flow.retry()
+    for (let i = 0; i < 4; i++) await flush()
+    const ready = firstTip.get()
+    expect(
+      ready.phase === 'ready'
+        ? { line: ready.passage?.text, cents: ready.amount.cents }
+        : ready.phase
+    ).toEqual({ line: 'Line one.', cents: 100 })
+  })
+
+  it('a grant with no answer is asked for GRANT_ASK_LIMIT_MS, then ends as not sent', async () => {
+    const r = rig({
+      grantGift: vi.fn(() => Promise.reject(new Error('fetch failed'))),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    await vi.advanceTimersByTimeAsync(
+      GRANT_ASK_LIMIT_MS + PENDING_SLOW_RETRY_MS
+    )
+    const asks = r.services.grantGift.mock.calls.length
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect({
+      view: r.flow.get(),
+      bar: firstTip.get().phase,
+      askedAfter: r.services.grantGift.mock.calls.length - asks,
+    }).toEqual({
+      view: { name: 'refused', reason: 'network' },
+      bar: 'refused',
+      askedAfter: 0,
+    })
+  })
+
+  it('a definite refusal thrown by the grant ends at once, not as a wait', async () => {
+    const r = rig({
+      grantGift: vi.fn(() =>
+        Promise.reject(new NewcomerError('accounts-paused'))
+      ),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      asks: r.services.grantGift.mock.calls.length,
+    }).toEqual({ view: { name: 'refused', reason: 'paused' }, asks: 1 })
+  })
+
+  it('a grant that lands after sign-out writes nothing for the next person', async () => {
+    const gg = manual<GiftResult>()
+    const r = rig({ grantGift: gg.fn })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 3; i++) await flush()
+    expect(gg.fn).toHaveBeenCalledTimes(1)
+    r.flow.stop()
+    gg.calls[0]!.resolve({ ok: true })
+    for (let i = 0; i < 4; i++) await flush()
+    expect(firstTip.get().phase).toBe('idle')
+    expect(phases).not.toContain('ready')
+  })
+
+  it('the ready tip carries the user the account signed in as', async () => {
+    let user: string | null = null
+    const r = rig(
+      {
+        openAccount: vi.fn(async () => {
+          user = 'user-new'
+          return { account: 'acct' }
+        }),
+      },
+      { sessionUser: () => user }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    const ready = firstTip.get()
+    expect(ready.phase === 'ready' ? ready.account : ready.phase).toBe(
+      'user-new'
+    )
   })
 })

@@ -92,6 +92,10 @@ export const FLOW_LIMIT_MS = 30_000
 /** How often a sent, unconfirmed grant is asked again. */
 export const PENDING_RETRY_MS = 3_000
 
+/** How long a grant with no answer is asked for before the tip ends as
+ * not sent (it never left this browser). */
+export const GRANT_ASK_LIMIT_MS = 2 * 60_000
+
 /** How often it is asked again past FLOW_LIMIT_MS. */
 export const PENDING_SLOW_RETRY_MS = 10_000
 
@@ -132,7 +136,7 @@ export function createFlow(deps: Deps) {
   let prepared: Prepared | null = null
   /** The run under way: its mode and gift, kept after its challenge is
    * used (a challenge is good for one passkey only). */
-  let run: Pick<Prepared, 'mode' | 'gift'> | null = null
+  let run: Pick<Prepared, 'mode' | 'gift' | 'perTip'> | null = null
   let preparing: Promise<void> | null = null
   let passkey: CreatedPasskey | null = null
   let account: OpenedAccount | null = null
@@ -272,6 +276,11 @@ export function createFlow(deps: Deps) {
     return preparing
   }
 
+  /** Why prepare() failed, as the start sheet says it: offline only when
+   * the network did not answer. */
+  const prepareNote = (error: unknown): StartNote =>
+    failureOf(error) === 'network' ? 'offline' : 'failed'
+
   /** The start sheet, or what stands in for it before the press. */
   const showStart = (note: StartNote | null) => {
     if (prepared?.keys === 'no') {
@@ -304,7 +313,11 @@ export function createFlow(deps: Deps) {
         const kind = failureOf(error)
         // No answer, or a registration that ran out of time: the account may
         // exist; Try again finds out by signing in with this passkey.
-        if (kind === 'network' || kind === 'expired') accountUnknown = true
+        // No answer, a registration that ran out of time, or any failure
+        // after the answer was sent: the account may exist. The bounded
+        // path follows (one resend, then the sign-in), never a replay.
+        if (kind === 'network' || kind === 'expired' || kind === 'failed')
+          accountUnknown = true
         accountExpired = kind === 'expired'
         throw error
       } finally {
@@ -353,12 +366,24 @@ export function createFlow(deps: Deps) {
       const askGift = (): Promise<GiftResult> =>
         services
           .grantGift({ devicePublicKey: key.publicKey })
-          .catch(() => ({ ok: 'pending' as const }))
+          .catch((error: unknown): GiftResult => {
+            // A definite answer before the tip was sent: not sent.
+            if (failureOf(error) === 'accounts-paused')
+              return { ok: false, reason: 'paused' }
+            // No answer: the grant may have landed; asked again.
+            return { ok: 'pending' }
+          })
       let gift = await askGift()
       // Sent, not yet confirmed: the bar keeps waiting, and the grant is
       // asked again until the server answers, less often past the limit.
       while (gift.ok === 'pending') {
         if (id !== runId) return
+        // Asked long enough: the bar never sent this tip, so "not sent" is
+        // true; Try again asks once more with the same key.
+        if (now() - startedAt > GRANT_ASK_LIMIT_MS) {
+          gift = { ok: false, reason: 'network' }
+          break
+        }
         if (barWaiting) barOpening(words.slow)
         const wait =
           now() - startedAt < FLOW_LIMIT_MS
@@ -488,7 +513,9 @@ export function createFlow(deps: Deps) {
       }
       // A tip under way keeps the line and amount captured at its press;
       // otherwise this press is the one the sheet shows and sends.
-      if (!inFlight()) intent = next
+      // Once a passkey exists the tip is the press that made it: a press
+      // elsewhere never replaces what Try again sends.
+      if (!inFlight() && !passkey && !run) intent = next
       if (options.signedIn && !passkey && !signedInStart) {
         signedInStart = true
         account = { account: services.account() }
@@ -517,7 +544,7 @@ export function createFlow(deps: Deps) {
       set({ name: 'preparing' })
       prepare().then(
         () => showStart(null),
-        () => set({ name: 'start', note: 'offline' })
+        (error) => set({ name: 'start', note: prepareNote(error) })
       )
     },
 
@@ -547,7 +574,7 @@ export function createFlow(deps: Deps) {
         set({ name: 'preparing' })
         prepare().then(
           () => showStart(null),
-          () => set({ name: 'start', note: 'offline' })
+          (error) => set({ name: 'start', note: prepareNote(error) })
         )
         return
       }
@@ -567,11 +594,11 @@ export function createFlow(deps: Deps) {
         set({ name: 'other-tab' })
         return
       }
-      const { mode, gift } = prepared
+      const { mode, gift, perTip } = prepared
       mark('qt:first-tip:press')
       if (signedInStart) {
         // Signed in already: no passkey, only the gift, then the tip.
-        run = { mode, gift }
+        run = { mode, gift, perTip }
         runId += 1
         set({ name: 'away' })
         barOpening()
@@ -590,7 +617,7 @@ export function createFlow(deps: Deps) {
         (created) => {
           passkey = created
           resent = false
-          run = { mode, gift }
+          run = { mode, gift, perTip }
           // Its challenge is used: the next account needs a new one.
           stopRefresh?.()
           stopRefresh = null
@@ -662,6 +689,17 @@ export function createFlow(deps: Deps) {
         return
       }
       const go = () => {
+        // Never more than a first tip can be: the limit the press stated.
+        const limit = run ?? prepared
+        if (
+          intent &&
+          limit &&
+          limit.mode !== 'none' &&
+          intent.amount.cents > Math.min(limit.gift.cents, limit.perTip.cents)
+        ) {
+          lock.release()
+          return
+        }
         runId += 1
         set({ name: 'away' })
         barOpening()
@@ -688,7 +726,7 @@ export function createFlow(deps: Deps) {
         set({ name: 'preparing' })
         prepare().then(
           () => showStart(note),
-          () => set({ name: 'start', note: 'offline' })
+          (error) => set({ name: 'start', note: prepareNote(error) })
         )
       }
       // An expired, used or twice unanswered registration may still have
