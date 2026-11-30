@@ -85,6 +85,7 @@ import {
   effectiveChoice,
   sendablePressedAmount,
   tipBlocked,
+  pendingByArticle,
   readerItemsOf,
   pageState,
   publicChoices,
@@ -815,6 +816,21 @@ export function PaymentsEngine() {
   useEffect(() => {
     if (live) paymentsStore.set({ balance, readerActivity })
   }, [balance, readerActivity, live])
+
+  // The reader's tips with no outcome yet, per article: from the outbox,
+  // as it is put, renamed, removed or changed by another tab.
+  const recentAccepted = session?.recentRequestIds
+  const pending = useMemo(
+    () =>
+      pendingByArticle(entries, recentAccepted ?? [], (id) =>
+        ENDED.has(jobs[id]?.status ?? '')
+      ),
+    [entries, recentAccepted, jobs]
+  )
+  const pendingKey = JSON.stringify(pending)
+  useEffect(() => {
+    if (live) paymentsStore.set({ pending })
+  }, [pendingKey, live]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Tip controls: one controller per registered control.
   const registrations = useStoreValue((s) => s.registrations)
