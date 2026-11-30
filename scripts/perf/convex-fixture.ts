@@ -302,6 +302,44 @@ export function answerFixtureQuery(
       return {
         value: todayOpening(Number(args.at) || BASE_TIME, args.exclude),
       }
+    case 'search:find': {
+      // The search page's read: the fixture writer when every word of the
+      // query is in their name or handle, and fixture articles whose title
+      // or text has every word.
+      const words = String(args.q ?? '')
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+      if (words.length === 0)
+        return { value: { writers: [], articles: [], incomplete: false } }
+      const has = (text: string) =>
+        words.every((word) => text.toLowerCase().includes(word))
+      return {
+        value: {
+          writers: has(`${FIXTURE_AUTHOR.name} ${FIXTURE_WRITER}`)
+            ? [
+                {
+                  name: FIXTURE_AUTHOR.name,
+                  username: FIXTURE_WRITER,
+                  href: `/${FIXTURE_WRITER}`,
+                },
+              ]
+            : [],
+          articles: publishedRows()
+            .filter((a) => has(`${a.title} ${a.searchContent}`))
+            .slice(0, 20)
+            .map((article) => ({
+              articleId: article._id,
+              title: article.title,
+              href: `/${FIXTURE_WRITER}/${article.slug}`,
+              first: firstSentence(openingOf(article.content)!.paragraphs[0]!),
+              writer: { name: FIXTURE_AUTHOR.name, username: FIXTURE_WRITER },
+              readMinutes: article.readTime,
+            })),
+          incomplete: false,
+        },
+      }
+    }
     case 'articles:listArticles': {
       const articles = publishedRows()
       return {

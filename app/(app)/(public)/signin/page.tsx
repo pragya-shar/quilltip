@@ -7,6 +7,8 @@ import { goBackPlan } from '@/components/signin/goBack'
 import { returnPathFrom } from '@/lib/auth/returnPath'
 import { EarlySubmitScript } from '@/components/auth/EarlySubmitScript'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
+import { publicQuery } from '@/lib/seo/publicQuery'
+import { api } from '@/convex/_generated/api'
 
 export const metadata: Metadata = {
   title: 'Sign in',
@@ -17,6 +19,28 @@ export const metadata: Metadata = {
 const NO_SCRIPT_STYLE = '.qt-signin-page__live{display:none}'
 
 type Search = Record<string, string | string[] | undefined>
+
+/** How long the page waits for the passkey switch before it counts closed. */
+const REGISTRATION_READ_MS = 800
+
+/**
+ * Whether passkeys can be made here, so the form's first paint has its
+ * final order. Any failure (slow, unreachable, a backend without the
+ * function) counts as closed: the email form leads.
+ */
+async function passkeyRegistrationOpen(): Promise<boolean> {
+  try {
+    return (
+      (await publicQuery(
+        REGISTRATION_READ_MS,
+        api.passkeys.registrationIsOpen,
+        {}
+      )) === true
+    )
+  } catch {
+    return false
+  }
+}
 
 const first = (value: string | string[] | undefined) =>
   (Array.isArray(value) ? value[0] : value) ?? null
@@ -35,7 +59,10 @@ export default async function SignInRoute({
   const query = await searchParams
   const returnTo = returnPathFrom({ get: (name) => first(query[name]) })
   const mode = first(query.mode) === 'create' ? 'create' : 'sign-in'
-  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined
+  const [nonce, passkeyRegistration] = await Promise.all([
+    headers().then((h) => h.get(NONCE_HEADER) ?? undefined),
+    mode === 'sign-in' ? passkeyRegistrationOpen() : undefined,
+  ])
   return (
     <PushedScreen>
       <PushedHeader fallbackHref="/" backLabel="Back to Today" />
@@ -47,6 +74,7 @@ export default async function SignInRoute({
           returnTo={returnTo}
           plan={goBackPlan(returnTo)}
           initialMode={mode}
+          passkeyRegistration={passkeyRegistration}
         >
           <noscript>
             <style>{NO_SCRIPT_STYLE}</style>
