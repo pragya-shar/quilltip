@@ -551,6 +551,34 @@ describe('a final refusal stops tipping here from when it is shown', () => {
   })
 })
 
+describe('a pause that comes after this view sent a tip', () => {
+  it('uses the before-press words, never "Nothing was sent", under the sent line', () => {
+    const sent = controller({
+      target: lineTarget(LINE),
+      state: { phase: 'sent', requestId: 'r1', amount: money(100) } as never,
+    })
+    render({ chosen: LINE, live: live(sent) })
+    expect(host.querySelector('.qt-read__said')!.textContent).toContain(
+      'Sent $1'
+    )
+    // The pause arrives while Sent shows, then the bar is back at idle.
+    render({
+      live: live({ ...sent, unavailable: 'price-paused' as never }),
+    })
+    expect(host.textContent).not.toContain('Nothing was sent')
+    const after = controller({
+      target: lineTarget(LINE),
+      unavailable: 'price-paused' as never,
+    })
+    render({ live: live(after) })
+    expect(stoppedLine()?.textContent).toBe(PRICE_PAUSE_BALANCE_WORDS)
+    expect(host.textContent).not.toContain('Nothing was sent')
+    expect(host.querySelector('.qt-read__said')!.textContent).not.toContain(
+      'Nothing was sent'
+    )
+  })
+})
+
 describe('the pause before a press, with a tip of this reader in flight', () => {
   it('never says nothing was sent', () => {
     const checking = controller({
