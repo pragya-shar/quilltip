@@ -855,6 +855,32 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     expect((await first(as)).code).toBe('ALLOWED')
   })
 
+  it("before the deploy too, the first grant takes the key only from the passkey's own session", async () => {
+    const { t, as, id } = await setup()
+    await account(t, 'pending')
+    await t.run(async (ctx) => {
+      const row = (await ctx.db
+        .query('passkeyCredentials')
+        .filter((q) => q.eq(q.field('userId'), id))
+        .first())!
+      await ctx.db.patch(row._id, { lastUsedAt: row.lastUsedAt + 1 })
+    })
+    expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
+    expect(await grants(t)).toEqual([])
+    const bare = await first(t.withIdentity({ subject: `${id}` }))
+    expect(bare.code).toBe('SIGN_IN_AGAIN')
+  })
+
+  it('before the deploy, a reservation records the passkey that made the session', async () => {
+    const { t, as } = await setup()
+    await account(t, 'pending')
+    expect((await first(as)).code).toBe('PRACTICE_PENDING')
+    expect((await grants(t))[0]).toMatchObject({
+      beforeDeploy: true,
+      credentialId: 'cred-reader1',
+    })
+  })
+
   it('a failed deploy with a retry to come: PRACTICE_ACCOUNT_WAITING, nothing held; with none left: PRACTICE_ACCOUNT_FAILED', async () => {
     const { t, as } = await setup()
     await account(t, 'failed', Date.now(), true)
