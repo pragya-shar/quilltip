@@ -6,11 +6,11 @@ import { TipControl } from '@/system/components/TipControl'
 import {
   TIP_UNCONFIRMED_WORDS,
   buttonAmount,
-  phaseAfterReceipt,
   pressHoldAfter,
   tipNote,
   type TipControlPhase,
 } from '@/system/money/tip'
+import { phaseAfterReceipt } from '@/system/money/tipReceipt'
 import { phaseAfterFailure } from '@/system/money/tipOutcome'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }

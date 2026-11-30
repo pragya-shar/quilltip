@@ -10,7 +10,7 @@ import {
   type RefObject,
 } from 'react'
 import { spokenValue, type MoneyValue } from '../money/figure'
-import { centsFromInput } from '../money/tip'
+import { centsFromInput } from '../money/amountInput'
 import { MoneyFigure } from './MoneyFigure'
 
 type AmountTrayProps = {

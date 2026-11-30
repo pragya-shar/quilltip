@@ -3,13 +3,13 @@ import {
   amountChoosable,
   buttonAmount,
   pressHoldAfter,
-  centsFromInput,
   firstName,
   phaseShown,
   tipButtonLabel,
   tipButtonParts,
   tipNote,
 } from '@/system/money/tip'
+import { centsFromInput } from '@/system/money/amountInput'
 
 const three = { cents: 300, display: '$3' }
 
