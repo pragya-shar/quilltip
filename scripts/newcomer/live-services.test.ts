@@ -232,6 +232,7 @@ describe('the grant, when its answer is late', () => {
       'PRACTICE_PAUSED',
       'PRACTICE_ACCOUNT_IN_USE',
       'PRACTICE_RETRY_LATER',
+      'PRACTICE_ALREADY_STARTED',
     ]) {
       const c = convexWith({
         grantFirst: async () => {
@@ -251,11 +252,12 @@ describe('the grant, when its answer is late', () => {
       // Final, worded as the one above it.
       PRACTICE_ACCOUNT_IN_USE: { ok: false, reason: 'not-passkey' },
       PRACTICE_RETRY_LATER: { ok: false, reason: 'retry-later' },
+      PRACTICE_ALREADY_STARTED: { ok: false, reason: 'elsewhere' },
     })
     // Each refusal registered no key: its note goes and its setup ends.
     expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
-      notSent: 8,
-      ended: 8,
+      notSent: 9,
+      ended: 9,
     })
   })
 

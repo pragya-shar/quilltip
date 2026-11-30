@@ -96,6 +96,9 @@ const REFUSED: Record<string, GiftRefusal> = {
   // Final, with one wording for both: no cause the reader can act on.
   PRACTICE_ACCOUNT_IN_USE: 'not-passkey',
   PRACTICE_RETRY_LATER: 'retry-later',
+  // This account's practice money was given before (another phone): a
+  // definite answer, never asked again as if there were none.
+  PRACTICE_ALREADY_STARTED: 'elsewhere',
   SIGN_IN_AGAIN: 'sign-in-again',
 }
 /** How long a grant's key setup is held for its request, s. */
