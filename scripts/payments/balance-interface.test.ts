@@ -542,10 +542,13 @@ describe('the review’s contract points', () => {
 
   it('refuses a second tap synchronously: one outbox entry', () => {
     const data = new Map<string, string>()
-    const outbox = createOutbox({
-      getItem: (k) => data.get(k) ?? null,
-      setItem: (k, v) => void data.set(k, v),
-    })
+    const outbox = createOutbox(
+      {
+        getItem: (k) => data.get(k) ?? null,
+        setItem: (k, v) => void data.set(k, v),
+      },
+      () => NOW
+    )
     const phases: Record<string, TipPhase> = {}
     const check = {
       online: true,
