@@ -164,6 +164,8 @@ export function balanceViewOf(input: {
   device: DeviceState
   /** The device state in detail, for the tip button's words. */
   deviceKind?: BalanceView['deviceKind']
+  /** Whether this browser has a lock across tabs (`crossTabLocksSupported`). */
+  locks?: boolean
   online: boolean
   now: number
   /** When the figures were last known current (`useAsOf`). */
@@ -177,6 +179,12 @@ export function balanceViewOf(input: {
     deviceReady: false,
     device: input.device,
     deviceKind: input.deviceKind ?? null,
+    deviceCause:
+      input.deviceKind === 'storage-unavailable'
+        ? input.locks === false
+          ? 'no-lock'
+          : 'no-storage'
+        : null,
     limits: null,
     amounts: [],
     noAmountReason: null,
@@ -345,11 +353,18 @@ export function activityItemOf(
 }
 
 /** A tip of this browser the server has not answered yet. */
-export function sendingItemOf(entry: OutboxEntry): ActivityItem {
+
+/** After this long with no answer, a signed tip reads as being checked. */
+export const CHECKING_AFTER_MS = 15_000
+
+export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
+  const kept = !entry.meta.articleTitle && !entry.meta.writerName
   return {
     id: `sending:${entry.requestId}`,
     requestId: entry.requestId,
     role: 'reader',
+    // A tip kept through a sign-out keeps no words of its own: a plain
+    // title, and no writer.
     counterparty: { name: entry.meta.writerName, username: null },
     article: {
       id: entry.articleId,
@@ -370,6 +385,12 @@ export function sendingItemOf(entry: OutboxEntry): ActivityItem {
     at: entry.createdAt,
     lagging: false,
     ...(entry.waiting ? { waiting: true as const } : {}),
+    ...(kept ? { kept: true as const } : {}),
+    ...(!entry.waiting &&
+    entry.submit &&
+    now - entry.createdAt > CHECKING_AFTER_MS
+      ? { checking: true as const }
+      : {}),
     txHash: null,
     exact: null,
   }
@@ -389,7 +410,7 @@ export function readerItemsOf(input: {
   const sending = unansweredEntries(input.outbox, input.session)
     .filter((e) => !listed.has(e.requestId))
     .sort((a, b) => b.createdAt - a.createdAt)
-    .map(sendingItemOf)
+    .map((entry) => sendingItemOf(entry, input.now))
   return [...sending, ...input.entries.map((e) => activityItemOf(e, input.now))]
 }
 

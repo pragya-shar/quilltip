@@ -18,6 +18,7 @@ import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
 import { keysThatCount, sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { retireAfterBind } from '@/lib/addMoney/retire'
+import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import type { OutboxEntry } from '../outbox'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
 
@@ -93,6 +94,14 @@ export function createSigner(readerAddress: string): Signer {
   return {
     scope,
     async deviceState(devices, clock, now) {
+      // Without a lock across tabs, two tabs could run one tip: no tip is
+      // sent from this browser (the send queue's rule 5).
+      if (!crossTabLocksSupported())
+        return {
+          state: 'unavailable',
+          keyId: null,
+          view: 'storage-unavailable',
+        }
       try {
         const bound = await keys.bindKeyIds(
           scope,
@@ -121,12 +130,15 @@ export function createSigner(readerAddress: string): Signer {
           seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
         })
         return deviceReading(view)
-      } catch {
-        return {
-          state: 'unavailable',
-          keyId: null,
-          view: 'storage-unavailable',
-        }
+      } catch (error) {
+        // Storage this browser cannot give (no IndexedDB, or one it refuses
+        // with a SecurityError) is unavailable. Any other failed read,
+        // InvalidStateError among them (IndexedDB also throws it in passing
+        // states), is one read: the device reads as being checked, never
+        // as unable to tip, and it is read again (PaymentsEngine).
+        return storageRefused(error)
+          ? { state: 'unavailable', keyId: null, view: 'storage-unavailable' }
+          : { state: 'checking', keyId: null, view: 'unchecked' }
       }
     },
     async heldKeyIds() {
@@ -145,4 +157,19 @@ export function createSigner(readerAddress: string): Signer {
       })
     },
   }
+}
+
+/**
+ * Whether a failed key-store read means this browser has no storage. The
+ * tab database wraps what the browser threw (`TabClientError`, with the
+ * browser's error as its cause), so the causes are read too.
+ */
+export function storageRefused(error: unknown): boolean {
+  if (typeof globalThis.indexedDB === 'undefined') return true
+  let current = error
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if ((current as { name?: unknown }).name === 'SecurityError') return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
 }

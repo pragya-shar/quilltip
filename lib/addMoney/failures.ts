@@ -14,6 +14,8 @@ export type FailureAction =
   | 'connect-again'
   | 'check-again'
   | 'choose-another'
+  /** Nothing to try: the sheet only closes. */
+  | 'none'
 
 export type FailureView = { body: string; action: FailureAction }
 
@@ -78,7 +80,7 @@ export function failureView(
     case 'refused':
       return {
         body: `${failure.message} Nothing was sent.`,
-        action: 'try-again',
+        action: failure.retry === false ? 'none' : 'try-again',
       }
     case 'failed':
       return {

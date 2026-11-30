@@ -39,6 +39,8 @@ export type DeviceKey = {
   retired: boolean
 }
 
+export type DeviceCause = 'no-lock' | 'no-storage'
+
 /** The reader's money as the sheets read it, reactive. */
 export type Reading = {
   /** Null while signed out. */
@@ -61,6 +63,9 @@ export type Reading = {
   keys: DeviceKey[]
   /** This device's quick tips, or null while it is read. */
   device: DeviceKind | null
+  /** Why this browser keeps no key, with `device` `storage-unavailable`:
+   * no locks across pages, or no storage. */
+  deviceCause?: DeviceCause
   /** The key this device tips with, when it can. */
   deviceKeyId: number | null
   /** The indexer's latest ledger, for dates; null when unknown. */
@@ -121,7 +126,12 @@ export type StepFailure =
   | { kind: 'envelope-changed' }
   | { kind: 'offline' }
   /** The server or the network refused before anything was signed. */
-  | { kind: 'refused'; message: string }
+  | {
+      kind: 'refused'
+      message: string
+      /** false: trying again cannot help; the sheet offers no Try again. */
+      retry?: false
+    }
   /** Sent, and the network reported a failure. */
   | { kind: 'failed' }
   /** Sent, and not confirmed within the request's time bound. */
@@ -203,6 +213,11 @@ export type AddMoneyServices = {
    * never throws.
    */
   retireAfterBind(address: string): Promise<void>
+  /**
+   * The flow will not send this approved request (the reader left while
+   * the wallet was open): whatever was reserved for it is let go.
+   */
+  drop(prepared: PreparedRequest, address: string): void
   /** Deletes this browser's copy of a key the network has turned off. */
   forgetKey(keyId: number, address: string): Promise<void>
   /** Client time, ms. */

@@ -2,8 +2,8 @@
 
 import './signin.css'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { useQuery_experimental } from 'convex/react'
 import { api } from '@/convex/_generated/api'
+import { useQueryState } from '@/lib/convex/useQueryState'
 import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { TextField } from '@/system/components/TextField'
@@ -105,10 +105,10 @@ export function SignInForm({
   // Read for the next form this page load opens. The non-throwing read: a
   // backend without the function (deployed apart from the site) or any
   // error counts as closed, and never takes the screen down.
-  const registration = useQuery_experimental({
-    query: api.passkeys.registrationIsOpen,
-    args: mode === 'sign-in' ? {} : 'skip',
-  })
+  const registration = useQueryState(
+    api.passkeys.registrationIsOpen,
+    mode === 'sign-in' ? {} : 'skip'
+  )
   const answered =
     registration.status === 'success' ? registration.data === true : undefined
   useEffect(() => {
