@@ -359,7 +359,11 @@ export function TipBar({
   // when it is not. Before the report below, so the flood starts on the
   // marks the reader saw, before the line is redrawn as tipped.
   const band = useRef<BandHold | null>(null)
-  const bandLine = locks ? (pressed.current?.passage ?? passage) : null
+  const bandLine = locks
+    ? pressed.current
+      ? pressed.current.passage
+      : passage
+    : null
   useEffect(() => {
     if (state.phase === 'sent') {
       band.current?.flood()
@@ -371,6 +375,9 @@ export function TipBar({
       band.current = null
       return
     }
+    // Null when the line has no mark drawn. A press is made on a chosen
+    // line, which is drawn before it can be pressed, so it is not tried
+    // again: the tip goes on, with the bar's own words, without a band.
     band.current ??= holdBand(bandLine)
   }, [state.phase, bandLine, holdBand])
   useEffect(() => () => band.current?.release(), [])
