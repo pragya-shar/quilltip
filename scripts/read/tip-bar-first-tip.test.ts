@@ -24,6 +24,7 @@ vi.mock('next/navigation', () => ({
 // with the press, by import(): the real ones.
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/firstTipNote.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {

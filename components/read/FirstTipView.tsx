@@ -1,5 +1,6 @@
 'use client'
 
+import './firstTipNote.css'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { TipControl } from '@/system/components/TipControl'
 import { firstTipState, type FirstTipState } from '@/shell/firstTipState'

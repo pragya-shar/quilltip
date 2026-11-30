@@ -1,0 +1,12 @@
+/* Loaded with the first tip's bar view (FirstTipView), never on a page's
+   first load: the same layer as read.css. */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  /* A first tip's unsent note is a whole sentence: it wraps, never cut. */
+  .qt-read__peek-words[data-wraps] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+}
