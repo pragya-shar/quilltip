@@ -1433,6 +1433,7 @@ describe('window approval: the allowed operations', () => {
       'chain/tabReconcile:run',
       'chain/tabReconcile:runApply',
       'auth:applyEmailKey',
+      'practiceStore:closeStuckGrant',
     ]
     for (const fn of LIVE_WINDOW_FUNCTIONS) {
       expect(windowCodes(['convex-run', fn])).toEqual(
@@ -1459,6 +1460,7 @@ describe('window approval: the allowed operations', () => {
       'chain/indexer:replayFrom',
       'chain/indexer:ingestBackfill',
       'auth:applyEmailKey',
+      'practiceStore:closeStuckGrant',
     ])
     expect(LIVE_WINDOW_OPERATIONS).toEqual([
       'deploy-dry-run',
@@ -1803,6 +1805,54 @@ describe('window approval: the tab reconciliation apply', () => {
       '{}',
     ])
       expect(runApply(json), json).toEqual(['LIVE_WINDOW_OPERATION'])
+  })
+
+  it('allows closing a stuck practice grant with a hash and a note only', () => {
+    const close = (json: string) =>
+      windowCodes(['convex-run', 'practiceStore:closeStuckGrant', json])
+    const HASH = 'a'.repeat(64)
+    expect(
+      close(`{"txHash":"${HASH}","note":"No tx in the explorer by ledger 100"}`)
+    ).toEqual([])
+    expect(
+      close(`{"note":"Ticket 1","txHash":"${'0123456789abcdef'.repeat(4)}"}`)
+    ).toEqual([])
+    for (const json of [
+      `{"txHash":"${HASH}"}`,
+      `{"note":"Ticket 1"}`,
+      `{"txHash":"${HASH}","note":""}`,
+      `{"txHash":"${HASH}","note":"${'x'.repeat(501)}"}`,
+      `{"txHash":"${HASH}","note":"caf\u00e9"}`,
+      `{"txHash":"${HASH}","note":"tab\tnote"}`,
+      `{"txHash":"${HASH}","note":1}`,
+      // Not a transaction hash.
+      `{"txHash":"${'A'.repeat(64)}","note":"Ticket 1"}`,
+      `{"txHash":"${'a'.repeat(63)}","note":"Ticket 1"}`,
+      `{"txHash":"${'a'.repeat(65)}","note":"Ticket 1"}`,
+      `{"txHash":"${'g'.repeat(64)}","note":"Ticket 1"}`,
+      `{"txHash":"0x${'a'.repeat(62)}","note":"Ticket 1"}`,
+      `{"txHash":64,"note":"Ticket 1"}`,
+      `{"txHash":["${HASH}"],"note":"Ticket 1"}`,
+      // Nothing else is sent: no reader, no amount, no apply, no list.
+      `{"txHash":"${HASH}","note":"Ticket 1","apply":true}`,
+      `{"txHash":"${HASH}","note":"Ticket 1","reader":"${READER}"}`,
+      `{"txHash":"${HASH}","note":"Ticket 1","amount":1}`,
+      `{"txHashes":["${HASH}"],"note":"Ticket 1"}`,
+      '{}',
+    ])
+      expect(close(json), json).toEqual(['LIVE_WINDOW_OPERATION'])
+  })
+
+  it('refuses the other practice operations', () => {
+    for (const fn of [
+      'practiceStore:acknowledgeAlerts',
+      'practiceStore:reserve',
+      'practice:reconcile',
+    ]) {
+      expect(windowCodes(['convex-run', fn, '{}'])).toEqual([
+        'LIVE_WINDOW_OPERATION',
+      ])
+    }
   })
 
   it('refuses the v1 stuck-tip recovery, removed from the backend after the cutover', () => {

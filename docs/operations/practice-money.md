@@ -338,3 +338,29 @@ tokens stay short by one grant, and later tips can be refused as
 `TAB_GIFT_TOPPING_UP`. If its event is indexed later, the indexer reopens it
 as sent (`failed_landed`), counts it and its cents again, and raises the
 alert.
+
+Use it only when all of these hold:
+
+- the grant is `pending`, and its signed time bound (`maxTime`) has passed;
+- the reconciler has run since that time and left the grant `pending`;
+- an explorer shows no transaction with that hash, or the node's history no
+  longer reaches the ledger it was signed for.
+
+On the live deployment it is a window operation, with a new window approval
+([cutover runbook, 5.0.3](payments-v2-cutover.md#503-live-window-approval)):
+`bun scripts/live-window.ts run convex-run practiceStore:closeStuckGrant '{"txHash":"<hash>","note":"<what was found>"}'`.
+The window accepts exactly these two arguments:
+
+- the hash is 64 lower-case hex characters;
+- the note is printable ASCII, 1 to 500 characters. It says what was found
+  (for example "no tx in the explorer by ledger N"), with no account
+  address, email or other personal data.
+
+It refuses every other function shape. After the call:
+
+- the practice counts show one `pending` grant fewer and one `failed` more;
+- the day's total given is lower by the grant's amount;
+- the logs hold one `PRACTICE_GRANT_CLOSED_UNKNOWN`.
+
+The next grant for that reader is sized as if this one landed. If it did
+not, the reader is short by one grant's tokens until a later top-up.
