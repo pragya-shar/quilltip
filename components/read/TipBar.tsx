@@ -509,11 +509,19 @@ export function TipBar({
     })
     setPeekStays(waited.current)
     waited.current = false
-    const reset = setTimeout(() => tip.reset(), SENT_HOLD_MS)
-    return () => clearTimeout(reset)
     // One report per request id; the callbacks are stable enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
+  // Sent holds 3 s, timed from the tip (its request id), not from the
+  // state object: a new object for the same tip keeps the same hold.
+  const latestTip = useRef(tip)
+  latestTip.current = tip
+  const sentRequest = state.phase === 'sent' ? state.requestId : null
+  useEffect(() => {
+    if (!sentRequest) return
+    const reset = setTimeout(() => latestTip.current.reset(), SENT_HOLD_MS)
+    return () => clearTimeout(reset)
+  }, [sentRequest])
   useEffect(() => {
     if (!peek || peekStays) return
     const hide = setTimeout(() => setPeek(null), PEEK_MS)
@@ -1061,6 +1069,10 @@ export function TipBar({
 
   const showsMoney =
     !signedOut && reading.auth === 'signed-in' && reading.status === 'ready'
+  // While a tip is not known (being checked, or sending past a few
+  // seconds), Balance is one tap away.
+  const balanceOffered =
+    (checking || state.phase === 'checking' || sendingLong) && !signedOut
   // This reader's other tips on this article with no outcome yet (the
   // money layer's own list, one entry per tip with every id it has had),
   // less the tip the bar shows now.
@@ -1069,7 +1081,16 @@ export function TipBar({
     () => paymentsStore.get().pending[article.id] ?? NO_PENDING,
     () => NO_PENDING
   )
-  const ownRequest = 'requestId' in state ? state.requestId : null
+  // The bar's own tip, by its request id; a failed or unconfirmed phase
+  // carries none, so the last one the bar saw stands for it then.
+  const lastRequest = useRef<string | null>(null)
+  if ('requestId' in state) lastRequest.current = state.requestId
+  const ownRequest =
+    'requestId' in state
+      ? state.requestId
+      : state.phase === 'failed' || state.phase === 'unconfirmed'
+        ? lastRequest.current
+        : null
   const earlier = signedOut
     ? 0
     : pending.filter((ids) => ownRequest === null || !ids.includes(ownRequest))
@@ -1168,18 +1189,21 @@ export function TipBar({
                   ? 'Your earlier tip is still being checked'
                   : `${earlier} earlier tips are still being checked`}
               </span>
-              <button
-                type="button"
-                className="qt-read__chip"
-                onClick={() => sheetStack.open('pocket')}
-              >
-                In Balance
-              </button>
+              {balanceOffered ? null : (
+                // One In Balance at a time: the checking line's, if shown.
+                <button
+                  type="button"
+                  className="qt-read__chip"
+                  onClick={() => sheetStack.open('pocket')}
+                >
+                  In Balance
+                </button>
+              )}
             </div>
           ) : null}
         </div>
       ) : null}
-      {(checking || state.phase === 'checking' || sendingLong) && !signedOut ? (
+      {balanceOffered ? (
         // While a tip is not known (being checked, or sending past a few
         // seconds), Balance is one tap away (signed in: the balance it
         // would be in is this reader's).

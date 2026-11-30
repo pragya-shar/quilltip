@@ -544,3 +544,170 @@ describe('an earlier tip of this reader still being checked', () => {
     expect(row()).not.toBeNull()
   })
 })
+
+describe("the bar's own tip and its words", () => {
+  const KEY = '__convexAuthJWT_httpsxconvexcloud'
+  const token = (sub: string) =>
+    `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
+  const row = () => host.querySelector('[data-row="earlier"]')
+  const inBalanceCount = () =>
+    [...host.querySelectorAll('button')].filter(
+      (b) => b.textContent === 'In Balance'
+    ).length
+  const articleState = (state: TipController['state']) =>
+    live(
+      controller({
+        target: { kind: 'article', articleId: ARTICLE_ID } as never,
+        state,
+      })
+    )
+  let opened: string[]
+  beforeEach(async () => {
+    opened = []
+    const { sheetStack } = await import('@/shell/sheetStack')
+    vi.spyOn(sheetStack, 'open').mockImplementation(((id: string) => {
+      opened.push(id)
+      return true
+    }) as never)
+    process.env.NEXT_PUBLIC_CONVEX_URL = 'https://x.convex.cloud'
+    localStorage.setItem(KEY, token('u1|s1'))
+    act(() => {
+      paymentsStore.setAuth('signed-in')
+      paymentsStore.readSession()
+      paymentsStore.claim(paymentsStore.get().session!)
+    })
+  })
+  afterEach(() => {
+    act(() => paymentsStore.set({ pending: {} }))
+    localStorage.removeItem(KEY)
+    act(() => paymentsStore.readSession())
+    delete process.env.NEXT_PUBLIC_CONVEX_URL
+    vi.restoreAllMocks()
+  })
+
+  for (const [name, end] of [
+    [
+      'checking (a failure that proves nothing)',
+      { phase: 'failed', code: 'UNCONFIRMED', amount: money(100) },
+    ],
+    ['unconfirmed', { phase: 'unconfirmed', amount: money(100) }],
+  ] as const)
+    it(`an article tip ${name}, with no request id in its phase, is not an earlier tip`, () => {
+      // An article tip: pressed with no line chosen.
+      const idle = articleState({ phase: 'idle' })
+      render({ chosen: null, live: idle })
+      act(() => vi.advanceTimersByTime(2000))
+      press()
+      expect(idle.tip.tip).toHaveBeenCalledTimes(1)
+      render({
+        live: articleState({
+          phase: 'sending',
+          requestId: 'a1',
+          amount: money(100),
+        }),
+      })
+      act(() =>
+        paymentsStore.set({
+          pending: { [ARTICLE_ID as string]: [['a1']] },
+        })
+      )
+      render({ live: articleState(end as never) })
+      expect(row()).toBeNull()
+      // A real earlier tip beside it is counted once, not twice.
+      act(() =>
+        paymentsStore.set({
+          pending: { [ARTICLE_ID as string]: [['a1'], ['b1']] },
+        })
+      )
+      expect(row()?.textContent).toContain(
+        'Your earlier tip is still being checked'
+      )
+    })
+
+  it('one In Balance at a time, while the money layer checks and another tip is pending', () => {
+    render({
+      chosen: null,
+      live: articleState({
+        phase: 'checking',
+        requestId: 'a2',
+        amount: money(100),
+      } as never),
+    })
+    act(() =>
+      paymentsStore.set({ pending: { [ARTICLE_ID as string]: [['b2']] } })
+    )
+    expect(row()).not.toBeNull()
+    expect(inBalanceCount()).toBe(1)
+  })
+
+  it('Sent holds 3 s for the tip, even when its state object is new', () => {
+    const tip = controller({
+      state: { phase: 'sent', requestId: 'r3', amount: money(100) },
+    })
+    render({ chosen: null, live: live(tip) })
+    act(() => vi.advanceTimersByTime(1000))
+    // The same tip, a new object.
+    render({
+      live: live({
+        ...tip,
+        state: { phase: 'sent', requestId: 'r3', amount: money(100) },
+      }),
+    })
+    act(() => vi.advanceTimersByTime(2100))
+    expect(tip.reset).toHaveBeenCalledTimes(1)
+  })
+
+  describe('a staying peek', () => {
+    const peek = () => host.querySelector('[data-row="peek"]')
+    beforeEach(() => {
+      // A tip that waited, then Sent.
+      render({
+        chosen: null,
+        live: lineState({
+          phase: 'failed',
+          code: 'UNCONFIRMED',
+          amount: money(100),
+        }),
+      })
+      render({
+        live: lineState({ phase: 'sent', requestId: 'r4', amount: money(100) }),
+      })
+      act(() => vi.advanceTimersByTime(3100))
+      render({ live: lineState({ phase: 'idle' }) })
+      expect(peek()).not.toBeNull()
+    })
+
+    it('a tap on the peek itself keeps it', () => {
+      act(
+        () =>
+          void peek()!.dispatchEvent(
+            new PointerEvent('pointerdown', { bubbles: true })
+          )
+      )
+      expect(peek()).not.toBeNull()
+    })
+
+    it('opening its receipt lets it go', () => {
+      const receipt = [...peek()!.querySelectorAll('button')].find(
+        (b) => b.textContent === 'Receipt'
+      )!
+      act(() => receipt.click())
+      expect(opened).toHaveLength(1)
+      expect(peek()).toBeNull()
+    })
+
+    it('a new tip lets it go', () => {
+      // A new tip on the article: the control for it is ready.
+      render({
+        live: live(
+          controller({
+            target: { kind: 'article', articleId: ARTICLE_ID } as never,
+          })
+        ),
+      })
+      act(() => vi.advanceTimersByTime(500))
+      press()
+      expect(peek()).toBeNull()
+    })
+  })
+})

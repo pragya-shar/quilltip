@@ -29,6 +29,7 @@ import { READ_BODY_ID } from './readIds'
 import type { IslandArticle } from './readModel'
 import { TipBar, type SentTip } from './TipBar'
 import type { TipFirstPaint } from './tipFirstPaint'
+import { useBarLine } from './useBarLine'
 import { useHeldTip } from './useHeldTip'
 
 /**
@@ -81,11 +82,8 @@ export function ReaderIsland({
 
   // The chosen line, as the engine reports it.
   const [passage, setPassage] = useState<ChosenLine | null>(null)
-  // The bar's target: the chosen line, or while a tip is in flight for a
-  // line that is no longer chosen (redrawn as tipped, cleared), that line,
-  // until the bar lets it go. A line the reader chooses is followed.
-  const [heldLine, setHeldLine] = useState<ChosenLine | null>(null)
-  const barLine = passage ?? heldLine
+  // The bar's target: the chosen line, or the line a tip is in flight for.
+  const { barLine, onHoldLine } = useBarLine(passage)
   const engine = useRef<LineEngineApi>(null)
   const clear = useCallback(() => engine.current?.clear(), [])
   const holdBand = useCallback(
@@ -305,7 +303,7 @@ export function ReaderIsland({
           keepPending={keepPending}
           onKeepChange={(next) => void onKeepChange(next)}
           onLockChange={setLocked}
-          onHoldLine={setHeldLine}
+          onHoldLine={onHoldLine}
           onSent={onSent}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
