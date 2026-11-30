@@ -10,7 +10,7 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
-import type { OutboxEntry } from './outbox'
+import { NO_ANSWER_MS, type OutboxEntry } from './outbox'
 import { acceptsTabTipsAt } from './tab-state'
 import type {
   ActivityItem,
@@ -354,9 +354,6 @@ export function activityItemOf(
 
 /** A tip of this browser the server has not answered yet. */
 
-/** After this long with no answer, a signed tip reads as being checked. */
-export const CHECKING_AFTER_MS = 15_000
-
 export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
   const kept = !entry.meta.articleTitle && !entry.meta.writerName
   return {
@@ -386,9 +383,8 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
     lagging: false,
     ...(entry.waiting ? { waiting: true as const } : {}),
     ...(kept ? { kept: true as const } : {}),
-    ...(!entry.waiting &&
-    entry.submit &&
-    now - entry.createdAt > CHECKING_AFTER_MS
+    // A signed tip with no answer after NO_ANSWER_MS is being checked.
+    ...(!entry.waiting && entry.submit && now - entry.createdAt > NO_ANSWER_MS
       ? { checking: true as const }
       : {}),
     txHash: null,

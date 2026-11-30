@@ -77,7 +77,8 @@ describe('the registration route', () => {
       { PASSKEY_GATE_SECRET: SECRET },
       gate,
       false,
-      Date.now()
+      Date.now(),
+      'passkey'
     )
     expect(opened).toEqual({ ok: true, caller: gate.caller })
     // Another address in the same /64 is the same caller.

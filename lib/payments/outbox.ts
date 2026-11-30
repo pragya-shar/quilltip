@@ -73,6 +73,15 @@ export function waitsForReader(entry: OutboxEntry, pair: string): boolean {
 /** Prepared tips expire after 5 minutes on the server; stop just before. */
 export const OUTBOX_TTL_MS = 4.5 * 60 * 1000
 /**
+ * How long a call to the server for a tip may go unanswered: then the tip
+ * is not known. Its prepare or submit call is given up (send-queue.ts), and
+ * Balance reads a signed tip this old as being checked (views.ts). One
+ * number for both, so the tip control and Balance agree. The server
+ * answers in a second or two; this is far inside its 5-minute prepare
+ * window, so the same voucher can still be accepted.
+ */
+export const NO_ANSWER_MS = 15_000
+/**
  * Past this age an entry goes, for every user on the device, answered or
  * not: a shared device keeps no titles, names, lines or amounts for long.
  * Far beyond any prepare window, so the server's answer has ended it first.

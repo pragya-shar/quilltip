@@ -20,7 +20,7 @@ export async function POST(request: Request) {
   if (!url) {
     return NextResponse.json({ ok: false, code: 'PASSKEY_UNAVAILABLE' })
   }
-  const gate = await gateFor(request)
+  const gate = await gateFor(request, 'passkey')
   try {
     const begun = await new ConvexHttpClient(url).mutation(
       api.passkeys.beginRegistration,
