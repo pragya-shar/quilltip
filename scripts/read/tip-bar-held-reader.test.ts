@@ -180,7 +180,12 @@ describe('the held phase after a throw in the tip code', () => {
         amount: plain(cents),
       })
       render({ live: null, liveFailed: true, heldPhase: api.phase })
-      expect(held()).toContain(`Checking your tip ${words}.`)
+      // Exactly that amount, then the sentence's end: never "$1.00".
+      expect(held()).toMatch(
+        new RegExp(
+          `Checking your tip ${words.replace(/[$.]/g, '\\$&')}\\.(\\s|$)`
+        )
+      )
       act(() => r.unmount())
     })
 
