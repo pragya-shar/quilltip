@@ -1163,8 +1163,10 @@ export function TipBar({
           ) : null}
         </div>
       ) : null}
-      {!(passage && !locks) &&
-      (peek || earlier > 0 || balanceOffered || showsMoney) ? (
+      {/* Held for every reader who can tip here, whatever it holds now (a
+          balance not read yet included), so nothing that comes into it
+          changes the dock's height. */}
+      {!(passage && !locks) && (!signedOut || peek) ? (
         // The dock's first row: the balance, the way to the balance sheet.
         // For its 6 s the receipt peek takes the balance's place in the
         // same cell, a cross-fade of the row's contents, so the dock keeps

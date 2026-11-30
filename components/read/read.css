@@ -449,6 +449,11 @@
   :root[data-session='held'] .qt-read__switch > [data-when='signed-out'] {
     display: none;
   }
+  /* The first row is the signed-in reader's: before the session answers,
+   * the shell's marker decides, as for the control. */
+  :root:not([data-session='held']) .qt-read__row-one {
+    display: none;
+  }
   /* A press taken before the money layer was ready: held pressed until it
    * is sent or dropped. */
   .qt-read__control[data-taken] .qt-tip__button {

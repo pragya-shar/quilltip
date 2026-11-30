@@ -414,6 +414,22 @@ describe('while a tip is not known, Balance is one tap away', () => {
     expect(opened).toEqual(['pocket'])
   })
 
+  it('a balance not read yet: the first row is held already, and In Balance comes into it', () => {
+    reading.value = { auth: 'signed-in', available: null, status: 'loading' }
+    render({
+      live: lineState({
+        phase: 'sending',
+        requestId: 'r1',
+        amount: money(100),
+      }),
+    })
+    const before = host.querySelector('.qt-read__row-one')
+    expect(before).not.toBeNull()
+    act(() => vi.advanceTimersByTime(4100))
+    expect(inBalance()!.closest('.qt-read__row-one')).toBe(before)
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+  })
+
   it("it takes the balance's place in the dock's first row: no row of its own", () => {
     render({
       live: lineState({
