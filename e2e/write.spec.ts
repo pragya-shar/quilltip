@@ -3059,14 +3059,19 @@ test.describe('turning tips on after publishing', () => {
     context,
     page,
   }) => {
+    await page.clock.install()
     const sheet = await publishAs(context, page)
-    await page.waitForTimeout(500)
+    // Let the Publish sheet settle, then keep the gap between the two
+    // presses at 150 ms on the page, even on a busy browser runner.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
     const at = await centre(
       sheet.getByRole('button', { name: 'Go to your article' })
     )
     await page.mouse.click(at.x, at.y)
-    await page.waitForTimeout(150)
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    await page.clock.runFor(150)
     await page.mouse.click(at.x, at.y)
+    await page.clock.resume()
     await expect(page).toHaveURL(/\/kim\/the-shelf$/)
     await expect(page.getByText('It’s live')).toBeVisible()
     await page.waitForTimeout(800)
