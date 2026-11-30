@@ -8,14 +8,14 @@ import { Notice } from '@/system/components/Notice'
 import {
   SIGNED_OUT_THIS_DEVICE,
   takeSignedOutThisDevice,
-} from '@/shell/signOut/thisDevice'
+} from '@/shell/signOut/note'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
 import { leaveWhenQuiet } from '@/lib/auth/leaveWhenQuiet'
 import { keepHandedIntent } from '@/lib/auth/intentStore'
 import { sameSitePath } from '@/lib/auth/returnPath'
 import { SignInForm } from './SignInForm'
-import { goBackPlan } from './goBack'
+import type { GoBackPlan } from './goBack'
 
 /**
  * Goes back to `destination` once signed in. A page the build names as
@@ -29,11 +29,10 @@ import { goBackPlan } from './goBack'
  * not begun within 600 ms, or not ended within 2 s, the page leaves anyway
  * and the browser may still ask.
  */
-function useGoBack(destination: string) {
+function useGoBack(plan: GoBackPlan) {
   const router = useRouter()
   return useCallback(
     (how: 'push' | 'replace') => {
-      const plan = goBackPlan(destination)
       if (plan.kind === 'in-app') {
         router[how](plan.target)
         return
@@ -48,7 +47,7 @@ function useGoBack(destination: string) {
         plan.awaitGuardMs
       )
     },
-    [router, destination]
+    [router, plan]
   )
 }
 
@@ -72,16 +71,21 @@ const HEADINGS: Record<AuthMode, string> = {
  */
 export function SignInPage({
   returnTo,
+  plan,
   initialMode,
+  passkeyRegistration,
   children,
 }: {
   returnTo: string
+  plan: GoBackPlan
   initialMode: AuthMode
+  /** Whether passkeys can be made here, read on the server. */
+  passkeyRegistration?: boolean
   children?: ReactNode
 }) {
   const phase = useAuthPhase()
   const destination = sameSitePath(returnTo)
-  const goBack = useGoBack(destination)
+  const goBack = useGoBack(plan)
   const [mode, setMode] = useState<AuthMode>(initialMode)
   // Whether the person was already signed in when the page opened; a
   // sign-in made here hands over to the form's own return.
@@ -104,7 +108,7 @@ export function SignInPage({
     return () => window.clearTimeout(id)
   }, [])
   // A sign-out the server did not answer in time ended on this device only:
-  // said once, here (shell/signOut/thisDevice.ts).
+  // said once, here, within a minute (shell/signOut/note.ts).
   const [signedOutHere, setSignedOutHere] = useState(false)
   useEffect(() => setSignedOutHere(takeSignedOutThisDevice()), [])
   // While a held token is being checked the form is hidden (CSS reads the
@@ -134,6 +138,7 @@ export function SignInPage({
           <>
             <SignInForm
               initialMode={initialMode}
+              passkeyRegistration={passkeyRegistration}
               onModeChange={setMode}
               onSignedIn={() => goBack('push')}
               returnTo={destination}

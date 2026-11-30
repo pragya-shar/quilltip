@@ -1,3 +1,9 @@
+import {
+  minutesLeft,
+  openingOf,
+  readAnchor,
+  shorterOpeningsOf,
+} from '../../../convex/lib/todayOpening'
 import { answerFixtureQuery } from '../../../scripts/perf/convex-fixture'
 import type { TodayData, TodayResult } from '../../../components/today/types'
 import type { DraftSummary } from '../../../components/today/rowsSource'
@@ -6,7 +12,8 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
  * What one fixture page shows, from its query string:
  * - `data`: ready (default), empty, unreachable, long (an unbreakable
  *   word everywhere), worst (the worst realistic text: a web address, a
- *   200-character title, right-to-left, marks, markup, emoji, one letter).
+ *   200-character title, right-to-left, marks, markup, emoji, one letter),
+ *   sentence (an opening whose first sentence runs past 60 words).
  * - `auth`: signed-out (default), signed-in, loading (never answers).
  * - `draft`: none (default) or some: the signed-in person's latest draft.
  * - `delay`: ms before auth and drafts answer, like a slow backend (300).
@@ -17,7 +24,7 @@ import type { DraftSummary } from '../../../components/today/rowsSource'
  *   visit could.
  */
 export type FixtureState = {
-  data: 'ready' | 'empty' | 'unreachable' | 'long' | 'worst'
+  data: 'ready' | 'empty' | 'unreachable' | 'long' | 'worst' | 'sentence'
   auth: 'signed-out' | 'signed-in' | 'loading'
   draft: DraftSummary | null
   delay: number
@@ -37,7 +44,8 @@ export function stateFrom(search: string): FixtureState {
       data === 'empty' ||
       data === 'unreachable' ||
       data === 'long' ||
-      data === 'worst'
+      data === 'worst' ||
+      data === 'sentence'
         ? data
         : 'ready',
     auth: auth === 'signed-in' || auth === 'loading' ? auth : 'signed-out',
@@ -146,27 +154,70 @@ function worstResult(base: TodayResult): TodayResult {
   }
 }
 
+/** Adapted from Benjamin Franklin, "The Way to Wealth" (1758), with its
+ * first two sentences joined, so the opening sentence runs past 60 words. */
+const LONG_SENTENCE = [
+  'Courteous Reader, I have heard that nothing gives an author so great pleasure as to find his works respectfully quoted by other learned authors, and this pleasure I have seldom enjoyed; for though I have been, if I may say it without vanity, an eminent author of almanacks annually now a full quarter of a century, my brother authors in the same way, for what reason I know not, have ever been very sparing in their applauses, and no other author has taken the least notice of me.',
+  'So that did not my writings produce me some solid pudding, the great deficiency of praise would have quite discouraged me. I concluded at length, that the people were the best judges of my merit; for they buy my works; and besides, in my rambles, where I am not personally known, I have frequently heard one or other of my adages repeated, with, as Poor Richard says, at the end of it.',
+  'This gave me some satisfaction, as it showed not only that my instructions were regarded, but discovered likewise some respect for my authority; and I own, that to encourage the practice of remembering and repeating those wise sentences, I have sometimes quoted myself with great gravity.',
+  'Judge then how much I must have been gratified by an incident I am going to relate to you. I stopped my horse lately where a great number of people were collected at a vendue of merchant goods. The hour of sale not being come, they were conversing on the badness of the times.',
+]
+
+/** Today's opening on the long-sentence article, as the backend builds it. */
+function sentenceResult(result: TodayResult): TodayResult {
+  const content = {
+    type: 'doc',
+    content: LONG_SENTENCE.map((text) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text }],
+    })),
+  }
+  const text = openingOf(content)!
+  const href = result.opening!.href
+  return {
+    ...result,
+    opening: {
+      ...result.opening!,
+      title: 'The Way to Wealth',
+      paragraphs: text.paragraphs,
+      continues: text.continues,
+      readMoreHref: `${href}#${readAnchor(text.nextParagraph)}`,
+      minutesLeft: minutesLeft(text.totalWords - text.shownWords),
+      peek: text.peek,
+      shorter: shorterOpeningsOf(content, text).map((cut) => ({
+        words: cut.words,
+        ellipsis: cut.ellipsis,
+        readMoreHref: `${href}#${readAnchor(cut.nextParagraph)}`,
+        minutesLeft: minutesLeft(text.totalWords - cut.words),
+        peek: cut.peek,
+      })),
+    },
+  }
+}
+
 /** Three lines at 390 and 360 in the display face, four at 320. */
 export const LONG_TITLE =
   'The lamp on Orchard Street and the evening it went dark'
 
 export function todayData(state: FixtureState): TodayData {
   if (state.data === 'unreachable') return { status: 'unreachable' }
-  const result = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
+  const ready = answerFixtureQuery('today:opening', { at: FIXTURE_NOW })!
     .value as TodayResult
+  const result =
+    state.data === 'empty'
+      ? { ...ready, opening: null, more: [] }
+      : state.data === 'long'
+        ? longResult(ready)
+        : state.data === 'worst'
+          ? worstResult(ready)
+          : state.data === 'sentence'
+            ? sentenceResult(ready)
+            : ready
+  // A long title goes on whatever opening the text gives.
   if (state.title === 'long' && result.opening)
     return {
       status: 'ready',
-      result: {
-        ...result,
-        opening: { ...result.opening, title: LONG_TITLE },
-      },
+      result: { ...result, opening: { ...result.opening, title: LONG_TITLE } },
     }
-  if (state.data === 'empty')
-    return { status: 'ready', result: { ...result, opening: null, more: [] } }
-  if (state.data === 'long')
-    return { status: 'ready', result: longResult(result) }
-  if (state.data === 'worst')
-    return { status: 'ready', result: worstResult(result) }
   return { status: 'ready', result }
 }

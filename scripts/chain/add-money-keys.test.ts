@@ -234,6 +234,16 @@ describe('a request priced in dollars', () => {
     await reader.mutation(api.tabs.prepareRevokeKey, { keyId: 0 })
   })
 
+  it('accepts a price stamped a little ahead of the server’s clock', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const reader = as(t, s.readerId)
+    await age(t, -2_000)
+    await reader.mutation(api.tabs.prepareDeposit, {
+      amount: (BigInt(10) * XLM).toString(),
+    })
+  })
+
   it('refuses a price that is zero, negative or not a number, or read in the future', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)

@@ -1,0 +1,862 @@
+/* Write (components/write): the desk, the editor and Read it. Tokens only;
+ * state in data-* and aria-* attributes. */
+/* The layer order first: whichever sheet the page links first sets it. */
+@layer base, components, surfaces;
+@layer surfaces {
+  /* ---- The desk ---- */
+  /* Every Write grid has a track that may shrink below its content: a web
+   * address with no spaces otherwise sets the page's width. */
+  .qt-write-desk {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--qt-space-4);
+    padding-block-end: var(--qt-space-8);
+  }
+  .qt-write-desk__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-2);
+    min-height: var(--qt-hit);
+    margin-block-start: var(--qt-space-2);
+  }
+  .qt-write-desk__loading {
+    display: grid;
+    gap: var(--qt-space-3);
+  }
+
+  .qt-write-desk__empty {
+    display: grid;
+    justify-items: center;
+    gap: var(--qt-space-4);
+    padding-block: var(--qt-space-14) var(--qt-space-8);
+    text-align: center;
+  }
+  .qt-write-desk__empty-line {
+    margin: 0;
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-title);
+    line-height: var(--qt-lh-title);
+    color: var(--qt-ink);
+    text-wrap: balance;
+  }
+  .qt-write-desk__empty-body {
+    margin: 0;
+    max-width: 30rem;
+    font-size: var(--qt-text-ui);
+    color: var(--qt-ink-2);
+    text-wrap: pretty;
+  }
+
+  /* The draft to continue: a paper card. */
+  .qt-write-desk__current {
+    position: relative;
+    border-radius: var(--qt-radius-card);
+    background: var(--qt-surface);
+    box-shadow: var(--qt-shadow-card);
+  }
+  .qt-write-desk__current-link {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--qt-space-2);
+    padding: var(--qt-space-5) var(--qt-space-5) var(--qt-space-5);
+    padding-inline-end: calc(var(--qt-hit) + var(--qt-space-3));
+    border-radius: inherit;
+    color: inherit;
+    text-decoration: none;
+  }
+  .qt-write-desk__current-title {
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-title);
+    font-weight: var(--qt-weight-title);
+    line-height: var(--qt-lh-title);
+    letter-spacing: var(--qt-track-display);
+    color: var(--qt-ink);
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    unicode-bidi: plaintext;
+    /* A 200-character title: four lines here, in full in the editor. */
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .qt-write-desk__first-line {
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-read);
+    line-height: var(--qt-lh-read);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 5;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .qt-write-desk__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--qt-space-2);
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-3);
+  }
+  .qt-write-desk__current .qt-write-desk__menu {
+    position: absolute;
+    inset-block-start: var(--qt-space-2);
+    inset-inline-end: var(--qt-space-2);
+  }
+
+  .qt-write-desk__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .qt-write-desk__row,
+  .qt-write-desk__deleted {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    min-height: 3.5rem;
+    border-block-end: 1px solid var(--qt-line);
+  }
+  .qt-write-desk__row-link {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1;
+    min-width: 0;
+    gap: var(--qt-space-1);
+    padding-block: var(--qt-space-3);
+    color: inherit;
+    text-decoration: none;
+  }
+  .qt-write-desk__row-title {
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+    overflow-wrap: anywhere;
+    unicode-bidi: plaintext;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .qt-write-desk__tag {
+    padding-inline: var(--qt-space-2);
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-sunk);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-desk__deleted {
+    position: relative;
+    justify-content: space-between;
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui);
+  }
+  .qt-write-desk__deleted-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* The Undo window, as a line that empties. */
+  .qt-write-desk__deleted-clock {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: -1px;
+    height: 2px;
+    background: var(--qt-ink-3);
+    transform-origin: left center;
+    animation-name: qt-write-undo;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+  }
+  @keyframes qt-write-undo {
+    to {
+      transform: scaleX(0);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .qt-write-desk__deleted-clock {
+      animation: none;
+    }
+  }
+  /* The draft's cover on the Publish sheet: 72 px, 10 px corners (no
+   * token sits at 10 px). */
+  .qt-write-publish__cover {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+  }
+  .qt-write-publish__cover-image {
+    flex-shrink: 0;
+    width: 4.5rem;
+    height: 4.5rem;
+    border-radius: 0.625rem;
+    object-fit: cover;
+    background: var(--qt-sunk);
+  }
+  .qt-write-publish__cover-label {
+    display: grid;
+    gap: var(--qt-space-1);
+    flex: 1;
+    min-width: 0;
+    font-size: var(--qt-text-ui);
+    color: var(--qt-ink);
+  }
+  .qt-write-publish__tags {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-3);
+  }
+  /* Every tag shown is whole: nothing is cut off. Past the first few the
+   * rest wait behind "and N more". */
+  .qt-write-publish__tags-list {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .qt-write-publish__tags-more {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--qt-ink);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+    cursor: pointer;
+    position: relative;
+  }
+  .qt-write-publish__tags-more:focus-visible {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: var(--qt-focus-offset);
+  }
+  /* A 44 px tall tap area around the words, with no change to the line. */
+  .qt-write-publish__tags-more::after {
+    content: '';
+    position: absolute;
+    inset: calc(50% - 1.375rem) -0.25rem;
+  }
+  .qt-write-publish__cover-note {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-desk__more {
+    justify-self: start;
+  }
+  .qt-write-desk__published {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--qt-space-2);
+    margin-block-start: var(--qt-space-4);
+  }
+
+  /* ---- The editor ---- */
+  .qt-write {
+    /* The writing column uses the reading gutter, like the article. */
+    padding-inline: calc(var(--qt-gutter-read) - var(--qt-gutter));
+  }
+  .qt-write__top {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: var(--qt-z-sticky);
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    min-height: calc(var(--qt-hit) + var(--qt-space-4));
+    margin-inline: calc(-1 * var(--qt-space-3));
+    padding-block-start: var(--qt-safe-top);
+    background: var(--qt-paper);
+  }
+  .qt-write__status {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+  /* The widest short status, unseen: measured by EditorStatus. */
+  .qt-write__status-sizer {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  /* Set as the status is (.qt-write__status-text). */
+  .qt-write__status-word {
+    position: absolute;
+    width: max-content;
+    white-space: nowrap;
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-write__status-text {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+  }
+  .qt-write__status-text[data-kind='not-saved'] {
+    color: var(--qt-danger);
+  }
+  .qt-write__status-text[data-kind='device-only'],
+  .qt-write__status-text[data-kind='unsent'],
+  .qt-write__status-text[data-kind='saving'] {
+    color: var(--qt-ink-2);
+  }
+  .qt-write__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    flex-shrink: 0;
+  }
+  /* On the narrowest phones Read it is its icon (its name stays for screen
+   * readers), so the save status is read in full beside it. */
+  @media (max-width: 23.99rem) {
+    .qt-write__actions .qt-write__chip {
+      padding-inline: var(--qt-space-3);
+    }
+    .qt-write__actions .qt-write__chip-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+  /* The same where the device's face is wider than the bar has room for
+   * beside the names (EditorStatus measures it). */
+  .qt-write__top[data-compact] .qt-write__actions .qt-write__chip {
+    padding-inline: var(--qt-space-3);
+  }
+  .qt-write__top[data-compact] .qt-write__actions .qt-write__chip-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .qt-write__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--qt-space-1);
+    min-height: var(--qt-hit);
+    padding-inline: var(--qt-space-4);
+    border: 0;
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-sunk);
+    color: var(--qt-ink);
+    font: inherit;
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .qt-write__chip[aria-pressed='true'] {
+    background: var(--qt-ink);
+    color: var(--qt-on-ink);
+  }
+  .qt-write__chip:focus-visible {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: var(--qt-focus-offset);
+  }
+
+  .qt-write__column {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--qt-space-4);
+    max-width: var(--qt-measure);
+    margin-inline: auto;
+    /* Room for the toolbar above the keyboard. */
+    padding-block-end: calc(var(--qt-hit) + var(--qt-space-14));
+  }
+  .qt-write__notices {
+    display: grid;
+    gap: var(--qt-space-3);
+  }
+  .qt-write__notices:empty {
+    display: none;
+  }
+  /* The whole save status, under the bar, while it holds. */
+  .qt-write__status-line {
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    color: var(--qt-ink-2);
+  }
+  .qt-write__notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--qt-space-2);
+  }
+  .qt-write__writing {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--qt-space-4);
+  }
+  .qt-write__writing[hidden] {
+    display: none;
+  }
+
+  .qt-write__title {
+    display: block;
+    width: 100%;
+    min-height: var(--qt-hit);
+    /* Room for marks above and below the line box (Vietnamese, Arabic):
+     * the field clips at its edge. */
+    padding: 0.12em 0;
+    border: 0;
+    resize: none;
+    overflow: hidden;
+    background: transparent;
+    color: var(--qt-ink);
+    caret-color: var(--qt-marker-ink);
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-display);
+    font-weight: var(--qt-weight-title);
+    line-height: var(--qt-lh-display);
+    letter-spacing: var(--qt-track-display);
+    font-variation-settings: 'opsz' 60;
+    text-wrap: balance;
+    /* Each title and paragraph takes its direction from its own words. */
+    unicode-bidi: plaintext;
+    text-align: start;
+  }
+  .qt-write__title::placeholder {
+    color: var(--qt-ink-3);
+    opacity: 1;
+  }
+  .qt-write__title:focus {
+    outline: none;
+  }
+  .qt-write__title:focus-visible {
+    outline: none;
+    box-shadow: inset 0 -2px 0 var(--qt-line-strong);
+  }
+
+  .qt-write__body {
+    min-height: 40vh;
+    caret-color: var(--qt-marker-ink);
+    outline: none;
+    overflow-wrap: break-word;
+  }
+  .qt-write__body :is(p, h2, h3, h4, li, figcaption),
+  .qt-write__read-body :is(p, h2, h3, h4, li, figcaption),
+  .qt-write__read-title,
+  .qt-write-desk__first-line {
+    unicode-bidi: plaintext;
+  }
+  .qt-write__body p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    float: inline-start;
+    height: 0;
+    color: var(--qt-ink-3);
+    pointer-events: none;
+  }
+  .qt-write__body .qt-write__figure {
+    margin-inline: 0;
+  }
+  /* Where a picture being added will go: a quiet mark in the line. */
+  .qt-write__picture-place {
+    display: inline-block;
+    inline-size: 2px;
+    block-size: 1.2em;
+    margin-inline: 1px;
+    vertical-align: text-bottom;
+    background: var(--qt-line-strong);
+  }
+  /* Where a pasted picture was not added: one line in its place, with
+     Upload. Not part of the article. */
+  .qt-write__missing-picture {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--qt-space-3);
+    margin-block: var(--qt-space-2);
+    padding: var(--qt-space-2) var(--qt-space-3);
+    border: 1px dashed var(--qt-line-strong);
+    border-radius: var(--qt-radius-control);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+    user-select: none;
+  }
+  .qt-write__missing-picture-upload {
+    min-block-size: var(--qt-hit);
+    padding-inline: var(--qt-space-2);
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+  .qt-write__body .ProseMirror-selectednode {
+    outline: 2px solid var(--qt-focus);
+    outline-offset: 2px;
+  }
+  .qt-write__body pre {
+    padding: var(--qt-space-3);
+    border-radius: var(--qt-radius-control);
+    background: var(--qt-sunk);
+    font-size: var(--qt-text-ui-s);
+    white-space: pre-wrap;
+  }
+  .qt-write__video {
+    display: grid;
+    gap: var(--qt-space-1);
+    padding: var(--qt-space-4);
+    border-radius: var(--qt-radius-control);
+    background: var(--qt-sunk);
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-write__video-src {
+    overflow-wrap: anywhere;
+    color: var(--qt-ink-3);
+  }
+
+  /* Focus: every block but the one with the caret at 32%. */
+  .qt-write__body[data-focus-mode='on'] > * {
+    opacity: 0.32;
+    transition: opacity var(--qt-dur-base) var(--qt-ease-out);
+  }
+  .qt-write__body[data-focus-mode='on'] > .qt-write__current {
+    opacity: 1;
+  }
+
+  /* The toolbar, docked above the keyboard. */
+  .qt-write__dock {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: var(--qt-z-nav);
+    padding-block-end: var(--qt-safe-bottom);
+    background: var(--qt-surface);
+    box-shadow: 0 -1px 0 var(--qt-line);
+  }
+  .qt-write__toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-1);
+    max-width: calc(var(--qt-measure) + 2 * var(--qt-gutter-read));
+    min-height: calc(var(--qt-hit) + var(--qt-space-3));
+    margin-inline: auto;
+    padding-inline: calc(var(--qt-gutter-read) - var(--qt-space-3))
+      var(--qt-gutter-read);
+    background: var(--qt-surface);
+  }
+  .qt-write__tool[aria-disabled='true'] {
+    opacity: 0.45;
+  }
+  /* Text style is the first tool, at the start edge: its menu opens
+     toward the page, never past the screen's edge. */
+  .qt-write__toolbar .qt-menu__list {
+    inset-inline-start: 0;
+    inset-inline-end: auto;
+    transform-origin: bottom left;
+  }
+  [dir='rtl'] .qt-write__toolbar .qt-menu__list {
+    transform-origin: bottom right;
+  }
+  /* One line: where the reading minutes do not fit beside the word count
+   * they wrap to a second, hidden line, so the count is always whole. */
+  .qt-write__count {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    column-gap: 0.3em;
+    max-height: calc(var(--qt-lh-ui-s) * 1em);
+    margin-inline-start: auto;
+    padding-inline-start: var(--qt-space-2);
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .qt-write__limit {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--qt-ink-2);
+  }
+  .qt-write__limit[data-over] {
+    color: var(--qt-danger);
+  }
+
+  .qt-write__link-form {
+    display: grid;
+    gap: var(--qt-space-4);
+  }
+  .qt-write__link-actions {
+    display: grid;
+    gap: var(--qt-space-2);
+  }
+
+  /* ---- Read it ---- */
+  .qt-write__read-it {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--qt-space-6);
+  }
+  /* A video as the reading page sizes it (components/read/read.css): the
+   * column's width, never the player's 640 px, which would make a phone
+   * screen scroll sideways. */
+  .qt-write__read-body iframe {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    aspect-ratio: 16 / 9;
+    height: auto;
+    border: 0;
+  }
+  .qt-write__read-title {
+    margin: 0;
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-display);
+    font-weight: var(--qt-weight-title);
+    line-height: var(--qt-lh-display);
+    letter-spacing: var(--qt-track-display);
+    text-wrap: balance;
+    overflow-wrap: break-word;
+  }
+
+  .qt-write__no-script {
+    margin: var(--qt-space-4) 0;
+    color: var(--qt-ink-2);
+  }
+}
+
+/* Publish, the line card and the arrival. */
+@layer surfaces {
+  .qt-write__publish {
+    min-height: var(--qt-hit);
+    padding-inline: var(--qt-space-5);
+    border: 0;
+    border-radius: var(--qt-radius-pill);
+    background: var(--qt-action-bg);
+    color: var(--qt-action-ink);
+    font: inherit;
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .qt-write__publish:hover {
+    background: var(--qt-action-hover);
+  }
+  .qt-write__publish:focus-visible {
+    outline: var(--qt-focus-width) solid var(--qt-focus);
+    outline-offset: var(--qt-focus-offset);
+  }
+
+  /* Holds the Publish sheet's steps for its press guard; no box of its own. */
+  .qt-write-settle {
+    display: contents;
+  }
+  .qt-write-publish {
+    display: grid;
+    /* A track never wider than the sheet: a long quoted word in a refusal
+       wraps instead of widening it. */
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--qt-space-4);
+    overflow-wrap: anywhere;
+  }
+  /* Two lines kept under the link for its hint or its error, whichever
+     shows: an answer that arrives never moves the controls below. */
+  .qt-write-publish__link .qt-field__hint,
+  .qt-write-publish__link .qt-field__error:not([data-empty]) {
+    min-height: calc(2em * var(--qt-lh-ui-s));
+  }
+  /* The published article's address, readable and selectable to copy. */
+  .qt-write-publish__address {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .qt-write-publish__form {
+    display: grid;
+    gap: var(--qt-space-3);
+  }
+  .qt-write-publish__lead,
+  .qt-write-publish__note {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-publish__rows {
+    display: grid;
+  }
+  .qt-write-publish__row {
+    display: grid;
+    gap: var(--qt-space-1);
+    padding-block: var(--qt-space-3);
+    border-block-end: 1px solid var(--qt-line);
+  }
+  .qt-write-publish__row-title {
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+  }
+  .qt-write-publish__row-text {
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-publish__reasons {
+    margin: 0;
+    padding-inline-start: var(--qt-space-4);
+    display: grid;
+    gap: var(--qt-space-2);
+  }
+
+  .qt-write-card {
+    display: grid;
+    gap: var(--qt-space-4);
+    margin: 0;
+    padding: var(--qt-space-5);
+    border-radius: var(--qt-radius-card);
+    background: var(--qt-surface);
+    box-shadow: 0 0 0 1px var(--qt-line);
+  }
+  .qt-write-card__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--qt-space-2);
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-card__mark {
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+  }
+  .qt-write-card__link {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .qt-write-card__line {
+    margin: 0;
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-line);
+    line-height: var(--qt-lh-line);
+    color: var(--qt-ink);
+    overflow-wrap: break-word;
+  }
+  .qt-write-card__marked {
+    background: var(--qt-marker-soft);
+    color: inherit;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  .qt-write-card__none {
+    font-family: var(--qt-font-ui);
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-3);
+  }
+  .qt-write-card__foot {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  /* The arrival: a card over the article, above the tip bar. */
+  .qt-write-live {
+    display: grid;
+    gap: var(--qt-space-4);
+    padding: var(--qt-space-5);
+    border-radius: var(--qt-radius-sheet);
+    background: var(--qt-surface);
+    box-shadow: var(--qt-shadow-sheet);
+    animation: qt-write-live-in 380ms var(--qt-ease-sheet);
+  }
+  .qt-write-live[data-reduced] {
+    animation: none;
+  }
+  @keyframes qt-write-live-in {
+    from {
+      transform: translateY(24px);
+      opacity: 0;
+    }
+  }
+  .qt-write-live__title {
+    display: flex;
+    align-items: center;
+    gap: var(--qt-space-2);
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+  }
+  .qt-write-live__actions {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--qt-space-2);
+  }
+  .qt-write-live__status {
+    margin: 0;
+    min-height: 1lh;
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+}
+
+/* Publish, after: tips and the way to the article; the wallet list. */
+@layer surfaces {
+  .qt-write-publish__actions {
+    display: grid;
+    gap: var(--qt-space-2);
+  }
+  .qt-write-live__title:focus {
+    outline: none;
+  }
+  .qt-write-wallets {
+    display: grid;
+    gap: var(--qt-space-4);
+  }
+  .qt-write-wallets__lead {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-write-wallets__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .qt-write-wallets__list .qt-row {
+    width: 100%;
+    text-align: start;
+  }
+}
+
+@layer surfaces {
+  /* The shell's header holds the editor's bar: the save status takes the
+   * room between Close and the actions. */
+  /* The shell's header fills the bar and may shrink, so a long save status
+   * ends in an ellipsis instead of running under Read it and Publish. */
+  .qt-write__top .qt-pushed__header {
+    flex: 1;
+    min-width: 0;
+    margin-block-end: 0;
+  }
+  .qt-write__top .qt-pushed__actions {
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+  }
+}

@@ -15,7 +15,7 @@ const result = await Bun.build({
       name: 'fixture-navigation',
       setup(build) {
         build.onResolve({ filter: /^next\/link$/ }, () => ({
-          path: path.join(import.meta.dirname, 'link.tsx'),
+          path: path.join(import.meta.dirname, '../nft/link.tsx'),
         }))
       },
     },

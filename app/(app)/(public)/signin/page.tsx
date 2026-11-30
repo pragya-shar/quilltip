@@ -3,9 +3,11 @@ import { headers } from 'next/headers'
 import { PushedHeader } from '@/shell/PushedHeader'
 import { PushedScreen } from '@/shell/PushedScreen'
 import { SignInPage } from '@/components/signin/SignInPage'
+import { goBackPlan } from '@/components/signin/goBack'
 import { returnPathFrom } from '@/lib/auth/returnPath'
 import { EarlySubmitScript } from '@/components/auth/EarlySubmitScript'
 import { NONCE_HEADER } from '@/lib/security/contentSecurityPolicy'
+import { readPasskeyRegistration } from '@/lib/auth/passkeyRegistrationRead'
 
 export const metadata: Metadata = {
   title: 'Sign in',
@@ -34,7 +36,12 @@ export default async function SignInRoute({
   const query = await searchParams
   const returnTo = returnPathFrom({ get: (name) => first(query[name]) })
   const mode = first(query.mode) === 'create' ? 'create' : 'sign-in'
-  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined
+  const [nonce, passkeyRegistration] = await Promise.all([
+    headers().then((h) => h.get(NONCE_HEADER) ?? undefined),
+    // Read in both modes: "I have an account" switches a create form to
+    // signing in, which then has the right order.
+    readPasskeyRegistration(),
+  ])
   return (
     <PushedScreen>
       <PushedHeader fallbackHref="/" backLabel="Back to Today" />
@@ -42,7 +49,12 @@ export default async function SignInRoute({
         {/* Holds a press made before the page script runs (the form is
             server HTML and can be sent before it is live). */}
         <EarlySubmitScript nonce={nonce} />
-        <SignInPage returnTo={returnTo} initialMode={mode}>
+        <SignInPage
+          returnTo={returnTo}
+          plan={goBackPlan(returnTo)}
+          initialMode={mode}
+          passkeyRegistration={passkeyRegistration}
+        >
           <noscript>
             <style>{NO_SCRIPT_STYLE}</style>
             <div className="qt-signin-page__noscript">

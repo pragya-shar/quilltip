@@ -12,7 +12,7 @@
  * contributors; above that, their change can still show one tip's amount to
  * the dollar (`convex/lib/counts/public.ts` lists what it shows).
  */
-import { v } from 'convex/values'
+import { v, type Infer } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Doc } from './_generated/dataModel'
 import { internalMutation, query, type MutationCtx } from './_generated/server'
@@ -29,6 +29,12 @@ import {
   writerLineOf,
 } from './lib/counts/public'
 import { tipSourceValidator } from './schema/counts'
+import {
+  currentLineText,
+  isPublic,
+  readShareable,
+  type Shareable,
+} from './shares'
 
 /**
  * Tip rows one backfill step syncs. A highlight tip counted for the first
@@ -325,23 +331,42 @@ async function snapshotShareLine(
 export const MAX_SHARED_LINES = 50
 
 /**
+ * Distinct articles one `mySharedLines` read opens. Each line's text is
+ * found in its article's current content (up to `MAX_DOCUMENT_JSON_BYTES`,
+ * 800 KiB), so this keeps one read under Convex's per-function read limit.
+ * Rows of further articles are left out of the answer, most-read first.
+ */
+export const MAX_SHARED_LINE_ARTICLES = 12
+
+const sharedLineValidator = v.object({
+  articleId: v.id('articles'),
+  passageId: v.string(),
+  readers: v.number(),
+  /** The caller's own link code for this line: the row opens `/p/<code>`. */
+  code: v.string(),
+  /** The line as the article has it now; null when changed or gone. */
+  line: v.union(v.string(), v.null()),
+  articleTitle: v.string(),
+  writerName: v.string(),
+  /** The article's own address. */
+  href: v.string(),
+})
+
+/**
  * The caller's shared lines that brought tips back, as of the last daily
- * copy: `{ articleId, passageId, readers }`, the distinct readers whose tips
- * came through the caller's link, only from `MIN_CONTRIBUTORS` readers; the
- * most first, then by passage id, which does not follow time. A count only:
- * no amounts, no times, nobody named. What stays inferable: a sharer who
- * sends a line to exactly two people and sees 2 knows both tipped. Signed
- * out: none.
+ * copy: per line, the distinct readers whose tips came through the
+ * caller's link, only from `MIN_CONTRIBUTORS` readers; the most first, then
+ * by passage id, which does not follow time. With each: the caller's own
+ * code for the line, the line's current text (found as `shares.resolve`
+ * finds it, null when changed or gone), and the article's title, writer and
+ * address. A count only: no amounts, no times, nobody who tipped named.
+ * What stays inferable: a sharer who sends a line to exactly two people and
+ * sees 2 knows both tipped. Own rows only; signed out: none. A line whose
+ * article is no longer public, or whose own link row is gone, is left out.
  */
 export const mySharedLines = query({
   args: {},
-  returns: v.array(
-    v.object({
-      articleId: v.id('articles'),
-      passageId: v.string(),
-      readers: v.number(),
-    })
-  ),
+  returns: v.array(sharedLineValidator),
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return []
@@ -352,11 +377,56 @@ export const mySharedLines = query({
       )
       .order('desc')
       .take(MAX_SHARED_LINES)
-    return rows.map((row) => ({
-      articleId: row.articleId,
-      passageId: row.passageId,
-      readers: row.readers,
-    }))
+    type Opened = {
+      article: Doc<'articles'>
+      text: Shareable | null
+      writerName: string
+      href: string
+    } | null
+    const opened = new Map<string, Opened>()
+    const out: Array<Infer<typeof sharedLineValidator>> = []
+    for (const row of rows) {
+      const key = String(row.articleId)
+      if (!opened.has(key)) {
+        if (opened.size >= MAX_SHARED_LINE_ARTICLES) continue
+        const article = await ctx.db.get(row.articleId)
+        if (!isPublic(article)) {
+          opened.set(key, null)
+        } else {
+          const author = await ctx.db.get(article.authorId)
+          const username = author?.username ?? article.authorUsername
+          opened.set(key, {
+            article,
+            text: readShareable(article.content),
+            writerName: author?.name ?? article.authorName ?? username,
+            href: `/${username}/${article.slug}`,
+          })
+        }
+      }
+      const found = opened.get(key)
+      if (!found) continue
+      const share = await ctx.db
+        .query('shares')
+        .withIndex('by_article_passage_sharer', (q) =>
+          q
+            .eq('articleId', row.articleId)
+            .eq('passageId', row.passageId)
+            .eq('createdBy', userId)
+        )
+        .first()
+      if (!share) continue
+      out.push({
+        articleId: row.articleId,
+        passageId: row.passageId,
+        readers: row.readers,
+        code: share.code,
+        line: currentLineText(share, found.article, found.text),
+        articleTitle: found.article.title,
+        writerName: found.writerName,
+        href: found.href,
+      })
+    }
+    return out
   },
 })
 

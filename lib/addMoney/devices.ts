@@ -4,7 +4,7 @@
  * quick tips. No device names exist in the code, so none is invented.
  */
 import { acceptsUntilLedger, RENEW_WINDOW_LEDGERS } from '@/lib/tab-ui/key-plan'
-import type { DeviceKey, LedgerClock, Reading } from './services'
+import type { DeviceCause, DeviceKey, LedgerClock, Reading } from './services'
 
 const LEDGER_MS = 5_000
 
@@ -25,13 +25,14 @@ export type ThisDevice =
   | { kind: 'ready'; validUntilLedger: number; renewSoon: boolean }
   | { kind: 'needs-setup'; verb: 'set-up' | 'renew' }
   | { kind: 'checking' }
-  | { kind: 'unavailable' }
+  | { kind: 'unavailable'; cause: DeviceCause }
 
 export function thisDevice(reading: Reading, now: number): ThisDevice | null {
   const device = reading.device
   if (device === null) return null
   if (device === 'unchecked') return { kind: 'checking' }
-  if (device === 'storage-unavailable') return { kind: 'unavailable' }
+  if (device === 'storage-unavailable')
+    return { kind: 'unavailable', cause: reading.deviceCause ?? 'no-storage' }
   if (device === 'ready') {
     const key = reading.keys.find((k) => k.keyId === reading.deviceKeyId)
     if (!key || !reading.ledger) return { kind: 'checking' }

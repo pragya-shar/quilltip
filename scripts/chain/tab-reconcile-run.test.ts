@@ -25,7 +25,7 @@ import {
   voucherRow,
   withTabEnv,
 } from './tab-kit'
-import { answerView, type FakeTab } from './tab-views'
+import { answerView, viewData, type FakeTab } from './tab-views'
 
 withTabEnv()
 
@@ -80,19 +80,23 @@ function chainAt(balance: bigint, o: Partial<FakeTab> = {}) {
     if (method !== 'simulateTransaction') {
       throw new Error(`unexpected RPC ${method}`)
     }
-    const { ledger, value } = answerView(
-      tab,
-      (params as { transaction: string }).transaction,
-      n++
-    )
-    return { latestLedger: ledger, results: [{ xdr: value.toXDR('base64') }] }
+    const {
+      method: view,
+      ledger,
+      value,
+    } = answerView(tab, (params as { transaction: string }).transaction, n++)
+    return {
+      latestLedger: ledger,
+      results: [{ xdr: value.toXDR('base64') }],
+      ...viewData(view),
+    }
   })
   vi.stubGlobal('fetch', fetch)
   return { calls: () => n }
 }
 
 describe('a reconciliation with 200 keys and 200 pairs', () => {
-  it('reads in bounded invocations through the scheduler while the ledger moves, then applies the marks and the gift', async () => {
+  it('an applying run (runApply) reads in bounded invocations through the scheduler while the ledger moves, then applies the marks and the gift', async () => {
     const t = convexTest(schema, modules)
     await manyKeysAndPairs(t)
     const before = await account(t)
@@ -102,9 +106,8 @@ describe('a reconciliation with 200 keys and 200 pairs', () => {
       logged.push(args.map(String).join(' '))
     })
 
-    const first = await t.action(internal.chain.tabReconcile.run, {
+    const first = await t.action(internal.chain.tabReconcile.runApply, {
       reader: READER,
-      apply: true,
     })
     expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
     expect(rpc.calls()).toBe(CALLS_PER_RUN)
@@ -132,8 +135,188 @@ describe('a reconciliation with 200 keys and 200 pairs', () => {
   })
 })
 
+describe('a dry run', () => {
+  it('schedules nothing and writes nothing at any size: the caller calls again with each resume', async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.patch(a._id, {
+        orderFence: { since: Date.now(), reason: 'backfill' },
+      })
+    })
+    const state = () =>
+      t.run(async (ctx) => ({
+        accounts: await ctx.db.query('tabAccounts').collect(),
+        keys: await ctx.db.query('tabSessionKeys').collect(),
+        vouchers: await ctx.db.query('tabVouchers').collect(),
+      }))
+    const scheduled = () =>
+      t.run((ctx) => ctx.db.system.query('_scheduled_functions').collect())
+    const before = await state()
+    const rpc = chainAt(BigInt(before.accounts[0]!.confirmedBalance))
+    let r = await t.action(internal.chain.tabReconcile.run, { reader: READER })
+    let invocations = 1
+    while (r.status === 'continuing') {
+      expect(await scheduled()).toEqual([])
+      expect(r.invocation).toBe(invocations)
+      r = await t.action(internal.chain.tabReconcile.run, {
+        reader: READER,
+        resume: r.resume,
+      })
+      invocations++
+    }
+    expect(r.status).toBe('dry_run')
+    expect(invocations).toBe(Math.ceil(404 / CALLS_PER_RUN))
+    expect(rpc.calls()).toBe(404)
+    expect(await scheduled()).toEqual([])
+    expect(await state()).toEqual(before)
+  })
+})
+
+describe('a resume value', () => {
+  it("goes no further unless it names the reader's account and contract as they are now", async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const balance = await t.run(
+      async (ctx) =>
+        (await ctx.db.query('tabAccounts').first())!.confirmedBalance
+    )
+    const rpc = chainAt(BigInt(balance))
+    const first = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+    })
+    expect(first.status).toBe('continuing')
+    if (first.status !== 'continuing') return
+    const reads = rpc.calls()
+    // Another account's id: a copy of this account for another reader.
+    const other = await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...row } = a
+      void _id
+      void _creationTime
+      return ctx.db.insert('tabAccounts', { ...row, readerAddress: WRITER })
+    })
+    for (const snapshot of [
+      { ...first.resume.snapshot, tabAccountId: other },
+      { ...first.resume.snapshot, tabContractId: `C${'B'.repeat(55)}` },
+    ]) {
+      const r = await t.action(internal.chain.tabReconcile.run, {
+        reader: READER,
+        resume: { ...first.resume, snapshot },
+      })
+      expect(r).toMatchObject({ status: 'refused', reason: 'RESUME_MISMATCH' })
+    }
+    // Refused before any contract read.
+    expect(rpc.calls()).toBe(reads)
+    const next = await t.action(internal.chain.tabReconcile.run, {
+      reader: READER,
+      resume: first.resume,
+    })
+    expect(next.status).not.toBe('refused')
+  })
+})
+
+describe('an applying chain whose account changes between invocations', () => {
+  it('ends with the refusal in the result line, schedules nothing more and writes nothing', async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const before = await account(t)
+    const rpc = chainAt(BigInt(before.confirmedBalance))
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const first = await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+      note: 'Ticket 1',
+    })
+    expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
+    const reads = rpc.calls()
+    // The account is replaced (a restore, say) before the next invocation.
+    const replaced = await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      const { _id, _creationTime, ...row } = a
+      void _creationTime
+      await ctx.db.delete(_id)
+      return ctx.db.insert('tabAccounts', row)
+    })
+    const stored = await t.run((ctx) => ctx.db.get(replaced))
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+
+    const lines = logged.filter((l) => l.startsWith('tabReconcile.run result'))
+    expect(lines).toHaveLength(1)
+    const parsed = JSON.parse(
+      lines[0]!.slice('tabReconcile.run result '.length)
+    )
+    expect(parsed).toMatchObject({
+      reader: READER,
+      invocation: 2,
+      result: { status: 'refused', reason: 'RESUME_MISMATCH' },
+    })
+    // Refused before any contract read; no invocation is left waiting.
+    expect(rpc.calls()).toBe(reads)
+    const pending = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+    )
+    expect(pending).toEqual([])
+    expect(await t.run((ctx) => ctx.db.get(replaced))).toEqual(stored)
+  })
+})
+
+describe('an applying chain whose account is deleted between invocations', () => {
+  it('ends with the refusal in the result line, schedules nothing more and writes no account back', async () => {
+    const t = convexTest(schema, modules)
+    await manyKeysAndPairs(t)
+    const before = await account(t)
+    const rpc = chainAt(BigInt(before.confirmedBalance))
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const first = await t.action(internal.chain.tabReconcile.runApply, {
+      reader: READER,
+      note: 'Ticket 1',
+    })
+    expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
+    const reads = rpc.calls()
+    const vouchers = () => t.run((ctx) => ctx.db.query('tabVouchers').collect())
+    const vouchersBefore = await vouchers()
+    await t.run(async (ctx) => {
+      const a = (await ctx.db.query('tabAccounts').first())!
+      await ctx.db.delete(a._id)
+    })
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+
+    const lines = logged.filter((l) => l.startsWith('tabReconcile.run result'))
+    expect(lines).toHaveLength(1)
+    const parsed = JSON.parse(
+      lines[0]!.slice('tabReconcile.run result '.length)
+    )
+    expect(parsed).toMatchObject({
+      reader: READER,
+      invocation: 2,
+      result: { status: 'refused', reason: 'RESUME_MISMATCH' },
+    })
+    expect(rpc.calls()).toBe(reads)
+    const pending = await t.run(async (ctx) =>
+      (await ctx.db.system.query('_scheduled_functions').collect()).filter(
+        (f) => f.state.kind === 'pending' || f.state.kind === 'inProgress'
+      )
+    )
+    expect(pending).toEqual([])
+    // No account was written back, and the pairs are as they were.
+    expect(await t.run((ctx) => ctx.db.query('tabAccounts').collect())).toEqual(
+      []
+    )
+    expect(await vouchers()).toEqual(vouchersBefore)
+  })
+})
+
 describe('a read that is refused and read again', () => {
-  it('after STALE_READ the next read waits for the next invocation: one read per invocation, three attempts, the refusal in the logs', async () => {
+  it('after STALE_READ the next read waits for the next invocation: one read per invocation, three attempts, the refusal in the logs and in the answer', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
     await tip(t, s, { cents: 10, keyId: 0 })
@@ -169,8 +352,19 @@ describe('a read that is refused and read again', () => {
     expect(first).toMatchObject({ status: 'continuing', invocation: 1 })
     // The first read and its check, and no second read in this invocation.
     expect(rpc.calls()).toBe(9)
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    // The caller calls again with each resume.
+    let last = first
+    while (last.status === 'continuing') {
+      last = await t.action(internal.chain.tabReconcile.run, {
+        reader: READER,
+        resume: last.resume,
+      })
+    }
     expect(rpc.calls()).toBe(27)
+    expect(last).toMatchObject({
+      status: 'refused',
+      reason: 'STALE_READ',
+    })
     const line = logged.find((l) => l.startsWith('tabReconcile.run result'))!
     const parsed = JSON.parse(line.slice('tabReconcile.run result '.length))
     expect(parsed.invocation).toBe(3)

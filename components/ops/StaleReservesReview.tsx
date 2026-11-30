@@ -33,8 +33,11 @@ export function StaleReservesReview() {
                 {row.eventId
                   ? ` · event ${row.eventId} · ledger ${row.ledger}`
                   : ''}
-                {row.fence ? ` · fence ${row.fence}` : ''} · since{' '}
-                {new Date(row.since).toISOString()}
+                {row.fence ? ` · fence ${row.fence}` : ''}
+                {row.fence && row.autoTries > 0
+                  ? ` · automatic checks ${row.autoTries}`
+                  : ''}{' '}
+                · since {new Date(row.since).toISOString()}
               </li>
             ))}
           </ul>

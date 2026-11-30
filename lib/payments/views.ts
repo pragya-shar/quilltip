@@ -10,7 +10,8 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
-import type { OutboxEntry } from './outbox'
+import { NO_ANSWER_MS, type OutboxEntry } from './outbox'
+import { acceptsTabTipsAt } from './tab-state'
 import type {
   ActivityItem,
   ActivityView,
@@ -163,6 +164,8 @@ export function balanceViewOf(input: {
   device: DeviceState
   /** The device state in detail, for the tip button's words. */
   deviceKind?: BalanceView['deviceKind']
+  /** Whether this browser has a lock across tabs (`crossTabLocksSupported`). */
+  locks?: boolean
   online: boolean
   now: number
   /** When the figures were last known current (`useAsOf`). */
@@ -176,13 +179,26 @@ export function balanceViewOf(input: {
     deviceReady: false,
     device: input.device,
     deviceKind: input.deviceKind ?? null,
+    deviceCause:
+      input.deviceKind === 'storage-unavailable'
+        ? input.locks === false
+          ? 'no-lock'
+          : 'no-storage'
+        : null,
     limits: null,
     amounts: [],
     noAmountReason: null,
-    settlement: session?.settlement ?? {
-      enabled: false,
-      expectedWithinMs: LAG_NOTICE_MS,
-    },
+    // `accepting`: tab tips are accepted now, by this clock
+    // (`acceptsTabTipsAt`); `enabled` alone says whether settlement runs.
+    settlement: session?.settlement
+      ? {
+          ...session.settlement,
+          accepting: acceptsTabTipsAt(session.settlement, input.now),
+        }
+      : {
+          enabled: false,
+          expectedWithinMs: LAG_NOTICE_MS,
+        },
     online: input.online,
     network: 'testnet',
     exact: null,
@@ -337,11 +353,15 @@ export function activityItemOf(
 }
 
 /** A tip of this browser the server has not answered yet. */
-export function sendingItemOf(entry: OutboxEntry): ActivityItem {
+
+export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
+  const kept = !entry.meta.articleTitle && !entry.meta.writerName
   return {
     id: `sending:${entry.requestId}`,
     requestId: entry.requestId,
     role: 'reader',
+    // A tip kept through a sign-out keeps no words of its own: a plain
+    // title, and no writer.
     counterparty: { name: entry.meta.writerName, username: null },
     article: {
       id: entry.articleId,
@@ -362,6 +382,11 @@ export function sendingItemOf(entry: OutboxEntry): ActivityItem {
     at: entry.createdAt,
     lagging: false,
     ...(entry.waiting ? { waiting: true as const } : {}),
+    ...(kept ? { kept: true as const } : {}),
+    // A signed tip with no answer after NO_ANSWER_MS is being checked.
+    ...(!entry.waiting && entry.submit && now - entry.createdAt > NO_ANSWER_MS
+      ? { checking: true as const }
+      : {}),
     txHash: null,
     exact: null,
   }
@@ -381,7 +406,7 @@ export function readerItemsOf(input: {
   const sending = unansweredEntries(input.outbox, input.session)
     .filter((e) => !listed.has(e.requestId))
     .sort((a, b) => b.createdAt - a.createdAt)
-    .map(sendingItemOf)
+    .map((entry) => sendingItemOf(entry, input.now))
   return [...sending, ...input.entries.map((e) => activityItemOf(e, input.now))]
 }
 

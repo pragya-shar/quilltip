@@ -11,15 +11,14 @@
 
 import { spawn } from 'child_process'
 import { startFixtureBackend } from '../perf/fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from '../perf/production-app'
+import { fixtureBackendPort, startProductionApp } from '../perf/production-app'
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('CSP_APP_PORT')
-const BASE_URL = `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 
 function run(command: string, args: string[], env: NodeJS.ProcessEnv) {
   return new Promise<number>((resolve) => {
@@ -32,7 +31,8 @@ async function main(): Promise<number> {
   const backend = startFixtureBackend(CONVEX_PORT)
   let app: Awaited<ReturnType<typeof startProductionApp>>
   try {
-    app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+    app = await startProductionApp({ portVar: 'CSP_APP_PORT', backend })
+    if (app) BASE_URL = app.baseUrl
     // The first request to a route compiles its server data; warm the routes
     // so a cold start cannot race the spec's first assertions.
     // The same routes the spec loads (`/articles` and `/login` now only redirect).

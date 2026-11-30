@@ -17,6 +17,48 @@ export const FIRST_LOAD_CEILING_KB = { public: 195, 'signed-in': 195 } as const
 
 /** Where public routes are headed. */
 export const FIRST_LOAD_TARGET_KB = 150
+
+/** The room over an account's base and lines, in KB. */
+export const FIRST_LOAD_ROOM_KB = 1
+/** The most one line of an account may add, in KB. More needs a new
+ * measured base. */
+export const FIRST_LOAD_LINE_MAX_KB = 0.5
+
+/**
+ * Why a first-load budget is what it is: a measured base, one line for each
+ * thing added since, and `FIRST_LOAD_ROOM_KB` of room. The budget is their
+ * sum, rounded up to 0.1 KB (`accountBudgetKb`). A change that adds bytes
+ * adds a line saying what they are, at most `FIRST_LOAD_LINE_MAX_KB`; a
+ * larger change, or many lines, takes a new base from CI's "Page-load
+ * Budget" job, which prints every route's size.
+ */
+export type FirstLoadAccount = {
+  /** The route's first-load size in a CI run, in KB, as the job prints it. */
+  baseKb: number
+  /** Where the base comes from: the commit CI measured. */
+  measuredAt: string
+  /** What was added since the base, one line each. */
+  lines?: readonly { kb: number; what: string }[]
+}
+
+/** The budget an account gives: base, lines and room, up to 0.1 KB. */
+export function accountBudgetKb(account: FirstLoadAccount): number {
+  const sum =
+    account.baseKb +
+    (account.lines ?? []).reduce((total, line) => total + line.kb, 0) +
+    FIRST_LOAD_ROOM_KB
+  return Math.ceil(Math.round(sum * 1000) / 100) / 10
+}
+
+/** The account in words, for a failing check. */
+export function accountText(account: FirstLoadAccount): string {
+  return [
+    `base ${account.baseKb} KB (CI at ${account.measuredAt})`,
+    ...(account.lines ?? []).map((line) => `+ ${line.kb} KB ${line.what}`),
+    `+ ${FIRST_LOAD_ROOM_KB} KB room`,
+    `= ${accountBudgetKb(account)} KB`,
+  ].join('\n      ')
+}
 /** One route of the page-load check. Sizes are compressed KB. */
 export type PageLoadBudget = {
   htmlKb: number
@@ -30,15 +72,20 @@ export type PageLoadBudget = {
    * reported, not gated. The desktop profile is never gated. */
   lcpMobileMs?: number
   /**
-   * `false` only on a signed-in route whose largest paint is drawn from the
-   * browser's session (the session lives in the browser, so the server HTML
-   * cannot hold who is here or their figures). The check then reports, and
+   * `false` only on a route whose largest paint is drawn from what the
+   * browser holds: a signed-in route's session (the server HTML cannot hold
+   * who is here or their figures), or the Write desk's drafts kept on this
+   * device. The check then reports, and
    * does not gate, "LCP element is not in the server HTML"; every other
    * budget stays gated, and the server HTML must still hold the page's
    * heading and reserve the space, so nothing moves when the session
    * resolves (CLS stays gated). Public routes keep the rule.
    */
   lcpInServerHtml?: false
+  /** With `lcpInServerHtml: false` on a public route: its largest paint is
+   * drawn from what this device keeps (the Write desk's drafts, written
+   * signed out too), which no server can know. */
+  deviceHeld?: true
 }
 
 export type PageLoadRoute = {
@@ -56,10 +103,13 @@ export type PerfRoutes = {
    * route as Next.js names it: '/[username]/[slug]', '/shelf'. */
   firstLoad?: readonly {
     route: string
+    /** At most `FIRST_LOAD_CEILING_KB[access]`. With an `account`, exactly
+     * `accountBudgetKb(account)`; without one, the first CI measurement
+     * plus 2 KB. */
     budgetKb: number
-    /** The first CI measurement plus 2 KB, at most
-     * `FIRST_LOAD_CEILING_KB[access]`. */
     access: 'public' | 'signed-in'
+    /** Why the budget is what it is. The foundation's routes have one. */
+    account?: FirstLoadAccount
   }[]
   /** Page-load budget (scripts/perf/page-load-budget.ts). `path` is a real
    * URL on the fixture backend. */

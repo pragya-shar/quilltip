@@ -1,5 +1,6 @@
 // convex/react for the read suite: no backend. The live article answers as
-// `?doc=` says (current by default, changed, tipped or gone); mutations are
+// `?doc=` says (current by default, changed, tipped, gone, or throw: the read
+// fails); mutations are
 // recorded by the fixture server, so the spec can see what was saved.
 import { useSyncExternalStore } from 'react'
 import { getFunctionName, type FunctionReference } from 'convex/server'
@@ -39,7 +40,10 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
   if (args === 'skip') return undefined
   switch (getFunctionName(ref)) {
     // The live check reads the article's id and text version only.
+    // `doc=throw`: the read fails, as a query the server cannot run does.
     case 'articles:getArticleVersion':
+      if (live === 'throw')
+        throw new Error('[fixture] getArticleVersion: Server Error')
       return LIVE_ARTICLE
         ? {
             _id: LIVE_ARTICLE._id,
@@ -50,6 +54,8 @@ export function useQuery(ref: FunctionReference<'query'>, args?: unknown) {
       return ME
     // The reader's own kept lines: the id, offsets and text only.
     case 'highlights:getMyKeptLines':
+      if (kept === 'throw')
+        throw new Error('[fixture] getMyKeptLines: Server Error')
       if (!kept) return NO_ROWS
       // Found in the rendered text once it is on the page.
       if (!keptRows && document.getElementById('read-body'))

@@ -122,8 +122,10 @@ export type PaymentsState = {
   watches: { writer: number; earnings: number }
   /** Mounted payments shells (the root layout mounts one). */
   shells: number
-  /** Waiting tips their reader pressed Send on, for the engine to send. */
-  waitingSends: string[]
+  /** Waiting tips their reader pressed Send on, for the engine to send,
+   * each with the pair the session token named at the press: sent only
+   * under that pair, and cleared with everything of a reader. */
+  waitingSends: { requestId: string; pair: string | null }[]
   /** The user and session the server answered for, `<userId>|<sessionId>`,
    * claimed by the engine (`claim`) before it publishes; null when none. */
   owner: string | null
@@ -142,6 +144,7 @@ const CLEARED = {
   tips: {},
   queuedTaps: {},
   missedTaps: {},
+  waitingSends: [],
   owner: null,
 }
 
@@ -152,7 +155,6 @@ let state: PaymentsState = {
   registrations: {},
   watches: { writer: 0, earnings: 0 },
   shells: 0,
-  waitingSends: [],
   session: null,
 }
 
@@ -368,8 +370,12 @@ export const paymentsStore = {
   /** The reader pressed Send on a tip kept waiting through an account
    * switch: the engine sends it once, if the session still names them. */
   sendWaiting(requestId: string) {
-    if (state.waitingSends.includes(requestId)) return
-    set({ waitingSends: [...state.waitingSends, requestId] })
+    if (state.waitingSends.some((w) => w.requestId === requestId)) return
+    // The pair the token names at this press, read now.
+    paymentsStore.readSession()
+    set({
+      waitingSends: [...state.waitingSends, { requestId, pair: state.session }],
+    })
     engineWanted?.()
   },
   /** The control was pressed again: it no longer says nothing was sent. */

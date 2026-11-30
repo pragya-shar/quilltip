@@ -6,6 +6,9 @@
  *   bun scripts/ci/plan.ts --full [--reason <text>]      print the full plan
  *   bun scripts/ci/plan.ts --github ...                  also write job outputs
  *   bun scripts/ci/plan.ts --github --outputs-only ...   outputs, no job summary
+ *   bun scripts/ci/plan.ts --event <name> --draft <bool> --full-label <bool>
+ *     --attempt <n> [--draft-now <true|false|>] --base <rev> [--head <rev>]
+ *                                                        the plan this run gets
  *   bun scripts/ci/plan.ts --inputs                      print each suite's inputs
  *
  * Each job group has a set of inputs. A group runs when a changed file is one
@@ -319,6 +322,81 @@ export function shardSuiteNames(
         : [name]
     )
     .filter((name) => allSuites.some((s) => s.name === name))
+}
+
+/** The run the workflow is planning, as GitHub describes it. */
+export type RunEvent = {
+  /** `github.event_name`: `push`, `pull_request`, ... */
+  event: string
+  /** The pull request is a draft (false for any other event). */
+  draft: boolean
+  /** The pull request carries the `ci-full` label. */
+  fullLabel: boolean
+  /** `github.run_attempt`: 2 and later are re-runs of every job. */
+  attempt: number
+}
+
+/** How a run is planned: everything, the draft set, or from its changes. */
+export type Mode =
+  | { kind: 'full'; reason: string }
+  | { kind: 'draft'; reason: string }
+  | { kind: 'changes' }
+
+/**
+ * Which plan a run gets. A push runs everything. On a pull request: the
+ * `ci-full` label runs everything, a draft runs only the jobs no plan can
+ * turn off (What changed, Lint & Typecheck, Dependency Audit), a re-run of
+ * every job runs everything, and otherwise the changed files decide. Marking
+ * a draft ready (`ready_for_review`) is a pull request event like any other,
+ * so it gets the plan from its changes on the same head. Required fails for
+ * every draft run, whatever ran (ci.yml), so a draft is never green.
+ */
+export function modeFor(e: RunEvent): Mode {
+  if (e.event !== 'pull_request') return { kind: 'full', reason: e.event }
+  if (e.fullLabel) return { kind: 'full', reason: 'the ci-full label' }
+  if (e.draft) return { kind: 'draft', reason: 'a draft pull request' }
+  if (e.attempt > 1)
+    return {
+      kind: 'full',
+      reason: `re-run of every job (attempt ${e.attempt})`,
+    }
+  return { kind: 'changes' }
+}
+
+/** Whether the pull request is a draft now, and where that was read. */
+export type DraftState = { draft: boolean; source: 'api' | 'event' }
+
+/**
+ * The pull request's draft state for this run. `readNow` is what the
+ * workflow's first step read from the GitHub API (`true`, `false`, or
+ * nothing when it failed). The event payload is the state when the event
+ * was sent: a push and a "ready" mark seconds apart start two runs in one
+ * concurrency group, and the one that survives may carry `draft: true` for
+ * a pull request that is already ready. Only when the API gave no answer
+ * does the payload decide, which at worst plans a draft run that Required
+ * fails.
+ */
+export function draftState(
+  payloadDraft: boolean,
+  readNow: string | undefined
+): DraftState {
+  if (readNow === 'true') return { draft: true, source: 'api' }
+  if (readNow === 'false') return { draft: false, source: 'api' }
+  return { draft: payloadDraft, source: 'event' }
+}
+
+/** Every planned job off: what a draft pull request runs. */
+export function draftPlan(reason: string): Plan {
+  return {
+    app: skip(reason),
+    contracts: skip(reason),
+    contractsIntegration: skip(reason),
+    shards: SHARDS.map((shard) => ({
+      shard,
+      decision: skip(reason),
+      suites: shardSuiteNames(shard),
+    })),
+  }
 }
 
 /** The plan with every job and every shard on. */
@@ -986,8 +1064,29 @@ async function main(argv: string[]): Promise<void> {
   const head = value('--head') ?? 'HEAD'
   let plan: Plan
   let changes: Change[] = []
+  const event = value('--event')
+  const payloadDraft = value('--draft') === 'true'
+  // On a pull request with --draft-now, the draft state is the API's
+  // answer when there is one (draftState); Required reads the same value
+  // from the `draft` output.
+  const draft: DraftState | null =
+    event === 'pull_request' && argv.includes('--draft-now')
+      ? draftState(payloadDraft, value('--draft-now'))
+      : null
+  const mode: Mode | null = event
+    ? modeFor({
+        event,
+        draft: draft ? draft.draft : payloadDraft,
+        fullLabel: value('--full-label') === 'true',
+        attempt: Number(value('--attempt') ?? '1') || 1,
+      })
+    : null
   try {
-    if (argv.includes('--full') || !base) {
+    if (mode?.kind === 'draft') {
+      plan = draftPlan(mode.reason)
+    } else if (mode?.kind === 'full') {
+      plan = fullPlan(mode.reason)
+    } else if (argv.includes('--full') || !base) {
       plan = fullPlan(
         argv.includes('--full')
           ? (value('--reason') ?? 'full run')
@@ -1004,13 +1103,18 @@ async function main(argv: string[]): Promise<void> {
 
   const check = shardCheck()
   plan = withShardCheck(plan, check.problems, check.unsharded)
-  const text = `${table(plan)}\n\n${changes.length} changed files.`
+  const text =
+    `${table(plan)}\n\n${changes.length} changed files.` +
+    (draft
+      ? `\nDraft: ${draft.draft ? 'yes' : 'no'} (from the ${draft.source === 'api' ? 'API' : 'event'}).`
+      : '')
   console.log(text)
   if (argv.includes('--github')) {
     const out = process.env.GITHUB_OUTPUT
     const summary = process.env.GITHUB_STEP_SUMMARY
     if (!out) throw new Error('GITHUB_OUTPUT is not set')
     const lines = Object.entries(outputs(plan)).map(([k, v]) => `${k}=${v}`)
+    if (draft) lines.push(`draft=${draft.draft}`)
     appendFileSync(out, `${lines.join('\n')}\n`)
     if (summary && !argv.includes('--outputs-only'))
       appendFileSync(summary, `### What this change runs\n\n${text}\n`)

@@ -78,4 +78,29 @@ describe('the device state the balance shows', () => {
     ).toMatchObject({ device: 'checking', deviceKind: 'unchecked' })
     expect(balanceViewOf({ ...base, device: 'loading' }).deviceKind).toBeNull()
   })
+
+  it('names why a browser cannot hold a key: no lock across tabs, or no storage', () => {
+    const base = {
+      authLoading: false,
+      signedIn: true,
+      session: undefined,
+      outbox: [],
+      online: true,
+      now: 0,
+      device: 'unavailable' as const,
+      deviceKind: 'storage-unavailable' as const,
+    }
+    expect(balanceViewOf({ ...base, locks: false }).deviceCause).toBe('no-lock')
+    expect(balanceViewOf({ ...base, locks: true }).deviceCause).toBe(
+      'no-storage'
+    )
+    expect(
+      balanceViewOf({
+        ...base,
+        device: 'ready',
+        deviceKind: 'ready',
+        locks: false,
+      }).deviceCause
+    ).toBeNull()
+  })
 })

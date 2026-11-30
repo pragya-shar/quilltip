@@ -1,3 +1,6 @@
+import { registerOutcomes } from './outcomeRegistry'
+import type { MoneyValue } from './figure'
+import type { TipControlPhase } from './tip'
 import type { StopReason } from '@/lib/stellar/v2/tab'
 
 /**
@@ -55,7 +58,6 @@ const outcomes = {
   TAB_ACCOUNT_OTHER_USER: 'refused',
   TAB_INVALID_SIGNATURE: 'refused',
   TAB_RECEIPT_MISMATCH: 'refused',
-  UNAUTHENTICATED: 'refused',
   STOPPED_wrong_tab: 'refused',
   STOPPED_wrong_reader: 'refused',
   STOPPED_malformed: 'refused',
@@ -65,21 +67,34 @@ const outcomes = {
   STOPPED_key_missing: 'refused',
   STOPPED_key_unusable: 'refused',
   STOPPED_ledger_mismatch: 'refused',
-  // A receipt exists for this reference, and differs from this submit:
-  // read it before saying anything (phaseAfterReceipt).
+  // This browser's signing bounds (lib/payments/signBounds.ts): refused
+  // before anything was signed.
+  STOPPED_wrong_writer: 'refused',
+  STOPPED_price_out_of_bounds: 'refused',
+  STOPPED_wrong_token: 'refused',
+  STOPPED_wrong_key: 'refused',
+  STOPPED_wrong_article: 'refused',
+  // A receipt exists for this reference. It may be this tip or another:
+  // phaseAfterReceipt tells them apart once the receipt is read. No code
+  // reads it yet, so today the control says it is checking.
   TAB_DUPLICATE_REFERENCE: 'unknown',
-  // The signed voucher was sent; no answer came. The page reconciles it
-  // with the same request.
+  // The signed voucher was sent; no answer came. It may have been accepted.
+  // No code reads its outcome back yet.
   UNCONFIRMED: 'unknown',
+  // The server checks the session before it looks for an earlier submit of
+  // this request (convex/tabs.ts), so a refused session says nothing about
+  // a submit that left before.
+  UNAUTHENTICATED: 'unknown',
   // Inferred, not confirmed: a tip missing from the newest receipts after
   // its window. It may have been accepted.
   EXPIRED: 'unknown',
   // A throw in the send: today it can come after the submit left.
   ERROR: 'unknown',
-  // The confirmed cases, reported by the payment layer when it has proof
-  // (lib/payments/send-queue.ts):
+  // Refusals the payment layer reports (lib/payments/send-queue.ts):
   // the send threw before the submit was called, so it never left this
-  // device;
+  // device. Known gap: today the payment layer can also report it after a
+  // submit the server accepted, when saving the voucher again for a resend
+  // fails; that is a payment-layer defect, not a rule of this table;
   NOT_SENT: 'refused',
   // the server answered, for this request id, that it was not accepted and
   // its window has ended, so the signed voucher can no longer be accepted.
@@ -99,4 +114,23 @@ export const TIP_OUTCOMES: Readonly<Record<string, TipOutcome>> = outcomes
 /** The outcome of a failure code: its row, else 'unknown'. */
 export function tipOutcome(code: string): TipOutcome {
   return Object.hasOwn(TIP_OUTCOMES, code) ? TIP_OUTCOMES[code]! : 'unknown'
+}
+
+// For the tip control, which reads the table only once it is loaded
+// (system/money/outcomeRegistry.ts).
+registerOutcomes(tipOutcome)
+
+/** The control's phase after a failure with `code`. */
+export function phaseAfterFailure(
+  code: string,
+  amount: MoneyValue,
+  requestId?: string
+): TipControlPhase {
+  const outcome = tipOutcome(code)
+  const request = requestId === undefined ? {} : { requestId }
+  return outcome === 'sent'
+    ? { phase: 'sent', amount, ...request }
+    : outcome === 'unknown'
+      ? { phase: 'checking', amount, ...request }
+      : { phase: 'failed', amount }
 }

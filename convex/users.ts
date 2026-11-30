@@ -7,13 +7,20 @@ import { isArticleListingReady } from './lib/articleListingReady'
 import { syncAvatarUploadReference } from './lib/uploadReferences'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { hasPasskeyAccount } from './lib/passkey/accountOf'
+import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
 import {
   profileBioError,
   profileNameError,
   cleanProfileText,
 } from '../lib/profile/profileRules'
 
-// Get the current authenticated user
+/**
+ * The signed-in caller's own user row, without the password hash, and
+ * `passkeyAccount`: whether their address is, or is becoming, their passkey
+ * account (`hasPasskeyAccount`). Only this query, for the caller's own
+ * account, says it; no public read does. You uses it to say what losing
+ * every passkey means.
+ */
 export const getCurrentUser = query({
   args: {},
   handler: async (ctx) => {
@@ -23,7 +30,10 @@ export const getCurrentUser = query({
     const user = await ctx.db.get(userId)
     if (!user) return null
     const { hashedPassword: _, ...safeUser } = user
-    return safeUser
+    return {
+      ...safeUser,
+      passkeyAccount: await hasPasskeyAccount(ctx, userId),
+    }
   },
 })
 
@@ -80,6 +90,10 @@ export const updateProfile = mutation({
       throw new ConvexError(
         'This address is your Quilltip account. It cannot be removed.'
       )
+    }
+    // Any change of where tips go needs a fresh session (lib/freshSession.ts).
+    if ('stellarAddress' in args && !(await hasFreshSession(ctx, userId))) {
+      throw new ConvexError(SIGN_IN_AGAIN)
     }
 
     // The same rules as the profile forms, so a direct call cannot skip them.
@@ -156,18 +170,6 @@ export const completeOnboarding = mutation({
       onboardingCompleted: true,
       updatedAt: Date.now(),
     })
-  },
-})
-
-// Check if username is available
-export const isUsernameAvailable = query({
-  args: { username: v.string() },
-  handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query('users')
-      .withIndex('by_username', (q) => q.eq('username', args.username))
-      .first()
-    return !existing
   },
 })
 

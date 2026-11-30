@@ -12,6 +12,7 @@ import { getAuthSessionId } from '@convex-dev/auth/server'
 import { v } from 'convex/values'
 import { query, type QueryCtx } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { cachedChainConfig, tabStateClock } from './lib/chain/tabReadiness'
 import {
   listedKeys,
   maxCentsWithin,
@@ -73,6 +74,10 @@ function priceForTips(
  *   drops an optimistic tip from this same snapshot, never counting it twice.
  * - `ledger`: the indexer's latest ledger, for device-key expiry without a
  *   Stellar RPC read.
+ * - `settlement`: whether settlement is on and how long it normally takes,
+ *   and `tabReady`, `tabStateReadAt` and `tabStateMaxSilenceMs`
+ *   (`tabStateClock`): tab tips, opening and top-ups are accepted only while
+ *   `tabReady` holds and the client's clock is within the limit of the read.
  * - `sessionId`: the auth session this answer is for. With `userId` it is
  *   the pair the client binds these figures to, and shows them only while
  *   the browser's session token names the same pair.
@@ -84,7 +89,12 @@ export const session = query({
     if (!me) return null
     const { chain } = me
     const price = await cachedPrice(ctx)
-    const settlement = settlementExpectation()
+    // With the Tab state's read time and the clock limit, so the screens say
+    // tips are paused once it passes, by their own clock (no clock here).
+    const settlement = {
+      ...settlementExpectation(),
+      ...tabStateClock(process.env, await cachedChainConfig(ctx)),
+    }
     const ledger = await cursorClock(ctx, chain)
     const sessionId = await getAuthSessionId(ctx)
     const base = {

@@ -74,11 +74,15 @@ export function BookmarkButton({
       <path d="M6 3h12v18l-6-4-6 4z" />
     </svg>
   )
+  // A guest's bookmark goes to sign-up with this article as the return path,
+  // so each card has its own sign-up address: prefetched, every card in view
+  // fetched the same sign-up page again (#732). A click still opens it.
   if (!user && !isLoading)
     return (
       <Link
         className="article-bookmark"
         href={buildRegisterHref(articleHref(article) + '?bookmark=1')}
+        prefetch={false}
         aria-label={`Bookmark ${article.title}`}
       >
         {icon}

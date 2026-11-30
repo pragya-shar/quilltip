@@ -107,12 +107,16 @@ stellar contract build --locked --package quilltip-tab --features upgrade-probe 
 Run a fuzz target (from `tab/fuzz/`):
 
 ```bash
-cargo +nightly fuzz run settle_vouchers -- -max_total_time=600
+RUSTFLAGS='--cfg curve25519_dalek_backend="serial"' cargo +nightly fuzz run settle_vouchers -- -max_total_time=600
 ```
+
+The `--cfg` keeps `curve25519-dalek` off its AVX-512 backend (RUSTSEC-2026-0620)
+on x86_64. Keep it in `RUSTFLAGS` on every run; cargo-fuzz appends `RUSTFLAGS`
+to its own flags.
 
 On macOS, the OpenZeppelin dependencies fail to link with the coverage symbols.
 Run with `--sanitizer none` and
-`RUSTFLAGS="-C link-arg=-Wl,-undefined,dynamic_lookup"`.
+`RUSTFLAGS='-C link-arg=-Wl,-undefined,dynamic_lookup --cfg curve25519_dalek_backend="serial"'`.
 
 ## Commands
 

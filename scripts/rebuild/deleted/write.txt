@@ -1,3 +1,40 @@
 # Paths the write package deleted, one per line, relative to the
 # repository root (a file or a directory). Owned by that package.
 # scripts/rebuild/deleted-paths.test.ts fails if any of them exists again.
+
+# The earlier editor, its desk and the drafts page (replaced by /write and
+# /write/<id>).
+app/(legacy)/write
+app/(legacy)/drafts
+components/editor
+components/drafts
+# Hooks and modules only they used (the saving rules live on in lib/drafts).
+hooks/useAutoSave.ts
+hooks/useSuspendDialogModalForWallet.ts
+lib/autosave.ts
+lib/draftBackup.ts
+lib/writeDraftUrl.ts
+lib/drafts/draftMetadata.ts
+lib/editor/articleAppearance.ts
+lib/editor/publish-feedback.ts
+# Registration through the legacy wallet provider: replaced by the
+# Publish sheet's own step (components/write/sheets/tips).
+hooks/useArticleChainActions.ts
+# Their specs.
+e2e/article-preview.spec.ts
+e2e/published-article-lock.spec.ts
+e2e/writer-desk.spec.ts
+# Shared legacy components that only the earlier editor still imported.
+components/ui/collapsible.tsx
+components/ui/drawer.tsx
+components/ui/select.tsx
+components/ui/textarea.tsx
+components/ui/tabs.tsx
+components/layout/EditorialSurface.tsx
+components/articles/ArticleReaderHeader.tsx
+components/articles/ShareButtons.tsx
+
+# A second, unsanitised article renderer and its heading helper, used only by
+# the earlier editor (the reader renders through renderReadingHtml).
+components/articles/ArticleReadOnlyBody.tsx
+components/articles/useEnsureHeadingIds.ts

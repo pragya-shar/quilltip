@@ -20,6 +20,12 @@ export const checks: readonly AppCheck[] = [
     command: ['bun', 'scripts/perf/css-layer-order.ts'],
   },
   {
+    // The article route's static files, read from this build's manifest for
+    // the warm-up on Today and the Shelf: none read is a failure.
+    name: 'article route files',
+    command: ['bun', 'scripts/perf/article-route-files-check.ts'],
+  },
+  {
     // Crossing from the legacy pages: the stored theme and the balance
     // item before paint, under the CSP, Chromium and WebKit.
     name: 'crossing into the shell',
@@ -53,6 +59,18 @@ export const checks: readonly AppCheck[] = [
       'test',
       '--config',
       'e2e/fixtures/system/console.config.ts',
+    ],
+  },
+  {
+    // Today, an article, the Shelf and Back with the real route tree and
+    // router: no new document between pages. Chromium and WebKit.
+    name: 'one document between pages',
+    command: [
+      'bunx',
+      'playwright',
+      'test',
+      '--config',
+      'e2e/fixtures/system/page-journey.config.ts',
     ],
   },
 ]

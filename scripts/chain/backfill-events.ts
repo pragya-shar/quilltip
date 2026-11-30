@@ -515,7 +515,7 @@ export async function main(
   log(`backfill: ${stored} stored, ${duplicates} already stored`)
   if (fenced.size > 0) {
     log(
-      `backfill: ${fenced.size} tab account(s) take no tab tip until a reconciliation (chain/tabReconcile:run with the reader):`
+      `backfill: ${fenced.size} tab account(s) take no tab tip until a reconciliation (chain/tabReconcile:run with the reader, then chain/tabReconcile:runApply):`
     )
     for (const reader of [...fenced].sort()) log(`  ${reader}`)
   }

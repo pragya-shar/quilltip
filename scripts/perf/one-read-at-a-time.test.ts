@@ -24,32 +24,57 @@ function backend(ms = 30) {
   return { state, read }
 }
 
+/**
+ * A stand-in backend whose reads end only when the test settles them, so the
+ * test sets the order of reads, hides and requests, not the clock. Each read
+ * sees the state at its start.
+ */
+function backendSettledByHand() {
+  const state = { visible: true, reads: 0 }
+  const open: (() => void)[] = []
+  const read = () => {
+    state.reads += 1
+    const seen = state.visible ? 'visible' : 'hidden'
+    return new Promise<string>((resolve) => open.push(() => resolve(seen)))
+  }
+  /** Ends the oldest open read. */
+  const settle = () => open.shift()!()
+  return { state, read, settle, open: () => open.length }
+}
+
 describe('oneReadAtATime', () => {
   it('gives no request that arrived after a hide the answer "visible"', async () => {
-    const { state, read } = backend()
+    const backend = backendSettledByHand()
     const check = oneReadAtATime<string>()
-    const answers: { arrivedAfterHide: boolean; answer: Promise<string> }[] = []
-    const ask = () =>
-      answers.push({
-        arrivedAfterHide: !state.visible,
-        answer: check('writer/lamp', read).result,
-      })
-    ask() // starts read A, which sees "visible"
-    await tick(5)
-    ask() // arrives during A: waits for the next read
-    await tick(5)
-    state.visible = false // the article is hidden while A runs
-    await tick(5)
-    ask() // arrives after the hide, during A
-    ask()
-    const settled = await Promise.all(
-      answers.map(async (a) => ({ ...a, answer: await a.answer }))
-    )
-    for (const { arrivedAfterHide, answer } of settled)
-      if (arrivedAfterHide) expect(answer).toBe('hidden')
-    expect(settled[0]!.answer).toBe('visible')
-    // Four requests, two reads: A, then one read for everyone who waited.
-    expect(state.reads).toBe(2)
+    // Request A starts read 1, which sees "visible".
+    const a = check('writer/lamp', backend.read).result
+    expect(backend.state.reads).toBe(1)
+    // W arrives while read 1 is open, before the hide. It does not join
+    // read 1, which started before it arrived: it waits for the next read.
+    const w = check('writer/lamp', backend.read).result
+    expect(backend.state.reads).toBe(1)
+    // The article is hidden while read 1 is open.
+    backend.state.visible = false
+    // B, C and D arrive after the hide, while read 1 is open: they wait for
+    // the next read too, with W.
+    const later = [1, 2, 3].map(() => check('writer/lamp', backend.read).result)
+    const answered: string[] = []
+    for (const answer of [w, ...later])
+      void answer.then((value) => answered.push(value))
+    expect(backend.state.reads).toBe(1)
+    // Read 1 ends: A gets its answer, and read 2 starts for W, B, C and D.
+    backend.settle()
+    await expect(a).resolves.toBe('visible')
+    // Read 1's answer reaches no request that arrived while it ran.
+    expect(answered).toEqual([])
+    expect(backend.state.reads).toBe(2)
+    // Read 2 ends: W, B, C and D get its answer, read after they arrived.
+    backend.settle()
+    expect(await w).toBe('hidden')
+    expect(await Promise.all(later)).toEqual(['hidden', 'hidden', 'hidden'])
+    // Five requests, two reads, and none left open.
+    expect(backend.state.reads).toBe(2)
+    expect(backend.open()).toBe(0)
   })
 
   it('keeps at most one read in flight per key, however many requests', async () => {

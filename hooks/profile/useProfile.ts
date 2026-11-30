@@ -18,6 +18,9 @@ export type ProfileView =
       profile: ProfileFields
       /** What the server has. */
       saved: ProfileFields
+      /** The account's address is, or is becoming, its passkey account;
+       * null when the backend does not say (one older than the field). */
+      passkeyAccount: boolean | null
     }
 
 /** The signed-in person's own profile (`users.getCurrentUser`). */
@@ -39,5 +42,11 @@ export function useProfile(): ProfileView {
     username: user.username,
     avatar: user.avatar ?? null,
   }
-  return { status: 'ready', saved, profile: withPending(saved, edits) }
+  return {
+    status: 'ready',
+    saved,
+    profile: withPending(saved, edits),
+    passkeyAccount:
+      typeof user.passkeyAccount === 'boolean' ? user.passkeyAccount : null,
+  }
 }

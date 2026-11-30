@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test'
 // redirects, CSP) is e2e/today-app.spec.ts.
 
 const TITLE = 'The Lamp on Orchard Street'
-const TESTNET = 'Quilltip runs on Stellar testnet. Tips are practice money.'
+const TESTNET = 'Quilltip runs on Stellar testnet. Tips have no cash value.'
 const SENTENCE =
   'The lamp on Orchard Street came on every evening at a quarter past six'
 const PLACE = {
@@ -347,9 +347,10 @@ test.describe('a phone too short for the whole opening', () => {
         )
         return {
           bottom: link.getBoundingClientRect().bottom,
-          bar: document
-            .querySelector('.qt-navbar__list')!
-            .getBoundingClientRect().top,
+          // The bar's whole box: its paper fade starts here.
+          bar: document.querySelector('.qt-navbar')!.getBoundingClientRect()
+            .top,
+          level: document.documentElement.getAttribute('data-today-fit'),
           paragraph: Number(/#s-(\d+)-0$/.exec(link.href)?.[1]),
           hidden,
           titleLines:
@@ -362,7 +363,10 @@ test.describe('a phone too short for the whole opening', () => {
         }
       })
       if (title) expect(Math.round(at.titleLines)).toBeGreaterThanOrEqual(3)
-      expect(at.bottom).toBeLessThanOrEqual(at.bar)
+      // Read more clears the bar's fade, unless even the floor (the last
+      // level, 20 words) does not: then the floor stays and Read more
+      // needs a scroll.
+      if (at.level !== '3') expect(at.bottom).toBeLessThanOrEqual(at.bar)
       // Read more starts at or before the first word not shown.
       if (at.hidden >= 0) expect(at.paragraph).toBeLessThanOrEqual(at.hidden)
       // Shortened before the first paint: nothing moved.
@@ -388,6 +392,29 @@ test.describe('a phone too short for the whole opening', () => {
     )
   })
 
+  test('at 390 x 844 the opening shows whole or at its first cut, clear of the bar (Chromium)', async ({
+    page,
+    browserName,
+  }) => {
+    // The common phone size, in one engine whose fonts are the bundled
+    // ones on every machine. WebKit's line breaks differ between machines.
+    test.skip(browserName !== 'chromium', 'Chromium only')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    const level = await page.evaluate(
+      () => document.documentElement.getAttribute('data-today-fit') ?? '0'
+    )
+    // The whole opening, or its first shorter level.
+    expect(['0', '1']).toContain(level)
+    const readMore = page
+      .getByRole('article')
+      .getByRole('link', { name: /^Read more: / })
+    await expect(readMore).toBeVisible()
+    const box = (await readMore.boundingBox())!
+    const bar = (await page.locator('.qt-navbar').boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
+  })
+
   test('an arrival from inside the app fits the opening too, and clears an old level', async ({
     page,
   }) => {
@@ -406,7 +433,7 @@ test.describe('a phone too short for the whole opening', () => {
     await expect(readMore).toBeVisible()
     await expect(root).toHaveAttribute('data-today-fit', fresh)
     const box = (await readMore.boundingBox())!
-    const bar = (await page.locator('.qt-navbar__list').boundingBox())!
+    const bar = (await page.locator('.qt-navbar').boundingBox())!
     expect(box.y + box.height).toBeLessThanOrEqual(bar.y)
     // Tall enough: the old level goes, and the whole opening shows.
     await page.setViewportSize({ width: 390, height: 1000 })
@@ -442,6 +469,70 @@ test.describe('a phone too short for the whole opening', () => {
       )
     })
   })
+})
+
+test.describe('an opening whose first sentence is long', () => {
+  // The opening sentence runs past 60 words, so no shorter level ends at a
+  // sentence: each ends at a word with "…", and none shows fewer than 20.
+  for (const [width, height] of [
+    [360, 740],
+    [375, 812],
+    [390, 844],
+  ] as const) {
+    test(`at ${width} x ${height} it opens on reading, never on the faded line alone`, async ({
+      page,
+    }) => {
+      await watchShifts(page)
+      await page.setViewportSize({ width, height })
+      await page.goto('/?data=sentence')
+      const at = await page.evaluate(() => {
+        const prose = document.querySelector('.qt-today__prose')!
+        // The text a reader sees: every shown run, in order.
+        let text = ''
+        const walk = (node: Node) => {
+          for (const child of node.childNodes) {
+            if (child.nodeType === Node.TEXT_NODE) text += child.textContent
+            else if (
+              child instanceof Element &&
+              getComputedStyle(child).display !== 'none'
+            )
+              walk(child)
+          }
+        }
+        for (const p of prose.children) {
+          if (getComputedStyle(p).display === 'none') continue
+          walk(p)
+          text += ' '
+        }
+        const link = [
+          ...document.querySelectorAll<HTMLAnchorElement>(
+            '.qt-today__onward a'
+          ),
+        ].find((a) => a.getBoundingClientRect().height > 0)!
+        const title = document.querySelector('#today-title')!
+        return {
+          text: text.trim(),
+          level: document.documentElement.getAttribute('data-today-fit'),
+          bottom: link.getBoundingClientRect().bottom,
+          bar: document.querySelector('.qt-navbar')!.getBoundingClientRect()
+            .top,
+          titleLines:
+            title.getBoundingClientRect().height /
+            parseFloat(getComputedStyle(title).lineHeight),
+        }
+      })
+      const words = at.text.split(/\s+/).filter(Boolean)
+      expect(words.length).toBeGreaterThanOrEqual(20)
+      // It ends after a sentence, or at a whole word with "…", never
+      // straight after a comma.
+      expect(at.text).toMatch(/(\p{L}…|[.!?])$/u)
+      // Read more clears the bar, unless the floor itself does not.
+      if (at.level !== '3') expect(at.bottom).toBeLessThanOrEqual(at.bar)
+      expect(Math.round(at.titleLines)).toBeLessThanOrEqual(3)
+      expect(await titleTop(page)).toBe(await firstTop(page))
+      expect(await shift(page)).toBe(0)
+    })
+  }
 })
 
 test.describe('a wide screen', () => {

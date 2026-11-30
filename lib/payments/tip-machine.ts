@@ -7,12 +7,25 @@
  * `job` is what the runtime knows about the tip in flight (from its own send
  * or, after a reload, from the session listing the request as accepted).
  */
+import { tipOutcome } from '@/system/money/tipOutcome'
 import { formatMoney, tipAmount } from './money'
-import type { Cents, Money, TipPhase } from './types'
+import type { Cents, FoundTip, Money, TipPhase } from './types'
 
+/**
+ * - `checking`: the signed voucher may have reached the server and no
+ *   answer came; the same request is reconciled (lib/payments/reconcile.ts).
+ * - `sent`: accepted, with its receipt when the server's answer gave it.
+ * - `found`: a receipt exists for the request, and it is not this tip.
+ * - `failed`: its code's outcome decides (`tipOutcome`): a refusal is
+ *   final; any other code is still not known.
+ */
 export type JobStatus =
   | { status: 'sending' }
-  | { status: 'sent' }
+  | { status: 'checking' }
+  | { status: 'sent'; receiptId?: string }
+  | { status: 'found'; receipt: FoundTip }
+  /** Not known, and it can no longer be found out here: not a refusal. */
+  | { status: 'unconfirmed' }
   | { status: 'failed'; code: string }
 
 export type TapCheck = {
@@ -36,7 +49,16 @@ export function onTap(
 ): TapDecision {
   // Double tap: one tip in flight at a time, and none while the last one
   // still shows as just accepted.
-  if (phase.phase === 'sending' || phase.phase === 'sent')
+  // Not known yet: nothing new is sent for that press, and none beside it.
+  // Could not be confirmed: the tip may have gone through, so a press on
+  // the control sends nothing; a new tip goes only through the reader's
+  // separate choice (`TipController.tipAgain`).
+  if (
+    phase.phase === 'sending' ||
+    phase.phase === 'sent' ||
+    phase.phase === 'checking' ||
+    phase.phase === 'unconfirmed'
+  )
     return { send: false, phase }
   const amount = tipAmount(cents)
   if (check.unavailable) return { send: false, phase }
@@ -81,14 +103,43 @@ export function onOnline(phase: TipPhase, online: boolean): TipPhase {
   return online && phase.phase === 'offline' ? { phase: 'idle' } : phase
 }
 
-/** The phase once the runtime reports on the tip in flight. */
+/**
+ * The phase once the runtime reports on the tip in flight. A tip not known
+ * yet (`checking`) is ended only by its own request: as sent, as found, or
+ * as a confirmed refusal. A code that is not a refusal never reads as one.
+ */
 export function onJob(phase: TipPhase, job: JobStatus | undefined): TipPhase {
-  if (phase.phase !== 'sending' || !job) return phase
-  if (job.status === 'sent')
-    return { phase: 'sent', requestId: phase.requestId, amount: phase.amount }
-  if (job.status === 'failed')
-    return { phase: 'failed', code: job.code, amount: phase.amount }
-  return phase
+  if (!job) return phase
+  if (phase.phase !== 'sending' && phase.phase !== 'checking') return phase
+  const { requestId, amount } = phase
+  switch (job.status) {
+    case 'sent':
+      return { phase: 'sent', requestId, amount }
+    case 'found':
+      return { phase: 'found', receipt: job.receipt }
+    case 'unconfirmed':
+      return { phase: 'unconfirmed', amount }
+    case 'checking':
+      return phase.phase === 'checking'
+        ? phase
+        : { phase: 'checking', requestId, amount }
+    case 'failed':
+      return tipOutcome(job.code) === 'refused'
+        ? { phase: 'failed', code: job.code, amount }
+        : phase.phase === 'checking'
+          ? phase
+          : { phase: 'checking', requestId, amount }
+    default:
+      // A resend of the same request keeps "checking" until it ends.
+      return phase
+  }
+}
+
+/** Phases a job still moves: a tip in flight, or one not known yet. */
+export function awaitsJob(
+  phase: TipPhase
+): phase is Extract<TipPhase, { phase: 'sending' | 'checking' }> {
+  return phase.phase === 'sending' || phase.phase === 'checking'
 }
 
 /** "Tip $1", "Tip this line $1", "Sending $1", "Sent $1", "Try again". */
@@ -105,6 +156,8 @@ export function tipLabel(
       return `Sent ${short(phase.amount)}`
     case 'failed':
       return 'Try again'
+    case 'checking':
+      return `Checking your tip ${short(phase.amount)}`
     case 'offline':
       return 'Offline'
     default:

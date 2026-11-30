@@ -23,9 +23,10 @@
  *   an event belongs to the token of the contract that emitted it.
  *
  * For a deployment with one balance contract, the row `chainConfig` already
- * keeps reads as that contract's state (`stateFromChainConfig`), and the
- * token's readiness is exactly what `evaluateTabReadiness` gives today (a
- * test compares).
+ * keeps reads as that contract's state (`stateFromChainConfig`). Where the
+ * Tab's own token was read and is the registry's, the token's readiness is
+ * exactly what `evaluateTabReadiness` gives today (a test compares); where
+ * it was never read, the token is not ready.
  */
 import type { Doc } from '../../_generated/dataModel'
 import type { TokenId } from '../../../lib/tokens/registry'
@@ -162,29 +163,22 @@ export function mergeContractRead(
 
 /**
  * The single contract's state, from the row `chainConfig` already keeps.
- * Its token is taken as the configured one (`token`, the deployment's
- * default token): before tokens the refresh did not read `config().token`,
- * and a deployment with one contract keeps that meaning. Null when the row
- * has no balance contract.
- *
- * Only for a deployment with one balance contract. The token here is the
- * settings' word, not a read of what the contract holds, so the token
- * check always passes for this state. Before any caller uses it where
- * `BALANCE_CONTRACTS` lists contracts, the refresh must keep the Tab
- * config's own `token` field on the row and this function must compare
- * that; or it must leave `tokenContractId` unset when the list is set, so
- * the token reads as not checked and is not ready.
+ * Its token is what the Tab's own `config().token` read
+ * (`tabTokenContractId`), never the settings' word: a row on which no
+ * token was ever read has no token, so the token check reads `unread` and
+ * the token is not ready. Null when the row has no balance contract.
  */
 export function stateFromChainConfig(
-  config: Doc<'chainConfig'> | null,
-  token: Pick<HeldToken, 'sac'>
+  config: Doc<'chainConfig'> | null
 ): TabContractState | null {
   if (!config || !config.tabContractId) return null
   return {
     network: config.network,
     chainEpoch: config.chainEpoch,
     tabContractId: config.tabContractId,
-    tokenContractId: token.sac,
+    ...(config.tabTokenContractId === undefined
+      ? {}
+      : { tokenContractId: config.tabTokenContractId }),
     ...(config.tabAcceptorKeys === undefined
       ? {}
       : { acceptorKeys: config.tabAcceptorKeys }),
@@ -211,12 +205,12 @@ export function contractTokenCheck(
   return state.tokenContractId === token.sac ? 'ok' : 'mismatch'
 }
 
-/** The causes of `evaluateTabReadiness`, and the token check's own. */
-export const TOKEN_READINESS_CAUSES = [
-  ...TAB_READINESS_CAUSES,
-  'token_mismatch',
-] as const
-export type TokenReadinessCause = TabReadinessCause | 'token_mismatch'
+/**
+ * The causes of `evaluateTabReadiness`, which ends with the token check's
+ * own (`token_mismatch`).
+ */
+export const TOKEN_READINESS_CAUSES = TAB_READINESS_CAUSES
+export type TokenReadinessCause = TabReadinessCause
 
 export type TokenReadiness = {
   tokenId: TokenId
@@ -224,13 +218,17 @@ export type TokenReadiness = {
   ready: boolean
   /** In check order. Only operators and the logs see causes. */
   causes: TokenReadinessCause[]
+  /** When the contract's state was last read whole; null when never. */
+  stateReadAt: number | null
+  /** When the state was last refreshed; null with no state. */
+  refreshedAt: number | null
 }
 
 /**
  * Whether tips in one token can be offered now: `evaluateTabReadiness` on
  * the token's own contract and its cached state, then the token check.
  *
- * - No state, or a state of another contract or another network:
+ * - No state, or a state of another contract, network or epoch:
  *   `config_missing`.
  * - A state whose token was never read counts as incomplete:
  *   `config_missing`. One whose token is another token's contract:
@@ -239,26 +237,37 @@ export type TokenReadiness = {
 export function tokenReadiness(
   env: EnvLike,
   token: HeldToken,
-  state: TabContractState | null
+  state: TabContractState | null,
+  now?: number
 ): TokenReadiness {
+  const chain = readChainEnv(env)
+  // Only this deployment's own state counts: its contract, network and
+  // epoch. Another epoch's values, and their times, never show.
   const own =
     state &&
     state.tabContractId === token.balanceContract &&
-    state.network === readChainEnv(env).network
+    state.network === chain.network &&
+    state.chainEpoch === chain.chainEpoch
       ? state
       : null
   // The existing rule reads the contract from the settings and the state
   // from a `chainConfig` row: give it this token's contract and state.
+  // With `now` (an operation that adds funds or acceptances), the clock
+  // limit `TAB_STATE_MAX_SILENCE_MS` applies, as for the single contract.
+  // Reads pass no time.
   const base = evaluateTabReadiness(
     { ...env, TAB_CONTRACT_ID: token.balanceContract },
-    own ? asChainConfig(own) : null
+    own ? asChainConfig(own) : null,
+    now
   )
   const causes: TokenReadinessCause[] = [...base.causes]
   const check = contractTokenCheck(own, token)
   if (check === 'unread' && !causes.includes('config_missing')) {
     causes.push('config_missing')
   }
-  if (check === 'mismatch') causes.push('token_mismatch')
+  if (check === 'mismatch' && !causes.includes('token_mismatch')) {
+    causes.push('token_mismatch')
+  }
   causes.sort(
     (a, b) =>
       TOKEN_READINESS_CAUSES.indexOf(a) - TOKEN_READINESS_CAUSES.indexOf(b)
@@ -268,6 +277,8 @@ export function tokenReadiness(
     tabContractId: token.balanceContract,
     ready: causes.length === 0,
     causes,
+    stateReadAt: own?.stateReadAt ?? null,
+    refreshedAt: own?.refreshedAt ?? null,
   }
 }
 
@@ -292,7 +303,8 @@ function asChainConfig(state: TabContractState): Doc<'chainConfig'> {
  */
 export function readinessByToken(
   env: EnvLike,
-  states: readonly TabContractState[]
+  states: readonly TabContractState[],
+  now?: number
 ): TokenReadiness[] {
   const chain = readChainEnv(env)
   return heldDeploymentTokens(env).map((token) =>
@@ -304,7 +316,8 @@ export function readinessByToken(
           state.tabContractId === token.balanceContract &&
           state.network === chain.network &&
           state.chainEpoch === chain.chainEpoch
-      ) ?? null
+      ) ?? null,
+      now
     )
   )
 }

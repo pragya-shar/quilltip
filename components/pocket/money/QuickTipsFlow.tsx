@@ -26,6 +26,7 @@ import {
   QUICK_TIPS_DEFINITION,
   LEDGER_FINE_PRINT,
   TURN_OFF_LATER,
+  balanceQuickTipsLine,
   feeRow,
   feeSpoken,
   fromRow,
@@ -68,11 +69,15 @@ type Step =
  */
 export function QuickTipsFlow({
   services,
+  heading,
   tip,
   limitReached,
   close,
 }: {
   services: AddMoneyServices
+  /** "Set up quick tips on this device", or Renew. A browser that cannot
+   * keep quick tips is offered no set-up, and no heading of its own. */
+  heading: string
   /** The tip the reader wanted, when a tip opened the sheet. */
   tip: Money | null
   limitReached: boolean
@@ -155,6 +160,20 @@ export function QuickTipsFlow({
   useEffect(() => {
     if (step.at !== 'checking' || !reading || variant) return
     if (!reading.address || reading.device === null) return
+    // This browser cannot keep a key: no set-up to offer, and no Try again.
+    if (reading.device === 'storage-unavailable') {
+      setStep({
+        at: 'problem',
+        view: {
+          body: balanceQuickTipsLine({
+            kind: 'unavailable',
+            cause: reading.deviceCause ?? 'no-storage',
+          }),
+          action: 'none',
+        },
+      })
+      return
+    }
     const why = quickTipsVariant(reading.device, limitReached)
     setVariant(why)
     // Already sent and being confirmed: a second approval is never asked.
@@ -195,8 +214,9 @@ export function QuickTipsFlow({
       services
         .approve(prepared, reading.address)
         .then(async (signed) => {
-          // Cancelled while the wallet was open: never sent.
-          if (!isCurrent(n)) return
+          // Cancelled while the wallet was open: never sent, and its
+          // reservation goes.
+          if (!isCurrent(n)) return services.drop(prepared, reading.address!)
           setStep({ at: 'setting-up', prepared, slow: false, polled: null })
           const hash = await services.submit(signed, prepared)
           const result = await services.poll(
@@ -418,6 +438,13 @@ export function QuickTipsFlow({
         </Button>
       </>
     )
+  } else if (step.at === 'problem' && step.view.action === 'none') {
+    // Nothing to try again: the sheet's own Close is the one way out.
+    body = (
+      <>
+        <p className="qt-add__body">{step.view.body}</p>
+      </>
+    )
   } else if (step.at === 'problem') {
     body = (
       <>
@@ -451,10 +478,17 @@ export function QuickTipsFlow({
   }
 
   return (
-    <div className="qt-add" ref={settle} data-step={step.at}>
-      <div ref={message} tabIndex={-1} className="qt-add__content">
-        {body}
+    <>
+      {/* A browser that cannot keep quick tips is offered no set-up: the
+          sheet's own title, "Quick tips", is the one heading. */}
+      {reading?.device === 'storage-unavailable' ? null : (
+        <h3 className="qt-add__heading">{heading}</h3>
+      )}
+      <div className="qt-add" ref={settle} data-step={step.at}>
+        <div ref={message} tabIndex={-1} className="qt-add__content">
+          {body}
+        </div>
       </div>
-    </div>
+    </>
   )
 }

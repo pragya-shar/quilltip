@@ -75,9 +75,12 @@
     local('Liberation Serif Bold'), local('LiberationSerif-Bold');
   font-weight: 625 674;
   font-style: normal;
-  size-adjust: 117.08%;
-  ascent-override: 100.53%;
-  descent-override: 26.31%;
+  /* 2 percent narrower than computed: CI measured this band about 2
+   * percent wide in both engines (1.017 to 1.025). The vertical metrics are
+   * scaled back, so line heights do not change. */
+  size-adjust: 114.78%;
+  ascent-override: 102.54%;
+  descent-override: 26.84%;
   line-gap-override: 0%;
 }
 @font-face {

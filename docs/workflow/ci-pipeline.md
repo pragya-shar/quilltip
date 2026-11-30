@@ -65,12 +65,60 @@ The inputs come from the code, computed on every run:
 - Pushes to `main` and the overhaul branches run everything, so a merge that
   the filter judged wrongly shows on the branch's own run.
 
+## Draft pull requests
+
+- A push to a draft runs only What changed, Lint & Typecheck and Dependency
+  Audit. Every planned job (the builds, the page-load and font checks, the
+  browser suites and both contract jobs) is skipped, also on Re-run all jobs.
+- Required fails on every draft run, whatever ran: a job skipped by its
+  condition reports success to GitHub, so Required is the one check that
+  refuses a draft.
+- Marking the draft ready starts a run (`ready_for_review`) that plans from
+  the changes on the same head, as any ready pull request's push does. That
+  run is the one Required can pass.
+- Whether the pull request is a draft is read from the GitHub API when What
+  changed runs, not from the event. A push and a mark-ready seconds apart
+  start two runs in one concurrency group. The one that survives may carry
+  the older draft flag in its event, but it plans from the state at that
+  moment.
+- What changed's first step reads the state with the runner's `gh`, before
+  any of the pull request's code is checked out or run. So only that step
+  has the token. The plan takes its answer as an argument (`draftState` in
+  `scripts/ci/plan.ts`), and Required reads the value the plan used from
+  What changed's `draft` output.
+- When the API gives no answer (an error, a refusal or a hang of more than a
+  minute), the event decides. Then a draft flag gives the draft set and a
+  failed Required, never fewer jobs on a green run. Required fails closed:
+  only `false` counts as ready.
+- The `ci-full` label also runs everything on a draft, for an early full run;
+  Required still fails until the pull request is marked ready. Adding the
+  label starts no run: it applies from the next push, reopen or mark-ready.
+- **Re-run all jobs** on a draft keeps the draft plan while it is a draft.
+  A re-run reads the draft state again, but its labels are the ones its
+  event had.
+- Do not re-run an old draft run after marking the pull request ready:
+  push, or mark the pull request ready again. The old run shares the pull
+  request's concurrency group, so it cancels the ready run.
+  - **Re-run all jobs** then reads the pull request as ready and runs
+    everything (attempt 2), which takes longer.
+  - **Re-run failed jobs** re-runs only Required, with the draft value of
+    the first attempt, so it puts a failed Required back.
+- A problem in the shard list gives a draft the full plan, as it does every
+  run (more jobs, never fewer).
+- What a draft does not tell its author: the production build, the
+  page-load budget, font fallbacks, both local-auth jobs, every fixture shard
+  and both contracts jobs. They run once the pull request is marked ready, or
+  with the `ci-full` label and a push.
+- The choice is `modeFor` in `scripts/ci/plan.ts`; a push to `main` or an
+  overhaul branch still runs everything.
+
 ## A full run on a pull request
 
 - **Re-run failed jobs** keeps the first plan, so it is not a full run.
 - The `ci-full` label: every later push to the pull request runs everything,
   until the label is removed. Adding the label starts no run by itself, so
-  push or choose Re-run all jobs after adding it.
+  push after adding it. On a ready pull request Re-run all jobs runs
+  everything anyway; on a draft a re-run keeps the draft plan (above).
 - **Re-run all jobs** on the run's page, for one run: from attempt 2 on, What
   changed plans everything.
 

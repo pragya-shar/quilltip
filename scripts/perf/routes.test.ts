@@ -19,7 +19,13 @@ import {
   FIRST_LOAD_ROUTES,
   forbiddenModules,
 } from './first-load'
-import { FIRST_LOAD_CEILING_KB, FIRST_LOAD_TARGET_KB } from './routes/types'
+import {
+  FIRST_LOAD_CEILING_KB,
+  FIRST_LOAD_LINE_MAX_KB,
+  FIRST_LOAD_TARGET_KB,
+  accountBudgetKb,
+  accountText,
+} from './routes/types'
 import {
   LEGACY_FIRST_LOAD,
   LEGACY_FONT_FALLBACK,
@@ -80,6 +86,82 @@ describe('measured routes from scripts/perf/routes', () => {
     }
   })
 
+  it('gives each budget with an account exactly what the account adds up to', () => {
+    for (const entry of SURFACE_FIRST_LOAD) {
+      if (!entry.account) continue
+      const { account } = entry
+      expect(account.baseKb, entry.route).toBeGreaterThan(0)
+      expect(account.measuredAt, entry.route).toMatch(/^[0-9a-f]{7,40}$/)
+      for (const line of account.lines ?? []) {
+        expect(line.what.trim(), entry.route).not.toBe('')
+        expect(line.kb, `${entry.route}: ${line.what}`).toBeGreaterThan(0)
+        expect(
+          line.kb,
+          `${entry.route}: one line adds at most ${FIRST_LOAD_LINE_MAX_KB} KB; take a new measured base instead`
+        ).toBeLessThanOrEqual(FIRST_LOAD_LINE_MAX_KB)
+      }
+      expect(
+        entry.budgetKb,
+        `${entry.route}: the budget is its account:\n      ${accountText(account)}`
+      ).toBe(accountBudgetKb(account))
+    }
+  })
+
+  it('gives every foundation route an account', () => {
+    for (const entry of PERF_ROUTE_PACKAGES.foundation.firstLoad ?? [])
+      if (SURFACE_FIRST_LOAD.includes(entry))
+        expect(entry.account, entry.route).toBeDefined()
+  })
+
+  // Budgets set before accounts, as they were then. A pull request that
+  // changes one of these gives that route an account (and removes it here);
+  // no budget changes without one.
+  const UNACCOUNTED_KB: Record<string, number> = {
+    '/pocket': 187,
+    '/[username]/[slug]': 195,
+    '/shelf': 195,
+    '/signin': 190,
+    '/signin/reset': 188,
+    '/': 195,
+    '/you': 188,
+  }
+
+  it('changes no budget without an account', () => {
+    for (const entry of SURFACE_FIRST_LOAD) {
+      if (entry.account) {
+        expect(UNACCOUNTED_KB[entry.route], entry.route).toBeUndefined()
+        continue
+      }
+      expect(
+        entry.budgetKb,
+        `${entry.route}: a changed first-load budget needs an account (FirstLoadAccount in scripts/perf/routes/types.ts): CI's base, a line naming what was added, 1 KB of room`
+      ).toBe(UNACCOUNTED_KB[entry.route])
+    }
+  })
+
+  it('adds an account up: base, lines, 1 KB of room, up to 0.1 KB', () => {
+    expect(accountBudgetKb({ baseKb: 187.0, measuredAt: 'abcdef1' })).toBe(188)
+    expect(
+      accountBudgetKb({
+        baseKb: 187.04,
+        measuredAt: 'abcdef1',
+        lines: [
+          { kb: 0.4, what: 'a' },
+          { kb: 0.3, what: 'b' },
+        ],
+      })
+    ).toBe(188.8)
+    expect(
+      accountText({
+        baseKb: 187,
+        measuredAt: 'abcdef1',
+        lines: [{ kb: 0.4, what: 'the sign-in title' }],
+      })
+    ).toBe(
+      'base 187 KB (CI at abcdef1)\n      + 0.4 KB the sign-in title\n      + 1 KB room\n      = 188.4 KB'
+    )
+  })
+
   it('names page-load and font routes once, at real paths', () => {
     for (const list of [SURFACE_PAGE_LOAD, SURFACE_FONT_FALLBACK]) {
       const names = list.map((e) => e.name)
@@ -115,7 +197,7 @@ describe('measured routes from scripts/perf/routes', () => {
   })
 
   it('keeps the shell reading page measured, at the public limits', () => {
-    expect(FIRST_LOAD_BUDGET_KB['/system/reading']).toBe(189)
+    expect(FIRST_LOAD_BUDGET_KB['/system/reading']).toBe(188)
     const reading = SURFACE_PAGE_LOAD.find((e) => e.path === '/system/reading')
     expect(reading?.budget).toMatchObject({ cls: 0.05, lcpMobileMs: 2000 })
   })
@@ -135,6 +217,13 @@ describe('payments code in a first load', () => {
     ).toEqual([])
     expect(forbiddenModules([engine], '/system/reading')).toHaveLength(1)
     expect(forbiddenModules([shell], '/system/reading')).toHaveLength(1)
+    // The legacy layout mounts the payments shell itself: allowed on every
+    // legacy route still measured (none once each is deleted or replaced).
+    const legacy = LEGACY_FIRST_LOAD.filter((entry) =>
+      FIRST_LOAD_ENTRIES.includes(entry)
+    )
+    for (const { route } of legacy)
+      expect(forbiddenModules([shell], route)).toEqual([])
     // The article view is a shell route too: the payments shell is never
     // in its first load (its legacy page, which mounted it, is gone).
     expect(forbiddenModules([shell], '/[username]/[slug]')).toHaveLength(1)
@@ -216,28 +305,50 @@ describe('every public route of the shell', () => {
   })
 
   it('keeps the server-HTML rule for the largest paint on public routes', () => {
-    // Only a signed-in page drawn from the browser's session may report it
-    // instead of gating it: its path is a signed-in first-load route of the
-    // same package, and never a public one.
+    // Only a page drawn from what the browser holds may report it instead
+    // of gating it: a signed-in first-load route of the same package (its
+    // session), or a route that says its content is this device's
+    // (`deviceHeld`).
     for (const [name, pkg] of Object.entries(PERF_ROUTE_PACKAGES)) {
       const access = new Map(
         (pkg.firstLoad ?? []).map((entry) => [entry.route, entry.access])
       )
       for (const entry of pkg.pageLoad ?? [])
-        if (entry.budget.lcpInServerHtml === false)
+        if (entry.budget.lcpInServerHtml === false && !entry.budget.deviceHeld)
           expect(access.get(entry.path), `${name} ${entry.path}`).toBe(
             'signed-in'
           )
     }
     // Every page under the check, the legacy ones included.
     for (const entry of PAGE_LOAD_ROUTES)
-      if (entry.budget.lcpInServerHtml === false)
+      if (entry.budget.lcpInServerHtml === false && !entry.budget.deviceHeld)
         expect(
           SURFACE_FIRST_LOAD.some(
             (load) => load.route === entry.path && load.access === 'signed-in'
           ),
           entry.path
         ).toBe(true)
+    // The device's own content is said only by the Write desk.
+    expect(
+      PAGE_LOAD_ROUTES.filter((entry) => entry.budget.deviceHeld).map(
+        (entry) => entry.path
+      )
+    ).toEqual(['/write'])
+  })
+
+  it('gates the phone largest paint on every public page-load route', () => {
+    // Public routes gate at 2000 ms; a route whose largest paint is drawn
+    // from this device's own content (the Write desk) gates at 2500, as
+    // routes drawn from the browser's session do.
+    const gated = SURFACE_PAGE_LOAD.filter((entry) =>
+      publicRoutes.includes(entry.path)
+    )
+    expect(gated.map((entry) => entry.path)).toContain('/write')
+    for (const entry of gated) {
+      const limit = entry.budget.deviceHeld ? 2500 : 2000
+      expect(entry.budget.lcpMobileMs, entry.path).toBeDefined()
+      expect(entry.budget.lcpMobileMs!, entry.path).toBeLessThanOrEqual(limit)
+    }
   })
 
   it('budgets public routes as public', () => {

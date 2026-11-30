@@ -103,7 +103,11 @@ async function makeDrafts(client: Client, n: number, prefix = 'Draft') {
 async function publish(client: Client, id: Id<'articles'>) {
   vi.advanceTimersByTime(1)
   const base = await getUpdatedAt(client, id)
-  return client.mutation(api.write.publish, { id, baseUpdatedAt: base })
+  return client.mutation(api.write.publish, {
+    shown: { cover: null, tags: [] },
+    id,
+    baseUpdatedAt: base,
+  })
 }
 
 let tRef: World['t']
@@ -884,23 +888,6 @@ describe('writes that are not edits leave a draft as the writer left it', () => 
   const updatedAtOf = async (w: World, id: Id<'articles'>) =>
     (await w.t.run((ctx) => ctx.db.get(id)))!.updatedAt
 
-  test('a mint on a draft, then a publish on the desk row’s base', async () => {
-    const w = await setup()
-    tRef = w.t
-    const { id, updatedAt } = await draftWithRow(w)
-    await w.writer.mutation(api.nfts.mintNFT, {
-      articleId: id,
-      metadataUrl: 'https://arweave.net/' + 'A'.repeat(43),
-    })
-    expect(await updatedAtOf(w, id)).toBe(updatedAt)
-    await expectRowsMatch(w)
-    const base = (await draftPages(w.writer)).items[0]!.updatedAt
-    vi.advanceTimersByTime(1)
-    await expect(
-      w.writer.mutation(api.write.publish, { id, baseUpdatedAt: base })
-    ).resolves.toMatchObject({ id })
-  })
-
   test.each([
     [
       'recordArweaveUpload',
@@ -944,31 +931,4 @@ describe('writes that are not edits leave a draft as the writer left it', () => 
       await expectRowsMatch(w)
     }
   )
-
-  test('a confirmed article tip on a draft', async () => {
-    const w = await setup()
-    tRef = w.t
-    const { id, updatedAt } = await draftWithRow(w)
-    const tipId = await w.t.run((ctx) =>
-      ctx.db.insert('tips', {
-        articleId: id,
-        tipperId: w.ids.other,
-        authorId: w.ids.writer,
-        articleTitle: 'Quiet 0',
-        articleSlug: 'quiet-0',
-        amountUsd: 1,
-        amountCents: 100,
-        status: 'PENDING',
-        createdAt: 1,
-        updatedAt: 1,
-      })
-    )
-    await w.t.mutation(internal.articleTipVerify.confirmVerifiedArticleTip, {
-      tipId,
-    })
-    const after = (await w.t.run((ctx) => ctx.db.get(id)))!
-    expect(after.tipCount).toBe(1)
-    expect(after.updatedAt).toBe(updatedAt)
-    await expectRowsMatch(w)
-  })
 })

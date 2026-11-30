@@ -1,3 +1,4 @@
+import { SheetLayerPart } from '../sheetLayerPart'
 import { preloadSheet } from './loadSheet'
 
 /**
@@ -8,6 +9,7 @@ import { preloadSheet } from './loadSheet'
  */
 export function warmSheet(id: string) {
   const warm = () => {
+    SheetLayerPart.preload()
     void preloadSheet(id)?.catch(() => {})
   }
   return { onPointerEnter: warm, onFocus: warm }

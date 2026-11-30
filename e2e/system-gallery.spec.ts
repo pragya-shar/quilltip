@@ -1,3 +1,4 @@
+import { holdLazyPart } from './helpers/lazyParts'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -1521,30 +1522,33 @@ test('a toast lets every tap through but its action', async ({ page }) => {
   await expect(again).toHaveCount(0)
 })
 
-test('links to articles prefetch on intent, never on sight', async ({
+test('links to articles never prefetch: not on sight, pointer, touch or focus; a click goes there', async ({
   page,
 }) => {
   await open(page)
   const links = page.locator('[data-article-links] a')
   await links.first().scrollIntoViewIfNeeded()
   await page.waitForTimeout(400)
-  const prefetched = () =>
-    page.evaluate(
-      () =>
-        (window as unknown as { __prefetched?: string[] }).__prefetched ?? []
-    )
-  // Four article links in view, and no route check for any of them.
-  expect((await prefetched()).filter((h) => h.startsWith('/tomas/'))).toEqual(
-    []
-  )
-  // Intent on one: that one, once.
-  if (hasTouch()) await links.nth(1).dispatchEvent('touchstart')
-  else await links.nth(1).hover()
-  await expect
-    .poll(async () =>
-      (await prefetched()).filter((h) => h.startsWith('/tomas/'))
-    )
-    .toEqual(['/tomas/lamp'])
+  const prefetched = async () =>
+    (
+      await page.evaluate(
+        () =>
+          (window as unknown as { __prefetched?: string[] }).__prefetched ?? []
+      )
+    ).filter((h) => h.startsWith('/tomas/'))
+  // Four article links in view: no read for any of them.
+  expect(await prefetched()).toEqual([])
+  // Pointer over one, a touch on another, keyboard focus on a third:
+  // still none (each would run the route check and read the article).
+  await links.nth(0).hover()
+  await links.nth(1).dispatchEvent('touchstart')
+  await links.nth(2).focus()
+  await page.waitForTimeout(400)
+  expect(await prefetched()).toEqual([])
+  // The click goes to the article. (Here next/link is a plain link; the
+  // production check e2e/page-journey.spec.ts shows it is one document.)
+  await links.nth(1).click()
+  await expect(page).toHaveURL(/\/tomas\/lamp$/)
 })
 
 test('Enter held on an amount chooses once and leaves the tray closed', async ({
@@ -1789,4 +1793,70 @@ test('choices: Keep reading closes the sheet onto its opener', async ({
     () => (window as unknown as { __copied: string[] }).__copied
   )
   expect(copied).toEqual([])
+})
+
+// Parts drawn only after a press load after the page (system/lazyPart.ts).
+// Here the part's own file is held back, so it is still loading at the
+// press: it must still open, take focus and be announced as before.
+
+test('the amount tray opens and takes focus when its code comes late', async ({
+  page,
+}) => {
+  await holdLazyPart(page, 'AmountTray')
+  await open(page)
+  const group = liveTip(page)
+  const amount = group.getByRole('button', { name: 'Change amount' })
+  await amount.focus()
+  await page.keyboard.press('Enter')
+  // Waiting: never "open" with nothing drawn.
+  await expect(amount).toHaveAttribute('aria-expanded', 'false')
+  const tray = group.getByRole('radiogroup', { name: 'Tip amount' })
+  await expect(tray).toBeVisible({ timeout: 5000 })
+  await expect(amount).toHaveAttribute('aria-expanded', 'true')
+  await expect(
+    tray.getByRole('radio', { name: '$1', exact: true })
+  ).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(tray).toBeHidden()
+  await expect(amount).toBeFocused()
+})
+
+test('a toast whose code comes late is shown and announced once', async ({
+  page,
+}) => {
+  await holdLazyPart(page, 'Toast')
+  await open(page)
+  // Count every time the words enter a live region (an announcement).
+  await page.evaluate(() => {
+    const w = window as unknown as { __announced: number }
+    w.__announced = 0
+    new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (
+            node.textContent?.includes('You tipped Tomás $3') &&
+            (node.parentElement?.closest('[aria-live]') ?? null)
+          )
+            w.__announced++
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+  await page.getByRole('button', { name: 'Sent', exact: true }).first().click()
+  // The words show within 300 ms of the press, as plain text, before the
+  // toast's own code arrives (held back 1.2 s).
+  await expect(
+    page.locator('[role="status"] [data-plain]', {
+      hasText: 'You tipped Tomás $3',
+    })
+  ).toBeVisible({ timeout: 1000 })
+  // When the code lands, the toast is drawn in full, once, outside the live
+  // regions: the words were announced once.
+  await expect(
+    page.locator('[data-settled]').getByText('You tipped Tomás $3')
+  ).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('You tipped Tomás $3')).toHaveCount(1)
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __announced: number }).__announced
+    )
+  ).toBe(1)
 })

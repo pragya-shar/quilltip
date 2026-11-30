@@ -166,6 +166,15 @@ let reading: Reading = {
   deviceKeyId: device === 'ready' ? 0 : null,
   ledger,
   passkeyTipAvailable: params.has('passkey'),
+  // `device=storage-unavailable&cause=no-lock`: a browser without Web Locks.
+  ...(device === 'storage-unavailable'
+    ? {
+        deviceCause:
+          params.get('cause') === 'no-lock'
+            ? ('no-lock' as const)
+            : ('no-storage' as const),
+      }
+    : {}),
 }
 const listeners = new Set<() => void>()
 function set(next: Partial<Reading>) {
@@ -416,6 +425,7 @@ export const emulatedServices: AddMoneyServices = {
     }
     return 'SUCCESS'
   },
+  drop() {},
   async retireAfterBind() {
     // The newest key this browser holds is kept; the older ones retire.
     const here = reading.keys.filter((k) => k.here && !k.revoked)

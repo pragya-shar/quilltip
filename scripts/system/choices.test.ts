@@ -237,4 +237,38 @@ describe('Choices', () => {
     expect(toastStore.get()).toEqual([])
     expect(onCopied).toHaveBeenCalledWith(false)
   })
+
+  it('changes nothing after its sheet closes during the copy', async () => {
+    let finish = () => {}
+    writeText = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onCopied = vi.fn()
+    act(() =>
+      root.render(
+        createElement(
+          CopyLinkChoice,
+          { href: ADDRESS, onCopied },
+          'Copy link to this line'
+        )
+      )
+    )
+    const button = buttonNamed('Copy link to this line')
+    await press(button)
+    // A second press while the browser copies starts no second copy.
+    await press(button)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    act(() => root.render(null))
+    await act(async () => {
+      finish()
+      await Promise.resolve()
+    })
+    expect(onCopied).toHaveBeenCalledWith(true)
+    expect(toastStore.get()).toMatchObject([COPY_LINK_TOAST])
+    expect(host.querySelector('input')).toBeNull()
+    expect(errors).not.toHaveBeenCalled()
+  })
 })

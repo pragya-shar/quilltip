@@ -6,6 +6,7 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -194,4 +195,70 @@ test('a deletion request is stored with its own page path', async () => {
   expect(rows.map((row) => [row.userId, row.pagePath])).toEqual([
     [ids.me, '/you/delete'],
   ])
+})
+
+async function addPasskey(
+  t: ReturnType<typeof convexTest>,
+  userId: Id<'users'>,
+  stage: 'pending' | 'deployed' | 'failed'
+) {
+  await t.run(async (ctx) => {
+    await ctx.db.insert('passkeyCredentials', {
+      userId,
+      credentialId: `cred-${stage}`,
+      publicKey: 'pk',
+      publicKeyRaw: '04',
+      userHandle: 'handle',
+      rpId: 'localhost',
+      counter: 0,
+      backupEligible: false,
+      backedUp: false,
+      aaguid: '00000000-0000-0000-0000-000000000000',
+      account: {
+        contractId: 'CPASSKEYACCOUNT',
+        salt: '00',
+        deployer: 'GDEPLOYER',
+        network: 'testnet',
+        stage,
+        attempts: 0,
+        updatedAt: 1,
+      },
+      createdAt: 1,
+      lastUsedAt: 1,
+    })
+  })
+}
+
+test('getCurrentUser says whether the caller has a passkey account; no public read says it', async () => {
+  const { t, ids, me } = await setup()
+  const mine = await me.query(api.users.getCurrentUser, {})
+  expect(mine?._id).toBe(ids.me)
+  expect(mine?.passkeyAccount).toBe(false)
+  expect(mine).not.toHaveProperty('hashedPassword')
+
+  // A passkey account on its way counts; one that failed does not.
+  await addPasskey(t, ids.other, 'failed')
+  const noor = t.withIdentity({ subject: `${ids.other}|session` })
+  expect((await noor.query(api.users.getCurrentUser, {}))?.passkeyAccount).toBe(
+    false
+  )
+  await addPasskey(t, ids.me, 'pending')
+  expect((await me.query(api.users.getCurrentUser, {}))?.passkeyAccount).toBe(
+    true
+  )
+  // The caller's answer is about the caller only.
+  expect((await noor.query(api.users.getCurrentUser, {}))?.passkeyAccount).toBe(
+    false
+  )
+
+  // Signed out: nothing.
+  expect(await t.query(api.users.getCurrentUser, {})).toBeNull()
+  // The public profile read never carries it, for anyone who asks.
+  for (const asker of [t, noor]) {
+    const shown = await asker.query(api.users.getUserByUsername, {
+      username: 'ada_r',
+    })
+    expect(shown?.name).toBe('Kim')
+    expect(shown).not.toHaveProperty('passkeyAccount')
+  }
 })

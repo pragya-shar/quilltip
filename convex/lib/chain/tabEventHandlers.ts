@@ -25,6 +25,7 @@
  *   (`releaseIncludedReserves`); the late event then neither debits nor
  *   releases again.
  */
+import { matchPracticeGrant } from './practiceMatch'
 import { StrKey } from '@stellar/stellar-sdk'
 import type { Doc } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
@@ -32,7 +33,7 @@ import { syncCollectedCents } from './balanceFigures'
 import { readChainEnv } from './env'
 import { isHexOfLength } from './ids'
 import type { ChainEventHandler, IndexedEvent } from './indexerStore'
-import { recordOutsideEvent } from './tabOutside'
+import { recordOutsideEvent, settledHere } from './tabOutside'
 import type { DebitBudget } from './tabLedger'
 import {
   adjustBaseUnitEarnings,
@@ -525,6 +526,21 @@ const tabSettled: ChainEventHandler = async (ctx, event) => {
       acceptedCumulative: accepted,
       byWriter,
     })
+  } else if (
+    byWriter === false &&
+    // The voucher as it was before this event: a settlement that is open
+    // for it keeps its link until the settler records the outcome.
+    !(await settledHere(ctx, event.doc, voucher))
+  ) {
+    await recordOutsideEvent(ctx, event, {
+      kind: 'settled_not_sent',
+      tabAccountId: account._id,
+      keyId,
+      gross,
+      cumulative,
+      acceptedCumulative: accepted,
+      byWriter,
+    })
   }
   return 'done'
 }
@@ -652,9 +668,9 @@ export async function giftDebitsAfter(
  *   `giftEventId`, so an applied row or a pending one (a key marked later)
  *   at or before it changes no gift.
  * - A settlement event handled again after its row is gone is recorded
- *   again. That happens only on a re-dispatch, and a re-dispatch after a
- *   later event of the reader fences the account until a reconciliation
- *   (`laterEventHandled`).
+ *   again. That happens only on a re-dispatch, and an event handled for
+ *   the first time after a newer one of the reader fences the account until
+ *   a reconciliation (`handledAfter`, the account's `lastEventId`).
  *
  * At most `DEBIT_PRUNE_BATCH` per call, within the mutation's delete
  * budget; rows left over go with a later gift event or reconciliation.
@@ -714,21 +730,57 @@ async function setGiftFromEvent(
   }
 }
 
+/** Checks a grant event against the server's grant record. */
+async function checkGrant(
+  ctx: Parameters<ChainEventHandler>[0],
+  event: Parameters<ChainEventHandler>[1],
+  name: 'session_granted' | 'gift_granted',
+  reader: string,
+  amount: bigint,
+  keyId?: number
+): Promise<void> {
+  await matchPracticeGrant(ctx, {
+    event: name,
+    eventId: event.doc.eventId,
+    txHash: event.doc.txHash,
+    ledger: event.doc.ledger,
+    funder: address(event.doc.topics[1], 'funder'),
+    reader,
+    amount,
+    ...(keyId !== undefined ? { keyId } : {}),
+    now: event.now,
+  })
+}
+
 /**
  * `SessionGranted`: the gift, and the key it registered spends gift only.
  * From `grant_session` (a first grant) or `grant_gift` with a new key (an
  * amount of 0 when it keys an unspent gift); `gift_after` is absolute, so
  * neither counts the gift twice.
  */
+/** Marks the account as one a grant reached (`grantSeenAt`), once. */
+async function markGrantSeen(
+  ctx: Parameters<ChainEventHandler>[0],
+  account: Doc<'tabAccounts'>,
+  now: number
+): Promise<void> {
+  if (account.grantSeenAt === undefined) {
+    await ctx.db.patch(account._id, { grantSeenAt: now })
+  }
+}
+
 const sessionGranted: ChainEventHandler = async (ctx, event) => {
   const reader = address(event.doc.topics[2], 'reader')
   const d = data(event)
   const keyId = u32(d.key_id, 'key_id')
   const giftAfter = int(d.gift_after, 'gift_after')
-  int(d.amount, 'amount')
+  const amount = int(d.amount, 'amount')
   int(d.spend_limit, 'spend_limit')
+  // Before the account: a grant to a reader with no tab account is checked too.
+  await checkGrant(ctx, event, 'session_granted', reader, amount, keyId)
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
+  await markGrantSeen(ctx, account, event.now)
   await setGiftFromEvent(ctx, account, event, giftAfter)
   const key = await tabKey(ctx, account._id, keyId)
   // `KeyRegistered` comes first in the same transaction, so in chain order
@@ -750,9 +802,11 @@ const giftGranted: ChainEventHandler = async (ctx, event) => {
   const reader = address(event.doc.topics[2], 'reader')
   const d = data(event)
   const giftAfter = int(d.gift_after, 'gift_after')
-  int(d.amount, 'amount')
+  const amount = int(d.amount, 'amount')
+  await checkGrant(ctx, event, 'gift_granted', reader, amount)
   const account = await accountFor(ctx, event, reader, true)
   if (!account) return 'orphan'
+  await markGrantSeen(ctx, account, event.now)
   await setGiftFromEvent(ctx, account, event, giftAfter)
   return 'done'
 }
@@ -768,6 +822,7 @@ const grantKeyRaised: ChainEventHandler = async (ctx, event) => {
   const spendLimit = int(d.spend_limit, 'spend_limit')
   const account = await accountFor(ctx, event, reader, false)
   if (!account) return 'orphan'
+  await markGrantSeen(ctx, account, event.now)
   const key = await tabKey(ctx, account._id, keyId)
   if (!key) return 'orphan'
   if (spendLimit > BigInt(key.spendLimit)) {
@@ -888,6 +943,7 @@ async function fence(
     })
   )
   await ctx.db.patch(account._id, {
+    // Undated: the cron dates it when it first sees it (due at once).
     orderFence: { since: now, reason },
     updatedAt: now,
   })
@@ -913,9 +969,46 @@ export async function fenceEventAccount(
   return reader
 }
 
+/**
+ * Before an `error` row of a Tab event is dispatched again: its account is
+ * fenced (`handler_error`), also when the error is older than the fence on
+ * handler errors. An account already fenced keeps its fence and gets its
+ * automatic reconciliation tries back (`autoTries`), due at once, since the
+ * retry may be what lets a reconciliation finish. A try that still runs
+ * keeps its hold. Returns the reader, or null when there
+ * is no such account.
+ */
+export async function fenceForRetry(
+  ctx: MutationCtx,
+  doc: Doc<'chainEvents'>,
+  now: number
+): Promise<string | null> {
+  const reader = accountReader(doc)
+  if (!reader) return null
+  const account = await tabAccountForReader(ctx, reader, doc.chainEpoch)
+  if (!account) return null
+  if (account.orderFence) {
+    const { since, reason, autoRunUntil, autoRunStart } = account.orderFence
+    await ctx.db.patch(account._id, {
+      // Undated, so due at once; a try that still runs keeps its hold.
+      orderFence: {
+        since,
+        reason,
+        ...(autoRunUntil !== undefined ? { autoRunUntil } : {}),
+        ...(autoRunStart !== undefined ? { autoRunStart } : {}),
+      },
+      updatedAt: now,
+    })
+  } else {
+    await fence(ctx, account, 'handler_error', now)
+  }
+  return reader
+}
+
 /** The reader a Tab event names: second topic, third for grant events. */
 export function eventReader(doc: Doc<'chainEvents'>): string | null {
-  const grant = doc.type === 'session_granted' || doc.type === 'gift_granted'
+  const name = eventName(doc)
+  const grant = name === 'session_granted' || name === 'gift_granted'
   const raw = doc.topics[grant ? 2 : 1]
   return typeof raw === 'string' &&
     (StrKey.isValidEd25519PublicKey(raw) || StrKey.isValidContract(raw))
@@ -928,7 +1021,17 @@ export function eventReader(doc: Doc<'chainEvents'>): string | null {
  * for `claimed`, whose address is a writer's and changes no tab account.
  */
 export function accountReader(doc: Doc<'chainEvents'>): string | null {
-  return doc.type === 'claimed' ? null : eventReader(doc)
+  return eventName(doc) === 'claimed' ? null : eventReader(doc)
+}
+
+/**
+ * The event's name: its type, or for an undecodable event whose topics
+ * decoded, the first topic.
+ */
+function eventName(doc: Doc<'chainEvents'>): string {
+  return doc.type === 'undecodable' && typeof doc.topics[0] === 'string'
+    ? doc.topics[0]
+    : doc.type
 }
 
 /** The latest position already recorded on this account, including before lastEventId existed. */

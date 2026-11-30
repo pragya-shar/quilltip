@@ -1,18 +1,17 @@
 // @vitest-environment happy-dom
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { Editor, type JSONContent } from '@tiptap/core'
-import StarterKit from '@tiptap/starter-kit'
-import { describe, expect, it } from 'vitest'
-import { ArticleReadOnlyBody } from '../../components/articles/ArticleReadOnlyBody'
+import type { JSONContent } from '@tiptap/core'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createArticleLinkExtension } from '../../lib/tiptap/articleLink'
 import {
   ARTICLE_LINK_REL,
-  ARTICLE_LINK_TARGET,
-  createArticleLinkExtension,
-} from '../../lib/tiptap/articleLink'
-import { renderArticleHtml } from '../../lib/tiptap/renderArticleHtml'
+  safeLinkHref,
+} from '../../lib/tiptap/sanitizeReadingDoc'
+import { readers, withDeployment, writingEditor } from './readers'
+
+beforeEach(withDeployment)
+afterEach(() => vi.unstubAllEnvs())
 
 // A link as an older document may store it, a plain link, and a script link.
 const stored = {
@@ -60,42 +59,33 @@ function anchors(html: string) {
   }))
 }
 
-const fixed = (href: string, className: string | null = null) => ({
+// Every article link: the address, the fixed rel, and nothing else. It opens
+// in place (no target).
+const fixed = (href: string) => ({
   href,
-  target: ARTICLE_LINK_TARGET,
+  target: null,
   rel: ARTICLE_LINK_REL,
-  class: className,
+  class: null,
   title: null,
 })
-const expected = [
-  fixed('https://example.com/a'),
-  fixed('https://example.com/b'),
-  // Script and data addresses stay emptied.
-  fixed(''),
-]
-
-function readerEditor() {
-  // The highlight editor's set (components/articles/HighlightableArticle).
-  return new Editor({
-    extensions: [
-      StarterKit.configure({ codeBlock: false, link: false, underline: false }),
-      createArticleLinkExtension({ openOnClick: false }),
-    ],
-    content: doc,
-    editable: false,
-  })
-}
 
 describe('article links (#612)', () => {
-  it('the fixed values are rel "noopener noreferrer" and target "_blank"', () => {
-    expect([ARTICLE_LINK_REL, ARTICLE_LINK_TARGET]).toEqual([
-      'noopener noreferrer',
-      '_blank',
-    ])
+  it('the fixed rel is "noopener noreferrer nofollow ugc"', () => {
+    expect(ARTICLE_LINK_REL).toBe('noopener noreferrer nofollow ugc')
   })
 
-  it('passes openOnClick to the link extension as given', () => {
-    // The writing editors are editable: a click there must not open the link.
+  it.each([
+    ['https://example.com/a', 'https://example.com/a'],
+    [' https://example.com/x ', 'https://example.com/x'],
+    ['http://example.com', 'http://example.com/'],
+    ['mailto:a@example.test', 'mailto:a@example.test'],
+    ['javascript:alert(1)', null],
+    ['data:text/html,x', null],
+  ])('a link to %j is kept as %j', (href, kept) => {
+    expect(safeLinkHref(href)).toBe(kept)
+  })
+
+  it('passes openOnClick to the reading link extension as given', () => {
     expect(
       createArticleLinkExtension({ openOnClick: false }).options
     ).toMatchObject({ openOnClick: false })
@@ -104,55 +94,54 @@ describe('article links (#612)', () => {
     ).toMatchObject({ openOnClick: true })
   })
 
-  it('the server renderer renders the fixed rel and target and no stored class', () => {
-    expect(anchors(renderArticleHtml(doc)!)).toEqual(expected)
-  })
+  it.each(readers)(
+    '%s renders the fixed rel, no stored attribute, and no script link',
+    (_, render) => {
+      const html = render(doc)
+      expect(anchors(html)).toEqual([
+        fixed('https://example.com/a'),
+        fixed('https://example.com/b'),
+      ])
+      // The script link's words stay, as plain text.
+      const root = document.createElement('div')
+      root.innerHTML = html
+      expect(root.textContent).toBe('stored plain script')
+      expect(html).not.toContain('javascript:')
+    }
+  )
 
-  it('the client body renders the fixed rel and target and no stored class', () => {
-    const html = renderToStaticMarkup(
-      createElement(ArticleReadOnlyBody, { content: doc })
-    )
-    expect(anchors(html)).toEqual(expected)
-  })
-
-  it('the highlight editor renders the fixed rel and target and no stored class', () => {
-    const editor = readerEditor()
-    expect(anchors(editor.view.dom.innerHTML)).toEqual(expected)
-    editor.destroy()
-  })
-
-  it('an editor keeps only the address of a link, and its own class', () => {
-    const editor = new Editor({
-      extensions: [
-        StarterKit.configure({ link: false }),
-        createArticleLinkExtension({
-          openOnClick: false,
-          className: 'underline cursor-pointer',
-        }),
-      ],
-      content:
-        '<p><a href="https://example.com/c" target="_self" rel="opener" class="x" title="t">pasted</a></p>',
-    })
-    expect(editor.getJSON().content?.[0]?.content?.[0]?.marks).toEqual([
-      { type: 'link', attrs: { href: 'https://example.com/c' } },
+  it('the writing editor shows the fixed rel and no stored attribute, and empties a script address', () => {
+    const { shown, saved } = writingEditor(doc)
+    expect(anchors(shown)).toEqual([
+      fixed('https://example.com/a'),
+      fixed('https://example.com/b'),
+      fixed(''),
     ])
-    expect(anchors(editor.view.dom.innerHTML)).toEqual([
-      fixed('https://example.com/c', 'underline cursor-pointer'),
-    ])
-    // A stored document loads without its stored link attributes.
-    editor.commands.setContent(doc)
-    const marks = editor
-      .getJSON()
-      .content?.[0]?.content?.map((n) => n.marks?.[0]?.attrs)
-    expect(marks).toEqual([
+    // A loaded draft keeps only each link's address; the reading form made
+    // at publish leaves the script link out.
+    expect(
+      saved.content?.[0]?.content?.map((n) => n.marks?.[0]?.attrs)
+    ).toEqual([
       { href: 'https://example.com/a' },
       { href: 'https://example.com/b' },
       { href: 'javascript:alert(1)' },
     ])
-    editor.destroy()
   })
 
-  it('every reader and editor takes its link mark from the shared extension', () => {
+  it('a pasted link keeps only its address, and a pasted script link is not a link', () => {
+    const { shown, saved } = writingEditor(
+      '<p><a href="https://example.com/c" target="_self" rel="opener" class="x" title="t">pasted</a> <a href="javascript:alert(1)">script</a></p>'
+    )
+    expect(saved.content?.[0]?.content?.[0]?.marks).toEqual([
+      { type: 'link', attrs: { href: 'https://example.com/c' } },
+    ])
+    expect(saved.content?.[0]?.content?.slice(1)).toEqual([
+      { type: 'text', text: ' script' },
+    ])
+    expect(anchors(shown)).toEqual([fixed('https://example.com/c')])
+  })
+
+  it('the reader takes its link mark from the shared extension, and the editor checks links by the reader rule', () => {
     const root = join(__dirname, '../..')
     const sources: string[] = []
     for (const dir of ['app', 'components', 'hooks', 'lib']) {
@@ -165,16 +154,11 @@ describe('article links (#612)', () => {
       readFileSync(join(root, path), 'utf8').includes('@tiptap/extension-link')
     )
     expect(importers).toEqual(['lib/tiptap/articleLink.ts'])
-    for (const path of [
-      'lib/tiptap/readExtensions.ts',
-      'lib/tiptap/readingExtensions.ts',
-      'components/editor/Editor.tsx',
-      'components/editor/EditorWithToolbar.tsx',
-      'components/editor/useWritingWorkspace.ts',
-    ]) {
-      expect(readFileSync(join(root, path), 'utf8'), path).toContain(
-        'createArticleLinkExtension('
-      )
-    }
+    expect(
+      readFileSync(join(root, 'lib/tiptap/readingExtensions.ts'), 'utf8')
+    ).toContain('createArticleLinkExtension(')
+    expect(
+      readFileSync(join(root, 'lib/editor/extensions/readingNodes.ts'), 'utf8')
+    ).toContain('safeLinkHref(')
   })
 })

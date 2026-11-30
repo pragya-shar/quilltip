@@ -7,7 +7,7 @@
 //   NEXT_PUBLIC_CONVEX_URL=http://127.0.0.1:3299 bun run build
 //   bun run perf:unpublish-refresh
 //
-// The app runs on PERF_APP_PORT, or a free port, and the fixture backend on
+// The app runs on PERF_APP_PORT, or a port it picks, and the fixture backend on
 // PERF_CONVEX_PORT (3299), through scripts/perf/production-app.ts.
 //
 // Each article is first loaded twice, so its copy is cached and the proxy has
@@ -41,16 +41,15 @@ import {
 import { ARTICLE_ROUTE_HEADER } from '../../lib/seo/articleRoute'
 import { PUBLIC_READ_TIMEOUT_MS } from '../../lib/seo/publicReadTimeout'
 import { fixtureBackendBehaviour, startFixtureBackend } from './fixture-backend'
-import {
-  fixtureBackendPort,
-  perfPort,
-  startProductionApp,
-} from './production-app'
+import { fixtureBackendPort, startProductionApp } from './production-app'
 import { READING } from './no-script-reading'
 
 const CONVEX_PORT = fixtureBackendPort()
-const APP_PORT = await perfPort('PERF_APP_PORT')
-const BASE_URL = process.env.PERF_BASE_URL ?? `http://127.0.0.1:${APP_PORT}`
+/**
+ * The app's address: the app this check starts, or PERF_BASE_URL when it
+ * starts none. Set once the app reports its port.
+ */
+let BASE_URL = process.env.PERF_BASE_URL ?? ''
 /** The cache time in lib/seo/publicContent.ts. */
 const CACHE_SECONDS = 60
 
@@ -196,7 +195,8 @@ async function main() {
   const backend = startFixtureBackend(CONVEX_PORT)
   let app: Awaited<ReturnType<typeof startProductionApp>>
   try {
-    app = await startProductionApp(APP_PORT, BASE_URL, { backend })
+    app = await startProductionApp({ portVar: 'PERF_APP_PORT', backend })
+    if (app) BASE_URL = app.baseUrl
     started = Date.now()
     // Unpublished, then published again.
     const hidden = fixtureArticlePath(4)

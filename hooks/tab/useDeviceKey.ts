@@ -1,9 +1,20 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { LocalSessionKeyInfo, SessionKeyScope } from '@/lib/stellar/v2/tab'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  supportsWebCryptoEd25519,
+  type LocalSessionKeyInfo,
+  type SessionKeyScope,
+} from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
-import { deviceKeyView, type DeviceKeyView } from '@/lib/tab-ui/key-plan'
+import { releaseBound } from '@/lib/addMoney/keyReservation'
+import { sentKeyRequests, stillConfirming } from '@/lib/addMoney/keyRequests'
+import {
+  deviceKeyView,
+  withKeyProtection,
+  type DeviceKeyView,
+  type KeyProtection,
+} from '@/lib/tab-ui/key-plan'
 import type { LedgerClock, MyTab, TabServices } from '@/lib/tab-ui/types'
 
 export type DeviceKey = {
@@ -13,6 +24,17 @@ export type DeviceKey = {
   localKeys: LocalSessionKeyInfo[] | null | undefined
   /** Re-reads this browser's keys (after a key operation). */
   refresh(): Promise<void>
+  /**
+   * Whether this browser can hold a protected key (#764): undefined while
+   * it is not known. Read it, not the view, for the lines on an existing
+   * in-page key and for offering a new or renewed key.
+   */
+  protection: KeyProtection
+  /**
+   * Notes that the key step got PROTECTED_KEY_UNSUPPORTED: this browser
+   * cannot hold a protected key, for the rest of this page.
+   */
+  markUnprotected(): void
 }
 
 /**
@@ -41,6 +63,37 @@ export function useDeviceKey(
   const [localKeys, setLocalKeys] = useState<
     LocalSessionKeyInfo[] | null | undefined
   >(undefined)
+  const [protection, setProtection] = useState<KeyProtection>(undefined)
+  /** Set by markUnprotected: a later check cannot undo the key step's answer. */
+  const unprotected = useRef(false)
+
+  const checkProtection = useCallback(async () => {
+    if (unprotected.current) return
+    // Without Web Locks no key can be reserved for one page: quick tips are
+    // off here as for a browser that cannot protect a key.
+    if (!services.locksSupported()) {
+      setProtection('unsupported')
+      return
+    }
+    const check = services.protectedKeySupport ?? supportsWebCryptoEd25519
+    let answer: KeyProtection
+    try {
+      answer = (await check()) ? 'supported' : 'unsupported'
+    } catch {
+      // A failed check is not an answer: quick tips stay offered (#764).
+      answer = undefined
+    }
+    if (!unprotected.current) setProtection(answer)
+  }, [services])
+
+  const markUnprotected = useCallback(() => {
+    unprotected.current = true
+    setProtection('unsupported')
+  }, [])
+
+  useEffect(() => {
+    void checkProtection()
+  }, [checkProtection])
 
   const refresh = useCallback(async () => {
     if (!scope) return
@@ -70,6 +123,17 @@ export function useDeviceKey(
           tab.keys.map((k) => ({ keyId: k.keyId, publicKey: k.publicKey }))
         )
         const held = await services.keyStore().list(scope)
+        // A key bound now needs no hold: its note guards it.
+        releaseBound(
+          services.reservations(),
+          scope.tabContractId,
+          scope.readerAddress,
+          new Set(
+            held
+              .filter((k) => k.info.keyIds.length > 0)
+              .map((k) => k.info.publicKey.toLowerCase())
+          )
+        )
         noteSeenKeyIds(
           scope.tabContractId,
           scope.readerAddress,
@@ -87,22 +151,49 @@ export function useDeviceKey(
 
   // Another browser tab may add or stop a key; re-read on focus.
   useEffect(() => {
-    const onFocus = () => void refresh()
+    const onFocus = () => {
+      void refresh()
+      // A check that gave no answer runs again; an answer is cached.
+      if (protection === undefined) void checkProtection()
+    }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [refresh])
+  }, [refresh, protection, checkProtection])
 
   const view = useMemo<DeviceKeyView | undefined>(() => {
     if (tab === undefined || !scope || localKeys === undefined) return undefined
     // Until the first ledger read settles, expiry is not known yet.
     if (!clock && !clockFailed && (tab?.keys.length ?? 0) > 0) return undefined
-    return deviceKeyView({
-      serverKeys: tab?.keys ?? [],
-      localKeys,
-      currentLedger: clock?.sequence ?? null,
-      seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
-    })
-  }, [tab, scope, localKeys, clock?.sequence, clockFailed]) // eslint-disable-line react-hooks/exhaustive-deps
+    const view = withKeyProtection(
+      deviceKeyView({
+        serverKeys: tab?.keys ?? [],
+        localKeys,
+        currentLedger: clock?.sequence ?? null,
+        seenKeyIds: seenKeyIds(scope.tabContractId, scope.readerAddress),
+      }),
+      protection
+    )
+    // A key a request was sent for, from any page, that may still be
+    // registered: confirming, with nothing to finish here.
+    if (view.kind === 'pending') {
+      const now = services.now()
+      const sent = sentKeyRequests(
+        scope.tabContractId,
+        scope.readerAddress,
+        services.reservations().storage()
+      ).some(
+        (r) =>
+          !r.approving &&
+          stillConfirming(r, now) &&
+          (localKeys ?? []).some(
+            (k) =>
+              k.keyIds.length === 0 && k.publicKey.toLowerCase() === r.publicKey
+          )
+      )
+      if (sent) return { kind: 'pending', sent: true } as const
+    }
+    return view
+  }, [tab, scope, localKeys, clock?.sequence, clockFailed, protection]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { view, scope, localKeys, refresh }
+  return { view, scope, localKeys, refresh, protection, markUnprotected }
 }

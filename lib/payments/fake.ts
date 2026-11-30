@@ -172,6 +172,7 @@ function tipControl(over: Partial<TipController> = {}): TipController {
     amounts: [tipAmount(10), tipAmount(25), tipAmount(50)],
     setAmount: noop,
     tip: async () => {},
+    tipAgain: async () => {},
     reset: noop,
     ready: true,
     warming: false,

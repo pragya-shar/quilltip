@@ -133,10 +133,6 @@ const PROTECTED = [
         exact: true,
       }),
   },
-  {
-    path: '/write',
-    signedIn: (page: Page) => page.getByPlaceholder('Give it a title'),
-  },
 ]
 
 for (const route of PROTECTED) {
@@ -152,6 +148,42 @@ for (const route of PROTECTED) {
     await expect(route.signedIn(page)).toBeVisible()
   })
 }
+
+/** The desk once its rows are read; signed out it names sign-in at Publish. */
+async function deskSettled(page: Page) {
+  await expect(
+    page.getByRole('heading', { name: 'Write', exact: true })
+  ).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(page.getByLabel('Loading your drafts')).toHaveCount(0, {
+    timeout: 15_000,
+  })
+  await expect(
+    page.getByRole('link', { name: 'New article' }).first()
+  ).toBeVisible()
+}
+
+test('a signed-out writer opens /write and stays on the desk', async ({
+  page,
+}) => {
+  await page.goto('/write')
+  await deskSettled(page)
+  await expect(page.getByText('you sign in when you publish')).toBeVisible()
+  await staysOn(page, '/write', 1_000)
+})
+
+test('a sign-in that returns to /write reaches the desk and stays', async ({
+  page,
+}) => {
+  await slowAuthConfirmation(page)
+  await page.goto(loginUrl('/write'))
+  await signIn(page)
+  await expect(page).toHaveURL('/write', { timeout: 15_000 })
+  await deskSettled(page)
+  await staysOn(page, '/write', CONFIRMATION_DELAY_MS + 1_000)
+  await expect(page.getByText('you sign in when you publish')).toHaveCount(0)
+})
 
 test('a signed-out reader is sent to sign in and sees no dashboard', async ({
   page,
@@ -233,17 +265,45 @@ test('on Today, a stored token the backend rejects ends as the sign-in link', as
     }).observe(document, { childList: true, subtree: true })
   })
 
+  // Every value the session marker takes, from the document's creation. A
+  // local backend can reject the token before a read after the load runs,
+  // so the first value comes from this record, never from the page later.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __marker: (string | null)[] }
+    w.__marker = []
+    // The <html> element may not exist yet: watch the whole document.
+    new MutationObserver((records) => {
+      for (const record of records)
+        if (record.target === document.documentElement)
+          w.__marker.push(document.documentElement.getAttribute('data-session'))
+    }).observe(document, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ['data-session'],
+    })
+  })
+
   await page.goto('/', { waitUntil: 'domcontentloaded' })
-  // The token is held, so the item starts as Balance, not Sign in.
-  expect(
-    await page.evaluate(() =>
-      document.documentElement.getAttribute('data-session')
-    )
-  ).toBe('held')
   const nav = page.getByRole('navigation', { name: 'Main' })
   await expect(nav.getByRole('link', { name: 'Sign in' })).toBeVisible({
     timeout: PROMPT_MS,
   })
+  const marker = await page.evaluate(
+    () => (window as unknown as { __marker: (string | null)[] }).__marker
+  )
+  test.info().annotations.push({
+    type: 'session marker',
+    description: JSON.stringify(marker),
+  })
+  // The token is held, so the item started as Balance, not Sign in (the
+  // pre-paint marker), and ended as Sign in once the backend rejected it.
+  expect(marker[0]).toBe('held')
+  expect(marker.at(-1)).toBeNull()
+  expect(
+    await page.evaluate(() =>
+      document.documentElement.getAttribute('data-session')
+    )
+  ).toBeNull()
   expect(
     await page.evaluate(
       () => (window as unknown as { __sawAccount?: boolean }).__sawAccount
@@ -406,13 +466,12 @@ test('signing out from the dashboard lands on sign in and stays', async ({
     )
     localStorage.setItem('@StellarWalletsKit/selectedModuleId', 'freighter')
   })
-  // The wallet kit may add keys of its own once it loads.
-  expect(await walletKeys(page)).toEqual(
-    expect.arrayContaining([
-      '@StellarWalletsKit/selectedModuleId',
-      'quilltip:wallet:v1:k17returnpathreader',
-    ])
-  )
+  // The wallet kit may start at any moment: it adds keys of its own and
+  // drops a chosen wallet that is not installed (no wallet in CI). Only
+  // Quilltip's own record must be there before sign-out.
+  await expect
+    .poll(() => walletKeys(page))
+    .toEqual(expect.arrayContaining(['quilltip:wallet:v1:k17returnpathreader']))
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await page
     .getByRole('dialog', { name: 'Find your way' })
@@ -472,12 +531,28 @@ async function signOutFromMenu(page: Page) {
 /**
  * Watches the sign-out flow's chunk (shell/signOut/signOutFlow.tsx, the
  * one that holds "Sign out anyway") and aborts it while `blocked()`.
- * Returns whether it has arrived.
+ * Returns whether it has arrived, and whether any chunk could not be
+ * inspected: the test's own fetch of a chunk can be cut (a reset under
+ * load), so it tries once more, and if that is cut too it lets the browser
+ * fetch the chunk itself so the next page still loads. A blocked test then
+ * fails on `uninspected`: the code it blocks may have slipped through.
  */
 async function watchSignOutFlow(page: Page, blocked: () => boolean) {
-  const seen = { arrived: false }
+  const seen = { arrived: false, uninspected: false }
   await page.route('**/_next/static/chunks/**', async (route) => {
-    const response = await route.fetch()
+    let response: Awaited<ReturnType<typeof route.fetch>> | null = null
+    for (let attempt = 0; attempt < 2 && !response; attempt++) {
+      try {
+        response = await route.fetch()
+      } catch {
+        response = null
+      }
+    }
+    if (!response) {
+      seen.uninspected = true
+      await route.continue().catch(() => {})
+      return
+    }
     const body = await response.text()
     if (body.includes('Sign out anyway')) {
       if (blocked()) return route.abort()
@@ -489,10 +564,21 @@ async function watchSignOutFlow(page: Page, blocked: () => boolean) {
 }
 
 test.describe('Sign out on You never does nothing', () => {
-  test('with its code blocked, the press says so, Try again asks again, and it signs out on this device', async ({
+  test('with its code blocked, the press says so, Try again asks again, and it still signs out with the server', async ({
     page,
   }) => {
-    await watchSignOutFlow(page, () => true)
+    const watch = await watchSignOutFlow(page, () => true)
+    // Whether the page asked the server to end the session.
+    let askedServer = false
+    page.on('websocket', (socket) =>
+      socket.on('framesent', ({ payload }) => {
+        if (
+          typeof payload === 'string' &&
+          payload.includes('"udfPath":"auth:signOut"')
+        )
+          askedServer = true
+      })
+    )
     await page.goto(loginUrl('/you'))
     await signIn(page)
     await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
@@ -508,11 +594,39 @@ test.describe('Sign out on You never does nothing', () => {
     })
     await page.getByRole('button', { name: 'Sign out on this device' }).click()
     await expect(page).toHaveURL('/signin', { timeout: 15_000 })
+    // The server answered: signed out everywhere, so nothing says "here only".
+    expect(askedServer).toBe(true)
+    await expect(signInButton(page)).toBeVisible()
+    await expect(page.getByText('Signed out on this device.')).toHaveCount(0)
+    expect(await storedSession(page)).toEqual([])
+    await page.reload()
+    await staysOn(page, '/signin', 2_000)
+    await expect(signInButton(page)).toBeVisible()
+    expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
+  })
+
+  test('with its code blocked and the server held, it signs out on this device past the limit', async ({
+    page,
+  }) => {
+    const watch = await watchSignOutFlow(page, () => true)
+    await holdSignOut(page, 'never')
+    await page.goto(loginUrl('/you'))
+    await signIn(page)
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(page.getByText('Sign-out did not load.')).toBeVisible({
+      timeout: 5_000,
+    })
+    await page.getByRole('button', { name: 'Sign out on this device' }).click()
+    await expect(page).toHaveURL('/signin', { timeout: 15_000 })
     await expect(page.getByText('Signed out on this device.')).toBeVisible()
     expect(await storedSession(page)).toEqual([])
     await page.reload()
     await staysOn(page, '/signin', 2_000)
     await expect(signInButton(page)).toBeVisible()
+    expect(watch.uninspected, 'the watch could not inspect a chunk').toBe(false)
   })
 
   test('offline, with its code warmed, the press signs out on this device', async ({
@@ -882,6 +996,28 @@ test('someone signed in who opens sign-in goes straight back', async ({
   // Replaced: Back goes to the page before, not to the sign-in page.
   await page.goBack()
   await expect(page).toHaveURL('/shelf')
+})
+
+test('a return path that resolves to another site goes home instead', async ({
+  page,
+}) => {
+  await page.goto(loginUrl('/shelf'))
+  await signIn(page)
+  await page.waitForURL((url) => url.pathname === '/shelf')
+  const origin = new URL(page.url()).origin
+  // Each resolves, once the browser removes its dot segments, to
+  // "//evil.example": signed in, /signin would leave at once.
+  for (const returnTo of [
+    '/..//evil.example/x',
+    '/%2e%2e//evil.example/x',
+    '/a/..//evil.example',
+  ]) {
+    await page.goto(loginUrl(returnTo))
+    await page.waitForURL((url) => url.pathname === '/', {
+      timeout: PROMPT_MS,
+    })
+    expect(new URL(page.url()).origin, returnTo).toBe(origin)
+  }
 })
 
 test('a sign-in in another tab is picked up without a reload', async ({

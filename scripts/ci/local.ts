@@ -16,6 +16,9 @@
  *   bun scripts/ci/local.ts --all            every job and every shard
  *   bun scripts/ci/local.ts ... --list       print the steps, run nothing
  *   bun scripts/ci/local.ts ... --workers 2  unit-test workers (default 1)
+ *   bun scripts/ci/local.ts ... --backend-port 3307
+ *       builds and checks with the stand-in backend on that port, not
+ *       CI's 3299 (also taken from PERF_CONVEX_PORT)
  *
  * `--jobs` takes job ids from ci.yml, or `app` for every job that builds or
  * checks the app; `--shards` takes fixture shards (scripts/ci/shards.ts);
@@ -184,6 +187,71 @@ export function stepsOf(
     }
   }
   return out
+}
+
+/** The stand-in backend's port in ci.yml's builds and checks. */
+export const CI_BACKEND_PORT = 3299
+
+/**
+ * The steps with the stand-in backend on `port` instead of CI's: each
+ * `NEXT_PUBLIC_CONVEX_URL` that names CI's port names this one, and every
+ * step gets `PERF_CONVEX_PORT`, so a build and the checks that read it
+ * agree. Without this the workflow's own address wins over the caller's,
+ * and a run builds for 3299 while its checks use the caller's port.
+ */
+export function withBackendPort(
+  steps: readonly LocalStep[],
+  port: number
+): LocalStep[] {
+  return steps.map((step) => ({
+    ...step,
+    env: envOnPort(step.env, port),
+    // A build's key is its env, so builds stay shared as before.
+    ...(step.build ? { build: keyOnPort(step.build, port) } : {}),
+    ...(step.needsBuild
+      ? { needsBuild: keyOnPort(step.needsBuild, port) }
+      : {}),
+  }))
+}
+
+const CI_BACKEND_URL = new RegExp(
+  `^(https?://(?:127\\.0\\.0\\.1|localhost)):${CI_BACKEND_PORT}(/?)$`
+)
+
+function envOnPort(
+  env: Record<string, string>,
+  port: number
+): Record<string, string> {
+  const out: Record<string, string> = {
+    ...env,
+    PERF_CONVEX_PORT: String(port),
+  }
+  const url = out.NEXT_PUBLIC_CONVEX_URL
+  if (url !== undefined && CI_BACKEND_URL.test(url))
+    out.NEXT_PUBLIC_CONVEX_URL = url.replace(CI_BACKEND_URL, `$1:${port}$2`)
+  return out
+}
+
+function keyOnPort(key: string, port: number): string {
+  const env = Object.fromEntries(JSON.parse(key) as [string, string][])
+  return buildKey(envOnPort(env, port))
+}
+
+/**
+ * The backend port a run uses: `--backend-port <n>`, else
+ * `PERF_CONVEX_PORT`, else CI's own (no change).
+ */
+export function backendPortOf(
+  argv: readonly string[],
+  env: Record<string, string | undefined>
+): number | undefined {
+  const at = argv.indexOf('--backend-port')
+  const given = at === -1 ? env.PERF_CONVEX_PORT : (argv[at + 1] ?? '')
+  if (at === -1 && (given === undefined || given === '')) return undefined
+  if (given === undefined) return undefined
+  if (!/^\d+$/.test(given) || Number(given) < 1 || Number(given) > 65535)
+    throw new Error(`The backend port must be 1 to 65535, not "${given}"`)
+  return Number(given) === CI_BACKEND_PORT ? undefined : Number(given)
 }
 
 /**
@@ -406,7 +474,12 @@ function runAll(
   const temp = mkdtempSync(path.join(tmpdir(), 'ci-local-'))
   process.env.RUNNER_TEMP = temp
   Object.assign(process.env, runnerEnv(argv))
-  const steps = order(stepsOf(workflow, instances, temp))
+  const port = backendPortOf(argv, process.env)
+  const planned = stepsOf(workflow, instances, temp)
+  const steps = order(port ? withBackendPort(planned, port) : planned)
+  console.log(
+    `Stand-in backend port: ${port ?? CI_BACKEND_PORT}${port ? '' : " (CI's)"}`
+  )
   const results = execute(steps, list)
   console.log(`\n${summaryTable(results)}`)
   return results.some((r) => r.result === 'failed') ? 1 : 0

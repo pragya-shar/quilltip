@@ -41,6 +41,11 @@
     margin: 0;
     color: var(--qt-ink-2);
   }
+  .qt-you__money {
+    margin-block-start: var(--qt-space-3);
+    padding-inline: var(--qt-space-1);
+    text-wrap: pretty;
+  }
   .qt-you__form,
   .qt-you__delete {
     display: flex;
@@ -110,6 +115,16 @@
 }
 
 @layer surfaces {
+  /* You's rows say whole what they are: a long name, a narrow phone or a
+     larger text size wraps a title or subtitle to more lines, never cuts it
+     with an ellipsis. */
+  .qt-you .qt-row__title,
+  .qt-you .qt-row__subtitle {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
   .qt-you__sign-out {
     display: flex;
     padding-block: var(--qt-space-2);

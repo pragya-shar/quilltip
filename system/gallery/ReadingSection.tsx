@@ -160,7 +160,7 @@ export function ReadingSection() {
           body="Keep an article and it waits here."
         />
       </Specimen>
-      <Specimen name="Links to articles, prefetched on intent" wide>
+      <Specimen name="Links to articles, never prefetched" wide>
         <ul className="qt-gallery__stack" data-article-links="">
           {['ledger', 'lamp', 'river', 'kitchen'].map((slug) => (
             <li key={slug}>

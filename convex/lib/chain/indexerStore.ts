@@ -10,7 +10,7 @@
  */
 import type { Doc } from '../../_generated/dataModel'
 import type { MutationCtx } from '../../_generated/server'
-import { StrKey } from '@stellar/stellar-sdk'
+import { StrKey, scValToNative, xdr } from '@stellar/stellar-sdk'
 import { bytesToHex } from './ids'
 import {
   EventDecodeError,
@@ -23,7 +23,9 @@ import { NFT_EVENT_HANDLERS } from './nftEventHandlers'
 import {
   TAB_EVENT_HANDLERS,
   afterTabEvent,
+  accountReader,
   fenceEventAccount,
+  fenceForRetry,
   handledAfter,
 } from './tabEventHandlers'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
@@ -118,17 +120,17 @@ async function dispatch(
   role: ContractRole,
   now: number,
   budget: DebitBudget,
-  /** The caller hands events in chain order (`inChainOrder`): no fence. */
-  inChainOrder = false
+  /** `anyOrder` of `ingestEvents` (handler tests only): no order check. */
+  checkOrder = true
 ): Promise<HandlerResult> {
   const handler = EVENT_HANDLERS[`${role}:${doc.type}`]
   if (!handler) return 'pending'
   // A Tab event handled for the first time after a newer one of its
   // account: out of chain order, whichever path brought it (a re-dispatch,
-  // a replay over a gap, a backfill).
+  // a replay over a gap, a backfill, a caller that says it is in order).
   const outOfOrder =
     role === 'tab' &&
-    !inChainOrder &&
+    checkOrder &&
     doc.firstHandledAt === undefined &&
     (await handledAfter(ctx, doc))
   let result: HandlerResult
@@ -155,6 +157,17 @@ async function dispatch(
     }
   }
   return result
+}
+
+/** An event's topics, decoded and stored as values, or null. */
+function decodeTopics(topic: string[]): unknown[] | null {
+  try {
+    return topic.map((t) =>
+      toStoredValue(scValToNative(xdr.ScVal.fromXdr(t, 'base64')))
+    )
+  } catch {
+    return null
+  }
 }
 
 function handledFor(result: HandlerResult): Doc<'chainEvents'>['handled'] {
@@ -184,8 +197,17 @@ export async function ingestEvents(
      * events may reach the handlers out of chain order.
      */
     fence?: string
-    /** The caller hands whole transactions in chain order: no order fence. */
+    /**
+     * The caller hands whole transactions in chain order: no `fence` is
+     * set for it. An event older than its account's high-water mark is
+     * still fenced (`out_of_order`).
+     */
     inChainOrder?: boolean
+    /**
+     * Handler tests that hand events in any order, to check that the
+     * handlers agree: no order check at all. No Convex function sets it.
+     */
+    anyOrder?: boolean
   }
 ): Promise<IngestResult> {
   const budget = newDebitBudget()
@@ -232,7 +254,11 @@ export async function ingestEvents(
       decoded = decodeRpcEvent(raw)
     } catch (error) {
       if (!(error instanceof EventDecodeError)) throw error
-      await ctx.db.insert('chainEvents', {
+      // The topics alone may still decode: they name the event and its
+      // reader, so the reader's account is fenced and a reconciliation of
+      // it refuses while this row is `error`.
+      const topics = decodeTopics(raw.topic)
+      const id = await ctx.db.insert('chainEvents', {
         network: args.network,
         chainEpoch: args.chainEpoch,
         eventId: raw.id,
@@ -241,10 +267,20 @@ export async function ingestEvents(
         ledgerCloseTime: closeTimeSeconds(raw.ledgerClosedAt),
         txHash: raw.txHash,
         type: 'undecodable',
-        topics: raw.topic,
+        topics: topics ?? raw.topic,
         data: raw.value,
         handled: 'error',
       })
+      if (role === 'tab' && topics) {
+        const doc = (await ctx.db.get(id))!
+        const reader = await fenceEventAccount(
+          ctx,
+          doc,
+          'undecodable',
+          args.now
+        )
+        if (reader && args.fence) fenced.add(reader)
+      }
       result.byResult.error = (result.byResult.error ?? 0) + 1
       continue
     }
@@ -281,7 +317,7 @@ export async function ingestEvents(
       role,
       args.now,
       budget,
-      args.inChainOrder === true
+      args.anyOrder !== true
     )
     if (args.fence && role === 'tab') {
       const reader = await fenceEventAccount(ctx, doc, args.fence, args.now)
@@ -296,14 +332,48 @@ export async function ingestEvents(
 }
 
 /** Dispatches stored `pending` events again, for example after a handler ships. */
+/**
+ * The oldest `handled` rows of the configured contracts in one chain
+ * epoch, at most `limit`, in event order. Rows of an older epoch or of
+ * another contract never take a place in the page.
+ */
+async function rowsOfContracts(
+  ctx: MutationCtx,
+  handled: 'pending' | 'error',
+  roles: ContractRoles,
+  chainEpoch: string,
+  limit: number
+): Promise<Doc<'chainEvents'>[]> {
+  const rows: Doc<'chainEvents'>[] = []
+  for (const contractId of new Set(Object.values(roles))) {
+    if (!contractId) continue
+    rows.push(
+      ...(await ctx.db
+        .query('chainEvents')
+        .withIndex('by_handled_contract', (q) =>
+          q
+            .eq('handled', handled)
+            .eq('chainEpoch', chainEpoch)
+            .eq('contractId', contractId)
+        )
+        .take(limit))
+    )
+  }
+  rows.sort((x, y) => (x.eventId < y.eventId ? -1 : 1))
+  return rows.slice(0, limit)
+}
+
 export async function redispatchPending(
   ctx: MutationCtx,
-  args: { roles: ContractRoles; limit: number; now: number }
+  args: { roles: ContractRoles; chainEpoch: string; limit: number; now: number }
 ): Promise<{ checked: number; resolved: number }> {
-  const pending = await ctx.db
-    .query('chainEvents')
-    .withIndex('by_handled', (q) => q.eq('handled', 'pending'))
-    .take(args.limit)
+  const pending = await rowsOfContracts(
+    ctx,
+    'pending',
+    args.roles,
+    args.chainEpoch,
+    args.limit
+  )
   let resolved = 0
   const budget = newDebitBudget()
   for (const doc of pending) {
@@ -316,6 +386,98 @@ export async function redispatchPending(
     }
   }
   return { checked: pending.length, resolved }
+}
+
+export type ErrorRow = {
+  eventId: string
+  type: string
+  role: ContractRole
+  ledger: number
+  /** The reader whose tab account the event changes, or null. */
+  reader: string | null
+}
+
+/**
+ * Returns `error` rows of the configured contracts to `pending`, oldest
+ * first, so `redispatchPending` dispatches them again after a handler fix.
+ * `eventIds` names the rows; without it the oldest `limit` are taken. Rows
+ * of another network or chain epoch, and of contracts outside `roles`, are
+ * left. Without `apply` it is a dry run that lists the rows.
+ *
+ * Each Tab row's account is fenced (`fenceForRetry`) in the same mutation:
+ * the handler's earlier partial writes may stand, so the mirror is repaired
+ * only by a reconciliation, which can run once no row of the reader is
+ * `pending` or `error`.
+ */
+export async function returnErrorRows(
+  ctx: MutationCtx,
+  args: {
+    roles: ContractRoles
+    network: 'TESTNET' | 'MAINNET'
+    chainEpoch: string
+    eventIds?: string[]
+    limit: number
+    apply: boolean
+    now: number
+  }
+): Promise<{
+  apply: boolean
+  rows: ErrorRow[]
+  fenced: string[]
+  /** Error rows left as they are: undecodable events have no handler. */
+  undecodable: string[]
+}> {
+  const docs: Doc<'chainEvents'>[] = []
+  if (args.eventIds) {
+    for (const eventId of args.eventIds.slice(0, args.limit)) {
+      const rows = await ctx.db
+        .query('chainEvents')
+        .withIndex('by_event_id', (q) => q.eq('eventId', eventId))
+        .collect()
+      docs.push(...rows.filter((row) => row.handled === 'error'))
+    }
+    docs.sort((x, y) => (x.eventId < y.eventId ? -1 : 1))
+  } else {
+    docs.push(
+      ...(await rowsOfContracts(
+        ctx,
+        'error',
+        args.roles,
+        args.chainEpoch,
+        args.limit
+      ))
+    )
+  }
+  const rows: ErrorRow[] = []
+  const undecodable: string[] = []
+  const fenced = new Set<string>()
+  for (const doc of docs) {
+    if (doc.network !== args.network || doc.chainEpoch !== args.chainEpoch) {
+      continue
+    }
+    const role = roleOf(doc.contractId, args.roles)
+    if (!role) continue
+    // No handler can read an undecodable event: returning it would only
+    // move it to `pending`. It is listed for a code fix instead.
+    if (doc.type === 'undecodable') {
+      undecodable.push(doc.eventId)
+      continue
+    }
+    rows.push({
+      eventId: doc.eventId,
+      type: doc.type,
+      role,
+      ledger: doc.ledger,
+      reader: role === 'tab' ? accountReader(doc) : null,
+    })
+    if (!args.apply) continue
+    await ctx.db.patch(doc._id, { handled: 'pending' })
+    if (role === 'tab') {
+      const reader = await fenceForRetry(ctx, doc, args.now)
+      if (reader) fenced.add(reader)
+    }
+  }
+  return { apply: args.apply, rows, fenced: [...fenced], undecodable }
 }
 
 export type CursorUpdate = {

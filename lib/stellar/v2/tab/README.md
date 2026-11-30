@@ -39,7 +39,7 @@ await prepareOpen({
   publicKey: key.info.publicKey,
   validUntil,
   spendLimit,
-  extractable: key.info.extractable, // true only for the fallback
+  extractable: key.info.extractable, // false: generate makes protected keys
 })
 // Build Tab.open_session (or register_key), simulate, wallet signs, send.
 // Once getMyTab lists the key:
@@ -118,32 +118,35 @@ currentLedger)` does the same for a loaded key.
 
 Expected outcomes are results, not exceptions. `TabClientError` has a `code`:
 
-| Code                  | Meaning                                                      |
-| --------------------- | ------------------------------------------------------------ |
-| `STORAGE_UNAVAILABLE` | IndexedDB is missing or blocked (some private modes).        |
-| `CRYPTO_UNAVAILABLE`  | No WebCrypto and no secure random source.                    |
-| `KEY_NOT_FOUND`       | `markUnusable` on a key this browser does not hold.          |
-| `INVALID_INPUT`       | Malformed argument.                                          |
-| `LEDGER_CONFLICT`     | An acceptance does not extend this browser's signed history. |
-| `NOT_CONFIGURED`      | `NEXT_PUBLIC_TAB_CONTRACT_ID` is not set.                    |
+| Code                        | Meaning                                                      |
+| --------------------------- | ------------------------------------------------------------ |
+| `STORAGE_UNAVAILABLE`       | IndexedDB is missing or blocked (some private modes).        |
+| `CRYPTO_UNAVAILABLE`        | No secure random source, or WebCrypto failed every attempt.  |
+| `PROTECTED_KEY_UNSUPPORTED` | This browser cannot make or store a protected key.           |
+| `KEY_NOT_FOUND`             | `markUnusable` on a key this browser does not hold.          |
+| `INVALID_INPUT`             | Malformed argument.                                          |
+| `LEDGER_CONFLICT`           | An acceptance does not extend this browser's signed history. |
+| `NOT_CONFIGURED`            | `NEXT_PUBLIC_TAB_CONTRACT_ID` is not set.                    |
 
 ## How the UI presents each state
 
 Tab tips are testnet activity; label them so.
 
-| State (`tabKeyState`, `StopReason`)                      | Meaning                                                                   | UI                                                                                                    |
-| -------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `ready`                                                  | This browser holds an active key.                                         | Offer "Tip from tab" with no wallet prompt.                                                           |
-| `pending`                                                | A key was generated here; registration is not confirmed yet.              | "Setting up quick tips". Offer to finish or cancel the wallet step.                                   |
-| `missing`, `key_missing`                                 | Convex has an active key this browser does not hold (cleared or evicted). | "This device's quick-tip key is gone." Offer "Set up quick tips on this device" (register a new key). |
-| `expired`                                                | Within 1 day of `valid_until`, or past it.                                | "Your quick-tip key expired." Offer a new key.                                                        |
-| `revoked`                                                | Revoked on chain or in the app.                                           | Offer a new key.                                                                                      |
-| `unusable`, `key_unusable`                               | This browser stopped the key after a ledger mismatch.                     | "Quick tips are stopped on this device." Offer a new key and, optionally, revoking the old one.       |
-| `ledger_mismatch`                                        | Just stopped: the tab history differs from this device twice.             | As `unusable`. Report it (it means a server or storage fault).                                        |
-| `none`                                                   | No key.                                                                   | Offer "Prepay for quick tips".                                                                        |
-| `pair_full`                                              | 256 receipts for this writer under this key.                              | Offer a new key.                                                                                      |
-| `above_limit`                                            | Above the caller's `maxAmount`.                                           | Show the limit.                                                                                       |
-| `wrong_tab`, `wrong_reader`, `malformed`, `inconsistent` | The prepare response is not usable.                                       | "Something went wrong. Try again." Report it; never retry automatically more than once.               |
+| State (`tabKeyState`, `StopReason`)                      | Meaning                                                                                                                                      | UI                                                                                                    |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `ready`                                                  | This browser holds an active key.                                                                                                            | Offer "Tip from tab" with no wallet prompt.                                                           |
+| `pending`                                                | A key was generated here; registration is not confirmed yet.                                                                                 | "Setting up quick tips". Offer to finish or cancel the wallet step.                                   |
+| `missing`, `key_missing`                                 | Convex has an active key this browser does not hold (cleared or evicted).                                                                    | "This device's quick-tip key is gone." Offer "Set up quick tips on this device" (register a new key). |
+| `expired`                                                | Within 1 day of `valid_until`, or past it.                                                                                                   | "Your quick-tip key expired." Offer a new key.                                                        |
+| `revoked`                                                | Revoked on chain or in the app.                                                                                                              | Offer a new key.                                                                                      |
+| `unusable`, `key_unusable`                               | This browser stopped the key after a ledger mismatch.                                                                                        | "Quick tips are stopped on this device." Offer a new key and, optionally, revoking the old one.       |
+| `ledger_mismatch`                                        | Just stopped: the tab history differs from this device twice.                                                                                | As `unusable`. Report it (it means a server or storage fault).                                        |
+| `none`                                                   | No key.                                                                                                                                      | Offer "Prepay for quick tips".                                                                        |
+| `pair_full`                                              | 256 receipts for this writer under this key.                                                                                                 | Offer a new key.                                                                                      |
+| `above_limit`                                            | Above the caller's `maxAmount`.                                                                                                              | Show the limit.                                                                                       |
+| `wrong_writer`                                           | The prepared writer is not the caller's `writer` (the payout address the article page was rendered with).                                    | Nothing was signed. Report it.                                                                        |
+| `price_out_of_bounds`, `wrong_token`                     | Set by the balance signer before the prepare (`lib/payments/signBounds.ts`): the price failed this browser's check, or is for another token. | Nothing was signed or sent.                                                                           |
+| `wrong_tab`, `wrong_reader`, `malformed`, `inconsistent` | The prepare response is not usable.                                                                                                          | "Something went wrong. Try again." Report it; never retry automatically more than once.               |
 
 In every case the reader's funds are safe: accepted vouchers still settle,
 and the balance stays withdrawable (spec 7.4).
@@ -224,10 +227,29 @@ vouchers this browser signed can be promoted, so this adds no exposure.
   sign with the key handle. The bound is Convex acceptance (daily and per-tip
   limits), the key's `spend_limit`, and its lifetime (spec 3.5, item 7).
   Keep the default lifetime and spend limit small.
-- **Fallback keys are extractable.** Where WebCrypto Ed25519 is missing, or the
-  engine cannot store a `CryptoKey` in IndexedDB, the seed sits in IndexedDB
-  and a script in the origin can read it. Pass `extractable: true` to Convex,
-  and the UI may show it.
+- **Protected keys only.** `generate` makes only the non-extractable
+  WebCrypto key (#764). Where WebCrypto Ed25519 is missing (no
+  `crypto.subtle`, or a `NotSupportedError`), or IndexedDB refuses the
+  `CryptoKey` with `DataCloneError` twice, it makes no key and rejects with
+  `PROTECTED_KEY_UNSUPPORTED`: that browser tips from the wallet. Any other
+  WebCrypto failure is a failed attempt: `generate` tries again, up to
+  `WEBCRYPTO_ATTEMPTS`, then rejects with `CRYPTO_UNAVAILABLE` and stores no
+  key. A storage error other than `DataCloneError` (a full disk, a blocked
+  database) is not retried: `generate` rejects with it at once and stores no
+  key.
+- **The support check.** `supportsWebCryptoEd25519` caches only an answer,
+  never a failed check, which it rejects with `CRYPTO_UNAVAILABLE`: "not
+  known yet", never "unsupported". The error's `detail` lists each failed
+  attempt's step and error name, never key material.
+  `generate(scope, { signal })` stops between steps once the signal aborts:
+  no further attempt starts and no key is stored. The key step aborts it at
+  its time limit.
+- **In-page keys.** The `@noble/curves` key keeps its 32-byte seed in
+  IndexedDB, where a script in the origin can read it (`extractable: true`).
+  Only test fixtures make one, with `forceFallback`; no product module sets it
+  (`scripts/tab/no-in-page-key.test.ts`). In-page keys made before #764 keep
+  working: the store reads and signs with them until they expire or are
+  revoked, and nothing here deletes or revokes them.
 - **Eviction.** Clearing site data, or Safari's 7-day eviction without a visit,
   removes the key and the ledger together. The tab shows `missing`; the reader
   registers a new key. Funds are not affected.

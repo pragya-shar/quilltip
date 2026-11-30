@@ -65,9 +65,10 @@ export function useAuth(): AuthContextType {
     try {
       legacy = await import('@/shell/signOut/legacy')
     } catch {
-      // That code did not load (offline, a failed deploy): the sign-in still
-      // ends on this device, without the server.
-      if (!endOnThisDevice()) failSignOut(signOutFailureNotice)
+      // That code did not load (offline, a failed deploy): the server is
+      // still asked, bounded, and the sign-in ends on this device.
+      if (!(await endOnThisDevice(convexSignOut)))
+        failSignOut(signOutFailureNotice)
       return
     }
     const outcome = await legacy.signOutFromLegacyPage(convexSignOut, userId)

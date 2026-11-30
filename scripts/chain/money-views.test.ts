@@ -32,6 +32,10 @@ import {
 } from '../../convex/lib/moneyViews'
 import { SETTLE_REQUEST_LEASE } from '../../convex/lib/chain/settleSchedule'
 import {
+  TAB_STATE_MAX_SILENCE_MS,
+  TAB_STATE_STALE_LOG_CODE,
+} from '../../convex/lib/chain/tabReadiness'
+import {
   RECOUNT_PAGE,
   rebuildCollected,
   resyncReaderPage,
@@ -1853,6 +1857,33 @@ describe('settlement soon after acceptance', () => {
     expect(await scheduled(t)).toHaveLength(1)
   })
 
+  it('accepts no tip and no top-up while the Tab holds another token than the settings name', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const prepared = await prepare(t, s, { cents: 10 })
+    const setTabToken = (token: string | undefined) =>
+      t.run(async (ctx) => {
+        const config = (await ctx.db.query('chainConfig').first())!
+        await ctx.db.patch(config._id, { tabTokenContractId: token })
+      })
+    // A Tab read as holding another token: the reader is told tips are
+    // unavailable, at prepare and at acceptance, and nothing is scheduled.
+    await setTabToken(
+      'CDBOP4A7OWAYJZ7LTPG6BEDTRFZ5RDPXEEYIOTKSAAGZIJ6JE5Q5OPUW'
+    )
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('TAB_NOT_READY')
+    expect(await errorCode(submit(t, s, prepared))).toBe('TAB_NOT_READY')
+    expect(await scheduled(t)).toHaveLength(0)
+    expect((await t.query(api.tabActivity.getTabSettlement, {})).tabReady).toBe(
+      false
+    )
+    // A read of the token the settings name: accepted again.
+    await setTabToken(process.env.TOKEN_CONTRACT_ID)
+    await submit(t, s, prepared)
+    expect(await scheduled(t)).toHaveLength(1)
+  })
+
   it('schedules nothing while quick tips are not ready', async () => {
     vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
     const t = convexTest(schema, modules)
@@ -1878,6 +1909,61 @@ describe('settlement soon after acceptance', () => {
     await setPaused(false)
     await submit(t, s, prepared)
     expect(await scheduled(t)).toHaveLength(1)
+  })
+
+  it('prepares and accepts no tab tip once the Tab state has not been read for too long', async () => {
+    vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const stale = () =>
+      errors.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes(TAB_STATE_STALE_LOG_CODE))
+    const readAt = Date.now()
+    // The reads still say ready however old the state is.
+    const reads = async () =>
+      (await t.query(api.chain.config.getChainConfig, {})).tabReady
+    // The price keeps being refreshed; only the Tab's state does not.
+    const freshPrice = () =>
+      t.run(async (ctx) => {
+        const price = (await ctx.db.query('xlmPriceCache').first())!
+        await ctx.db.patch(price._id, { fetchedAt: Date.now() })
+      })
+    // At the limit a tip is still prepared; nothing is logged.
+    vi.setSystemTime(readAt + TAB_STATE_MAX_SILENCE_MS)
+    await freshPrice()
+    const prepared = await prepare(t, s, { cents: 10 })
+    expect(stale()).toEqual([])
+    // 1 ms past it: no tip is prepared, and the one prepared a moment
+    // earlier is not accepted. No run is scheduled for a tip not accepted.
+    vi.setSystemTime(readAt + TAB_STATE_MAX_SILENCE_MS + 1)
+    await freshPrice()
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('TAB_NOT_READY')
+    expect(await errorCode(submit(t, s, prepared))).toBe('TAB_NOT_READY')
+    expect(await scheduled(t)).toHaveLength(0)
+    expect(await reads()).toBe(true)
+    // Each refusal logs the stale state line once, with no secret.
+    expect(stale()).toHaveLength(2)
+    expect(JSON.parse(stale()[0]!)).toMatchObject({
+      code: 'TAB_NOT_READY_STATE_STALE',
+      tabStateReadAt: readAt,
+      ageMs: TAB_STATE_MAX_SILENCE_MS + 1,
+      limitMs: TAB_STATE_MAX_SILENCE_MS,
+    })
+    expect(errors.mock.calls.flat().map(String).join('\n')).not.toContain(
+      SETTLER.secret()
+    )
+    // A refresh that reads the Tab whole brings tab tips back.
+    await t.run(async (ctx) => {
+      const config = (await ctx.db.query('chainConfig').first())!
+      await ctx.db.patch(config._id, {
+        tabStateReadAt: Date.now(),
+        refreshedAt: Date.now(),
+      })
+    })
+    expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe('no error')
+    errors.mockRestore()
   })
 
   it('reports how long settlement normally takes, for the lag notice', async () => {

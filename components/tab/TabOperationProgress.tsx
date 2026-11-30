@@ -5,7 +5,7 @@ import {
   TransactionProgress,
   WalletGate,
 } from '@/components/payments'
-import { TAB_FUND_FORM } from '@/lib/copy/tab'
+import { TAB_FUND_FORM, TAB_KEY_PROTECTION } from '@/lib/copy/tab'
 import type { OperationView } from '@/hooks/tab/useTabOperation'
 
 type TabOperationProgressProps = {
@@ -83,6 +83,17 @@ export function TabOperationProgress({
             {null}
           </WalletGate>
         )
+      if (r.kind === 'key-unprotected')
+        return (
+          <PaymentNotice
+            kind="refused"
+            copy={{
+              title: TAB_KEY_PROTECTION.offTitle,
+              detail: TAB_KEY_PROTECTION.offDetail,
+            }}
+            announce
+          />
+        )
       return r.notice.kind === 'insufficient-balance' ? (
         <PaymentNotice kind="insufficient-balance" source="tab" announce />
       ) : (
@@ -99,6 +110,7 @@ export function TabOperationProgress({
           startedByUser={view.startedByUser}
           failure={view.failure}
           onRetry={onRetry}
+          retryAllowed={view.retryAllowed}
           resultPlace={resultPlace}
           unlocksAround={unlocksAround}
           summary={view.amount ? { amount: view.amount } : undefined}

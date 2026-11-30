@@ -29,6 +29,24 @@ export const practiceTables = {
     validUntil: v.optional(v.number()),
     /** `key` grants: the ended granted key this one renews (renewed once). */
     replaces: v.optional(v.number()),
+    /**
+     * Reserved before the reader's passkey account was deployed: sent by
+     * `practice.sendWhenDeployed`. At most `UNDEPLOYED_RESERVATIONS` are
+     * pending at once.
+     */
+    beforeDeploy: v.optional(v.boolean()),
+    /**
+     * The session that consented to a new device key (with `credentialId`).
+     * The send is refused if it is gone by then: the reader signed out, so
+     * the device key in that browser is gone too.
+     */
+    sessionId: v.optional(v.id('authSessions')),
+    /**
+     * A grant that registers a new device key (other than a proven
+     * renewal): the credential id of the passkey that controls `reader`
+     * and made the caller's session (`practiceStore.reserve`).
+     */
+    credentialId: v.optional(v.string()),
     /** `YYYY-MM-DD`, UTC: the day whose budget the grant counts against. */
     day: v.string(),
     /**
@@ -49,12 +67,41 @@ export const practiceTables = {
     /** The ledger it landed in, once sent. */
     ledger: v.optional(v.number()),
     error: v.optional(v.string()),
+    /**
+     * When the indexer saw this grant's event on chain (`SessionGranted` or
+     * `GiftGranted` with the same transaction). A `sent` grant without it
+     * after `INDEX_WAIT_MS`, and not acknowledged, is an alert.
+     */
+    indexedAt: v.optional(v.number()),
+    /**
+     * The grant event this grant publishes on chain, set at the
+     * reservation: `gift_granted` when it raises a live granted key,
+     * otherwise `session_granted` (a first grant, or a new granted key from
+     * `grant_gift`).
+     */
+    expectedEvent: v.optional(
+      v.union(v.literal('session_granted'), v.literal('gift_granted'))
+    ),
+    /**
+     * When an operator closed this grant's never-indexed alert by hand
+     * (`practiceStore.acknowledgeAlerts`), with `alertNote`.
+     */
+    alertAcknowledgedAt: v.optional(v.number()),
+    alertNote: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index('by_user', ['userId', 'createdAt'])
+    .index('by_reader', ['reader'])
+    .index('by_tx_hash', ['txHash'])
     .index('by_day_status', ['day', 'status'])
-    .index('by_status_updated', ['status', 'updatedAt']),
+    .index('by_status_updated', ['status', 'updatedAt'])
+    .index('by_status_indexed', [
+      'status',
+      'indexedAt',
+      'alertAcknowledgedAt',
+      'updatedAt',
+    ]),
 
   /**
    * The fresh value a gift key renewal signs (`lib/balance/renewal.ts`):
@@ -66,6 +113,38 @@ export const practiceTables = {
     nonce: v.string(),
     expiresAt: v.number(),
   }).index('by_user', ['userId']),
+
+  /**
+   * Practice money the treasury committed in all (base units): one row,
+   * `scope` `all`. Pending and sent grants count; a failed one is returned.
+   */
+  practiceTotals: defineTable({
+    scope: v.literal('all'),
+    givenStroops: v.string(),
+  }).index('by_scope', ['scope']),
+
+  /**
+   * A grant event on chain with no matching `practiceGrants` row (no row
+   * with its transaction, or one with another reader, kind or amount). Each
+   * one stops practice money (readiness `unexplained_grant`, and `reserve`
+   * refuses) until an operator acknowledges it.
+   */
+  practiceUnexplained: defineTable({
+    eventId: v.string(),
+    txHash: v.string(),
+    event: v.string(),
+    funder: v.string(),
+    reader: v.string(),
+    amount: v.string(),
+    ledger: v.number(),
+    /** Why it did not match: `no_record`, `reader`, `kind` or `amount`. */
+    reason: v.string(),
+    seenAt: v.number(),
+    acknowledgedAt: v.optional(v.number()),
+    note: v.optional(v.string()),
+  })
+    .index('by_event', ['eventId'])
+    .index('by_acknowledged', ['acknowledgedAt']),
 
   /** Practice money the treasury committed per UTC day (base units). */
   practiceDays: defineTable({

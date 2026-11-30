@@ -159,6 +159,9 @@ async function api(url, request) {
         funds: state.funds,
         limits: state.limits,
         calls: state.calls,
+        // Every transaction hash this session was given (#700: the key-step
+        // report may hold these ids and no other 64-hex value).
+        sentHashes: state.sentHashes ?? [],
       })
     case '/api/seed-device': {
       if (state.seeded)
@@ -180,7 +183,10 @@ async function api(url, request) {
       state.nextKeyId += 1
       state.tab.keys = [
         ...state.tab.keys,
-        serverKey(keyId, body.publicKey, options),
+        {
+          ...serverKey(keyId, body.publicKey, options),
+          extractable: body.extractable === true,
+        },
       ]
       state.seededKeyId = keyId
       return json({ keyId })
@@ -193,6 +199,7 @@ async function api(url, request) {
       }
     case '/api/send': {
       const hash = (++hashes).toString(16).padStart(64, '0')
+      state.sentHashes = [...(state.sentHashes ?? []), hash]
       const outcome = sendOperation(state, body.call, hash)
       if (outcome.hang) {
         // The step the client is on stays visible.

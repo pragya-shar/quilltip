@@ -53,6 +53,11 @@ test('You lists what works and nothing else', async ({ page }) => {
   await expect(
     page.getByRole('button', { name: 'Delete account' })
   ).toBeVisible()
+  // Send feedback is the last row, with no heading of its own.
+  await expect(page.locator('.qt-you .qt-row').last()).toContainText(
+    'Send feedback'
+  )
+  await expect(page.getByRole('heading', { name: 'Quilltip' })).toHaveCount(0)
   // No section for what has no backend yet.
   for (const words of [
     /passkey/i,
@@ -505,4 +510,109 @@ test('a handle edited by hand stops following the name', async ({ page }) => {
   await sheet.getByLabel('Handle').fill('ada')
   await sheet.getByLabel('Name').fill('Ada Reader')
   await expect(sheet.getByLabel('Handle')).toHaveValue('ada')
+})
+
+// The phone widths the projects do not run: 320 (the smallest phones),
+// 375 (small iPhone) and 412 (common Android), each at the normal text size
+// and at 200%. Run once per engine, from the 390 project, at each seed.
+// Every row of You is inside the page with no sideways scroll, at least
+// 56 px tall, and shows its words whole: a row that does not fit wraps.
+test.describe('You rows at 320, 375 and 412, and at 200% text', () => {
+  test.beforeEach(({}, testInfo) => {
+    test.skip(!testInfo.project.name.endsWith('-390'), 'once per engine')
+  })
+  for (const width of [320, 375, 412])
+    for (const text of [100, 200])
+      for (const seed of ['signed-in', 'new', 'passkey'])
+        test(`at ${width}, text ${text}%, ${seed}: every row fits`, async ({
+          page,
+        }) => {
+          await page.setViewportSize({ width, height: 812 })
+          await open(page, seed)
+          // The browser's text size, as a reader sets it: the root size.
+          await page.evaluate(
+            (percent) =>
+              void (document.documentElement.style.fontSize = `${percent}%`),
+            text
+          )
+          const rows = page.locator('.qt-you .qt-row')
+          await expect(rows.first()).toBeVisible()
+          expect(await rows.count()).toBeGreaterThanOrEqual(3)
+          const measured = await page.evaluate(() => {
+            const page = document.documentElement
+            return {
+              overflow: page.scrollWidth - page.clientWidth,
+              rows: [...document.querySelectorAll('.qt-you .qt-row')].map(
+                (row) => {
+                  const box = row.getBoundingClientRect()
+                  const cut = [
+                    ...row.querySelectorAll(
+                      '.qt-row__title, .qt-row__subtitle'
+                    ),
+                  ]
+                    .filter((part) => part.scrollWidth > part.clientWidth + 0.5)
+                    .map((part) => part.textContent)
+                  return {
+                    text: row.textContent,
+                    left: box.left,
+                    right: box.right,
+                    height: box.height,
+                    cut,
+                  }
+                }
+              ),
+            }
+          })
+          expect(measured.overflow, 'sideways scroll').toBeLessThanOrEqual(0)
+          for (const row of measured.rows) {
+            expect(row.left, row.text ?? '').toBeGreaterThanOrEqual(0)
+            expect(row.right, row.text ?? '').toBeLessThanOrEqual(width)
+            expect(row.height, row.text ?? '').toBeGreaterThanOrEqual(56)
+            expect(row.cut, row.text ?? '').toEqual([])
+          }
+          // The account's own words in the head wrap; they never widen it.
+          const head = await page
+            .locator('.qt-you__head')
+            .evaluate((el) => el.getBoundingClientRect().right)
+          expect(head).toBeLessThanOrEqual(width)
+        })
+})
+
+// Quilltip never recovers money; an email restores the profile only.
+const ONLY_YOU = 'Only you can send tips or withdraw from your balance.'
+const NO_BACKUP =
+  'If you lose every passkey and have no backup, this balance cannot be recovered.'
+
+test('under Account, an account that is not a passkey account is told only it can send tips or withdraw', async ({
+  page,
+}) => {
+  await open(page)
+  const account = page.locator('section[aria-labelledby="you-account"]')
+  await expect(account.locator('.qt-you__money')).toHaveText(ONLY_YOU)
+  await expect(page.getByText(NO_BACKUP)).toHaveCount(0)
+  await expect(page.locator('.qt-you')).not.toContainText(/email/i)
+})
+
+test('a passkey account is told only what losing every passkey means', async ({
+  page,
+}) => {
+  await open(page, 'passkey')
+  const account = page.locator('section[aria-labelledby="you-account"]')
+  await expect(account.locator('.qt-you__money')).toHaveText(NO_BACKUP)
+  await expect(page.getByText(ONLY_YOU)).toHaveCount(0)
+  // No way to add a backup passkey is offered until one exists.
+  await expect(page.getByText(/backup passkey/i)).toHaveCount(0)
+  await expect(page.locator('.qt-you')).not.toContainText(/email/i)
+})
+
+test('a backend that does not say the account kind: no sentence on money', async ({
+  page,
+}) => {
+  await open(page, 'older-backend')
+  await expect(
+    page.getByRole('button', { name: 'Delete account' })
+  ).toBeVisible()
+  await expect(page.locator('.qt-you__money')).toHaveCount(0)
+  await expect(page.getByText(ONLY_YOU)).toHaveCount(0)
+  await expect(page.getByText(NO_BACKUP)).toHaveCount(0)
 })

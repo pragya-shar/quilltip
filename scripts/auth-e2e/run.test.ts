@@ -1,12 +1,18 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { spawn } from 'child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { perfPort } from '../perf/production-app'
+import { listenOnFreePort } from '../perf/listen-on-free-port'
+import { waitUntilGone } from '../perf/port-state'
 import { runSuite, startApp } from './run'
+
+// Most tests here start the next-start stand-in. The slowest without a
+// timeout of its own took 1.3 s at load 19 (2026-11-28), against vitest's
+// 5 s default.
+vi.setConfig({ testTimeout: 15_000 })
 
 /**
  * The sign-in suite's runner (run.ts) serves its build through the perf
@@ -24,9 +30,13 @@ writeFileSync(
   STAND_IN,
   `import { createServer } from 'http'
 const { PORT, MODE, BUILD } = process.env
-createServer((_req, res) => {
+const server = createServer((_req, res) => {
   res.end(MODE === 'other' ? '<html>another app</html>' : '<html>' + BUILD + '</html>')
-}).listen(Number(PORT), () => console.log('READY'))
+})
+server.listen(Number(PORT), () => {
+  console.log('- Local:         http://localhost:' + server.address().port)
+  console.log('READY')
+})
 `
 )
 /** Runs the stand-in as a child, so the stand-in is a grandchild. */
@@ -48,84 +58,63 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
 
-async function freePort() {
-  return perfPort('UNSET_PORT_FOR_TEST')
-}
-
-function start(port: number, mode = 'ours') {
+/** Starts the stand-in on `port`, or on a port it picks and reports. */
+function start(port?: number, mode = 'ours') {
   const app = startApp(
-    port,
     { MODE: mode, BUILD: BUILD_ID },
-    { command: COMMAND, buildDir: dir }
+    { command: COMMAND, buildDir: dir, port }
   )
   void app.then((child) => cleanups.push(() => child.kill())).catch(() => {})
   return app
 }
 
-async function expectGone(port: number) {
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
-    const answers = await fetch(`http://127.0.0.1:${port}/`, {
-      signal: AbortSignal.timeout(500),
-    }).then(
-      () => true,
-      () => false
-    )
-    if (!answers) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  throw new Error(`Port ${port} still answers after the run stopped`)
-}
+/** The stopped run left no server on its port (../perf/port-state.ts). */
+const expectGone = waitUntilGone
 
 test('a port that accepts connections but never answers stops the run', async () => {
-  // The check resets its connections when its requests time out.
+  // The run's checks give up on a request that gets no answer (each has its
+  // own limit), so the run stops on such a port. A request without a limit
+  // would hang it, and the test's timeout ends that: no duration here.
   const silent = createTcpServer((socket) => socket.on('error', () => {}))
-  const port = await freePort()
   // On every interface, as a server holding the port would be.
-  await new Promise<void>((resolve) => silent.listen(port, resolve))
+  const port = await listenOnFreePort(silent)
   cleanups.push(() => silent.close())
-  const startedAt = Date.now()
-  await expect(start(port)).rejects.toThrow('next start exited')
-  // Each request to the starting app is bounded by 2 s.
-  expect(Date.now() - startedAt).toBeLessThan(10_000)
+  await expect(start(port)).rejects.toThrow(`Port ${port} is taken`)
 }, 20_000)
 
 test('it stops when another server already answers on the port', async () => {
   const other: Server = createServer((_req, res) => res.end('another app'))
-  const port = await freePort()
-  await new Promise<void>((resolve) => other.listen(port, '127.0.0.1', resolve))
+  const port = await listenOnFreePort(other, '127.0.0.1')
   cleanups.push(() => other.close())
   await expect(start(port)).rejects.toThrow('Another server already answers')
 })
 
 test('it stops when the server serves another build', async () => {
-  const port = await freePort()
-  await expect(start(port, 'other')).rejects.toThrow('serves another build')
-  await expectGone(port)
+  const error = await start(undefined, 'other').catch((e: Error) => e)
+  expect(String(error)).toContain('serves another build')
+  // The port the stand-in picked, from the message.
+  await expectGone(Number(/127\.0\.0\.1:(\d+)/.exec(String(error))?.[1]))
 })
 
 test('it serves this build, and kill stops the server', async () => {
-  const port = await freePort()
-  const app = await start(port)
+  const app = await start()
   expect(app.exitCode).toBeNull()
   app.kill()
-  await expectGone(port)
+  await expectGone(app.port)
 })
 
 test('an interrupted run stops its backend and its app', async () => {
   // The runner's start-up steps in their own process, given SIGINT alone.
-  const backendPort = await freePort()
-  const appPort = await freePort()
   const parent = join(dir, 'interrupted-run.ts')
   writeFileSync(
     parent,
     `import { startApp, startUntil } from ${JSON.stringify(join(__dirname, 'run.ts'))}
-await startUntil([${JSON.stringify(WRAPPER)}], { ...process.env, PORT: '${backendPort}' }, /READY/, 'backend')
-await startApp(${appPort}, { MODE: 'ours', BUILD: ${JSON.stringify(BUILD_ID)} }, {
+await startUntil([${JSON.stringify(WRAPPER)}], { ...process.env, PORT: '0' }, /READY/, 'backend')
+const app = await startApp({ MODE: 'ours', BUILD: ${JSON.stringify(BUILD_ID)} }, {
   command: ${JSON.stringify(COMMAND)},
   buildDir: ${JSON.stringify(dir)},
 })
-console.log('STARTED')
+console.log('STARTED ' + app.port)
 setInterval(() => {}, 1000)
 `
   )
@@ -135,7 +124,7 @@ setInterval(() => {}, 1000)
   await new Promise<void>((resolve, reject) => {
     const onData = (chunk: Buffer) => {
       output += chunk.toString()
-      if (output.includes('STARTED')) resolve()
+      if (/STARTED \d+/.test(output)) resolve()
     }
     run.stdout.on('data', onData)
     run.stderr.on('data', onData)
@@ -146,6 +135,13 @@ setInterval(() => {}, 1000)
   run.kill('SIGINT')
   const code = await new Promise((resolve) => run.once('exit', resolve))
   expect(code).toBe(130)
+  // The backend's port from its "- Local:" line, the app's from STARTED.
+  const backendPort = Number(
+    /\[backend\][^\n]*- Local:\s+\S+?:(\d+)/.exec(output)?.[1]
+  )
+  const appPort = Number(/STARTED (\d+)/.exec(output)?.[1])
+  expect(backendPort).toBeGreaterThan(0)
+  expect(appPort).not.toBe(backendPort)
   await expectGone(backendPort)
   await expectGone(appPort)
 }, 30_000)

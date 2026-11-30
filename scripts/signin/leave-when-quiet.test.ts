@@ -146,6 +146,21 @@ describe('going back after a sign-in', () => {
       awaitGuardMs: 600,
     })
     expect(goBackPlan('//evil.example/x', shell).target).toBe('/')
+    // Resolved, these would be "//evil.example": the plan goes home.
+    for (const path of [
+      '/..//evil.example/x',
+      '/%2e%2e//evil.example/x',
+      '/a/..//evil.example',
+      '/.//evil.example',
+    ]) {
+      const plan = goBackPlan(path, shell)
+      expect(plan.target, path).toBe('/')
+    }
+    // Shell paths are not the only ones checked.
+    expect(goBackPlan('/..//evil.example/x', () => true)).toEqual({
+      kind: 'in-app',
+      target: '/',
+    })
   })
 
   it('waits 600 ms for the refresh to begin and 2 s in all', () => {

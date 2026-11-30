@@ -28,6 +28,9 @@ export function MoneySection() {
         <MoneyFigure value={money.balance} size="xl" label="Ready to tip" />
         <TestnetNote />
       </Specimen>
+      <Specimen name="Testnet line, short (docks, receipt foot)">
+        <TestnetNote short />
+      </Specimen>
       <Specimen name="Converted, approximate">
         <MoneyFigure value={money.approx} size="l" label="Ready to tip" />
       </Specimen>

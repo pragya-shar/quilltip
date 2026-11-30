@@ -41,3 +41,20 @@ export function rescueFocus(
   const target = canTakeFocus(to) && !leaving.contains(to) ? to : pageContent()
   target?.focus({ preventScroll: true })
 }
+
+/**
+ * After an in-app navigation: where a full load would start a screen
+ * reader (the top of the new page), focus goes to the page content, with
+ * no scroll, so the landing on an anchor stays. Only when focus is
+ * nowhere on the new page (on `body`, or on an element the old page took
+ * with it); focus the new page took itself (a field, a dialog) stays.
+ */
+export function focusArrival(): void {
+  if (typeof document === 'undefined') return
+  const active = document.activeElement
+  const content = pageContent()
+  if (!content) return
+  const nowhere = !active || active === document.body || !active.isConnected
+  if (!nowhere) return
+  content.focus({ preventScroll: true })
+}
