@@ -286,15 +286,56 @@ bound.
 | Passage stats                                                               | None today                             | `highlightTips.getByHighlight`, `getByArticle`, `highlights.getUserHighlightsWithTips` `tipStats` | `countsAsPaid`, passage rows.                                                                                              |
 | Received tips                                                               | Account activity                       | `tips.getUserReceivedTips`, `highlightTips.getByAuthor`                                           | `countsAsPaid`, and the payment reached the writer (`paidToExpectedAuthor`).                                               |
 | Beta metrics                                                                | Operators                              | `betaMetrics`                                                                                     | `countsAsPaid`.                                                                                                            |
+| Featured, the "most tipped" order, the tip part of the trending score       | Reading room and browse views          | `articles.listArticles`, `articles.getRankingOrder` (`lib/browseRanking.ts`)                      | `countsAsPaid`, article and passage rows, test accounts left out; a window of the newest 20 articles (below).              |
 | **Differs on purpose:** earnings summary                                    | Dashboard "Tips received" and "Earned" | `tips.getMyEarningsSummary` (`authorEarnings`, lifetime totals)                                   | The money paid on chain: a partly paid tab receipt counts from its first paid part (#707).                                 |
 | **Differs on purpose:** v1 collectible threshold                            | Article page, v1 record line           | `nfts.getNFTByArticle`                                                                            | `verifiedTipFilter` (v1 `CONFIRMED`). The v2 threshold is the contract's `Core.article_total`, which tab tips never reach. |
 | **Differs on purpose:** `getUserStats` `tipsReceivedCount`, `totalEarnings` | Not shown on any screen; kept as is    | `users.getUserStats`                                                                              | `verifiedTipFilter`. Screens read only `articleCount`; v3 also reads the query.                                            |
 
+**Browse ranking (#818).** Featured, the "most tipped" order and the tip part
+of the trending score count tips by `countsAsPaid`, with these settings:
+
+- Passage tips count with article tips. A tip from a test account
+  (`users.isTestAccount`) does not count, and an article by a test account
+  has no tip count. A tip from a user who no longer exists counts.
+- Only the newest 20 articles of a listing, after its filters (author, tag,
+  search, category, saved), are counted and ranked (`RANKING_WINDOW`); the
+  rest follow. An article outside the window is never Featured and sorts by
+  date after the window in "most tipped".
+- Trending ranks the window by its score (3 per counted tip plus the
+  highlights), then every other article by its highlights, then newest. The
+  highlight signal counts in full inside the window and among the older
+  articles, but an article older than the newest 20 can no longer pass a
+  window article on highlights alone.
+- Each article reads at most 51 tip rows across article and passage tips
+  (`RANKING_ROWS_PER_ARTICLE` + 1). Above 50 the count is a lower bound and
+  sorts as its value.
+- Equal counts sort newest first: published date, then creation time, then
+  ID.
+- The highlight count itself is the same as before.
+- With no counted article, Featured falls back to the newest articles with
+  the line "No reader-supported stories yet".
+
+The listing sets flags in `browseMeta` when a count is not exact: the read
+budget cut the window short (`rankingWindowShort`; the articles left out sort
+as outside the window), an article has more than 50 tip rows
+(`rankingIncomplete`), or more than 200 test accounts are flagged
+(`testAccountsIncomplete`; test accounts then count for that request). The
+flags reach the client; no screen shows them to the reader today (not built).
+Listing cards show no tip count.
+
+Ranking ignores test accounts, so an article's place in a ranked view can
+differ from what its own tip figure suggests. The reading-room scan gets the
+window's order from `articles.getRankingOrder`, which returns article IDs
+only, never a count or a score, and applies it with the same function as the
+listing (`applyBrowseOrder`).
+
+Ranking reads tip rows only, by the rule above. It reads no stored earnings
+(`authorEarnings`) and treats no stored total as paid.
+
 Not a count by this rule: the stored `articles.tipCount` and `totalTipsUsd`.
-Only the v1 cleanup writes them, so they read 0 for v2 tips. The article cards
-and feed rows read `tipCount` today (`formatListingTipCount`,
-`getFeedRowContextLabel`), so they show no tip count for v2 articles. Their
-source is a separate change.
+A new article starts them at 0 and no tip updates them; earlier articles keep
+their earlier values. The reading-room index copies `tipCount`, but no ranking
+or card reads it, and the listing leaves both out of its cards.
 
 The sender's own history (`getUserSentTips`, `getByTipper` and their pages) is
 not a count: it lists every status except an unaccepted tab tip (#739).

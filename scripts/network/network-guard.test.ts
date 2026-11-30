@@ -1429,8 +1429,6 @@ describe('window approval: the allowed operations', () => {
 
   it('allows every listed function and no other', () => {
     const needsArgs = [
-      'legacyTipCleanup:run',
-      'authorEarningsBackfill:run',
       'chain/backfill:setContractVersionV1',
       'earningsTotalsBackfill:reset',
       'chain/indexer:replayFrom',
@@ -1445,8 +1443,6 @@ describe('window approval: the allowed operations', () => {
       )
     }
     expect(LIVE_WINDOW_FUNCTIONS).toEqual([
-      'legacyTipCleanup:run',
-      'authorEarningsBackfill:run',
       'chain/config:getChainConfig',
       'articleImageHosts:countImageHosts',
       'chain/config:refreshChainConfig',
@@ -1496,15 +1492,6 @@ function windowMessage(args: string[]): string {
 
 describe('window approval: every runbook command', () => {
   it.each([
-    // Stage 1, step 5 (dry runs, then applies).
-    ['legacyTipCleanup:run', '{"table":"tips"}'],
-    ['legacyTipCleanup:run', '{"table":"highlightTips"}'],
-    [
-      'legacyTipCleanup:run',
-      `{"table":"tips","apply":true,"cursor":"${CURSOR}"}`,
-    ],
-    ['authorEarningsBackfill:run', '{"dryRun":true}'],
-    ['authorEarningsBackfill:run', '{"dryRun":false}'],
     ['chain/config:getChainConfig', undefined],
     // Stage 1, step 4 (read-only image host count).
     ['articleImageHosts:countImageHosts', undefined],
@@ -1741,12 +1728,6 @@ describe('window approval: every runbook command', () => {
         ])
       )
     ).toEqual({
-      'legacyTipCleanup:run': {
-        table: value,
-        apply: value,
-        cursor: shown('<cursor>'),
-      },
-      'authorEarningsBackfill:run': { dryRun: value },
       'chain/config:getChainConfig': {},
       'articleImageHosts:countImageHosts': {},
       'chain/config:refreshChainConfig': {},
@@ -1844,6 +1825,9 @@ describe('window approval: every runbook command', () => {
     'earningsTotalsBackfill:dryrun',
     'earningsTotalsBackfill:progress:',
     'authorEarningsBackfill:run2',
+    // Retired with their modules (#818).
+    'legacyTipCleanup:run',
+    'authorEarningsBackfill:run',
     'testAccounts:create',
   ])('refuses the near-miss function %j', (fn) => {
     expect(windowCodes(['convex-run', fn, '{}'])).toEqual([
@@ -1914,17 +1898,6 @@ describe('window approval: every runbook command', () => {
       'earningsTotalsBackfill:reset',
       '{"mode":"wipe"}',
       'one of restart, remove',
-    ],
-    ['authorEarningsBackfill:run', '{}', 'needs the argument "dryRun"'],
-    [
-      'authorEarningsBackfill:run',
-      '{"dryRun":"false"}',
-      'must be true or false',
-    ],
-    [
-      'legacyTipCleanup:run',
-      '{"table":"articleNFTs"}',
-      'one of tips, highlightTips',
     ],
     [
       'chain/backfill:setContractVersionV1',
@@ -3168,12 +3141,6 @@ describe('window CLI', () => {
     }
 
     const RUNS: Array<[string, string | undefined, string]> = [
-      [
-        'legacyTipCleanup:run',
-        `{"cursor":"${MARK_CURSOR}","apply":true,"table":"tips"}`,
-        '{"table":"tips","apply":true,"cursor":"<cursor>"}',
-      ],
-      ['authorEarningsBackfill:run', '{"dryRun":false}', '{"dryRun":false}'],
       ['chain/config:getChainConfig', undefined, '{}'],
       ['articleImageHosts:countImageHosts', '{}', '{}'],
       ['chain/config:refreshChainConfig', undefined, '{}'],
@@ -3376,16 +3343,18 @@ describe('window CLI', () => {
       `{"table":"tips","cursor":42,"note":"${MARK_NOTE}"}`,
     ])('a refused request echoes no key or value: %s', (json) => {
       for (const command of ['check', 'run']) {
+        // A function with a choice, a flag and a cursor (#818 retired the
+        // v1 cleanup this test first used).
         const result = cli([
           command,
           'convex-run',
-          'legacyTipCleanup:run',
+          'chain/backfill:setContractVersionV1',
           json,
         ])
         expect(result.code).toBe(1)
         expect(result.spawned).toEqual([])
         expect(result.logged.map((e) => [e.event, e.operation])).toEqual([
-          ['refused', 'convex-run legacyTipCleanup:run'],
+          ['refused', 'convex-run chain/backfill:setContractVersionV1'],
         ])
         expectNoMarker(rendered(result), command)
       }

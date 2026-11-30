@@ -455,19 +455,6 @@ const NO_ARGS: FunctionShape = { args: {} }
 export const LIVE_WINDOW_FUNCTION_SHAPES: Readonly<
   Record<string, FunctionShape>
 > = {
-  // Stage 1: v1 maintenance jobs.
-  'legacyTipCleanup:run': {
-    args: {
-      table: oneOf('tips', 'highlightTips'),
-      apply: isBoolean,
-      cursor: isCursor,
-    },
-    required: ['table'],
-  },
-  'authorEarningsBackfill:run': {
-    args: { dryRun: isBoolean },
-    required: ['dryRun'],
-  },
   // Stage 1 check and stage 3.
   'chain/config:getChainConfig': NO_ARGS,
   // Stage 1, step 4: read-only count of article images by host (#615).

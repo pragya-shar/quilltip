@@ -71,9 +71,20 @@ import {
   normalizeBrowsePage,
   paginateBrowseArticles,
   paginateReadingRoomMatches,
+  rankWindowOrder,
+  readingRoomRankKey,
+  unrankedBrowse,
+  type BrowseRanking,
   type BrowseSort,
   type BrowseView,
 } from './lib/articleBrowseSort'
+import {
+  RANKING_WINDOW,
+  needsTipRanking,
+  rankingWindow,
+  type RankingKey,
+} from './lib/browseRanking'
+import { readRankingTallies } from './lib/rankingReads'
 import {
   extractTextFromTiptapJson,
   tiptapJsonHasNonEmptyText,
@@ -160,6 +171,47 @@ async function findBrowseAuthor(ctx: QueryCtx, username: string) {
     .first()
 }
 
+function articleRankingKey(article: Doc<'articles'>): RankingKey {
+  return {
+    id: article._id,
+    publishedAt: article.publishedAt,
+    createdAt: article.createdAt,
+  }
+}
+
+/**
+ * A listing card never carries the stored tip figures: ranking and every
+ * shown count use the paid rule (#818). The stored fields stay in place.
+ */
+function withoutStoredTipFigures<
+  A extends { tipCount?: number; totalTipsUsd?: number },
+>(article: A): Omit<A, 'tipCount' | 'totalTipsUsd'> {
+  const { tipCount: _tipCount, totalTipsUsd: _totalTipsUsd, ...card } = article
+  void _tipCount
+  void _totalTipsUsd
+  return card
+}
+
+/** The ranking of a listing's articles: counts for the window only. */
+async function rankArticles(
+  ctx: QueryCtx,
+  rows: Doc<'articles'>[],
+  view: BrowseView,
+  sort: BrowseSort
+): Promise<BrowseRanking<Doc<'articles'>>> {
+  if (!needsTipRanking(view, sort)) return unrankedBrowse(articleRankingKey)
+  const window = rankingWindow(rows, articleRankingKey)
+  const { tallies, meta } = await readRankingTallies(
+    ctx,
+    window.map((article) => ({ id: article._id, authorId: article.authorId }))
+  )
+  return {
+    keyOf: articleRankingKey,
+    tallyOf: (article) => tallies.get(article._id),
+    meta,
+  }
+}
+
 async function loadReadingRoomArticle(
   ctx: QueryCtx,
   id: Id<'articles'>,
@@ -171,7 +223,7 @@ async function loadReadingRoomArticle(
     authors.set(article.authorId, await enrichWithUser(ctx, article.authorId))
   }
   return {
-    ...withShownCover(stripWriterNotes(article)),
+    ...withoutStoredTipFigures(withShownCover(stripWriterNotes(article))),
     // Cards are public: only a finished upload (#679).
     ...storageForViewer(article, false),
     readTime: estimateArticleReadingMinutes(article.content),
@@ -227,8 +279,14 @@ export const listArticles = query({
         page,
         limit,
         totalPages: 0,
-        browseMeta: paginateBrowseArticles([], view, sort, offset, limit)
-          .browseMeta,
+        browseMeta: paginateBrowseArticles(
+          [],
+          view,
+          sort,
+          offset,
+          limit,
+          unrankedBrowse(articleRankingKey)
+        ).browseMeta,
         supportsSearchScan: true as const,
       }
     }
@@ -269,6 +327,15 @@ export const listArticles = query({
       )
       if (!matches) return scan
 
+      let ranking: Parameters<typeof paginateReadingRoomMatches>[1] = {}
+      if (needsTipRanking(view, sort)) {
+        const window = rankingWindow(matches.rows, readingRoomRankKey).flatMap(
+          (row) =>
+            row.writerId ? [{ id: row.articleId, authorId: row.writerId }] : []
+        )
+        const { tallies, meta } = await readRankingTallies(ctx, window)
+        ranking = { tallies, rankingMeta: meta }
+      }
       const { slice, total, totalPages, browseMeta } =
         paginateReadingRoomMatches(matches.rows, {
           ...args,
@@ -276,6 +343,7 @@ export const listArticles = query({
           limit,
           view,
           sort,
+          ...ranking,
         })
       const articles = []
       let responseBytes = 0
@@ -373,11 +441,12 @@ export const listArticles = query({
       view,
       sort,
       offset,
-      limit
+      limit,
+      await rankArticles(ctx, rows, view, sort)
     )
     const enrichedArticles = await Promise.all(
       slice.map(async (article) => ({
-        ...withShownCover(stripWriterNotes(article)),
+        ...withoutStoredTipFigures(withShownCover(stripWriterNotes(article))),
         // Cards are public: only a finished upload (#679).
         ...storageForViewer(article, false),
         readTime: estimateArticleReadingMinutes(article.content),
@@ -484,23 +553,74 @@ export const scanReadingRoomSearch = query({
   },
 })
 
+/**
+ * The ranked order of a reading-room scan's window (#818). The client sends
+ * the window's IDs (at most RANKING_WINDOW) and applies the answer with the
+ * same function the listing uses (`applyBrowseOrder`). The answer holds
+ * IDs only, never a count or a score. An ID that is not a listed article
+ * (a draft, not ready, deleted) is left out; the writer of each article
+ * comes from the article itself.
+ */
+export const getRankingOrder = query({
+  args: {
+    articleIds: v.array(v.id('articles')),
+    view: browseViewValidator,
+    sort: browseSortValidator,
+  },
+  returns: v.object({
+    order: v.array(v.id('articles')),
+    featured: v.array(v.id('articles')),
+    rankingWindowShort: v.optional(v.boolean()),
+    rankingIncomplete: v.optional(v.boolean()),
+    testAccountsIncomplete: v.optional(v.boolean()),
+  }),
+  handler: async (ctx, { articleIds, view, sort }) => {
+    if (articleIds.length > RANKING_WINDOW) {
+      throw new Error('Too many article IDs')
+    }
+    const window: Doc<'articles'>[] = []
+    for (const id of new Set(articleIds)) {
+      const article = await ctx.db.get(id)
+      if (!article?.published || !isArticleListingReady(article)) continue
+      window.push(article)
+    }
+    if (!needsTipRanking(view, sort)) return { order: [], featured: [] }
+    const { tallies, meta } = await readRankingTallies(
+      ctx,
+      window.map((article) => ({ id: article._id, authorId: article.authorId }))
+    )
+    const ranked = rankWindowOrder(window, view, {
+      keyOf: articleRankingKey,
+      tallyOf: (article) => tallies.get(article._id),
+      meta,
+    })
+    return {
+      order: ranked.order as Id<'articles'>[],
+      featured: ranked.featured as Id<'articles'>[],
+      ...ranked.meta,
+    }
+  },
+})
+
 export const loadReadingRoomSearchPage = query({
   args: { ids: v.array(v.id('articles')) },
   returns: v.array(
-    schema.tables.articles.validator.omit('writerNotes').extend({
-      _id: v.id('articles'),
-      _creationTime: v.number(),
-      readTime: v.number(),
-      author: v.union(
-        v.object({
-          id: v.id('users'),
-          username: v.string(),
-          name: v.optional(v.string()),
-          avatar: v.optional(v.string()),
-        }),
-        v.null()
-      ),
-    })
+    schema.tables.articles.validator
+      .omit('writerNotes', 'tipCount', 'totalTipsUsd')
+      .extend({
+        _id: v.id('articles'),
+        _creationTime: v.number(),
+        readTime: v.number(),
+        author: v.union(
+          v.object({
+            id: v.id('users'),
+            username: v.string(),
+            name: v.optional(v.string()),
+            avatar: v.optional(v.string()),
+          }),
+          v.null()
+        ),
+      })
   ),
   handler: async (ctx, { ids }) => {
     if (ids.length > READING_ROOM_HYDRATION_SIZE)

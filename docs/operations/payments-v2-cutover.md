@@ -255,11 +255,10 @@ Record each answer in the cutover tracking issue.
    `upbeat-mockingbird-579`, so it cannot run against a production-type
    deployment. If the live deployment is production-type, stop: the window
    needs a reviewed change to the tool before stage 0.
-2. **v1 maintenance jobs.** Whether `legacyTipCleanup:run` and
-   `authorEarningsBackfill:run` were applied on the live deployment before is
-   not recorded. Do not assume either way. After stage 1, run both as dry runs
-   (stage 1, step 6). Their output shows what needs correcting on that day.
-   Apply them only if the operator decides to, and record the decision.
+2. **v1 maintenance jobs.** Retired with the browse ranking change (#818):
+   `legacyTipCleanup:run` and `authorEarningsBackfill:run` no longer exist,
+   and the window tool no longer lists them. Earlier tip rows, earnings and
+   the stored counters stay as they are.
 3. **Release scope.** One combined release of `overhaul/v2`, with the v1
    client removal (#559), in one announced window: backend first, site
    within minutes (section 5.0). Decided: payments v2 goes live as soon as
@@ -875,19 +874,8 @@ the snapshot file opens (`unzip -l <file>.zip` lists one folder per table and
    `main` on merge, so the site follows within minutes. Never merge before
    the push: the release frontend fails against `main`'s backend
    (section 2.4).
-6. Run the v1 maintenance jobs as dry runs (section 1.6, item 2):
-
-   ```bash
-   bunx convex run legacyTipCleanup:run '{"table":"tips"}'
-   bunx convex run legacyTipCleanup:run '{"table":"highlightTips"}'
-   bunx convex run authorEarningsBackfill:run '{"dryRun":true}'
-   ```
-
-   `legacyTipCleanup:run` exists only in the release code, so it runs after
-   the push. Both are dry runs with these arguments. Record the output.
-   Apply them (`"apply": true` for `legacyTipCleanup:run`, page by page with
-   `cursor`; `"dryRun": false` for `authorEarningsBackfill:run`) only if the
-   operator decides to, before stage 4.
+6. No step: the v1 maintenance jobs are retired (#818; section 1.6,
+   item 2).
 
 **Check:**
 
@@ -1234,11 +1222,7 @@ the net its receipt has been paid on chain. The rebuild writes only
 `authorEarnings` (`convex/earningsTotalsBackfill.ts`).
 
 Run this stage after the stage 5 drain, so that every v1 tip has its final
-state, and after any `authorEarningsBackfill:run` apply from stage 1, step 6
-has completed. Finish it before stage 6. The two jobs write different fields:
-`authorEarningsBackfill:run` rewrites the earlier cent totals, which the
-rebuild does not read, so the code itself does not need this order; it keeps
-both sets of figures from the same final rows.
+state. Finish it before stage 6.
 
 1. Dry run, page by page, with no writes:
 
@@ -1542,14 +1526,11 @@ Rules for conflicts:
   `documents.jsonl` (and `generated_schema.jsonl`), `_storage` with its files,
   and `_tables`.
 
-Earnings are not rebuilt from the rows. `authorEarningsBackfill:run`
-recomputes only the cent totals, and only from `CONFIRMED` verified tips: it
-leaves out settled tab tips and credited `MISMATCH` tips, and it does not
-touch the base-unit fields. Applied after stage 6, it lowers the totals of
-writers with such tips. So:
+Earnings are not rebuilt from the rows; the v1 earnings backfill is retired
+(#818). So:
 
 - If `authorEarnings` is not damaged and no credited payment row is left out,
-  keep the second export's rows. Do not apply `authorEarningsBackfill:run`.
+  keep the second export's rows.
 - Otherwise correct the affected writers' rows by hand from their payment
   rows, and record each correction. A rebuild of the writer totals that
   covers v2 tips is tracked in #552. From the restored rows, per writer:
@@ -1571,9 +1552,7 @@ writers with such tips. So:
   them for every row with `earningsTotalsBackfill:reset` and the rebuild.
   The rebuild takes the wallet part of a writer's figures from
   `earnedBaseUnits` (less the `earnedNet` of the writer's tab pairs), so it
-  runs after the corrections above. It does not read the cent totals that
-  `authorEarningsBackfill:run` writes; run it after that job anyway, as in
-  stage 5A, so that both come from the same final rows.
+  runs after the corrections above.
 
 If `chainEvents` or `chainCursor` was damaged, leave both out and rebuild
 them with a replay in step 6. The replay applies every event again, and each
