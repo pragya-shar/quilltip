@@ -209,6 +209,8 @@ export type StepView = {
   notice: { tone: 'info' | 'failure'; title?: string; text: string } | null
   /** The way to fix what holds tips back, elsewhere in Quilltip. */
   fix: { label: string; href: string } | null
+  /** A quiet line under the action (the testnet line). */
+  foot: string | null
 }
 
 const shortTime = (ms: number) =>
@@ -222,8 +224,21 @@ const CHECKING = 'Checking that tips are on. This can take a minute.'
 const REVIEW =
   'Quilltip is checking this request. Tips stay off until it is done.'
 const KEEP = `You keep ${WRITER_SHARE} of every tip.`
-/** Said before and after publishing where this deployment has no tips. */
-export const TIPS_NOT_HERE = `Tips are not available here yet. When they are, you keep ${WRITER_SHARE} of every tip.`
+/** The Tips row while signed out: whether tips work here, and for this
+ * writer, is known only with an account, so no share is promised yet. */
+export const SIGNED_OUT_TIPS = 'Shown once you are signed in'
+/** Where this deployment cannot register articles for tips: before
+ * publishing (the Tips row) and after (no promise, no date, no share). */
+export const TIPS_NOT_HERE = 'Not available right now'
+export const TIPS_NOT_HERE_STEP =
+  'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
+/** A writer with no confirmed receiving address, while the new app has no
+ * step to add one: said, with no link to the earlier pages. */
+export const NEEDS_ADDRESS = 'Need an address for your earnings'
+export const NEEDS_ADDRESS_STEP =
+  'Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.'
+/** Under Turn on tips, once, quiet: the one testnet line of the sheet. */
+export const TESTNET_FOOT = 'Stellar testnet. No cash value.'
 /** The step's code for a writer whose browser has no wallet that works on
  * this page (the picker closed with none to choose). */
 export const NO_WALLET = 'NO_WALLET'
@@ -245,7 +260,7 @@ export function tipsBeforePublishing(
       return TIPS_NOT_HERE
     case 'registered':
       return state.payoutOutdated
-        ? 'Paused: they go to an address that is no longer your confirmed one. You can confirm it again after publishing.'
+        ? 'Paused: they go to an address that is no longer your confirmed one.'
         : `On. ${KEEP}`
     case 'pending':
       return CHECKING
@@ -254,7 +269,7 @@ export function tipsBeforePublishing(
   }
   return addressConfirmed
     ? `Off until you turn them on, right after publishing. ${KEEP}`
-    : 'Tips are off. You can turn them on after publishing.'
+    : NEEDS_ADDRESS
 }
 
 /**
@@ -283,6 +298,8 @@ export function tipsStepView(input: {
     notice: null,
     fix: null,
     ...over,
+    // The testnet line goes under the action, once, wherever one is offered.
+    foot: over.foot ?? (over.action ? TESTNET_FOOT : null),
   })
   const where = input.address
     ? `They go to your receiving address ${input.address}. Your wallet asks you to approve this once, from that address.`
@@ -310,30 +327,21 @@ export function tipsStepView(input: {
     case 'on':
       return view({ words: `On. ${KEEP}` })
     case 'paused':
+      // No step in the new app confirms an address yet: said, with no link
+      // to the earlier pages.
       return view({
         words: recorded.address
-          ? `Paused. Tips for this article go to ${short(recorded.address)}, which is no longer your confirmed receiving address. Confirm it again to resume them.`
-          : 'Paused. Tips for this article go to the address you confirmed when you turned them on, which is no longer your confirmed receiving address. Confirm it again to resume them.',
-        fix: {
-          label: 'Confirm your receiving address',
-          href: '/dashboard/wallet',
-        },
+          ? `Tips for this article are paused. They go to ${short(recorded.address)}, which is no longer your confirmed address for earnings, and it cannot be confirmed here yet.`
+          : 'Tips for this article are paused. They go to an address that is no longer your confirmed address for earnings, and it cannot be confirmed here yet.',
       })
     case 'no-address':
-      return view({
-        words:
-          'Tips are off. To turn them on, first confirm the address they are paid to.',
-        fix: {
-          label: 'Confirm your receiving address',
-          href: '/dashboard/wallet',
-        },
-      })
+      return view({ words: NEEDS_ADDRESS_STEP })
     case 'review':
       return view({ words: REVIEW })
     case 'confirming':
       return view({ words: CHECKING })
     case 'not-here':
-      return view({ words: TIPS_NOT_HERE })
+      return view({ words: TIPS_NOT_HERE_STEP })
   }
 
   // No wallet that works in this browser: said once, and the way on is to
@@ -403,7 +411,7 @@ export function tipsStepView(input: {
       where,
       action: 'try-again',
     })
-  return view({ words: OFF, where, action: 'turn-on' })
+  return view({ words: `${OFF} ${KEEP}`, where, action: 'turn-on' })
 }
 
 function short(address: string): string {

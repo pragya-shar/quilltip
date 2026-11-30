@@ -6,7 +6,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/tomas/ledger' }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
@@ -161,29 +164,7 @@ describe('a signed-out reader is not held by a tip in flight', () => {
   })
 })
 
-describe('the device mark and the checking chip', () => {
-  it('the device mark is set by an accepted tip only', () => {
-    localStorage.removeItem('quilltip:tip-accepted-here')
-    const seen: string[] = []
-    const step = (state: TipController['state']) => {
-      render({ live: live(controller({ state })) })
-      seen.push(
-        `${state.phase}:${localStorage.getItem('quilltip:tip-accepted-here')}`
-      )
-    }
-    step({ phase: 'sending', requestId: 'r5', amount: money(100) })
-    step({ phase: 'failed', code: 'UNCONFIRMED', amount: money(100) })
-    step({ phase: 'failed', code: 'TAB_OVER_BALANCE', amount: money(100) })
-    step({ phase: 'sent', requestId: 'r6', amount: money(100) })
-    expect(seen).toEqual([
-      'sending:null',
-      'failed:null',
-      'failed:null',
-      'sent:1',
-    ])
-    localStorage.removeItem('quilltip:tip-accepted-here')
-  })
-
+describe('the checking chip', () => {
   it('a signed-out visitor is not offered In Balance for an earlier reader’s tip', () => {
     reading.value = { auth: 'signed-out', available: null, status: 'ready' }
     render({

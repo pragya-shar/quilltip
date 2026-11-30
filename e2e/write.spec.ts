@@ -68,6 +68,34 @@ const moveTo = (page: Page, path: string) =>
     dispatchEvent(new PopStateEvent('popstate'))
   }, path)
 
+/** A control's box once it has held still for two frames in a row: a
+ * sheet that is still settling moves it by under a pixel. */
+async function settledBox(locator: Locator) {
+  let last = await locator.boundingBox()
+  for (let i = 0; i < 50; i++) {
+    await locator
+      .page()
+      .evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          )
+      )
+    const next = await locator.boundingBox()
+    if (
+      last &&
+      next &&
+      last.x === next.x &&
+      last.y === next.y &&
+      last.width === next.width &&
+      last.height === next.height
+    )
+      return next
+    last = next
+  }
+  return last
+}
+
 /** The middle of a control, where a finger taps it twice. */
 async function centre(locator: Locator) {
   const box = (await locator.boundingBox())!
@@ -1972,7 +2000,7 @@ test.describe('publishing', () => {
     const publish = sheet.getByRole('button', { name: 'Publish' })
     await sheet.getByLabel('Your link').fill('noor_writes')
     await expect(sheet.getByText('That link is free.')).toBeVisible()
-    const before = await publish.boundingBox()
+    const before = await settledBox(publish)
     // A link already taken: its answer comes from the account a moment
     // after typing, in the hint's place.
     await control('/__delay?name=handles:checkHandle&ms=600')
@@ -1980,7 +2008,9 @@ test.describe('publishing', () => {
     await expect(sheet.getByText('Checking…')).toBeVisible()
     expect(await publish.boundingBox()).toEqual(before)
     await expect(
-      sheet.getByText('That link is taken. Try another.')
+      sheet.locator('.qt-field__error', {
+        hasText: 'That link is taken. Try another.',
+      })
     ).toBeVisible()
     expect(await publish.boundingBox()).toEqual(before)
     // The press reaches the button it was aimed at.
@@ -2003,8 +2033,19 @@ test.describe('publishing', () => {
           (window as unknown as { __publishPresses: number }).__publishPresses
       )
     ).toBe(1)
+    // A taken link: Publish is not pressable, and says why under it.
+    await expect(publish).toHaveAttribute('aria-disabled', 'true')
+    await expect(publish).toHaveAccessibleDescription(
+      'That link is taken. Try another.'
+    )
     expect((await account()).articles[0]!.published).toBe(false)
+    expect(
+      (await account()).calls.some((c) => c.name === 'write:publish')
+    ).toBe(false)
+    // A free link again: pressable once checked.
     await control('/__delay?name=handles:checkHandle&ms=0')
+    await sheet.getByLabel('Your link').fill('noor_writes')
+    await expect(publish).not.toHaveAttribute('aria-disabled', 'true')
   })
 
   test('an existing writer is never asked for a name or a link', async ({
@@ -2226,6 +2267,14 @@ test.describe('publishing', () => {
       )
     ).toBeVisible()
     await page.getByRole('button', { name: 'Publish' }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
     // The sheet is told it is for publishing this draft, in the sign-in
     // package's own shape.
     await expect(
@@ -2241,7 +2290,12 @@ test.describe('publishing', () => {
         path: new URL(page.url()).pathname,
         draftId: new URL(page.url()).pathname.split('/').pop(),
       },
+      // "I have an account" opens on signing in, not on a new account.
+      mode: 'sign-in',
     })
+    await expect(
+      page.getByRole('button', { name: 'Create an account' })
+    ).toHaveCount(0)
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
@@ -2265,6 +2319,14 @@ test.describe('publishing', () => {
     await expect(status(page)).toHaveText('On this device')
     const draftAddress = new URL(page.url()).pathname
     await page.getByRole('button', { name: 'Publish' }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
@@ -2308,6 +2370,14 @@ test.describe('publishing', () => {
     await typeInBody(page, 'Written signed out. Then published.')
     await expect(status(page)).toHaveText('On this device')
     await page.getByRole('button', { name: 'Publish' }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
     // The sheet is told it is for publishing this draft, in the sign-in
     // package's own shape.
     await expect(
@@ -2323,7 +2393,12 @@ test.describe('publishing', () => {
         path: new URL(page.url()).pathname,
         draftId: new URL(page.url()).pathname.split('/').pop(),
       },
+      // "I have an account" opens on signing in, not on a new account.
+      mode: 'sign-in',
     })
+    await expect(
+      page.getByRole('button', { name: 'Create an account' })
+    ).toHaveCount(0)
     await page.getByRole('button', { name: 'Sign in as Kim' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
@@ -2419,6 +2494,15 @@ test.describe('turning tips on after publishing', () => {
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText('Tips are off for this article until you turn them on.')
+    ).toBeVisible()
+    // What the writer keeps, then the one testnet line, under the action.
+    await expect(
+      sheet.getByText(
+        'Tips are off for this article until you turn them on. You keep 97.5% of every tip.'
+      )
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('Stellar testnet. No cash value.')
     ).toBeVisible()
     // The sheet holds the tips step: the page under it draws no second one.
     await expect(
@@ -2759,13 +2843,11 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible({ timeout: 10_000 })
     await control('/__chain?payoutOutdated=1')
     await expect(
-      sheet.getByText(/^Paused\. Tips for this article go to/)
+      sheet.getByText(/^Tips for this article are paused\. They go to /)
     ).toBeVisible({
       timeout: 5_000,
     })
-    await expect(
-      sheet.getByRole('link', { name: 'Confirm your receiving address' })
-    ).toHaveAttribute('href', '/dashboard/wallet')
+    await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
@@ -2982,17 +3064,18 @@ test.describe('turning tips on after publishing', () => {
     await expect(status(page)).toHaveText('Saved')
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
-    // Before publishing: nothing promised.
-    await expect(
-      sheet.getByText('Tips are not available here yet.')
-    ).toBeVisible()
+    // Before publishing: what is true, nothing promised.
+    await expect(sheet.getByText('Not available right now')).toBeVisible()
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
-    // After publishing the same words: nothing was promised, nothing is
-    // taken back.
+    // After publishing: what readers can do, and no share promised for a
+    // tip that cannot happen.
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
-      sheet.getByText('Tips are not available here yet.')
+      sheet.getByText(
+        'Readers can read this article and keep its lines. Tips are not available on Quilltip right now.'
+      )
     ).toBeVisible()
+    await expect(sheet.getByText(/97\.5%|when they are/i)).toHaveCount(0)
     await expect(
       sheet.getByRole('button', { name: /turn on tips/i })
     ).toHaveCount(0)
@@ -3001,7 +3084,7 @@ test.describe('turning tips on after publishing', () => {
     ).toBeVisible()
   })
 
-  test('a writer with no confirmed receiving address publishes, and is told how to turn tips on after', async ({
+  test('a writer with no confirmed receiving address publishes, and is told what tips need, with no way to the earlier pages', async ({
     context,
     page,
   }) => {
@@ -3013,19 +3096,21 @@ test.describe('turning tips on after publishing', () => {
     await page.getByRole('button', { name: 'Publish' }).click()
     const sheet = page.getByRole('dialog', { name: 'Publish' })
     await expect(
-      sheet.getByText('Tips are off. You can turn them on after publishing.')
+      sheet.getByText('Need an address for your earnings')
     ).toBeVisible()
     await expect(sheet.getByText('Not ready to publish')).toHaveCount(0)
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     await expect(
       sheet.getByText(
-        'Tips are off. To turn them on, first confirm the address they are paid to.'
+        'Tips need a Stellar testnet address for your earnings, and it cannot be added here yet. Your article is published and reads as usual.'
       )
     ).toBeVisible()
+    // No way to the earlier pages: the new app has no address step yet.
+    await expect(sheet.locator('a[href^="/dashboard"]')).toHaveCount(0)
     await expect(
-      sheet.getByRole('link', { name: 'Confirm your receiving address' })
-    ).toHaveAttribute('href', '/dashboard/wallet')
+      sheet.getByRole('button', { name: /turn on tips/i })
+    ).toHaveCount(0)
     expect((await account()).articles[0]!.published).toBe(true)
   })
 
@@ -3210,6 +3295,166 @@ test.describe('the system rules', () => {
       expect(gaps.start).toBeLessThan(2)
       expect(gaps.end).toBeGreaterThan(20)
     }
+  })
+})
+
+test.describe('a newcomer publishes with one press', () => {
+  const users = async () =>
+    (
+      (await (
+        await fetch(`${BASE}/__state?run=${encodeURIComponent(run)}`)
+      ).json()) as { users: { _id: string; name: string; username: string }[] }
+    ).users
+  /** A signed-out draft and the Publish sheet over it. */
+  async function signedOutSheet(page: Page) {
+    await startDraft(page)
+    await title(page).fill('The shelf')
+    await typeInBody(page, 'Written signed out. Then published.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish', exact: true })
+    await expect(sheet.getByLabel('Name')).toBeVisible()
+    return sheet
+  }
+  const publishes = async () =>
+    (await account()).calls.filter((c) => c.name === 'write:publish').length
+
+  test('from signed out: name and link, one press, an account made, Published', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    // Signed out, the link follows the name and the site checks it;
+    // Publish waits for a name.
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('noor_haddad')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // The press goes with the intent: the name and the link.
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __signInProps: { intent: unknown } })
+            .__signInProps.intent
+      )
+    ).toMatchObject({
+      kind: 'publish',
+      name: 'Noor Haddad',
+      handle: 'noor_haddad',
+    })
+    // A newcomer's Publish opens on making an account.
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __signInProps: { mode?: string } })
+            .__signInProps.mode
+      )
+    ).toBe('create')
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    // No second press: Published.
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    })
+    expect(await publishes()).toBe(1)
+    expect((await account()).articles[0]!.published).toBe(true)
+    const me = (await users()).find((u) => u._id === 'u5')!
+    expect(me.name).toBe('Noor Haddad')
+    expect(me.username).toBe('noor_haddad')
+  })
+
+  test('a link already taken: stops with the nearest free one filled in, and one press publishes', async ({
+    page,
+  }) => {
+    // The site's check has no answer, so the link is checked at publish:
+    // it is taken by the time there is an account.
+    await control('/__fail?name=handles:checkHandleSignedOut&on=1')
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Kim Again')
+    await sheet.getByLabel('Your link').fill('kim')
+    await expect(sheet.getByText('Checked when you publish.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await page.getByRole('button', { name: 'Create an account' }).click()
+    await expect(
+      sheet.getByText(
+        'kim is taken. kim_2 is free and filled in; change it if you like, then publish.'
+      )
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(sheet.getByLabel('Your link')).toHaveValue('kim_2')
+    await expect(sheet.getByLabel('Your link')).toBeFocused()
+    // Nothing published under a link the writer did not choose.
+    expect(await publishes()).toBe(0)
+    expect((await account()).articles[0]!.published).toBe(false)
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await users()).find((u) => u._id === 'u5')!.username).toBe('kim_2')
+  })
+
+  test('signed out, a taken link is said before anything else, and Publish is held', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Kim Again')
+    await sheet.getByLabel('Your link').fill('kim')
+    // Said by the field (the held button carries it too, unseen).
+    await expect(
+      sheet
+        .locator('.qt-field__error')
+        .getByText('That link is taken. Try another.')
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    await sheet.getByLabel('Your link').fill('kim_writes')
+    await expect(sheet.getByText('That link is free.')).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Publish' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('an existing account signing in takes none of the name and link typed before, and publishes only on its own press', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    // Kim's account has a name and a link: no form, and nothing published
+    // until Kim presses.
+    await expect(sheet.getByRole('button', { name: 'Publish' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(sheet.getByLabel('Name')).toHaveCount(0)
+    await page.waitForTimeout(1_000)
+    expect(await publishes()).toBe(0)
+    const kim = (await users()).find((u) => u._id === 'u1')!
+    expect(kim.name).toBe('Kim Moreau')
+    expect(kim.username).toBe('kim')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    expect((await users()).find((u) => u._id === 'u1')!.username).toBe('kim')
+  })
+
+  test('an existing account with no link yet, signing in, takes none of the name and link typed before', async ({
+    page,
+  }) => {
+    const sheet = await signedOutSheet(page)
+    await sheet.getByLabel('Name').fill('Noor Haddad')
+    await press(page, sheet.getByRole('button', { name: 'Publish' }))
+    // Signing in, not making an account: the same account as a newcomer's
+    // (no name, no chosen link), but not made by this sign-in.
+    await page.getByRole('button', { name: 'Sign in with no link yet' }).click()
+    await expect(sheet.getByLabel('Name')).toBeVisible({ timeout: 15_000 })
+    await expect(sheet.getByLabel('Name')).toHaveValue('')
+    await expect(sheet.getByLabel('Your link')).toHaveValue('')
+    await page.waitForTimeout(1_000)
+    const calls = (await account()).calls.map((c) => c.name)
+    expect(calls).not.toContain('write:publish')
+    expect(calls).not.toContain('users:updateProfile')
+    expect(calls).not.toContain('handles:changeHandle')
+    expect((await account()).articles[0]!.published).toBe(false)
   })
 })
 
