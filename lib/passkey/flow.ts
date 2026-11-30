@@ -30,6 +30,7 @@ import {
   LATE_ANSWER_MARGIN_MS,
   sessionLostStore,
   type KeptPasskey,
+  type LostOutcome,
   type LostStore,
 } from './lostPasskey'
 
@@ -41,10 +42,20 @@ import {
  */
 export type PasskeyConvex = {
   mutation(
-    fn: typeof api.passkeys.beginRegistration | typeof api.passkeys.beginSignIn,
-    args: { origin: string; credentialId?: string }
+    fn:
+      | typeof api.passkeys.beginRegistration
+      | typeof api.passkeys.beginSignIn
+      | typeof api.passkeys.lostPasskeyOutcome,
+    args: Record<string, string>
   ): Promise<unknown>
 }
+
+/** `lostPasskeyOutcome`'s answer, before the passkey's id is added. */
+type ServerOutcome = LostOutcome extends infer O
+  ? O extends LostOutcome
+    ? Omit<O, 'credentialId'>
+    : never
+  : never
 
 export type PasskeyFlow = {
   prepare(): Promise<Prepared>
@@ -69,7 +80,16 @@ export type PasskeyFlow = {
    * other answer does nothing and returns false, since the lost answer may
    * have made the account.
    */
-  forgetLost(answer: PasskeyResult): boolean
+  forgetLost(answer: PasskeyResult | LostOutcome): boolean
+  /**
+   * Creating: asks the server what became of the lost passkey, with no
+   * ceremony (`lostPasskeyOutcome`): for a passkey that is not on this
+   * device, whose bound sign-in can only be cancelled. `none` may be passed
+   * to `forgetLost`; `wait` says when to ask again; `account` means the
+   * account exists, with a passkey that is not here; `unknown` means the
+   * server cannot tell. Null when no passkey is lost.
+   */
+  checkLost(): Promise<LostOutcome | null>
   run(): Promise<PasskeyResult> | null
   dispose(): void
 }
@@ -129,6 +149,17 @@ export function createPasskeyFlow(
     lostCredential: () => ceremony.lostCredential(),
     lostPasskey: () => ceremony.lostPasskey(),
     forgetLost: (answer) => ceremony.forgetLost(answer),
+    async checkLost() {
+      const kept = ceremony.lostPasskey()
+      if (!kept) return null
+      const { credentialId } = kept
+      if (!kept.challengeId) return { credentialId, outcome: 'unknown' }
+      const answer = (await deps.convex.mutation(
+        api.passkeys.lostPasskeyOutcome,
+        { challengeId: kept.challengeId, credentialId }
+      )) as ServerOutcome
+      return { credentialId, ...answer }
+    },
     run() {
       const started = ceremony.run()
       if (!started) return null

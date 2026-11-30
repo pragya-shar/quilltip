@@ -15,13 +15,9 @@ import {
   type QueueSigner,
 } from '../../lib/payments/send-queue'
 import { paymentsStore } from '../../lib/payments/store'
-import {
-  CHECKING_AFTER_MS,
-  readerItemsOf,
-  sendingItemOf,
-} from '../../lib/payments/views'
+import { readerItemsOf, sendingItemOf } from '../../lib/payments/views'
 import { rowWords } from '../../components/pocket/copy'
-import { OUTBOX_MAX_AGE_MS } from '../../lib/payments/outbox'
+import { NO_ANSWER_MS, OUTBOX_MAX_AGE_MS } from '../../lib/payments/outbox'
 import type { JobStatus } from '../../lib/payments/tip-machine'
 import { sendBalanceTip } from '../../lib/payments/tip'
 import type { SignTabTipResult } from '../../lib/stellar/v2/tab'
@@ -231,11 +227,9 @@ describe('a signed tip with no answer, in Balance', () => {
   it('reads "Checking your tip" only once signed and past the first moments', () => {
     const signed = tip({ createdAt: at, submit: voucher })
     expect(
-      sendingItemOf(signed, at + CHECKING_AFTER_MS - 1).checking
+      sendingItemOf(signed, at + NO_ANSWER_MS - 1).checking
     ).toBeUndefined()
-    expect(sendingItemOf(signed, at + CHECKING_AFTER_MS + 1).checking).toBe(
-      true
-    )
+    expect(sendingItemOf(signed, at + NO_ANSWER_MS + 1).checking).toBe(true)
     // Unsigned: nothing left the device, so it is still sending.
     expect(
       sendingItemOf(tip({ createdAt: at }), at + 60_000).checking

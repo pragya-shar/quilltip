@@ -16,6 +16,11 @@
  * Rules of order, not limits: the first grant (`session`) comes once per
  * account; a gift or a new key only after it; a device key gets one granted
  * key, ever.
+ * The first grant's consent (`firstGrantPasskey`): the caller's session was
+ * made by the passkey that controls the reader's account, at its
+ * registration or a sign-in with it, within `FIRST_GRANT_SESSION_MS`, on an
+ * account that signs in with that passkey only; the grant row keeps that
+ * passkey's credential id.
  * The kill switch, the price and the treasury floor are checked by the action.
  */
 import { ConvexError, v } from 'convex/values'
@@ -39,6 +44,81 @@ import {
   tabKey,
 } from './lib/chain/tabLedger'
 import { verifiedStellarAddress } from './lib/walletVerification'
+import { SIGN_IN_AGAIN } from './lib/signInAgain'
+import { PASSKEY_PROVIDER } from './passkeys'
+
+/** How old the caller's session may be for a first grant: ten minutes. */
+export const FIRST_GRANT_SESSION_MS = 10 * 60_000
+/**
+ * How long after a passkey's use (registration or sign-in) the session it
+ * made may start. Convex Auth makes the session right after the passkey
+ * step, in the same sign-in call.
+ */
+export const PASSKEY_SESSION_LINK_MS = 2 * 60_000
+
+/**
+ * The credential id of the passkey that controls `reader`, when the
+ * caller's session is one that passkey made within
+ * `FIRST_GRANT_SESSION_MS` of `now`: the session started at, or up to
+ * `PASSKEY_SESSION_LINK_MS` after, the passkey's last use (`lastUsedAt`,
+ * set at registration and at each sign-in with it). Anything else is
+ * `SIGN_IN_AGAIN`. A reader no passkey controls, or an account with any
+ * other way to sign in (a password, another provider), is
+ * `PRACTICE_NOT_PASSKEY`: the first-tip sheet makes passkey-only accounts.
+ *
+ * The first grant registers a key that spends without the reader's own
+ * signature, so the server takes it only from the browser that has just
+ * used the passkey: not from an older session, a password session, or one
+ * made before another use of the passkey.
+ */
+async function firstGrantPasskey(
+  ctx: QueryCtx,
+  o: {
+    userId: Id<'users'>
+    reader: string
+    passphrase: string
+    sessionId: Id<'authSessions'> | undefined
+    now: number
+  }
+): Promise<string> {
+  const credential = (
+    await ctx.db
+      .query('passkeyCredentials')
+      .withIndex('by_user', (q) => q.eq('userId', o.userId))
+      .collect()
+  ).find(
+    (c) =>
+      c.account?.contractId === o.reader && c.account.network === o.passphrase
+  )
+  // The account signs in with its passkey only: a session in the window
+  // cannot be told apart by how it was made, so no other way in may exist.
+  const logins = await ctx.db
+    .query('authAccounts')
+    .withIndex('userIdAndProvider', (q) => q.eq('userId', o.userId))
+    .collect()
+  if (
+    !credential ||
+    logins.length === 0 ||
+    logins.some((a) => a.provider !== PASSKEY_PROVIDER)
+  ) {
+    practiceError(
+      'PRACTICE_NOT_PASSKEY',
+      'Practice money goes to a passkey account.'
+    )
+  }
+  const session = o.sessionId ? await ctx.db.get(o.sessionId) : null
+  const made = session?._creationTime ?? NaN
+  if (
+    !session ||
+    session.userId !== o.userId ||
+    !(made >= credential.lastUsedAt) ||
+    made - credential.lastUsedAt > PASSKEY_SESSION_LINK_MS ||
+    o.now - made > FIRST_GRANT_SESSION_MS
+  ) {
+    practiceError(SIGN_IN_AGAIN, 'Sign in again with your passkey.')
+  }
+  return credential.credentialId
+}
 
 /** A granted key is raised only with this many ledgers (about 5 minutes) left. */
 export const RAISE_MARGIN_LEDGERS = 60
@@ -58,7 +138,7 @@ export function utcDay(now: number): string {
 export const INDEX_WAIT_MS = 30 * 60_000
 
 /** Open alerts: unexplained grant events, and sent grants never indexed. */
-async function openAlerts(ctx: QueryCtx, now: number) {
+export async function openAlerts(ctx: QueryCtx, now: number) {
   const unexplained = await ctx.db
     .query('practiceUnexplained')
     .withIndex('by_acknowledged', (q) => q.eq('acknowledgedAt', undefined))
@@ -248,6 +328,8 @@ export const reserve = internalMutation({
         signature: v.string(),
       })
     ),
+    /** `session` only: the caller's session (`firstGrantPasskey`). */
+    sessionId: v.optional(v.id('authSessions')),
     passphrase: v.string(),
     chainEpoch: v.string(),
     dailyBudgetStroops: v.string(),
@@ -297,6 +379,16 @@ export const reserve = internalMutation({
         'Your practice money was already given.'
       )
     }
+    const credentialId =
+      args.kind === 'session'
+        ? await firstGrantPasskey(ctx, {
+            userId: args.userId,
+            reader,
+            passphrase: args.passphrase,
+            sessionId: args.sessionId,
+            now: args.now,
+          })
+        : null
     if (args.kind !== 'session' && first?.status !== 'sent') {
       practiceError(
         'PRACTICE_NOT_STARTED',
@@ -449,6 +541,7 @@ export const reserve = internalMutation({
         : {}),
       ...(raiseKeyId !== null ? { keyId: raiseKeyId } : {}),
       ...(renews !== null ? { replaces: renews } : {}),
+      ...(credentialId !== null ? { credentialId } : {}),
       expectedEvent: raiseKeyId !== null ? 'gift_granted' : 'session_granted',
       day,
       status: 'pending',
